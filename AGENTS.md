@@ -1,9 +1,9 @@
 # Agent guidelines
 
-Keep temporary planning documents in `/tmp` and never commit them.
-Work in the main checkout. If an agent needs a worktree, branch from the current HEAD.
-Review decisions inline and resolve disagreements before proceeding.
-Review the code and fix findings before every push.
+- Keep temporary planning documents in `/tmp` and never commit them.
+- Work in the main checkout. If an agent needs a worktree, branch from the current HEAD.
+- Review decisions inline and resolve disagreements before proceeding.
+- Review the code and fix findings before every push.
 
 ## Rust conventions
 
