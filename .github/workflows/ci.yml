@@ -81,9 +81,12 @@ jobs:
         run: cargo test --workspace --locked --all-features --doc
       # Optimization disables overflow checks and debug assertions. Test the runtime
       # and generated programs optimized, but keep the compiler in debug mode.
+      # Optimization does not depend on the platform, so one OS covers it.
       - name: Verify optimized runtime
+        if: matrix.os == 'ubuntu-latest'
         run: cargo nextest run -p ferropy-runtime --locked --all-features --release
       - name: Verify optimized programs and snapshots
+        if: matrix.os == 'ubuntu-latest'
         env:
           FERROPY_OPTIMIZED: "1"
         run: cargo nextest run -p ferropy --locked --all-features --test codegen
