@@ -28,7 +28,7 @@ jobs:
       - name: Check formatting
         run: |
           cargo fmt --check
-          rustfmt --edition 2024 --check src/codegen/templates/*.rs
+          rustfmt --edition 2024 --check crates/ferropy/src/codegen/templates/*.rs
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-machete
