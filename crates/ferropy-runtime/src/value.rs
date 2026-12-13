@@ -165,6 +165,22 @@ impl Value {
         }
     }
 
+    /// Unpack exactly `N` elements from a tuple or list, as an assignment target does.
+    ///
+    /// # Errors
+    /// Raises a value error when the length differs from `N`, and a type
+    /// error for any other kind.
+    pub fn unpack<const N: usize>(self) -> Result<[Value; N]> {
+        match self {
+            Self::Tuple(tuple) => tuple.unpack(),
+            Self::List(list) => PyTuple::new(list.snapshot()).unpack(),
+            other => Err(RuntimeError::owned(format!(
+                "TypeError: cannot unpack non-iterable {} object",
+                other.type_name()
+            ))),
+        }
+    }
+
     /// Format the value as Python's `repr` does.
     ///
     /// # Errors
