@@ -7,13 +7,33 @@ fn report(source: &str) -> String {
     fs::write(dir.path().join("input.py"), source).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_ferropy"))
         .current_dir(dir.path())
-        .args(["--emit-rust", "input.py"])
+        .args(["--emit-rust", "--output-format", "concise", "input.py"])
         .output()
         .unwrap();
     let error = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.code(), Some(1), "{error}");
     assert!(output.stdout.is_empty(), "{source}");
     error
+}
+
+// Reported positions and codes, without the messages.
+fn positions(errors: &str) -> Vec<&str> {
+    errors
+        .lines()
+        .filter_map(|line| line.split_once(" error[").map(|(position, _)| position))
+        .collect()
+}
+
+fn full_report(source: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("input.py"), source).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ferropy"))
+        .current_dir(dir.path())
+        .args(["--emit-rust", "input.py"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    String::from_utf8(output.stderr).unwrap()
 }
 
 #[test]
@@ -26,64 +46,160 @@ fn all_ty_errors() {
         x = double('a')
         y = double('b')
     "});
-    let positions = errors
-        .lines()
-        .filter_map(|line| {
-            line.split_once(": invalid-argument-type:")
-                .map(|(position, _)| position)
-        })
-        .collect::<Vec<_>>();
     assert_eq!(
-        positions,
-        ["Error: input.py:5:12", "input.py:6:12"],
+        positions(&errors),
+        ["input.py:5:12:", "input.py:6:12:"],
+        "{errors}"
+    );
+    assert!(
+        errors.contains("error[invalid-argument-type] Argument to function `double` is incorrect: Expected `int`, found `Literal[\"a\"]`"),
         "{errors}"
     );
     assert!(
         report(include_str!("fixtures/type_error.py"))
-            .contains("input.py:5:17: invalid-argument-type:")
+            .contains("input.py:5:17: error[invalid-argument-type]")
     );
+}
+
+#[test]
+fn full_format_shows_code_frames() {
+    let errors = full_report(indoc! {r#"
+        def double(n: int) -> int:
+            return n * 2
+
+
+        print(double("a"))
+    "#});
+    insta::assert_snapshot!("full", errors);
 }
 
 const MIXED: &str = include_str!("fixtures/mixed.py");
 
 #[test]
-fn mixed_reports_every_type() {
+fn mixed_reports_each_error_once() {
     let errors = report(MIXED);
-    for expected in [
-        "4:25: unsupported-type: `set[float]` has type set[float]",
-        "6:18: unsupported-type: `prices` has type set[float]",
-        "11:1: missing-annotation: unannotated return for `untyped`",
-        "11:13: missing-annotation: unannotated parameter `x`",
-        "12:12: dynamic-type: `x` has type Unknown",
-        "12:12: dynamic-type: `x + 1` has type Unknown",
-        "15:1: dynamic-type: `config` has type Any",
-        "15:10: dynamic-type: `json.loads(\"{}\")` has type Any",
-    ] {
-        assert_eq!(errors.matches(expected).count(), 1, "{expected}\n{errors}");
-    }
+    assert_eq!(
+        errors.lines().collect::<Vec<_>>(),
+        [
+            "input.py:1:1: error[unsupported-syntax] `import` statement is not supported yet",
+            "input.py:4:25: error[unsupported-type] `set[float]` has type set[float]",
+            "input.py:11:5: error[missing-annotation] unannotated return for `untyped`",
+            "input.py:11:13: error[missing-annotation] unannotated parameter `x`",
+            "input.py:15:10: error[dynamic-type] `json.loads(\"{}\")` has type Any",
+        ],
+        "{errors}"
+    );
 }
 
 #[test]
-fn unused_function_and_repeated_dynamic_values() {
+fn unsupported_constructs_in_source_order() {
+    let errors = report(indoc! {r#"
+        ys = [v * 2 for v in [1, 2]]
+        g = lambda v: v
+        print(f"{1}", end="")
+        s = {1, 2}
+        class P:
+            pass
+        n = 2 ** 3
+        print('abc'[1:])
+        t = 1 if ys else 2
+    "#});
+    let messages = errors
+        .lines()
+        .map(|line| line.split_once("] ").unwrap().1)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        messages,
+        [
+            "list comprehension is not supported yet",
+            "lambda is not supported yet",
+            "f-string is not supported",
+            "keyword argument is not supported yet",
+            "set display is not supported yet",
+            "class definition is not supported yet",
+            "`**` operator is not supported",
+            "slicing is not supported yet",
+            "conditional expression is not supported yet",
+        ],
+        "{errors}"
+    );
+}
+
+#[test]
+fn emitter_rejections_report_in_one_run() {
+    let errors = report(indoc! {r#"
+        def f() -> int:
+            return n
+
+        n = 1
+        for c in 'ab':
+            print(c)
+        xs = [1, 2]
+        print([1] < [2])
+        a, b = "ab"
+        xs.sort()
+        y = print(1)
+        while True:
+            m = 1
+            break
+        print(m)
+    "#});
+    assert_eq!(
+        positions(&errors),
+        [
+            "input.py:2:12:",
+            "input.py:5:10:",
+            "input.py:8:7:",
+            "input.py:9:8:",
+            "input.py:10:1:",
+            "input.py:11:5:",
+            "input.py:15:7:",
+        ],
+        "{errors}"
+    );
+    for code in [
+        "unsupported-global",
+        "unsupported-operation",
+        "possibly-unbound",
+    ] {
+        assert!(errors.contains(&format!("error[{code}]")), "{errors}");
+    }
+    assert!(!errors.contains("internal error"), "{errors}");
+}
+
+#[test]
+fn rejected_statements_poison_their_names() {
+    let errors = report(indoc! {"
+        a, b = 'ab'
+        print(a)
+        print(b)
+    "});
+    assert_eq!(positions(&errors), ["input.py:1:8:"], "{errors}");
+}
+
+#[test]
+fn unused_function_reports_annotations_not_reads() {
     let errors = report(indoc! {"
         print(1)
         def unused(x):
             print(x)
             return x
     "});
-    assert!(errors.contains("2:1: missing-annotation:"), "{errors}");
-    assert!(errors.contains("2:12: missing-annotation:"), "{errors}");
-    assert_eq!(errors.matches("dynamic-type: `x`").count(), 2, "{errors}");
+    assert_eq!(
+        positions(&errors),
+        ["input.py:2:5:", "input.py:2:12:"],
+        "{errors}"
+    );
 }
 
 #[test]
 fn dynamic_union() {
     let errors = report(include_str!("fixtures/dynamic_union.py"));
     assert!(
-        errors.contains("5:12: dynamic-type: `value` has type"),
+        errors.contains("4:21: error[dynamic-type] `int | Any` has type int | Any"),
         "{errors}"
     );
-    assert!(errors.contains("Any"), "{errors}");
+    assert!(!errors.contains("`value`"), "{errors}");
 }
 
 #[test]
@@ -92,16 +208,17 @@ fn combines_ty_and_mapping_errors() {
         print(missing)
         def f(x):
             return x
-        values = {1, 2}
+        values: frozenset[int] = frozenset()
     "});
     for code in [
         "unresolved-reference",
         "missing-annotation",
-        "dynamic-type",
         "unsupported-type",
     ] {
         assert!(errors.contains(code), "{errors}");
     }
+    // ty's unresolved name is not also reported as dynamic.
+    assert!(!errors.contains("dynamic-type"), "{errors}");
 }
 
 #[test]
@@ -114,13 +231,10 @@ fn stable_mixed_report() {
 #[test]
 fn unicode_columns_and_multiline_expressions() {
     let errors = report("é = 1; print(missing)\n");
-    assert!(
-        errors.contains("input.py:1:14: unresolved-reference:"),
-        "{errors}"
-    );
-    let errors = report("x = {\n 1, 2\n}\n");
-    assert_eq!(errors.lines().count(), 2, "{errors}");
-    assert!(errors.contains(r"`{\n 1, 2\n}`"), "{errors}");
+    assert_eq!(positions(&errors), ["input.py:1:14:"], "{errors}");
+    let errors = report("x = frozenset(\n [1, 2]\n)\n");
+    assert_eq!(errors.lines().count(), 1, "{errors}");
+    assert!(errors.contains(r"`frozenset(\n [1, 2]\n)`"), "{errors}");
 }
 
 #[test]
@@ -128,12 +242,14 @@ fn syntax_errors_skip_type_inference() {
     let errors = report("x = )\ny = )\n");
     for line in [1, 2] {
         assert!(
-            errors.contains(&format!("input.py:{line}:5: invalid-syntax:")),
+            errors.contains(&format!("input.py:{line}:5: error[invalid-syntax]")),
             "{errors}"
         );
     }
     assert!(
-        errors.lines().all(|line| line.contains("invalid-syntax:")),
+        errors
+            .lines()
+            .all(|line| line.contains("error[invalid-syntax]")),
         "{errors}"
     );
 }
@@ -151,7 +267,7 @@ fn inspection_still_accepts_mixed_types() {
 }
 
 #[test]
-fn checks_builtin_arguments_and_value_contexts() {
+fn checks_builtin_value_contexts() {
     let errors = report(indoc! {"
         def f(x):
             for i in range(x):
@@ -159,38 +275,32 @@ fn checks_builtin_arguments_and_value_contexts() {
         y = abs(len(range(2)))
         z = range(2)
     "});
-    for position in ["2:20", "3:15"] {
-        assert!(
-            errors.contains(&format!("{position}: dynamic-type: `x`")),
-            "{errors}"
-        );
-    }
+    // Reads of the unannotated parameter repeat its missing annotation.
+    assert!(!errors.contains("dynamic-type"), "{errors}");
     // Only `for` headers consume a range without a value type.
     assert_eq!(
-        errors.matches("unsupported-type: `range(2)`").count(),
+        errors.matches("error[unsupported-type] `range(2)`").count(),
         2,
         "{errors}"
     );
 }
 
 #[test]
-fn unpacking_target_checks_each_name() {
+fn unpacking_target_inherits_value_error() {
     let errors = report(indoc! {"
         def f(x):
             a, b = x
             return a
     "});
-    for expected in [
-        "2:5: dynamic-type: `a` has type Unknown",
-        "2:8: dynamic-type: `b` has type Unknown",
-    ] {
-        assert!(errors.contains(expected), "{errors}");
-    }
-    assert!(!errors.contains("missing-type"), "{errors}");
+    assert_eq!(
+        positions(&errors),
+        ["input.py:1:5:", "input.py:1:7:"],
+        "{errors}"
+    );
 }
 
 #[test]
-fn truthiness_narrowing_preserves_dynamic_types() {
+fn dynamic_annotations_report_once() {
     let errors = report(indoc! {"
         from typing import Any
         def f(x: Any | int) -> int:
@@ -202,22 +312,24 @@ fn truthiness_narrowing_preserves_dynamic_types() {
                 print(y)
             return 2
     "});
-    assert!(errors.contains("4:15: dynamic-type: `x`"), "{errors}");
-    assert!(errors.contains("8:15: dynamic-type: `y`"), "{errors}");
+    assert_eq!(
+        positions(&errors),
+        ["input.py:2:10:", "input.py:6:7:"],
+        "{errors}"
+    );
 }
 
 #[test]
-fn range_iterators_still_check_bounds_and_filters() {
+fn comprehension_reported_as_construct() {
     let errors = report(indoc! {"
-        def f(n):
+        def f(n: int) -> set[int]:
             return {i for i in range(n) if n}
     "});
-    assert!(!errors.contains("unsupported-type: `range(n)`"), "{errors}");
-    assert_eq!(errors.matches("dynamic-type: `n`").count(), 2, "{errors}");
     assert!(
-        errors.contains("unsupported-type: `{i for i in range(n) if n}`"),
+        errors.contains("2:12: error[unsupported-syntax] set comprehension is not supported yet"),
         "{errors}"
     );
+    assert!(!errors.contains("range(n)"), "{errors}");
 }
 
 #[test]
@@ -236,11 +348,137 @@ fn union_operands_need_narrowing() {
         show('a')
     "});
     for expected in [
-        "2:16: unsupported-union: `x` has union type str | list[int] where it needs one type",
-        "5:11: unsupported-union: `x` has union type str | list[str] where it needs one type",
-        "8:19: unsupported-union: `xs` has union type list[str] | str where it needs one type",
-        "10:43: unsupported-class: `type(None)` is not a builtin class that isinstance supports",
+        "2:16: error[unsupported-union] `x` has union type str | list[int] where it needs one type",
+        "5:11: error[unsupported-union] `x` has union type str | list[str] where it needs one type",
+        "8:19: error[unsupported-union] `xs` has union type list[str] | str where it needs one type",
+        "10:43: error[unsupported-class] `type(None)` is not a builtin class that isinstance supports",
     ] {
         assert!(errors.contains(expected), "{errors}");
     }
+}
+
+#[test]
+fn cascades_report_their_cause_once() {
+    for (source, expected) in [
+        // An unsupported annotation covers reads of its target.
+        (
+            "from typing import Any\nx: Any = 1\nprint(x)\n",
+            &["input.py:2:4:"][..],
+        ),
+        // One report covers an attribute chain.
+        (
+            "import os.path\nprint(os.path.sep)\n",
+            &["input.py:1:1:", "input.py:2:7:"],
+        ),
+        // ty's error at an iterable covers the loop targets.
+        (
+            "xs = [1, 2]\nfor i, (a, b) in xs:\n    print(i)\n",
+            &["input.py:2:5:", "input.py:2:18:"],
+        ),
+        (
+            "for [a] in range(3):\n    print(a)\n",
+            &["input.py:1:5:", "input.py:1:12:"],
+        ),
+    ] {
+        let errors = report(source);
+        assert_eq!(positions(&errors), expected, "{errors}");
+    }
+}
+
+#[test]
+fn rejected_branch_assignments_stay_possibly_unbound() {
+    let errors = report(indoc! {"
+        xs = [1]
+        if xs:
+            y = [1] < [2]
+        print(y)
+    "});
+    assert_eq!(
+        positions(&errors),
+        ["input.py:3:9:", "input.py:4:7:"],
+        "{errors}"
+    );
+    assert!(errors.contains("error[possibly-unbound]"), "{errors}");
+}
+
+#[test]
+fn warnings_do_not_reject() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("input.py"),
+        "x = 1  # ty: ignore[invalid-assignment]\nprint(x)\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ferropy"))
+        .current_dir(dir.path())
+        .args(["--emit-rust", "input.py"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn rejected_names_do_not_hide_other_rejections() {
+    // A rejection in one branch does not poison a sibling branch.
+    let errors = report(indoc! {r#"
+        def f(c: bool, n: int) -> int:
+            x = 1
+            if c:
+                x = "a" * n
+            else:
+                print("b" * x)
+            return 1
+
+
+        print(f(True, 1))
+    "#});
+    assert_eq!(
+        positions(&errors),
+        ["input.py:4:13:", "input.py:6:15:"],
+        "{errors}"
+    );
+    // A read of a rejected name goes on to the statement's other rejections.
+    let errors = report(indoc! {r#"
+        g = 1
+
+
+        def f(n: int) -> int:
+            x = "a" * n
+            return len(x) + g
+
+
+        print(f(1))
+    "#});
+    assert_eq!(
+        positions(&errors),
+        ["input.py:5:9:", "input.py:6:21:"],
+        "{errors}"
+    );
+}
+
+#[test]
+fn statement_reports_cover_their_headers() {
+    let errors = report(indoc! {"
+        import functools
+
+
+        @functools.cache
+        def f() -> int:
+            return 1
+
+
+        class A(metaclass=type):
+            pass
+    "});
+    assert_eq!(
+        positions(&errors),
+        ["input.py:1:1:", "input.py:5:5:", "input.py:9:7:"],
+        "{errors}"
+    );
+}
+
+#[test]
+fn list_repetition_is_planned_on_either_side() {
+    let errors = report("xs = 3 * [0]\nprint(xs)\n");
+    assert!(errors.contains("is not supported yet"), "{errors}");
 }

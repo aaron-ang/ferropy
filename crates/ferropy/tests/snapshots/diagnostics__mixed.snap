@@ -2,11 +2,8 @@
 source: tests/diagnostics.rs
 expression: errors
 ---
-Error: input.py:4:25: unsupported-type: `set[float]` has type set[float]
-input.py:6:18: unsupported-type: `prices` has type set[float]
-input.py:11:1: missing-annotation: unannotated return for `untyped`
-input.py:11:13: missing-annotation: unannotated parameter `x`
-input.py:12:12: dynamic-type: `x` has type Unknown
-input.py:12:12: dynamic-type: `x + 1` has type Unknown
-input.py:15:1: dynamic-type: `config` has type Any
-input.py:15:10: dynamic-type: `json.loads("{}")` has type Any
+input.py:1:1: error[unsupported-syntax] `import` statement is not supported yet
+input.py:4:25: error[unsupported-type] `set[float]` has type set[float]
+input.py:11:5: error[missing-annotation] unannotated return for `untyped`
+input.py:11:13: error[missing-annotation] unannotated parameter `x`
+input.py:15:10: error[dynamic-type] `json.loads("{}")` has type Any

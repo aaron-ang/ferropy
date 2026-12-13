@@ -1,31 +1,52 @@
-//! Collect type errors in source order, independent of the visitor's traversal order.
+//! Collect ty's diagnostics and the strict gate's findings in source order,
+//! and render them with ty's own formatter.
 
-use std::{collections::BTreeSet, error::Error, fmt};
+use std::{
+    env,
+    error::Error,
+    fmt,
+    path::{Path, PathBuf},
+};
 
 use ruff_db::{
     Db as SourceDb,
-    diagnostic::{Span, UnifiedFile},
+    diagnostic::{
+        Annotation, Diagnostic, DiagnosticId, DisplayDiagnosticConfig, FileResolver, Input,
+        Severity, Span, UnifiedFile,
+        render::{ConciseRenderer, FullRenderer, Renderer},
+    },
     files::File,
     source,
     system::SystemPath,
 };
+use ruff_notebook::NotebookIndex;
 use ruff_text_size::{TextRange, TextSize};
 use ty_python_semantic::SemanticModel;
 
-// Include the end offset so nested expressions starting at the same position
-// survive deduplication, even if their types and diagnostic codes agree.
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Finding {
-    path: String,
-    start: TextSize,
-    end: TextSize,
-    code: String,
-    message: String,
-    position: String,
+/// How a rejected program's diagnostics are printed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OutputFormat {
+    /// ty's full format, with code frames and sub-diagnostics.
+    #[default]
+    Full,
+    /// One `path:line:col: severity[code] message` line per diagnostic.
+    Concise,
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct Report(BTreeSet<Finding>);
+/// The rendered diagnostics of a program that cannot be transpiled.
+#[derive(Debug)]
+pub struct Rejection(String);
+
+impl fmt::Display for Rejection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Error for Rejection {}
+
+#[derive(Debug)]
+pub(crate) struct Report(Vec<Diagnostic>);
 
 pub(crate) fn position(db: &dyn SourceDb, file: File, offset: TextSize) -> String {
     let text = source::source_text(db, file);
@@ -34,76 +55,128 @@ pub(crate) fn position(db: &dyn SourceDb, file: File, offset: TextSize) -> Strin
 }
 
 impl Report {
-    pub(crate) fn from_ty(model: &SemanticModel, path: &SystemPath) -> Self {
-        let mut report = Self::default();
-        let db = model.db();
-        for diagnostic in db.check_file(model.file()) {
-            let span = diagnostic.primary_span();
-            let range = span.as_ref().and_then(Span::range).unwrap_or_default();
-            let start = range.start();
-            let (path, position) = match span.as_ref().map(Span::file) {
-                Some(UnifiedFile::Ty(file)) if *file != model.file() => (
-                    file.path(db).as_str().to_owned(),
-                    position(db, *file, start),
-                ),
-                Some(UnifiedFile::Ruff(file)) => {
-                    let pos = file.index().line_column(start, file.source_text());
-                    (
-                        file.name().to_owned(),
-                        format!("{}:{}", pos.line, pos.column),
-                    )
-                }
-                _ => (path.to_string(), position(db, model.file(), start)),
-            };
-            report.0.insert(Finding {
-                path,
-                start,
-                end: range.end(),
-                position,
-                code: diagnostic.id().to_string(),
-                message: diagnostic.headline_message().to_owned(),
-            });
-        }
-        report
+    pub(crate) fn from_ty(model: &SemanticModel) -> Self {
+        Self(model.db().check_file(model.file()))
+    }
+
+    // The ranges errors point at in `file`.
+    pub(crate) fn ranges(&self, file: File) -> impl Iterator<Item = TextRange> {
+        self.0
+            .iter()
+            .filter(|diagnostic| diagnostic.severity() >= Severity::Error)
+            .filter_map(move |diagnostic| {
+                let span = diagnostic.primary_span()?;
+                (*span.file() == UnifiedFile::Ty(file))
+                    .then(|| span.range())
+                    .flatten()
+            })
     }
 
     pub(crate) fn add(
         &mut self,
-        model: &SemanticModel,
-        path: &SystemPath,
+        file: File,
         range: TextRange,
-        code: &str,
+        code: &'static str,
         message: String,
     ) {
-        self.0.insert(Finding {
-            path: path.to_string(),
-            start: range.start(),
-            end: range.end(),
-            position: position(model.db(), model.file(), range.start()),
-            code: code.to_owned(),
-            message,
-        });
+        let mut diagnostic = Diagnostic::new(DiagnosticId::lint(code), Severity::Error, message);
+        diagnostic.annotate(Annotation::primary(Span::from(file).with_range(range)));
+        self.0.push(diagnostic);
     }
 
+    // Fail on errors only. Warnings, such as unused suppression comments,
+    // are shown alongside errors but do not reject a program.
     pub(crate) fn check(self) -> Result<(), Self> {
-        if self.0.is_empty() { Ok(()) } else { Err(self) }
-    }
-}
-
-impl fmt::Display for Report {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (index, finding) in self.0.iter().enumerate() {
-            if index > 0 {
-                writeln!(f)?;
-            }
-            write!(
-                f,
-                "{}:{}: {}: {}",
-                finding.path, finding.position, finding.code, finding.message
-            )?;
+        if self
+            .0
+            .iter()
+            .any(|diagnostic| diagnostic.severity() >= Severity::Error)
+        {
+            Err(self)
+        } else {
+            Ok(())
         }
-        Ok(())
+    }
+
+    // Sort by file and position, independent of the order checks ran in.
+    // Ranges include the end offset, so nested expressions starting at the
+    // same position survive deduplication.
+    pub(crate) fn render(
+        mut self,
+        db: &dyn SourceDb,
+        file: File,
+        path: &SystemPath,
+        format: OutputFormat,
+    ) -> Rejection {
+        let resolver = &Resolver {
+            db,
+            file,
+            path: path.as_str(),
+            cwd: env::current_dir().unwrap_or_default(),
+        };
+        let key = |diagnostic: &Diagnostic| {
+            let span = diagnostic.primary_span();
+            (
+                span.as_ref().map(|span| match span.file() {
+                    UnifiedFile::Ty(file) => resolver.path(*file).to_owned(),
+                    UnifiedFile::Ruff(file) => file.name().to_owned(),
+                }),
+                span.as_ref()
+                    .and_then(Span::range)
+                    .map(|range| (range.start(), range.end())),
+                diagnostic.id().to_string(),
+                diagnostic.concise_message().to_string(),
+            )
+        };
+        self.0.sort_by_cached_key(key);
+        self.0.dedup_by(|a, b| key(a) == key(b));
+        let config = DisplayDiagnosticConfig::new("ferropy");
+        let text = fmt::from_fn(|f| match format {
+            OutputFormat::Full => FullRenderer::new(resolver, &config).render(f, &self.0),
+            OutputFormat::Concise => ConciseRenderer::new(resolver, &config).render(f, &self.0),
+        });
+        Rejection(text.to_string())
     }
 }
 
-impl Error for Report {}
+// Print the checked file by the path the user gave, and every path relative
+// to the working directory when it is inside it, as ty does. The database's
+// own resolver uses the canonical path and the source root.
+struct Resolver<'a> {
+    db: &'a dyn SourceDb,
+    file: File,
+    path: &'a str,
+    cwd: PathBuf,
+}
+
+impl FileResolver for Resolver<'_> {
+    fn path(&self, file: File) -> &str {
+        if file == self.file {
+            self.path
+        } else {
+            file.path(self.db).as_str()
+        }
+    }
+
+    fn input(&self, file: File) -> Input {
+        self.db.input(file)
+    }
+
+    fn notebook_index(&self, file: &UnifiedFile) -> Option<NotebookIndex> {
+        match file {
+            UnifiedFile::Ty(_) => self.db.notebook_index(file),
+            UnifiedFile::Ruff(_) => None,
+        }
+    }
+
+    fn is_notebook(&self, file: &UnifiedFile) -> bool {
+        match file {
+            UnifiedFile::Ty(_) => self.db.is_notebook(file),
+            UnifiedFile::Ruff(_) => false,
+        }
+    }
+
+    fn current_directory(&self) -> &Path {
+        &self.cwd
+    }
+}

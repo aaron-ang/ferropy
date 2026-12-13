@@ -343,6 +343,7 @@ dependencies = [
  "insta",
  "pep440_rs",
  "ruff_db",
+ "ruff_notebook",
  "ruff_python_ast",
  "ruff_text_size",
  "salsa",
