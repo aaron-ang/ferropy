@@ -4,6 +4,7 @@
 use ruff_python_ast::{CmpOp, Expr, Operator, Stmt, UnaryOp};
 
 /// A construct the emitter does not translate.
+#[derive(Debug)]
 pub(crate) struct Unsupported {
     construct: String,
     // Whether a milestone plans the construct.

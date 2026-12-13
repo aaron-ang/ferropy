@@ -149,16 +149,15 @@ impl Emitter<'_> {
             Unsupported::error(
                 name,
                 "unsupported-global",
-                format!(
-                    "reading the module-level variable `{key}` inside a function \
-                     is not supported yet"
-                ),
+                format!("reading the module-level variable `{key}` inside a function"),
+                true,
             )
         } else {
             Unsupported::error(
                 name,
                 "possibly-unbound",
-                format!("`{key}` is not assigned on every path before this read"),
+                format!("reading `{key}` before every path assigns it"),
+                false,
             )
         }
     }
@@ -175,7 +174,8 @@ impl Emitter<'_> {
             return Err(Unsupported::error(
                 name,
                 "unsupported-operation",
-                format!("changing the type of parameter `{key}` is not supported"),
+                format!("changing the type of parameter `{key}`"),
+                false,
             ));
         }
         self.locals.get_mut(key).expect("local exists").ty = joined;

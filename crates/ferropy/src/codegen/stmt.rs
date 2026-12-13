@@ -400,10 +400,8 @@ impl Emitter<'_> {
                         return Err(Unsupported::error(
                             value,
                             "unsupported-operation",
-                            format!(
-                                "unpacking a value of type `{}` is not supported",
-                                self.python_type(value)
-                            ),
+                            format!("unpacking a value of type `{}`", self.python_type(value)),
+                            false,
                         ));
                     }
                 };

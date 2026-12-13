@@ -25,7 +25,7 @@ use self::scope::Local;
 use crate::db::TranspilerDb;
 use crate::diagnostics::{self, OutputFormat, Report};
 use crate::rust_type::{self, RustType};
-use crate::{analysis, validation};
+use crate::{analysis, syntax, validation};
 
 /// Generate a Rust program linked with ferropy-runtime for a typed Python file.
 ///
@@ -60,7 +60,12 @@ pub fn emit_rust(
         return Ok(code);
     }
     for rejection in rejected {
-        report.add(file, rejection.range, rejection.code, rejection.message);
+        report.add(
+            file,
+            rejection.range,
+            rejection.code,
+            rejection.construct.message(),
+        );
     }
     Err(report.render(&db, file, path, format).into())
 }
@@ -71,23 +76,29 @@ pub fn emit_rust(
 struct Unsupported {
     range: TextRange,
     code: &'static str,
-    message: String,
+    construct: syntax::Unsupported,
 }
 
 impl Unsupported {
-    // Reject `node` with a diagnostic, to be recorded by `checked`.
-    fn error(node: &impl Ranged, code: &'static str, message: String) -> anyhow::Error {
+    // Reject `construct` at `node`, to be recorded by `checked`. The
+    // message has the same form as the strict gate's.
+    fn error(
+        node: &impl Ranged,
+        code: &'static str,
+        construct: impl Into<String>,
+        planned: bool,
+    ) -> anyhow::Error {
         anyhow::Error::new(Self {
             range: node.range(),
             code,
-            message,
+            construct: syntax::Unsupported::new(construct, planned),
         })
     }
 }
 
 impl fmt::Display for Unsupported {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.code, self.message)
+        write!(f, "{}: {}", self.code, self.construct.message())
     }
 }
 

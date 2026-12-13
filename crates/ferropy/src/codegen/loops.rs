@@ -53,7 +53,8 @@ impl Emitter<'_> {
                 return Err(Unsupported::error(
                     &*stmt.iter,
                     "unsupported-operation",
-                    "iterating over a `str` is not supported yet".into(),
+                    "iterating over a `str`",
+                    true,
                 ));
             }
             _ => bail!(
@@ -127,15 +128,16 @@ impl Emitter<'_> {
     }
 
     fn step(&self, expr: &Expr) -> Result<i64> {
-        let message = match expr::signed_literal(expr) {
+        let construct = match expr::signed_literal(expr) {
             Some(value) if value != 0 && self.ty(expr)? == Int => return Ok(value),
-            Some(0) => "`range` step of zero is not supported",
-            _ => "`range` step other than a nonzero integer literal is not supported",
+            Some(0) => "`range` step of zero",
+            _ => "`range` step other than a nonzero integer literal",
         };
         Err(Unsupported::error(
             expr,
             "unsupported-operation",
-            message.into(),
+            construct,
+            false,
         ))
     }
 }

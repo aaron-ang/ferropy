@@ -363,9 +363,10 @@ impl Emitter<'_> {
                     expr,
                     "unsupported-operation",
                     format!(
-                        "`{op}` with a result of type `{}` is not supported, only `bool`",
+                        "`{op}` with a result of type `{}` instead of `bool`",
                         self.python_type(expr)
                     ),
+                    false,
                 ));
             }
             Expr::Compare(cmp) => self.comparison(cmp)?,
@@ -482,20 +483,17 @@ impl Emitter<'_> {
         }
         if !supports_comparison(*op, l, r) {
             // Ordering containers is planned.
-            let planned = if ordering && [l, r].iter().any(|ty| matches!(ty, List | Dict | Tuple)) {
-                " yet"
-            } else {
-                ""
-            };
+            let planned = ordering && [l, r].iter().any(|ty| matches!(ty, List | Dict | Tuple));
             return Err(Unsupported::error(
                 cmp,
                 "unsupported-operation",
                 format!(
-                    "comparing `{}` with `{}` using `{}` is not supported{planned}",
+                    "comparing `{}` with `{}` using `{}`",
                     self.python_type(left),
                     self.python_type(right),
                     op.as_str()
                 ),
+                planned,
             ));
         }
         let op = op.as_str();
@@ -590,20 +588,16 @@ impl Emitter<'_> {
             return Err(Unsupported::error(
                 call,
                 "unsupported-operation",
-                format!(
-                    "calling `{}` is not supported, only functions this module defines",
-                    name.id
-                ),
+                format!("calling `{}`, which this module does not define", name.id),
+                false,
             ));
         };
         if self.locals.contains_key(name.id.as_str()) {
             return Err(Unsupported::error(
                 call,
                 "unsupported-operation",
-                format!(
-                    "calling `{}` is not supported where a local variable shadows the function",
-                    name.id
-                ),
+                format!("calling `{}` where a local variable shadows it", name.id),
+                false,
             ));
         }
         let given = args.len();
@@ -658,17 +652,16 @@ impl Emitter<'_> {
                 return Err(Unsupported::error(
                     attr,
                     "unsupported-operation",
-                    format!("`dict.{name}()` is only supported as a `for` loop iterable"),
+                    format!("`dict.{name}()` outside a `for` loop iterable"),
+                    false,
                 ));
             }
             _ => {
                 return Err(Unsupported::error(
                     attr,
                     "unsupported-operation",
-                    format!(
-                        "method `{name}` of `{}` is not supported",
-                        self.python_type(&attr.value)
-                    ),
+                    format!("method `{name}` of `{}`", self.python_type(&attr.value)),
+                    false,
                 ));
             }
         };
@@ -715,14 +708,16 @@ impl Emitter<'_> {
                 return Err(Unsupported::error(
                     call,
                     "unsupported-operation",
-                    "`print` is only supported as a statement".into(),
+                    "`print` as a value",
+                    false,
                 ));
             }
             _ => {
                 return Err(Unsupported::error(
                     call,
                     "unsupported-operation",
-                    format!("builtin `{name}` is not supported yet"),
+                    format!("builtin `{name}`"),
+                    true,
                 ));
             }
         };
@@ -779,21 +774,18 @@ impl Emitter<'_> {
         }
         if !supports_binary(l, op, r) {
             // Repeating a list is planned.
-            let planned = if op == Mult && (l == List || r == List) {
-                " yet"
-            } else {
-                ""
-            };
+            let planned = op == Mult && (l == List || r == List);
             let range = operands[0].range().cover(operands[1].range());
             return Err(Unsupported::error(
                 &range,
                 "unsupported-operation",
                 format!(
-                    "`{}` between `{}` and `{}` is not supported{planned}",
+                    "`{}` between `{}` and `{}`",
                     op.as_str(),
                     self.python_type(operands[0]),
                     self.python_type(operands[1])
                 ),
+                planned,
             ));
         }
         if (l, r, op) == (Complex, Complex, Mult) {
