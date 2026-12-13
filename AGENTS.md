@@ -5,6 +5,15 @@
 - Review decisions inline and resolve disagreements before proceeding.
 - Review the code and fix findings before every push.
 
+## Design principles
+
+- Rely on ty and ruff for correctness instead of reimplementing what they prove. When ty cannot prove a construct safe, reject it rather than emulate CPython at runtime.
+- Match CPython exactly. Give every supported construct a differential test on every supported Python release.
+- Report every rejection from the strict gate. Name the construct, build the message with the shared helper, and keep issue numbers out of messages. Treat any other emitter failure as an internal error.
+- Keep the runtime crate independent of the transpiler: it never depends on ty, ruff, salsa or PyO3. Generated code pins the runtime to the transpiler's exact version.
+- Measure before adding complexity. Derive thresholds or use algorithms without tuning constants instead of hardcoding them.
+- Before the first release, break public APIs freely when it makes the code cleaner.
+
 ## Rust conventions
 
 - Separate standard library, external crate and project imports with blank lines, in that order. Let rustfmt sort each group.
