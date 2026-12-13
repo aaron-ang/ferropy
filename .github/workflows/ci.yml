@@ -71,16 +71,22 @@ jobs:
       - name: Install stable Rust
         run: rustup toolchain install stable --profile minimal
       - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      # nextest runs every test binary in parallel, but not doctests.
       - name: Run tests and verify snapshots
-        run: cargo test --workspace --locked --all-features
+        run: cargo nextest run --workspace --locked --all-features
+      - name: Run doctests
+        run: cargo test --workspace --locked --all-features --doc
       # Optimization disables overflow checks and debug assertions. Test the runtime
       # and generated programs optimized, but keep the compiler in debug mode.
       - name: Verify optimized runtime
-        run: cargo test -p ferropy-runtime --locked --all-features --release
+        run: cargo nextest run -p ferropy-runtime --locked --all-features --release
       - name: Verify optimized programs and snapshots
         env:
           FERROPY_OPTIMIZED: "1"
-        run: cargo test -p ferropy --locked --all-features --test codegen
+        run: cargo nextest run -p ferropy --locked --all-features --test codegen
 
   # The branch ruleset requires only this job, so its name stays stable
   # whatever jobs or matrix entries come and go.
