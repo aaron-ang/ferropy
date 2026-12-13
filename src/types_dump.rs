@@ -1,20 +1,23 @@
 //! Lists every expression in a Python file with the type ty infers for it.
 
-use ruff_db::parsed::parsed_module;
-use ruff_db::source::source_text;
+use anyhow::Result;
+use ruff_db::parsed;
+use ruff_db::source;
 use ruff_db::system::SystemPath;
 use ruff_python_ast::Expr;
-use ruff_python_ast::visitor::{Visitor, walk_expr};
+use ruff_python_ast::visitor::{self, Visitor};
 use ruff_text_size::Ranged;
 use ty_python_semantic::types::ProgramEnvironment;
 use ty_python_semantic::{Db as _, HasType, SemanticModel};
 
-use crate::rust_type::to_rust_type;
+use crate::{analysis, rust_type};
 
 /// One expression and its inferred type, e.g. `("fib(i - 1)", "int")`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ExpressionType {
+    /// Original Python text for this expression.
     pub source: String,
+    /// Type displayed by ty, or `<no type>` when inference has no result.
     pub inferred_type: String,
     /// Rust type name, or the reason there is none, e.g. `Err(Dynamic)`.
     pub rust_type: String,
@@ -26,12 +29,12 @@ pub struct ExpressionType {
 ///
 /// Returns an error if the analysis database cannot be initialized or the file
 /// cannot be opened. Unsupported types appear in the returned records.
-pub fn dump_types(path: &SystemPath) -> anyhow::Result<Vec<ExpressionType>> {
-    let (db, file) = crate::analysis::open(path)?;
+pub fn dump_types(path: &SystemPath) -> Result<Vec<ExpressionType>> {
+    let (db, file) = analysis::open(path)?;
     let model = SemanticModel::new(&db, db.program_file(file));
     let environment = ProgramEnvironment::from_program(model.program());
-    let parsed = parsed_module(&db, model.python_file()).load(&db);
-    let source = source_text(&db, file);
+    let parsed = parsed::parsed_module(&db, model.python_file()).load(&db);
+    let source = source::source_text(&db, file);
 
     let mut collector = ExpressionCollector {
         model: &model,
@@ -57,7 +60,7 @@ impl<'ast> Visitor<'ast> for ExpressionCollector<'_, '_> {
         let (inferred_type, rust_type) = match expr.inferred_type(self.model) {
             Some(ty) => (
                 ty.display(db, self.environment).to_string(),
-                match to_rust_type(db, self.environment, ty) {
+                match rust_type::to_rust_type(db, self.environment, ty) {
                     Ok(rust_type) => rust_type.as_rust().to_string(),
                     Err(reason) => format!("Err({reason:?})"),
                 },
@@ -69,6 +72,6 @@ impl<'ast> Visitor<'ast> for ExpressionCollector<'_, '_> {
             inferred_type,
             rust_type,
         });
-        walk_expr(self, expr);
+        visitor::walk_expr(self, expr);
     }
 }

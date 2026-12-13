@@ -1,8 +1,9 @@
-use super::{Emitter, RustType};
-use RustType::{Bool, F64, I64};
 use anyhow::{Result, bail};
-use ruff_python_ast::{CmpOp, Expr, ExprCall, ExprCompare, Number, Operator, UnaryOp};
+use ruff_python_ast::{BoolOp, CmpOp, Expr, ExprCall, ExprCompare, Int, Number, Operator, UnaryOp};
 use ruff_text_size::Ranged;
+
+use super::Emitter;
+use crate::rust_type::RustType::{self, Bool, F64, I64};
 
 impl Emitter<'_> {
     pub(super) fn expected(&mut self, expr: &Expr, target: RustType) -> Result<String> {
@@ -32,23 +33,7 @@ impl Emitter<'_> {
             },
             Expr::BooleanLiteral(b) => b.value.to_string(),
             Expr::StringLiteral(s) => format!("String::from({:?})", s.value.to_str()),
-            Expr::Name(n) => {
-                if !self.bound.contains(n.id.as_str()) {
-                    bail!(
-                        "{}: possibly unbound local or unsupported global {}",
-                        self.location(n.start()),
-                        n.id
-                    );
-                }
-                let local = &self.locals[n.id.as_str()];
-                let id = format!("v{}", local.slot);
-                let code = if local.ty == RustType::String {
-                    format!("{id}.clone()")
-                } else {
-                    id
-                };
-                return Ok((code, local.ty));
-            }
+            Expr::Name(name) => return self.read_local(name),
             Expr::Call(call) => return self.call(call),
             Expr::UnaryOp(unary) => {
                 if let Some(value) = signed_literal(expr) {
@@ -77,8 +62,8 @@ impl Emitter<'_> {
             }
             Expr::BoolOp(boolean) => {
                 let join = match boolean.op {
-                    ruff_python_ast::BoolOp::And => " && ",
-                    ruff_python_ast::BoolOp::Or => " || ",
+                    BoolOp::And => " && ",
+                    BoolOp::Or => " || ",
                 };
                 let values = boolean
                     .values
@@ -238,7 +223,7 @@ pub(super) fn signed_literal(expr: &Expr) -> Option<i64> {
     let Number::Int(i) = &n.value else {
         return None;
     };
-    if negative && *i == ruff_python_ast::Int::from(i64::MIN.unsigned_abs()) {
+    if negative && *i == Int::from(i64::MIN.unsigned_abs()) {
         return Some(i64::MIN);
     }
     i.as_i64()

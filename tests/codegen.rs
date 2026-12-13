@@ -1,8 +1,10 @@
-use indoc::indoc;
 use std::{
     fs,
     process::{Command, Output},
 };
+
+use indoc::indoc;
+use tempfile::TempDir;
 
 fn run(command: &mut Command) -> String {
     let result = command.output().unwrap();
@@ -14,7 +16,7 @@ fn run(command: &mut Command) -> String {
     String::from_utf8(result.stdout).unwrap()
 }
 
-fn emit(source: &str) -> (tempfile::TempDir, Output) {
+fn emit(source: &str) -> (TempDir, Output) {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("input.py"), source).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_ferropy"))

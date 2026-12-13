@@ -1,20 +1,17 @@
-use ferropy::db::TranspilerDb;
-use ruff_db::files::system_path_to_file;
+mod common;
+
+use ruff_db::files;
 use ruff_db::system::SystemPathBuf;
 use ruff_python_ast::PythonVersion;
 use ty_python_semantic::Db as _;
 
-fn fixture(name: &str) -> SystemPathBuf {
-    let path = std::fs::canonicalize(format!("tests/fixtures/{name}")).expect("fixture exists");
-
-    SystemPathBuf::from_path_buf(path).expect("fixture path is UTF-8")
-}
+use ferropy::db::TranspilerDb;
 
 fn diagnostics_for(name: &str) -> Vec<String> {
-    let path = fixture(name);
+    let path = common::fixture(name);
     let src_root = path.parent().unwrap().to_path_buf();
     let db = TranspilerDb::new(src_root, PythonVersion::PY312).unwrap();
-    let file = system_path_to_file(&db, &path).unwrap();
+    let file = files::system_path_to_file(&db, &path).unwrap();
 
     db.check_file(file)
         .iter()

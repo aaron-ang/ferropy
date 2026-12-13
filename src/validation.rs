@@ -1,9 +1,9 @@
 //! Check all typed values before the emitter writes its first statement.
 
-use ruff_db::{parsed::ParsedModuleRef, source::source_text, system::SystemPath};
+use ruff_db::{parsed::ParsedModuleRef, source, system::SystemPath};
 use ruff_python_ast::{
     AnyParameterRef, Comprehension, Expr, Stmt,
-    visitor::{Visitor, walk_expr, walk_stmt},
+    visitor::{self, Visitor},
 };
 use ruff_text_size::Ranged;
 use ty_python_semantic::{
@@ -12,9 +12,9 @@ use ty_python_semantic::{
 };
 
 use crate::{
-    analysis::builtin,
+    analysis,
     diagnostics::Report,
-    rust_type::{UnsupportedType, to_rust_type},
+    rust_type::{self, UnsupportedType},
 };
 
 pub(crate) fn validate(
@@ -27,7 +27,7 @@ pub(crate) fn validate(
     if parsed.has_invalid_syntax() {
         return report.check();
     }
-    let source = source_text(model.db(), model.file());
+    let source = source::source_text(model.db(), model.file());
     let mut validator = Validator {
         model,
         path,
@@ -50,7 +50,7 @@ struct Validator<'a, 'db> {
 impl Validator<'_, '_> {
     fn visit_iteration(&mut self, iter: &Expr, target: &Expr) {
         if let Expr::Call(call) = iter
-            && builtin(self.model, call, "range")
+            && analysis::builtin(self.model, call, "range")
         {
             self.visit_arguments(&call.arguments);
         } else {
@@ -63,7 +63,7 @@ impl Validator<'_, '_> {
         let db = self.model.db();
         let (code, reason) = match expr.inferred_type(self.model) {
             None => ("missing-type", "has no inferred type".to_owned()),
-            Some(ty) => match to_rust_type(db, &self.environment, ty) {
+            Some(ty) => match rust_type::to_rust_type(db, &self.environment, ty) {
                 Ok(_) => return,
                 Err(UnsupportedType::Dynamic) => (
                     "dynamic-type",
@@ -111,7 +111,7 @@ impl<'ast> Visitor<'ast> for Validator<'_, '_> {
             // Only discard the result type in these two statement contexts.
             Stmt::Expr(s)
                 if let Expr::Call(call) = s.value.as_ref()
-                    && builtin(self.model, call, "print") =>
+                    && analysis::builtin(self.model, call, "print") =>
             {
                 self.visit_arguments(&call.arguments);
                 return;
@@ -124,7 +124,7 @@ impl<'ast> Visitor<'ast> for Validator<'_, '_> {
             }
             _ => {}
         }
-        walk_stmt(self, stmt);
+        visitor::walk_stmt(self, stmt);
     }
 
     fn visit_comprehension(&mut self, comprehension: &'ast Comprehension) {
@@ -157,7 +157,7 @@ impl<'ast> Visitor<'ast> for Validator<'_, '_> {
             }
             self.visit_arguments(&call.arguments);
         } else {
-            walk_expr(self, expr);
+            visitor::walk_expr(self, expr);
         }
     }
 }

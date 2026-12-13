@@ -1,28 +1,29 @@
 //! Salsa database that ty needs before it can answer type questions.
 
+use std::path;
 use std::sync::Arc;
 
-use anyhow::Context;
+use anyhow::{Context, Result, anyhow};
 use ruff_db::Db as SourceDb;
 use ruff_db::diagnostic::Diagnostic;
 use ruff_db::files::{File, Files};
 use ruff_db::system::{OsSystem, System, SystemPathBuf};
 use ruff_db::vendored::VendoredFileSystem;
 use ruff_python_ast::PythonVersion;
+use salsa::Storage;
 use ty_module_resolver::{Db as ModuleResolverDb, FallibleStrategy, SearchPathSettings};
 use ty_python_core::platform::PythonPlatform;
 use ty_python_core::program::ProgramSettings;
 use ty_python_core::{Program, ProgramFile};
 use ty_python_semantic::dependency::DependencyMetadata;
 use ty_python_semantic::lint::{LintRegistry, RuleSelection};
-use ty_python_semantic::{
-    AnalysisSettings, PythonVersionSource, PythonVersionWithSource, default_lint_registry,
-};
+use ty_python_semantic::{AnalysisSettings, PythonVersionSource, PythonVersionWithSource};
 
+/// Salsa database for a source root and its Python type-checking settings.
 #[salsa::db]
 #[derive(Clone)]
 pub struct TranspilerDb {
-    storage: salsa::Storage<Self>,
+    storage: Storage<Self>,
     files: Files,
     system: OsSystem,
     vendored: VendoredFileSystem,
@@ -39,11 +40,9 @@ impl TranspilerDb {
     ///
     /// Returns an error if the absolute source root cannot be resolved as UTF-8
     /// or ty cannot configure its import search paths.
-    pub fn new(src_root: SystemPathBuf, python_version: PythonVersion) -> anyhow::Result<Self> {
-        let src_root =
-            SystemPathBuf::from_path_buf(std::path::absolute(src_root)?).map_err(|path| {
-                anyhow::anyhow!("Source root is not valid UTF-8: {}", path.display())
-            })?;
+    pub fn new(src_root: SystemPathBuf, python_version: PythonVersion) -> Result<Self> {
+        let src_root = SystemPathBuf::from_path_buf(path::absolute(src_root)?)
+            .map_err(|path| anyhow!("Source root is not valid UTF-8: {}", path.display()))?;
         let system = OsSystem::new(&src_root);
         let vendored = ty_vendored::file_system().clone();
         let search_paths = SearchPathSettings::new(vec![src_root])
@@ -61,11 +60,13 @@ impl TranspilerDb {
         };
 
         let db = Self {
-            storage: salsa::Storage::new(None),
+            storage: Storage::new(None),
             files: Files::default(),
             system,
             vendored,
-            rule_selection: Arc::new(RuleSelection::from_registry(default_lint_registry())),
+            rule_selection: Arc::new(RuleSelection::from_registry(
+                ty_python_semantic::default_lint_registry(),
+            )),
             analysis_settings: Arc::new(AnalysisSettings::default()),
             program_settings: Arc::new(program_settings),
         };
@@ -133,7 +134,7 @@ impl ty_python_semantic::Db for TranspilerDb {
     }
 
     fn lint_registry(&self) -> &LintRegistry {
-        default_lint_registry()
+        ty_python_semantic::default_lint_registry()
     }
 
     fn analysis_settings(&self, _file: File) -> &AnalysisSettings {
