@@ -1808,14 +1808,21 @@ fn build_and_run_commands() {
     assert_eq!(Command::new(binary).output().unwrap().stdout, b"42\n");
 }
 
-// A package directory runs as its `__main__.py`, and its binary is named
-// after the directory.
+// A package directory runs as its `__main__.py`, which imports the modules
+// beside it as `python app/` does, and its binary is named after the
+// directory.
 #[test]
 fn package_directory_builds_its_main_module() {
+    const MAIN: &str = "import helper\n\nprint(helper.double(21), __name__)\n";
     let dir = support::test_dir();
     fs::create_dir_all(dir.join("app")).unwrap();
     fs::create_dir(dir.join("bin")).unwrap();
-    fs::write(dir.join("app/__main__.py"), "print(5)\n").unwrap();
+    fs::write(dir.join("app/__main__.py"), MAIN).unwrap();
+    fs::write(
+        dir.join("app/helper.py"),
+        "def double(n: int) -> int:\n    return n * 2\n",
+    )
+    .unwrap();
     support::lock(&dir.join("app"), "app");
 
     let output = ferropy(&dir, "build").arg("app").output().unwrap();
@@ -1825,13 +1832,22 @@ fn package_directory_builds_its_main_module() {
         "{error}"
     );
 
-    let output = ferropy(&dir.join("bin"), "build")
-        .arg("../app/")
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
     let binary = dir.join(format!("bin/app{}", env::consts::EXE_SUFFIX));
-    assert_eq!(Command::new(binary).output().unwrap().stdout, b"5\n");
+    for version in PYTHONS {
+        let output = ferropy(&dir.join("bin"), "build")
+            .args(["--python-version", version, "../app/"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let python = Command::new(format!("python{version}"))
+            .arg(dir.join("app"))
+            .output()
+            .unwrap();
+        let native = Command::new(&binary).output().unwrap();
+        assert!(python.status.success() && native.status.success());
+        assert_eq!(native.stdout, b"42 __main__\n", "{version}");
+        assert_eq!(native.stdout, python.stdout, "{version}");
+    }
     assert!(dir.join("app/.ferropy/app/src/main.rs").exists());
 
     // The entry is the input too.
@@ -1842,6 +1858,6 @@ fn package_directory_builds_its_main_module() {
     assert!(!output.status.success(), "{output:?}");
     assert_eq!(
         fs::read(dir.join("app/__main__.py")).unwrap(),
-        b"print(5)\n"
+        MAIN.as_bytes()
     );
 }
