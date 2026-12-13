@@ -465,10 +465,10 @@ fn rejects_unsupported_code_before_writing_output() {
     );
     reject(
         indoc! {"
-            def f(x: int = 1) -> int:
-                return x
+            def f(x: list[int] = []) -> int:
+                return len(x)
         "},
-        "default",
+        "literal constant defaults",
     );
     reject("print(1, end='')\n", "keyword");
     reject(
@@ -1074,8 +1074,6 @@ fn rejects_unsupported_collections() {
     reject("for c in 'ab':\n    print(c)\n", "iterating over strings");
     reject("s = {1}\nprint(s)\n", "unsupported-type");
     reject("xs = [1]\nxs.sort()\n", "unsupported method");
-    reject("d = {'a': 1}\nprint(d.get('a'))\n", "unsupported-type");
-    reject("x = 1\nx = [1]\nprint(x)\n", "changing type");
     // `or` returns an operand, which only a `bool` can represent here.
     reject(
         "xs = [0, 5]\nx = xs[0] or xs[1]\nprint(x)\n",
@@ -1221,5 +1219,172 @@ fn self_containing_comparison_raises_recursion_error() {
             print(a == b)
         "},
         "RecursionError",
+    );
+}
+
+#[test]
+fn optional_reads_narrow_to_the_checked_type() {
+    compare(
+        "optional_narrowing",
+        indoc! {"
+            from typing import Optional
+
+
+            def find(xs: list[int], target: int) -> int | None:
+                for i in range(len(xs)):
+                    if xs[i] == target:
+                        return i
+                return None
+
+
+            def first(xs: list[str]) -> Optional[str]:
+                if len(xs) > 0:
+                    return xs[0]
+
+
+            r = find([4, 5, 6], 5)
+            print(r, find([1], 9), first([]), first(['a']))
+            if r is not None:
+                print(r + 1)
+            if r:
+                print('truthy', r)
+            z = find([0], 0)
+            if not z:
+                print('falsy', z, z is None, z == 0, z != None)
+            d = {'a': 1}
+            v = d.get('a')
+            print(v, d.get('b'), v == 1, d.get('b') is None)
+            items: list[int | None] = [1, None, True]
+            for item in items:
+                if item is not None:
+                    print(item, repr(item))
+                else:
+                    print('none', repr(item))
+            if items[0] is not None:
+                print(items[0] + 1)
+            n: int | None = None
+            while n is None or n < 3:
+                if n is None:
+                    n = 0
+                else:
+                    n = n + 1
+            print(n)
+        "},
+        indoc! {"
+            1 None None a
+            2
+            truthy 1
+            falsy 0 False True True
+            1 None True True
+            1 1
+            none None
+            True True
+            2
+            3
+        "},
+    );
+}
+
+#[test]
+fn unions_test_and_print_their_runtime_value() {
+    compare(
+        "union_values",
+        indoc! {"
+            from typing import Union
+
+
+            def label(x: Union[int, str]) -> str:
+                if isinstance(x, int):
+                    return 'int ' + repr(x + 1)
+                return 'str ' + x
+
+
+            def pick(flag: bool) -> int | str | None:
+                if flag:
+                    return 'yes'
+
+
+            x = 1
+            print(x, isinstance(x, (int, float)), isinstance(x, bool))
+            x = 'a'
+            print(x, isinstance(x, str), isinstance(x, (int, float)))
+            print(label(3), label('b'), label(True), pick(True), pick(False))
+            y: int | str | None = None
+            print(y is None, y == None, repr(y))
+            y = 0
+            print(y is None, y == 0, not y, repr(y))
+            y = '0'
+            print(y == '0', repr(y), [y] == ['0'])
+            print(isinstance(pick(True), str), isinstance(pick(False), str))
+        "},
+        indoc! {"
+            1 True False
+            a True False
+            int 4 str b int 2 yes None
+            True True None
+            False True True 0
+            True '0' True
+            True False
+        "},
+    );
+}
+
+#[test]
+fn calls_fill_in_literal_defaults() {
+    compare(
+        "literal_defaults",
+        indoc! {"
+            def greet(name: str | None = None, times: int = 2, loud: bool = False) -> str:
+                if name is None:
+                    name = 'world'
+                if loud or times > 2:
+                    return name + '!'
+                return name
+
+
+            def scale(x: float = -1.5, y: complex = 2j) -> complex:
+                return x * y
+
+
+            print(greet(), greet('ann'), greet('bo', 3), greet(None, 1, True))
+            print(scale(), scale(2), scale(1, 1j))
+        "},
+        indoc! {"
+            world ann bo! world!
+            (-0-3j) 4j 1j
+        "},
+    );
+}
+
+#[test]
+fn unions_cross_function_boundaries() {
+    compare(
+        "union_boundaries",
+        indoc! {"
+            def f(x: bool | None) -> bool | None:
+                return x
+
+
+            def g() -> int | str:
+                while True:
+                    return 1
+
+
+            def h(flag: bool) -> int | str | None:
+                if flag:
+                    return 1
+
+
+            d: dict[str, bool] = {'k': True}
+            flags: list[bool | None] = [None, False]
+            print(f(d.get('k')), f(d.get('z')), f(flags[1]), g(), h(False))
+            ys: list[int] | str = [1, 2]
+            ys = 'ab'
+            print('a' in ys)
+        "},
+        indoc! {"
+            True None False 1 None
+            True
+        "},
     );
 }

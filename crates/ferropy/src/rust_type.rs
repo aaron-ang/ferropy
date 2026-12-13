@@ -3,7 +3,7 @@
 use std::{error::Error, fmt};
 
 use ty_python_semantic::Db;
-use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type, UnionType};
+use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type};
 
 /// Rust representations supported by the emitter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,26 +28,13 @@ pub enum RustType {
     Tuple,
     /// Python `None`.
     None,
+    /// `X | None`, stored as an `Option` of the inner representation.
+    Optional(&'static RustType),
+    /// Any other union, stored as a tagged value.
+    Value,
 }
 
 impl RustType {
-    /// Return the type name used in generated source.
-    #[must_use]
-    pub fn as_rust(self) -> &'static str {
-        match self {
-            RustType::Bool => "bool",
-            RustType::Int => "PyInt",
-            RustType::F64 => "f64",
-            RustType::Complex => "Complex64",
-            RustType::Number => "PyNumber",
-            RustType::String => "String",
-            RustType::List => "PyList",
-            RustType::Dict => "PyDict",
-            RustType::Tuple => "PyTuple",
-            RustType::None => "()",
-        }
-    }
-
     /// Report whether the type is a Python number, including `bool`.
     #[must_use]
     pub fn is_numeric(self) -> bool {
@@ -55,6 +42,70 @@ impl RustType {
             self,
             RustType::Bool | RustType::Int | RustType::F64 | RustType::Complex | RustType::Number
         )
+    }
+
+    /// Report whether generated code can copy the value instead of cloning it.
+    #[must_use]
+    pub fn is_copy(self) -> bool {
+        match self {
+            RustType::Bool | RustType::F64 | RustType::Complex | RustType::None => true,
+            RustType::Optional(inner) => inner.is_copy(),
+            _ => false,
+        }
+    }
+
+    /// Return the representation of `self | None`.
+    #[must_use]
+    pub fn optional(self) -> RustType {
+        RustType::Optional(match self {
+            RustType::Bool => &RustType::Bool,
+            RustType::Int => &RustType::Int,
+            RustType::F64 => &RustType::F64,
+            RustType::Complex => &RustType::Complex,
+            RustType::Number => &RustType::Number,
+            RustType::String => &RustType::String,
+            RustType::List => &RustType::List,
+            RustType::Dict => &RustType::Dict,
+            RustType::Tuple => &RustType::Tuple,
+            // These already hold `None`.
+            RustType::None | RustType::Optional(_) | RustType::Value => return self,
+        })
+    }
+
+    /// Return the narrowest representation that holds values of both types.
+    ///
+    /// Numbers of different kinds join to a tagged number, so a `bool` stored
+    /// with an `int` keeps printing as `True`.
+    #[must_use]
+    pub fn join(self, other: RustType) -> RustType {
+        match (self, other) {
+            _ if self == other => self,
+            (RustType::None, other) | (other, RustType::None) => other.optional(),
+            (RustType::Optional(inner), other) | (other, RustType::Optional(inner)) => {
+                inner.join(other).optional()
+            }
+            _ if self.is_numeric() && other.is_numeric() => RustType::Number,
+            _ => RustType::Value,
+        }
+    }
+}
+
+impl fmt::Display for RustType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RustType::Bool => f.write_str("bool"),
+            RustType::Int => f.write_str("PyInt"),
+            RustType::F64 => f.write_str("f64"),
+            RustType::Complex => f.write_str("Complex64"),
+            RustType::Number => f.write_str("PyNumber"),
+            RustType::String => f.write_str("String"),
+            RustType::List => f.write_str("PyList"),
+            RustType::Dict => f.write_str("PyDict"),
+            RustType::Tuple => f.write_str("PyTuple"),
+            RustType::None => f.write_str("()"),
+            RustType::Optional(inner) => write!(f, "Option<{inner}>"),
+            RustType::Value => f.write_str("Value"),
+        }
     }
 }
 
@@ -118,32 +169,29 @@ pub fn to_rust_type<'db>(
     if ty.is_none(db) {
         return Ok(RustType::None);
     }
+    // A `float` annotation means `int | float` under the typing spec, so it
+    // joins to a tagged number and values keep their runtime kind.
+    if let Type::Union(union) = ty {
+        let mut joined = RustType::None;
+        for (i, &element) in union.elements(db).iter().enumerate() {
+            let element = to_rust_type(db, environment, element)
+                .map_err(|_| UnsupportedType::NotMapped(ty.display(db, environment).to_string()))?;
+            joined = if i == 0 {
+                element
+            } else {
+                joined.join(element)
+            };
+        }
+        return Ok(joined);
+    }
 
     let instance = |known_class: KnownClass| known_class.to_instance(db, environment);
-    // A `float` annotation means `int | float` under the typing spec. Map it to a tagged
-    // number so values keep their runtime kind across call boundaries.
-    let annotated_float = UnionType::from_two_elements(
-        db,
-        environment,
-        instance(KnownClass::Int),
-        instance(KnownClass::Float),
-    );
-
-    let annotated_complex = UnionType::from_two_elements(
-        db,
-        environment,
-        annotated_float,
-        instance(KnownClass::Complex),
-    );
-
-    // Checked in order: `bool` subclasses `int`, and the concrete classes must match
-    // before the `int | float | complex` union that numeric annotations widen to.
+    // Checked in order, because `bool` subclasses `int`.
     let targets = [
         (instance(KnownClass::Bool), RustType::Bool),
         (instance(KnownClass::Int), RustType::Int),
         (instance(KnownClass::Float), RustType::F64),
         (instance(KnownClass::Complex), RustType::Complex),
-        (annotated_complex, RustType::Number),
         (instance(KnownClass::Str), RustType::String),
         (instance(KnownClass::List), RustType::List),
         (instance(KnownClass::Dict), RustType::Dict),

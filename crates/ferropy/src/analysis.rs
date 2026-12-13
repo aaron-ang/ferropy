@@ -5,7 +5,7 @@ use std::fs;
 use anyhow::{Context, Result, anyhow};
 use ruff_db::files::{self, File};
 use ruff_db::system::{SystemPath, SystemPathBuf};
-use ruff_python_ast::{Expr, ExprCall, PythonVersion};
+use ruff_python_ast::{Expr, PythonVersion};
 use ruff_text_size::TextRange;
 use ty_python_semantic::{SemanticModel, types::ide_support};
 
@@ -44,14 +44,35 @@ pub(crate) fn open(
     Ok((db, file))
 }
 
-pub(crate) fn builtin(model: &SemanticModel, call: &ExprCall, expected: &str) -> bool {
-    let Expr::Name(name) = call.func.as_ref() else {
+// Report whether `expr` names the builtin `expected`, unshadowed.
+pub(crate) fn builtin(model: &SemanticModel, expr: &Expr, expected: &str) -> bool {
+    let Expr::Name(name) = expr else {
         return false;
     };
     name.id == expected
         && model
             .reaching_definitions(name)
             .is_some_and(|defs| defs.definitions().is_empty() && !defs.identifies_all_bindings())
+}
+
+// Builtin classes that `isinstance` accepts, with their runtime names.
+const CLASSES: [(&str, &str); 8] = [
+    ("bool", "Bool"),
+    ("int", "Int"),
+    ("float", "Float"),
+    ("complex", "Complex"),
+    ("str", "Str"),
+    ("list", "List"),
+    ("dict", "Dict"),
+    ("tuple", "Tuple"),
+];
+
+// Return the runtime name of the builtin class `expr` names, if supported.
+pub(crate) fn builtin_class(model: &SemanticModel, expr: &Expr) -> Option<&'static str> {
+    CLASSES
+        .iter()
+        .find(|(python, _)| builtin(model, expr, python))
+        .map(|(_, class)| *class)
 }
 
 // ty proves this code never runs for the checked release, for example after

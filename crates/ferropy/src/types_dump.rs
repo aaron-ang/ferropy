@@ -64,7 +64,7 @@ impl<'ast> Visitor<'ast> for ExpressionCollector<'_, '_> {
             Some(ty) => (
                 ty.display(db, self.environment).to_string(),
                 match rust_type::to_rust_type(db, self.environment, ty) {
-                    Ok(rust_type) => rust_type.as_rust().to_string(),
+                    Ok(rust_type) => rust_type.to_string(),
                     Err(reason) => format!("Err({reason:?})"),
                 },
             ),

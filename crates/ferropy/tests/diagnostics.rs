@@ -219,3 +219,28 @@ fn range_iterators_still_check_bounds_and_filters() {
         "{errors}"
     );
 }
+
+#[test]
+fn union_operands_need_narrowing() {
+    let errors = report(indoc! {"
+        def size(x: str | list[int]) -> int:
+            return len(x)
+
+        def show(x: str | list[str]) -> None:
+            print(x[0])
+
+        def has(xs: list[str] | str) -> bool:
+            return 'a' in xs
+
+        print(size('ab'), has('a'), isinstance(1, type(None)))
+        show('a')
+    "});
+    for expected in [
+        "2:16: unsupported-union: `x` has union type str | list[int] where it needs one type",
+        "5:11: unsupported-union: `x` has union type str | list[str] where it needs one type",
+        "8:19: unsupported-union: `xs` has union type list[str] | str where it needs one type",
+        "10:43: unsupported-class: `type(None)` is not a builtin class that isinstance supports",
+    ] {
+        assert!(errors.contains(expected), "{errors}");
+    }
+}

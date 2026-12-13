@@ -35,7 +35,7 @@ impl Emitter<'_> {
             );
         }
         if let Expr::Call(call) = stmt.iter.as_ref()
-            && analysis::builtin(&self.model, call, "range")
+            && analysis::builtin(&self.model, &call.func, "range")
         {
             return self.for_range(stmt, call);
         }
@@ -56,7 +56,7 @@ impl Emitter<'_> {
             _ => bail!(
                 "{}: unsupported iterable {}",
                 self.location(stmt.iter.start()),
-                ty.as_rust()
+                ty
             ),
         }
         self.line(&format!("for item in {iterable} {{"));
@@ -68,7 +68,7 @@ impl Emitter<'_> {
         if let Expr::Call(call) = iter
             && let Expr::Attribute(attr) = call.func.as_ref()
             && call.arguments.is_empty()
-            && self.ty(&attr.value)? == Dict
+            && self.ty(attr.value.as_ref())? == Dict
         {
             let view = match attr.attr.as_str() {
                 "keys" => "Keys",
