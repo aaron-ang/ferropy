@@ -4,29 +4,41 @@ use std::{fs, process::Command};
 
 use indoc::indoc;
 
+// A program's modules by path. The first one is the entry file.
+type Files<'a> = [(&'a str, &'a str)];
+
 // Report the diagnostics of a rejected program. `check` and a rejected build
 // print the same report and write no files. Should a build get past the gate,
 // it stays offline and builds into the tests' target directory.
-fn rejection(source: &str, args: &[&str]) -> String {
+fn rejection(files: &Files, args: &[&str]) -> String {
     let dir = support::tempdir();
-    fs::write(dir.path().join("input.py"), source).unwrap();
+    for (path, source) in files {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, source).unwrap();
+    }
+    let entries = || {
+        let mut entries: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        entries.sort();
+        entries
+    };
+    let written = entries();
     let [check, build] = ["check", "build"].map(|command| {
         let output = support::ferropy(dir.path())
             .arg(command)
             .args(args)
-            .arg("input.py")
+            .arg(files[0].0)
             .output()
             .unwrap();
         let error = String::from_utf8(output.stderr).unwrap();
         assert_eq!(output.status.code(), Some(1), "{command}: {error}");
         // An internal error also exits with status 1, but reports no rejection.
         assert!(!error.contains("internal error"), "{command}: {error}");
-        assert!(output.stdout.is_empty(), "{command}: {source}");
-        let files: Vec<_> = fs::read_dir(dir.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        assert_eq!(files, ["input.py"], "{command} wrote files");
+        assert!(output.stdout.is_empty(), "{command}: {files:?}");
+        assert_eq!(entries(), written, "{command} wrote files");
         error
     });
     assert_eq!(check, build);
@@ -34,7 +46,11 @@ fn rejection(source: &str, args: &[&str]) -> String {
 }
 
 fn report(source: &str) -> String {
-    rejection(source, &["--output-format", "concise"])
+    report_program(&[("input.py", source)])
+}
+
+fn report_program(files: &Files) -> String {
+    rejection(files, &["--output-format", "concise"])
 }
 
 // Reported positions and codes, without the messages.
@@ -46,7 +62,7 @@ fn positions(errors: &str) -> Vec<&str> {
 }
 
 fn full_report(source: &str) -> String {
-    rejection(source, &[])
+    rejection(&[("input.py", source)], &[])
 }
 
 #[test]
