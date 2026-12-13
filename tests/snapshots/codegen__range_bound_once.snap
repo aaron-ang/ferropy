@@ -1,0 +1,20 @@
+---
+source: tests/codegen.rs
+description: "def end() -> int:\n    print(9)\n    return 3\nfor i in range(end()):\n    print(i)\n"
+expression: rust
+---
+fn f0() -> i64 {
+    println!("{}", 9i64);
+    return 3i64;
+}
+fn main() {
+    let mut v0: i64;
+    {
+        let (mut cursor, stop) = (i128::from(0i64), i128::from(f0()));
+        while cursor < stop {
+            v0 = cursor as i64;
+            cursor += 1i128;
+            println!("{}", v0);
+        }
+    }
+}

@@ -1,0 +1,12 @@
+---
+source: tests/codegen.rs
+description: "def noisy() -> bool:\n    print(1)\n    return True\nprint(False and noisy())\n"
+expression: rust
+---
+fn f0() -> bool {
+    println!("{}", 1i64);
+    return true;
+}
+fn main() {
+    println!("{}", if false && f0() { "True" } else { "False" });
+}

@@ -1,0 +1,16 @@
+---
+source: tests/codegen.rs
+description: "def f(b: bool) -> int:\n    if b:\n        n = 1\n    n = 2\n    return n\nprint(f(False))\n"
+expression: rust
+---
+fn f0(v0: bool) -> i64 {
+    let mut v1: i64;
+    if v0 {
+        v1 = 1i64;
+    }
+    v1 = 2i64;
+    return v1;
+}
+fn main() {
+    println!("{}", f0(false));
+}

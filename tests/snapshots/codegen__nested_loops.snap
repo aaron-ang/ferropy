@@ -1,0 +1,29 @@
+---
+source: tests/codegen.rs
+description: "def noisy() -> bool:\n    print(42)\n    return True\nprint(True or noisy())\nfor i in range(2):\n    for j in range(1, 3):\n        print(i * 10 + j)\n"
+expression: rust
+---
+fn f0() -> bool {
+    println!("{}", 42i64);
+    return true;
+}
+fn main() {
+    let mut v0: i64;
+    let mut v1: i64;
+    println!("{}", if true || f0() { "True" } else { "False" });
+    {
+        let (mut cursor, stop) = (i128::from(0i64), i128::from(2i64));
+        while cursor < stop {
+            v0 = cursor as i64;
+            cursor += 1i128;
+            {
+                let (mut cursor, stop) = (i128::from(1i64), i128::from(3i64));
+                while cursor < stop {
+                    v1 = cursor as i64;
+                    cursor += 1i128;
+                    println!("{}", v0.checked_mul(10i64).expect("integer overflow").checked_add(v1).expect("integer overflow"));
+                }
+            }
+        }
+    }
+}

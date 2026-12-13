@@ -1,0 +1,17 @@
+---
+source: tests/codegen.rs
+description: "def pick(b: bool) -> str:\n    if b:\n        return 'a'\n    else:\n        x = 'b'\n    return x\nprint(pick(False))\n"
+expression: rust
+---
+fn f0(v0: bool) -> String {
+    let v1: String;
+    if v0 {
+        return String::from("a");
+    } else {
+        v1 = String::from("b");
+    }
+    return v1.clone();
+}
+fn main() {
+    println!("{}", f0(false));
+}

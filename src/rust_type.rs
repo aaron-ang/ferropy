@@ -12,6 +12,7 @@ pub enum RustType {
 }
 
 impl RustType {
+    #[must_use]
     pub fn as_rust(self) -> &'static str {
         match self {
             RustType::Bool => "bool",
@@ -31,6 +32,12 @@ pub enum UnsupportedType {
     NotMapped(String),
 }
 
+/// Map an inferred Python type to a supported Rust scalar.
+///
+/// # Errors
+///
+/// Returns [`UnsupportedType::Dynamic`] for a dynamic type or a union containing one.
+/// Returns [`UnsupportedType::NotMapped`] when no supported scalar matches.
 pub fn to_rust_type<'db>(
     db: &'db dyn Db,
     environment: &ProgramEnvironment<'db>,

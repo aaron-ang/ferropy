@@ -1,0 +1,11 @@
+---
+source: tests/codegen.rs
+description: "def print(x: int) -> int:\n    return x\nprint(1)\n"
+expression: rust
+---
+fn f0(v0: i64) -> i64 {
+    return v0;
+}
+fn main() {
+    f0(1i64);
+}

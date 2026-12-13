@@ -1,0 +1,13 @@
+---
+source: tests/codegen.rs
+description: "n = 3\nwhile n > 0:\n    n = n - 1\nprint(n)\n"
+expression: rust
+---
+fn main() {
+    let mut v0: i64;
+    v0 = 3i64;
+    while v0 > 0i64 {
+        v0 = v0.checked_sub(1i64).expect("integer overflow");
+    }
+    println!("{}", v0);
+}

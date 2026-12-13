@@ -1,0 +1,24 @@
+---
+source: tests/codegen.rs
+description: "for i in range(3, 1):\n    print(i)\nfor i in range(4, 0, -2):\n    print(i)\n"
+expression: rust
+---
+fn main() {
+    let mut v0: i64;
+    {
+        let (mut cursor, stop) = (i128::from(3i64), i128::from(1i64));
+        while cursor < stop {
+            v0 = cursor as i64;
+            cursor += 1i128;
+            println!("{}", v0);
+        }
+    }
+    {
+        let (mut cursor, stop) = (i128::from(4i64), i128::from(0i64));
+        while cursor > stop {
+            v0 = cursor as i64;
+            cursor += -2i128;
+            println!("{}", v0);
+        }
+    }
+}

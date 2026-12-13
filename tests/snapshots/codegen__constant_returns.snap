@@ -1,0 +1,19 @@
+---
+source: tests/codegen.rs
+description: "def f() -> int:\n    if True:\n        return g()\ndef g() -> int:\n    while True:\n        return 3\nprint(f())\n"
+expression: rust
+---
+fn f0() -> i64 {
+    {
+        return f1();
+    }
+}
+fn f1() -> i64 {
+    while true {
+        return 3i64;
+    }
+    unreachable!("ty ruled out implicit return")
+}
+fn main() {
+    println!("{}", f0());
+}
