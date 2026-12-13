@@ -3,14 +3,15 @@
 mod expr;
 mod loops;
 
-use crate::rust_type::{RustType, to_rust_type};
 use anyhow::{Result, anyhow, bail};
 use ruff_db::{parsed::parsed_module, source::source_text, system::SystemPath};
-use ruff_python_ast::{Expr, ExprCall, Stmt, StmtFunctionDef};
+use ruff_python_ast::{Expr, Stmt, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextSize};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use ty_python_semantic::{Db as _, HasType, SemanticModel};
+
+use crate::rust_type::{RustType, to_rust_type};
 
 /// Generate a standalone Rust program for a typed Python file.
 ///
@@ -21,6 +22,8 @@ use ty_python_semantic::{Db as _, HasType, SemanticModel};
 pub fn emit_rust(path: &SystemPath) -> Result<String> {
     let (db, file) = crate::analysis::open(path)?;
     let model = SemanticModel::new(&db, db.program_file(file));
+    let parsed = parsed_module(&db, model.python_file()).load(&db);
+    crate::validation::validate(&model, path, &parsed)?;
     let mut emitter = Emitter {
         model,
         path,
@@ -33,20 +36,6 @@ pub fn emit_rust(path: &SystemPath) -> Result<String> {
         indent: 0,
         loop_depth: 0,
     };
-    if let Some(error) = db.check_file(file).first() {
-        let offset = error
-            .primary_span()
-            .and_then(|s| s.range())
-            .unwrap_or_default()
-            .start();
-        bail!(
-            "{}: {}: {}",
-            emitter.location(offset),
-            error.id(),
-            error.headline_message()
-        );
-    }
-    let parsed = parsed_module(&db, emitter.model.python_file()).load(&db);
     let suite = parsed.suite();
     for stmt in suite {
         if let Stmt::FunctionDef(def) = stmt {
@@ -136,16 +125,6 @@ impl Emitter<'_> {
         self.output.push_str(&"    ".repeat(self.indent));
         self.output.push_str(text);
         self.output.push('\n');
-    }
-
-    fn builtin(&self, call: &ExprCall, expected: &str) -> bool {
-        let Expr::Name(name) = call.func.as_ref() else {
-            return false;
-        };
-        name.id == expected
-            && self.model.reaching_definitions(name).is_some_and(|defs| {
-                defs.definitions().is_empty() && !defs.identifies_all_bindings()
-            })
     }
 
     fn ty(&self, expr: &Expr) -> Result<RustType> {
@@ -392,7 +371,7 @@ impl Emitter<'_> {
                 if !call.arguments.keywords.is_empty() {
                     bail!("{}: keyword arguments", self.location(stmt.start()))
                 }
-                if self.builtin(call, "print") {
+                if crate::analysis::builtin(&self.model, call, "print") {
                     let [arg] = call.arguments.args.as_ref() else {
                         bail!(
                             "{}: expected one print argument",
