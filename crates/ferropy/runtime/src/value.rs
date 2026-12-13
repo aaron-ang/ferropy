@@ -146,6 +146,7 @@ impl Value {
     ///
     /// # Errors
     /// Raises a type error for any other kind.
+    #[inline]
     pub fn number(self) -> Result<PyNumber> {
         match self {
             Self::Bool(b) => Ok(PyNumber::Bool(b)),
