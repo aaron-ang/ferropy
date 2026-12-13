@@ -4,8 +4,8 @@ use std::{collections::HashSet, ptr};
 
 use ruff_db::{parsed::ParsedModuleRef, source};
 use ruff_python_ast::{
-    CmpOp, Comprehension, Decorator, ExceptHandler, Expr, ExprList, ExprTuple, Keyword, Stmt,
-    StmtFunctionDef, UnaryOp,
+    Alias, CmpOp, Comprehension, Decorator, ExceptHandler, Expr, ExprList, ExprTuple, Keyword,
+    Stmt, StmtFunctionDef, UnaryOp,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextLen, TextRange};
@@ -17,19 +17,34 @@ use ty_python_semantic::{
 use crate::{
     analysis,
     diagnostics::Report,
+    program::{Module, Program, Source},
     rust_type::{self, RustType, UnsupportedType},
     syntax::{self, Unsupported},
 };
 
-pub(crate) fn validate(model: &SemanticModel, parsed: &ParsedModuleRef) -> Result<(), Report> {
+/// Check every module of a program and its import cycles, and collect the
+/// findings in one report.
+pub(crate) fn validate(program: &Program) -> Result<(), Report> {
+    let mut report = Report::default();
+    for module in 0..program.modules.len() {
+        report.extend(validate_module(program, module));
+    }
+    program.check_cycles(&mut report);
+    report.check()
+}
+
+fn validate_module(program: &Program, module: usize) -> Report {
+    let Module { model, parsed, .. } = &program.modules[module];
     let report = Report::from_ty(model);
     // Inference on parser recovery nodes can produce misleading secondary errors.
     if parsed.has_invalid_syntax() {
-        return report.check();
+        return report;
     }
     let source = source::source_text(model.db(), model.file());
     let ty_errors = report.ranges(model.file()).collect();
     let mut validator = Validator {
+        program,
+        module,
         model,
         parsed,
         source: source.as_str(),
@@ -42,10 +57,12 @@ pub(crate) fn validate(model: &SemanticModel, parsed: &ParsedModuleRef) -> Resul
         ty_errors,
     };
     validator.visit_body(parsed.suite());
-    validator.report.check()
+    validator.report
 }
 
 struct Validator<'a, 'db> {
+    program: &'a Program<'db>,
+    module: usize,
     model: &'a SemanticModel<'db>,
     parsed: &'a ParsedModuleRef,
     source: &'a str,
@@ -320,6 +337,53 @@ impl<'a> Validator<'a, '_> {
         }
     }
 
+    // Report an import the program cannot include, and whether it was
+    // rejected. Imports run only at the top level, so the order modules
+    // initialize in is known before the program runs.
+    fn import(&mut self, stmt: &Stmt, name: Option<&str>, level: u32, range: TextRange) -> bool {
+        let top_level = self.parsed.suite().iter().any(|top| ptr::eq(top, stmt));
+        let unsupported = match self.program.source(self.module, name, level) {
+            Source::Inert => return false,
+            Source::Unresolved => return true,
+            _ if !top_level => {
+                Unsupported::new("`import` statement inside a function or block", false)
+            }
+            Source::FirstParty => Unsupported::new("importing another module of the program", true),
+            Source::Entry => Unsupported::new("importing the entry module", false),
+            Source::External(name) => Unsupported::new(
+                format!("importing `{name}` from outside the source root"),
+                true,
+            ),
+        };
+        self.unsupported(range, &unsupported);
+        true
+    }
+
+    // A name that `from` imports from a first-party module becomes a value of
+    // the importing module, unless it is a function or a module. ty reports a
+    // name the module lacks.
+    fn check_imported(&mut self, alias: &Alias) {
+        let db = self.model.db();
+        let Some(ty) = alias.inferred_type(self.model) else {
+            return;
+        };
+        if matches!(
+            ty,
+            Type::ModuleLiteral(_) | Type::FunctionLiteral(_) | Type::Dynamic(_)
+        ) || rust_type::to_rust_type(db, &self.environment, ty).is_ok()
+        {
+            return;
+        }
+        let reason = format!("has type {}", ty.display(db, &self.environment));
+        let message = format!("`{}` {reason}", alias.name);
+        self.report.add(
+            self.model.file(),
+            alias.range(),
+            "unsupported-type",
+            message,
+        );
+    }
+
     // Check code whose names have no usable types, such as a class body,
     // for syntax only.
     fn untyped(&mut self, visit: impl FnOnce(&mut Self)) {
@@ -467,17 +531,31 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 }
                 self.visit_target(&s.target, s.value.as_deref());
             }
-            // Imported names have the types of an unsupported module.
+            // Names a rejected import binds have the types of a module the
+            // program does not include.
             Stmt::Import(import) => {
                 for alias in &import.names {
-                    let name = alias.asname.as_ref().unwrap_or(&alias.name);
-                    self.tainted.insert(name.range());
+                    if self.import(stmt, Some(&alias.name), 0, alias.range()) {
+                        let name = alias.asname.as_ref().unwrap_or(&alias.name);
+                        self.tainted.insert(name.range());
+                    }
                 }
             }
             Stmt::ImportFrom(import) => {
-                for alias in &import.names {
-                    let name = alias.asname.as_ref().unwrap_or(&alias.name);
-                    self.tainted.insert(name.range());
+                let range = import.module.as_ref().map_or(stmt.range(), Ranged::range);
+                if self.import(stmt, import.module.as_deref(), import.level, range) {
+                    for alias in &import.names {
+                        let name = alias.asname.as_ref().unwrap_or(&alias.name);
+                        self.tainted.insert(name.range());
+                    }
+                } else if matches!(
+                    self.program
+                        .source(self.module, import.module.as_deref(), import.level),
+                    Source::FirstParty
+                ) {
+                    for alias in &import.names {
+                        self.check_imported(alias);
+                    }
                 }
             }
             // A class and the exceptions it raises have no types to check
@@ -550,6 +628,21 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             && ctx.is_store()
         {
             visitor::walk_expr(self, expr);
+            return;
+        }
+        // A first-party module's attribute is a value of that module. Only
+        // the module's own code assigns it, which keeps ty's narrowing of
+        // module state sound.
+        if let Expr::Attribute(attr) = expr
+            && self.program.module_of(self.module, &attr.value).is_some()
+        {
+            if attr.ctx.is_load() {
+                self.check_type(expr);
+            } else {
+                let unsupported =
+                    Unsupported::new("assigning to another module's attribute", false);
+                self.unsupported(expr.range(), &unsupported);
+            }
             return;
         }
         // An unsupported construct is reported instead of its type.

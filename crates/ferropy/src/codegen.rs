@@ -24,6 +24,7 @@ use ty_python_semantic::{Db as _, HasType, SemanticModel};
 use self::scope::Local;
 use crate::db::TranspilerDb;
 use crate::diagnostics::{self, OutputFormat, Report};
+use crate::program::Program;
 use crate::rust_type::{self, RustType};
 use crate::{analysis, syntax, validation};
 
@@ -46,15 +47,17 @@ pub fn emit_rust(
     format: OutputFormat,
 ) -> Result<String> {
     let (db, file) = analysis::open(path, python, analysis::Purpose::Emit)?;
+    let program = Program::load(&db, file, path);
+    validation::validate(&program).map_err(|report| report.render(&db, file, path, format))?;
+    // The gate rejects imports of other modules, so the entry module is the
+    // whole program.
     let model = SemanticModel::new(&db, db.program_file(file));
     let parsed = parsed::parsed_module(&db, model.python_file()).load(&db);
-    validation::validate(&model, &parsed)
-        .map_err(|report| report.render(&db, file, path, format))?;
     // Rejections that depend on emitter state are reported like the gate's.
     // Any other emitter error means the gate missed a construct. ty's
     // warnings, which the gate let through, are shown with the rejections.
-    let mut report = Report::from_ty(&model);
-    let (code, rejected) = emit(model, path, &parsed, &db)
+    let mut report = Report::from_ty_all(program.modules.iter().map(|module| &module.model));
+    let (code, rejected) = emit(model, &program.modules[0].path, &parsed, &db)
         .context("internal error: the strict gate accepted a program that the emitter rejects")?;
     if rejected.is_empty() {
         return Ok(code);

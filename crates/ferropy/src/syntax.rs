@@ -38,22 +38,13 @@ pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
         Stmt::Raise(_) => unsupported("`raise` statement", PLANNED),
         Stmt::With(_) => unsupported("`with` statement", PLANNED),
         Stmt::Delete(_) => unsupported("`del` statement", PLANNED),
-        Stmt::Global(_) => unsupported("`global` statement", PLANNED),
+        Stmt::Global(_) => unsupported("`global` statement", UNPLANNED),
         Stmt::Nonlocal(_) => unsupported("`nonlocal` statement", UNPLANNED),
         Stmt::Assert(_) => unsupported("`assert` statement", UNPLANNED),
         Stmt::Match(_) => unsupported("`match` statement", UNPLANNED),
         Stmt::TypeAlias(_) => unsupported("`type` alias", UNPLANNED),
-        Stmt::Import(import) if import.names.iter().any(|a| a.name.as_str() != "typing") => {
-            unsupported("`import` statement", PLANNED)
-        }
-        Stmt::ImportFrom(import)
-            if import.level != 0
-                || import
-                    .module
-                    .as_ref()
-                    .is_none_or(|m| m.as_str() != "typing") =>
-        {
-            unsupported("`from` import", PLANNED)
+        Stmt::ImportFrom(import) if import.names.iter().any(|alias| &alias.name == "*") => {
+            unsupported("`import *`", UNPLANNED)
         }
         Stmt::Expr(s) if !s.value.is_call_expr() => {
             let construct = if s.value.is_string_literal_expr() {
