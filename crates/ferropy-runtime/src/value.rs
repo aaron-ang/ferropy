@@ -3,7 +3,8 @@
 use std::array;
 
 use crate::{
-    Complex64, PyDict, PyInt, PyList, PyNumber, PyTuple, Python, Result, RuntimeError, strings,
+    Complex64, PyDict, PyInt, PyList, PyNumber, PyTuple, Python, Result, RuntimeError, compare,
+    strings,
 };
 
 /// A Python value whose kind is checked when it leaves a container.
@@ -191,6 +192,17 @@ impl Value {
         }
     }
 
+    /// Compare with another value, as Python's `==` does. Numbers compare
+    /// across kinds, containers compare by contents, and an element matches
+    /// itself before `==` is tried.
+    ///
+    /// # Errors
+    /// Raises `RecursionError` for two distinct containers that contain
+    /// themselves.
+    pub fn equals(&self, other: &Self) -> Result<bool> {
+        compare::equal(self, other)
+    }
+
     /// Format the value as Python's `repr` does.
     ///
     /// # Errors
@@ -289,19 +301,17 @@ pub(crate) fn write_sequence<'a>(
     Ok(count)
 }
 
-/// Python `==`: numbers compare across kinds and containers compare by contents.
-impl PartialEq for Value {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::None, Self::None) => true,
-            (Self::Str(a), Self::Str(b)) => a == b,
-            (Self::List(a), Self::List(b)) => a == b,
-            (Self::Dict(a), Self::Dict(b)) => a == b,
-            (Self::Tuple(a), Self::Tuple(b)) => a == b,
-            _ => match (self.as_number(), other.as_number()) {
-                (Some(a), Some(b)) => a == b,
-                _ => false,
-            },
+// Free values whose containers may nest deeply, using a work list instead of
+// recursion, as `CPython`'s trashcan does. Each container's `Drop` moves the
+// children of its last handle here, so dropping the emptied container does
+// not recurse.
+pub(crate) fn release(mut pending: Vec<Value>) {
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::List(mut list) => list.take_unique(&mut pending),
+            Value::Dict(mut dict) => dict.take_unique(&mut pending),
+            Value::Tuple(mut tuple) => tuple.take_unique(&mut pending),
+            _ => {}
         }
     }
 }

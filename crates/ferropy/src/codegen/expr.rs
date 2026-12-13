@@ -49,6 +49,53 @@ pub(super) fn unbox(code: &str, ty: RustType) -> Value {
     (format!("{code}.{method}()?"), ty)
 }
 
+// Report whether `CPython` folds `expr` into a constant at compile time.
+fn folds(expr: &Expr) -> bool {
+    match expr {
+        Expr::NumberLiteral(_) | Expr::BooleanLiteral(_) => true,
+        Expr::UnaryOp(unary) => {
+            matches!(unary.op, UnaryOp::UAdd | UnaryOp::USub) && folds(&unary.operand)
+        }
+        Expr::BinOp(binary) => folds(&binary.left) && folds(&binary.right),
+        _ => false,
+    }
+}
+
+// Report whether a folded expression can produce NaN, which only float
+// arithmetic does. A NaN constant needs its own identity.
+fn may_be_nan(expr: &Expr) -> bool {
+    fn inexact(expr: &Expr) -> bool {
+        match expr {
+            Expr::NumberLiteral(n) => !matches!(n.value, Number::Int(_)),
+            Expr::UnaryOp(unary) => inexact(&unary.operand),
+            Expr::BinOp(binary) => inexact(&binary.left) || inexact(&binary.right),
+            _ => false,
+        }
+    }
+    match expr {
+        Expr::UnaryOp(unary) => may_be_nan(&unary.operand),
+        Expr::BinOp(_) => inexact(expr),
+        _ => false,
+    }
+}
+
+fn literal(number: &Number) -> Value {
+    match number {
+        Number::Int(i) => (
+            i.as_i64().map_or_else(
+                || format!(r#""{i}".parse::<PyInt>()?"#),
+                |v| format!("PyInt::from({v}i64)"),
+            ),
+            RustType::Int,
+        ),
+        Number::Float(f) => (float(*f), F64),
+        Number::Complex { real, imag } => (
+            format!("Complex64::new({}, {})", float(*real), float(*imag)),
+            Complex,
+        ),
+    }
+}
+
 fn float(n: f64) -> String {
     if n.is_infinite() {
         "f64::INFINITY".into()
@@ -136,24 +183,12 @@ impl Emitter<'_> {
     }
 
     pub(super) fn expr(&mut self, expr: &Expr) -> Result<Value> {
+        if !self.folding && matches!(expr, Expr::UnaryOp(_) | Expr::BinOp(_)) && folds(expr) {
+            return self.constant(expr);
+        }
         let inferred = self.ty(expr)?;
         let code = match expr {
-            Expr::NumberLiteral(n) => {
-                return Ok(match &n.value {
-                    Number::Int(i) => (
-                        i.as_i64().map_or_else(
-                            || format!(r#""{i}".parse::<PyInt>()?"#),
-                            |v| format!("PyInt::from({v}i64)"),
-                        ),
-                        RustType::Int,
-                    ),
-                    Number::Float(f) => (float(*f), F64),
-                    Number::Complex { real, imag } => (
-                        format!("Complex64::new({}, {})", float(*real), float(*imag)),
-                        Complex,
-                    ),
-                });
-            }
+            Expr::NumberLiteral(n) => return Ok(literal(&n.value)),
             Expr::BooleanLiteral(b) => b.value.to_string(),
             Expr::StringLiteral(s) => format!("String::from({:?})", s.value.to_str()),
             Expr::NoneLiteral(_) => "()".into(),
@@ -194,7 +229,8 @@ impl Emitter<'_> {
                     (UnaryOp::Not, Bool) => (format!("(!{value})"), Bool),
                     (UnaryOp::Not, RustType::Number) => (format!("(!{value}.truth())"), Bool),
                     (UnaryOp::UAdd, RustType::Int | F64 | Complex) => (value, ty),
-                    (UnaryOp::USub, RustType::Int | F64 | Complex) => (format!("(-{value})"), ty),
+                    (UnaryOp::USub, RustType::Int) => (format!("(-{value})"), ty),
+                    (UnaryOp::USub, F64 | Complex) => (self.fresh(&format!("-{value}")), ty),
                     (UnaryOp::UAdd | UnaryOp::USub, Bool | RustType::Number) => {
                         let method = if unary.op == UnaryOp::UAdd {
                             "positive"
@@ -235,6 +271,24 @@ impl Emitter<'_> {
             _ => bail!("{}: unsupported expression", self.location(expr.start())),
         };
         Ok((code, inferred))
+    }
+
+    // `CPython` evaluates a folded expression once at compile time, so every
+    // evaluation of its site yields the same object.
+    fn constant(&mut self, expr: &Expr) -> Result<Value> {
+        self.folding = true;
+        let result = self.expr(expr);
+        self.folding = false;
+        let (code, ty) = result?;
+        Ok(if may_be_nan(expr) {
+            let site = expr.start().to_u32();
+            (
+                format!("rt::constant({}, {site})", stmt::ungroup(&code)),
+                ty,
+            )
+        } else {
+            (code, ty)
+        })
     }
 
     // Python evaluates each key before its value.
@@ -298,6 +352,14 @@ impl Emitter<'_> {
         let ordering = !matches!(op, CmpOp::Eq | CmpOp::NotEq);
         let (a, l) = self.borrowed(left)?;
         let (b, r) = self.borrowed(right)?;
+        if l == r && !ordering && matches!(l, List | Dict | Tuple) {
+            let test = format!("{a}.equals(&{b})?");
+            return Ok(if *op == CmpOp::Eq {
+                test
+            } else {
+                format!("(!{test})")
+            });
+        }
         let op = op.as_str();
         if l == r && !(ordering && matches!(l, List | Dict | Tuple | RustType::None)) {
             return Ok(format!("({a} {op} {b})"));
@@ -459,6 +521,16 @@ impl Emitter<'_> {
         Ok(result)
     }
 
+    // Mark a native float or complex result as a new object, as `CPython`
+    // allocates one, unless the expression is a folded constant.
+    fn fresh(&self, code: &str) -> String {
+        if self.folding {
+            format!("({code})")
+        } else {
+            format!("rt::fresh({code})")
+        }
+    }
+
     pub(super) fn binary(
         &self,
         expr: &Expr,
@@ -484,7 +556,12 @@ impl Emitter<'_> {
             return Ok((format!("rt::complex::multiply({a}, {b}, PYTHON)"), Complex));
         }
         if l == r && matches!(l, RustType::Int | F64 | Complex) && matches!(op, Add | Sub | Mult) {
-            return Ok((format!("({a} {} {b})", op.as_str()), l));
+            let code = format!("{a} {} {b}", op.as_str());
+            return Ok(if l == RustType::Int {
+                (format!("({code})"), l)
+            } else {
+                (self.fresh(&code), l)
+            });
         }
         if l == RustType::Int && r == l {
             return Ok(match op {

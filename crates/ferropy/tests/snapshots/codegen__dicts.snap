@@ -60,7 +60,7 @@ fn run() -> rt::Result<()> {
         v2 = item.string()?;
         println!("{}", v2);
     }
-    println!("{}", PyNumber::from(v1 == PyDict::from_pairs(vec![(Value::from(String::from("y")), Value::from(PyInt::from(2i64))), (Value::from(String::from("x")), Value::from(PyInt::from(1i64)))])?));
+    println!("{}", PyNumber::from(v1.equals(&PyDict::from_pairs(vec![(Value::from(String::from("y")), Value::from(PyInt::from(2i64))), (Value::from(String::from("x")), Value::from(PyInt::from(1i64)))])?)?));
     {
         let p0 = rt::strings::split(&String::from("a b\u{1c}c"), None)?;
         let p1 = rt::strings::split(&String::from("a,b,,c"), Some(&String::from(",")))?;

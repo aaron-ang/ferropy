@@ -1,12 +1,16 @@
 //! Python lists as shared, mutable handles.
 
-use std::{cell::RefCell, iter::FusedIterator, rc::Rc};
+use std::{
+    cell::{Ref, RefCell},
+    iter::FusedIterator,
+    rc::Rc,
+};
 
 use num_bigint::BigInt;
 
 use crate::{
-    PyInt, Result, RuntimeError, Value,
-    value::{position, write_once, write_sequence},
+    PyInt, Result, RuntimeError, Value, compare,
+    value::{self, position, write_once, write_sequence},
 };
 
 /// A Python `list`. Cloning the handle aliases the same list, as Python names do.
@@ -75,12 +79,48 @@ impl PyList {
         Ok(values.remove(i))
     }
 
-    /// Report whether an element equals `value`, as Python's `in` does.
+    /// Report whether an element is `value` or equals it, as Python's `in` does.
     ///
     /// # Errors
-    /// Never fails. The result type matches the other containers.
+    /// Raises `RecursionError` when comparing containers that contain themselves.
     pub fn contains(&self, value: &Value) -> Result<bool> {
-        Ok(self.0.borrow().iter().any(|item| item == value))
+        for item in self.snapshot() {
+            if compare::matches(&item, value)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Compare with another list, as Python's `==` does.
+    ///
+    /// # Errors
+    /// Raises `RecursionError` when comparing lists that contain themselves.
+    pub fn equals(&self, other: &Self) -> Result<bool> {
+        compare::equal(&self.clone().into(), &other.clone().into())
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.borrow().len()
+    }
+
+    pub(crate) fn items(&self) -> Ref<'_, Vec<Value>> {
+        self.0.borrow()
+    }
+
+    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(crate) fn id(&self) -> *const () {
+        Rc::as_ptr(&self.0).cast()
+    }
+
+    // Move the elements out when this is the last handle.
+    pub(crate) fn take_unique(&mut self, out: &mut Vec<Value>) {
+        if let Some(values) = Rc::get_mut(&mut self.0) {
+            out.append(values.get_mut());
+        }
     }
 
     pub(crate) fn snapshot(&self) -> Vec<Value> {
@@ -98,24 +138,20 @@ impl PyList {
     }
 
     pub(crate) fn write_repr(&self, out: &mut String, active: &mut Vec<*const ()>) -> Result<()> {
-        write_once(
-            out,
-            active,
-            Rc::as_ptr(&self.0).cast(),
-            "[...]",
-            |out, active| {
-                out.push('[');
-                write_sequence(out, active, self.0.borrow().iter())?;
-                out.push(']');
-                Ok(())
-            },
-        )
+        write_once(out, active, self.id(), "[...]", |out, active| {
+            out.push('[');
+            write_sequence(out, active, self.0.borrow().iter())?;
+            out.push(']');
+            Ok(())
+        })
     }
 }
 
-impl PartialEq for PyList {
-    fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0) || *self.0.borrow() == *other.0.borrow()
+impl Drop for PyList {
+    fn drop(&mut self) {
+        let mut values = Vec::new();
+        self.take_unique(&mut values);
+        value::release(values);
     }
 }
 

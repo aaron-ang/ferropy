@@ -1,7 +1,14 @@
-use ferropy_runtime::{Complex64, PyDict, PyInt, PyList, PyNumber, PyTuple, Python, Value, View};
+use ferropy_runtime::{
+    Complex64, PyDict, PyInt, PyList, PyNumber, PyTuple, Python, Value, View, constant, fresh,
+};
 
 fn int(n: i64) -> Value {
     Value::Int(n.into())
+}
+
+// Format values for comparison, since `==` on values needs a Python release.
+fn repr<const N: usize>(values: [Value; N]) -> [String; N] {
+    values.map(|value| value.repr().unwrap())
 }
 
 fn class(error: &ferropy_runtime::RuntimeError) -> String {
@@ -48,12 +55,14 @@ fn lists_alias_and_report_index_errors() {
     alias.append(int(3));
     alias.set(&(-1).into(), int(4)).unwrap();
     assert_eq!(list.to_str().unwrap(), "[1, 2, 4]");
-    assert_eq!(list.get(&(-3).into()).unwrap(), int(1));
+    assert_eq!(list.get(&(-3).into()).unwrap().repr().unwrap(), "1");
     for index in [3, -4, i64::MAX, i64::MIN] {
         assert_eq!(class(&list.get(&index.into()).unwrap_err()), "IndexError");
     }
-    assert_eq!(list.pop(Some(&0.into())).unwrap(), int(1));
-    assert_eq!(list.pop(None).unwrap(), int(4));
+    assert_eq!(
+        repr([list.pop(Some(&0.into())).unwrap(), list.pop(None).unwrap()]),
+        ["1", "4"]
+    );
     list.pop(None).unwrap();
     assert_eq!(class(&list.pop(None).unwrap_err()), "IndexError");
     assert_eq!(list.length(), PyInt::from(0));
@@ -63,11 +72,120 @@ fn lists_alias_and_report_index_errors() {
 fn equality_follows_python() {
     let a = PyList::new(vec![int(1), Value::Float(2.0), Value::Bool(true)]);
     let b = PyList::new(vec![Value::Float(1.0), int(2), int(1)]);
-    assert_eq!(a, b);
+    assert!(a.equals(&b).unwrap());
     assert!(a.contains(&Value::Bool(true)).unwrap());
-    let nan = PyList::new(vec![Value::Float(f64::NAN)]);
-    assert_eq!(nan, nan.clone());
-    assert_ne!(nan, PyList::new(vec![Value::Float(f64::NAN)]));
+    let short = PyTuple::new(vec![int(1)]);
+    let long = PyTuple::new(vec![int(1), int(2)]);
+    assert!(!short.equals(&long).unwrap());
+    let x = PyDict::from_pairs(vec![(int(1), Value::Str("a".into()))]).unwrap();
+    let y = PyDict::from_pairs(vec![(Value::Float(1.0), Value::Str("a".into()))]).unwrap();
+    assert!(x.equals(&y).unwrap());
+    y.set(int(2), int(3)).unwrap();
+    assert!(!x.equals(&y).unwrap());
+}
+
+#[test]
+fn nan_matches_only_itself_in_containers() {
+    let nan = Value::Float(fresh(f64::INFINITY - f64::INFINITY));
+    let other = Value::Float(fresh(f64::INFINITY - f64::INFINITY));
+    let list = PyList::new(vec![nan.clone()]);
+    assert!(list.equals(&PyList::new(vec![nan.clone()])).unwrap());
+    assert!(!list.equals(&PyList::new(vec![other.clone()])).unwrap());
+    assert!(list.contains(&nan).unwrap());
+    assert!(!list.contains(&other).unwrap());
+    assert!(!nan.equals(&nan).unwrap());
+    // An untagged NaN is never the same object as anything.
+    let untagged = || PyList::new(vec![Value::Float(f64::NAN)]);
+    assert!(!untagged().equals(&untagged()).unwrap());
+    let dict = PyDict::from_pairs(vec![(nan.clone(), int(1))]).unwrap();
+    assert!(dict.contains(&nan).unwrap());
+    assert!(!dict.contains(&other).unwrap());
+    let tuple = PyTuple::new(vec![nan.clone()]);
+    assert!(tuple.contains(&nan).unwrap());
+    let z = fresh(Complex64::new(f64::NAN, 1.0));
+    let w = fresh(Complex64::new(f64::NAN, 1.0));
+    let complexes = PyList::new(vec![Value::Complex(z)]);
+    assert!(complexes.contains(&Value::Complex(z)).unwrap());
+    assert!(!complexes.contains(&Value::Complex(w)).unwrap());
+}
+
+#[test]
+fn constants_share_identity_per_site() {
+    let nan = || Value::Float(constant(f64::INFINITY - f64::INFINITY, 7));
+    let elsewhere = Value::Float(constant(f64::INFINITY - f64::INFINITY, 8));
+    let list = PyList::new(vec![nan()]);
+    assert!(list.contains(&nan()).unwrap());
+    assert!(!list.contains(&elsewhere).unwrap());
+    // Operations create new objects, and unary plus keeps the operand.
+    let number = PyNumber::Float(match nan() {
+        Value::Float(f) => f,
+        _ => unreachable!(),
+    });
+    let negated: Value = number.clone().negative().negative().into();
+    let kept: Value = number.positive().into();
+    assert!(!list.contains(&negated).unwrap());
+    assert!(list.contains(&kept).unwrap());
+}
+
+// Nest `depth` lists inside one another.
+fn nested(depth: usize) -> PyList {
+    (0..depth).fold(PyList::default(), |inner, _| {
+        PyList::new(vec![Value::List(inner)])
+    })
+}
+
+#[test]
+fn deep_nesting_compares_without_a_limit() {
+    assert!(nested(100_000).equals(&nested(100_000)).unwrap());
+    assert!(!nested(100_000).equals(&nested(99_999)).unwrap());
+}
+
+#[test]
+fn deeply_nested_containers_drop_without_overflow() {
+    let depth = 200_000;
+    drop(nested(depth));
+    let dict = (0..depth).fold(PyDict::new(), |inner, _| {
+        PyDict::from_pairs(vec![(int(0), Value::Dict(inner))]).unwrap()
+    });
+    drop(dict);
+    let tuple = (0..depth).fold(PyTuple::new(vec![]), |inner, _| {
+        PyTuple::new(vec![Value::Tuple(inner)])
+    });
+    drop(tuple);
+}
+
+#[test]
+fn self_containing_containers_raise_recursion_error() {
+    let cyclic = || {
+        let list = PyList::new(vec![int(1)]);
+        list.append(Value::List(list.clone()));
+        list
+    };
+    let a = cyclic();
+    assert!(a.equals(&a).unwrap());
+    let error = a.equals(&cyclic()).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "RecursionError: maximum recursion depth exceeded in comparison"
+    );
+    let error = a.contains(&Value::List(cyclic())).unwrap_err();
+    assert_eq!(class(&error), "RecursionError");
+    let dict = || {
+        let dict = PyDict::new();
+        dict.set(int(1), Value::Dict(dict.clone())).unwrap();
+        dict
+    };
+    let error = dict().equals(&dict()).unwrap_err();
+    assert_eq!(class(&error), "RecursionError");
+    // The same pair met again in sequence, rather than nested, is not a cycle.
+    let shared = cyclic();
+    let twice = || {
+        PyList::new(vec![
+            Value::List(shared.clone()),
+            Value::List(shared.clone()),
+        ])
+    };
+    assert!(twice().equals(&twice()).unwrap());
 }
 
 #[test]
@@ -93,7 +211,13 @@ fn dict_keys_collide_across_numeric_kinds() {
         .set(Value::List(PyList::default()), int(0))
         .unwrap_err();
     assert_eq!(error.to_string(), "TypeError: unhashable type: 'list'");
-    assert_eq!(dict.get_or(Value::Float(2.0), int(7)).unwrap(), int(7));
+    assert_eq!(
+        dict.get_or(Value::Float(2.0), int(7))
+            .unwrap()
+            .repr()
+            .unwrap(),
+        "7"
+    );
 }
 
 #[test]
@@ -112,7 +236,7 @@ fn dict_iteration_detects_size_changes() {
 fn tuples_unpack_exactly() {
     let tuple = PyTuple::new(vec![int(1), int(2), int(3)]);
     let [a, _, c] = tuple.unpack(Python::V3_12).unwrap();
-    assert_eq!((a, c), (int(1), int(3)));
+    assert_eq!(repr([a, c]), ["1", "3"]);
     // Python 3.14 added the length of a sized container to this message.
     for (python, message) in [
         (Python::V3_13, "(expected 2)"),
@@ -138,7 +262,7 @@ fn values_unpack_tuples_and_lists() {
     let [a, b] = Value::List(PyList::new(vec![int(1), int(2)]))
         .unpack(python)
         .unwrap();
-    assert_eq!((a, b), (int(1), int(2)));
+    assert_eq!(repr([a, b]), ["1", "2"]);
     let error = Value::List(PyList::new(vec![int(1)]))
         .unpack::<2>(python)
         .unwrap_err();
@@ -147,7 +271,7 @@ fn values_unpack_tuples_and_lists() {
         "ValueError: not enough values to unpack (expected 2, got 1)"
     );
     let [a, b] = Value::Str("ab".into()).unpack(python).unwrap();
-    assert_eq!((a, b), (Value::Str("a".into()), Value::Str("b".into())));
+    assert_eq!(repr([a, b]), ["'a'", "'b'"]);
     // Strings are not counted, even on Python 3.14.
     let error = Value::Str("abc".into()).unpack::<2>(python).unwrap_err();
     assert_eq!(
@@ -156,7 +280,7 @@ fn values_unpack_tuples_and_lists() {
     );
     let dict = PyDict::from_pairs(vec![(int(1), int(10)), (int(2), int(20))]).unwrap();
     let [a, b] = Value::Dict(dict).unpack(python).unwrap();
-    assert_eq!((a, b), (int(1), int(2)));
+    assert_eq!(repr([a, b]), ["1", "2"]);
     let error = int(1).unpack::<2>(python).unwrap_err();
     assert_eq!(
         error.to_string(),
