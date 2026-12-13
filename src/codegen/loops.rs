@@ -2,7 +2,9 @@ use anyhow::{Result, bail};
 use ruff_python_ast::{Expr, ExprName, Stmt, StmtFor};
 use ruff_text_size::Ranged;
 
-use super::{Emitter, RustType::I64};
+use super::{Emitter, expr};
+use crate::analysis;
+use crate::rust_type::RustType::I64;
 
 impl Emitter<'_> {
     // A loop can run zero times. Its assignments cannot establish a new
@@ -37,7 +39,7 @@ impl Emitter<'_> {
         };
         if stmt.is_async
             || !stmt.orelse.is_empty()
-            || !crate::analysis::builtin(&self.model, call, "range")
+            || !analysis::builtin(&self.model, call, "range")
             || !call.arguments.keywords.is_empty()
         {
             bail!(
@@ -73,7 +75,7 @@ impl Emitter<'_> {
     }
 
     fn step(&self, expr: &Expr) -> Result<i64> {
-        match super::expr::signed_literal(expr) {
+        match expr::signed_literal(expr) {
             Some(0) => bail!("{}: range step cannot be zero", self.location(expr.start())),
             Some(value) if self.ty(expr)? == I64 => Ok(value),
             _ => bail!(

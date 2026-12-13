@@ -1,11 +1,12 @@
 //! Collect type errors in source order, independent of the visitor's traversal order.
 
-use std::{collections::BTreeSet, fmt};
+use std::{collections::BTreeSet, error::Error, fmt};
 
 use ruff_db::{
+    Db as SourceDb,
     diagnostic::{Span, UnifiedFile},
     files::File,
-    source::{line_index, source_text},
+    source,
     system::SystemPath,
 };
 use ruff_text_size::{TextRange, TextSize};
@@ -26,8 +27,9 @@ struct Finding {
 #[derive(Debug, Default)]
 pub(crate) struct Report(BTreeSet<Finding>);
 
-fn position(db: &dyn ruff_db::Db, file: File, offset: TextSize) -> String {
-    let pos = line_index(db, file).line_column(offset, source_text(db, file).as_str());
+pub(crate) fn position(db: &dyn SourceDb, file: File, offset: TextSize) -> String {
+    let text = source::source_text(db, file);
+    let pos = source::line_index(db, file).line_column(offset, text.as_str());
     format!("{}:{}", pos.line, pos.column)
 }
 
@@ -104,4 +106,4 @@ impl fmt::Display for Report {
     }
 }
 
-impl std::error::Error for Report {}
+impl Error for Report {}

@@ -1,17 +1,25 @@
 //! Maps a ty `Type` to the Rust type the transpiler will emit.
 
+use std::{error::Error, fmt};
+
 use ty_python_semantic::Db;
 use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type, UnionType};
 
+/// Rust representations supported by the scalar emitter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RustType {
+    /// Python `bool`.
     Bool,
+    /// Python `int` with checked 64-bit arithmetic.
     I64,
+    /// Python `float` or an integer widened to a float.
     F64,
+    /// Owned UTF-8 text for Python `str`.
     String,
 }
 
 impl RustType {
+    /// Return the type name used in generated source.
     #[must_use]
     pub fn as_rust(self) -> &'static str {
         match self {
@@ -31,6 +39,17 @@ pub enum UnsupportedType {
     /// A real type the transpiler does not map yet, e.g. `list[float]`.
     NotMapped(String),
 }
+
+impl fmt::Display for UnsupportedType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Dynamic => f.write_str("dynamic Python type"),
+            Self::NotMapped(name) => write!(f, "unsupported Python type {name}"),
+        }
+    }
+}
+
+impl Error for UnsupportedType {}
 
 // Narrowing a dynamic value can wrap it in an intersection, even inside a union.
 fn contains_dynamic<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
