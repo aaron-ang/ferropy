@@ -1,8 +1,15 @@
 ---
 source: tests/codegen.rs
-description: "def half(x: float) -> float:\n    return x / 2\nprint(half(5))\nprint(3 / 2)\n"
-expression: rust
+expression: translation
 ---
+```python
+def half(x: float) -> float:
+    return x / 2
+print(half(5))
+print(3 / 2)
+```
+
+```rust
 fn f0(v0: f64) -> f64 {
     return { let (x,y) = (v0,(2i64 as f64)); assert!(y != 0.0, "division by zero"); x / y };
 }
@@ -42,3 +49,4 @@ fn int_div(a: i64, b: i64) -> f64 {
     let value = (q + u128::from(up)) as f64 * 2.0_f64.powi(exponent - 52);
     if (a < 0) != (b < 0) { -value } else { value }
 }
+```

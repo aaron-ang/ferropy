@@ -1,10 +1,16 @@
 ---
 source: tests/codegen.rs
-description: "n = 7\nprint(n)\n"
-expression: rust
+expression: translation
 ---
+```python
+n = 7
+print(n)
+```
+
+```rust
 fn main() {
     let v0: i64;
     v0 = 7i64;
     println!("{}", v0);
 }
+```

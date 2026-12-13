@@ -1,8 +1,18 @@
 ---
 source: tests/codegen.rs
-description: "def f() -> int:\n    if True:\n        return g()\ndef g() -> int:\n    while True:\n        return 3\nprint(f())\n"
-expression: rust
+expression: translation
 ---
+```python
+def f() -> int:
+    if True:
+        return g()
+def g() -> int:
+    while True:
+        return 3
+print(f())
+```
+
+```rust
 fn f0() -> i64 {
     {
         return f1();
@@ -17,3 +27,4 @@ fn f1() -> i64 {
 fn main() {
     println!("{}", f0());
 }
+```

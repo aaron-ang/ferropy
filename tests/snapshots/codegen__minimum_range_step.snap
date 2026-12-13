@@ -1,8 +1,13 @@
 ---
 source: tests/codegen.rs
-description: "for i in range(2, -2, -9223372036854775808):\n    print(i)\n"
-expression: rust
+expression: translation
 ---
+```python
+for i in range(2, -2, -9223372036854775808):
+    print(i)
+```
+
+```rust
 fn main() {
     let mut v0: i64;
     {
@@ -14,3 +19,4 @@ fn main() {
         }
     }
 }
+```

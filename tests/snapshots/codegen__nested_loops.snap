@@ -1,8 +1,18 @@
 ---
 source: tests/codegen.rs
-description: "def noisy() -> bool:\n    print(42)\n    return True\nprint(True or noisy())\nfor i in range(2):\n    for j in range(1, 3):\n        print(i * 10 + j)\n"
-expression: rust
+expression: translation
 ---
+```python
+def noisy() -> bool:
+    print(42)
+    return True
+print(True or noisy())
+for i in range(2):
+    for j in range(1, 3):
+        print(i * 10 + j)
+```
+
+```rust
 fn f0() -> bool {
     println!("{}", 42i64);
     return true;
@@ -27,3 +37,4 @@ fn main() {
         }
     }
 }
+```

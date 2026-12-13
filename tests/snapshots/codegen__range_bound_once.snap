@@ -1,8 +1,16 @@
 ---
 source: tests/codegen.rs
-description: "def end() -> int:\n    print(9)\n    return 3\nfor i in range(end()):\n    print(i)\n"
-expression: rust
+expression: translation
 ---
+```python
+def end() -> int:
+    print(9)
+    return 3
+for i in range(end()):
+    print(i)
+```
+
+```rust
 fn f0() -> i64 {
     println!("{}", 9i64);
     return 3i64;
@@ -18,3 +26,4 @@ fn main() {
         }
     }
 }
+```

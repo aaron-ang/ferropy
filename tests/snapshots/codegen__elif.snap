@@ -1,8 +1,17 @@
 ---
 source: tests/codegen.rs
-description: "if False:\n    print(1)\nelif True:\n    print(2)\nelse:\n    print(3)\n"
-expression: rust
+expression: translation
 ---
+```python
+if False:
+    print(1)
+elif True:
+    print(2)
+else:
+    print(3)
+```
+
+```rust
 fn main() {
     if false {
         println!("{}", 1i64);
@@ -12,3 +21,4 @@ fn main() {
         println!("{}", 3i64);
     }
 }
+```

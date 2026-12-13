@@ -1,8 +1,18 @@
 ---
 source: tests/codegen.rs
-description: "def pick(b: bool) -> str:\n    if b:\n        return 'a'\n    else:\n        x = 'b'\n    return x\nprint(pick(False))\n"
-expression: rust
+expression: translation
 ---
+```python
+def pick(b: bool) -> str:
+    if b:
+        return 'a'
+    else:
+        x = 'b'
+    return x
+print(pick(False))
+```
+
+```rust
 fn f0(v0: bool) -> String {
     let v1: String;
     if v0 {
@@ -15,3 +25,4 @@ fn f0(v0: bool) -> String {
 fn main() {
     println!("{}", f0(false));
 }
+```
