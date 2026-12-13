@@ -1,0 +1,67 @@
+---
+source: tests/codegen.rs
+expression: translation
+---
+```python
+def f(items: list[int]) -> None:
+    items[0] = 5
+
+xs: list[int] = [1, 2]
+xs[0] = True
+f(xs)
+print(xs[0])
+ys = xs
+xs[1] = True
+ys[1] = 7
+print(xs[1], not xs[1])
+if xs[0]:
+    print('truthy')
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyInt, PyList, PyNumber, Value};
+
+fn f0(v0: PyList) -> rt::Result<()> {
+    {
+        let value = Value::from(PyInt::from(5i64));
+        v0.set(&PyInt::from(0i64), value)?;
+    }
+    Ok(())
+}
+fn run() -> rt::Result<()> {
+    let v0: PyList;
+    let v1: PyList;
+    v0 = PyList::new(vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))]);
+    {
+        let value = Value::from(true);
+        v0.set(&PyInt::from(0i64), value)?;
+    }
+    f0(v0.clone())?;
+    println!("{}", v0.get(&PyInt::from(0i64))?.number()?.to_str()?);
+    v1 = v0.clone();
+    {
+        let value = Value::from(true);
+        v0.set(&PyInt::from(1i64), value)?;
+    }
+    {
+        let value = Value::from(PyInt::from(7i64));
+        v1.set(&PyInt::from(1i64), value)?;
+    }
+    {
+        let p0 = v0.get(&PyInt::from(1i64))?.number()?;
+        let p1 = !v0.get(&PyInt::from(1i64))?.number()?.truth();
+        println!("{} {}", p0.to_str()?, PyNumber::from(p1));
+    }
+    if v0.get(&PyInt::from(0i64))?.number()?.truth() {
+        println!("{}", String::from("truthy"));
+    }
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

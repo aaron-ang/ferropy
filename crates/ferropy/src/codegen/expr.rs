@@ -1,10 +1,13 @@
 use anyhow::{Result, bail};
-use ruff_python_ast::{BoolOp, CmpOp, Expr, ExprCall, ExprCompare, Int, Number, Operator, UnaryOp};
+use ruff_python_ast::{
+    BoolOp, CmpOp, Expr, ExprAttribute, ExprCall, ExprCompare, ExprDict, ExprSubscript, Int,
+    Number, Operator, UnaryOp,
+};
 use ruff_text_size::Ranged;
 
 use super::{Emitter, stmt};
 use crate::analysis;
-use crate::rust_type::RustType::{self, Bool, Complex, F64};
+use crate::rust_type::RustType::{self, Bool, Complex, Dict, F64, List, Tuple};
 
 type Value = (String, RustType);
 
@@ -14,6 +17,36 @@ fn number((code, ty): Value) -> String {
     } else {
         format!("PyNumber::from({})", stmt::ungroup(&code))
     }
+}
+
+// Box a typed value for storage in a container.
+pub(super) fn boxed((code, ty): Value) -> String {
+    if ty == RustType::None && code == "()" {
+        "Value::None".into()
+    } else {
+        format!("Value::from({})", stmt::ungroup(&code))
+    }
+}
+
+// Unbox a container element to the type ty reports for the expression that
+// reads it. ty keeps a narrowed item type even after a call or an alias
+// mutates the container, so every number, including a `bool`, stays tagged.
+pub(super) fn unbox(code: &str, ty: RustType) -> Value {
+    let ty = if ty.is_numeric() {
+        RustType::Number
+    } else {
+        ty
+    };
+    let method = match ty {
+        RustType::Number => "number",
+        RustType::String => "string",
+        List => "list",
+        Dict => "dict",
+        Tuple => "tuple",
+        RustType::None => "unit",
+        Bool | RustType::Int | F64 | Complex => unreachable!("numbers stay tagged"),
+    };
+    (format!("{code}.{method}()?"), ty)
 }
 
 fn float(n: f64) -> String {
@@ -29,10 +62,12 @@ impl Emitter<'_> {
         let (value, ty) = self.expr(expr)?;
         match (ty, target) {
             _ if ty == target => Ok(value),
-            (_, RustType::Number) if ty != RustType::String => Ok(number((value, ty))),
+            (_, RustType::Number) if ty.is_numeric() => Ok(number((value, ty))),
             (Bool | RustType::Number, RustType::Int) => {
                 Ok(format!("{}.integer()?", number((value, ty))))
             }
+            // A tagged number in a condition follows Python truthiness.
+            (RustType::Number, Bool) => Ok(format!("{value}.truth()")),
             _ => bail!(
                 "{}: expected {}, got {}",
                 self.location(expr.start()),
@@ -64,6 +99,39 @@ impl Emitter<'_> {
         Ok(value)
     }
 
+    pub(super) fn boxed(&mut self, expr: &Expr) -> Result<String> {
+        Ok(boxed(self.expr(expr)?))
+    }
+
+    // An index borrows an int local instead of cloning it.
+    fn index(&mut self, expr: &Expr) -> Result<String> {
+        if let Expr::Name(name) = expr {
+            let (value, ty) = self.read_local(name)?;
+            if ty == RustType::Int {
+                return Ok(format!("&{value}"));
+            }
+        }
+        Ok(format!("&{}", self.expected(expr, RustType::Int)?))
+    }
+
+    // Evaluate the container, then the key, as Python does.
+    pub(super) fn subscript(&mut self, sub: &ExprSubscript) -> Result<(String, RustType, String)> {
+        if matches!(*sub.slice, Expr::Slice(_)) {
+            bail!("{}: slicing is unsupported", self.location(sub.start()));
+        }
+        let (container, ty) = self.borrowed(&sub.value)?;
+        let key = match ty {
+            RustType::String | List | Tuple => self.index(&sub.slice)?,
+            Dict => self.boxed(&sub.slice)?,
+            _ => bail!(
+                "{}: unsupported subscript of {}",
+                self.location(sub.start()),
+                ty.as_rust()
+            ),
+        };
+        Ok((container, ty, key))
+    }
+
     pub(super) fn expr(&mut self, expr: &Expr) -> Result<Value> {
         let inferred = self.ty(expr)?;
         let code = match expr {
@@ -85,28 +153,34 @@ impl Emitter<'_> {
             }
             Expr::BooleanLiteral(b) => b.value.to_string(),
             Expr::StringLiteral(s) => format!("String::from({:?})", s.value.to_str()),
+            Expr::NoneLiteral(_) => "()".into(),
+            Expr::List(list) => format!("PyList::new(vec![{}])", self.elements(&list.elts)?),
+            Expr::Tuple(tuple) => format!("PyTuple::new(vec![{}])", self.elements(&tuple.elts)?),
+            Expr::Dict(dict) => self.dict(dict)?,
             Expr::Name(name) => {
                 let (value, ty) = self.read_local(name)?;
+                // Cloning a list or dict handle aliases it, as Python binding does.
                 let code = match ty {
-                    RustType::String | RustType::Int | RustType::Number => {
-                        format!("{value}.clone()")
-                    }
-                    _ => value,
+                    Bool | F64 | Complex | RustType::None => value,
+                    _ => format!("{value}.clone()"),
                 };
                 return Ok((code, ty));
             }
-            Expr::Call(call) => return self.call(call),
+            Expr::Call(call) => return self.call(call, inferred),
             Expr::Attribute(attr) if matches!(attr.attr.as_str(), "real" | "imag") => {
                 let value = self.numeric(&attr.value)?;
                 return Ok((format!("{value}.{}()", attr.attr), RustType::Number));
             }
-            Expr::Subscript(sub) if !matches!(*sub.slice, Expr::Slice(_)) => {
-                let value = self.string(&sub.value)?;
-                let index = self.expected(&sub.slice, RustType::Int)?;
-                return Ok((
-                    format!("rt::strings::index(&{value}, &{index})?"),
-                    RustType::String,
-                ));
+            Expr::Subscript(sub) => {
+                let (container, ty, key) = self.subscript(sub)?;
+                return Ok(if ty == RustType::String {
+                    (
+                        format!("rt::strings::index(&{container}, {key})?"),
+                        RustType::String,
+                    )
+                } else {
+                    unbox(&format!("{container}.get({key})?"), inferred)
+                });
             }
             Expr::UnaryOp(unary) => {
                 if let Some(value) = signed_literal(expr) {
@@ -115,6 +189,7 @@ impl Emitter<'_> {
                 let (value, ty) = self.expr(&unary.operand)?;
                 return Ok(match (unary.op, ty) {
                     (UnaryOp::Not, Bool) => (format!("(!{value})"), Bool),
+                    (UnaryOp::Not, RustType::Number) => (format!("(!{value}.truth())"), Bool),
                     (UnaryOp::UAdd, RustType::Int | F64 | Complex) => (value, ty),
                     (UnaryOp::USub, RustType::Int | F64 | Complex) => (format!("(-{value})"), ty),
                     (UnaryOp::UAdd | UnaryOp::USub, Bool | RustType::Number) => {
@@ -158,6 +233,39 @@ impl Emitter<'_> {
         Ok((code, inferred))
     }
 
+    // Python evaluates each key before its value.
+    fn dict(&mut self, dict: &ExprDict) -> Result<String> {
+        if dict.items.is_empty() {
+            return Ok("PyDict::new()".into());
+        }
+        let mut pairs = Vec::new();
+        for item in &dict.items {
+            let Some(key) = &item.key else {
+                bail!(
+                    "{}: dict unpacking is unsupported",
+                    self.location(dict.start())
+                )
+            };
+            let key = self.boxed(key)?;
+            pairs.push(format!("({key}, {})", self.boxed(&item.value)?));
+        }
+        Ok(format!("PyDict::from_pairs(vec![{}])?", pairs.join(", ")))
+    }
+
+    fn elements(&mut self, elements: &[Expr]) -> Result<String> {
+        let mut values = Vec::new();
+        for element in elements {
+            if element.is_starred_expr() {
+                bail!(
+                    "{}: unpacking is unsupported",
+                    self.location(element.start())
+                );
+            }
+            values.push(self.boxed(element)?);
+        }
+        Ok(values.join(", "))
+    }
+
     fn comparison(&mut self, cmp: &ExprCompare) -> Result<String> {
         let ([op], [left, right]) = (cmp.ops.as_ref(), cmp.operands.as_ref()) else {
             bail!(
@@ -165,6 +273,14 @@ impl Emitter<'_> {
                 self.location(cmp.start())
             )
         };
+        if matches!(op, CmpOp::In | CmpOp::NotIn) {
+            let test = self.membership(cmp, left, right)?;
+            return Ok(if *op == CmpOp::In {
+                test
+            } else {
+                format!("(!{test})")
+            });
+        }
         if !matches!(
             op,
             CmpOp::Eq | CmpOp::NotEq | CmpOp::Lt | CmpOp::LtE | CmpOp::Gt | CmpOp::GtE
@@ -175,13 +291,14 @@ impl Emitter<'_> {
                 op.as_str()
             );
         }
+        let ordering = !matches!(op, CmpOp::Eq | CmpOp::NotEq);
         let (a, l) = self.borrowed(left)?;
         let (b, r) = self.borrowed(right)?;
         let op = op.as_str();
-        if l == r {
+        if l == r && !(ordering && matches!(l, List | Dict | Tuple | RustType::None)) {
             return Ok(format!("({a} {op} {b})"));
         }
-        if l == RustType::String || r == RustType::String {
+        if !l.is_numeric() || !r.is_numeric() {
             bail!(
                 "{}: unsupported comparison operands",
                 self.location(cmp.start())
@@ -202,17 +319,39 @@ impl Emitter<'_> {
         ))
     }
 
-    fn call(&mut self, call: &ExprCall) -> Result<Value> {
+    // Python evaluates the needle before the container.
+    fn membership(&mut self, cmp: &ExprCompare, left: &Expr, right: &Expr) -> Result<String> {
+        let haystack = self.ty(right)?;
+        if haystack == RustType::String {
+            let needle = self.string(left)?;
+            let haystack = self.string(right)?;
+            return Ok(format!("rt::strings::contains(&{needle}, &{haystack})"));
+        }
+        if !matches!(haystack, List | Dict | Tuple) {
+            bail!(
+                "{}: unsupported membership test",
+                self.location(cmp.start())
+            );
+        }
+        let needle = self.boxed(left)?;
+        // Reading a local has no side effects, so it can follow the needle directly.
+        if let Expr::Name(name) = right {
+            let (haystack, _) = self.read_local(name)?;
+            return Ok(format!("{haystack}.contains(&{needle})?"));
+        }
+        let (haystack, _) = self.expr(right)?;
+        Ok(format!(
+            "({{ let needle = {needle}; {haystack}.contains(&needle)? }})"
+        ))
+    }
+
+    fn call(&mut self, call: &ExprCall, inferred: RustType) -> Result<Value> {
         if !call.arguments.keywords.is_empty() {
             bail!("{}: keyword arguments", self.location(call.start()))
         }
         let args = call.arguments.args.as_ref();
-        if let Expr::Attribute(attr) = call.func.as_ref()
-            && attr.attr.as_str() == "conjugate"
-            && args.is_empty()
-        {
-            let value = self.numeric(&attr.value)?;
-            return Ok((format!("{value}.conjugate()"), RustType::Number));
+        if let Expr::Attribute(attr) = call.func.as_ref() {
+            return self.method(attr, args, inferred);
         }
         let Expr::Name(name) = call.func.as_ref() else {
             bail!("{}: expected direct call", self.location(call.start()))
@@ -246,11 +385,51 @@ impl Emitter<'_> {
         Ok((format!("{}({})?", sig.id, args.join(", ")), sig.returns))
     }
 
+    fn method(&mut self, attr: &ExprAttribute, args: &[Expr], inferred: RustType) -> Result<Value> {
+        let receiver = self.ty(&attr.value)?;
+        let name = attr.attr.as_str();
+        if receiver.is_numeric() && name == "conjugate" && args.is_empty() {
+            let value = self.numeric(&attr.value)?;
+            return Ok((format!("{value}.conjugate()"), RustType::Number));
+        }
+        // Methods borrow the receiver, so a local is used without cloning.
+        let (value, _) = self.borrowed(&attr.value)?;
+        let code = match (receiver, name, args) {
+            (List, "append", [item]) => {
+                let item = self.boxed(item)?;
+                return Ok((format!("{value}.append({item})"), RustType::None));
+            }
+            (List, "pop", []) => format!("{value}.pop(None)?"),
+            (List, "pop", [index]) => format!("{value}.pop(Some({}))?", self.index(index)?),
+            (Dict, "get", [key, default]) => {
+                let key = self.boxed(key)?;
+                format!("{value}.get_or({key}, {})?", self.boxed(default)?)
+            }
+            (RustType::String, "split", []) => {
+                return Ok((format!("rt::strings::split(&{value}, None)?"), List));
+            }
+            (RustType::String, "split", [separator]) => {
+                let separator = self.string(separator)?;
+                return Ok((
+                    format!("rt::strings::split(&{value}, Some(&{separator}))?"),
+                    List,
+                ));
+            }
+            _ => bail!("{}: unsupported method {name}", self.location(attr.start())),
+        };
+        Ok(unbox(&code, inferred))
+    }
+
     fn builtin(&mut self, call: &ExprCall, name: &str, args: &[Expr]) -> Result<Value> {
         let result = match (name, args) {
             ("len", [arg]) => {
-                let s = self.string(arg)?;
-                (format!("rt::strings::length(&{s})"), RustType::Int)
+                let (value, ty) = self.borrowed(arg)?;
+                let code = match ty {
+                    RustType::String => format!("rt::strings::length(&{value})"),
+                    List | Dict | Tuple => format!("{value}.length()"),
+                    _ => bail!("{}: unsupported len argument", self.location(arg.start())),
+                };
+                (code, RustType::Int)
             }
             ("complex", []) => ("Complex64::default()".into(), Complex),
             ("complex", [arg]) => (format!("{}.complex()?", self.numeric(arg)?), Complex),

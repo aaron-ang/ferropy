@@ -2,8 +2,8 @@
 source: tests/diagnostics.rs
 expression: errors
 ---
-Error: input.py:4:25: unsupported-type: `list[float]` has type list[float]
-input.py:6:18: unsupported-type: `prices` has type list[float]
+Error: input.py:4:25: unsupported-type: `set[float]` has type set[float]
+input.py:6:18: unsupported-type: `prices` has type set[float]
 input.py:11:1: missing-annotation: unannotated return for `untyped`
 input.py:11:13: missing-annotation: unannotated parameter `x`
 input.py:12:12: dynamic-type: `x` has type Unknown

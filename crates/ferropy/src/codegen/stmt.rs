@@ -1,12 +1,24 @@
 //! Emit statements and track which names are bound across branches.
 
 use anyhow::{Result, bail};
-use ruff_python_ast::{Expr, Stmt, StmtIf};
+use ruff_python_ast::{Expr, ExprSubscript, Stmt, StmtAssign, StmtAugAssign, StmtIf};
 use ruff_text_size::Ranged;
 
-use super::Emitter;
+use super::{
+    Emitter,
+    expr::{boxed, unbox},
+};
 use crate::analysis;
 use crate::rust_type::RustType;
+
+// How a value reaches an assignment target.
+#[derive(Clone, Copy)]
+pub(super) enum Source {
+    // A native value with this static type.
+    Typed(RustType),
+    // A tagged `Value`, unboxed to the type ty reports for the target.
+    Boxed,
+}
 
 impl Emitter<'_> {
     pub(super) fn block(&mut self, body: &[Stmt]) -> Result<()> {
@@ -37,7 +49,7 @@ impl Emitter<'_> {
         }
         self.line(&format!("if {test} {{"));
         self.block(&branch.body)?;
-        let mut after = (!always_returns(&branch.body)).then(|| self.bound.clone());
+        let mut after = (!diverges(&branch.body)).then(|| self.bound.clone());
         let mut exhaustive = false;
         for clause in &branch.elif_else_clauses {
             self.bound.clone_from(&before);
@@ -49,7 +61,7 @@ impl Emitter<'_> {
                 self.line("} else {");
             }
             self.block(&clause.body)?;
-            if !always_returns(&clause.body) {
+            if !diverges(&clause.body) {
                 after
                     .get_or_insert_with(|| self.bound.clone())
                     .retain(|name| self.bound.contains(name));
@@ -66,23 +78,30 @@ impl Emitter<'_> {
 
     pub(super) fn stmt(&mut self, stmt: &Stmt) -> Result<()> {
         match stmt {
-            Stmt::Assign(assign) => {
-                let [Expr::Name(name)] = assign.targets.as_slice() else {
-                    bail!("{}: expected one name", self.location(stmt.start()))
+            Stmt::Assign(assign) => self.assignment(assign)?,
+            Stmt::AugAssign(assign) => match assign.target.as_ref() {
+                Expr::Name(name) => {
+                    let left = self.expr(&assign.target)?;
+                    let right = self.expr(&assign.value)?;
+                    let (value, ty) = self.binary(&assign.target, left, assign.op, right)?;
+                    self.assign(name, &value, ty)?;
+                }
+                Expr::Subscript(sub) => self.augment_item(assign, sub)?,
+                _ => bail!(
+                    "{}: unsupported assignment target",
+                    self.location(stmt.start())
+                ),
+            },
+            Stmt::Break(_) | Stmt::Continue(_) if self.loop_depth > 0 => {
+                let keyword = if stmt.is_break_stmt() {
+                    "break"
+                } else {
+                    "continue"
                 };
-                let (value, ty) = self.expr(&assign.value)?;
-                self.assign(name, &value, ty)?;
+                self.line(&format!("{keyword};"));
             }
-            Stmt::AugAssign(assign) => {
-                let Expr::Name(name) = assign.target.as_ref() else {
-                    bail!("{}: expected local name", self.location(stmt.start()))
-                };
-                let left = self.expr(&assign.target)?;
-                let right = self.expr(&assign.value)?;
-                let (value, ty) = self.binary(&assign.target, left, assign.op, right)?;
-                self.assign(name, &value, ty)?;
-            }
-            Stmt::For(stmt) => self.for_range(stmt)?,
+            Stmt::Pass(_) => {}
+            Stmt::For(stmt) => self.for_loop(stmt)?,
             Stmt::While(stmt) => {
                 if !stmt.orelse.is_empty() {
                     bail!("{}: loop else is unsupported", self.location(stmt.start()));
@@ -93,7 +112,7 @@ impl Emitter<'_> {
                 } else {
                     self.line(&format!("while {test} {{"));
                 }
-                self.loop_body(&stmt.body, None)?;
+                self.loop_body(&stmt.body, |_| Ok(()))?;
             }
             Stmt::If(branch) => self.conditional(branch)?,
             Stmt::AnnAssign(assign) => {
@@ -110,13 +129,14 @@ impl Emitter<'_> {
                 self.assign(name, &value, ty)?;
             }
             Stmt::Return(ret) => {
-                let (Some(expr), Some(ty)) = (&ret.value, self.returns) else {
-                    bail!(
+                let value = match (&ret.value, self.returns) {
+                    (Some(expr), Some(ty)) => self.expected(expr, ty)?,
+                    (None, Some(RustType::None)) => "()".into(),
+                    _ => bail!(
                         "{}: expected a function return value",
                         self.location(stmt.start())
-                    )
+                    ),
                 };
-                let value = self.expected(expr, ty)?;
                 self.line(&format!("return Ok({value});"));
             }
             Stmt::Expr(s) if let Expr::Call(call) = s.value.as_ref() => {
@@ -124,22 +144,7 @@ impl Emitter<'_> {
                     bail!("{}: keyword arguments", self.location(stmt.start()))
                 }
                 if analysis::builtin(&self.model, call, "print") {
-                    let [arg] = call.arguments.args.as_ref() else {
-                        bail!(
-                            "{}: expected one print argument",
-                            self.location(stmt.start())
-                        )
-                    };
-                    let (value, ty) = self.borrowed(arg)?;
-                    // Python limits integer text to 4300 digits.
-                    let printable = match ty {
-                        RustType::Bool | RustType::F64 | RustType::Complex => {
-                            format!("PyNumber::from({})", ungroup(&value))
-                        }
-                        RustType::Int | RustType::Number => format!("{value}.to_str()?"),
-                        RustType::String => value,
-                    };
-                    self.line(&format!(r#"println!("{{}}", {printable});"#));
+                    self.print(&call.arguments.args)?;
                 } else {
                     let (value, _) = self.expr(&s.value)?;
                     self.line(&format!("{value};"));
@@ -151,18 +156,231 @@ impl Emitter<'_> {
     }
 }
 
+impl Emitter<'_> {
+    fn assignment(&mut self, assign: &StmtAssign) -> Result<()> {
+        let [target] = assign.targets.as_slice() else {
+            bail!(
+                "{}: chained assignment is unsupported",
+                self.location(assign.start())
+            )
+        };
+        match target {
+            Expr::Name(name) => {
+                let (value, ty) = self.expr(&assign.value)?;
+                self.assign(name, &value, ty)?;
+            }
+            // Python evaluates the value before the container and key.
+            Expr::Subscript(sub) => {
+                let value = boxed(self.expr(&assign.value)?);
+                self.line("{");
+                self.indent += 1;
+                self.line(&format!("let value = {value};"));
+                self.store(sub, "value")?;
+                self.indent -= 1;
+                self.line("}");
+            }
+            Expr::Tuple(tuple) => self.unpack_assignment(&tuple.elts, &assign.value)?,
+            _ => bail!(
+                "{}: unsupported assignment target",
+                self.location(target.start())
+            ),
+        }
+        Ok(())
+    }
+
+    // Python evaluates every argument before it converts any to text, so a
+    // later argument can mutate an earlier container. Locals and literals
+    // cannot change while arguments run, so only other expressions need
+    // temporaries.
+    fn print(&mut self, args: &[Expr]) -> Result<()> {
+        let mut temporaries = Vec::new();
+        let mut printables = Vec::new();
+        for (i, arg) in args.iter().enumerate() {
+            let (value, ty) = if args.len() > 1 && !is_stable(arg) {
+                let (code, ty) = self.expr(arg)?;
+                temporaries.push(format!("let p{i} = {};", ungroup(&code)));
+                (format!("p{i}"), ty)
+            } else {
+                self.borrowed(arg)?
+            };
+            // Python limits integer text to 4300 digits, also inside containers.
+            printables.push(match ty {
+                RustType::Bool | RustType::F64 | RustType::Complex => {
+                    format!("PyNumber::from({})", ungroup(&value))
+                }
+                RustType::Int
+                | RustType::Number
+                | RustType::List
+                | RustType::Dict
+                | RustType::Tuple => format!("{value}.to_str()?"),
+                RustType::None => format!("{}.to_str()?", boxed((value, ty))),
+                RustType::String => value,
+            });
+        }
+        if printables.is_empty() {
+            self.line("println!();");
+            return Ok(());
+        }
+        let grouped = !temporaries.is_empty();
+        if grouped {
+            self.line("{");
+            self.indent += 1;
+        }
+        for temporary in &temporaries {
+            self.line(temporary);
+        }
+        let format = vec!["{}"; printables.len()].join(" ");
+        self.line(&format!(
+            r#"println!("{format}", {});"#,
+            printables.join(", ")
+        ));
+        if grouped {
+            self.indent -= 1;
+            self.line("}");
+        }
+        Ok(())
+    }
+
+    // Write a boxed value into a list or dict item.
+    fn store(&mut self, sub: &ExprSubscript, value: &str) -> Result<()> {
+        let (container, ty, key) = self.subscript(sub)?;
+        if !matches!(ty, RustType::List | RustType::Dict) {
+            bail!(
+                "{}: item assignment needs a list or dict",
+                self.location(sub.start())
+            );
+        }
+        self.line(&format!("{container}.set({key}, {value})?;"));
+        Ok(())
+    }
+
+    pub(super) fn assign_target(
+        &mut self,
+        target: &Expr,
+        value: &str,
+        source: Source,
+    ) -> Result<()> {
+        match target {
+            Expr::Name(name) => {
+                let (value, ty) = match source {
+                    Source::Typed(ty) => (value.to_owned(), ty),
+                    Source::Boxed => unbox(value, self.ty(target)?),
+                };
+                self.assign(name, &value, ty)
+            }
+            Expr::Subscript(sub) => {
+                let value = match source {
+                    Source::Typed(ty) => boxed((value.to_owned(), ty)),
+                    Source::Boxed => value.to_owned(),
+                };
+                self.store(sub, &value)
+            }
+            _ => bail!(
+                "{}: unsupported assignment target",
+                self.location(target.start())
+            ),
+        }
+    }
+
+    // Unpack a boxed tuple or list into targets, left to right.
+    pub(super) fn unpack(&mut self, targets: &[Expr], value: &str) -> Result<()> {
+        let names = (0..targets.len())
+            .map(|i| format!("t{i}"))
+            .collect::<Vec<_>>();
+        self.line(&format!("let [{}] = {value}.unpack()?;", names.join(", ")));
+        for (target, name) in targets.iter().zip(&names) {
+            self.assign_target(target, name, Source::Boxed)?;
+        }
+        Ok(())
+    }
+
+    // Python builds the whole right side before it assigns any target.
+    fn unpack_assignment(&mut self, targets: &[Expr], value: &Expr) -> Result<()> {
+        self.line("{");
+        self.indent += 1;
+        match value {
+            Expr::Tuple(tuple)
+                if tuple.elts.len() == targets.len()
+                    && !tuple.elts.iter().any(Expr::is_starred_expr) =>
+            {
+                let mut sources = Vec::new();
+                for (i, element) in tuple.elts.iter().enumerate() {
+                    let (code, ty) = self.expr(element)?;
+                    self.line(&format!("let t{i} = {};", ungroup(&code)));
+                    sources.push(ty);
+                }
+                for (i, (target, ty)) in targets.iter().zip(sources).enumerate() {
+                    self.assign_target(target, &format!("t{i}"), Source::Typed(ty))?;
+                }
+            }
+            _ => {
+                let (code, ty) = self.expr(value)?;
+                let code = match ty {
+                    RustType::Tuple => code,
+                    RustType::List => format!("Value::from({code})"),
+                    _ => bail!(
+                        "{}: only a tuple or list can be unpacked",
+                        self.location(value.start())
+                    ),
+                };
+                self.unpack(targets, &code)?;
+            }
+        }
+        self.indent -= 1;
+        self.line("}");
+        Ok(())
+    }
+
+    // Python evaluates the container and key once, reads the item, then
+    // evaluates the right side.
+    fn augment_item(&mut self, assign: &StmtAugAssign, sub: &ExprSubscript) -> Result<()> {
+        if matches!(*sub.slice, Expr::Slice(_)) {
+            bail!("{}: slicing is unsupported", self.location(sub.start()));
+        }
+        let (container, ty) = self.expr(&sub.value)?;
+        let (key, read, write) = match ty {
+            RustType::List => (self.expected(&sub.slice, RustType::Int)?, "&key", "&key"),
+            RustType::Dict => (self.boxed(&sub.slice)?, "key.clone()", "key"),
+            _ => bail!(
+                "{}: item assignment needs a list or dict",
+                self.location(sub.start())
+            ),
+        };
+        self.line("{");
+        self.indent += 1;
+        self.line(&format!("let target = {container};"));
+        self.line(&format!("let key = {};", ungroup(&key)));
+        let left = unbox(&format!("target.get({read})?"), self.ty(&assign.target)?);
+        let right = self.expr(&assign.value)?;
+        let value = self.binary(&assign.target, left, assign.op, right)?;
+        self.line(&format!("let value = {};", boxed(value)));
+        self.line(&format!("target.set({write}, value)?;"));
+        self.indent -= 1;
+        self.line("}");
+        Ok(())
+    }
+}
+
+// Report whether every path through `body` returns from the function.
 pub(super) fn always_returns(body: &[Stmt]) -> bool {
+    terminates(body, false)
+}
+
+// Report whether no path through `body` reaches the next statement.
+fn diverges(body: &[Stmt]) -> bool {
+    terminates(body, true)
+}
+
+fn terminates(body: &[Stmt], loop_exits: bool) -> bool {
     body.iter().any(|stmt| match stmt {
         Stmt::Return(_) => true,
-        // The subset has no `break`, so `while True` never falls through.
-        Stmt::While(w) => matches!(w.test.as_ref(), Expr::BooleanLiteral(b) if b.value),
+        Stmt::Break(_) | Stmt::Continue(_) => loop_exits,
+        Stmt::While(w) => is_true(&w.test) && !breaks(&w.body),
         Stmt::If(branch) => {
-            if branch.elif_else_clauses.is_empty()
-                && matches!(branch.test.as_ref(), Expr::BooleanLiteral(b) if b.value)
-            {
-                return always_returns(&branch.body);
+            if branch.elif_else_clauses.is_empty() && is_true(&branch.test) {
+                return terminates(&branch.body, loop_exits);
             }
-            always_returns(&branch.body)
+            terminates(&branch.body, loop_exits)
                 && branch
                     .elif_else_clauses
                     .last()
@@ -170,7 +388,37 @@ pub(super) fn always_returns(body: &[Stmt]) -> bool {
                 && branch
                     .elif_else_clauses
                     .iter()
-                    .all(|clause| always_returns(&clause.body))
+                    .all(|clause| terminates(&clause.body, loop_exits))
+        }
+        _ => false,
+    })
+}
+
+fn is_stable(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Name(_)
+            | Expr::NumberLiteral(_)
+            | Expr::StringLiteral(_)
+            | Expr::BooleanLiteral(_)
+            | Expr::NoneLiteral(_)
+    )
+}
+
+fn is_true(test: &Expr) -> bool {
+    matches!(test, Expr::BooleanLiteral(b) if b.value)
+}
+
+// Find a `break` that exits the enclosing loop, not a nested one.
+fn breaks(body: &[Stmt]) -> bool {
+    body.iter().any(|stmt| match stmt {
+        Stmt::Break(_) => true,
+        Stmt::If(branch) => {
+            breaks(&branch.body)
+                || branch
+                    .elif_else_clauses
+                    .iter()
+                    .any(|clause| breaks(&clause.body))
         }
         _ => false,
     })
@@ -181,5 +429,6 @@ pub(super) fn ungroup(value: &str) -> &str {
     value
         .strip_prefix('(')
         .and_then(|s| s.strip_suffix(')'))
+        .filter(|inner| !inner.is_empty())
         .unwrap_or(value)
 }

@@ -70,9 +70,13 @@ impl Emitter<'_> {
         self.returns = Some(sig.returns);
         let start = self.output.len();
         self.block(&def.body)?;
-        // ty can prove more paths unreachable than rustc can.
         if !stmt::always_returns(&def.body) {
-            self.line("    unreachable!(\"ty ruled out implicit return\")");
+            if sig.returns == RustType::None {
+                self.line("    Ok(())");
+            } else {
+                // ty can prove more paths unreachable than rustc can.
+                self.line("    unreachable!(\"ty ruled out implicit return\")");
+            }
         }
         let args = def
             .parameters

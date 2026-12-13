@@ -5,7 +5,7 @@ use std::{error::Error, fmt};
 use ty_python_semantic::Db;
 use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type, UnionType};
 
-/// Rust representations supported by the scalar emitter.
+/// Rust representations supported by the emitter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RustType {
     /// Python `bool`.
@@ -20,6 +20,14 @@ pub enum RustType {
     Number,
     /// Owned UTF-8 text for Python `str`.
     String,
+    /// A shared Python `list` of tagged values.
+    List,
+    /// A shared Python `dict` of tagged values.
+    Dict,
+    /// An immutable Python `tuple` of tagged values.
+    Tuple,
+    /// Python `None`.
+    None,
 }
 
 impl RustType {
@@ -33,7 +41,20 @@ impl RustType {
             RustType::Complex => "Complex64",
             RustType::Number => "PyNumber",
             RustType::String => "String",
+            RustType::List => "PyList",
+            RustType::Dict => "PyDict",
+            RustType::Tuple => "PyTuple",
+            RustType::None => "()",
         }
+    }
+
+    /// Report whether the type is a Python number, including `bool`.
+    #[must_use]
+    pub fn is_numeric(self) -> bool {
+        matches!(
+            self,
+            RustType::Bool | RustType::Int | RustType::F64 | RustType::Complex | RustType::Number
+        )
     }
 }
 
@@ -42,7 +63,7 @@ impl RustType {
 pub enum UnsupportedType {
     /// `Any` or `Unknown`: ty could not prove a type, e.g. an unannotated parameter.
     Dynamic,
-    /// A real type the transpiler does not map yet, e.g. `list[float]`.
+    /// A real type the transpiler does not map yet, e.g. `set[int]`.
     NotMapped(String),
 }
 
@@ -58,9 +79,10 @@ impl fmt::Display for UnsupportedType {
 impl Error for UnsupportedType {}
 
 // Narrowing a dynamic value can wrap it in an intersection, even inside a union.
+// A divergent type marks inference ty could not finish, so it is unknown too.
 fn contains_dynamic<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
     match ty {
-        Type::Dynamic(_) => true,
+        Type::Dynamic(_) | Type::Divergent(_) => true,
         Type::Union(union) => union
             .elements(db)
             .iter()
@@ -72,13 +94,13 @@ fn contains_dynamic<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
     }
 }
 
-/// Map an inferred Python type to a supported Rust scalar.
+/// Map an inferred Python type to a supported Rust type.
 ///
 /// # Errors
 ///
 /// Returns [`UnsupportedType::Dynamic`] for a dynamic type or a union containing one.
 /// This includes dynamic values narrowed by a branch condition.
-/// Returns [`UnsupportedType::NotMapped`] when no supported scalar matches.
+/// Returns [`UnsupportedType::NotMapped`] when no supported type matches.
 pub fn to_rust_type<'db>(
     db: &'db dyn Db,
     environment: &ProgramEnvironment<'db>,
@@ -87,6 +109,9 @@ pub fn to_rust_type<'db>(
     // Dynamic types are assignable to everything, so reject them before the assignability checks.
     if contains_dynamic(db, ty) {
         return Err(UnsupportedType::Dynamic);
+    }
+    if ty.is_none(db) {
+        return Ok(RustType::None);
     }
 
     let instance = |known_class: KnownClass| known_class.to_instance(db, environment);
@@ -115,6 +140,12 @@ pub fn to_rust_type<'db>(
         (instance(KnownClass::Complex), RustType::Complex),
         (annotated_complex, RustType::Number),
         (instance(KnownClass::Str), RustType::String),
+        (instance(KnownClass::List), RustType::List),
+        (instance(KnownClass::Dict), RustType::Dict),
+        (
+            Type::homogeneous_tuple(db, environment, instance(KnownClass::Object)),
+            RustType::Tuple,
+        ),
     ];
     for (target, rust_type) in targets {
         if ty.is_assignable_to(db, environment, target) {

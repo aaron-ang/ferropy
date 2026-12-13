@@ -517,7 +517,7 @@ fn shadowed_builtins_and_loop_scope() {
             for i in range(2):
                 print(i)
         "},
-        "builtin range",
+        "iterating over strings",
     );
     reject(
         indoc! {"
@@ -828,4 +828,244 @@ fn rejects_unsupported_python_versions() {
             "{error}"
         );
     }
+}
+
+#[test]
+fn control_flow_and_print() {
+    compare(
+        "control_flow",
+        indoc! {"
+            def first_even() -> int:
+                n = 0
+                while True:
+                    n += 1
+                    if n % 2 == 0:
+                        break
+                return n
+
+            def report(n: int) -> None:
+                if n < 0:
+                    return
+                print('n', n)
+
+            for i in range(5):
+                if i == 2:
+                    continue
+                print(i)
+            report(-1)
+            report(first_even())
+            print(1, 2.5, True, 'x', 1j, None)
+            print()
+        "},
+        "0\n1\n3\n4\nn 2\n1 2.5 True x 1j None\n\n",
+    );
+}
+
+#[test]
+fn collection_fixtures() {
+    compare(
+        "bubble_sort",
+        include_str!("fixtures/bubble_sort.py"),
+        "[-3, 1, 2, 4, 5, 8, 9223372036854775808]\n",
+    );
+    compare(
+        "word_count",
+        include_str!("fixtures/word_count.py"),
+        indoc! {"
+            the 3
+            quick 1
+            brown 1
+            fox 1
+            jumps 1
+            over 1
+            lazy 1
+            dog 1
+            end 1
+            {'the': 3, 'quick': 1, 'brown': 1, 'fox': 1, 'jumps': 1, 'over': 1, 'lazy': 1, 'dog': 1, 'end': 1}
+            9
+        "},
+    );
+}
+
+#[test]
+fn lists_alias_like_python() {
+    compare(
+        "list_aliasing",
+        indoc! {"
+            def push(items: list[int], value: int) -> None:
+                items.append(value)
+
+            xs = [1, 2]
+            ys = xs
+            push(ys, 3)
+            grid = [xs, [4]]
+            grid[0].append(len(xs))
+            print(xs, ys, grid)
+            ys = [9]
+            print(xs, ys)
+            flags: list[int] = [True, 2]
+            print(flags, flags[0], flags[-1])
+            print(xs == [1, 2, 3, 3], [1] == [1.0], (1, 'a') == (1, 'a'))
+            print(3 in xs, 7 not in xs, 'b' in 'abc', [4] in grid)
+        "},
+        indoc! {"
+            [1, 2, 3, 3] [1, 2, 3, 3] [[1, 2, 3, 3], [4]]
+            [1, 2, 3, 3] [9]
+            [True, 2] True 2
+            True True True
+            True True True True
+        "},
+    );
+}
+
+#[test]
+fn evaluation_order_with_mutation() {
+    compare(
+        "collection_evaluation_order",
+        indoc! {"
+            def grow(items: list[int]) -> int:
+                items.append(0)
+                return len(items) - 1
+
+            def shrink(items: list[int]) -> int:
+                items.pop()
+                return 7
+
+            xs: list[int] = [1, 2, 3]
+            xs.append(len(xs))
+            xs[0] = xs[3]
+            xs[grow(xs)] = shrink(xs)
+            print(xs)
+            counts = {'a': 1}
+            counts['a'] += 2
+            nested = [[1, 2], [3]]
+            nested[0][1] += 10
+            print(counts, nested, nested[0].pop(0), nested)
+            for x in xs:
+                if len(xs) < 6:
+                    xs.append(x)
+            print(xs)
+        "},
+        indoc! {"
+            [3, 2, 3, 7]
+            {'a': 3} [[12], [3]] 1 [[12], [3]]
+            [3, 2, 3, 7, 3, 2]
+        "},
+    );
+}
+
+#[test]
+fn tuples_and_unpacking() {
+    compare(
+        "tuples",
+        indoc! {"
+            def swap(p: tuple[int, str]) -> tuple[str, int]:
+                a, b = p
+                return (b, a)
+
+            t = swap((1, 'one'))
+            print(t, t[0], t[-1], len(t), (1,), ())
+            x, y = 1, 2
+            x, y = y, x
+            print(x, y)
+            for a, b in [(1, 'p'), (2, 'q')]:
+                print(a, b)
+            for c, d in [[3, 4]]:
+                print(c + d)
+        "},
+        indoc! {"
+            ('one', 1) one 1 2 (1,) ()
+            2 1
+            1 p
+            2 q
+            7
+        "},
+    );
+}
+
+#[test]
+fn dicts_and_split() {
+    compare(
+        "dicts",
+        indoc! {r"
+            d = {1: 'a', True: 'b', 1.0: 'c'}
+            print(d)
+            ages: dict[str, int] = {}
+            ages['x'] = 1
+            ages['y'] = 2
+            print('x' in ages, 'z' in ages, len(ages), ages.get('z', 0))
+            for k in ages:
+                print(k)
+            for v in ages.values():
+                print(v)
+            for k in ages.keys():
+                print(k)
+            print(ages == {'y': 2, 'x': 1})
+            print('a b\x1cc'.split(), 'a,b,,c'.split(','))
+        "},
+        indoc! {"
+            {1: 'c'}
+            True False 2 0
+            x
+            y
+            1
+            2
+            x
+            y
+            True
+            ['a', 'b', 'c'] ['a', 'b', '', 'c']
+        "},
+    );
+}
+
+#[test]
+fn collection_errors() {
+    compare_error("xs = [1]\nprint(xs[5])\n", "IndexError");
+    compare_error("xs = [1]\nxs[-2] = 0\n", "IndexError");
+    compare_error("xs: list[int] = []\nxs.pop()\n", "IndexError");
+    compare_error("d = {'a': 1}\nprint(d['b'])\n", "KeyError");
+    compare_error(
+        "d: dict[str, int] = {'a': 1}\nfor k in d:\n    d[k + 'x'] = 2\n",
+        "RuntimeError",
+    );
+    compare_error("xs = [1, 2, 3]\na, b = xs\nprint(a, b)\n", "ValueError");
+    compare_error("print('a'.split(''))\n", "ValueError");
+}
+
+#[test]
+fn rejects_unsupported_collections() {
+    reject("xs = [1]\nprint(xs[0:1])\n", "slice");
+    reject("print([1] < [2])\n", "unsupported comparison");
+    reject("for c in 'ab':\n    print(c)\n", "iterating over strings");
+    reject("s = {1}\nprint(s)\n", "unsupported-type");
+    reject("xs = [1]\nxs.sort()\n", "unsupported method");
+    reject("d = {'a': 1}\nprint(d.get('a'))\n", "unsupported-type");
+    reject("x = 1\nx = [1]\nprint(x)\n", "changing type");
+    // ty 0.0.23 cannot finish inferring an unannotated list that is updated
+    // from its own items, and reports a divergent type.
+    reject("xs = [1, 2]\nxs[0] = xs[1]\n", "dynamic-type");
+}
+
+#[test]
+fn item_reads_survive_stale_narrowing() {
+    // ty keeps a narrowed item type after a call or an alias changes the item.
+    compare(
+        "stale_item_narrowing",
+        indoc! {"
+            def f(items: list[int]) -> None:
+                items[0] = 5
+
+            xs: list[int] = [1, 2]
+            xs[0] = True
+            f(xs)
+            print(xs[0])
+            ys = xs
+            xs[1] = True
+            ys[1] = 7
+            print(xs[1], not xs[1])
+            if xs[0]:
+                print('truthy')
+        "},
+        "5\n7 False\ntruthy\n",
+    );
 }

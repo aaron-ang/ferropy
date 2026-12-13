@@ -50,8 +50,8 @@ const MIXED: &str = include_str!("fixtures/mixed.py");
 fn mixed_reports_every_type() {
     let errors = report(MIXED);
     for expected in [
-        "4:25: unsupported-type: `list[float]` has type list[float]",
-        "6:18: unsupported-type: `prices` has type list[float]",
+        "4:25: unsupported-type: `set[float]` has type set[float]",
+        "6:18: unsupported-type: `prices` has type set[float]",
         "11:1: missing-annotation: unannotated return for `untyped`",
         "11:13: missing-annotation: unannotated parameter `x`",
         "12:12: dynamic-type: `x` has type Unknown",
@@ -92,7 +92,7 @@ fn combines_ty_and_mapping_errors() {
         print(missing)
         def f(x):
             return x
-        values = [1, 2]
+        values = {1, 2}
     "});
     for code in [
         "unresolved-reference",
@@ -118,9 +118,9 @@ fn unicode_columns_and_multiline_expressions() {
         errors.contains("input.py:1:14: unresolved-reference:"),
         "{errors}"
     );
-    let errors = report("x = [\n 1, 2\n]\n");
+    let errors = report("x = {\n 1, 2\n}\n");
     assert_eq!(errors.lines().count(), 2, "{errors}");
-    assert!(errors.contains(r"`[\n 1, 2\n]`"), "{errors}");
+    assert!(errors.contains(r"`{\n 1, 2\n}`"), "{errors}");
 }
 
 #[test]
@@ -156,7 +156,7 @@ fn checks_builtin_arguments_and_value_contexts() {
         def f(x):
             for i in range(x):
                 print(x)
-        y = print(1)
+        y = abs(len(range(2)))
         z = range(2)
     "});
     for position in ["2:20", "3:15"] {
@@ -165,16 +165,16 @@ fn checks_builtin_arguments_and_value_contexts() {
             "{errors}"
         );
     }
-    for expr in ["print(1)", "range(2)"] {
-        assert!(
-            errors.contains(&format!("unsupported-type: `{expr}`")),
-            "{errors}"
-        );
-    }
+    // Only `for` headers consume a range without a value type.
+    assert_eq!(
+        errors.matches("unsupported-type: `range(2)`").count(),
+        2,
+        "{errors}"
+    );
 }
 
 #[test]
-fn missing_target_type_keeps_nested_findings() {
+fn unpacking_target_checks_each_name() {
     let errors = report(indoc! {"
         def f(x):
             a, b = x
@@ -182,11 +182,11 @@ fn missing_target_type_keeps_nested_findings() {
     "});
     for expected in [
         "2:5: dynamic-type: `a` has type Unknown",
-        "2:5: missing-type: `a, b` has no inferred type",
         "2:8: dynamic-type: `b` has type Unknown",
     ] {
         assert!(errors.contains(expected), "{errors}");
     }
+    assert!(!errors.contains("missing-type"), "{errors}");
 }
 
 #[test]
@@ -210,12 +210,12 @@ fn truthiness_narrowing_preserves_dynamic_types() {
 fn range_iterators_still_check_bounds_and_filters() {
     let errors = report(indoc! {"
         def f(n):
-            return [i for i in range(n) if n]
+            return {i for i in range(n) if n}
     "});
     assert!(!errors.contains("unsupported-type: `range(n)`"), "{errors}");
     assert_eq!(errors.matches("dynamic-type: `n`").count(), 2, "{errors}");
     assert!(
-        errors.contains("unsupported-type: `[i for i in range(n) if n]`"),
+        errors.contains("unsupported-type: `{i for i in range(n) if n}`"),
         "{errors}"
     );
 }

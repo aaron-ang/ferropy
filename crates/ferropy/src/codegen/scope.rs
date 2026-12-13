@@ -78,21 +78,21 @@ impl Emitter<'_> {
             },
             mutable: false,
         });
-        let value =
-            if local.ty == RustType::Number && ty != RustType::String && ty != RustType::Number {
-                format!("PyNumber::from({value})")
-            } else if local.ty != ty && local.ty != RustType::String && ty != RustType::String {
-                self.widened.insert(key.to_owned());
-                local.ty = RustType::Number;
-                value.to_owned()
-            } else if local.ty != ty {
-                bail!(
-                    "{}: changing type of {key} is unsupported",
-                    self.location(name.start())
-                );
-            } else {
-                value.to_owned()
-            };
+        // Only numbers widen to a tagged slot. Other kinds keep one type per local.
+        let value = if local.ty == ty {
+            value.to_owned()
+        } else if !local.ty.is_numeric() || !ty.is_numeric() {
+            bail!(
+                "{}: changing type of {key} is unsupported",
+                self.location(name.start())
+            );
+        } else if local.ty == RustType::Number {
+            format!("PyNumber::from({value})")
+        } else {
+            self.widened.insert(key.to_owned());
+            local.ty = RustType::Number;
+            value.to_owned()
+        };
         local.mutable |= self.loop_depth > 0 || reassigned;
         let slot = local.slot;
         self.bound.insert(key.to_string());
