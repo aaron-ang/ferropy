@@ -1,14 +1,18 @@
 mod support;
 
 use std::{
+    collections::HashMap,
     env,
     fmt::Write as _,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Output},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use indoc::indoc;
+use serde_json::Value;
+use tempfile::TempDir;
 
 // Every differential test runs against each supported CPython release. The
 // first one also provides the source snapshot.
@@ -33,38 +37,121 @@ fn ferropy(dir: &Path, command: &str) -> Command {
     ferropy
 }
 
-// Write `files` to `dir` and build the entry file into `dir/output`.
-fn build(dir: &Path, files: &Files, python: &str) -> Output {
+// Write `files` to `dir` and check the entry file, which writes its Cargo
+// package without compiling it.
+fn check(dir: &Path, files: &Files, python: &str) -> Output {
     for (path, source) in files {
         let path = dir.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, source).unwrap();
     }
-    ferropy(dir, "build")
+    ferropy(dir, "check")
         .args([
             "--output-format",
             "concise",
             "--python-version",
             python,
-            "-o",
-            &binary("output"),
             files[0].0,
         ])
         .output()
         .unwrap()
 }
 
-// Build a program that must be rejected. A rejected build writes nothing.
-fn build_rejected(files: &Files, python: &str) -> Output {
+// Check a program that must be rejected. A rejected program writes nothing.
+fn check_rejected(files: &Files, python: &str) -> Output {
     let dir = support::tempdir();
-    let output = build(dir.path(), files, python);
+    let output = check(dir.path(), files, python);
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{files:?}");
     assert!(
-        !dir.path().join(".ferropy").exists() && !dir.path().join(binary("output")).exists(),
-        "a rejected build wrote files: {error}"
+        !dir.path().join(".ferropy").exists(),
+        "a rejected program wrote files: {error}"
     );
     output
+}
+
+fn run(command: &mut Command) -> String {
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{command:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+// The `rustc` arguments that link the runtime, built once per test run.
+//
+// Differential tests compile generated code with `rustc` directly rather
+// than through `ferropy build`: Cargo locks a target directory for each
+// build, so tests sharing one would build one at a time. The command tests
+// below cover the Cargo build.
+fn runtime_args() -> &'static [String] {
+    static ARGS: OnceLock<Vec<String>> = OnceLock::new();
+    ARGS.get_or_init(|| {
+        let mut cargo = Command::new(env!("CARGO"));
+        cargo.env("CARGO_TARGET_DIR", support::target()).args([
+            "build",
+            "--locked",
+            "--offline",
+            "--message-format=json",
+            "-p",
+            "ferropy-runtime",
+        ]);
+        let mut args = vec!["--edition=2024".to_owned()];
+        if optimized() {
+            cargo.arg("--release");
+            args.push("-Copt-level=3".to_owned());
+        }
+        for line in run(&mut cargo).lines() {
+            let message: Value = serde_json::from_str(line).unwrap();
+            let Some(files) = message["filenames"].as_array() else {
+                continue;
+            };
+            for file in files
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|f| Path::new(f).extension().is_some_and(|ext| ext == "rlib"))
+            {
+                if message["target"]["name"] == "ferropy_runtime" {
+                    args.push(format!("--extern=ferropy_runtime={file}"));
+                } else {
+                    let dir = Path::new(file).parent().unwrap();
+                    args.push(format!("-Ldependency={}", dir.display()));
+                }
+            }
+        }
+        args
+    })
+}
+
+// Compile generated Rust into a binary. Most programs emit the same code for
+// every release, so each distinct source compiles once per test run.
+fn compile(rust: &str) -> PathBuf {
+    type Binaries = Mutex<HashMap<String, Arc<OnceLock<PathBuf>>>>;
+    static STATE: OnceLock<(TempDir, Binaries)> = OnceLock::new();
+    let (dir, binaries) = STATE.get_or_init(|| (support::tempdir(), Mutex::default()));
+    let (index, compiled) = {
+        let mut binaries = binaries.lock().unwrap();
+        let index = binaries.len();
+        (
+            index,
+            Arc::clone(binaries.entry(rust.to_owned()).or_default()),
+        )
+    };
+    compiled
+        .get_or_init(|| {
+            let source = dir.path().join(format!("program{index}.rs"));
+            let output = dir.path().join(binary(&format!("program{index}")));
+            fs::write(&source, rust).unwrap();
+            run(Command::new("rustc")
+                .args(runtime_args())
+                .arg(&source)
+                .arg("-o")
+                .arg(&output));
+            output
+        })
+        .clone()
 }
 
 fn execute(source: &str, python: &str) -> (String, Output, Output) {
@@ -76,8 +163,7 @@ fn execute_program(files: &Files, python: &str) -> (String, Output, Output) {
     let entry = Path::new(files[0].0);
     let package = dir.join(entry.parent().unwrap());
     let name = entry.file_stem().unwrap().to_str().unwrap();
-    support::lock(&package, name);
-    let output = build(&dir, files, python);
+    let output = check(&dir, files, python);
     assert!(
         output.status.success(),
         "{files:?}\n{}",
@@ -87,7 +173,7 @@ fn execute_program(files: &Files, python: &str) -> (String, Output, Output) {
     let python = cpython(python, &dir.join(entry));
 
     let rust = fs::read_to_string(package.join(".ferropy").join(name).join("src/main.rs")).unwrap();
-    let native = Command::new(dir.join(binary("output"))).output().unwrap();
+    let native = Command::new(compile(&rust)).output().unwrap();
     (rust, python, native)
 }
 
@@ -204,7 +290,7 @@ fn compare_outputs(snapshot: &str, files: &Files, outputs: &[(&str, &str)]) {
 
 // Return the concise report for a program that ferropy rejects.
 fn reject_program(files: &Files) -> String {
-    let output = build_rejected(files, PYTHONS[0]);
+    let output = check_rejected(files, PYTHONS[0]);
     let error = String::from_utf8(output.stderr).unwrap();
     assert!(
         !output.status.success() && output.stdout.is_empty(),
@@ -215,7 +301,7 @@ fn reject_program(files: &Files) -> String {
 }
 
 fn reject(source: &str, reason: &str) {
-    let output = build_rejected(&[("input.py", source)], PYTHONS[0]);
+    let output = check_rejected(&[("input.py", source)], PYTHONS[0]);
     assert!(
         !output.status.success() && output.stdout.is_empty(),
         "{source}"
@@ -884,7 +970,7 @@ fn mixed_complex_arithmetic_follows_the_target_release() {
 #[test]
 fn rejects_unsupported_python_versions() {
     for version in ["3.10", "3.16"] {
-        let output = build_rejected(&[("input.py", "print(1)\n")], version);
+        let output = check_rejected(&[("input.py", "print(1)\n")], version);
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(
             !output.status.success() && error.contains("unsupported"),
