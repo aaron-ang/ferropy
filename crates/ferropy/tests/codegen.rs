@@ -1123,6 +1123,23 @@ fn unreachable_code_is_skipped() {
                 after = 'text' + x
                 return after
 
+            def second(x: int) -> int:
+                if x > 0:
+                    return 1
+                elif True:
+                    return 2
+                else:
+                    return 3
+
+            def third(x: int) -> int:
+                if x > 0:
+                    y = 1
+                elif True:
+                    y = 2
+                else:
+                    return 0
+                return y
+
             n = 0
             while True:
                 n = n + 1
@@ -1130,9 +1147,9 @@ fn unreachable_code_is_skipped() {
                     break
             if False:
                 print('dead', n + 'text')
-            print(first(3), first(-3), n)
+            print(first(3), first(-3), n, second(-1), third(-1))
         "},
-        "1 2 3\n",
+        "1 2 3 2 2\n",
     );
 }
 

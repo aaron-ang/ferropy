@@ -20,7 +20,13 @@ pub(super) enum Source {
 impl Emitter<'_> {
     pub(super) fn block(&mut self, body: &[Stmt]) -> Result<()> {
         self.indent += 1;
-        for stmt in self.reachable(body) {
+        let reachable = self.reachable(body);
+        // A clause that ty proves never runs still counts as diverging when
+        // deciding returns and bound names, so it must diverge in Rust too.
+        if reachable.is_empty() && diverges(body) {
+            self.line("unreachable!();");
+        }
+        for stmt in reachable {
             self.stmt(stmt)?;
         }
         self.indent -= 1;

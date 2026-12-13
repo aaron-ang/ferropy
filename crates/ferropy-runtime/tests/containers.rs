@@ -177,6 +177,17 @@ fn self_containing_containers_raise_recursion_error() {
     };
     let error = dict().equals(&dict()).unwrap_err();
     assert_eq!(class(&error), "RecursionError");
+    // A cycle longer than the frames checked by scanning still raises.
+    let ring = || {
+        let innermost = PyList::default();
+        let outer = (0..100).fold(innermost.clone(), |inner, _| {
+            PyList::new(vec![Value::List(inner)])
+        });
+        innermost.append(Value::List(outer.clone()));
+        outer
+    };
+    let error = ring().equals(&ring()).unwrap_err();
+    assert_eq!(class(&error), "RecursionError");
     // The same pair met again in sequence, rather than nested, is not a cycle.
     let shared = cyclic();
     let twice = || {
