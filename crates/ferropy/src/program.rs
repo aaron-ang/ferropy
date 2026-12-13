@@ -46,6 +46,8 @@ pub(crate) enum Source {
     FirstParty,
     /// The entry module, which Python would run a second time as a new module.
     Entry,
+    /// A first-party stub file, which describes a module without its code.
+    Stub(String),
     /// A module outside the source root, such as the standard library.
     External(String),
     /// ty reports the unresolved import.
@@ -103,7 +105,8 @@ impl<'db> Program<'db> {
             }
             let named = named(model, stmt);
             for module in initialized(model, stmt) {
-                let Some(file) = module.file(db) else {
+                // The import that reaches a stub is rejected.
+                let Some(file) = module.file(db).filter(|file| !file.is_stub(db)) else {
                     continue;
                 };
                 if !self.index.contains_key(&file) {
@@ -169,6 +172,13 @@ impl<'db> Program<'db> {
         };
         if !first_party(db, resolved) {
             return Source::External(resolved.name(db).to_string());
+        }
+        // ty types the program against a stub, not the code it describes.
+        if let Some(module) = chain(model, resolved.name(db))
+            .into_iter()
+            .find(|&module| stub(db, module))
+        {
+            return Source::Stub(module.name(db).to_string());
         }
         match resolved.file(db).and_then(|file| self.index.get(&file)) {
             Some(0) => Source::Entry,
@@ -248,37 +258,62 @@ fn first_party(db: &dyn ty_module_resolver::Db, module: ResolvedModule) -> bool 
         .is_some_and(SearchPath::is_first_party)
 }
 
+/// Report whether ty resolves a module to a first-party stub file.
+pub(crate) fn stub(db: &dyn ty_module_resolver::Db, module: ResolvedModule) -> bool {
+    first_party(db, module) && module.file(db).is_some_and(|file| file.is_stub(db))
+}
+
+/// Report whether ty reaches a module through a first-party stub file: its
+/// own or one of its packages'.
+pub(crate) fn stubbed(model: &SemanticModel, module: ResolvedModule) -> bool {
+    chain(model, module.name(model.db()))
+        .into_iter()
+        .any(|module| stub(model.db(), module))
+}
+
+// A module and its packages, each package first, that are first-party. The
+// chain ends at a stub, whose import is rejected, so the modules below it
+// are not part of the program.
+fn chain<'db>(model: &SemanticModel<'db>, name: &ModuleName) -> Vec<ResolvedModule<'db>> {
+    let db = model.db();
+    let mut ancestors = name.ancestors().collect::<Vec<_>>();
+    ancestors.reverse();
+    let mut found = Vec::new();
+    for ancestor in ancestors {
+        let Some(module) = model.resolve_module(Some(ancestor.as_str()), 0) else {
+            continue;
+        };
+        if first_party(db, module) {
+            found.push(module);
+            if stub(db, module) {
+                break;
+            }
+        }
+    }
+    found
+}
+
 // The first-party modules that `stmt` initializes, each package before its
 // submodules. A name that `from` imports is a submodule when ty types it as
 // a module.
 fn initialized<'db>(model: &SemanticModel<'db>, stmt: &Stmt) -> Vec<ResolvedModule<'db>> {
     let db = model.db();
     let mut found = Vec::new();
-    let mut chain = |name: &ModuleName| {
-        let mut ancestors = name.ancestors().collect::<Vec<_>>();
-        ancestors.reverse();
-        for ancestor in ancestors {
-            if let Some(module) = model.resolve_module(Some(ancestor.as_str()), 0)
-                && first_party(db, module)
-            {
-                found.push(module);
-            }
-        }
-    };
+    let mut add = |name: &ModuleName| found.extend(chain(model, name));
     match stmt {
         Stmt::Import(import) => {
             for alias in &import.names {
                 if let Some(name) = ModuleName::new(&alias.name) {
-                    chain(&name);
+                    add(&name);
                 }
             }
         }
         Stmt::ImportFrom(import) => {
             if let Some(module) = model.resolve_module(import.module.as_deref(), import.level) {
-                chain(module.name(db));
+                add(module.name(db));
                 for alias in &import.names {
                     if let Some(Type::ModuleLiteral(literal)) = alias.inferred_type(model) {
-                        chain(literal.module(db).name(db));
+                        add(literal.module(db).name(db));
                     }
                 }
             }
