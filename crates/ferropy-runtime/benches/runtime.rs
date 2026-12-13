@@ -1,0 +1,124 @@
+//! The runtime's hot paths, called as generated code calls them.
+//!
+//! Each benchmark repeats the loops that ferropy emits for a program in
+//! `crates/ferropy/benches/programs`, at a size that CPU simulation measures
+//! quickly. The functions take and return native ints rather than the
+//! emitted `PyNumber` conversions, which run once per call. When the emitted
+//! loops change, regenerate them with `ferropy check` and copy them here.
+
+// The bodies keep the shape of emitted code, which these lints flag.
+#![allow(
+    clippy::absolute_paths,
+    clippy::manual_string_new,
+    clippy::needless_late_init
+)]
+
+use ferropy_runtime::{self as rt, Op, PyDict, PyInt, PyList, PyNumber, Python, Value};
+
+fn main() {
+    divan::main();
+}
+
+const PYTHON: Python = Python::V3_12;
+
+/// `collatz_steps` in `numeric.py`: small-int arithmetic, comparison and
+/// `divmod`.
+#[divan::bench]
+fn numeric() -> PyInt {
+    collatz_steps(divan::black_box(PyInt::from(1000i64))).unwrap()
+}
+
+/// `build` in `strings.py`: concatenation, `split` and `len`.
+#[divan::bench]
+fn strings() -> PyInt {
+    build(divan::black_box(PyInt::from(1000i64))).unwrap()
+}
+
+/// `histogram` in `containers.py`: list appends and iteration, dict lookups
+/// and stores of int keys, then dropping both.
+#[divan::bench]
+fn containers() {
+    let counts = histogram(divan::black_box(PyInt::from(10_000i64))).unwrap();
+    drop(divan::black_box(counts));
+}
+
+/// The product of `1..n`: big-int multiplication.
+#[divan::bench]
+fn factorial() -> PyInt {
+    let mut product = PyInt::from(1i64);
+    for item in rt::range(PyInt::from(1i64), divan::black_box(PyInt::from(500i64)), 1) {
+        product = product.clone() * item;
+    }
+    product
+}
+
+fn collatz_steps(limit: PyInt) -> rt::Result<PyInt> {
+    let mut v1: PyInt;
+    let mut v2: PyInt;
+    let mut v3: PyInt;
+    v1 = PyInt::from(0i64);
+    for item in rt::range(PyInt::from(1i64), limit, 1) {
+        v2 = item;
+        v3 = v2.clone();
+        while v3 != PyInt::from(1i64) {
+            if v3.clone().divmod(PyInt::from(2i64))?.1 == PyInt::from(0i64) {
+                v3 = v3.clone().divmod(PyInt::from(2i64))?.0;
+            } else {
+                v3 = (PyInt::from(3i64) * v3.clone()) + PyInt::from(1i64);
+            }
+            v1 = v1.clone() + PyInt::from(1i64);
+        }
+    }
+    Ok(v1)
+}
+
+fn build(rows: PyInt) -> rt::Result<PyInt> {
+    let mut v1: PyInt;
+    let mut v3: String;
+    let mut v4: PyInt;
+    let mut v5: PyList;
+    v1 = PyInt::from(0i64);
+    for _ in rt::range(PyInt::from(0), rows, 1) {
+        v3 = String::from("");
+        for item in rt::range(PyInt::from(0), PyInt::from(30i64), 1) {
+            v4 = item;
+            if v4.clone().divmod(PyInt::from(3i64))?.1 == PyInt::from(0i64) {
+                v3 = v3.clone() + &String::from("fizz,");
+            } else {
+                v3 = v3.clone() + &String::from("é,");
+            }
+        }
+        v5 = rt::strings::split(&v3, Some(&String::from(",")))?;
+        v1 = v1.clone() + (rt::strings::length(&v3) + v5.length());
+    }
+    Ok(v1)
+}
+
+fn histogram(n: PyInt) -> rt::Result<PyDict> {
+    let v1: PyList;
+    let mut v2: PyInt;
+    let v3: PyDict;
+    let mut v4: PyNumber;
+    v1 = PyList::new(vec![]);
+    for item in rt::range(PyInt::from(0), n, 1) {
+        v2 = item;
+        v1.append(Value::from(
+            (v2.clone() * PyInt::from(7919i64))
+                .divmod(PyInt::from(1000i64))?
+                .1,
+        ));
+    }
+    v3 = PyDict::new();
+    for item in v1.clone() {
+        v4 = item.number()?;
+        {
+            let value = Value::from(
+                v3.get_or(Value::from(v4.clone()), Value::from(PyInt::from(0i64)))?
+                    .number()?
+                    .binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?,
+            );
+            v3.set(Value::from(v4.clone()), value)?;
+        }
+    }
+    Ok(v3)
+}
