@@ -84,8 +84,8 @@ impl PyList {
     /// # Errors
     /// Raises `RecursionError` when comparing containers that contain themselves.
     pub fn contains(&self, value: &Value) -> Result<bool> {
-        for item in self.snapshot() {
-            if compare::matches(&item, value)? {
+        for item in self.items().iter() {
+            if compare::matches(item, value)? {
                 return Ok(true);
             }
         }

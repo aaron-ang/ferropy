@@ -148,19 +148,27 @@ pub(crate) fn matches(a: &Value, b: &Value) -> Result<bool> {
     run(step(a, b))
 }
 
+// Frames this shallow are checked for recurrence by scanning, which avoids
+// allocating a set for the common shallow comparison.
+const SHALLOW: usize = 32;
+
 fn run(first: Step) -> Result<bool> {
-    let mut stack = Vec::new();
-    // The container pairs whose comparison is in progress. Containers cannot
-    // change during a comparison, so meeting a pair again repeats forever.
-    let mut active = HashSet::new();
+    let mut stack: Vec<Frame> = Vec::new();
+    // The container pairs whose comparison is in progress, below the shallow
+    // frames. Containers cannot change during a comparison, so meeting a pair
+    // again repeats forever.
+    let mut deep = HashSet::new();
     let mut next = first;
     loop {
         match next {
             Step::Nested(frame) => {
-                if let Some(pair) = frame.pair()
-                    && !active.insert(pair)
-                {
-                    return Err(RECURSION);
+                if let Some(pair) = frame.pair() {
+                    let shallow = &stack[..stack.len().min(SHALLOW)];
+                    if shallow.iter().any(|f| f.pair() == Some(pair))
+                        || (stack.len() >= SHALLOW && !deep.insert(pair))
+                    {
+                        return Err(RECURSION);
+                    }
                 }
                 stack.push(frame);
             }
@@ -169,14 +177,17 @@ fn run(first: Step) -> Result<bool> {
             Step::Equal(true) => {}
         }
         next = loop {
+            let depth = stack.len();
             let Some(frame) = stack.last_mut() else {
                 return Ok(true);
             };
             if let Some(step) = frame.next() {
                 break step;
             }
-            if let Some(pair) = frame.pair() {
-                active.remove(&pair);
+            if depth > SHALLOW
+                && let Some(pair) = frame.pair()
+            {
+                deep.remove(&pair);
             }
             stack.pop();
         };
