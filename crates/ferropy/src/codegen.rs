@@ -6,17 +6,26 @@ mod loops;
 mod scope;
 mod stmt;
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    error::Error,
+    fmt,
+};
 
 use anyhow::{Context, Result, anyhow};
-use ruff_db::{parsed, system::SystemPath};
-use ruff_python_ast::{PythonVersion, Stmt};
-use ruff_text_size::{Ranged, TextSize};
+use ruff_db::{
+    parsed::{self, ParsedModuleRef},
+    system::SystemPath,
+};
+use ruff_python_ast::{Expr, PythonVersion, Stmt};
+use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::{Db as _, HasType, SemanticModel};
 
 use self::scope::Local;
+use crate::db::TranspilerDb;
+use crate::diagnostics::{self, OutputFormat, Report};
 use crate::rust_type::{self, RustType};
-use crate::{analysis, diagnostics, validation};
+use crate::{analysis, validation};
 
 /// Generate a Rust program linked with ferropy-runtime for a typed Python file.
 ///
@@ -27,14 +36,69 @@ use crate::{analysis, diagnostics, validation};
 ///
 /// # Errors
 ///
-/// Returns an error if the file cannot be loaded, the Python release cannot be
-/// resolved or is unsupported, ty reports a diagnostic, or the program uses unsupported syntax
-/// or types.
-pub fn emit_rust(path: &SystemPath, python: Option<PythonVersion>) -> Result<String> {
+/// Returns an error if the file cannot be loaded or the Python release cannot
+/// be resolved or is unsupported. Returns a
+/// [`Rejection`](crate::diagnostics::Rejection), rendered in `format`, if ty
+/// reports a diagnostic or the program uses unsupported syntax or types.
+pub fn emit_rust(
+    path: &SystemPath,
+    python: Option<PythonVersion>,
+    format: OutputFormat,
+) -> Result<String> {
     let (db, file) = analysis::open(path, python, analysis::Purpose::Emit)?;
     let model = SemanticModel::new(&db, db.program_file(file));
     let parsed = parsed::parsed_module(&db, model.python_file()).load(&db);
-    validation::validate(&model, path, &parsed)?;
+    validation::validate(&model, &parsed)
+        .map_err(|report| report.render(&db, file, path, format))?;
+    // Rejections that depend on emitter state are reported like the gate's.
+    // Any other emitter error means the gate missed a construct. ty's
+    // warnings, which the gate let through, are shown with the rejections.
+    let mut report = Report::from_ty(&model);
+    let (code, rejected) = emit(model, path, &parsed, &db)
+        .context("internal error: the strict gate accepted a program that the emitter rejects")?;
+    if rejected.is_empty() {
+        return Ok(code);
+    }
+    for rejection in rejected {
+        report.add(file, rejection.range, rejection.code, rejection.message);
+    }
+    Err(report.render(&db, file, path, format).into())
+}
+
+// A statement the emitter cannot translate, for a reason the strict gate
+// cannot see: the types of its operands or the names bound before it.
+#[derive(Debug)]
+struct Unsupported {
+    range: TextRange,
+    code: &'static str,
+    message: String,
+}
+
+impl Unsupported {
+    // Reject `node` with a diagnostic, to be recorded by `checked`.
+    fn error(node: &impl Ranged, code: &'static str, message: String) -> anyhow::Error {
+        anyhow::Error::new(Self {
+            range: node.range(),
+            code,
+            message,
+        })
+    }
+}
+
+impl fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+impl Error for Unsupported {}
+
+fn emit(
+    model: SemanticModel<'_>,
+    path: &SystemPath,
+    parsed: &ParsedModuleRef,
+    db: &TranspilerDb,
+) -> Result<(String, Vec<Unsupported>)> {
     let mut emitter = Emitter {
         model,
         path,
@@ -48,6 +112,8 @@ pub fn emit_rust(path: &SystemPath, python: Option<PythonVersion>) -> Result<Str
         indent: 0,
         loop_depth: 0,
         folding: false,
+        rejected: Vec::new(),
+        poisoned: HashSet::new(),
     };
     let suite = emitter.reachable(parsed.suite());
     for &stmt in &suite {
@@ -65,7 +131,7 @@ pub fn emit_rust(path: &SystemPath, python: Option<PythonVersion>) -> Result<Str
         scope.indent += 1;
         for &stmt in &suite {
             if !matches!(stmt, Stmt::FunctionDef(_)) {
-                scope.stmt(stmt)?;
+                scope.checked(stmt)?;
             }
         }
         scope.line("Ok(())");
@@ -101,16 +167,17 @@ fn main() {
     }
     // Operations whose results changed between releases read this constant.
     let python = if used.contains("PYTHON") {
-        let (major, minor) = db.program().python_version(&db).as_tuple();
+        let (major, minor) = db.program().python_version(db).as_tuple();
         format!("const PYTHON: rt::Python = rt::Python::V{major}_{minor};\n\n")
     } else {
         String::new()
     };
-    Ok(format!(
+    let code = format!(
         "use ferropy_runtime::{{{}}};\n\n{python}{}",
         imports.join(", "),
         emitter.output
-    ))
+    );
+    Ok((code, emitter.rejected))
 }
 
 // Collect identifiers outside string literals, so Python text such as
@@ -168,12 +235,28 @@ struct Emitter<'db> {
     // Set while emitting a constant expression that `CPython` folds, whose
     // operations create no objects at runtime.
     folding: bool,
+    // Statements rejected so far, in the order the emitter reached them.
+    rejected: Vec<Unsupported>,
+    // Names that rejected statements assign, until another assignment
+    // binds them. Reads of them take ty's type and emit a placeholder.
+    poisoned: HashSet<String>,
 }
 
 impl Emitter<'_> {
     fn location(&self, offset: TextSize) -> String {
         let position = diagnostics::position(self.model.db(), self.model.file(), offset);
         format!("{}:{position}", self.path)
+    }
+
+    // Describe an expression's type as Python code would write it.
+    fn python_type(&self, expr: &Expr) -> String {
+        expr.inferred_type(&self.model).map_or_else(
+            || "unknown".to_owned(),
+            |ty| {
+                ty.display(self.model.db(), &self.model.program_environment())
+                    .to_string()
+            },
+        )
     }
 
     fn line(&mut self, text: &str) {

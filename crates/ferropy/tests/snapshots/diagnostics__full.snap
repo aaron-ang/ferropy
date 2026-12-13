@@ -1,0 +1,16 @@
+---
+source: tests/diagnostics.rs
+expression: errors
+---
+error[invalid-argument-type]: Argument to function `double` is incorrect
+ --> input.py:5:14
+  |
+5 | print(double("a"))
+  |              ^^^ Expected `int`, found `Literal["a"]`
+info: Function defined here
+ --> input.py:1:5
+  |
+1 | def double(n: int) -> int:
+  |     ^^^^^^ ------ Parameter declared here
+2 |     return n * 2
+  |

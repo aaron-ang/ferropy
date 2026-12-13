@@ -28,7 +28,14 @@ fn emit(source: &str, python: &str) -> (TempDir, Output) {
     fs::write(dir.path().join("input.py"), source).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_ferropy"))
         .current_dir(dir.path())
-        .args(["--emit-rust", "--python-version", python, "input.py"])
+        .args([
+            "--emit-rust",
+            "--output-format",
+            "concise",
+            "--python-version",
+            python,
+        ])
+        .arg("input.py")
         .output()
         .unwrap();
     (dir, output)
@@ -172,6 +179,8 @@ fn reject(source: &str, reason: &str) {
     );
 
     let error = String::from_utf8(output.stderr).unwrap();
+    // Every rejection fails in validation, never as an emitter failure.
+    assert!(!error.contains("internal error"), "{error}");
     let mut position = error
         .split_once("input.py:")
         .unwrap_or_else(|| panic!("{error}"))
@@ -461,23 +470,26 @@ fn rejects_unsupported_code_before_writing_output() {
             print(1)
             import json
         "},
-        "unsupported statement",
+        "`import` statement is not supported yet",
     );
     reject(
         indoc! {"
             def f(x: list[int] = []) -> int:
                 return len(x)
         "},
-        "literal constant defaults",
+        "default other than a literal constant is not supported yet",
     );
-    reject("print(1, end='')\n", "keyword");
+    reject(
+        "print(1, end='')\n",
+        "keyword argument is not supported yet",
+    );
     reject(
         indoc! {"
             n = 1
             def f() -> int:
                 return n
         "},
-        "global",
+        "error[unsupported-global]",
     );
     reject(
         indoc! {"
@@ -494,9 +506,9 @@ fn rejects_unsupported_code_before_writing_output() {
             else:
                 print(2)
         "},
-        "loop else",
+        "`else` clause on a loop",
     );
-    reject("print('abc'[1:])\n", "unsupported");
+    reject("print('abc'[1:])\n", "slicing is not supported yet");
 }
 
 #[test]
@@ -533,7 +545,7 @@ fn shadowed_builtins_and_loop_scope() {
             for i in range(2):
                 print(i)
         "},
-        "iterating over strings",
+        "iterating over a `str` is not supported yet",
     );
     reject(
         indoc! {"
@@ -1069,15 +1081,18 @@ fn collection_errors() {
 
 #[test]
 fn rejects_unsupported_collections() {
-    reject("xs = [1]\nprint(xs[0:1])\n", "slice");
-    reject("print([1] < [2])\n", "unsupported comparison");
-    reject("for c in 'ab':\n    print(c)\n", "iterating over strings");
-    reject("s = {1}\nprint(s)\n", "unsupported-type");
-    reject("xs = [1]\nxs.sort()\n", "unsupported method");
+    reject("xs = [1]\nprint(xs[0:1])\n", "slicing");
+    reject(
+        "print([1] < [2])\n",
+        "comparing `list[int]` with `list[int]` using `<`",
+    );
+    reject("for c in 'ab':\n    print(c)\n", "iterating over a `str`");
+    reject("s = {1}\nprint(s)\n", "set display is not supported yet");
+    reject("xs = [1]\nxs.sort()\n", "method `sort` of `list[int]`");
     // `or` returns an operand, which only a `bool` can represent here.
     reject(
         "xs = [0, 5]\nx = xs[0] or xs[1]\nprint(x)\n",
-        "unsupported expression",
+        "`or` with a result of type `int`",
     );
     // ty 0.0.23 cannot finish inferring an unannotated list that is updated
     // from its own items, and reports a divergent type.

@@ -1,11 +1,14 @@
-//! Check all typed values before the emitter writes its first statement.
+//! Check all syntax and typed values before the emitter writes its first statement.
 
-use ruff_db::{parsed::ParsedModuleRef, source, system::SystemPath};
+use std::{collections::HashSet, ptr};
+
+use ruff_db::{parsed::ParsedModuleRef, source};
 use ruff_python_ast::{
-    AnyParameterRef, CmpOp, Comprehension, Expr, Stmt, UnaryOp,
+    CmpOp, Comprehension, Decorator, ExceptHandler, Expr, ExprList, ExprTuple, Keyword, Stmt,
+    StmtFunctionDef, UnaryOp,
     visitor::{self, Visitor},
 };
-use ruff_text_size::Ranged;
+use ruff_text_size::{Ranged, TextLen, TextRange};
 use ty_python_semantic::{
     HasType, SemanticModel,
     types::{ProgramEnvironment, Type},
@@ -15,25 +18,28 @@ use crate::{
     analysis,
     diagnostics::Report,
     rust_type::{self, RustType, UnsupportedType},
+    syntax::{self, Unsupported},
 };
 
-pub(crate) fn validate(
-    model: &SemanticModel,
-    path: &SystemPath,
-    parsed: &ParsedModuleRef,
-) -> Result<(), Report> {
-    let report = Report::from_ty(model, path);
+pub(crate) fn validate(model: &SemanticModel, parsed: &ParsedModuleRef) -> Result<(), Report> {
+    let report = Report::from_ty(model);
     // Inference on parser recovery nodes can produce misleading secondary errors.
     if parsed.has_invalid_syntax() {
         return report.check();
     }
     let source = source::source_text(model.db(), model.file());
+    let ty_errors = report.ranges(model.file()).collect();
     let mut validator = Validator {
         model,
-        path,
+        parsed,
         source: source.as_str(),
         environment: model.program_environment(),
         report,
+        typed: true,
+        depth: 0,
+        functions: HashSet::new(),
+        tainted: HashSet::new(),
+        ty_errors,
     };
     validator.visit_body(parsed.suite());
     validator.report.check()
@@ -41,25 +47,51 @@ pub(crate) fn validate(
 
 struct Validator<'a, 'db> {
     model: &'a SemanticModel<'db>,
-    path: &'a SystemPath,
+    parsed: &'a ParsedModuleRef,
     source: &'a str,
     environment: ProgramEnvironment<'db>,
     report: Report,
+    // Whether to check types. Code inside an unsupported class or lambda
+    // only gets syntax checks, because its names have no usable types.
+    typed: bool,
+    // Function nesting depth.
+    depth: usize,
+    // Names of the module's functions, to find redefinitions.
+    functions: HashSet<&'a str>,
+    // Binding names whose type error was already reported, through their
+    // annotation, their assigned value or an unsupported statement. Reading
+    // such a name repeats the error.
+    tainted: HashSet<TextRange>,
+    // Ranges ty reports, whose types are a consequence of that error.
+    ty_errors: HashSet<TextRange>,
 }
 
-impl Validator<'_, '_> {
-    fn visit_iteration(&mut self, iter: &Expr, target: &Expr) {
+impl<'a> Validator<'a, '_> {
+    fn visit_iteration(&mut self, iter: &'a Expr, target: &'a Expr) {
         if let Expr::Call(call) = iter
             && analysis::builtin(self.model, &call.func, "range")
         {
+            self.check_syntax(iter);
             self.visit_arguments(&call.arguments);
+            if !target.is_name_expr() {
+                self.unsupported(
+                    target.range(),
+                    &Unsupported::new(
+                        "`for` loop over `range` with a target other than a name",
+                        false,
+                    ),
+                );
+                self.taint(target);
+                self.visit_expr(target);
+                return;
+            }
         } else if let Some(dict) = self.dict_view(iter) {
             self.visit_expr(dict);
         } else {
             self.check_union(iter);
             self.visit_expr(iter);
         }
-        self.visit_expr(target);
+        self.visit_target(target, Some(iter));
     }
 
     // Return the dict of a `keys()`, `values()` or `items()` call.
@@ -79,12 +111,63 @@ impl Validator<'_, '_> {
         .then_some(attr.value.as_ref())
     }
 
-    fn check_type(&mut self, expr: &Expr) {
+    // Visit an assignment target. Names assigned a value with a type error
+    // repeat that error, so they are tainted instead of reported.
+    fn visit_target(&mut self, target: &'a Expr, value: Option<&Expr>) {
+        if let Some(unsupported) = syntax::target(target, false) {
+            self.unsupported(target.range(), &unsupported);
+        }
+        if value.is_some_and(|value| {
+            self.type_error(value).is_some() || self.ty_errors.contains(&value.range())
+        }) {
+            self.taint(target);
+        }
+        self.visit_expr(target);
+    }
+
+    fn taint(&mut self, target: &Expr) {
+        match target {
+            Expr::Name(name) => {
+                self.tainted.insert(name.range);
+            }
+            Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
+                for elt in elts {
+                    self.taint(elt);
+                }
+            }
+            Expr::Starred(starred) => self.taint(&starred.value),
+            _ => {}
+        }
+    }
+
+    // Report whether every binding that can supply this name was tainted.
+    fn tainted_read(&self, expr: &Expr) -> bool {
+        let Expr::Name(name) = expr else {
+            return false;
+        };
+        if name.ctx.is_store() {
+            return self.tainted.contains(&name.range);
+        }
+        let db: &dyn ty_python_core::Db = self.model.db();
+        self.model
+            .reaching_definitions(name)
+            .is_some_and(|reaching| {
+                let definitions = reaching.definitions();
+                !definitions.is_empty()
+                    && definitions.iter().all(|definition| {
+                        self.tainted
+                            .contains(&definition.focus_range(db, self.parsed).range())
+                    })
+            })
+    }
+
+    // Return the code and reason for a value whose type has no Rust mapping.
+    fn type_error(&self, expr: &Expr) -> Option<(&'static str, String)> {
         let db = self.model.db();
-        let (code, reason) = match expr.inferred_type(self.model) {
+        Some(match expr.inferred_type(self.model) {
             None => ("missing-type", "has no inferred type".to_owned()),
             Some(ty) => match rust_type::to_rust_type(db, &self.environment, ty) {
-                Ok(_) => return,
+                Ok(_) => return None,
                 Err(UnsupportedType::Dynamic) => (
                     "dynamic-type",
                     format!("has type {}", ty.display(db, &self.environment)),
@@ -93,24 +176,88 @@ impl Validator<'_, '_> {
                     ("unsupported-type", format!("has type {name}"))
                 }
             },
+        })
+    }
+
+    // Report a type error once, where it starts: not at an expression whose
+    // operand has the same error, and not at a read of a reported name.
+    fn check_type(&mut self, expr: &Expr) {
+        if !self.typed {
+            return;
+        }
+        let Some((code, reason)) = self.type_error(expr) else {
+            return;
         };
+        let inherited = || {
+            self.ty_errors.contains(&expr.range())
+                || self.tainted_read(expr)
+                || operands(expr).into_iter().any(|operand| {
+                    self.type_error(operand)
+                        .is_some_and(|(found, _)| found == code)
+                })
+        };
+        if code != "missing-type" && inherited() {
+            return;
+        }
         self.add(expr, code, &reason);
     }
 
+    // Report the construct an expression uses, if the emitter never
+    // translates it.
+    fn check_syntax(&mut self, expr: &Expr) -> bool {
+        let Some(unsupported) = syntax::expression(expr) else {
+            return false;
+        };
+        self.unsupported(expr.range(), &unsupported);
+        true
+    }
+
+    fn unsupported(&mut self, range: TextRange, unsupported: &Unsupported) {
+        self.report.add(
+            self.model.file(),
+            range,
+            "unsupported-syntax",
+            unsupported.message(),
+        );
+    }
+
+    // Point at a compound statement's keyword rather than its whole body.
+    fn head(&self, stmt: &Stmt) -> TextRange {
+        let compound = matches!(
+            stmt,
+            Stmt::For(_) | Stmt::While(_) | Stmt::Try(_) | Stmt::With(_) | Stmt::Match(_)
+        );
+        if let Stmt::ClassDef(class) = stmt {
+            return class.name.range();
+        }
+        if !compound {
+            return stmt.range();
+        }
+        let rest = &self.source[stmt.range()];
+        let keyword = rest
+            .split(|c: char| !c.is_alphabetic())
+            .next()
+            .unwrap_or(rest);
+        TextRange::at(stmt.start(), keyword.text_len())
+    }
+
     // Report `expr`, quoting its source on one line.
-    fn add(&mut self, expr: &Expr, code: &str, reason: &str) {
+    fn add(&mut self, expr: &Expr, code: &'static str, reason: &str) {
         let text = &self.source[expr.range()];
         let message = format!("`{text}` {reason}")
             .replace('\n', "\\n")
             .replace('\r', "\\r");
         self.report
-            .add(self.model, self.path, expr.range(), code, message);
+            .add(self.model.file(), expr.range(), code, message);
     }
 
     // A union value is stored as an `Option` or a tagged `Value`, which
     // arithmetic, ordering, indexing, methods and iteration do not accept.
     // ty narrows a union before most such uses, so this reports the rest.
     fn check_union(&mut self, expr: &Expr) {
+        if !self.typed {
+            return;
+        }
         let db = self.model.db();
         let Some(ty) = expr.inferred_type(self.model) else {
             return;
@@ -172,119 +319,305 @@ impl Validator<'_, '_> {
             _ => {}
         }
     }
+
+    // Check code whose names have no usable types, such as a class body,
+    // for syntax only.
+    fn untyped(&mut self, visit: impl FnOnce(&mut Self)) {
+        let typed = self.typed;
+        self.typed = false;
+        visit(self);
+        self.typed = typed;
+    }
+
+    fn function(&mut self, stmt: &'a Stmt, def: &'a StmtFunctionDef, top_level: bool) {
+        // A method's signature waits for classes, so only its body is checked.
+        if !self.typed {
+            self.depth += 1;
+            visitor::walk_body(self, &def.body);
+            self.depth -= 1;
+            return;
+        }
+        if let Some(unsupported) = syntax::statement(stmt) {
+            self.unsupported(def.name.range(), &unsupported);
+        }
+        if !top_level {
+            let unsupported = if self.depth > 0 {
+                Unsupported::new("nested function", true)
+            } else {
+                Unsupported::new("function definition inside a block", false)
+            };
+            self.unsupported(def.name.range(), &unsupported);
+        } else if !self.functions.insert(def.name.as_str()) {
+            let construct = format!("redefinition of function `{}`", def.name);
+            self.unsupported(def.name.range(), &Unsupported::new(construct, false));
+        }
+        if def.returns.is_none() {
+            self.report.add(
+                self.model.file(),
+                def.name.range(),
+                "missing-annotation",
+                format!("unannotated return for `{}`", def.name),
+            );
+        }
+        for param in def.parameters.iter_non_variadic_params() {
+            let annotation = param.parameter.annotation.as_deref();
+            if annotation.is_none() {
+                self.report.add(
+                    self.model.file(),
+                    param.parameter.name.range(),
+                    "missing-annotation",
+                    format!("unannotated parameter `{}`", param.parameter.name),
+                );
+            }
+            if annotation.is_none_or(|annotation| self.type_error(annotation).is_some()) {
+                self.tainted.insert(param.parameter.name.range());
+            }
+            if let Some(default) = param.default.as_deref()
+                && !syntax::constant(default)
+            {
+                self.unsupported(
+                    default.range(),
+                    &Unsupported::new("default other than a literal constant", true),
+                );
+            }
+        }
+        // Variadic parameters are already reported, so reading them repeats it.
+        for param in [&def.parameters.vararg, &def.parameters.kwarg]
+            .into_iter()
+            .flatten()
+        {
+            self.tainted.insert(param.name.range());
+        }
+        self.depth += 1;
+        visitor::walk_stmt(self, stmt);
+        self.depth -= 1;
+    }
 }
 
-impl<'ast> Visitor<'ast> for Validator<'_, '_> {
-    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+// The operands whose types an expression's own type derives from. A call
+// derives from its arguments and its receiver, not from its callee.
+fn operands(expr: &Expr) -> Vec<&Expr> {
+    struct Children<'e>(Vec<&'e Expr>);
+    impl<'e> Visitor<'e> for Children<'e> {
+        fn visit_expr(&mut self, expr: &'e Expr) {
+            self.0.push(expr);
+        }
+    }
+    let mut children = Children(Vec::new());
+    match expr {
+        Expr::Call(call) => {
+            if let Expr::Attribute(attr) = call.func.as_ref() {
+                children.0.push(&attr.value);
+            }
+            children.visit_arguments(&call.arguments);
+        }
+        _ => visitor::walk_expr(&mut children, expr),
+    }
+    children.0
+}
+
+impl<'a> Visitor<'a> for Validator<'a, '_> {
+    fn visit_body(&mut self, body: &'a [Stmt]) {
+        for stmt in body {
+            match stmt {
+                Stmt::FunctionDef(def) if !analysis::unreachable(self.model, stmt.range()) => {
+                    // The emitter declares the module's own functions only.
+                    let top_level = ptr::eq(body, self.parsed.suite().as_slice());
+                    self.function(stmt, def, top_level);
+                }
+                _ => self.visit_stmt(stmt),
+            }
+        }
+    }
+
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
         if analysis::unreachable(self.model, stmt.range()) {
             return;
         }
+        if let Some(unsupported) = syntax::statement(stmt) {
+            self.unsupported(self.head(stmt), &unsupported);
+        }
         match stmt {
-            Stmt::FunctionDef(def) => {
-                if def.returns.is_none() {
-                    self.report.add(
-                        self.model,
-                        self.path,
-                        def.range(),
-                        "missing-annotation",
-                        format!("unannotated return for `{}`", def.name),
-                    );
-                }
-                for param in def.parameters.iter().map(AnyParameterRef::as_parameter) {
-                    if param.annotation.is_none() {
-                        self.report.add(
-                            self.model,
-                            self.path,
-                            param.name.range(),
-                            "missing-annotation",
-                            format!("unannotated parameter `{}`", param.name),
-                        );
-                    }
-                }
-            }
             // Only discard the result type in these two statement contexts.
             Stmt::Expr(s)
                 if let Expr::Call(call) = s.value.as_ref()
                     && analysis::builtin(self.model, &call.func, "print") =>
             {
+                self.check_syntax(&s.value);
                 self.visit_arguments(&call.arguments);
-                return;
             }
             Stmt::For(s) => {
                 self.visit_iteration(&s.iter, &s.target);
                 self.visit_body(&s.body);
                 self.visit_body(&s.orelse);
-                return;
             }
-            _ => {}
+            Stmt::Assign(s) => {
+                self.visit_expr(&s.value);
+                for target in &s.targets {
+                    self.visit_target(target, Some(&s.value));
+                }
+            }
+            Stmt::AnnAssign(s) => {
+                if let Some(value) = &s.value {
+                    self.visit_expr(value);
+                }
+                self.visit_annotation(&s.annotation);
+                if self.type_error(&s.annotation).is_some() {
+                    self.taint(&s.target);
+                }
+                self.visit_target(&s.target, s.value.as_deref());
+            }
+            // Imported names have the types of an unsupported module.
+            Stmt::Import(import) => {
+                for alias in &import.names {
+                    let name = alias.asname.as_ref().unwrap_or(&alias.name);
+                    self.tainted.insert(name.range());
+                }
+            }
+            Stmt::ImportFrom(import) => {
+                for alias in &import.names {
+                    let name = alias.asname.as_ref().unwrap_or(&alias.name);
+                    self.tainted.insert(name.range());
+                }
+            }
+            // A class and the exceptions it raises have no types to check
+            // until classes are supported.
+            // The class report covers its decorators, bases and keywords.
+            Stmt::ClassDef(class) => {
+                self.untyped(|validator| validator.visit_body(&class.body));
+            }
+            Stmt::Raise(_) => {
+                self.untyped(|validator| visitor::walk_stmt(validator, stmt));
+            }
+            Stmt::With(s) => {
+                for item in &s.items {
+                    self.untyped(|validator| validator.visit_with_item(item));
+                    if let Some(target) = &item.optional_vars {
+                        self.taint(target);
+                    }
+                }
+                self.visit_body(&s.body);
+            }
+            // A deleted name has no type to check.
+            Stmt::Delete(_) => {}
+            _ => visitor::walk_stmt(self, stmt),
         }
-        visitor::walk_stmt(self, stmt);
     }
 
-    fn visit_comprehension(&mut self, comprehension: &'ast Comprehension) {
+    fn visit_keyword(&mut self, keyword: &'a Keyword) {
+        self.unsupported(keyword.range(), &syntax::keyword_argument());
+        visitor::walk_keyword(self, keyword);
+    }
+
+    // The decorator report covers its expression.
+    fn visit_decorator(&mut self, _: &'a Decorator) {}
+
+    fn visit_except_handler(&mut self, handler: &'a ExceptHandler) {
+        let ExceptHandler::ExceptHandler(handler) = handler;
+        if let Some(name) = &handler.name {
+            self.tainted.insert(name.range());
+        }
+        if let Some(classes) = &handler.type_ {
+            self.untyped(|validator| validator.visit_expr(classes));
+        }
+        self.visit_body(&handler.body);
+    }
+
+    fn visit_comprehension(&mut self, comprehension: &'a Comprehension) {
         self.visit_iteration(&comprehension.iter, &comprehension.target);
         for condition in &comprehension.ifs {
             self.visit_expr(condition);
         }
     }
 
-    fn visit_annotation(&mut self, expr: &'ast Expr) {
-        // The annotation is a single type, including unions and generic arguments.
-        self.check_type(expr);
+    fn visit_annotation(&mut self, expr: &'a Expr) {
+        // The annotation is a single type, including unions and generic
+        // arguments, so its parts never carry an error of their own.
+        if self.typed
+            && let Some((code, reason)) = self.type_error(expr)
+        {
+            self.add(expr, code, &reason);
+        }
     }
 
-    fn visit_expr(&mut self, expr: &'ast Expr) {
+    fn visit_expr(&mut self, expr: &'a Expr) {
         // The emitter replaces an operand that never runs with `unreachable!()`.
         if analysis::unreachable(self.model, expr.range()) {
             return;
         }
         // An unpacking target has no type of its own. Check each element instead.
-        if let Expr::Tuple(tuple) = expr
-            && tuple.ctx.is_store()
+        if let Expr::Tuple(ExprTuple { ctx, .. }) | Expr::List(ExprList { ctx, .. }) = expr
+            && ctx.is_store()
         {
             visitor::walk_expr(self, expr);
             return;
         }
-        self.check_type(expr);
-        self.check_operands(expr);
-        // The emitter resolves the classes an `isinstance` call names.
-        if let Expr::Call(call) = expr
-            && analysis::builtin(self.model, &call.func, "isinstance")
-            && let [value, classes] = call.arguments.args.as_ref()
-        {
-            self.visit_expr(value);
-            let names = match classes {
-                Expr::Tuple(tuple) => tuple.elts.iter().collect(),
-                _ => vec![classes],
-            };
-            for name in names {
-                if analysis::builtin_class(self.model, name).is_none() {
-                    self.add(
-                        name,
-                        "unsupported-class",
-                        "is not a builtin class that isinstance supports",
-                    );
+        // An unsupported construct is reported instead of its type.
+        let reported = self.check_syntax(expr);
+        if !reported {
+            self.check_type(expr);
+            self.check_operands(expr);
+        }
+        match expr {
+            // One report covers a chain of attributes such as `os.path.sep`.
+            Expr::Attribute(attr) if reported => {
+                let mut base = attr.value.as_ref();
+                while let Expr::Attribute(inner) = base {
+                    base = &inner.value;
+                }
+                self.visit_expr(base);
+            }
+            // A lambda's parameters have no types outside a call that provides them.
+            Expr::Lambda(lambda) => {
+                self.untyped(|validator| validator.visit_expr(&lambda.body));
+            }
+            // A slice has its own type, which the slicing report covers.
+            Expr::Subscript(sub) if let Expr::Slice(slice) = sub.slice.as_ref() => {
+                self.visit_expr(&sub.value);
+                for bound in [&slice.lower, &slice.upper, &slice.step]
+                    .into_iter()
+                    .flatten()
+                {
+                    self.visit_expr(bound);
                 }
             }
-            return;
-        }
-        if let Expr::Call(call) = expr {
-            // Direct callee names and module qualifiers don't need scalar mappings.
-            match call.func.as_ref() {
-                Expr::Name(_) => {}
-                Expr::Attribute(attr) => {
-                    if !matches!(
-                        attr.value.inferred_type(self.model),
-                        Some(Type::ModuleLiteral(_))
-                    ) {
-                        self.visit_expr(&attr.value);
+            // The emitter resolves the classes an `isinstance` call names.
+            Expr::Call(call)
+                if analysis::builtin(self.model, &call.func, "isinstance")
+                    && let [value, classes] = call.arguments.args.as_ref() =>
+            {
+                self.visit_expr(value);
+                let names = match classes {
+                    Expr::Tuple(tuple) => tuple.elts.iter().collect(),
+                    _ => vec![classes],
+                };
+                for name in names {
+                    if self.typed && analysis::builtin_class(self.model, name).is_none() {
+                        self.add(
+                            name,
+                            "unsupported-class",
+                            "is not a builtin class that isinstance supports",
+                        );
                     }
                 }
-                other => self.visit_expr(other),
             }
-            self.visit_arguments(&call.arguments);
-        } else {
-            visitor::walk_expr(self, expr);
+            Expr::Call(call) => {
+                // Direct callee names and module qualifiers don't need scalar mappings.
+                match call.func.as_ref() {
+                    Expr::Name(_) => {}
+                    Expr::Attribute(attr) => {
+                        if !matches!(
+                            attr.value.inferred_type(self.model),
+                            Some(Type::ModuleLiteral(_))
+                        ) {
+                            self.visit_expr(&attr.value);
+                        }
+                    }
+                    other => self.visit_expr(other),
+                }
+                self.visit_arguments(&call.arguments);
+            }
+            _ => visitor::walk_expr(self, expr),
         }
     }
 }

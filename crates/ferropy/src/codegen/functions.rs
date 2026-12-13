@@ -1,12 +1,13 @@
 //! Collect signatures before emitting bodies so recursive calls can resolve.
 
 use anyhow::{Result, anyhow, bail};
-use ruff_python_ast::{Expr, StmtFunctionDef, UnaryOp};
+use ruff_python_ast::StmtFunctionDef;
 use ruff_text_size::Ranged;
 use ty_python_semantic::{HasType, types::Type};
 
 use super::{Emitter, Signature, expr, stmt};
 use crate::rust_type::RustType;
+use crate::syntax;
 
 // An int parameter can receive a bool. An annotation never coerces the argument.
 fn boundary(ty: RustType) -> RustType {
@@ -14,22 +15,6 @@ fn boundary(ty: RustType) -> RustType {
         RustType::Int | RustType::F64 | RustType::Complex => RustType::Number,
         RustType::Optional(inner) => boundary(*inner).optional(),
         other => other,
-    }
-}
-
-// A literal constant evaluates to an equal value every time, so a call can
-// fill it in instead of keeping the value Python built at definition time.
-fn constant(expr: &Expr) -> bool {
-    match expr {
-        Expr::NoneLiteral(_)
-        | Expr::NumberLiteral(_)
-        | Expr::StringLiteral(_)
-        | Expr::BooleanLiteral(_) => true,
-        Expr::UnaryOp(unary) => {
-            matches!(unary.op, UnaryOp::USub | UnaryOp::UAdd)
-                && matches!(*unary.operand, Expr::NumberLiteral(_))
-        }
-        _ => false,
     }
 }
 
@@ -56,7 +41,7 @@ impl Emitter<'_> {
             })?;
             let ty = boundary(self.ty(annotation)?);
             let default = match param.default.as_deref() {
-                Some(default) if constant(default) => Some(self.expected(default, ty)?),
+                Some(default) if syntax::constant(default) => Some(self.expected(default, ty)?),
                 Some(default) => bail!(
                     "{}: only literal constant defaults are supported",
                     self.location(default.start())

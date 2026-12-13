@@ -4,8 +4,9 @@
 mod analysis;
 pub mod codegen;
 pub mod db;
-mod diagnostics;
+pub mod diagnostics;
 mod python_version;
 pub mod rust_type;
+mod syntax;
 pub mod types_dump;
 mod validation;

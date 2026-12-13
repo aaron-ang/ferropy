@@ -2,7 +2,7 @@ use anyhow::{Result, bail};
 use ruff_python_ast::{Expr, ExprCall, Stmt, StmtFor};
 use ruff_text_size::Ranged;
 
-use super::{Emitter, expr, stmt::Source};
+use super::{Emitter, Unsupported, expr, stmt::Source};
 use crate::analysis;
 use crate::rust_type::RustType::{self, Dict, Int, List, Tuple};
 
@@ -49,10 +49,13 @@ impl Emitter<'_> {
         let (iterable, ty) = self.expr(&stmt.iter)?;
         match ty {
             List | Tuple => {}
-            RustType::String => bail!(
-                "{}: iterating over strings is unsupported",
-                self.location(stmt.iter.start())
-            ),
+            RustType::String => {
+                return Err(Unsupported::error(
+                    &*stmt.iter,
+                    "unsupported-operation",
+                    "iterating over a `str` is not supported yet".into(),
+                ));
+            }
             _ => bail!(
                 "{}: unsupported iterable {}",
                 self.location(stmt.iter.start()),
@@ -124,13 +127,15 @@ impl Emitter<'_> {
     }
 
     fn step(&self, expr: &Expr) -> Result<i64> {
-        match expr::signed_literal(expr) {
-            Some(0) => bail!("{}: range step cannot be zero", self.location(expr.start())),
-            Some(value) if self.ty(expr)? == Int => Ok(value),
-            _ => bail!(
-                "{}: range step must be an integer literal",
-                self.location(expr.start())
-            ),
-        }
+        let message = match expr::signed_literal(expr) {
+            Some(value) if value != 0 && self.ty(expr)? == Int => return Ok(value),
+            Some(0) => "`range` step of zero is not supported",
+            _ => "`range` step other than a nonzero integer literal is not supported",
+        };
+        Err(Unsupported::error(
+            expr,
+            "unsupported-operation",
+            message.into(),
+        ))
     }
 }

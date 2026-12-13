@@ -5,9 +5,9 @@ use ruff_python_ast::{
 };
 use ruff_text_size::Ranged;
 
-use super::{Emitter, stmt};
-use crate::analysis;
+use super::{Emitter, Unsupported, stmt};
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, F64, List, Tuple};
+use crate::{analysis, syntax};
 
 type Typed = (String, RustType);
 
@@ -89,6 +89,27 @@ pub(super) fn convert((code, ty): Typed, target: RustType) -> Option<String> {
         }
         _ => return None,
     })
+}
+
+// Report whether the emitter translates `left op right` for these operand
+// types. Strings only concatenate, and other operations need numbers.
+fn supports_binary(left: RustType, op: Operator, right: RustType) -> bool {
+    if left == RustType::String && right == RustType::String {
+        return op == Operator::Add;
+    }
+    syntax::arithmetic(op) && left.is_numeric() && right.is_numeric()
+}
+
+// Report whether the emitter translates an equality or ordering comparison
+// between operands of these types. Unions only test equality.
+fn supports_comparison(op: CmpOp, left: RustType, right: RustType) -> bool {
+    let union = |ty| matches!(ty, RustType::Optional(_) | RustType::Value);
+    let numeric = left.is_numeric() && right.is_numeric();
+    if matches!(op, CmpOp::Eq | CmpOp::NotEq) {
+        return union(left) || union(right) || left == right || numeric;
+    }
+    let ordered = !matches!(left, List | Dict | Tuple | RustType::None) && !union(left);
+    (left == right && ordered) || numeric
 }
 
 // Evaluate `code` for its side effects, then produce `value`.
@@ -318,7 +339,7 @@ impl Emitter<'_> {
             Expr::BinOp(binary) => {
                 let left = self.expr(&binary.left)?;
                 let right = self.expr(&binary.right)?;
-                return self.binary(expr, left, binary.op, right);
+                return self.binary([&binary.left, &binary.right], left, binary.op, right);
             }
             // Python returns an operand, so only `bool` operands keep its value.
             Expr::BoolOp(boolean) if inferred == Bool => {
@@ -332,6 +353,20 @@ impl Emitter<'_> {
                     .map(|v| self.truth(v))
                     .collect::<Result<Vec<_>>>()?;
                 format!("({})", values.join(join))
+            }
+            Expr::BoolOp(boolean) => {
+                let op = match boolean.op {
+                    BoolOp::And => "and",
+                    BoolOp::Or => "or",
+                };
+                return Err(Unsupported::error(
+                    expr,
+                    "unsupported-operation",
+                    format!(
+                        "`{op}` with a result of type `{}` is not supported, only `bool`",
+                        self.python_type(expr)
+                    ),
+                ));
             }
             Expr::Compare(cmp) => self.comparison(cmp)?,
             _ => bail!("{}: unsupported expression", self.location(expr.start())),
@@ -445,15 +480,27 @@ impl Emitter<'_> {
                 format!("(!{test})")
             });
         }
+        if !supports_comparison(*op, l, r) {
+            // Ordering containers is planned.
+            let planned = if ordering && [l, r].iter().any(|ty| matches!(ty, List | Dict | Tuple)) {
+                " yet"
+            } else {
+                ""
+            };
+            return Err(Unsupported::error(
+                cmp,
+                "unsupported-operation",
+                format!(
+                    "comparing `{}` with `{}` using `{}` is not supported{planned}",
+                    self.python_type(left),
+                    self.python_type(right),
+                    op.as_str()
+                ),
+            ));
+        }
         let op = op.as_str();
         if l == r && !(ordering && matches!(l, List | Dict | Tuple | RustType::None)) {
             return Ok(format!("({a} {op} {b})"));
-        }
-        if !l.is_numeric() || !r.is_numeric() {
-            bail!(
-                "{}: unsupported comparison operands",
-                self.location(cmp.start())
-            );
         }
         // Mixed comparisons convert owned temporaries without moving a local.
         let owned = |expr: &Expr, code: String, ty| {
@@ -540,17 +587,27 @@ impl Emitter<'_> {
             return self.builtin(call, name.id.as_str(), args);
         }
         let Some(sig) = self.functions.get(name.id.as_str()).cloned() else {
-            bail!(
-                "{}: unsupported call {}",
-                self.location(call.start()),
-                name.id
-            )
+            return Err(Unsupported::error(
+                call,
+                "unsupported-operation",
+                format!(
+                    "calling `{}` is not supported, only functions this module defines",
+                    name.id
+                ),
+            ));
         };
+        if self.locals.contains_key(name.id.as_str()) {
+            return Err(Unsupported::error(
+                call,
+                "unsupported-operation",
+                format!(
+                    "calling `{}` is not supported where a local variable shadows the function",
+                    name.id
+                ),
+            ));
+        }
         let given = args.len();
-        if given > sig.params.len()
-            || sig.defaults[given..].iter().any(Option::is_none)
-            || self.locals.contains_key(name.id.as_str())
-        {
+        if given > sig.params.len() || sig.defaults[given..].iter().any(Option::is_none) {
             bail!(
                 "{}: invalid call to {}",
                 self.location(call.start()),
@@ -597,7 +654,23 @@ impl Emitter<'_> {
                     List,
                 ));
             }
-            _ => bail!("{}: unsupported method {name}", self.location(attr.start())),
+            (Dict, "keys" | "values" | "items", []) => {
+                return Err(Unsupported::error(
+                    attr,
+                    "unsupported-operation",
+                    format!("`dict.{name}()` is only supported as a `for` loop iterable"),
+                ));
+            }
+            _ => {
+                return Err(Unsupported::error(
+                    attr,
+                    "unsupported-operation",
+                    format!(
+                        "method `{name}` of `{}` is not supported",
+                        self.python_type(&attr.value)
+                    ),
+                ));
+            }
         };
         Ok(unbox(&code, inferred))
     }
@@ -638,7 +711,20 @@ impl Emitter<'_> {
                 };
                 (format!("{n}.round({digits})?"), RustType::Number)
             }
-            _ => bail!("{}: unsupported call {name}", self.location(call.start())),
+            ("print", _) => {
+                return Err(Unsupported::error(
+                    call,
+                    "unsupported-operation",
+                    "`print` is only supported as a statement".into(),
+                ));
+            }
+            _ => {
+                return Err(Unsupported::error(
+                    call,
+                    "unsupported-operation",
+                    format!("builtin `{name}` is not supported yet"),
+                ));
+            }
         };
         Ok(result)
     }
@@ -672,9 +758,10 @@ impl Emitter<'_> {
         }
     }
 
+    // Apply an arithmetic operator to typed operands, which `operands` read.
     pub(super) fn binary(
         &self,
-        expr: &Expr,
+        operands: [&Expr; 2],
         (a, l): Typed,
         op: Operator,
         (b, r): Typed,
@@ -683,15 +770,31 @@ impl Emitter<'_> {
         if (l, r, op) == (RustType::String, RustType::String, Add) {
             return Ok((format!("({a} + &{b})"), RustType::String));
         }
-        if l == RustType::String
-            || r == RustType::String
-            || !matches!(op, Add | Sub | Mult | Div | FloorDiv | Mod)
-        {
+        if !syntax::arithmetic(op) {
             bail!(
-                "{}: unsupported operands or operator {}",
-                self.location(expr.start()),
+                "{}: unsupported operator {}",
+                self.location(operands[0].start()),
                 op.as_str()
             );
+        }
+        if !supports_binary(l, op, r) {
+            // Repeating a list is planned.
+            let planned = if op == Mult && (l == List || r == List) {
+                " yet"
+            } else {
+                ""
+            };
+            let range = operands[0].range().cover(operands[1].range());
+            return Err(Unsupported::error(
+                &range,
+                "unsupported-operation",
+                format!(
+                    "`{}` between `{}` and `{}` is not supported{planned}",
+                    op.as_str(),
+                    self.python_type(operands[0]),
+                    self.python_type(operands[1])
+                ),
+            ));
         }
         if (l, r, op) == (Complex, Complex, Mult) {
             return Ok((format!("rt::complex::multiply({a}, {b}, PYTHON)"), Complex));

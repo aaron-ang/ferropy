@@ -9,6 +9,7 @@ anyhow = "1"
 pep440_rs = "0.7"
 # ty and ruff crates are internal APIs with no stability promise; keep every version pinned exactly.
 ruff_db = { version = "=0.0.23", features = ["os"] }
+ruff_notebook = "=0.0.23"
 ruff_python_ast = "=0.0.23"
 ruff_text_size = "=0.0.23"
 salsa = "=0.28.5"

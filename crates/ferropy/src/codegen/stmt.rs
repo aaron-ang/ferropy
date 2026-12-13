@@ -1,10 +1,12 @@
 //! Emit statements and track which names are bound across branches.
-
 use anyhow::{Result, anyhow, bail};
-use ruff_python_ast::{Expr, ExprSubscript, Stmt, StmtAssign, StmtAugAssign, StmtIf};
+use ruff_python_ast::{
+    Expr, ExprSubscript, Stmt, StmtAssign, StmtAugAssign, StmtIf,
+    visitor::{self, Visitor},
+};
 use ruff_text_size::Ranged;
 
-use super::{Emitter, expr};
+use super::{Emitter, Unsupported, expr};
 use crate::analysis;
 use crate::rust_type::RustType;
 
@@ -27,9 +29,44 @@ impl Emitter<'_> {
             self.line("unreachable!();");
         }
         for stmt in reachable {
-            self.stmt(stmt)?;
+            self.checked(stmt)?;
         }
         self.indent -= 1;
+        Ok(())
+    }
+
+    // Emit a statement. A rejected statement is recorded and checking goes on
+    // with the next one, so one run reports every rejection. The names it
+    // assigns count as bound, so branches still decide which reads are
+    // possibly unbound, and reads of them take ty's type without repeating
+    // the rejection.
+    pub(super) fn checked(&mut self, stmt: &Stmt) -> Result<()> {
+        struct Stores<'e>(Vec<&'e str>);
+        impl<'e> Visitor<'e> for Stores<'e> {
+            fn visit_expr(&mut self, expr: &'e Expr) {
+                if let Expr::Name(name) = expr
+                    && name.ctx.is_store()
+                {
+                    self.0.push(name.id.as_str());
+                }
+                visitor::walk_expr(self, expr);
+            }
+        }
+
+        let (indent, loop_depth, folding) = (self.indent, self.loop_depth, self.folding);
+        let bound = self.bound.clone();
+        let Err(error) = self.stmt(stmt) else {
+            return Ok(());
+        };
+        self.rejected.push(error.downcast::<Unsupported>()?);
+        (self.indent, self.loop_depth, self.folding, self.bound) =
+            (indent, loop_depth, folding, bound);
+        let mut stores = Stores(Vec::new());
+        stores.visit_stmt(stmt);
+        for name in stores.0 {
+            self.bound.insert(name.to_owned());
+            self.poisoned.insert(name.to_owned());
+        }
         Ok(())
     }
 
@@ -57,12 +94,17 @@ impl Emitter<'_> {
             self.line("}");
             return Ok(());
         }
+        // Each clause starts from the names poisoned before the `if`, and any
+        // clause's rejection poisons the names after it.
+        let poisoned = self.poisoned.clone();
         self.line(&format!("if {test} {{"));
         self.block(&branch.body)?;
         let mut after = (!diverges(&branch.body)).then(|| self.bound.clone());
+        let mut poisoned_after = self.poisoned.clone();
         let mut exhaustive = false;
         for clause in &branch.elif_else_clauses {
             self.bound.clone_from(&before);
+            self.poisoned.clone_from(&poisoned);
             if let Some(test) = &clause.test {
                 let test = self.condition(test)?;
                 self.line(&format!("}} else if {test} {{"));
@@ -71,6 +113,7 @@ impl Emitter<'_> {
                 self.line("} else {");
             }
             self.block(&clause.body)?;
+            poisoned_after.extend(self.poisoned.drain());
             if !diverges(&clause.body) {
                 after
                     .get_or_insert_with(|| self.bound.clone())
@@ -78,6 +121,10 @@ impl Emitter<'_> {
             }
         }
         self.line("}");
+        if !exhaustive {
+            poisoned_after.extend(poisoned);
+        }
+        self.poisoned = poisoned_after;
         self.bound = if exhaustive {
             after.unwrap_or(before)
         } else {
@@ -93,7 +140,8 @@ impl Emitter<'_> {
                 Expr::Name(name) => {
                     let left = self.expr(&assign.target)?;
                     let right = self.expr(&assign.value)?;
-                    let (value, ty) = self.binary(&assign.target, left, assign.op, right)?;
+                    let (value, ty) =
+                        self.binary([&assign.target, &assign.value], left, assign.op, right)?;
                     self.assign(name, &value, ty)?;
                 }
                 Expr::Subscript(sub) => self.augment_item(assign, sub)?,
@@ -348,10 +396,16 @@ impl Emitter<'_> {
                 let code = match ty {
                     RustType::Tuple => code,
                     RustType::List => format!("Value::from({code})"),
-                    _ => bail!(
-                        "{}: only a tuple or list can be unpacked",
-                        self.location(value.start())
-                    ),
+                    _ => {
+                        return Err(Unsupported::error(
+                            value,
+                            "unsupported-operation",
+                            format!(
+                                "unpacking a value of type `{}` is not supported",
+                                self.python_type(value)
+                            ),
+                        ));
+                    }
                 };
                 self.unpack(targets, &code)?;
             }
@@ -385,7 +439,7 @@ impl Emitter<'_> {
             self.ty(assign.target.as_ref())?,
         );
         let right = self.expr(&assign.value)?;
-        let value = self.binary(&assign.target, left, assign.op, right)?;
+        let value = self.binary([&assign.target, &assign.value], left, assign.op, right)?;
         self.line(&format!("let value = {};", expr::boxed(value)));
         self.line(&format!("target.set({write}, value)?;"));
         self.indent -= 1;
