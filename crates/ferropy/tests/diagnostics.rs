@@ -19,6 +19,8 @@ fn rejection(source: &str, args: &[&str]) -> String {
             .unwrap();
         let error = String::from_utf8(output.stderr).unwrap();
         assert_eq!(output.status.code(), Some(1), "{command}: {error}");
+        // An internal error also exits with status 1, but reports no rejection.
+        assert!(!error.contains("internal error"), "{command}: {error}");
         assert!(output.stdout.is_empty(), "{command}: {source}");
         let files: Vec<_> = fs::read_dir(dir.path())
             .unwrap()
