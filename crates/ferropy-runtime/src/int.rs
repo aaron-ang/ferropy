@@ -13,10 +13,11 @@ use num_traits::{FromPrimitive, ToPrimitive, Zero};
 use crate::{Result, RuntimeError};
 
 /// An integer with inline storage for signed 64-bit values.
-#[derive(Clone, Debug, Eq, PartialEq)]
+// Values that fit in i64 always use `Small`, so the derived `Hash` agrees with `Eq`.
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct PyInt(Repr);
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 enum Repr {
     Small(i64),
     Big(BigInt),
@@ -48,7 +49,7 @@ impl FromStr for PyInt {
         };
         BigInt::parse_bytes(digits.replace('_', "").as_bytes(), radix)
             .map(Self::from)
-            .ok_or(RuntimeError("ValueError: invalid integer literal"))
+            .ok_or(RuntimeError::new("ValueError: invalid integer literal"))
     }
 }
 

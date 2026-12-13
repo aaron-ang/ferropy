@@ -1,7 +1,8 @@
 //! Operations on Unicode code points.
 use num_bigint::BigInt;
+use unicode_general_category::{GeneralCategory, get_general_category};
 
-use crate::{PyInt, Result, RuntimeError};
+use crate::{PyInt, PyList, Result, RuntimeError, Value};
 
 /// Count code points, including combining marks.
 #[must_use]
@@ -14,14 +15,103 @@ pub fn length(value: &str) -> PyInt {
 /// # Errors
 /// Raises an index error outside the string.
 pub fn index(value: &str, index: &PyInt) -> Result<String> {
-    let error = RuntimeError("IndexError: string index out of range");
-    let n = index.small().ok_or(error)?;
-    let position = usize::try_from(n.unsigned_abs()).map_err(|_| error)?;
+    const ERROR: RuntimeError = RuntimeError::new("IndexError: string index out of range");
+    let n = index.small().ok_or(ERROR)?;
+    let position = usize::try_from(n.unsigned_abs()).map_err(|_| ERROR)?;
     if n < 0 {
         value.chars().rev().nth(position - 1)
     } else {
         value.chars().nth(position)
     }
     .map(|c| c.to_string())
-    .ok_or(error)
+    .ok_or(ERROR)
+}
+
+/// Report whether `needle` occurs in `haystack`, as Python's `in` does.
+#[must_use]
+pub fn contains(needle: &str, haystack: &str) -> bool {
+    haystack.contains(needle)
+}
+
+// `str.isspace` adds the ASCII information separators to Rust's White_Space set.
+fn is_space(c: char) -> bool {
+    c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
+}
+
+/// Split a string as `str.split` does, on runs of whitespace or on `separator`.
+///
+/// # Errors
+/// Raises a value error for an empty separator.
+pub fn split(value: &str, separator: Option<&str>) -> Result<PyList> {
+    let words: Vec<Value> = match separator {
+        None => value
+            .split(is_space)
+            .filter(|word| !word.is_empty())
+            .map(|word| Value::Str(word.to_owned()))
+            .collect(),
+        Some("") => return Err(RuntimeError::new("ValueError: empty separator")),
+        Some(separator) => value
+            .split(separator)
+            .map(|word| Value::Str(word.to_owned()))
+            .collect(),
+    };
+    Ok(PyList::new(words))
+}
+
+// CPython treats separators and other characters as unprintable, except the ASCII space.
+fn is_printable(c: char) -> bool {
+    use GeneralCategory::{
+        Control, Format, LineSeparator, ParagraphSeparator, PrivateUse, SpaceSeparator, Surrogate,
+        Unassigned,
+    };
+    c == ' '
+        || !matches!(
+            get_general_category(c),
+            Control
+                | Format
+                | Surrogate
+                | PrivateUse
+                | Unassigned
+                | LineSeparator
+                | ParagraphSeparator
+                | SpaceSeparator
+        )
+}
+
+/// Quote a string as Python's `repr` does.
+///
+/// Printability follows Unicode 16.0, the version used by `CPython` 3.14.
+#[must_use]
+pub fn repr(value: &str) -> String {
+    let quote = if value.contains('\'') && !value.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push(quote);
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if is_printable(c) => out.push(c),
+            c => {
+                let code = u32::from(c);
+                let escape = match code {
+                    0..=0xff => format!("\\x{code:02x}"),
+                    0x100..=0xffff => format!("\\u{code:04x}"),
+                    _ => format!("\\U{code:08x}"),
+                };
+                out.push_str(&escape);
+            }
+        }
+    }
+    out.push(quote);
+    out
 }

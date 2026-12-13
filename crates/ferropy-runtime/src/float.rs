@@ -83,7 +83,7 @@ pub(crate) fn round_integer(n: PyInt, digits: Option<PyInt>) -> PyInt {
 pub(crate) fn round(value: f64, digits: Option<PyInt>) -> Result<PyNumber> {
     let Some(digits) = digits else {
         if value.is_nan() {
-            return Err(RuntimeError(
+            return Err(RuntimeError::new(
                 "ValueError: cannot convert float NaN to integer",
             ));
         }
