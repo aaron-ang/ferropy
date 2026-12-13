@@ -24,6 +24,7 @@ enum Repr {
 }
 
 impl From<i64> for PyInt {
+    #[inline]
     fn from(value: i64) -> Self {
         Self(Repr::Small(value))
     }
@@ -90,6 +91,7 @@ impl fmt::Display for PyInt {
 }
 
 impl Ord for PyInt {
+    #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
         match (&self.0, &other.0) {
             (Repr::Small(a), Repr::Small(b)) => a.cmp(b),
@@ -110,17 +112,24 @@ macro_rules! arithmetic {
     ($trait:ident, $method:ident, $checked:ident) => {
         impl $trait for PyInt {
             type Output = Self;
+            #[inline]
             fn $method(self, rhs: Self) -> Self {
                 if let (Repr::Small(a), Repr::Small(b)) = (&self.0, &rhs.0)
                     && let Some(value) = a.$checked(*b)
                 {
                     return Self::from(value);
                 }
-                self.into_big().$method(rhs.into_big()).into()
+                big(self, rhs, $trait::$method)
             }
         }
     };
 }
+// The wide path stays out of line, so the small path inlines into callers.
+#[inline(never)]
+fn big(a: PyInt, b: PyInt, op: fn(BigInt, BigInt) -> BigInt) -> PyInt {
+    op(a.into_big(), b.into_big()).into()
+}
+
 arithmetic!(Add, add, checked_add);
 arithmetic!(Sub, sub, checked_sub);
 arithmetic!(Mul, mul, checked_mul);
@@ -140,6 +149,7 @@ impl PyInt {
         }
     }
 
+    #[inline]
     pub(crate) fn small(&self) -> Option<i64> {
         match self.0 {
             Repr::Small(n) => Some(n),
@@ -188,15 +198,22 @@ impl PyInt {
     ///
     /// # Errors
     /// Raises zero division for a zero divisor.
+    #[inline]
     pub fn divmod(self, divisor: Self) -> Result<(Self, Self)> {
-        if divisor.small() == Some(0) {
-            return Err(RuntimeError::ZERO);
-        }
         if let (Some(a), Some(b)) = (self.small(), divisor.small())
+            && b != 0
             && (a, b) != (i64::MIN, -1)
         {
             let (q, r) = a.div_mod_floor(&b);
             return Ok((q.into(), r.into()));
+        }
+        self.divmod_big(divisor)
+    }
+
+    #[inline(never)]
+    fn divmod_big(self, divisor: Self) -> Result<(Self, Self)> {
+        if divisor.small() == Some(0) {
+            return Err(RuntimeError::ZERO);
         }
         let (q, r) = self.into_big().div_mod_floor(&divisor.into_big());
         Ok((q.into(), r.into()))
