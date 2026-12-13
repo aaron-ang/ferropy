@@ -77,3 +77,21 @@ fn concrete_and_annotated_numbers() {
         assert_eq!(find(&found, expr).rust_type, ty);
     }
 }
+
+#[test]
+fn containers_map_by_kind() {
+    let found = types_dump::dump_types(
+        &common::fixture("containers.py"),
+        Some(PythonVersion::PY312),
+    )
+    .unwrap();
+    for (expr, ty) in [
+        ("xs", "PyList"),
+        ("d", "PyDict"),
+        ("t", "PyTuple"),
+        ("s", "String"),
+        ("print(xs, d, t, s)", "()"),
+    ] {
+        assert_eq!(find(&found, expr).rust_type, ty, "{expr}");
+    }
+}

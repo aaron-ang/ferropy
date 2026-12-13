@@ -1,7 +1,7 @@
 import json
 
 
-def total_price(prices: list[float], tax_rate: float) -> float:
+def total_price(prices: set[float], tax_rate: float) -> float:
     subtotal = 0.0
     for price in prices:
         subtotal += price

@@ -1,0 +1,71 @@
+---
+source: tests/codegen.rs
+expression: translation
+---
+```python
+def push(items: list[int], value: int) -> None:
+    items.append(value)
+
+xs = [1, 2]
+ys = xs
+push(ys, 3)
+grid = [xs, [4]]
+grid[0].append(len(xs))
+print(xs, ys, grid)
+ys = [9]
+print(xs, ys)
+flags: list[int] = [True, 2]
+print(flags, flags[0], flags[-1])
+print(xs == [1, 2, 3, 3], [1] == [1.0], (1, 'a') == (1, 'a'))
+print(3 in xs, 7 not in xs, 'b' in 'abc', [4] in grid)
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyInt, PyList, PyNumber, PyTuple, Value};
+
+fn f0(v0: PyList, v1: PyNumber) -> rt::Result<()> {
+    v0.append(Value::from(v1.clone()));
+    Ok(())
+}
+fn run() -> rt::Result<()> {
+    let v0: PyList;
+    let mut v1: PyList;
+    let v2: PyList;
+    let v3: PyList;
+    v0 = PyList::new(vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))]);
+    v1 = v0.clone();
+    f0(v1.clone(), PyNumber::from(PyInt::from(3i64)))?;
+    v2 = PyList::new(vec![Value::from(v0.clone()), Value::from(PyList::new(vec![Value::from(PyInt::from(4i64))]))]);
+    v2.get(&PyInt::from(0i64))?.list()?.append(Value::from(v0.length()));
+    println!("{} {} {}", v0.to_str()?, v1.to_str()?, v2.to_str()?);
+    v1 = PyList::new(vec![Value::from(PyInt::from(9i64))]);
+    println!("{} {}", v0.to_str()?, v1.to_str()?);
+    v3 = PyList::new(vec![Value::from(true), Value::from(PyInt::from(2i64))]);
+    {
+        let p1 = v3.get(&PyInt::from(0i64))?.number()?;
+        let p2 = v3.get(&PyInt::from(-1i64))?.number()?;
+        println!("{} {} {}", v3.to_str()?, p1.to_str()?, p2.to_str()?);
+    }
+    {
+        let p0 = v0 == PyList::new(vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64)), Value::from(PyInt::from(3i64)), Value::from(PyInt::from(3i64))]);
+        let p1 = PyList::new(vec![Value::from(PyInt::from(1i64))]) == PyList::new(vec![Value::from(1.0f64)]);
+        let p2 = PyTuple::new(vec![Value::from(PyInt::from(1i64)), Value::from(String::from("a"))]) == PyTuple::new(vec![Value::from(PyInt::from(1i64)), Value::from(String::from("a"))]);
+        println!("{} {} {}", PyNumber::from(p0), PyNumber::from(p1), PyNumber::from(p2));
+    }
+    {
+        let p0 = v0.contains(&Value::from(PyInt::from(3i64)))?;
+        let p1 = !v0.contains(&Value::from(PyInt::from(7i64)))?;
+        let p2 = rt::strings::contains(&String::from("b"), &String::from("abc"));
+        let p3 = v2.contains(&Value::from(PyList::new(vec![Value::from(PyInt::from(4i64))])))?;
+        println!("{} {} {} {}", PyNumber::from(p0), PyNumber::from(p1), PyNumber::from(p2), PyNumber::from(p3));
+    }
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

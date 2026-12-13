@@ -1,0 +1,84 @@
+---
+source: tests/codegen.rs
+expression: translation
+---
+```python
+d = {1: 'a', True: 'b', 1.0: 'c'}
+print(d)
+ages: dict[str, int] = {}
+ages['x'] = 1
+ages['y'] = 2
+print('x' in ages, 'z' in ages, len(ages), ages.get('z', 0))
+for k in ages:
+    print(k)
+for v in ages.values():
+    print(v)
+for k in ages.keys():
+    print(k)
+print(ages == {'y': 2, 'x': 1})
+print('a b\x1cc'.split(), 'a,b,,c'.split(','))
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyDict, PyInt, PyNumber, Value};
+
+fn run() -> rt::Result<()> {
+    let v0: PyDict;
+    let v1: PyDict;
+    let mut v2: String;
+    let mut v3: PyNumber;
+    v0 = PyDict::from_pairs(vec![(Value::from(PyInt::from(1i64)), Value::from(String::from("a"))), (Value::from(true), Value::from(String::from("b"))), (Value::from(1.0f64), Value::from(String::from("c")))])?;
+    println!("{}", v0.to_str()?);
+    v1 = PyDict::new();
+    {
+        let value = Value::from(PyInt::from(1i64));
+        v1.set(Value::from(String::from("x")), value)?;
+    }
+    {
+        let value = Value::from(PyInt::from(2i64));
+        v1.set(Value::from(String::from("y")), value)?;
+    }
+    {
+        let p0 = v1.contains(&Value::from(String::from("x")))?;
+        let p1 = v1.contains(&Value::from(String::from("z")))?;
+        let p2 = v1.length();
+        let p3 = v1.get_or(Value::from(String::from("z")), Value::from(PyInt::from(0i64)))?.number()?;
+        println!("{} {} {} {}", PyNumber::from(p0), PyNumber::from(p1), p2.to_str()?, p3.to_str()?);
+    }
+    {
+        let mut iterator = v1.view(rt::View::Keys);
+        while let Some(item) = iterator.advance()? {
+            v2 = item.string()?;
+            println!("{}", v2);
+        }
+    }
+    {
+        let mut iterator = v1.view(rt::View::Values);
+        while let Some(item) = iterator.advance()? {
+            v3 = item.number()?;
+            println!("{}", v3.to_str()?);
+        }
+    }
+    {
+        let mut iterator = v1.view(rt::View::Keys);
+        while let Some(item) = iterator.advance()? {
+            v2 = item.string()?;
+            println!("{}", v2);
+        }
+    }
+    println!("{}", PyNumber::from(v1 == PyDict::from_pairs(vec![(Value::from(String::from("y")), Value::from(PyInt::from(2i64))), (Value::from(String::from("x")), Value::from(PyInt::from(1i64)))])?));
+    {
+        let p0 = rt::strings::split(&String::from("a b\u{1c}c"), None)?;
+        let p1 = rt::strings::split(&String::from("a,b,,c"), Some(&String::from(",")))?;
+        println!("{} {}", p0.to_str()?, p1.to_str()?);
+    }
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

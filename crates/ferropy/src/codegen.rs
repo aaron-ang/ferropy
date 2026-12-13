@@ -83,7 +83,16 @@ fn main() {
     );
     let used = identifiers(&emitter.output);
     let mut imports = vec!["self as rt"];
-    for item in ["Complex64", "Op", "PyInt", "PyNumber"] {
+    for item in [
+        "Complex64",
+        "Op",
+        "PyDict",
+        "PyInt",
+        "PyList",
+        "PyNumber",
+        "PyTuple",
+        "Value",
+    ] {
         if used.contains(item) {
             imports.push(item);
         }

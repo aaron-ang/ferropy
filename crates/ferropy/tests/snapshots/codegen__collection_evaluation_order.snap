@@ -1,0 +1,98 @@
+---
+source: tests/codegen.rs
+expression: translation
+---
+```python
+def grow(items: list[int]) -> int:
+    items.append(0)
+    return len(items) - 1
+
+def shrink(items: list[int]) -> int:
+    items.pop()
+    return 7
+
+xs: list[int] = [1, 2, 3]
+xs.append(len(xs))
+xs[0] = xs[3]
+xs[grow(xs)] = shrink(xs)
+print(xs)
+counts = {'a': 1}
+counts['a'] += 2
+nested = [[1, 2], [3]]
+nested[0][1] += 10
+print(counts, nested, nested[0].pop(0), nested)
+for x in xs:
+    if len(xs) < 6:
+        xs.append(x)
+print(xs)
+```
+
+```rust
+use ferropy_runtime::{self as rt, Op, PyDict, PyInt, PyList, PyNumber, Value};
+
+const PYTHON: rt::Python = rt::Python::V3_12;
+
+fn f0(v0: PyList) -> rt::Result<PyNumber> {
+    v0.append(Value::from(PyInt::from(0i64)));
+    return Ok(PyNumber::from(v0.length() - PyInt::from(1i64)));
+}
+fn f1(v0: PyList) -> rt::Result<PyNumber> {
+    v0.pop(None)?.number()?;
+    return Ok(PyNumber::from(PyInt::from(7i64)));
+}
+fn run() -> rt::Result<()> {
+    let v0: PyList;
+    let v1: PyDict;
+    let v2: PyList;
+    let mut v3: PyNumber;
+    v0 = PyList::new(vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64)), Value::from(PyInt::from(3i64))]);
+    v0.append(Value::from(v0.length()));
+    {
+        let value = Value::from(v0.get(&PyInt::from(3i64))?.number()?);
+        v0.set(&PyInt::from(0i64), value)?;
+    }
+    {
+        let value = Value::from(f1(v0.clone())?);
+        v0.set(&f0(v0.clone())?.integer()?, value)?;
+    }
+    println!("{}", v0.to_str()?);
+    v1 = PyDict::from_pairs(vec![(Value::from(String::from("a")), Value::from(PyInt::from(1i64)))])?;
+    {
+        let target = v1.clone();
+        let key = Value::from(String::from("a"));
+        let value = Value::from(target.get(key.clone())?.number()?.binary(Op::Add, PyNumber::from(PyInt::from(2i64)), PYTHON)?);
+        target.set(key, value)?;
+    }
+    v2 = PyList::new(vec![Value::from(PyList::new(vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))])), Value::from(PyList::new(vec![Value::from(PyInt::from(3i64))]))]);
+    {
+        let target = v2.get(&PyInt::from(0i64))?.list()?;
+        let key = PyInt::from(1i64);
+        let value = Value::from(target.get(&key)?.number()?.binary(Op::Add, PyNumber::from(PyInt::from(10i64)), PYTHON)?);
+        target.set(&key, value)?;
+    }
+    {
+        let p2 = v2.get(&PyInt::from(0i64))?.list()?.pop(Some(&PyInt::from(0i64)))?.number()?;
+        println!("{} {} {} {}", v1.to_str()?, v2.to_str()?, p2.to_str()?, v2.to_str()?);
+    }
+    {
+        let iterable = v0.clone();
+        let mut index = 0usize;
+        while let Some(item) = iterable.item(index) {
+            index += 1;
+            v3 = item.number()?;
+            if v0.length() < PyInt::from(6i64) {
+                v0.append(Value::from(v3.clone()));
+            }
+        }
+    }
+    println!("{}", v0.to_str()?);
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

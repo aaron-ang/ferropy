@@ -14,7 +14,7 @@ use ty_python_semantic::{
 use crate::{
     analysis,
     diagnostics::Report,
-    rust_type::{self, UnsupportedType},
+    rust_type::{self, RustType, UnsupportedType},
 };
 
 pub(crate) fn validate(
@@ -53,10 +53,29 @@ impl Validator<'_, '_> {
             && analysis::builtin(self.model, call, "range")
         {
             self.visit_arguments(&call.arguments);
+        } else if let Some(dict) = self.dict_view(iter) {
+            self.visit_expr(dict);
         } else {
             self.visit_expr(iter);
         }
         self.visit_expr(target);
+    }
+
+    // Return the dict of a `keys()`, `values()` or `items()` call.
+    fn dict_view<'e>(&self, expr: &'e Expr) -> Option<&'e Expr> {
+        let Expr::Call(call) = expr else {
+            return None;
+        };
+        let Expr::Attribute(attr) = call.func.as_ref() else {
+            return None;
+        };
+        let ty = attr.value.inferred_type(self.model)?;
+        let is_dict =
+            rust_type::to_rust_type(self.model.db(), &self.environment, ty) == Ok(RustType::Dict);
+        (is_dict
+            && call.arguments.is_empty()
+            && matches!(attr.attr.as_str(), "keys" | "values" | "items"))
+        .then_some(attr.value.as_ref())
     }
 
     fn check_type(&mut self, expr: &Expr) {
@@ -140,6 +159,13 @@ impl<'ast> Visitor<'ast> for Validator<'_, '_> {
     }
 
     fn visit_expr(&mut self, expr: &'ast Expr) {
+        // An unpacking target has no type of its own. Check each element instead.
+        if let Expr::Tuple(tuple) = expr
+            && tuple.ctx.is_store()
+        {
+            visitor::walk_expr(self, expr);
+            return;
+        }
         self.check_type(expr);
         if let Expr::Call(call) = expr {
             // Direct callee names and module qualifiers don't need scalar mappings.
