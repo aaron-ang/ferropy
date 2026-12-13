@@ -2,10 +2,11 @@
 
 use std::{
     cell::RefCell,
-    hash::{Hash, Hasher},
+    hash::{self, BuildHasher, Hash, Hasher},
     rc::Rc,
 };
 
+use foldhash::fast::RandomState;
 use indexmap::IndexMap;
 use num_bigint::BigInt;
 use num_traits::FromPrimitive;
@@ -48,12 +49,22 @@ fn hash_real<H: Hasher>(f: f64, state: &mut H) {
     }
 }
 
+// Hash a string with SipHash under a key fixed for the thread, as CPython
+// does, so input cannot be crafted to collide. foldhash then mixes the
+// result like any number.
+fn str_hash(s: &str) -> u64 {
+    thread_local! {
+        static SIP: hash::RandomState = hash::RandomState::new();
+    }
+    SIP.with(|sip| sip.hash_one(s))
+}
+
 fn hash_value<H: Hasher>(value: &Value, state: &mut H) {
     match value {
         Value::None => 0_u8.hash(state),
         Value::Str(s) => {
             1_u8.hash(state);
-            s.hash(state);
+            str_hash(s).hash(state);
         }
         Value::Tuple(tuple) => {
             2_u8.hash(state);
@@ -106,8 +117,11 @@ pub enum View {
 }
 
 /// A Python `dict`. Cloning the handle aliases the same dict, as Python names do.
+// Iteration follows insertion order, so the hasher is not observable.
+// foldhash costs a fraction of SipHash. Strings, the keys that come from
+// input, hash with SipHash first, so floods need SipHash collisions.
 #[derive(Debug, Clone, Default)]
-pub struct PyDict(Rc<RefCell<IndexMap<Key, Value>>>);
+pub struct PyDict(Rc<RefCell<IndexMap<Key, Value, RandomState>>>);
 
 impl PyDict {
     /// Create an empty dict.
