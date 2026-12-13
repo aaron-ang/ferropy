@@ -5,7 +5,8 @@ use std::{fs, path::Path};
 use anyhow::{Context, Result};
 
 /// Write the package for the program `name`, whose Rust is `code`, to `dir`.
-pub(super) fn write(dir: &Path, name: &str, code: &str) -> Result<()> {
+/// It depends on the runtime crate in `runtime`.
+pub(super) fn write(dir: &Path, name: &str, code: &str, runtime: &Path) -> Result<()> {
     let src = dir.join("src");
     fs::create_dir_all(&src)
         .with_context(|| format!("cannot create the build directory {}", dir.display()))?;
@@ -18,14 +19,14 @@ pub(super) fn write(dir: &Path, name: &str, code: &str) -> Result<()> {
                 .with_context(|| format!("cannot write {}", ignore.display()))?;
         }
     }
-    write_if_changed(&dir.join("Cargo.toml"), &manifest(dir, name)?)?;
+    write_if_changed(&dir.join("Cargo.toml"), &manifest(dir, name, runtime)?)?;
     write_if_changed(&src.join("main.rs"), code)
 }
 
 // Programs share a target directory, so each package name is unique to its
 // build directory, however the path to it is spelled. The name is ASCII, so
 // it needs no TOML escaping.
-fn manifest(dir: &Path, name: &str) -> Result<String> {
+fn manifest(dir: &Path, name: &str, runtime: &Path) -> Result<String> {
     let dir = fs::canonicalize(dir).with_context(|| format!("cannot resolve {}", dir.display()))?;
     let hash = fnv1a(dir.as_os_str().as_encoded_bytes());
     let mut package_name: String = name
@@ -35,7 +36,10 @@ fn manifest(dir: &Path, name: &str) -> Result<String> {
     if !package_name.starts_with(|c: char| c.is_ascii_alphabetic()) {
         package_name.insert(0, 'p');
     }
-    let version = env!("CARGO_PKG_VERSION");
+    let runtime = runtime
+        .to_str()
+        .with_context(|| format!("{} is not valid UTF-8", runtime.display()))?;
+    let runtime = toml::Value::String(runtime.to_owned());
     // Lints in generated code are not the user's to fix. The empty workspace
     // keeps the package standalone inside another Cargo workspace.
     Ok(format!(
@@ -46,7 +50,7 @@ edition = \"2024\"
 publish = false
 
 [dependencies]
-ferropy-runtime = \"={version}\"
+ferropy-runtime = {{ path = {runtime} }}
 
 [lints.rust]
 warnings = \"allow\"
@@ -56,9 +60,9 @@ warnings = \"allow\"
     ))
 }
 
-// The 64-bit FNV-1a hash. Unlike `DefaultHasher`, it stays the same across
-// Rust releases, so a program keeps its package name and Cargo's build cache.
-fn fnv1a(bytes: &[u8]) -> u64 {
+/// The 64-bit FNV-1a hash. Unlike `DefaultHasher`, it stays the same across
+/// Rust releases, so a program keeps its package name and Cargo's build cache.
+pub(super) fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
     })

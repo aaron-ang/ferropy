@@ -27,11 +27,8 @@ fn optimized() -> bool {
 
 // The CLI in `dir`, building into `target` with the tests' profile.
 fn ferropy(dir: &Path, target: &Path, command: &str) -> Command {
-    let mut ferropy = Command::new(env!("CARGO_BIN_EXE_ferropy"));
-    ferropy
-        .current_dir(dir)
-        .env("CARGO_TARGET_DIR", target)
-        .arg(command);
+    let mut ferropy = support::ferropy(dir, target);
+    ferropy.arg(command);
     if !optimized() && command != "check" {
         ferropy.arg("--debug");
     }
@@ -1795,11 +1792,8 @@ fn build_and_run_commands() {
     assert!(
         !output.status.success() && String::from_utf8(output.stderr).unwrap().contains("Usage:"),
     );
-    let mut build = Command::new(env!("CARGO_BIN_EXE_ferropy"));
-    build
-        .current_dir(&dir)
-        .env("CARGO_TARGET_DIR", slot.target())
-        .arg("app.py");
+    let mut build = support::ferropy(&dir, &slot.target());
+    build.arg("app.py");
     if !optimized() {
         build.arg("--debug");
     }

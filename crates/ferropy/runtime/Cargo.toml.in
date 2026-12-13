@@ -1,0 +1,22 @@
+# The runtime crate that ferropy writes out for the programs it builds. It
+# stands alone, outside ferropy's workspace, and lists the same dependencies
+# as crates/ferropy-runtime/Cargo.toml, which builds these sources there.
+[package]
+name = "ferropy-runtime"
+edition = "2024"
+publish = false
+
+[dependencies]
+indexmap = "2"
+num-bigint = "0.4"
+num-complex = "0.4"
+num-integer = "0.1"
+num-rational = "0.4"
+num-traits = "0.2"
+ryu = "1"
+unicode-general-category = "1"
+
+# Programs build the runtime from a local path, so Cargo shows its warnings.
+# Like the generated code's, they are not the user's to fix.
+[lints.rust]
+warnings = "allow"

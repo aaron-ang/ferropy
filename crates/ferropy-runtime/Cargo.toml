@@ -3,6 +3,14 @@ name = "ferropy-runtime"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+# ferropy embeds the runtime and writes it out for the programs it builds.
+publish = false
+
+# The sources live in the ferropy package, which must contain them to embed
+# them. Its runtime/Cargo.toml.in builds the same sources outside this
+# workspace and must list the same dependencies.
+[lib]
+path = "../ferropy/runtime/src/lib.rs"
 
 [dependencies]
 indexmap = "2"
