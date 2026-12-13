@@ -1,8 +1,14 @@
 ---
 source: tests/codegen.rs
-description: "if True:\n    match = 1\nprint(match)\n"
-expression: rust
+expression: translation
 ---
+```python
+if True:
+    match = 1
+print(match)
+```
+
+```rust
 fn main() {
     let v0: i64;
     {
@@ -10,3 +16,4 @@ fn main() {
     }
     println!("{}", v0);
 }
+```

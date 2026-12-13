@@ -1,8 +1,15 @@
 ---
 source: tests/codegen.rs
-description: "n = 3\nwhile n > 0:\n    n = n - 1\nprint(n)\n"
-expression: rust
+expression: translation
 ---
+```python
+n = 3
+while n > 0:
+    n = n - 1
+print(n)
+```
+
+```rust
 fn main() {
     let mut v0: i64;
     v0 = 3i64;
@@ -11,3 +18,4 @@ fn main() {
     }
     println!("{}", v0);
 }
+```

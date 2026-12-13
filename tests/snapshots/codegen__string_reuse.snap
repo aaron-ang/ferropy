@@ -1,8 +1,15 @@
 ---
 source: tests/codegen.rs
-description: "def echo(s: str) -> str:\n    return s\ns = 'café'\nprint(echo(s) + s)\n"
-expression: rust
+expression: translation
 ---
+```python
+def echo(s: str) -> str:
+    return s
+s = 'café'
+print(echo(s) + s)
+```
+
+```rust
 fn f0(v0: String) -> String {
     return v0.clone();
 }
@@ -11,3 +18,4 @@ fn main() {
     v0 = String::from("café");
     println!("{}", (f0(v0.clone()) + &v0.clone()));
 }
+```

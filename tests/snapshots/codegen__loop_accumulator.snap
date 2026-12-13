@@ -1,8 +1,17 @@
 ---
 source: tests/codegen.rs
-description: "def total(n: int) -> int:\n    s = 0\n    for i in range(n):\n        s += i\n    return s\nprint(total(5))\n"
-expression: rust
+expression: translation
 ---
+```python
+def total(n: int) -> int:
+    s = 0
+    for i in range(n):
+        s += i
+    return s
+print(total(5))
+```
+
+```rust
 fn f0(v0: i64) -> i64 {
     let mut v1: i64;
     let mut v2: i64;
@@ -20,3 +29,4 @@ fn f0(v0: i64) -> i64 {
 fn main() {
     println!("{}", f0(5i64));
 }
+```

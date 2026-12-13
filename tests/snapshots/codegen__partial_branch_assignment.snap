@@ -1,8 +1,17 @@
 ---
 source: tests/codegen.rs
-description: "def f(b: bool) -> int:\n    if b:\n        n = 1\n    n = 2\n    return n\nprint(f(False))\n"
-expression: rust
+expression: translation
 ---
+```python
+def f(b: bool) -> int:
+    if b:
+        n = 1
+    n = 2
+    return n
+print(f(False))
+```
+
+```rust
 fn f0(v0: bool) -> i64 {
     let mut v1: i64;
     if v0 {
@@ -14,3 +23,4 @@ fn f0(v0: bool) -> i64 {
 fn main() {
     println!("{}", f0(false));
 }
+```

@@ -1,11 +1,18 @@
 ---
 source: tests/codegen.rs
-description: "x: float = 3\nprint(x)\nprint(-x + 1)\n"
-expression: rust
+expression: translation
 ---
+```python
+x: float = 3
+print(x)
+print(-x + 1)
+```
+
+```rust
 fn main() {
     let v0: i64;
     v0 = 3i64;
     println!("{}", v0);
     println!("{}", v0.checked_neg().expect("integer overflow").checked_add(1i64).expect("integer overflow"));
 }
+```

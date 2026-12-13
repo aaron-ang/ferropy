@@ -1,9 +1,15 @@
 ---
 source: tests/codegen.rs
-description: "print(2 + 3 * 4 == 14)\nprint(not False)\n"
-expression: rust
+expression: translation
 ---
+```python
+print(2 + 3 * 4 == 14)
+print(not False)
+```
+
+```rust
 fn main() {
     println!("{}", if 2i64.checked_add(3i64.checked_mul(4i64).expect("integer overflow")).expect("integer overflow") == 14i64 { "True" } else { "False" });
     println!("{}", if !false { "True" } else { "False" });
 }
+```

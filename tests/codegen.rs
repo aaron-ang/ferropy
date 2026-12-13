@@ -47,9 +47,10 @@ fn compare(snapshot: &str, source: &str, expected: &str) {
         .arg(&binary));
     assert_eq!(run(&mut Command::new(binary)), python, "{source}");
 
-    insta::with_settings!({description => source}, {
-        insta::assert_snapshot!(snapshot, rust);
-    });
+    let python_source = source.strip_suffix('\n').unwrap_or(source);
+    let rust_source = rust.strip_suffix('\n').unwrap_or(&rust);
+    let translation = format!("```python\n{python_source}\n```\n\n```rust\n{rust_source}\n```");
+    insta::assert_snapshot!(snapshot, translation);
 }
 
 fn reject(source: &str, reason: &str) {
