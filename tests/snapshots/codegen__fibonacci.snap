@@ -1,0 +1,16 @@
+---
+source: tests/codegen.rs
+description: "def fib(i: int) -> int:\n    if i == 0 or i == 1:\n        return 1\n    return fib(i - 1) + fib(i - 2)\n\n\nresult = fib(10)\nprint(result)\n"
+expression: rust
+---
+fn f0(v0: i64) -> i64 {
+    if (v0 == 0i64) || (v0 == 1i64) {
+        return 1i64;
+    }
+    return f0(v0.checked_sub(1i64).expect("integer overflow")).checked_add(f0(v0.checked_sub(2i64).expect("integer overflow"))).expect("integer overflow");
+}
+fn main() {
+    let v0: i64;
+    v0 = f0(10i64);
+    println!("{}", v0);
+}

@@ -1,0 +1,22 @@
+---
+source: tests/codegen.rs
+description: "def total(n: int) -> int:\n    s = 0\n    for i in range(n):\n        s += i\n    return s\nprint(total(5))\n"
+expression: rust
+---
+fn f0(v0: i64) -> i64 {
+    let mut v1: i64;
+    let mut v2: i64;
+    v1 = 0i64;
+    {
+        let (mut cursor, stop) = (i128::from(0i64), i128::from(v0));
+        while cursor < stop {
+            v2 = cursor as i64;
+            cursor += 1i128;
+            v1 = v1.checked_add(v2).expect("integer overflow");
+        }
+    }
+    return v1;
+}
+fn main() {
+    println!("{}", f0(5i64));
+}

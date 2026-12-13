@@ -1,0 +1,14 @@
+---
+source: tests/codegen.rs
+description: "if False:\n    print(1)\nelif True:\n    print(2)\nelse:\n    print(3)\n"
+expression: rust
+---
+fn main() {
+    if false {
+        println!("{}", 1i64);
+    } else if true {
+        println!("{}", 2i64);
+    } else {
+        println!("{}", 3i64);
+    }
+}

@@ -5,3 +5,4 @@ def fib(i: int) -> int:
 
 
 result = fib(10)
+print(result)

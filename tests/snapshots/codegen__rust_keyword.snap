@@ -1,0 +1,12 @@
+---
+source: tests/codegen.rs
+description: "if True:\n    match = 1\nprint(match)\n"
+expression: rust
+---
+fn main() {
+    let v0: i64;
+    {
+        v0 = 1i64;
+    }
+    println!("{}", v0);
+}

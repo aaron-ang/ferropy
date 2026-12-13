@@ -34,6 +34,11 @@ pub struct TranspilerDb {
 impl TranspilerDb {
     /// Builds a database that resolves first-party imports from `src_root`
     /// and the standard library from ty's bundled typeshed stubs.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the absolute source root cannot be resolved as UTF-8
+    /// or ty cannot configure its import search paths.
     pub fn new(src_root: SystemPathBuf, python_version: PythonVersion) -> anyhow::Result<Self> {
         let src_root =
             SystemPathBuf::from_path_buf(std::path::absolute(src_root)?).map_err(|path| {

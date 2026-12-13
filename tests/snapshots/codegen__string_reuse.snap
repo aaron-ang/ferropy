@@ -1,0 +1,13 @@
+---
+source: tests/codegen.rs
+description: "def echo(s: str) -> str:\n    return s\ns = 'café'\nprint(echo(s) + s)\n"
+expression: rust
+---
+fn f0(v0: String) -> String {
+    return v0.clone();
+}
+fn main() {
+    let v0: String;
+    v0 = String::from("café");
+    println!("{}", (f0(v0.clone()) + &v0.clone()));
+}

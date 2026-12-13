@@ -1,0 +1,16 @@
+---
+source: tests/codegen.rs
+description: "for i in range(2, -2, -9223372036854775808):\n    print(i)\n"
+expression: rust
+---
+fn main() {
+    let mut v0: i64;
+    {
+        let (mut cursor, stop) = (i128::from(2i64), i128::from((-2i64)));
+        while cursor > stop {
+            v0 = cursor as i64;
+            cursor += -9223372036854775808i128;
+            println!("{}", v0);
+        }
+    }
+}

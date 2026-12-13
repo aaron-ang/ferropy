@@ -18,3 +18,8 @@ ty_module_resolver = "=0.0.23"
 ty_python_core = "=0.0.23"
 ty_python_semantic = "=0.0.23"
 ty_vendored = "=0.0.23"
+
+[dev-dependencies]
+indoc = "2"
+insta = { version = "1.49.0", default-features = false }
+tempfile = "3"
