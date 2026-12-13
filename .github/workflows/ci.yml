@@ -29,7 +29,16 @@ jobs:
         run: |
           cargo fmt --check
           rustfmt --edition 2024 --check src/codegen/templates/*.rs
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-machete
+      - name: Check unused dependencies
+        run: cargo machete
       - name: Run Clippy
         run: cargo clippy --locked --all-targets --all-features -- -D clippy::pedantic -D warnings
+      - name: Check public API documentation
+        env:
+          RUSTDOCFLAGS: "-D warnings -D missing_docs"
+        run: cargo doc --locked --no-deps --all-features
       - name: Run tests and verify snapshots
         run: cargo test --locked --all-features

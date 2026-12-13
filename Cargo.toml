@@ -23,3 +23,13 @@ ty_vendored = "=0.0.23"
 indoc = "2"
 insta = { version = "1.49.0", default-features = false }
 tempfile = "3"
+
+# Keep the Salsa macro crates aligned with salsa even though only transitive dependencies use them.
+[package.metadata.cargo-machete]
+ignored = ["salsa-macro-rules", "salsa-macros"]
+
+[lints.rust]
+unused_qualifications = "warn"
+
+[lints.clippy]
+absolute_paths = "warn"
