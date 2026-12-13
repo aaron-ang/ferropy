@@ -56,3 +56,36 @@ fn decimal_digit_limit() {
     }
     assert!(wide.to_str().is_err());
 }
+
+#[test]
+fn ranges_match_python() {
+    let collect = |start: PyInt, stop: PyInt, step| {
+        ferropy_runtime::range(start, stop, step)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let small = |start: i64, stop: i64, step| collect(start.into(), stop.into(), step);
+    assert_eq!(small(0, 5, 1), "0 1 2 3 4");
+    assert_eq!(small(1, 10, 3), "1 4 7");
+    assert_eq!(small(10, 0, -3), "10 7 4 1");
+    assert_eq!(small(5, 5, 1), "");
+    assert_eq!(small(0, 5, -1), "");
+    assert_eq!(small(i64::MAX, i64::MAX, -1), "");
+    assert_eq!(small(i64::MAX - 1, i64::MAX, 1), (i64::MAX - 1).to_string());
+    assert_eq!(
+        small(i64::MIN + 1, i64::MIN, -1),
+        (i64::MIN + 1).to_string()
+    );
+    // Bounds past i64 step through arbitrary-precision integers.
+    let wide = PyInt::from(i64::MAX);
+    let past = wide.clone() + PyInt::from(3);
+    assert_eq!(
+        collect(wide.clone(), past.clone(), 2),
+        "9223372036854775807 9223372036854775809"
+    );
+    assert_eq!(
+        collect(past, wide, -2),
+        "9223372036854775810 9223372036854775808"
+    );
+}

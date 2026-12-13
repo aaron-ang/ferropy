@@ -9,7 +9,7 @@ use crate::rust_type::RustType::{self, Dict, Int, List, Tuple};
 impl Emitter<'_> {
     // A loop can run zero times. Its assignments cannot establish a new
     // definitely bound name, and every assignment can run more than once.
-    // The prologue advances the loop before the body, so `continue` cannot skip it.
+    // The prologue binds the item before the body runs.
     pub(super) fn loop_body(
         &mut self,
         body: &[Stmt],
@@ -39,40 +39,28 @@ impl Emitter<'_> {
         {
             return self.for_range(stmt, call);
         }
-        self.line("{");
-        self.indent += 1;
         if let Some((dict, view)) = self.dict_view(&stmt.iter)? {
-            self.line(&format!(
-                "let mut iterator = {dict}.view(rt::View::{view});"
-            ));
-            self.line("while let Some(item) = iterator.advance()? {");
-            self.loop_body(&stmt.body, |scope| scope.bind_item(&stmt.target))?;
-        } else {
-            let (iterable, ty) = self.expr(&stmt.iter)?;
-            match ty {
-                List | Tuple => {}
-                RustType::String => bail!(
-                    "{}: iterating over strings is unsupported",
-                    self.location(stmt.iter.start())
-                ),
-                _ => bail!(
-                    "{}: unsupported iterable {}",
-                    self.location(stmt.iter.start()),
-                    ty.as_rust()
-                ),
-            }
-            self.line(&format!("let iterable = {iterable};"));
-            self.line("let mut index = 0usize;");
-            // Reread the length on every step, as CPython's list iterator does.
-            self.line("while let Some(item) = iterable.item(index) {");
-            self.loop_body(&stmt.body, |scope| {
-                scope.line("index += 1;");
+            self.line(&format!("for item in {dict}.view(rt::View::{view}) {{"));
+            return self.loop_body(&stmt.body, |scope| {
+                scope.line("let item = item?;");
                 scope.bind_item(&stmt.target)
-            })?;
+            });
         }
-        self.indent -= 1;
-        self.line("}");
-        Ok(())
+        let (iterable, ty) = self.expr(&stmt.iter)?;
+        match ty {
+            List | Tuple => {}
+            RustType::String => bail!(
+                "{}: iterating over strings is unsupported",
+                self.location(stmt.iter.start())
+            ),
+            _ => bail!(
+                "{}: unsupported iterable {}",
+                self.location(stmt.iter.start()),
+                ty.as_rust()
+            ),
+        }
+        self.line(&format!("for item in {iterable} {{"));
+        self.loop_body(&stmt.body, |scope| scope.bind_item(&stmt.target))
     }
 
     // Return the dict and view that a `for` header iterates, if any.
@@ -130,20 +118,9 @@ impl Emitter<'_> {
                 self.location(call.start())
             ),
         };
-        let test = if step > 0 { "<" } else { ">" };
-        // PyInt keeps arbitrary-precision bounds and the final increment exact.
-        self.line("{");
-        self.indent += 1;
-        self.line(&format!("let (mut cursor, stop) = ({start}, {end});"));
-        self.line(&format!("while cursor {test} stop {{"));
-        self.loop_body(&stmt.body, |scope| {
-            scope.assign(name, "cursor.clone()", Int)?;
-            scope.line(&format!("cursor = cursor + PyInt::from({step}i64);"));
-            Ok(())
-        })?;
-        self.indent -= 1;
-        self.line("}");
-        Ok(())
+        // Python evaluates the bounds once, before the first iteration.
+        self.line(&format!("for item in rt::range({start}, {end}, {step}) {{"));
+        self.loop_body(&stmt.body, |scope| scope.assign(name, "item", Int))
     }
 
     fn step(&self, expr: &Expr) -> Result<i64> {

@@ -29,31 +29,23 @@ fn f0(v0: PyList) -> rt::Result<()> {
     let mut v3: bool;
     let mut v4: PyInt;
     v1 = v0.length();
-    {
-        let (mut cursor, stop) = (PyInt::from(0), v1.clone());
-        while cursor < stop {
-            v2 = cursor.clone();
-            cursor = cursor + PyInt::from(1i64);
-            v3 = false;
-            {
-                let (mut cursor, stop) = (PyInt::from(0), ((v1.clone() - PyInt::from(1i64)) - v2.clone()));
-                while cursor < stop {
-                    v4 = cursor.clone();
-                    cursor = cursor + PyInt::from(1i64);
-                    if v0.get(&v4)?.number()? > v0.get(&(v4.clone() + PyInt::from(1i64)))?.number()? {
-                        {
-                            let t0 = v0.get(&(v4.clone() + PyInt::from(1i64)))?.number()?;
-                            let t1 = v0.get(&v4)?.number()?;
-                            v0.set(&v4, Value::from(t0))?;
-                            v0.set(&(v4.clone() + PyInt::from(1i64)), Value::from(t1))?;
-                        }
-                        v3 = true;
-                    }
+    for item in rt::range(PyInt::from(0), v1.clone(), 1) {
+        v2 = item;
+        v3 = false;
+        for item in rt::range(PyInt::from(0), ((v1.clone() - PyInt::from(1i64)) - v2.clone()), 1) {
+            v4 = item;
+            if v0.get(&v4)?.number()? > v0.get(&(v4.clone() + PyInt::from(1i64)))?.number()? {
+                {
+                    let t0 = v0.get(&(v4.clone() + PyInt::from(1i64)))?.number()?;
+                    let t1 = v0.get(&v4)?.number()?;
+                    v0.set(&v4, Value::from(t0))?;
+                    v0.set(&(v4.clone() + PyInt::from(1i64)), Value::from(t1))?;
                 }
+                v3 = true;
             }
-            if !v3 {
-                break;
-            }
+        }
+        if !v3 {
+            break;
         }
     }
     Ok(())

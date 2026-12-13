@@ -36,12 +36,6 @@ impl PyTuple {
             .ok_or(RuntimeError::new("IndexError: tuple index out of range"))
     }
 
-    /// The element at a position, for iteration.
-    #[must_use]
-    pub fn item(&self, index: usize) -> Option<Value> {
-        self.0.get(index).cloned()
-    }
-
     /// Report whether an element equals `value`, as Python's `in` does.
     ///
     /// # Errors
@@ -68,16 +62,45 @@ impl PyTuple {
     /// Raises a value error for an integer with more than 4300 digits.
     pub fn to_str(&self) -> Result<String> {
         let mut out = String::new();
-        self.write_repr(&mut out)?;
+        self.write_repr(&mut out, &mut Vec::new())?;
         Ok(out)
     }
 
-    pub(crate) fn write_repr(&self, out: &mut String) -> Result<()> {
+    pub(crate) fn write_repr(&self, out: &mut String, active: &mut Vec<*const ()>) -> Result<()> {
         out.push('(');
-        if write_sequence(out, self.0.iter())? == 1 {
+        if write_sequence(out, active, self.0.iter())? == 1 {
             out.push(',');
         }
         out.push(')');
         Ok(())
+    }
+}
+
+impl IntoIterator for PyTuple {
+    type Item = Value;
+    type IntoIter = TupleIter;
+
+    fn into_iter(self) -> TupleIter {
+        TupleIter {
+            tuple: self,
+            index: 0,
+        }
+    }
+}
+
+/// An iterator over a tuple's elements.
+#[derive(Debug, Clone)]
+pub struct TupleIter {
+    tuple: PyTuple,
+    index: usize,
+}
+
+impl Iterator for TupleIter {
+    type Item = Value;
+
+    fn next(&mut self) -> Option<Value> {
+        let item = self.tuple.0.get(self.index).cloned()?;
+        self.index += 1;
+        Some(item)
     }
 }

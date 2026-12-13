@@ -319,6 +319,22 @@ fn loops() {
             2
         "},
     );
+    compare(
+        "wide_range",
+        indoc! {"
+            for i in range(9223372036854775806, 9223372036854775809):
+                print(i)
+            for i in range(-9223372036854775808, -9223372036854775811, -2):
+                print(i)
+        "},
+        indoc! {"
+            9223372036854775806
+            9223372036854775807
+            9223372036854775808
+            -9223372036854775808
+            -9223372036854775810
+        "},
+    );
     reject(
         indoc! {"
             for i in range(0, 3, 0):
@@ -914,6 +930,21 @@ fn lists_alias_like_python() {
             [True, 2] True 2
             True True True
             True True True True
+        "},
+    );
+    compare(
+        "loop_rebinds_iterable",
+        indoc! {"
+            xs = [1, 2]
+            for x in xs:
+                xs = [9]
+                print(x)
+            print(xs)
+        "},
+        indoc! {"
+            1
+            2
+            [9]
         "},
     );
 }

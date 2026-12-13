@@ -23,19 +23,11 @@ fn run() -> rt::Result<()> {
     let mut v0: PyInt;
     let mut v1: PyInt;
     println!("{}", PyNumber::from(true || f0()?));
-    {
-        let (mut cursor, stop) = (PyInt::from(0), PyInt::from(2i64));
-        while cursor < stop {
-            v0 = cursor.clone();
-            cursor = cursor + PyInt::from(1i64);
-            {
-                let (mut cursor, stop) = (PyInt::from(1i64), PyInt::from(3i64));
-                while cursor < stop {
-                    v1 = cursor.clone();
-                    cursor = cursor + PyInt::from(1i64);
-                    println!("{}", ((v0.clone() * PyInt::from(10i64)) + v1.clone()).to_str()?);
-                }
-            }
+    for item in rt::range(PyInt::from(0), PyInt::from(2i64), 1) {
+        v0 = item;
+        for item in rt::range(PyInt::from(1i64), PyInt::from(3i64), 1) {
+            v1 = item;
+            println!("{}", ((v0.clone() * PyInt::from(10i64)) + v1.clone()).to_str()?);
         }
     }
     Ok(())

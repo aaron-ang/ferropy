@@ -45,26 +45,20 @@ fn run() -> rt::Result<()> {
         let p3 = v1.get_or(Value::from(String::from("z")), Value::from(PyInt::from(0i64)))?.number()?;
         println!("{} {} {} {}", PyNumber::from(p0), PyNumber::from(p1), p2.to_str()?, p3.to_str()?);
     }
-    {
-        let mut iterator = v1.view(rt::View::Keys);
-        while let Some(item) = iterator.advance()? {
-            v2 = item.string()?;
-            println!("{}", v2);
-        }
+    for item in v1.view(rt::View::Keys) {
+        let item = item?;
+        v2 = item.string()?;
+        println!("{}", v2);
     }
-    {
-        let mut iterator = v1.view(rt::View::Values);
-        while let Some(item) = iterator.advance()? {
-            v3 = item.number()?;
-            println!("{}", v3.to_str()?);
-        }
+    for item in v1.view(rt::View::Values) {
+        let item = item?;
+        v3 = item.number()?;
+        println!("{}", v3.to_str()?);
     }
-    {
-        let mut iterator = v1.view(rt::View::Keys);
-        while let Some(item) = iterator.advance()? {
-            v2 = item.string()?;
-            println!("{}", v2);
-        }
+    for item in v1.view(rt::View::Keys) {
+        let item = item?;
+        v2 = item.string()?;
+        println!("{}", v2);
     }
     println!("{}", PyNumber::from(v1 == PyDict::from_pairs(vec![(Value::from(String::from("y")), Value::from(PyInt::from(2i64))), (Value::from(String::from("x")), Value::from(PyInt::from(1i64)))])?));
     {

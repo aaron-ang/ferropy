@@ -67,38 +67,23 @@ fn run() -> rt::Result<()> {
         v2 = t1;
     }
     println!("{} {}", v1.to_str()?, v2.to_str()?);
-    {
-        let iterable = PyList::new(vec![Value::from(PyTuple::new(vec![Value::from(PyInt::from(1i64)), Value::from(String::from("p"))])), Value::from(PyTuple::new(vec![Value::from(PyInt::from(2i64)), Value::from(String::from("q"))]))]);
-        let mut index = 0usize;
-        while let Some(item) = iterable.item(index) {
-            index += 1;
-            let [t0, t1] = item.unpack(PYTHON)?;
-            v3 = t0.number()?;
-            v4 = t1.string()?;
-            println!("{} {}", v3.to_str()?, v4);
-        }
+    for item in PyList::new(vec![Value::from(PyTuple::new(vec![Value::from(PyInt::from(1i64)), Value::from(String::from("p"))])), Value::from(PyTuple::new(vec![Value::from(PyInt::from(2i64)), Value::from(String::from("q"))]))]) {
+        let [t0, t1] = item.unpack(PYTHON)?;
+        v3 = t0.number()?;
+        v4 = t1.string()?;
+        println!("{} {}", v3.to_str()?, v4);
     }
-    {
-        let iterable = PyList::new(vec![Value::from(PyList::new(vec![Value::from(PyInt::from(3i64)), Value::from(PyInt::from(4i64))]))]);
-        let mut index = 0usize;
-        while let Some(item) = iterable.item(index) {
-            index += 1;
-            let [t0, t1] = item.unpack(PYTHON)?;
-            v5 = t0.number()?;
-            v6 = t1.number()?;
-            println!("{}", v5.clone().binary(Op::Add, v6.clone(), PYTHON)?.to_str()?);
-        }
+    for item in PyList::new(vec![Value::from(PyList::new(vec![Value::from(PyInt::from(3i64)), Value::from(PyInt::from(4i64))]))]) {
+        let [t0, t1] = item.unpack(PYTHON)?;
+        v5 = t0.number()?;
+        v6 = t1.number()?;
+        println!("{}", v5.clone().binary(Op::Add, v6.clone(), PYTHON)?.to_str()?);
     }
-    {
-        let iterable = PyList::new(vec![Value::from(String::from("ab")), Value::from(String::from("cd"))]);
-        let mut index = 0usize;
-        while let Some(item) = iterable.item(index) {
-            index += 1;
-            let [t0, t1] = item.unpack(PYTHON)?;
-            v7 = t0.string()?;
-            v8 = t1.string()?;
-            println!("{} {}", v7, v8);
-        }
+    for item in PyList::new(vec![Value::from(String::from("ab")), Value::from(String::from("cd"))]) {
+        let [t0, t1] = item.unpack(PYTHON)?;
+        v7 = t0.string()?;
+        v8 = t1.string()?;
+        println!("{} {}", v7, v8);
     }
     Ok(())
 }
