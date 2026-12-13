@@ -47,7 +47,7 @@ fn build(dir: &Path, files: &Files, python: &str) -> Output {
             "--python-version",
             python,
             "-o",
-            "output",
+            &binary("output"),
             files[0].0,
         ])
         .output()
@@ -61,7 +61,7 @@ fn build_rejected(files: &Files, python: &str) -> Output {
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{files:?}");
     assert!(
-        !dir.path().join(".ferropy").exists() && !dir.path().join("output").exists(),
+        !dir.path().join(".ferropy").exists() && !dir.path().join(binary("output")).exists(),
         "a rejected build wrote files: {error}"
     );
     output
@@ -84,15 +84,44 @@ fn execute_program(files: &Files, python: &str) -> (String, Output, Output) {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let interpreter = format!("python{python}");
-    let python = Command::new(&interpreter)
-        .arg(dir.join(entry))
-        .output()
-        .unwrap_or_else(|error| panic!("{interpreter} must be on PATH: {error}"));
+    let python = cpython(python, &dir.join(entry));
 
     let rust = fs::read_to_string(package.join(".ferropy").join(name).join("src/main.rs")).unwrap();
-    let native = Command::new(dir.join("output")).output().unwrap();
+    let native = Command::new(dir.join(binary("output"))).output().unwrap();
     (rust, python, native)
+}
+
+// The file name of the binary `name` on this platform.
+fn binary(name: &str) -> String {
+    format!("{name}{}", env::consts::EXE_SUFFIX)
+}
+
+// Expected output as CPython writes it in text mode, with the platform's line
+// ends.
+fn text_mode(expected: &str) -> String {
+    if cfg!(windows) {
+        expected.replace('\n', "\r\n")
+    } else {
+        expected.to_owned()
+    }
+}
+
+// Run `script` with CPython `version`. Windows has no `pythonX.Y` commands,
+// so its launcher picks the release. Native programs write UTF-8, which
+// CPython on Windows writes only in its UTF-8 mode.
+fn cpython(version: &str, script: &Path) -> Output {
+    let mut python = if cfg!(windows) {
+        let mut python = Command::new("py");
+        python.arg(format!("-{version}"));
+        python
+    } else {
+        Command::new(format!("python{version}"))
+    };
+    python
+        .env("PYTHONUTF8", "1")
+        .arg(script)
+        .output()
+        .unwrap_or_else(|error| panic!("CPython {version} must be installed: {error}"))
 }
 
 fn compare_error(source: &str, class: &str) {
@@ -151,7 +180,7 @@ fn compare_outputs(snapshot: &str, files: &Files, outputs: &[(&str, &str)]) {
             );
             assert_eq!(
                 String::from_utf8(output.stdout).unwrap(),
-                expected,
+                text_mode(expected),
                 "{files:?} on {version}"
             );
         }
@@ -1780,7 +1809,7 @@ fn build_and_run_commands() {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let error = String::from_utf8(output.stderr).unwrap();
     assert!(error.contains("ZeroDivisionError:"), "{error}");
-    let binary = dir.join(format!("app{}", env::consts::EXE_SUFFIX));
+    let binary = dir.join(binary("app"));
     assert!(!binary.exists());
 
     // Only `run` takes program arguments.
@@ -1796,16 +1825,30 @@ fn build_and_run_commands() {
     let output = build.output().unwrap();
     assert!(output.status.success(), "{output:?}");
     let output = Command::new(binary).output().unwrap();
-    assert_eq!(output.stdout, b"42\n");
+    assert_eq!(
+        output.stdout,
+        text_mode(
+            "42
+"
+        )
+        .as_bytes()
+    );
 
     // Like cp, an existing directory receives the binary under its name.
     fs::create_dir(dir.join("bin")).unwrap();
     let output = build.args(["-o", "bin"]).output().unwrap();
     assert!(output.status.success(), "{output:?}");
-    let binary = dir
-        .join("bin")
-        .join(format!("app{}", env::consts::EXE_SUFFIX));
-    assert_eq!(Command::new(binary).output().unwrap().stdout, b"42\n");
+    let output = Command::new(dir.join("bin").join(self::binary("app")))
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.stdout,
+        text_mode(
+            "42
+"
+        )
+        .as_bytes()
+    );
 }
 
 // A package directory runs as its `__main__.py`, which imports the modules
@@ -1825,27 +1868,34 @@ fn package_directory_builds_its_main_module() {
     .unwrap();
     support::lock(&dir.join("app"), "app");
 
+    // The default output `./app` is the package itself, except on Windows,
+    // where the binary is `app.exe`.
     let output = ferropy(&dir, "build").arg("app").output().unwrap();
     let error = String::from_utf8(output.stderr).unwrap();
-    assert!(
-        !output.status.success() && error.contains("would replace the input"),
-        "{error}"
-    );
+    if cfg!(windows) {
+        assert!(output.status.success(), "{error}");
+    } else {
+        assert!(
+            !output.status.success() && error.contains("would replace the input"),
+            "{error}"
+        );
+    }
 
-    let binary = dir.join(format!("bin/app{}", env::consts::EXE_SUFFIX));
+    let binary = dir.join("bin").join(binary("app"));
     for version in PYTHONS {
         let output = ferropy(&dir.join("bin"), "build")
             .args(["--python-version", version, "../app/"])
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
-        let python = Command::new(format!("python{version}"))
-            .arg(dir.join("app"))
-            .output()
-            .unwrap();
+        let python = cpython(version, &dir.join("app"));
         let native = Command::new(&binary).output().unwrap();
         assert!(python.status.success() && native.status.success());
-        assert_eq!(native.stdout, b"42 __main__\n", "{version}");
+        assert_eq!(
+            native.stdout,
+            text_mode("42 __main__\n").as_bytes(),
+            "{version}"
+        );
         assert_eq!(native.stdout, python.stdout, "{version}");
     }
     assert!(dir.join("app/.ferropy/app/src/main.rs").exists());

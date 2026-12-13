@@ -42,15 +42,23 @@ jobs:
           cat runtime-deps.txt
           ! grep -E '^(ty|ruff|salsa|pyo3)' runtime-deps.txt
 
-  test:
-    runs-on: ubuntu-latest
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     env:
       INSTA_UPDATE: "no"
     steps:
+      # Fixtures and snapshots compare byte for byte, so keep their LF line ends.
+      - name: Keep line ends as committed
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # Differential tests compare each supported release with its own interpreter.
+      # Differential tests compare each supported release with its own interpreter:
+      # `pythonX.Y` on Linux and macOS, `py -X.Y` on Windows.
       - uses: actions/setup-python@v7
         with:
           python-version: |
@@ -73,3 +81,18 @@ jobs:
         env:
           FERROPY_OPTIMIZED: "1"
         run: cargo test -p ferropy --locked --all-features --test codegen
+
+  # The branch ruleset requires only this job, so its name stays stable
+  # whatever jobs or matrix entries come and go.
+  conclusion:
+    needs: [lint, tests]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every CI job to pass
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            test "$result" = success
+          done
