@@ -90,6 +90,10 @@ impl PyList {
         self.0.borrow().get(index).cloned()
     }
 
+    pub(crate) fn snapshot(&self) -> Vec<Value> {
+        self.0.borrow().clone()
+    }
+
     /// Format the list as Python's `str` and `repr` do.
     ///
     /// # Errors

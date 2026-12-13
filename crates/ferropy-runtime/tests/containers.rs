@@ -1,4 +1,4 @@
-use ferropy_runtime::{Complex64, PyDict, PyInt, PyList, PyTuple, Value, View};
+use ferropy_runtime::{Complex64, PyDict, PyInt, PyList, PyNumber, PyTuple, Value, View};
 
 fn int(n: i64) -> Value {
     Value::Int(n.into())
@@ -130,4 +130,36 @@ fn tuples_unpack_exactly() {
 fn unboxing_checks_the_kind() {
     assert_eq!(class(&int(1).string().unwrap_err()), "TypeError");
     assert!(Value::Bool(true).number().is_ok());
+}
+
+#[test]
+fn values_unpack_tuples_and_lists() {
+    let [a, b] = Value::List(PyList::new(vec![int(1), int(2)]))
+        .unpack()
+        .unwrap();
+    assert_eq!((a, b), (int(1), int(2)));
+    let error = Value::List(PyList::new(vec![int(1)]))
+        .unpack::<2>()
+        .unwrap_err();
+    assert_eq!(class(&error), "ValueError");
+    let error = int(1).unpack::<2>().unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "TypeError: cannot unpack non-iterable int object"
+    );
+}
+
+#[test]
+fn truthiness_follows_python() {
+    for (value, truth) in [
+        (PyNumber::from(false), false),
+        (PyNumber::from(PyInt::from(0)), false),
+        (PyNumber::from(PyInt::from(-3)), true),
+        (PyNumber::from(-0.0), false),
+        (PyNumber::from(f64::NAN), true),
+        (PyNumber::from(Complex64::new(0.0, 0.0)), false),
+        (PyNumber::from(Complex64::new(0.0, 1.0)), true),
+    ] {
+        assert_eq!(value.truth(), truth, "{value}");
+    }
 }

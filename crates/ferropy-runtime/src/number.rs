@@ -89,6 +89,17 @@ impl PyNumber {
         }
     }
 
+    /// Test truthiness as Python's `bool` does: only zero is false.
+    #[must_use]
+    pub fn truth(&self) -> bool {
+        match self {
+            Self::Bool(b) => *b,
+            Self::Int(n) => *n != PyInt::from(0),
+            Self::Float(n) => *n != 0.0,
+            Self::Complex(z) => z.re != 0.0 || z.im != 0.0,
+        }
+    }
+
     /// Extract a Python index.
     ///
     /// # Errors
