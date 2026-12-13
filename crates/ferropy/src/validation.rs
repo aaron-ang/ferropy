@@ -53,6 +53,7 @@ fn validate_module(program: &Program, module: usize) -> Report {
         typed: true,
         depth: 0,
         functions: HashSet::new(),
+        imported: imported(model, parsed),
         tainted: HashSet::new(),
         ty_errors,
     };
@@ -75,6 +76,8 @@ struct Validator<'a, 'db> {
     depth: usize,
     // Names of the module's functions, to find redefinitions.
     functions: HashSet<&'a str>,
+    // Names the module's imports bind, which its functions must not reuse.
+    imported: HashSet<&'a str>,
     // Binding names whose type error was already reported, through their
     // annotation, their assigned value or an unsupported statement. Reading
     // such a name repeats the error.
@@ -425,6 +428,9 @@ impl<'a> Validator<'a, '_> {
         } else if !self.functions.insert(def.name.as_str()) {
             let construct = format!("redefinition of function `{}`", def.name);
             self.unsupported(def.name.range(), &Unsupported::new(construct, false));
+        } else if self.imported.contains(def.name.as_str()) {
+            let construct = format!("function `{}` with the name of an import", def.name);
+            self.unsupported(def.name.range(), &Unsupported::new(construct, false));
         }
         if def.returns.is_none() {
             self.report.add(
@@ -467,6 +473,35 @@ impl<'a> Validator<'a, '_> {
         visitor::walk_stmt(self, stmt);
         self.depth -= 1;
     }
+}
+
+// The names that a module's top-level imports bind. Imports anywhere else
+// are rejected on their own.
+fn imported<'a>(model: &SemanticModel, parsed: &'a ParsedModuleRef) -> HashSet<&'a str> {
+    let mut names = HashSet::new();
+    for stmt in parsed.suite() {
+        if analysis::unreachable(model, stmt.range()) {
+            continue;
+        }
+        match stmt {
+            Stmt::Import(import) => {
+                for alias in &import.names {
+                    let bound = alias.asname.as_ref().map_or_else(
+                        || alias.name.split('.').next().unwrap_or_default(),
+                        |name| name.as_str(),
+                    );
+                    names.insert(bound);
+                }
+            }
+            Stmt::ImportFrom(import) => {
+                for alias in &import.names {
+                    names.insert(alias.asname.as_ref().unwrap_or(&alias.name).as_str());
+                }
+            }
+            _ => {}
+        }
+    }
+    names
 }
 
 // The operands whose types an expression's own type derives from. A call

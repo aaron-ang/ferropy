@@ -1716,6 +1716,48 @@ fn rejects_cycles_and_imports_across_files_in_one_report() {
     );
 }
 
+// ty reports an import that rebinds a function as an invalid assignment, but
+// accepts a function that rebinds an imported name.
+#[test]
+fn rejects_functions_that_share_a_name_with_an_import() {
+    let errors = reject_program(&[
+        (
+            "input.py",
+            indoc! {"
+                from util import double
+                import util as tools
+
+
+                def double(n: int) -> int:
+                    return n + n
+
+
+                def tools() -> int:
+                    return 0
+
+
+                print(double(2))
+            "},
+        ),
+        (
+            "util.py",
+            indoc! {"
+                def double(n: int) -> int:
+                    return n * 2
+            "},
+        ),
+    ]);
+    let lines = errors.lines().collect::<Vec<_>>();
+    assert_eq!(
+        lines,
+        [
+            "input.py:5:5: error[unsupported-syntax] function `double` with the name of an import is not supported",
+            "input.py:9:5: error[unsupported-syntax] function `tools` with the name of an import is not supported",
+        ],
+        "{errors}"
+    );
+}
+
 // ty types a module's importers against its stub, so a stub in the source
 // root is rejected wherever an import reaches it.
 #[test]
