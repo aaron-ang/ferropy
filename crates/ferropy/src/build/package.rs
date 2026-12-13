@@ -41,8 +41,11 @@ fn manifest(dir: &Path, name: &str, runtime: &Path) -> Result<String> {
         .to_str()
         .with_context(|| format!("{} is not valid UTF-8", runtime.display()))?;
     let runtime = toml::Value::String(runtime.to_owned());
-    // Lints in generated code are not the user's to fix. The empty workspace
-    // keeps the package standalone inside another Cargo workspace.
+    // Lints in generated code are not the user's to fix. A panic is a
+    // ferropy bug, never a Python exception, and nothing catches it, so
+    // release builds abort instead of unwinding, which makes them faster.
+    // The empty workspace keeps the package standalone inside another Cargo
+    // workspace.
     Ok(format!(
         "[package]
 name = \"{package_name}-{hash:016x}\"
@@ -55,6 +58,9 @@ ferropy-runtime = {{ path = {runtime} }}
 
 [lints.rust]
 warnings = \"allow\"
+
+[profile.release]
+panic = \"abort\"
 
 [workspace]
 "
