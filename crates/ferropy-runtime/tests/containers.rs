@@ -1,0 +1,133 @@
+use ferropy_runtime::{Complex64, PyDict, PyInt, PyList, PyTuple, Value, View};
+
+fn int(n: i64) -> Value {
+    Value::Int(n.into())
+}
+
+fn class(error: &ferropy_runtime::RuntimeError) -> String {
+    error.to_string().split(':').next().unwrap().to_owned()
+}
+
+#[test]
+fn repr_matches_cpython() {
+    let tuple = PyTuple::new(vec![int(1), Value::Str("a".into())]);
+    let list = PyList::new(vec![
+        int(1),
+        Value::Float(2.5),
+        Value::Bool(true),
+        Value::Str("x".into()),
+        Value::None,
+        Value::Tuple(tuple),
+        Value::List(PyList::default()),
+        Value::Dict(PyDict::new()),
+    ]);
+    assert_eq!(
+        list.to_str().unwrap(),
+        "[1, 2.5, True, 'x', None, (1, 'a'), [], {}]"
+    );
+    assert_eq!(PyTuple::new(vec![int(1)]).to_str().unwrap(), "(1,)");
+    assert_eq!(PyTuple::new(vec![]).to_str().unwrap(), "()");
+    let floats = PyList::new(vec![
+        Value::Float(-0.0),
+        Value::Float(f64::INFINITY),
+        Value::Float(f64::NAN),
+        Value::Float(1e16),
+        Value::Complex(Complex64::new(0.0, 2.0)),
+        Value::Complex(Complex64::new(1.0, -0.0)),
+    ]);
+    assert_eq!(
+        floats.to_str().unwrap(),
+        "[-0.0, inf, nan, 1e+16, 2j, (1-0j)]"
+    );
+}
+
+#[test]
+fn lists_alias_and_report_index_errors() {
+    let list = PyList::new(vec![int(1), int(2)]);
+    let alias = list.clone();
+    alias.append(int(3));
+    alias.set(&(-1).into(), int(4)).unwrap();
+    assert_eq!(list.to_str().unwrap(), "[1, 2, 4]");
+    assert_eq!(list.get(&(-3).into()).unwrap(), int(1));
+    for index in [3, -4, i64::MAX, i64::MIN] {
+        assert_eq!(class(&list.get(&index.into()).unwrap_err()), "IndexError");
+    }
+    assert_eq!(list.pop(Some(&0.into())).unwrap(), int(1));
+    assert_eq!(list.pop(None).unwrap(), int(4));
+    list.pop(None).unwrap();
+    assert_eq!(class(&list.pop(None).unwrap_err()), "IndexError");
+    assert_eq!(list.length(), PyInt::from(0));
+}
+
+#[test]
+fn equality_follows_python() {
+    let a = PyList::new(vec![int(1), Value::Float(2.0), Value::Bool(true)]);
+    let b = PyList::new(vec![Value::Float(1.0), int(2), int(1)]);
+    assert_eq!(a, b);
+    assert!(a.contains(&Value::Bool(true)).unwrap());
+    let nan = PyList::new(vec![Value::Float(f64::NAN)]);
+    assert_eq!(nan, nan.clone());
+    assert_ne!(nan, PyList::new(vec![Value::Float(f64::NAN)]));
+}
+
+#[test]
+fn dict_keys_collide_across_numeric_kinds() {
+    let dict = PyDict::from_pairs(vec![
+        (int(1), Value::Str("a".into())),
+        (Value::Bool(true), Value::Str("b".into())),
+        (Value::Float(1.0), Value::Str("c".into())),
+        (
+            Value::Complex(Complex64::new(1.0, 0.0)),
+            Value::Str("d".into()),
+        ),
+    ])
+    .unwrap();
+    assert_eq!(dict.to_str().unwrap(), "{1: 'd'}");
+    let key = PyTuple::new(vec![int(1), int(2)]);
+    dict.set(Value::Tuple(key), Value::List(PyList::default()))
+        .unwrap();
+    assert_eq!(dict.to_str().unwrap(), "{1: 'd', (1, 2): []}");
+    let error = dict.get(Value::Str("word".into())).unwrap_err();
+    assert_eq!(error.to_string(), "KeyError: 'word'");
+    let error = dict
+        .set(Value::List(PyList::default()), int(0))
+        .unwrap_err();
+    assert_eq!(error.to_string(), "TypeError: unhashable type: 'list'");
+    assert_eq!(dict.get_or(Value::Float(2.0), int(7)).unwrap(), int(7));
+}
+
+#[test]
+fn dict_iteration_detects_size_changes() {
+    let dict = PyDict::from_pairs(vec![(int(1), int(2)), (int(3), int(4))]).unwrap();
+    let mut items = dict.view(View::Items);
+    assert_eq!(
+        items.advance().unwrap().unwrap().to_str().unwrap(),
+        "(1, 2)"
+    );
+    dict.set(int(1), int(5)).unwrap();
+    assert_eq!(
+        items.advance().unwrap().unwrap().to_str().unwrap(),
+        "(3, 4)"
+    );
+    dict.set(int(6), int(7)).unwrap();
+    let error = items.advance().unwrap_err();
+    assert_eq!(class(&error), "RuntimeError");
+}
+
+#[test]
+fn tuples_unpack_exactly() {
+    let tuple = PyTuple::new(vec![int(1), int(2), int(3)]);
+    let [a, _, c] = tuple.unpack().unwrap();
+    assert_eq!((a, c), (int(1), int(3)));
+    let error = tuple.unpack::<2>().unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "ValueError: too many values to unpack (expected 2, got 3)"
+    );
+}
+
+#[test]
+fn unboxing_checks_the_kind() {
+    assert_eq!(class(&int(1).string().unwrap_err()), "TypeError");
+    assert!(Value::Bool(true).number().is_ok());
+}

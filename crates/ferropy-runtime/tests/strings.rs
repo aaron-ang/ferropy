@@ -10,3 +10,42 @@ fn code_points_and_bounds() {
     }
     assert!(strings::index(s, &(-PyInt::from(i64::MIN))).is_err());
 }
+
+#[test]
+fn repr_matches_cpython() {
+    let cases = [
+        ("", "''"),
+        ("a'b", r#""a'b""#),
+        ("a\"b", r#"'a"b'"#),
+        ("a'b\"c", r#"'a\'b"c'"#),
+        ("tab\tnl\ncr\r\\", r"'tab\tnl\ncr\r\\'"),
+        ("\x00\x1f\x7f", r"'\x00\x1f\x7f'"),
+        ("é🦀", "'é🦀'"),
+        (
+            "\u{200b}\u{2028}\u{a0}\u{e0001}\u{e000}",
+            r"'\u200b\u2028\xa0\U000e0001\ue000'",
+        ),
+        (" ", "' '"),
+        ("\u{10ffff}", r"'\U0010ffff'"),
+    ];
+    for (value, expected) in cases {
+        assert_eq!(strings::repr(value), expected, "{value:?}");
+    }
+}
+
+#[test]
+fn split_matches_cpython() {
+    let words = |list: ferropy_runtime::PyList| list.to_str().unwrap();
+    assert_eq!(
+        words(strings::split("\x1c a\x1fb\u{85}c", None).unwrap()),
+        "['a', 'b', 'c']"
+    );
+    assert_eq!(
+        words(strings::split("a,,b", Some(",")).unwrap()),
+        "['a', '', 'b']"
+    );
+    assert_eq!(words(strings::split("", None).unwrap()), "[]");
+    assert_eq!(words(strings::split("", Some(",")).unwrap()), "['']");
+    let error = strings::split("a", Some("")).unwrap_err().to_string();
+    assert!(error.starts_with("ValueError:"), "{error}");
+}
