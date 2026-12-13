@@ -10,7 +10,7 @@ use indexmap::IndexMap;
 use num_bigint::BigInt;
 use num_traits::FromPrimitive;
 
-use crate::{PyInt, PyNumber, PyTuple, Result, RuntimeError, Value};
+use crate::{PyInt, PyNumber, PyTuple, Result, RuntimeError, Value, value::write_once};
 
 /// A hashable dict key. Equal keys hash equally across `bool`, `int`,
 /// `float` and `complex`, as in Python.
@@ -195,18 +195,24 @@ impl PyDict {
         Ok(out)
     }
 
+    pub(crate) fn keys(&self) -> Vec<Value> {
+        self.0.borrow().keys().map(|key| key.0.clone()).collect()
+    }
+
     pub(crate) fn write_repr(&self, out: &mut String) -> Result<()> {
-        out.push('{');
-        for (i, (key, value)) in self.0.borrow().iter().enumerate() {
-            if i > 0 {
-                out.push_str(", ");
+        write_once(out, Rc::as_ptr(&self.0).cast(), "{...}", |out| {
+            out.push('{');
+            for (i, (key, value)) in self.0.borrow().iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                key.0.write_repr(out)?;
+                out.push_str(": ");
+                value.write_repr(out)?;
             }
-            key.0.write_repr(out)?;
-            out.push_str(": ");
-            value.write_repr(out)?;
-        }
-        out.push('}');
-        Ok(())
+            out.push('}');
+            Ok(())
+        })
     }
 }
 

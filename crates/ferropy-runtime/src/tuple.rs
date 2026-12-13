@@ -1,12 +1,12 @@
 //! Python tuples as immutable shared sequences.
 
-use std::{array, rc::Rc};
+use std::rc::Rc;
 
 use num_bigint::BigInt;
 
 use crate::{
-    PyInt, Result, RuntimeError, Value,
-    value::{position, write_sequence},
+    PyInt, Python, Result, RuntimeError, Value,
+    value::{self, position, write_sequence},
 };
 
 /// A Python `tuple`. Its elements never change, so cloning it is not observable.
@@ -54,15 +54,8 @@ impl PyTuple {
     ///
     /// # Errors
     /// Raises a value error when the length differs from `N`.
-    pub fn unpack<const N: usize>(&self) -> Result<[Value; N]> {
-        let len = self.0.len();
-        if len != N {
-            let problem = if len > N { "too many" } else { "not enough" };
-            return Err(RuntimeError::owned(format!(
-                "ValueError: {problem} values to unpack (expected {N}, got {len})"
-            )));
-        }
-        Ok(array::from_fn(|i| self.0[i].clone()))
+    pub fn unpack<const N: usize>(&self, python: Python) -> Result<[Value; N]> {
+        value::unpack(&self.0, true, python)
     }
 
     pub(crate) fn values(&self) -> &[Value] {
