@@ -215,7 +215,8 @@ impl Emitter<'_> {
                 let right = self.expr(&binary.right)?;
                 return self.binary(expr, left, binary.op, right);
             }
-            Expr::BoolOp(boolean) => {
+            // Python returns an operand, so only `bool` operands keep its value.
+            Expr::BoolOp(boolean) if inferred == Bool => {
                 let join = match boolean.op {
                     BoolOp::And => " && ",
                     BoolOp::Or => " || ",

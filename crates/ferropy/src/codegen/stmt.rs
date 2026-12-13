@@ -4,10 +4,7 @@ use anyhow::{Result, bail};
 use ruff_python_ast::{Expr, ExprSubscript, Stmt, StmtAssign, StmtAugAssign, StmtIf};
 use ruff_text_size::Ranged;
 
-use super::{
-    Emitter,
-    expr::{boxed, unbox},
-};
+use super::{Emitter, expr};
 use crate::analysis;
 use crate::rust_type::RustType;
 
@@ -171,7 +168,7 @@ impl Emitter<'_> {
             }
             // Python evaluates the value before the container and key.
             Expr::Subscript(sub) => {
-                let value = boxed(self.expr(&assign.value)?);
+                let value = expr::boxed(self.expr(&assign.value)?);
                 self.line("{");
                 self.indent += 1;
                 self.line(&format!("let value = {value};"));
@@ -213,7 +210,7 @@ impl Emitter<'_> {
                 | RustType::List
                 | RustType::Dict
                 | RustType::Tuple => format!("{value}.to_str()?"),
-                RustType::None => format!("{}.to_str()?", boxed((value, ty))),
+                RustType::None => format!("{}.to_str()?", expr::boxed((value, ty))),
                 RustType::String => value,
             });
         }
@@ -264,13 +261,13 @@ impl Emitter<'_> {
             Expr::Name(name) => {
                 let (value, ty) = match source {
                     Source::Typed(ty) => (value.to_owned(), ty),
-                    Source::Boxed => unbox(value, self.ty(target)?),
+                    Source::Boxed => expr::unbox(value, self.ty(target)?),
                 };
                 self.assign(name, &value, ty)
             }
             Expr::Subscript(sub) => {
                 let value = match source {
-                    Source::Typed(ty) => boxed((value.to_owned(), ty)),
+                    Source::Typed(ty) => expr::boxed((value.to_owned(), ty)),
                     Source::Boxed => value.to_owned(),
                 };
                 self.store(sub, &value)
@@ -287,7 +284,10 @@ impl Emitter<'_> {
         let names = (0..targets.len())
             .map(|i| format!("t{i}"))
             .collect::<Vec<_>>();
-        self.line(&format!("let [{}] = {value}.unpack()?;", names.join(", ")));
+        self.line(&format!(
+            "let [{}] = {value}.unpack(PYTHON)?;",
+            names.join(", ")
+        ));
         for (target, name) in targets.iter().zip(&names) {
             self.assign_target(target, name, Source::Boxed)?;
         }
@@ -350,10 +350,10 @@ impl Emitter<'_> {
         self.indent += 1;
         self.line(&format!("let target = {container};"));
         self.line(&format!("let key = {};", ungroup(&key)));
-        let left = unbox(&format!("target.get({read})?"), self.ty(&assign.target)?);
+        let left = expr::unbox(&format!("target.get({read})?"), self.ty(&assign.target)?);
         let right = self.expr(&assign.value)?;
         let value = self.binary(&assign.target, left, assign.op, right)?;
-        self.line(&format!("let value = {};", boxed(value)));
+        self.line(&format!("let value = {};", expr::boxed(value)));
         self.line(&format!("target.set({write}, value)?;"));
         self.indent -= 1;
         self.line("}");

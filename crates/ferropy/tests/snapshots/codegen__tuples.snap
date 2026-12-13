@@ -16,6 +16,8 @@ for a, b in [(1, 'p'), (2, 'q')]:
     print(a, b)
 for c, d in [[3, 4]]:
     print(c + d)
+for e, f in ['ab', 'cd']:
+    print(e, f)
 ```
 
 ```rust
@@ -27,7 +29,7 @@ fn f0(v0: PyTuple) -> rt::Result<PyTuple> {
     let v1: PyNumber;
     let v2: String;
     {
-        let [t0, t1] = v0.clone().unpack()?;
+        let [t0, t1] = v0.clone().unpack(PYTHON)?;
         v1 = t0.number()?;
         v2 = t1.string()?;
     }
@@ -41,6 +43,8 @@ fn run() -> rt::Result<()> {
     let mut v4: String;
     let mut v5: PyNumber;
     let mut v6: PyNumber;
+    let mut v7: String;
+    let mut v8: String;
     v0 = f0(PyTuple::new(vec![Value::from(PyInt::from(1i64)), Value::from(String::from("one"))]))?;
     {
         let p1 = v0.get(&PyInt::from(0i64))?.string()?;
@@ -68,7 +72,7 @@ fn run() -> rt::Result<()> {
         let mut index = 0usize;
         while let Some(item) = iterable.item(index) {
             index += 1;
-            let [t0, t1] = item.unpack()?;
+            let [t0, t1] = item.unpack(PYTHON)?;
             v3 = t0.number()?;
             v4 = t1.string()?;
             println!("{} {}", v3.to_str()?, v4);
@@ -79,10 +83,21 @@ fn run() -> rt::Result<()> {
         let mut index = 0usize;
         while let Some(item) = iterable.item(index) {
             index += 1;
-            let [t0, t1] = item.unpack()?;
+            let [t0, t1] = item.unpack(PYTHON)?;
             v5 = t0.number()?;
             v6 = t1.number()?;
             println!("{}", v5.clone().binary(Op::Add, v6.clone(), PYTHON)?.to_str()?);
+        }
+    }
+    {
+        let iterable = PyList::new(vec![Value::from(String::from("ab")), Value::from(String::from("cd"))]);
+        let mut index = 0usize;
+        while let Some(item) = iterable.item(index) {
+            index += 1;
+            let [t0, t1] = item.unpack(PYTHON)?;
+            v7 = t0.string()?;
+            v8 = t1.string()?;
+            println!("{} {}", v7, v8);
         }
     }
     Ok(())

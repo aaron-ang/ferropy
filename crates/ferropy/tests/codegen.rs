@@ -972,6 +972,8 @@ fn tuples_and_unpacking() {
                 print(a, b)
             for c, d in [[3, 4]]:
                 print(c + d)
+            for e, f in ['ab', 'cd']:
+                print(e, f)
         "},
         indoc! {"
             ('one', 1) one 1 2 (1,) ()
@@ -979,6 +981,8 @@ fn tuples_and_unpacking() {
             1 p
             2 q
             7
+            a b
+            c d
         "},
     );
 }
@@ -1041,6 +1045,11 @@ fn rejects_unsupported_collections() {
     reject("xs = [1]\nxs.sort()\n", "unsupported method");
     reject("d = {'a': 1}\nprint(d.get('a'))\n", "unsupported-type");
     reject("x = 1\nx = [1]\nprint(x)\n", "changing type");
+    // `or` returns an operand, which only a `bool` can represent here.
+    reject(
+        "xs = [0, 5]\nx = xs[0] or xs[1]\nprint(x)\n",
+        "unsupported expression",
+    );
     // ty 0.0.23 cannot finish inferring an unannotated list that is updated
     // from its own items, and reports a divergent type.
     reject("xs = [1, 2]\nxs[0] = xs[1]\n", "dynamic-type");
@@ -1067,5 +1076,18 @@ fn item_reads_survive_stale_narrowing() {
                 print('truthy')
         "},
         "5\n7 False\ntruthy\n",
+    );
+}
+
+#[test]
+fn self_containing_list_prints_once() {
+    compare(
+        "self_containing_list",
+        indoc! {"
+            items: list[object] = [1]
+            items.append(items)
+            print(items)
+        "},
+        "[1, [...]]\n",
     );
 }
