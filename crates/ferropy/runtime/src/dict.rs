@@ -219,11 +219,12 @@ impl PyDict {
         Rc::as_ptr(&self.0).cast()
     }
 
-    // Move the keys and values out when this is the last handle.
+    // Move the child containers out when this is the last handle.
     pub(crate) fn take_unique(&mut self, out: &mut Vec<Value>) {
         if let Some(entries) = Rc::get_mut(&mut self.0) {
-            for (key, value) in entries.get_mut().drain(..) {
-                out.extend([key.0, value]);
+            for (key, mut value) in entries.get_mut().drain(..) {
+                let mut key = key.0;
+                value::take_containers([&mut key, &mut value], out);
             }
         }
     }

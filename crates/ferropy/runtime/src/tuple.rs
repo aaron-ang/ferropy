@@ -1,6 +1,6 @@
 //! Python tuples as immutable shared sequences.
 
-use std::{mem, rc::Rc};
+use std::rc::Rc;
 
 use num_bigint::BigInt;
 
@@ -65,14 +65,10 @@ impl PyTuple {
         Rc::as_ptr(&self.0).cast()
     }
 
-    // Move the elements out when this is the last handle.
+    // Move the child containers out when this is the last handle.
     pub(crate) fn take_unique(&mut self, out: &mut Vec<Value>) {
         if let Some(values) = Rc::get_mut(&mut self.0) {
-            out.extend(
-                values
-                    .iter_mut()
-                    .map(|value| mem::replace(value, Value::None)),
-            );
+            value::take_containers(values, out);
         }
     }
 
