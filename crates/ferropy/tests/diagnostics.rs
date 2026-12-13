@@ -6,12 +6,12 @@ use indoc::indoc;
 
 // Report the diagnostics of a rejected program. `check` and a rejected build
 // print the same report and write no files. Should a build get past the gate,
-// it stays offline and inside the test directory.
+// it stays offline and builds into the tests' target directory.
 fn rejection(source: &str, args: &[&str]) -> String {
     let dir = support::tempdir();
     fs::write(dir.path().join("input.py"), source).unwrap();
     let [check, build] = ["check", "build"].map(|command| {
-        let output = support::ferropy(dir.path(), &dir.path().join("target"))
+        let output = support::ferropy(dir.path())
             .arg(command)
             .args(args)
             .arg("input.py")
@@ -415,7 +415,7 @@ fn warnings_do_not_reject() {
         "x = 1  # ty: ignore[invalid-assignment]\nprint(x)\n",
     )
     .unwrap();
-    let output = support::ferropy(dir.path(), &dir.path().join("target"))
+    let output = support::ferropy(dir.path())
         .args(["check", "input.py"])
         .output()
         .unwrap();
