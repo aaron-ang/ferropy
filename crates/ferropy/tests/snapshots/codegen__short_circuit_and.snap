@@ -17,7 +17,7 @@ fn f0() -> rt::Result<bool> {
     return Ok(true);
 }
 fn run() -> rt::Result<()> {
-    println!("{}", PyNumber::from(false && f0()?));
+    println!("{}", PyNumber::from(false && unreachable!()));
     Ok(())
 }
 

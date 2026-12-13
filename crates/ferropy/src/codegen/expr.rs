@@ -59,6 +59,9 @@ fn float(n: f64) -> String {
 
 impl Emitter<'_> {
     pub(super) fn expected(&mut self, expr: &Expr, target: RustType) -> Result<String> {
+        if analysis::unreachable(&self.model, expr.range()) {
+            return Ok("unreachable!()".into());
+        }
         let (value, ty) = self.expr(expr)?;
         match (ty, target) {
             _ if ty == target => Ok(value),

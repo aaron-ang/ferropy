@@ -104,6 +104,9 @@ impl Validator<'_, '_> {
 
 impl<'ast> Visitor<'ast> for Validator<'_, '_> {
     fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        if analysis::unreachable(self.model, stmt.range()) {
+            return;
+        }
         match stmt {
             Stmt::FunctionDef(def) => {
                 if def.returns.is_none() {
@@ -159,6 +162,10 @@ impl<'ast> Visitor<'ast> for Validator<'_, '_> {
     }
 
     fn visit_expr(&mut self, expr: &'ast Expr) {
+        // The emitter replaces an operand that never runs with `unreachable!()`.
+        if analysis::unreachable(self.model, expr.range()) {
+            return;
+        }
         // An unpacking target has no type of its own. Check each element instead.
         if let Expr::Tuple(tuple) = expr
             && tuple.ctx.is_store()

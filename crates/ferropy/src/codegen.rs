@@ -47,13 +47,13 @@ pub fn emit_rust(path: &SystemPath, python: Option<PythonVersion>) -> Result<Str
         indent: 0,
         loop_depth: 0,
     };
-    let suite = parsed.suite();
-    for stmt in suite {
+    let suite = emitter.reachable(parsed.suite());
+    for &stmt in &suite {
         if let Stmt::FunctionDef(def) = stmt {
             emitter.declare(def)?;
         }
     }
-    for stmt in suite {
+    for &stmt in &suite {
         if let Stmt::FunctionDef(def) = stmt {
             emitter.scope(|scope| scope.function(def))?;
         }
@@ -61,7 +61,7 @@ pub fn emit_rust(path: &SystemPath, python: Option<PythonVersion>) -> Result<Str
     emitter.scope(|scope| {
         let start = scope.output.len();
         scope.indent += 1;
-        for stmt in suite {
+        for &stmt in &suite {
             if !matches!(stmt, Stmt::FunctionDef(_)) {
                 scope.stmt(stmt)?;
             }

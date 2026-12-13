@@ -20,11 +20,18 @@ pub(super) enum Source {
 impl Emitter<'_> {
     pub(super) fn block(&mut self, body: &[Stmt]) -> Result<()> {
         self.indent += 1;
-        for stmt in body {
+        for stmt in self.reachable(body) {
             self.stmt(stmt)?;
         }
         self.indent -= 1;
         Ok(())
+    }
+
+    // Skip statements that ty proves never run, which it types as `Never`.
+    pub(super) fn reachable<'s>(&self, body: &'s [Stmt]) -> Vec<&'s Stmt> {
+        body.iter()
+            .filter(|stmt| !analysis::unreachable(&self.model, stmt.range()))
+            .collect()
     }
 
     fn condition(&mut self, expr: &Expr) -> Result<String> {
