@@ -1715,3 +1715,47 @@ fn rejects_cycles_and_imports_across_files_in_one_report() {
         "{errors}"
     );
 }
+
+// ty types a module's importers against its stub, so a stub in the source
+// root is rejected wherever an import reaches it.
+#[test]
+fn rejects_first_party_stubs() {
+    let errors = reject_program(&[
+        (
+            "input.py",
+            indoc! {"
+                import util
+                from pkg import core
+                import typed.mod
+
+                print(util.double(2), core.STEP, typed.mod.STEP)
+            "},
+        ),
+        (
+            "util.py",
+            indoc! {"
+                def double(n: int) -> int:
+                    return n * 2
+            "},
+        ),
+        ("util.pyi", "def double(n: int) -> int: ...\n"),
+        ("pkg/__init__.py", ""),
+        ("pkg/core.py", "STEP = 1\n"),
+        ("pkg/core.pyi", "STEP: int\n"),
+        // A package's stub is reached through its submodule.
+        ("typed/__init__.py", ""),
+        ("typed/__init__.pyi", ""),
+        // The package's stub hides its submodules, so ferropy does not load them.
+        ("typed/mod.py", "from . import missing\n\nSTEP = 2\n"),
+    ]);
+    let lines = errors.lines().collect::<Vec<_>>();
+    assert_eq!(
+        lines,
+        [
+            "input.py:1:8: error[unsupported-syntax] importing `util` from a stub file is not supported",
+            "input.py:2:17: error[unsupported-syntax] importing `pkg.core` from a stub file is not supported",
+            "input.py:3:8: error[unsupported-syntax] importing `typed` from a stub file is not supported",
+        ],
+        "{errors}"
+    );
+}

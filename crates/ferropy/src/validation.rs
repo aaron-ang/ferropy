@@ -17,7 +17,7 @@ use ty_python_semantic::{
 use crate::{
     analysis,
     diagnostics::Report,
-    program::{Module, Program, Source},
+    program::{self, Module, Program, Source},
     rust_type::{self, RustType, UnsupportedType},
     syntax::{self, Unsupported},
 };
@@ -350,6 +350,9 @@ impl<'a> Validator<'a, '_> {
             }
             Source::FirstParty => return false,
             Source::Entry => Unsupported::new("importing the entry module", false),
+            Source::Stub(name) => {
+                Unsupported::new(format!("importing `{name}` from a stub file"), false)
+            }
             Source::External(name) => Unsupported::new(
                 format!("importing `{name}` from outside the source root"),
                 true,
@@ -367,6 +370,14 @@ impl<'a> Validator<'a, '_> {
         let Some(ty) = alias.inferred_type(self.model) else {
             return;
         };
+        if let Type::ModuleLiteral(literal) = ty
+            && program::stub(db, literal.module(db))
+        {
+            let name = literal.module(db).name(db);
+            let construct = format!("importing `{name}` from a stub file");
+            self.unsupported(alias.range(), &Unsupported::new(construct, false));
+            return;
+        }
         if matches!(
             ty,
             Type::ModuleLiteral(_) | Type::FunctionLiteral(_) | Type::Dynamic(_)
@@ -628,6 +639,13 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             && ctx.is_store()
         {
             visitor::walk_expr(self, expr);
+            return;
+        }
+        // The import of a stub is rejected, and so is every read through it.
+        if let Expr::Attribute(attr) = expr
+            && let Some(Type::ModuleLiteral(literal)) = attr.value.inferred_type(self.model)
+            && program::stubbed(self.model, literal.module(self.model.db()))
+        {
             return;
         }
         // A first-party module's attribute is a value of that module. Only
