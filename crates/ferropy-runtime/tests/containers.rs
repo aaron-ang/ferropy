@@ -1,4 +1,4 @@
-use ferropy_runtime::{Complex64, PyDict, PyInt, PyList, PyNumber, PyTuple, Value, View};
+use ferropy_runtime::{Complex64, PyDict, PyInt, PyList, PyNumber, PyTuple, Python, Value, View};
 
 fn int(n: i64) -> Value {
     Value::Int(n.into())
@@ -117,13 +117,19 @@ fn dict_iteration_detects_size_changes() {
 #[test]
 fn tuples_unpack_exactly() {
     let tuple = PyTuple::new(vec![int(1), int(2), int(3)]);
-    let [a, _, c] = tuple.unpack().unwrap();
+    let [a, _, c] = tuple.unpack(Python::V3_12).unwrap();
     assert_eq!((a, c), (int(1), int(3)));
-    let error = tuple.unpack::<2>().unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "ValueError: too many values to unpack (expected 2, got 3)"
-    );
+    // Python 3.14 added the length of a sized container to this message.
+    for (python, message) in [
+        (Python::V3_13, "(expected 2)"),
+        (Python::V3_14, "(expected 2, got 3)"),
+    ] {
+        let error = tuple.unpack::<2>(python).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("ValueError: too many values to unpack {message}")
+        );
+    }
 }
 
 #[test]
@@ -134,15 +140,30 @@ fn unboxing_checks_the_kind() {
 
 #[test]
 fn values_unpack_tuples_and_lists() {
+    let python = Python::V3_14;
     let [a, b] = Value::List(PyList::new(vec![int(1), int(2)]))
-        .unpack()
+        .unpack(python)
         .unwrap();
     assert_eq!((a, b), (int(1), int(2)));
     let error = Value::List(PyList::new(vec![int(1)]))
-        .unpack::<2>()
+        .unpack::<2>(python)
         .unwrap_err();
-    assert_eq!(class(&error), "ValueError");
-    let error = int(1).unpack::<2>().unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "ValueError: not enough values to unpack (expected 2, got 1)"
+    );
+    let [a, b] = Value::Str("ab".into()).unpack(python).unwrap();
+    assert_eq!((a, b), (Value::Str("a".into()), Value::Str("b".into())));
+    // Strings are not counted, even on Python 3.14.
+    let error = Value::Str("abc".into()).unpack::<2>(python).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "ValueError: too many values to unpack (expected 2)"
+    );
+    let dict = PyDict::from_pairs(vec![(int(1), int(10)), (int(2), int(20))]).unwrap();
+    let [a, b] = Value::Dict(dict).unpack(python).unwrap();
+    assert_eq!((a, b), (int(1), int(2)));
+    let error = int(1).unpack::<2>(python).unwrap_err();
     assert_eq!(
         error.to_string(),
         "TypeError: cannot unpack non-iterable int object"
@@ -162,4 +183,18 @@ fn truthiness_follows_python() {
     ] {
         assert_eq!(value.truth(), truth, "{value}");
     }
+}
+
+#[test]
+fn self_containing_containers_repr_once() {
+    let list = PyList::new(vec![int(1)]);
+    list.append(Value::List(list.clone()));
+    assert_eq!(list.to_str().unwrap(), "[1, [...]]");
+    let dict = PyDict::new();
+    dict.set(int(1), Value::Dict(dict.clone())).unwrap();
+    assert_eq!(dict.to_str().unwrap(), "{1: {...}}");
+    // The guard only covers the container being formatted.
+    let inner = PyList::new(vec![int(2)]);
+    let outer = PyList::new(vec![Value::List(inner.clone()), Value::List(inner)]);
+    assert_eq!(outer.to_str().unwrap(), "[[2], [2]]");
 }

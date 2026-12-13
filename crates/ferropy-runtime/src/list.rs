@@ -6,7 +6,7 @@ use num_bigint::BigInt;
 
 use crate::{
     PyInt, Result, RuntimeError, Value,
-    value::{position, write_sequence},
+    value::{position, write_once, write_sequence},
 };
 
 /// A Python `list`. Cloning the handle aliases the same list, as Python names do.
@@ -105,10 +105,12 @@ impl PyList {
     }
 
     pub(crate) fn write_repr(&self, out: &mut String) -> Result<()> {
-        out.push('[');
-        write_sequence(out, self.0.borrow().iter())?;
-        out.push(']');
-        Ok(())
+        write_once(out, Rc::as_ptr(&self.0).cast(), "[...]", |out| {
+            out.push('[');
+            write_sequence(out, self.0.borrow().iter())?;
+            out.push(']');
+            Ok(())
+        })
     }
 }
 

@@ -1,6 +1,6 @@
 //! Operations on Unicode code points.
 use num_bigint::BigInt;
-use unicode_general_category::{GeneralCategory, get_general_category};
+use unicode_general_category::{self, GeneralCategory};
 
 use crate::{PyInt, PyList, Result, RuntimeError, Value};
 
@@ -66,7 +66,7 @@ fn is_printable(c: char) -> bool {
     };
     c == ' '
         || !matches!(
-            get_general_category(c),
+            unicode_general_category::get_general_category(c),
             Control
                 | Format
                 | Surrogate
@@ -81,6 +81,8 @@ fn is_printable(c: char) -> bool {
 /// Quote a string as Python's `repr` does.
 ///
 /// Printability follows Unicode 16.0, the version used by `CPython` 3.14.
+/// Earlier releases use older Unicode data and escape code points assigned
+/// since then, so their output can differ for those characters.
 #[must_use]
 pub fn repr(value: &str) -> String {
     let quote = if value.contains('\'') && !value.contains('"') {

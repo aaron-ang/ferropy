@@ -1,6 +1,10 @@
 //! Tagged Python values stored in containers.
 
-use crate::{Complex64, PyDict, PyInt, PyList, PyNumber, PyTuple, Result, RuntimeError, strings};
+use std::{array, cell::RefCell};
+
+use crate::{
+    Complex64, PyDict, PyInt, PyList, PyNumber, PyTuple, Python, Result, RuntimeError, strings,
+};
 
 /// A Python value whose kind is checked when it leaves a container.
 #[derive(Debug, Clone)]
@@ -165,15 +169,21 @@ impl Value {
         }
     }
 
-    /// Unpack exactly `N` elements from a tuple or list, as an assignment target does.
+    /// Unpack exactly `N` elements, as an assignment target does. A dict
+    /// yields its keys and a string its characters.
     ///
     /// # Errors
     /// Raises a value error when the length differs from `N`, and a type
-    /// error for any other kind.
-    pub fn unpack<const N: usize>(self) -> Result<[Value; N]> {
+    /// error for a value that is not iterable.
+    pub fn unpack<const N: usize>(self, python: Python) -> Result<[Value; N]> {
         match self {
-            Self::Tuple(tuple) => tuple.unpack(),
-            Self::List(list) => PyTuple::new(list.snapshot()).unpack(),
+            Self::Tuple(tuple) => tuple.unpack(python),
+            Self::List(list) => unpack(&list.snapshot(), true, python),
+            Self::Dict(dict) => unpack(&dict.keys(), true, python),
+            Self::Str(s) => {
+                let chars = s.chars().map(|c| Self::Str(c.into())).collect::<Vec<_>>();
+                unpack(&chars, false, python)
+            }
             other => Err(RuntimeError::owned(format!(
                 "TypeError: cannot unpack non-iterable {} object",
                 other.type_name()
@@ -216,6 +226,59 @@ impl Value {
         }
         Ok(())
     }
+}
+
+// Python 3.14 reports the length of a sized container that has too many values.
+pub(crate) fn unpack<const N: usize>(
+    values: &[Value],
+    sized: bool,
+    python: Python,
+) -> Result<[Value; N]> {
+    let len = values.len();
+    if len > N {
+        let got = if sized && python >= Python::V3_14 {
+            format!(", got {len}")
+        } else {
+            String::new()
+        };
+        return Err(RuntimeError::owned(format!(
+            "ValueError: too many values to unpack (expected {N}{got})"
+        )));
+    }
+    if len < N {
+        return Err(RuntimeError::owned(format!(
+            "ValueError: not enough values to unpack (expected {N}, got {len})"
+        )));
+    }
+    Ok(array::from_fn(|i| values[i].clone()))
+}
+
+thread_local! {
+    static REPRS: RefCell<Vec<*const ()>> = const { RefCell::new(Vec::new()) };
+}
+
+// Write `placeholder` for a container already being formatted, as CPython
+// does for a list or dict that contains itself.
+pub(crate) fn write_once(
+    out: &mut String,
+    id: *const (),
+    placeholder: &str,
+    write: impl FnOnce(&mut String) -> Result<()>,
+) -> Result<()> {
+    let entered = REPRS.with_borrow_mut(|active| {
+        let entered = !active.contains(&id);
+        if entered {
+            active.push(id);
+        }
+        entered
+    });
+    if !entered {
+        out.push_str(placeholder);
+        return Ok(());
+    }
+    let result = write(out);
+    REPRS.with_borrow_mut(Vec::pop);
+    result
 }
 
 pub(crate) fn write_sequence<'a>(
