@@ -37,7 +37,7 @@ impl Emitter<'_> {
         };
         if stmt.is_async
             || !stmt.orelse.is_empty()
-            || !self.builtin(call, "range")
+            || !crate::analysis::builtin(&self.model, call, "range")
             || !call.arguments.keywords.is_empty()
         {
             bail!(
