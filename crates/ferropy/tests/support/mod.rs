@@ -2,10 +2,11 @@
 #![allow(dead_code)]
 
 use std::{
-    fs::{self, File},
+    fs,
     path::{Path, PathBuf},
     process::Command,
     sync::OnceLock,
+    thread,
 };
 
 use tempfile::TempDir;
@@ -20,13 +21,13 @@ pub fn root() -> &'static Path {
     })
 }
 
-// The CLI in `dir`, writing the runtime to and building into `target`.
-// Builds stay offline, with the versions pinned by `lock`.
-pub fn ferropy(dir: &Path, target: &Path) -> Command {
+// The CLI in `dir`, writing the runtime to and building into the shared
+// target directory. Builds stay offline, with the versions pinned by `lock`.
+pub fn ferropy(dir: &Path) -> Command {
     let mut ferropy = Command::new(env!("CARGO_BIN_EXE_ferropy"));
     ferropy
         .current_dir(dir)
-        .env("CARGO_TARGET_DIR", target)
+        .env("CARGO_TARGET_DIR", target())
         .env("CARGO_NET_OFFLINE", "true");
     ferropy
 }
@@ -36,39 +37,21 @@ pub fn tempdir() -> TempDir {
     tempfile::tempdir_in(root()).unwrap()
 }
 
-// A reusable directory for building programs, held until the slot is dropped.
-// Each slot has its own Cargo target directory, so builds in different slots
-// run in parallel. Reusing a slot keeps its compiled runtime and lets Cargo
-// rebuild only the program.
-pub struct Slot {
-    pub dir: PathBuf,
-    _lock: File,
+// The target directory every test build shares. Builds wait on Cargo's lock
+// for it, but the runtime compiles once per profile.
+pub fn target() -> PathBuf {
+    root().join("target")
 }
 
-impl Slot {
-    pub fn acquire() -> Self {
-        (0..)
-            .find_map(|index| {
-                let dir = root().join(format!("slot-{index}"));
-                fs::create_dir_all(&dir).unwrap();
-                let lock = File::create(dir.join(".lock")).unwrap();
-                lock.try_lock().is_ok().then_some(Self { dir, _lock: lock })
-            })
-            .unwrap()
-    }
-
-    pub fn target(&self) -> PathBuf {
-        self.dir.join("target")
-    }
-
-    // An empty directory in the slot. Its programs keep their package names
-    // across tests, so the slot's target directory does not grow.
-    pub fn fresh_dir(&self, name: &str) -> PathBuf {
-        let dir = self.dir.join(name);
-        fs::remove_dir_all(&dir).ok();
-        fs::create_dir(&dir).unwrap();
-        dir
-    }
+// An empty directory for the running test's programs. Each test reuses its
+// own directory across runs, so its package keeps its name and the shared
+// target directory does not grow.
+pub fn test_dir() -> PathBuf {
+    let test = thread::current().name().unwrap().replace("::", "-");
+    let dir = root().join(env!("CARGO_CRATE_NAME")).join(test);
+    fs::remove_dir_all(&dir).ok();
+    fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 // Resolve the runtime's dependencies for the program `name` built in `dir`

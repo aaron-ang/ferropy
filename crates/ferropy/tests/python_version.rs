@@ -21,7 +21,7 @@ fn target(files: &[(&str, &str)], script: &str, args: &[&str]) -> Result<String,
     let script = Path::new(script);
     let program = dir.join(script.parent().unwrap());
     let name = script.file_stem().unwrap().to_str().unwrap();
-    let output = support::ferropy(dir, &dir.join("target"))
+    let output = support::ferropy(dir)
         .env_remove("VIRTUAL_ENV")
         .env_remove("CONDA_PREFIX")
         .arg("check")

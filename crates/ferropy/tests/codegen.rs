@@ -10,8 +10,6 @@ use std::{
 
 use indoc::indoc;
 
-use support::Slot;
-
 // Every differential test runs against each supported CPython release. The
 // first one also provides the source snapshot.
 const PYTHONS: [&str; 5] = ["3.12", "3.11", "3.13", "3.14", "3.15"];
@@ -25,9 +23,9 @@ fn optimized() -> bool {
     env::var_os("FERROPY_OPTIMIZED").is_some_and(|value| value == "1")
 }
 
-// The CLI in `dir`, building into `target` with the tests' profile.
-fn ferropy(dir: &Path, target: &Path, command: &str) -> Command {
-    let mut ferropy = support::ferropy(dir, target);
+// The CLI in `dir` with the tests' profile.
+fn ferropy(dir: &Path, command: &str) -> Command {
+    let mut ferropy = support::ferropy(dir);
     ferropy.arg(command);
     if !optimized() && command != "check" {
         ferropy.arg("--debug");
@@ -36,13 +34,13 @@ fn ferropy(dir: &Path, target: &Path, command: &str) -> Command {
 }
 
 // Write `files` to `dir` and build the entry file into `dir/output`.
-fn build(dir: &Path, target: &Path, files: &Files, python: &str) -> Output {
+fn build(dir: &Path, files: &Files, python: &str) -> Output {
     for (path, source) in files {
         let path = dir.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, source).unwrap();
     }
-    ferropy(dir, target, "build")
+    ferropy(dir, "build")
         .args([
             "--output-format",
             "concise",
@@ -59,7 +57,7 @@ fn build(dir: &Path, target: &Path, files: &Files, python: &str) -> Output {
 // Build a program that must be rejected. A rejected build writes nothing.
 fn build_rejected(files: &Files, python: &str) -> Output {
     let dir = support::tempdir();
-    let output = build(dir.path(), &dir.path().join("target"), files, python);
+    let output = build(dir.path(), files, python);
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{files:?}");
     assert!(
@@ -74,13 +72,12 @@ fn execute(source: &str, python: &str) -> (String, Output, Output) {
 }
 
 fn execute_program(files: &Files, python: &str) -> (String, Output, Output) {
-    let slot = Slot::acquire();
-    let dir = slot.fresh_dir("program");
+    let dir = support::test_dir();
     let entry = Path::new(files[0].0);
     let package = dir.join(entry.parent().unwrap());
     let name = entry.file_stem().unwrap().to_str().unwrap();
     support::lock(&package, name);
-    let output = build(&dir, &slot.target(), files, python);
+    let output = build(&dir, files, python);
     assert!(
         output.status.success(),
         "{files:?}\n{}",
@@ -1771,12 +1768,11 @@ fn rejects_first_party_stubs() {
 // `run` exits with the program's status.
 #[test]
 fn build_and_run_commands() {
-    let slot = Slot::acquire();
-    let dir = slot.fresh_dir("commands");
+    let dir = support::test_dir();
     support::lock(&dir, "app");
     let ferropy = |command: &str, source: &str| {
         fs::write(dir.join("app.py"), source).unwrap();
-        let mut ferropy = ferropy(&dir, &slot.target(), command);
+        let mut ferropy = ferropy(&dir, command);
         ferropy.args(["app.py", "--", "extra"]).output().unwrap()
     };
 
@@ -1792,7 +1788,7 @@ fn build_and_run_commands() {
     assert!(
         !output.status.success() && String::from_utf8(output.stderr).unwrap().contains("Usage:"),
     );
-    let mut build = support::ferropy(&dir, &slot.target());
+    let mut build = support::ferropy(&dir);
     build.arg("app.py");
     if !optimized() {
         build.arg("--debug");
@@ -1816,24 +1812,20 @@ fn build_and_run_commands() {
 // after the directory.
 #[test]
 fn package_directory_builds_its_main_module() {
-    let slot = Slot::acquire();
-    let dir = slot.fresh_dir("package");
+    let dir = support::test_dir();
     fs::create_dir_all(dir.join("app")).unwrap();
     fs::create_dir(dir.join("bin")).unwrap();
     fs::write(dir.join("app/__main__.py"), "print(5)\n").unwrap();
     support::lock(&dir.join("app"), "app");
 
-    let output = ferropy(&dir, &slot.target(), "build")
-        .arg("app")
-        .output()
-        .unwrap();
+    let output = ferropy(&dir, "build").arg("app").output().unwrap();
     let error = String::from_utf8(output.stderr).unwrap();
     assert!(
         !output.status.success() && error.contains("would replace the input"),
         "{error}"
     );
 
-    let output = ferropy(&dir.join("bin"), &slot.target(), "build")
+    let output = ferropy(&dir.join("bin"), "build")
         .arg("../app/")
         .output()
         .unwrap();
@@ -1843,7 +1835,7 @@ fn package_directory_builds_its_main_module() {
     assert!(dir.join("app/.ferropy/app/src/main.rs").exists());
 
     // The entry is the input too.
-    let output = ferropy(&dir, &slot.target(), "build")
+    let output = ferropy(&dir, "build")
         .args(["app", "-o", "app/__main__.py"])
         .output()
         .unwrap();
