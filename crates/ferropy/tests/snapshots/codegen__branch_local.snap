@@ -25,13 +25,13 @@ fn f0(v0: bool) -> rt::Result<String> {
     return Ok(v1.clone());
 }
 fn run() -> rt::Result<()> {
-    println!("{}", f0(false)?);
+    rt::println!("{}", f0(false)?);
     Ok(())
 }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("{error}");
+        rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }

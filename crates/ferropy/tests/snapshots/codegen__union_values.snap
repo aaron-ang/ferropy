@@ -55,13 +55,13 @@ fn run() -> rt::Result<()> {
     {
         let p1 = v0.is_instance(&[rt::Class::Int, rt::Class::Float]);
         let p2 = v0.is_instance(&[rt::Class::Bool]);
-        println!("{} {} {}", v0.clone().number()?.to_str()?, PyNumber::from(p1), PyNumber::from(p2));
+        rt::println!("{} {} {}", v0.clone().number()?.to_str()?, PyNumber::from(p1), PyNumber::from(p2));
     }
     v0 = Value::from(String::from("a"));
     {
         let p1 = v0.is_instance(&[rt::Class::Str]);
         let p2 = v0.is_instance(&[rt::Class::Int, rt::Class::Float]);
-        println!("{} {} {}", v0.clone().string()?, PyNumber::from(p1), PyNumber::from(p2));
+        rt::println!("{} {} {}", v0.clone().string()?, PyNumber::from(p1), PyNumber::from(p2));
     }
     {
         let p0 = f0(Value::from(PyInt::from(3i64)))?;
@@ -69,14 +69,14 @@ fn run() -> rt::Result<()> {
         let p2 = f0(Value::from(true))?;
         let p3 = f1(true)?;
         let p4 = f1(false)?;
-        println!("{} {} {} {} {}", p0, p1, p2, p3.to_str()?, p4.to_str()?);
+        rt::println!("{} {} {} {} {}", p0, p1, p2, p3.to_str()?, p4.to_str()?);
     }
     v1 = Value::None;
     {
         let p0 = v1.is_none();
         let p1 = v1.clone().unit()? == ();
         let p2 = v1.repr()?;
-        println!("{} {} {}", PyNumber::from(p0), PyNumber::from(p1), p2);
+        rt::println!("{} {} {}", PyNumber::from(p0), PyNumber::from(p1), p2);
     }
     v1 = Value::from(PyInt::from(0i64));
     {
@@ -84,26 +84,26 @@ fn run() -> rt::Result<()> {
         let p1 = v1.clone().number()? == PyNumber::from(PyInt::from(0i64));
         let p2 = !v1.clone().number()?.truth();
         let p3 = v1.repr()?;
-        println!("{} {} {} {}", PyNumber::from(p0), PyNumber::from(p1), PyNumber::from(p2), p3);
+        rt::println!("{} {} {} {}", PyNumber::from(p0), PyNumber::from(p1), PyNumber::from(p2), p3);
     }
     v1 = Value::from(String::from("0"));
     {
         let p0 = v1.clone().string()? == String::from("0");
         let p1 = v1.repr()?;
         let p2 = PyList::new(vec![Value::from(v1.clone().string()?)]).equals(&PyList::new(vec![Value::from(String::from("0"))]))?;
-        println!("{} {} {}", PyNumber::from(p0), p1, PyNumber::from(p2));
+        rt::println!("{} {} {}", PyNumber::from(p0), p1, PyNumber::from(p2));
     }
     {
         let p0 = f1(true)?.is_instance(&[rt::Class::Str]);
         let p1 = f1(false)?.is_instance(&[rt::Class::Str]);
-        println!("{} {}", PyNumber::from(p0), PyNumber::from(p1));
+        rt::println!("{} {}", PyNumber::from(p0), PyNumber::from(p1));
     }
     Ok(())
 }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("{error}");
+        rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }

@@ -247,7 +247,7 @@ fn emit_module(program: &Program, index: usize, shared: &mut Shared, base: u32) 
             r#"
 fn main() {
     if let Err(error) = run() {
-        eprintln!("{error}");
+        rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }

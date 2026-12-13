@@ -55,7 +55,7 @@ fn run() -> rt::Result<()> {
         let p1 = PyList::new(vec![Value::from(v1.clone())]).equals(&PyList::new(vec![Value::from(v2.clone())]))?;
         let p2 = v1 == v1;
         let p3 = PyTuple::new(vec![Value::from(v1.clone()), Value::from(PyInt::from(1i64))]).equals(&PyTuple::new(vec![Value::from(v1.clone()), Value::from(PyInt::from(1i64))]))?;
-        println!("{} {} {} {}", PyNumber::from(p0), PyNumber::from(p1), PyNumber::from(p2), PyNumber::from(p3));
+        rt::println!("{} {} {} {}", PyNumber::from(p0), PyNumber::from(p1), PyNumber::from(p2), PyNumber::from(p3));
     }
     {
         let p0 = { let needle = Value::from(v1.clone()); PyList::new(vec![Value::from(v1.clone())]).contains(&needle)? };
@@ -63,37 +63,37 @@ fn run() -> rt::Result<()> {
         let p2 = { let needle = Value::from(v1.clone()); PyTuple::new(vec![Value::from(v2.clone()), Value::from(v1.clone())]).contains(&needle)? };
         let p3 = { let needle = Value::from(v1.clone()); PyDict::from_pairs(vec![(Value::from(v1.clone()), Value::from(PyInt::from(1i64)))])?.contains(&needle)? };
         let p4 = { let needle = Value::from(v2.clone()); PyDict::from_pairs(vec![(Value::from(v1.clone()), Value::from(PyInt::from(1i64)))])?.contains(&needle)? };
-        println!("{} {} {} {} {}", PyNumber::from(p0), PyNumber::from(p1), PyNumber::from(p2), PyNumber::from(p3), PyNumber::from(p4));
+        rt::println!("{} {} {} {} {}", PyNumber::from(p0), PyNumber::from(p1), PyNumber::from(p2), PyNumber::from(p3), PyNumber::from(p4));
     }
     {
         let p0 = PyDict::from_pairs(vec![(Value::from(v1.clone()), Value::from(String::from("a")))])?.get(Value::from(v1.clone()))?.string()?;
         let p1 = PyDict::from_pairs(vec![(Value::from(v1.clone()), Value::from(PyInt::from(1i64)))])?.equals(&PyDict::from_pairs(vec![(Value::from(v1.clone()), Value::from(PyInt::from(1i64)))])?)?;
         let p2 = PyDict::from_pairs(vec![(Value::from(PyInt::from(1i64)), Value::from(v1.clone()))])?.equals(&PyDict::from_pairs(vec![(Value::from(PyInt::from(1i64)), Value::from(v1.clone()))])?)?;
         let p3 = PyDict::from_pairs(vec![(Value::from(PyInt::from(1i64)), Value::from(v1.clone()))])?.equals(&PyDict::from_pairs(vec![(Value::from(PyInt::from(1i64)), Value::from(v2.clone()))])?)?;
-        println!("{} {} {} {}", p0, PyNumber::from(p1), PyNumber::from(p2), PyNumber::from(p3));
+        rt::println!("{} {} {} {}", p0, PyNumber::from(p1), PyNumber::from(p2), PyNumber::from(p3));
     }
     {
         let p0 = PyList::new(vec![Value::from(v1.clone().absolute()?)]).equals(&PyList::new(vec![Value::from(v1.clone())]))?;
         let p1 = PyList::new(vec![Value::from(v1.clone().positive())]).equals(&PyList::new(vec![Value::from(v1.clone())]))?;
         let p2 = PyList::new(vec![Value::from(v1.clone().negative().negative())]).equals(&PyList::new(vec![Value::from(v1.clone())]))?;
-        println!("{} {} {}", PyNumber::from(p0), PyNumber::from(p1), PyNumber::from(p2));
+        rt::println!("{} {} {}", PyNumber::from(p0), PyNumber::from(p1), PyNumber::from(p2));
     }
     {
         let p0 = PyList::new(vec![Value::from(f0()?)]).equals(&PyList::new(vec![Value::from(f0()?)]))?;
         let p1 = { let needle = Value::from(f0()?); PyList::new(vec![Value::from(rt::constant(PyNumber::from(1e308f64).binary(Op::Mul, PyNumber::from(PyInt::from(10i64)), PYTHON)?.binary(Op::Sub, PyNumber::from(1e308f64).binary(Op::Mul, PyNumber::from(PyInt::from(10i64)), PYTHON)?, PYTHON)?, 395))]).contains(&needle)? };
-        println!("{} {}", PyNumber::from(p0), PyNumber::from(p1));
+        rt::println!("{} {}", PyNumber::from(p0), PyNumber::from(p1));
     }
     v3 = PyList::new(vec![]);
     for item in rt::range(PyInt::from(0), PyInt::from(2i64), 1) {
         v4 = item;
         v3.append(Value::from(rt::constant(PyNumber::from(1e308f64).binary(Op::Mul, PyNumber::from(PyInt::from(10i64)), PYTHON)?.binary(Op::Sub, PyNumber::from(1e308f64).binary(Op::Mul, PyNumber::from(PyInt::from(10i64)), PYTHON)?, PYTHON)?, 481)));
     }
-    println!("{}", PyNumber::from({ let needle = Value::from(v3.get(&PyInt::from(0i64))?.number()?); PyList::new(vec![Value::from(v3.get(&PyInt::from(1i64))?.number()?)]).contains(&needle)? }));
+    rt::println!("{}", PyNumber::from({ let needle = Value::from(v3.get(&PyInt::from(0i64))?.number()?); PyList::new(vec![Value::from(v3.get(&PyInt::from(1i64))?.number()?)]).contains(&needle)? }));
     v5 = v1.clone().pair(&PyNumber::from(1.0f64))?;
     {
         let p0 = PyList::new(vec![Value::from(v5)]).equals(&PyList::new(vec![Value::from(v5)]))?;
         let p1 = PyList::new(vec![Value::from(v5)]).equals(&PyList::new(vec![Value::from(v1.clone().pair(&PyNumber::from(1.0f64))?)]))?;
-        println!("{} {}", PyNumber::from(p0), PyNumber::from(p1));
+        rt::println!("{} {}", PyNumber::from(p0), PyNumber::from(p1));
     }
     v6 = rt::constant(1e308f64 * 10.0f64, 606);
     v7 = rt::fresh(v6 - v6);
@@ -103,7 +103,7 @@ fn run() -> rt::Result<()> {
         let p1 = PyList::new(vec![Value::from(v7)]).equals(&PyList::new(vec![Value::from(rt::fresh(v6 - v6))]))?;
         let p2 = PyList::new(vec![Value::from(v8)]).equals(&PyList::new(vec![Value::from(v8)]))?;
         let p3 = PyList::new(vec![Value::from(rt::fresh(-v8))]).equals(&PyList::new(vec![Value::from(v7)]))?;
-        println!("{} {} {} {}", PyNumber::from(p0), PyNumber::from(p1), PyNumber::from(p2), PyNumber::from(p3));
+        rt::println!("{} {} {} {}", PyNumber::from(p0), PyNumber::from(p1), PyNumber::from(p2), PyNumber::from(p3));
     }
     v9 = rt::complex::multiply(PyNumber::from(v6).pair(&PyNumber::from(v6))?, Complex64::new(0.0f64, 0.0f64), PYTHON);
     {
@@ -111,14 +111,14 @@ fn run() -> rt::Result<()> {
         let p1 = PyList::new(vec![Value::from(v9)]).equals(&PyList::new(vec![Value::from(rt::fresh(v9 + Complex64::new(0.0f64, 0.0f64)))]))?;
         let p2 = { let needle = Value::from(v9); PyList::new(vec![Value::from(v9)]).contains(&needle)? };
         let p3 = PyList::new(vec![Value::from(rt::fresh(-v9))]).equals(&PyList::new(vec![Value::from(rt::fresh(-v9))]))?;
-        println!("{} {} {} {}", PyNumber::from(p0), PyNumber::from(p1), PyNumber::from(p2), PyNumber::from(p3));
+        rt::println!("{} {} {} {}", PyNumber::from(p0), PyNumber::from(p1), PyNumber::from(p2), PyNumber::from(p3));
     }
     Ok(())
 }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("{error}");
+        rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }

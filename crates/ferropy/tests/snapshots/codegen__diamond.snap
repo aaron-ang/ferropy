@@ -77,15 +77,15 @@ fn run() -> rt::Result<()> {
     crate::m2::run()?;
     rt::Global::store(&G0, crate::m1::f0()?.binary(Op::Add, crate::m3::f0()?, PYTHON)?);
     if String::from("__main__") == String::from("__main__") {
-        println!("{}", f0(PyNumber::from(PyInt::from(1i64)))?.to_str()?);
-        println!("{}", crate::m2::f0(rt::Global::name(&G0, "TOTAL")?)?.to_str()?);
+        rt::println!("{}", f0(PyNumber::from(PyInt::from(1i64)))?.to_str()?);
+        rt::println!("{}", crate::m2::f0(rt::Global::name(&G0, "TOTAL")?)?.to_str()?);
     }
     Ok(())
 }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("{error}");
+        rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }
@@ -105,7 +105,7 @@ mod m1 {
         crate::m2::run()?;
         {
             let p1 = rt::Global::attribute(&crate::m2::G1, "config", "NAME")?;
-            println!("{} {}", String::from("left"), p1);
+            rt::println!("{} {}", String::from("left"), p1);
         }
         Ok(())
     }
@@ -130,13 +130,13 @@ mod m2 {
         if !rt::Module::start(&MODULE) {
             return Ok(());
         }
-        println!("{}", String::from("config starts"));
+        rt::println!("{}", String::from("config starts"));
         rt::Global::store(&G0, PyInt::from(10i64));
         rt::Global::store(&G1, String::from("config"));
         if String::from("config") == String::from("__main__") {
-            println!("{}", String::from("config is not the entry"));
+            rt::println!("{}", String::from("config is not the entry"));
         }
-        println!("{}", String::from("config"));
+        rt::println!("{}", String::from("config"));
         Ok(())
     }
 }

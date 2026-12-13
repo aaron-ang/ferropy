@@ -42,20 +42,20 @@ fn run() -> rt::Result<()> {
         let p1 = f0(Some(String::from("ann")), PyNumber::from(PyInt::from(2i64)), false)?;
         let p2 = f0(Some(String::from("bo")), PyNumber::from(PyInt::from(3i64)), false)?;
         let p3 = f0(None, PyNumber::from(PyInt::from(1i64)), true)?;
-        println!("{} {} {} {}", p0, p1, p2, p3);
+        rt::println!("{} {} {} {}", p0, p1, p2, p3);
     }
     {
         let p0 = f1(PyNumber::from(-1.5f64), PyNumber::from(Complex64::new(0.0f64, 2.0f64)))?;
         let p1 = f1(PyNumber::from(PyInt::from(2i64)), PyNumber::from(Complex64::new(0.0f64, 2.0f64)))?;
         let p2 = f1(PyNumber::from(PyInt::from(1i64)), PyNumber::from(Complex64::new(0.0f64, 1.0f64)))?;
-        println!("{} {} {}", p0.to_str()?, p1.to_str()?, p2.to_str()?);
+        rt::println!("{} {} {}", p0.to_str()?, p1.to_str()?, p2.to_str()?);
     }
     Ok(())
 }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("{error}");
+        rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }

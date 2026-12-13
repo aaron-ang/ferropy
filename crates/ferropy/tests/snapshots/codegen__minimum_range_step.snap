@@ -14,14 +14,14 @@ fn run() -> rt::Result<()> {
     let mut v0: PyInt;
     for item in rt::range(PyInt::from(2i64), PyInt::from(-2i64), -9223372036854775808) {
         v0 = item;
-        println!("{}", v0.to_str()?);
+        rt::println!("{}", v0.to_str()?);
     }
     Ok(())
 }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("{error}");
+        rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }

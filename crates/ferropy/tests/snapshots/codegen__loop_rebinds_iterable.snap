@@ -20,15 +20,15 @@ fn run() -> rt::Result<()> {
     for item in v0.clone() {
         v1 = item.number()?;
         v0 = PyList::new(vec![Value::from(PyInt::from(9i64))]);
-        println!("{}", v1.to_str()?);
+        rt::println!("{}", v1.to_str()?);
     }
-    println!("{}", v0.to_str()?);
+    rt::println!("{}", v0.to_str()?);
     Ok(())
 }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("{error}");
+        rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }

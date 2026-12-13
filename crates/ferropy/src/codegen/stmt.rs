@@ -323,7 +323,7 @@ impl Emitter<'_, '_> {
             });
         }
         if printables.is_empty() {
-            self.line("println!();");
+            self.line("rt::println!();");
             return Ok(());
         }
         let grouped = !temporaries.is_empty();
@@ -336,7 +336,7 @@ impl Emitter<'_, '_> {
         }
         let format = vec!["{}"; printables.len()].join(" ");
         self.line(&format!(
-            r#"println!("{format}", {});"#,
+            r#"rt::println!("{format}", {});"#,
             printables.join(", ")
         ));
         if grouped {

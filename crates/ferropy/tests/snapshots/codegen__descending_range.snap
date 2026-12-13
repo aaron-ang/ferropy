@@ -19,14 +19,14 @@ fn run() -> rt::Result<()> {
     }
     for item in rt::range(PyInt::from(4i64), PyInt::from(0i64), -2) {
         v0 = item;
-        println!("{}", v0.to_str()?);
+        rt::println!("{}", v0.to_str()?);
     }
     Ok(())
 }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("{error}");
+        rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }

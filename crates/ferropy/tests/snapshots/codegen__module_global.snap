@@ -45,17 +45,17 @@ fn f1(v0: PyNumber) -> rt::Result<()> {
 fn run() -> rt::Result<()> {
     rt::Global::store(&G0, None);
     rt::Global::store(&G1, PyList::new(vec![]));
-    println!("{}", f0()?.to_str()?);
+    rt::println!("{}", f0()?.to_str()?);
     rt::Global::store(&G0, Some(PyInt::from(5i64)));
     f1(f0()?)?;
     f1(PyNumber::from(PyInt::from(2i64)))?;
-    println!("{}", rt::Global::name(&G1, "ITEMS")?.to_str()?);
+    rt::println!("{}", rt::Global::name(&G1, "ITEMS")?.to_str()?);
     Ok(())
 }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("{error}");
+        rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }

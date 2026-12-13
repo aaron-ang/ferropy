@@ -44,7 +44,7 @@ fn f1(v0: PyNumber) -> rt::Result<()> {
     if v0 < PyNumber::from(PyInt::from(0i64)) {
         return Ok(());
     }
-    println!("{} {}", String::from("n"), v0.to_str()?);
+    rt::println!("{} {}", String::from("n"), v0.to_str()?);
     Ok(())
 }
 fn run() -> rt::Result<()> {
@@ -54,18 +54,18 @@ fn run() -> rt::Result<()> {
         if v0 == PyInt::from(2i64) {
             continue;
         }
-        println!("{}", v0.to_str()?);
+        rt::println!("{}", v0.to_str()?);
     }
     f1(PyNumber::from(PyInt::from(-1i64)))?;
     f1(f0()?)?;
-    println!("{} {} {} {} {} {}", PyInt::from(1i64).to_str()?, PyNumber::from(2.5f64), PyNumber::from(true), String::from("x"), PyNumber::from(Complex64::new(0.0f64, 1.0f64)), Value::None.to_str()?);
-    println!();
+    rt::println!("{} {} {} {} {} {}", PyInt::from(1i64).to_str()?, PyNumber::from(2.5f64), PyNumber::from(true), String::from("x"), PyNumber::from(Complex64::new(0.0f64, 1.0f64)), Value::None.to_str()?);
+    rt::println!();
     Ok(())
 }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("{error}");
+        rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }

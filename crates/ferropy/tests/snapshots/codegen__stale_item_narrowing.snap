@@ -37,7 +37,7 @@ fn run() -> rt::Result<()> {
         v0.set(&PyInt::from(0i64), value)?;
     }
     f0(v0.clone())?;
-    println!("{}", v0.get(&PyInt::from(0i64))?.number()?.to_str()?);
+    rt::println!("{}", v0.get(&PyInt::from(0i64))?.number()?.to_str()?);
     v1 = v0.clone();
     {
         let value = Value::from(true);
@@ -50,17 +50,17 @@ fn run() -> rt::Result<()> {
     {
         let p0 = v0.get(&PyInt::from(1i64))?.number()?;
         let p1 = !v0.get(&PyInt::from(1i64))?.number()?.truth();
-        println!("{} {}", p0.to_str()?, PyNumber::from(p1));
+        rt::println!("{} {}", p0.to_str()?, PyNumber::from(p1));
     }
     if v0.get(&PyInt::from(0i64))?.number()?.truth() {
-        println!("{}", String::from("truthy"));
+        rt::println!("{}", String::from("truthy"));
     }
     Ok(())
 }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("{error}");
+        rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }
