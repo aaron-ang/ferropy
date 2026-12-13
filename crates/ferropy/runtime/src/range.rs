@@ -55,6 +55,7 @@ pub fn range(start: PyInt, end: PyInt, step: i64) -> Range {
 impl Iterator for Range {
     type Item = PyInt;
 
+    #[inline]
     fn next(&mut self) -> Option<PyInt> {
         match &mut self.0 {
             Steps::Up(steps) => steps.next().map(PyInt::from),
