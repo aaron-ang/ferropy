@@ -13,6 +13,7 @@ publish = false
 path = "../ferropy/runtime/src/lib.rs"
 
 [dependencies]
+foldhash = "0.2"
 indexmap = "2"
 num-bigint = "0.4"
 num-complex = "0.4"
