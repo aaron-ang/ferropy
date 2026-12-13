@@ -29,3 +29,9 @@ pub use python::Python;
 pub use range::{Range, range};
 pub use tuple::{PyTuple, TupleIter};
 pub use value::{Class, Value};
+
+// Python programs allocate many small strings and containers, and the
+// platform allocator spent much of the benchmarks' time in malloc and free.
+// Every program links the runtime, so it chooses the allocator.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
