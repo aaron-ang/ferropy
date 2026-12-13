@@ -27,7 +27,8 @@ pub(super) fn write(dir: &Path, name: &str, code: &str, runtime: &Path) -> Resul
 // build directory, however the path to it is spelled. The name is ASCII, so
 // it needs no TOML escaping.
 fn manifest(dir: &Path, name: &str, runtime: &Path) -> Result<String> {
-    let dir = fs::canonicalize(dir).with_context(|| format!("cannot resolve {}", dir.display()))?;
+    let dir =
+        dunce::canonicalize(dir).with_context(|| format!("cannot resolve {}", dir.display()))?;
     let hash = fnv1a(dir.as_os_str().as_encoded_bytes());
     let mut package_name: String = name
         .chars()

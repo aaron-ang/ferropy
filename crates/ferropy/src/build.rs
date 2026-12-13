@@ -80,7 +80,7 @@ impl Program {
             {
                 name.to_owned()
             } else {
-                let dir = fs::canonicalize(input.as_std_path())
+                let dir = dunce::canonicalize(input.as_std_path())
                     .with_context(|| format!("cannot resolve {input}"))?;
                 let name = dir.file_name().unwrap_or_default();
                 name.to_str()
@@ -197,10 +197,10 @@ pub fn build(program: &Program, output: Option<&Path>, options: Options) -> Resu
 }
 
 fn replaces_input(program: &Program, output: &Path) -> bool {
-    fs::canonicalize(output).is_ok_and(|output| {
-        [&program.input, &program.entry]
-            .into_iter()
-            .any(|input| fs::canonicalize(input.as_std_path()).is_ok_and(|input| input == output))
+    dunce::canonicalize(output).is_ok_and(|output| {
+        [&program.input, &program.entry].into_iter().any(|input| {
+            dunce::canonicalize(input.as_std_path()).is_ok_and(|input| input == output)
+        })
     })
 }
 
