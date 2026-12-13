@@ -4,6 +4,7 @@
 - Work in the main checkout. If an agent needs a worktree, branch from the current HEAD.
 - Review decisions inline and resolve disagreements before proceeding.
 - Review the code and fix findings before every push.
+- Split work into commits that each make one logical change and build and pass tests on their own. Review the branch diff instead of squashing commits for review.
 
 ## Design principles
 
