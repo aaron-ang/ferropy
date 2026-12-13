@@ -1,35 +1,14 @@
-[package]
-name = "ferropy"
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
 
-[dependencies]
-anyhow = "1"
-# ty and ruff crates are internal APIs with no stability promise; keep every version pinned exactly.
-ruff_db = { version = "=0.0.23", features = ["os"] }
-ruff_python_ast = "=0.0.23"
-ruff_text_size = "=0.0.23"
-salsa = "=0.28.5"
-# salsa 0.28.5 accepts newer macro-rules releases that renamed the `lru` option; keep them matched.
-salsa-macro-rules = "=0.28.5"
-salsa-macros = "=0.28.5"
-ty_module_resolver = "=0.0.23"
-ty_python_core = "=0.0.23"
-ty_python_semantic = "=0.0.23"
-ty_vendored = "=0.0.23"
-
-[dev-dependencies]
-indoc = "2"
-insta = { version = "1.49.0", default-features = false }
-tempfile = "3"
-
-# Keep the Salsa macro crates aligned with salsa even though only transitive dependencies use them.
-[package.metadata.cargo-machete]
-ignored = ["salsa-macro-rules", "salsa-macros"]
-
-[lints.rust]
+[workspace.lints.rust]
 unused_qualifications = "warn"
 
-[lints.clippy]
+[workspace.lints.clippy]
 absolute_paths = "warn"
