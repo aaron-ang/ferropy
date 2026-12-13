@@ -152,6 +152,15 @@ fn deeply_nested_containers_drop_without_overflow() {
         PyTuple::new(vec![Value::Tuple(inner)])
     });
     drop(tuple);
+    let mixed = (0..depth).fold(PyList::default(), |inner, _| {
+        PyList::new(vec![int(1), Value::List(inner), Value::Str("x".into())])
+    });
+    drop(mixed);
+    let keyed = (0..depth).fold(PyDict::new(), |inner, _| {
+        let key = Value::Tuple(PyTuple::new(vec![int(0)]));
+        PyDict::from_pairs(vec![(key, Value::Dict(inner))]).unwrap()
+    });
+    drop(keyed);
 }
 
 #[test]

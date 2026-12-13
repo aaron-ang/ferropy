@@ -1,6 +1,6 @@
 //! Tagged Python values stored in containers.
 
-use std::array;
+use std::{array, mem};
 
 use crate::{
     Complex64, PyDict, PyInt, PyList, PyNumber, PyTuple, Python, Result, RuntimeError, compare,
@@ -380,8 +380,8 @@ pub(crate) fn write_sequence<'a>(
 
 // Free values whose containers may nest deeply, using a work list instead of
 // recursion, as `CPython`'s trashcan does. Each container's `Drop` moves the
-// children of its last handle here, so dropping the emptied container does
-// not recurse.
+// child containers of its last handle here, so dropping the container does
+// not recurse. Other children cannot nest, so they drop in place.
 pub(crate) fn release(mut pending: Vec<Value>) {
     while let Some(value) = pending.pop() {
         match value {
@@ -389,6 +389,18 @@ pub(crate) fn release(mut pending: Vec<Value>) {
             Value::Dict(mut dict) => dict.take_unique(&mut pending),
             Value::Tuple(mut tuple) => tuple.take_unique(&mut pending),
             _ => {}
+        }
+    }
+}
+
+// Move each child that is a container to `out`, leaving `None` in its place.
+pub(crate) fn take_containers<'a>(
+    values: impl IntoIterator<Item = &'a mut Value>,
+    out: &mut Vec<Value>,
+) {
+    for value in values {
+        if matches!(value, Value::List(_) | Value::Dict(_) | Value::Tuple(_)) {
+            out.push(mem::replace(value, Value::None));
         }
     }
 }
