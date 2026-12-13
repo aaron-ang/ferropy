@@ -1,7 +1,5 @@
 //! File loading, builtin resolution and reachability shared by analysis and emission.
 
-use std::fs;
-
 use anyhow::{Context, Result, anyhow};
 use ruff_db::files::{self, File};
 use ruff_db::system::{SystemPath, SystemPathBuf};
@@ -26,7 +24,7 @@ pub(crate) fn open(
     requested: Option<PythonVersion>,
     purpose: Purpose,
 ) -> Result<(TranspilerDb, File)> {
-    let absolute = fs::canonicalize(path).with_context(|| format!("Cannot open {path}"))?;
+    let absolute = dunce::canonicalize(path).with_context(|| format!("Cannot open {path}"))?;
     let path = SystemPathBuf::from_path_buf(absolute)
         .map_err(|path| anyhow!("Path is not valid UTF-8: {}", path.display()))?;
     let src_root = path
