@@ -1,0 +1,272 @@
+use std::{cmp::Ordering, fmt};
+
+use crate::{Complex64, PyInt, Python, Result, RuntimeError, complex, float};
+
+/// A numeric value whose Python kind is only known at runtime.
+#[derive(Debug, Clone)]
+pub enum PyNumber {
+    /// Boolean, including values passed to an integer parameter.
+    Bool(bool),
+    /// Arbitrary-precision integer.
+    Int(PyInt),
+    /// Binary64 floating-point number.
+    Float(f64),
+    /// Complex number with two binary64 components.
+    Complex(Complex64),
+}
+
+macro_rules! conversion {
+    ($type:ty, $variant:ident) => {
+        impl From<$type> for PyNumber {
+            fn from(value: $type) -> Self {
+                Self::$variant(value)
+            }
+        }
+    };
+}
+conversion!(bool, Bool);
+conversion!(PyInt, Int);
+conversion!(f64, Float);
+conversion!(Complex64, Complex);
+
+/// Python numeric binary operators.
+#[derive(Debug, Clone, Copy)]
+pub enum Op {
+    /// Addition.
+    Add,
+    /// Subtraction.
+    Sub,
+    /// Multiplication.
+    Mul,
+    /// True division.
+    Div,
+    /// Floor division.
+    FloorDiv,
+    /// Remainder.
+    Mod,
+}
+
+impl fmt::Display for PyNumber {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bool(b) => f.write_str(if *b { "True" } else { "False" }),
+            Self::Int(n) => n.fmt(f),
+            Self::Float(n) => f.write_str(&float::display(*n)),
+            Self::Complex(z) => complex::display(*z, f),
+        }
+    }
+}
+
+impl PyNumber {
+    /// Convert to text as Python's `str` does.
+    ///
+    /// # Errors
+    /// Raises `ValueError` for an integer above Python's digit limit.
+    pub fn to_str(&self) -> Result<String> {
+        match self {
+            Self::Int(n) => n.to_str(),
+            other => Ok(other.to_string()),
+        }
+    }
+
+    /// Apply unary plus, promoting booleans to integers.
+    #[must_use]
+    pub fn positive(self) -> Self {
+        match self {
+            Self::Bool(b) => PyInt::from(i64::from(b)).into(),
+            other => other,
+        }
+    }
+
+    /// Apply unary minus.
+    #[must_use]
+    pub fn negative(self) -> Self {
+        match self {
+            Self::Bool(b) => PyInt::from(-i64::from(b)).into(),
+            Self::Int(n) => (-n).into(),
+            Self::Float(n) => (-n).into(),
+            Self::Complex(z) => (-z).into(),
+        }
+    }
+
+    /// Extract a Python index.
+    ///
+    /// # Errors
+    /// Rejects non-integral kinds.
+    pub fn integer(self) -> Result<PyInt> {
+        match self.positive() {
+            Self::Int(n) => Ok(n),
+            _ => Err(RuntimeError::TYPE),
+        }
+    }
+
+    /// Convert a real value to binary64.
+    ///
+    /// # Errors
+    /// Rejects complex values and oversized integers.
+    pub fn float(&self) -> Result<f64> {
+        match self {
+            Self::Bool(b) => Ok(f64::from(*b)),
+            Self::Int(n) => n.float(),
+            Self::Float(n) => Ok(*n),
+            Self::Complex(_) => Err(RuntimeError::TYPE),
+        }
+    }
+
+    /// Convert a number to a complex value.
+    ///
+    /// # Errors
+    /// Raises overflow for oversized integers.
+    pub fn complex(&self) -> Result<Complex64> {
+        match self {
+            Self::Complex(z) => Ok(*z),
+            _ => Ok(Complex64::new(self.float()?, 0.0)),
+        }
+    }
+
+    /// Construct a complex number from two numeric arguments.
+    ///
+    /// # Errors
+    /// Raises overflow for oversized integers.
+    pub fn pair(&self, other: &Self) -> Result<Complex64> {
+        let a = self.complex()?;
+        let b = other.complex()?;
+        let re = if matches!(other, Self::Complex(_)) {
+            a.re - b.im
+        } else {
+            a.re
+        };
+        let im = if matches!(self, Self::Complex(_)) {
+            a.im + b.re
+        } else {
+            b.re
+        };
+        Ok(Complex64::new(re, im))
+    }
+
+    /// Real component in its Python numeric kind.
+    #[must_use]
+    pub fn real(self) -> Self {
+        match self {
+            Self::Complex(z) => z.re.into(),
+            other => other.positive(),
+        }
+    }
+
+    /// Imaginary component in its Python numeric kind.
+    #[must_use]
+    pub fn imag(self) -> Self {
+        match self {
+            Self::Complex(z) => z.im.into(),
+            Self::Float(_) => 0.0.into(),
+            _ => PyInt::from(0).into(),
+        }
+    }
+
+    /// Complex conjugate.
+    #[must_use]
+    pub fn conjugate(self) -> Self {
+        match self {
+            Self::Complex(z) => z.conj().into(),
+            other => other.positive(),
+        }
+    }
+
+    /// Absolute value or complex magnitude.
+    ///
+    /// # Errors
+    /// Raises overflow for an unrepresentable finite magnitude.
+    pub fn absolute(self) -> Result<Self> {
+        match self {
+            Self::Complex(z) => {
+                let r = z.norm();
+                if r.is_infinite() && z.is_finite() {
+                    return Err(RuntimeError::OVERFLOW);
+                }
+                Ok(r.into())
+            }
+            Self::Float(n) => Ok(n.abs().into()),
+            other => {
+                let n = other.integer()?;
+                Ok(if n < 0.into() { -n } else { n }.into())
+            }
+        }
+    }
+
+    /// Round to nearest with ties to even.
+    ///
+    /// # Errors
+    /// Rejects complex values, invalid integer conversions and overflow.
+    pub fn round(self, digits: Option<PyInt>) -> Result<Self> {
+        match self {
+            Self::Float(n) => float::round(n, digits),
+            other => Ok(float::round_integer(other.integer()?, digits).into()),
+        }
+    }
+
+    /// Apply `op` after both operands are evaluated, with `python`'s promotion rules.
+    ///
+    /// # Errors
+    /// Raises zero division, overflow or an invalid operand error.
+    pub fn binary(self, op: Op, other: Self, python: Python) -> Result<Self> {
+        match (&self, &other) {
+            (Self::Complex(a), Self::Complex(b)) => {
+                return Ok(complex::binary(op, *a, *b, python)?.into());
+            }
+            (Self::Complex(z), real) => {
+                return Ok(complex::mixed(op, *z, real.float()?, false, python)?.into());
+            }
+            (real, Self::Complex(z)) => {
+                return Ok(complex::mixed(op, *z, real.float()?, true, python)?.into());
+            }
+            _ => {}
+        }
+        if matches!(self, Self::Float(_)) || matches!(other, Self::Float(_)) {
+            let (a, b) = (self.float()?, other.float()?);
+            return Ok(match op {
+                Op::Add => a + b,
+                Op::Sub => a - b,
+                Op::Mul => a * b,
+                Op::Div if b == 0.0 => return Err(RuntimeError::ZERO),
+                Op::Div => a / b,
+                Op::FloorDiv => float::divmod(a, b)?.0,
+                Op::Mod => float::divmod(a, b)?.1,
+            }
+            .into());
+        }
+        let (a, b) = (self.integer()?, other.integer()?);
+        Ok(match op {
+            Op::Add => a + b,
+            Op::Sub => a - b,
+            Op::Mul => a * b,
+            Op::Div => return Ok(a.true_div(b)?.into()),
+            Op::FloorDiv => a.divmod(b)?.0,
+            Op::Mod => a.divmod(b)?.1,
+        }
+        .into())
+    }
+}
+
+impl PartialEq for PyNumber {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Complex(a), Self::Complex(b)) => a == b,
+            (Self::Complex(z), n) | (n, Self::Complex(z)) => z.im == 0.0 && *n == Self::Float(z.re),
+            _ => self.partial_cmp(other) == Some(Ordering::Equal),
+        }
+    }
+}
+
+impl PartialOrd for PyNumber {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        match (self, other) {
+            (Self::Bool(b), n) => Self::Int(i64::from(*b).into()).partial_cmp(n),
+            (n, Self::Bool(b)) => n.partial_cmp(&Self::Int(i64::from(*b).into())),
+            (Self::Int(a), Self::Int(b)) => Some(a.cmp(b)),
+            (Self::Float(a), Self::Float(b)) => a.partial_cmp(b),
+            (Self::Int(i), Self::Float(f)) => i.compare(*f),
+            (Self::Float(f), Self::Int(i)) => i.compare(*f).map(Ordering::reverse),
+            _ => (self == other).then_some(Ordering::Equal),
+        }
+    }
+}
