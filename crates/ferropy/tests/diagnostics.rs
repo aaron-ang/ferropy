@@ -502,3 +502,83 @@ fn list_repetition_is_planned_on_either_side() {
     let errors = report("xs = 3 * [0]\nprint(xs)\n");
     assert!(errors.contains("is not supported yet"), "{errors}");
 }
+
+#[test]
+fn emitter_rejections_report_with_type_errors() {
+    let errors = report(indoc! {r#"
+        def wrong() -> int:
+            return "a"
+
+
+        def compare(xs: list[int]) -> bool:
+            return xs < xs
+
+
+        values = frozenset([1])
+        print("a" * len([1]))
+    "#});
+    assert_eq!(
+        errors.lines().collect::<Vec<_>>(),
+        [
+            "input.py:2:12: error[invalid-explicit-return] Return type does not match returned value: expected `int`, found `Literal[\"a\"]`",
+            "input.py:6:12: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet",
+            "input.py:9:10: error[unsupported-type] `frozenset([1])` has type frozenset[int]",
+            "input.py:10:7: error[unsupported-operation] `*` between `Literal[\"a\"]` and `int` is not supported",
+        ],
+        "{errors}"
+    );
+}
+
+#[test]
+fn rejected_statements_report_once() {
+    let errors = report(indoc! {"
+        pair = frozenset([1, 2])
+        a, b = pair
+        print(a, b, [1] < [2])
+    "});
+    assert_eq!(
+        positions(&errors),
+        ["input.py:1:8:", "input.py:3:13:"],
+        "{errors}"
+    );
+}
+
+#[test]
+fn emitter_rejections_report_across_modules() {
+    let errors = report_program(&[
+        (
+            "input.py",
+            indoc! {"
+                import util
+
+                print(len(util.ITEMS))
+                print([1] < [2])
+            "},
+        ),
+        (
+            "util.py",
+            indoc! {"
+                ITEMS = frozenset([1])
+                print('a' * len([1]))
+            "},
+        ),
+    ]);
+    assert_eq!(
+        positions(&errors),
+        ["input.py:4:7:", "util.py:1:9:", "util.py:2:7:"],
+        "{errors}"
+    );
+}
+
+#[test]
+fn compound_headers_report_with_their_bodies() {
+    let errors = report(indoc! {"
+        if [1] < [2]:
+            items = frozenset([1])
+    "});
+    assert_eq!(
+        positions(&errors),
+        ["input.py:1:4:", "input.py:2:13:"],
+        "{errors}"
+    );
+}

@@ -4,7 +4,7 @@ use ruff_python_ast::{
     Expr, ExprSubscript, Stmt, StmtAssign, StmtAugAssign, StmtIf,
     visitor::{self, Visitor},
 };
-use ruff_text_size::Ranged;
+use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::{HasType, types::Type};
 
 use super::{Emitter, Unsupported, expr, scope::Access};
@@ -56,12 +56,27 @@ impl Emitter<'_, '_> {
 
         let (indent, loop_depth, folding) = (self.indent, self.loop_depth, self.folding);
         let bound = self.bound.clone();
-        let Err(error) = self.stmt(stmt) else {
-            return Ok(());
-        };
-        self.rejected.push(error.downcast::<Unsupported>()?);
-        (self.indent, self.loop_depth, self.folding, self.bound) =
-            (indent, loop_depth, folding, bound);
+        let result = self.stmt(stmt);
+        // A statement that ty or the strict gate rejected is already
+        // reported, and the names it assigns may hold the wrong types.
+        let gated = self.gated(stmt);
+        match result {
+            Ok(()) if !gated => return Ok(()),
+            Ok(()) => {}
+            Err(error) => {
+                // Once the program is rejected, other emitter errors come
+                // from the partial types of rejected code.
+                match error.downcast::<Unsupported>() {
+                    Ok(rejection) if !gated => self.rejected.push(rejection),
+                    Err(error) if self.shared.gated.iter().all(Vec::is_empty) => {
+                        return Err(error);
+                    }
+                    _ => {}
+                }
+                (self.indent, self.loop_depth, self.folding, self.bound) =
+                    (indent, loop_depth, folding, bound);
+            }
+        }
         let mut stores = Stores(Vec::new());
         stores.visit_stmt(stmt);
         for name in stores.0 {
@@ -69,6 +84,26 @@ impl Emitter<'_, '_> {
             self.poisoned.insert(name.to_owned());
         }
         Ok(())
+    }
+
+    // Report whether ty or the strict gate rejected `stmt` outside the
+    // statements nested in it, which are checked on their own.
+    fn gated(&self, stmt: &Stmt) -> bool {
+        struct Nested(Vec<TextRange>);
+        impl<'e> Visitor<'e> for Nested {
+            fn visit_stmt(&mut self, stmt: &'e Stmt) {
+                self.0.push(stmt.range());
+            }
+        }
+
+        let mut nested = Nested(Vec::new());
+        visitor::walk_stmt(&mut nested, stmt);
+        let outer = stmt.range();
+        self.shared.gated[self.module].iter().any(|&range| {
+            range.contains_range(outer)
+                || (outer.contains_range(range)
+                    && !nested.0.iter().any(|inner| inner.contains_range(range)))
+        })
     }
 
     // Skip statements that ty proves never run, which it types as `Never`.

@@ -51,23 +51,51 @@ pub fn emit_rust(
 ) -> Result<String> {
     let (db, file) = analysis::open(path, python, analysis::Purpose::Emit)?;
     let program = Program::load(&db, file, path);
-    validation::validate(&program).map_err(|report| report.render(&db, file, path, format))?;
-    // Rejections that depend on emitter state are reported like the gate's.
-    // Any other emitter error means the gate missed a construct. ty's
-    // warnings, which the gate let through, are shown with the rejections.
-    let mut report = Report::from_ty_all(program.modules.iter().map(|module| &module.model));
-    let (code, rejected) = emit(&program, &db)
-        .context("internal error: the strict gate accepted a program that the emitter rejects")?;
-    if rejected.is_empty() {
-        return Ok(code);
-    }
-    for (module, rejection) in rejected {
-        report.add(
-            program.modules[module].model.file(),
-            rejection.range,
-            rejection.code,
-            rejection.construct.message(),
-        );
+    let gate = validation::validate(&program);
+    let add = |report: &mut Report, rejected: Vec<(usize, Unsupported)>| {
+        for (module, rejection) in rejected {
+            report.add(
+                program.modules[module].model.file(),
+                rejection.range,
+                rejection.code,
+                rejection.construct.message(),
+            );
+        }
+    };
+    let Err(mut report) = gate else {
+        // Rejections that depend on emitter state are reported like the
+        // gate's. Any other emitter error means the gate missed a construct.
+        // ty's warnings, which the gate let through, are shown with the
+        // rejections.
+        let mut report = Report::from_ty_all(program.modules.iter().map(|module| &module.model));
+        let gated = vec![Vec::new(); program.modules.len()];
+        let (code, rejected) = emit(&program, &db, gated).context(
+            "internal error: the strict gate accepted a program that the emitter rejects",
+        )?;
+        if rejected.is_empty() {
+            return Ok(code);
+        }
+        add(&mut report, rejected);
+        return Err(report.render(&db, file, path, format).into());
+    };
+    // Check the rest of a rejected program too, so one run reports the
+    // emitter's rejections with the gate's. Parser recovery nodes have no
+    // meaning to emit. The emitter does not report the statements that ty
+    // or the gate rejected. If it fails outside a statement, the gate's
+    // report stands alone.
+    if !program
+        .modules
+        .iter()
+        .any(|module| module.parsed.has_invalid_syntax())
+    {
+        let gated = program
+            .modules
+            .iter()
+            .map(|module| report.ranges(module.model.file()).collect())
+            .collect();
+        if let Ok((_, rejected)) = emit(&program, &db, gated) {
+            add(&mut report, rejected);
+        }
     }
     Err(report.render(&db, file, path, format).into())
 }
@@ -117,6 +145,8 @@ struct Shared {
     // Whether a global's storage widened, which changes code already emitted
     // for other modules.
     retry: bool,
+    // Each module's ranges that ty or the strict gate rejected.
+    gated: Vec<Vec<TextRange>>,
 }
 
 // One module's emitted items, before its imports and globals are declared.
@@ -125,12 +155,17 @@ struct Emitted {
     rejected: Vec<Unsupported>,
 }
 
-fn emit(program: &Program, db: &TranspilerDb) -> Result<(String, Vec<(usize, Unsupported)>)> {
+fn emit(
+    program: &Program,
+    db: &TranspilerDb,
+    gated: Vec<Vec<TextRange>>,
+) -> Result<(String, Vec<(usize, Unsupported)>)> {
     let mut shared = Shared {
         signatures: Vec::new(),
         globals: HashMap::new(),
         slots: HashMap::new(),
         retry: false,
+        gated,
     };
     // Constant sites must differ between modules, so each module numbers
     // them after the source text of the modules before it.
