@@ -4,10 +4,8 @@
 //! treats identical objects as equal before calling `==`. Two distinct
 //! containers that contain themselves recurse forever, which `CPython` stops
 //! with `RecursionError`. The comparison here walks an explicit stack, so deep
-//! nesting cannot overflow the Rust stack, and it raises the same error as soon
-//! as a pair of lists or dicts recurs inside its own comparison.
-
-use std::collections::HashSet;
+//! nesting cannot overflow the Rust stack, and it raises the same error once a
+//! pair of containers recurs inside its own comparison.
 
 use crate::{PyDict, PyList, PyTuple, Result, RuntimeError, Value, identity};
 
@@ -91,12 +89,12 @@ fn outer(a: &Value, b: &Value) -> Step {
 }
 
 impl Frame {
-    // Identify a pair of mutable containers, the only kind that can recur.
-    fn pair(&self) -> Option<(*const (), *const ())> {
+    // Identify the pair of containers being compared.
+    fn pair(&self) -> (*const (), *const ()) {
         match self {
-            Self::List(x, y, _) => Some((x.id(), y.id())),
-            Self::Dict(x, y, _) => Some((x.id(), y.id())),
-            Self::Tuple(..) => None,
+            Self::List(x, y, _) => (x.id(), y.id()),
+            Self::Tuple(x, y, _) => (x.id(), y.id()),
+            Self::Dict(x, y, _) => (x.id(), y.id()),
         }
     }
 
@@ -148,27 +146,14 @@ pub(crate) fn matches(a: &Value, b: &Value) -> Result<bool> {
     run(step(a, b))
 }
 
-// Frames this shallow are checked for recurrence by scanning, which avoids
-// allocating a set for the common shallow comparison.
-const SHALLOW: usize = 32;
-
 fn run(first: Step) -> Result<bool> {
-    let mut stack: Vec<Frame> = Vec::new();
-    // The container pairs whose comparison is in progress, below the shallow
-    // frames. Containers cannot change during a comparison, so meeting a pair
-    // again repeats forever.
-    let mut deep = HashSet::new();
+    let mut stack = Vec::new();
     let mut next = first;
     loop {
         match next {
             Step::Nested(frame) => {
-                if let Some(pair) = frame.pair() {
-                    let shallow = &stack[..stack.len().min(SHALLOW)];
-                    if shallow.iter().any(|f| f.pair() == Some(pair))
-                        || (stack.len() >= SHALLOW && !deep.insert(pair))
-                    {
-                        return Err(RECURSION);
-                    }
+                if recurs(&stack, &frame) {
+                    return Err(RECURSION);
                 }
                 stack.push(frame);
             }
@@ -177,19 +162,24 @@ fn run(first: Step) -> Result<bool> {
             Step::Equal(true) => {}
         }
         next = loop {
-            let depth = stack.len();
             let Some(frame) = stack.last_mut() else {
                 return Ok(true);
             };
             if let Some(step) = frame.next() {
                 break step;
             }
-            if depth > SHALLOW
-                && let Some(pair) = frame.pair()
-            {
-                deep.remove(&pair);
-            }
             stack.pop();
         };
     }
+}
+
+// Report whether pushing `frame` repeats a comparison in progress. Containers
+// cannot change during a comparison, so once a pair recurs, the stack repeats
+// with a fixed period forever. Brent's cycle detection finds the period by
+// checking each new frame against the frame at the last power-of-two depth,
+// costing one check per frame. A pair nested inside itself always recurs, so a
+// match is never a false alarm.
+fn recurs(stack: &[Frame], frame: &Frame) -> bool {
+    let depth = stack.len();
+    depth > 0 && stack[(1 << depth.ilog2()) - 1].pair() == frame.pair()
 }
