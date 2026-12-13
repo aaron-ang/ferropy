@@ -1,3 +1,5 @@
+mod support;
+
 use std::{fs, path::Path, process::Command};
 
 use indoc::indoc;
@@ -19,8 +21,7 @@ fn target(files: &[(&str, &str)], script: &str, args: &[&str]) -> Result<String,
     let script = Path::new(script);
     let program = dir.join(script.parent().unwrap());
     let name = script.file_stem().unwrap().to_str().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_ferropy"))
-        .current_dir(dir)
+    let output = support::ferropy(dir, &dir.join("target"))
         .env_remove("VIRTUAL_ENV")
         .env_remove("CONDA_PREFIX")
         .arg("check")

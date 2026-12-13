@@ -12,22 +12,17 @@ use serde_json::Value;
 
 use super::Profile;
 
-/// Build the package in `dir` and return the executable Cargo reports.
-pub(super) fn build(dir: &Path, profile: Profile) -> Result<PathBuf> {
+/// Build the package in `dir` into `target` and return the executable Cargo
+/// reports.
+pub(super) fn build(dir: &Path, target: &Path, profile: Profile) -> Result<PathBuf> {
     let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     cargo
         .current_dir(dir)
-        .args(["build", "--message-format=json-render-diagnostics"]);
+        .args(["build", "--message-format=json-render-diagnostics"])
+        .env("CARGO_TARGET_DIR", target);
     if profile == Profile::Release {
         cargo.arg("--release");
     }
-    // Cargo runs in the package directory, so resolve a relative target
-    // directory against ours.
-    let target = match env::var_os("CARGO_TARGET_DIR").filter(|target| !target.is_empty()) {
-        Some(target) => path::absolute(target).context("cannot resolve CARGO_TARGET_DIR")?,
-        None => target_dir()?,
-    };
-    cargo.env("CARGO_TARGET_DIR", target);
     let output = cargo
         .stderr(Stdio::inherit())
         .output()
@@ -49,8 +44,13 @@ pub(super) fn build(dir: &Path, profile: Profile) -> Result<PathBuf> {
     executable.context("Cargo did not report the program's executable")
 }
 
-// The shared target directory when `CARGO_TARGET_DIR` is unset.
-fn target_dir() -> Result<PathBuf> {
+/// The shared target directory: `CARGO_TARGET_DIR`, or ferropy's cache
+/// directory. Cargo runs in the package directory, so a relative
+/// `CARGO_TARGET_DIR` is resolved against ours.
+pub(super) fn target_dir() -> Result<PathBuf> {
+    if let Some(target) = env::var_os("CARGO_TARGET_DIR").filter(|target| !target.is_empty()) {
+        return path::absolute(target).context("cannot resolve CARGO_TARGET_DIR");
+    }
     let strategy = etcetera::choose_base_strategy()
         .map_err(|error| anyhow!("cannot find the cache directory: {error}"))?;
     Ok(strategy.cache_dir().join("ferropy").join("target"))

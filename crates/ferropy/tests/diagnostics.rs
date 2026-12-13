@@ -1,15 +1,17 @@
+mod support;
+
 use std::{fs, process::Command};
 
 use indoc::indoc;
 
 // Report the diagnostics of a rejected program. `check` and a rejected build
-// print the same report and write no files.
+// print the same report and write no files. Should a build get past the gate,
+// it stays offline and inside the test directory.
 fn rejection(source: &str, args: &[&str]) -> String {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = support::tempdir();
     fs::write(dir.path().join("input.py"), source).unwrap();
     let [check, build] = ["check", "build"].map(|command| {
-        let output = Command::new(env!("CARGO_BIN_EXE_ferropy"))
-            .current_dir(dir.path())
+        let output = support::ferropy(dir.path(), &dir.path().join("target"))
             .arg(command)
             .args(args)
             .arg("input.py")
@@ -407,14 +409,13 @@ fn rejected_branch_assignments_stay_possibly_unbound() {
 
 #[test]
 fn warnings_do_not_reject() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = support::tempdir();
     fs::write(
         dir.path().join("input.py"),
         "x = 1  # ty: ignore[invalid-assignment]\nprint(x)\n",
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_ferropy"))
-        .current_dir(dir.path())
+    let output = support::ferropy(dir.path(), &dir.path().join("target"))
         .args(["check", "input.py"])
         .output()
         .unwrap();

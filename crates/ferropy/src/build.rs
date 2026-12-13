@@ -2,15 +2,20 @@
 //! [`codegen::emit_rust`], then build the Rust as a Cargo package.
 //!
 //! Each program's package lives in its build directory, `.ferropy/<name>/`
-//! next to the input file or package directory, with `Cargo.toml` and `src/main.rs`. It depends on the
-//! `ferropy-runtime` release that matches this compiler. Cargo runs in the
-//! package directory, so the project's Cargo configuration applies, and
-//! development checkouts redirect the runtime with `[patch.crates-io]`.
-//! Programs share one target directory, `CARGO_TARGET_DIR` or ferropy's
-//! cache directory, so the runtime is compiled once per profile.
+//! next to the input file or inside the package directory, with `Cargo.toml`
+//! and `src/main.rs`. Cargo runs in the package directory, so the project's
+//! Cargo configuration applies. Programs share one target directory,
+//! `CARGO_TARGET_DIR` or ferropy's cache directory, so the runtime is
+//! compiled once per profile.
+//!
+//! ferropy embeds the runtime crate's sources and writes them to
+//! `ferropy/runtime-<version>-<hash>/` in the target directory, which every
+//! program depends on by path. Programs always link the runtime this compiler
+//! emits code for, including in a development checkout.
 
 mod cargo;
 mod package;
+mod runtime;
 
 use std::{
     env, fs, io,
@@ -123,9 +128,23 @@ impl Program {
 /// Returns a [`Rejection`](crate::diagnostics::Rejection) if the program
 /// does not pass the strict gate, and the errors of
 /// [`codegen::emit_rust`]. Returns an error if the package cannot be written.
+///
+/// The package depends on the runtime crate, which is written to the target
+/// directory if it is not there yet.
 pub fn emit(program: &Program, options: Options) -> Result<()> {
+    package(program, options).map(|_| ())
+}
+
+// Write the program's package and the runtime it depends on, and return the
+// target directory.
+fn package(program: &Program, options: Options) -> Result<PathBuf> {
     let code = codegen::emit_rust(&program.entry, options.python, options.format)?;
-    package::write(&program.build_dir, &program.name, &code)
+    let target = cargo::target_dir()?;
+    let parent = target.join("ferropy");
+    fs::create_dir_all(&parent).with_context(|| format!("cannot create {}", parent.display()))?;
+    let runtime = runtime::install(&parent)?;
+    package::write(&program.build_dir, &program.name, &code, &runtime)?;
+    Ok(target)
 }
 
 /// Check the program, write its Cargo package to `.ferropy/<name>` and build
@@ -162,8 +181,8 @@ pub fn build(program: &Program, output: Option<&Path>, options: Options) -> Resu
             given.display()
         );
     }
-    emit(program, options)?;
-    let executable = cargo::build(&program.build_dir, options.profile)?;
+    let target = package(program, options)?;
+    let executable = cargo::build(&program.build_dir, &target, options.profile)?;
     let Some((_, output)) = output else {
         return Ok(executable);
     };

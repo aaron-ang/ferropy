@@ -4,31 +4,31 @@
 use std::{
     fs::{self, File},
     path::{Path, PathBuf},
+    process::Command,
     sync::OnceLock,
 };
 
 use tempfile::TempDir;
 
-// The directory that holds every test program. Its Cargo configuration
-// redirects the generated packages' ferropy-runtime dependency, which names
-// the release on crates.io, to this checkout, and keeps Cargo offline.
+// The directory that holds every test program.
 pub fn root() -> &'static Path {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
     ROOT.get_or_init(|| {
         let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ferropy");
-        let runtime = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .join("ferropy-runtime");
-        fs::create_dir_all(root.join(".cargo")).unwrap();
-        let runtime = toml::Value::String(runtime.to_str().unwrap().to_owned());
-        fs::write(
-            root.join(".cargo/config.toml"),
-            format!("[net]\noffline = true\n\n[patch.crates-io]\nferropy-runtime = {{ path = {runtime} }}\n"),
-        )
-        .unwrap();
+        fs::create_dir_all(&root).unwrap();
         root
     })
+}
+
+// The CLI in `dir`, writing the runtime to and building into `target`.
+// Builds stay offline, with the versions pinned by `lock`.
+pub fn ferropy(dir: &Path, target: &Path) -> Command {
+    let mut ferropy = Command::new(env!("CARGO_BIN_EXE_ferropy"));
+    ferropy
+        .current_dir(dir)
+        .env("CARGO_TARGET_DIR", target)
+        .env("CARGO_NET_OFFLINE", "true");
+    ferropy
 }
 
 // A fresh directory for a test program.
