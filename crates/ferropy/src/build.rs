@@ -1,0 +1,199 @@
+//! Compile a Python program into a native binary: check and emit it with
+//! [`codegen::emit_rust`], then build the Rust as a Cargo package.
+//!
+//! Each program's package lives in its build directory, `.ferropy/<name>/`
+//! next to the input file or package directory, with `Cargo.toml` and `src/main.rs`. It depends on the
+//! `ferropy-runtime` release that matches this compiler. Cargo runs in the
+//! package directory, so the project's Cargo configuration applies, and
+//! development checkouts redirect the runtime with `[patch.crates-io]`.
+//! Programs share one target directory, `CARGO_TARGET_DIR` or ferropy's
+//! cache directory, so the runtime is compiled once per profile.
+
+mod cargo;
+mod package;
+
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+    process,
+};
+
+use anyhow::{Context, Result, bail};
+use ruff_db::system::{SystemPath, SystemPathBuf};
+use ruff_python_ast::PythonVersion;
+
+use crate::{codegen, diagnostics::OutputFormat};
+
+/// How a program is compiled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Profile {
+    /// Cargo's `release` profile.
+    #[default]
+    Release,
+    /// Cargo's `dev` profile, unoptimized and faster to build.
+    Debug,
+}
+
+/// Settings for [`build`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options {
+    /// The Python release to follow, or `None` to infer it as
+    /// [`codegen::emit_rust`] does.
+    pub python: Option<PythonVersion>,
+    /// How a rejected program's diagnostics are rendered.
+    pub format: OutputFormat,
+    /// The Cargo profile the program is built with.
+    pub profile: Profile,
+}
+
+/// A program to build: a Python file, or a package directory that runs as
+/// its `__main__.py`.
+#[derive(Debug)]
+pub struct Program {
+    input: SystemPathBuf,
+    entry: SystemPathBuf,
+    name: String,
+    build_dir: PathBuf,
+}
+
+impl Program {
+    /// Resolve the program at `input`. A file is named after its stem and
+    /// its Cargo package lives in `.ferropy/<name>` beside it. A package is
+    /// named after its directory and keeps `.ferropy/<name>` inside it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `input` has no name, its name is not UTF-8, or a
+    /// directory cannot be resolved.
+    pub fn resolve(input: &SystemPath) -> Result<Self> {
+        let (entry, name, parent) = if input.as_std_path().is_dir() {
+            // `.` and `..` name their package only once resolved. Other
+            // names stay as given, even through a symbolic link.
+            let name = if let Some(name) = input
+                .file_name()
+                .filter(|name| !matches!(*name, "." | ".."))
+            {
+                name.to_owned()
+            } else {
+                let dir = fs::canonicalize(input.as_std_path())
+                    .with_context(|| format!("cannot resolve {input}"))?;
+                let name = dir.file_name().unwrap_or_default();
+                name.to_str()
+                    .with_context(|| format!("{} is not valid UTF-8", dir.display()))?
+                    .to_owned()
+            };
+            (input.join("__main__.py"), name, input.as_std_path())
+        } else {
+            let name = input.file_stem().unwrap_or_default().to_owned();
+            let parent = input
+                .parent()
+                .map_or(Path::new(""), SystemPath::as_std_path);
+            (input.to_path_buf(), name, parent)
+        };
+        if name.is_empty() {
+            bail!("{input} has no name");
+        }
+        let build_dir = parent.join(".ferropy").join(&name);
+        Ok(Self {
+            input: input.to_path_buf(),
+            entry,
+            name,
+            build_dir,
+        })
+    }
+
+    /// The Python file the program starts in.
+    #[must_use]
+    pub fn entry(&self) -> &SystemPath {
+        &self.entry
+    }
+
+    /// The program's name, which its default binary takes.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+/// Check the program and write its Cargo package to `.ferropy/<name>`
+/// without compiling it. Nothing is written if the program is rejected.
+///
+/// # Errors
+///
+/// Returns a [`Rejection`](crate::diagnostics::Rejection) if the program
+/// does not pass the strict gate, and the errors of
+/// [`codegen::emit_rust`]. Returns an error if the package cannot be written.
+pub fn emit(program: &Program, options: Options) -> Result<()> {
+    let code = codegen::emit_rust(&program.entry, options.python, options.format)?;
+    package::write(&program.build_dir, &program.name, &code)
+}
+
+/// Check the program, write its Cargo package to `.ferropy/<name>` and build
+/// it.
+///
+/// Returns the binary: `output` if given, which receives a copy, or else the
+/// executable in Cargo's target directory. An existing directory as `output`
+/// receives the binary under the program's name, as with `cp`. Nothing is
+/// written if the program is rejected.
+///
+/// # Errors
+///
+/// Returns the errors of [`emit`]. Returns an error if `output` is the input
+/// itself, `cargo` cannot be run, the build fails, or the binary cannot be
+/// copied to `output`.
+pub fn build(program: &Program, output: Option<&Path>, options: Options) -> Result<PathBuf> {
+    let output = output.map(|given| {
+        let resolved = if given.is_dir() {
+            given.join(format!("{}{}", program.name, env::consts::EXE_SUFFIX))
+        } else {
+            given.to_owned()
+        };
+        (given, resolved)
+    });
+    // A file without an extension, or a package directory, is named like its
+    // default binary.
+    if let Some((given, resolved)) = &output
+        && [*given, resolved.as_path()]
+            .into_iter()
+            .any(|output| replaces_input(program, output))
+    {
+        bail!(
+            "the binary {} would replace the input; choose another path with -o",
+            given.display()
+        );
+    }
+    emit(program, options)?;
+    let executable = cargo::build(&program.build_dir, options.profile)?;
+    let Some((_, output)) = output else {
+        return Ok(executable);
+    };
+    install(&executable, &output).with_context(|| {
+        format!(
+            "cannot copy {} to {}",
+            executable.display(),
+            output.display()
+        )
+    })?;
+    Ok(output)
+}
+
+fn replaces_input(program: &Program, output: &Path) -> bool {
+    fs::canonicalize(output).is_ok_and(|output| {
+        [&program.input, &program.entry]
+            .into_iter()
+            .any(|input| fs::canonicalize(input.as_std_path()).is_ok_and(|input| input == output))
+    })
+}
+
+// Copy the binary beside `output`, then rename it into place. Overwriting the
+// old file in place would fail while it runs and, on macOS, would make the
+// kernel kill the new binary for a stale code signature.
+fn install(executable: &Path, output: &Path) -> io::Result<()> {
+    let name = output.file_name().unwrap_or_default().to_string_lossy();
+    let temporary = output.with_file_name(format!(".{name}.{}.tmp", process::id()));
+    fs::copy(executable, &temporary)
+        .and_then(|_| fs::rename(&temporary, output))
+        .inspect_err(|_| {
+            fs::remove_file(&temporary).ok();
+        })
+}

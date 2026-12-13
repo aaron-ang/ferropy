@@ -5,32 +5,33 @@ use indoc::indoc;
 // A float operation makes the generated program declare its target release.
 const PROGRAM: &str = "print(1.5 * 2)\n";
 
-// Lay out `files` in a fresh directory and emit Rust for `script` there.
+// Lay out `files` in a fresh directory and check `script` there, which
+// writes its Rust without compiling it.
 // Activated environments are removed so only the files decide the release.
 fn target(files: &[(&str, &str)], script: &str, args: &[&str]) -> Result<String, String> {
     let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
     for (name, contents) in files {
-        let path = dir.path().join(name);
+        let path = dir.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(
-            path,
-            contents.replace("{root}", &dir.path().display().to_string()),
-        )
-        .unwrap();
+        fs::write(path, contents.replace("{root}", &dir.display().to_string())).unwrap();
     }
+    let script = Path::new(script);
+    let program = dir.join(script.parent().unwrap());
+    let name = script.file_stem().unwrap().to_str().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_ferropy"))
-        .current_dir(dir.path())
+        .current_dir(dir)
         .env_remove("VIRTUAL_ENV")
         .env_remove("CONDA_PREFIX")
-        .arg("--emit-rust")
+        .arg("check")
         .args(args)
-        .arg(Path::new(script))
+        .arg(script)
         .output()
         .unwrap();
     if !output.status.success() {
         return Err(String::from_utf8(output.stderr).unwrap());
     }
-    let rust = String::from_utf8(output.stdout).unwrap();
+    let rust = fs::read_to_string(program.join(".ferropy").join(name).join("src/main.rs")).unwrap();
     let line = rust
         .lines()
         .find(|line| line.starts_with("const PYTHON"))
@@ -163,7 +164,7 @@ fn type_inspection_accepts_any_release_ty_does() {
     .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_ferropy"))
         .current_dir(dir.path())
-        .arg("main.py")
+        .args(["check", "--dump-types", "main.py"])
         .output()
         .unwrap();
     assert!(

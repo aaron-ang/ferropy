@@ -1,72 +1,196 @@
-use std::{env, process::ExitCode};
+use std::{
+    env,
+    ffi::OsString,
+    path::{Path, PathBuf},
+    process::{Command, ExitCode},
+};
 
-use anyhow::{Context, Result, anyhow, bail};
-use ruff_db::system::SystemPathBuf;
+use anyhow::{Context, Result, anyhow};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_ast::PythonVersion;
 
 use ferropy::{
-    codegen,
+    build::{self, Options, Profile, Program},
     diagnostics::{OutputFormat, Rejection},
     types_dump,
 };
 
-fn main() -> Result<ExitCode> {
-    const USAGE: &str = "Usage: ferropy [--emit-rust] [--python-version X.Y] \
-        [--output-format full|concise] <file.py>";
-    let mut emit = false;
-    let mut format = OutputFormat::Full;
-    let mut python = None;
-    let mut path = None;
-    let mut args = env::args_os().skip(1);
-    while let Some(arg) = args.next() {
-        if arg == "--emit-rust" {
-            emit = true;
-        } else if arg == "--python-version" {
-            let version = args.next().context(USAGE)?;
-            let version = version.to_str().context(USAGE)?;
-            python = Some(
-                version
-                    .parse::<PythonVersion>()
-                    .map_err(|error| anyhow!("{error}"))?,
-            );
-        } else if arg == "--output-format" {
-            format = match args.next().context(USAGE)?.to_str() {
-                Some("full") => OutputFormat::Full,
-                Some("concise") => OutputFormat::Concise,
-                _ => bail!(USAGE),
-            };
-        } else if path.is_none() {
-            path = Some(arg);
-        } else {
-            bail!(USAGE);
+/// Compile typed Python programs into native binaries.
+///
+/// The generated Cargo package is kept in .ferropy/<name>/, next to a file or
+/// inside a package directory. A file named like a command, such as build,
+/// needs the explicit form: ferropy build build.
+#[derive(Parser)]
+#[command(
+    version,
+    args_conflicts_with_subcommands = true,
+    subcommand_negates_reqs = true
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Mode>,
+    #[command(flatten)]
+    build: BuildArgs,
+}
+
+#[derive(Subcommand)]
+enum Mode {
+    /// Check, emit and compile a native binary (the default)
+    Build(BuildArgs),
+    /// Report the strict gate's diagnostics and write the Cargo package without compiling it
+    Check(CheckArgs),
+    /// Build, then run the binary with the arguments after `--`
+    Run(RunArgs),
+}
+
+#[derive(Args)]
+struct Input {
+    /// The Python program: a file, or a package directory with __main__.py
+    // Optional to Rust so a command can stand in for the default build's file.
+    #[arg(required = true)]
+    file: Option<PathBuf>,
+    /// Target this Python release, such as 3.13
+    #[arg(long, value_name = "X.Y", value_parser = parse_python_version)]
+    python_version: Option<PythonVersion>,
+    /// How diagnostics are printed
+    #[arg(long, value_enum, default_value_t = Format::Full)]
+    output_format: Format,
+}
+
+#[derive(Args)]
+struct BuildArgs {
+    #[command(flatten)]
+    input: Input,
+    /// Write the binary to this path [default: ./<name>]
+    #[arg(short)]
+    output: Option<PathBuf>,
+    /// Build with Cargo's dev profile instead of release
+    #[arg(long)]
+    debug: bool,
+}
+
+#[derive(Args)]
+struct CheckArgs {
+    #[command(flatten)]
+    input: Input,
+    /// Print every expression's type instead of checking
+    #[arg(long)]
+    dump_types: bool,
+}
+
+#[derive(Args)]
+struct RunArgs {
+    #[command(flatten)]
+    input: Input,
+    /// Build with Cargo's dev profile instead of release
+    #[arg(long)]
+    debug: bool,
+    /// Arguments for the program
+    #[arg(last = true)]
+    args: Vec<OsString>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Format {
+    Full,
+    Concise,
+}
+
+fn parse_python_version(value: &str) -> Result<PythonVersion, String> {
+    value.parse().map_err(|error| format!("{error}"))
+}
+
+impl Input {
+    fn path(&self) -> Result<SystemPathBuf> {
+        let file = self.file.clone().context("clap requires the file")?;
+        SystemPathBuf::from_path_buf(file)
+            .map_err(|path| anyhow!("Path is not valid UTF-8: {}", path.display()))
+    }
+
+    fn options(&self, debug: bool) -> Options {
+        Options {
+            python: self.python_version,
+            format: match self.output_format {
+                Format::Full => OutputFormat::Full,
+                Format::Concise => OutputFormat::Concise,
+            },
+            profile: if debug {
+                Profile::Debug
+            } else {
+                Profile::Release
+            },
         }
     }
-    let path = path.context(USAGE)?;
-    let path = SystemPathBuf::from_path_buf(path.into())
-        .map_err(|path| anyhow!("Path is not valid UTF-8: {}", path.display()))?;
+}
 
-    if emit {
-        return match codegen::emit_rust(&path, python, format) {
-            Ok(code) => {
-                print!("{code}");
-                Ok(ExitCode::SUCCESS)
+fn main() -> Result<ExitCode> {
+    let cli = Cli::parse();
+    // The binary to run once the build succeeds, if any.
+    let result = match cli.command.unwrap_or(Mode::Build(cli.build)) {
+        Mode::Check(args) => {
+            let program = Program::resolve(&args.input.path()?)?;
+            let options = args.input.options(false);
+            if args.dump_types {
+                dump_types(program.entry(), options.python)?;
+                return Ok(ExitCode::SUCCESS);
             }
-            Err(error) => match error.downcast::<Rejection>() {
-                Ok(rejection) => {
-                    eprint!("{rejection}");
-                    Ok(ExitCode::FAILURE)
-                }
-                Err(error) => Err(error),
-            },
-        };
+            build::emit(&program, options).map(|()| None)
+        }
+        Mode::Build(args) => {
+            let program = Program::resolve(&args.input.path()?)?;
+            let output = args.output.unwrap_or_else(|| executable(program.name()));
+            build::build(&program, Some(&output), args.input.options(args.debug)).map(|_| None)
+        }
+        Mode::Run(args) => {
+            let program = Program::resolve(&args.input.path()?)?;
+            build::build(&program, None, args.input.options(args.debug))
+                .map(|binary| Some((binary, args.args)))
+        }
+    };
+    match result {
+        Ok(Some((binary, args))) => run(&binary, &args),
+        Ok(None) => Ok(ExitCode::SUCCESS),
+        Err(error) => {
+            let rejection = error.downcast::<Rejection>()?;
+            eprint!("{rejection}");
+            Ok(ExitCode::FAILURE)
+        }
     }
+}
 
-    for expression in types_dump::dump_types(&path, python)? {
+fn dump_types(path: &SystemPath, python: Option<PythonVersion>) -> Result<()> {
+    for expression in types_dump::dump_types(path, python)? {
         println!(
             "{:<28} {:<40} {}",
             expression.source, expression.inferred_type, expression.rust_type
         );
     }
+    Ok(())
+}
 
-    Ok(ExitCode::SUCCESS)
+fn executable(name: &str) -> PathBuf {
+    PathBuf::from(format!("{name}{}", env::consts::EXE_SUFFIX))
+}
+
+// Replace this process with the program, as `cargo run` does, so signals such
+// as Ctrl-C and the exit status are the program's own.
+#[cfg(unix)]
+fn run(binary: &Path, args: &[OsString]) -> Result<ExitCode> {
+    use std::os::unix::process::CommandExt as _;
+
+    let error = Command::new(binary).args(args).exec();
+    Err(error).with_context(|| format!("cannot run {}", binary.display()))
+}
+
+// Exit with the program's status, which on Windows can exceed a byte.
+#[cfg(not(unix))]
+fn run(binary: &Path, args: &[OsString]) -> Result<ExitCode> {
+    use std::process;
+
+    let status = Command::new(binary)
+        .args(args)
+        .status()
+        .with_context(|| format!("cannot run {}", binary.display()))?;
+    process::exit(status.code().unwrap_or(1))
 }

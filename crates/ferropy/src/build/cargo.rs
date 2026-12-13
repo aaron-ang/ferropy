@@ -1,0 +1,66 @@
+//! Run Cargo on a program's package and find the binary it builds.
+
+use std::{
+    env, io,
+    path::{self, Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+use anyhow::{Context, Result, anyhow, bail};
+use etcetera::BaseStrategy;
+use serde_json::Value;
+
+use super::Profile;
+
+/// Build the package in `dir` and return the executable Cargo reports.
+pub(super) fn build(dir: &Path, profile: Profile) -> Result<PathBuf> {
+    let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    cargo
+        .current_dir(dir)
+        .args(["build", "--message-format=json-render-diagnostics"]);
+    if profile == Profile::Release {
+        cargo.arg("--release");
+    }
+    // Cargo runs in the package directory, so resolve a relative target
+    // directory against ours.
+    let target = match env::var_os("CARGO_TARGET_DIR").filter(|target| !target.is_empty()) {
+        Some(target) => path::absolute(target).context("cannot resolve CARGO_TARGET_DIR")?,
+        None => target_dir()?,
+    };
+    cargo.env("CARGO_TARGET_DIR", target);
+    let output = cargo
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|error| missing_cargo(&cargo, &error))?;
+    if !output.status.success() {
+        bail!("cargo failed to build {}", dir.display());
+    }
+
+    let messages =
+        String::from_utf8(output.stdout).context("cannot read Cargo's build messages")?;
+    let mut executable = None;
+    for line in messages.lines() {
+        let message: Value =
+            serde_json::from_str(line).context("cannot read Cargo's build messages")?;
+        if let Some(path) = message["executable"].as_str() {
+            executable = Some(PathBuf::from(path));
+        }
+    }
+    executable.context("Cargo did not report the program's executable")
+}
+
+// The shared target directory when `CARGO_TARGET_DIR` is unset.
+fn target_dir() -> Result<PathBuf> {
+    let strategy = etcetera::choose_base_strategy()
+        .map_err(|error| anyhow!("cannot find the cache directory: {error}"))?;
+    Ok(strategy.cache_dir().join("ferropy").join("target"))
+}
+
+fn missing_cargo(command: &Command, error: &io::Error) -> anyhow::Error {
+    let program = command.get_program().display();
+    if error.kind() == io::ErrorKind::NotFound {
+        anyhow!("cannot find `{program}`: building needs Rust's cargo on PATH (https://rustup.rs)")
+    } else {
+        anyhow!("cannot run `{program}`: {error}")
+    }
+}

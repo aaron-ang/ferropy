@@ -2,18 +2,35 @@ use std::{fs, process::Command};
 
 use indoc::indoc;
 
-fn report(source: &str) -> String {
+// Report the diagnostics of a rejected program. `check` and a rejected build
+// print the same report and write no files.
+fn rejection(source: &str, args: &[&str]) -> String {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("input.py"), source).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_ferropy"))
-        .current_dir(dir.path())
-        .args(["--emit-rust", "--output-format", "concise", "input.py"])
-        .output()
-        .unwrap();
-    let error = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(output.status.code(), Some(1), "{error}");
-    assert!(output.stdout.is_empty(), "{source}");
-    error
+    let [check, build] = ["check", "build"].map(|command| {
+        let output = Command::new(env!("CARGO_BIN_EXE_ferropy"))
+            .current_dir(dir.path())
+            .arg(command)
+            .args(args)
+            .arg("input.py")
+            .output()
+            .unwrap();
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{command}: {error}");
+        assert!(output.stdout.is_empty(), "{command}: {source}");
+        let files: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(files, ["input.py"], "{command} wrote files");
+        error
+    });
+    assert_eq!(check, build);
+    check
+}
+
+fn report(source: &str) -> String {
+    rejection(source, &["--output-format", "concise"])
 }
 
 // Reported positions and codes, without the messages.
@@ -25,15 +42,7 @@ fn positions(errors: &str) -> Vec<&str> {
 }
 
 fn full_report(source: &str) -> String {
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("input.py"), source).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_ferropy"))
-        .current_dir(dir.path())
-        .args(["--emit-rust", "input.py"])
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    String::from_utf8(output.stderr).unwrap()
+    rejection(source, &[])
 }
 
 #[test]
@@ -252,7 +261,7 @@ fn syntax_errors_skip_type_inference() {
 #[test]
 fn inspection_still_accepts_mixed_types() {
     let output = Command::new(env!("CARGO_BIN_EXE_ferropy"))
-        .arg("tests/fixtures/mixed.py")
+        .args(["check", "--dump-types", "tests/fixtures/mixed.py"])
         .output()
         .unwrap();
     assert!(output.status.success());
@@ -406,7 +415,7 @@ fn warnings_do_not_reject() {
     .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_ferropy"))
         .current_dir(dir.path())
-        .args(["--emit-rust", "input.py"])
+        .args(["check", "input.py"])
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");

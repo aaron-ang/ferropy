@@ -10,8 +10,9 @@
 //! The benchmark uses `python3` from `PATH`, which must be a release ferropy
 //! supports, and emits each program for that release. It checks that both
 //! outputs match, then reports the fastest of `RUNS` runs of each, along with
-//! the time ferropy takes to check and emit the program and the time `rustc`
-//! takes to build it. A `FILTER` runs only the programs whose names contain it.
+//! the time `ferropy check` takes to check and emit the program and the time
+//! `ferropy build` then takes to compile it. A `FILTER` runs only the programs
+//! whose names contain it.
 
 use std::{
     env, fs,
@@ -19,8 +20,6 @@ use std::{
     process::{Command, Output},
     time::{Duration, Instant},
 };
-
-use serde_json::Value;
 
 const PROGRAMS: [&str; 5] = ["numeric", "strings", "containers", "globals", "locals"];
 
@@ -38,14 +37,26 @@ fn main() {
         run(Command::new("python3")
             .args(["-c", "import sys; print('%d.%d' % sys.version_info[:2])"]));
     let python = python.trim();
-    let runtime = runtime_args();
     let dir = tempfile::tempdir().unwrap();
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("benches/programs");
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = manifest.join("benches/programs");
+    // Reuse one target directory across runs, so the runtime compiles once.
+    let target = manifest.join("../../target/ferropy-bench");
+    let ferropy = |command: &str, name: &str| {
+        let mut ferropy = Command::new(env!("CARGO_BIN_EXE_ferropy"));
+        ferropy
+            .current_dir(dir.path())
+            .env("CARGO_TARGET_DIR", &target)
+            .env("CARGO_NET_OFFLINE", "true")
+            .args([command, "--python-version", python])
+            .arg(format!("{name}.py"));
+        ferropy
+    };
 
     println!("CPython {python}, fastest of {runs} runs");
     println!(
         "{:<12} {:>10} {:>10} {:>8} {:>10} {:>10}",
-        "program", "cpython", "ferropy", "speedup", "emit", "rustc"
+        "program", "cpython", "ferropy", "speedup", "check", "build"
     );
     for name in PROGRAMS.into_iter().filter(|name| {
         filter
@@ -53,22 +64,20 @@ fn main() {
             .is_none_or(|filter| name.contains(filter.as_str()))
     }) {
         let script = source.join(format!("{name}.py"));
-        let (emitted, emit) = timed(|| {
-            run(Command::new(env!("CARGO_BIN_EXE_ferropy"))
-                .args(["--emit-rust", "--python-version", python])
-                .arg(&script))
-        });
-        let code = dir.path().join(format!("{name}.rs"));
-        let binary = dir.path().join(name);
-        fs::write(&code, emitted).unwrap();
-        let ((), rustc) = timed(|| {
-            run(Command::new("rustc")
-                .args(&runtime)
-                .arg("--edition=2024")
-                .arg(&code)
-                .arg("-o")
-                .arg(&binary));
-        });
+        fs::copy(&script, dir.path().join(format!("{name}.py"))).unwrap();
+        // Resolve the runtime's dependencies to the workspace lockfile.
+        let package = dir.path().join(".ferropy").join(name);
+        fs::create_dir_all(&package).unwrap();
+        fs::copy(
+            manifest.join("../../Cargo.lock"),
+            package.join("Cargo.lock"),
+        )
+        .unwrap();
+        let binary = dir
+            .path()
+            .join(format!("{name}{}", env::consts::EXE_SUFFIX));
+        let (_, emit) = timed(|| run(&mut ferropy("check", name)));
+        let (_, build) = timed(|| run(ferropy("build", name).arg("-o").arg(&binary)));
 
         let expected = run(Command::new("python3").arg(&script));
         assert_eq!(run(&mut Command::new(&binary)), expected, "{name}");
@@ -80,7 +89,7 @@ fn main() {
             millis(native),
             cpython.as_secs_f64() / native.as_secs_f64(),
             millis(emit),
-            millis(rustc),
+            millis(build),
         );
     }
 }
@@ -114,38 +123,4 @@ fn fastest(runs: usize, mut f: impl FnMut() -> String) -> Duration {
 
 fn millis(duration: Duration) -> String {
     format!("{} ms", duration.as_millis())
-}
-
-// Build the optimized runtime and return the `rustc` arguments that link it,
-// as the codegen tests do for `FERROPY_OPTIMIZED=1`.
-fn runtime_args() -> Vec<String> {
-    let output = run(Command::new(env!("CARGO")).args([
-        "build",
-        "--locked",
-        "--offline",
-        "--release",
-        "--message-format=json",
-        "-p",
-        "ferropy-runtime",
-    ]));
-    let mut args = vec!["-Copt-level=3".to_owned()];
-    for line in output.lines() {
-        let message: Value = serde_json::from_str(line).unwrap();
-        let Some(files) = message["filenames"].as_array() else {
-            continue;
-        };
-        for file in files
-            .iter()
-            .filter_map(Value::as_str)
-            .filter(|f| Path::new(f).extension().is_some_and(|ext| ext == "rlib"))
-        {
-            if message["target"]["name"] == "ferropy_runtime" {
-                args.push(format!("--extern=ferropy_runtime={file}"));
-            } else {
-                let dir = Path::new(file).parent().unwrap();
-                args.push(format!("-Ldependency={}", dir.display()));
-            }
-        }
-    }
-    args
 }
