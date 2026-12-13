@@ -1,0 +1,123 @@
+---
+source: tests/codegen.rs
+expression: translation
+---
+```python
+# input.py
+import pkg.core
+from pkg import twice
+
+print(twice(4), pkg.twice(3), pkg.core.twice(5))
+print(pkg.core.STEP)
+```
+
+```python
+# pkg/__init__.py
+from __future__ import annotations
+
+from .core import twice
+
+print("pkg", __name__)
+```
+
+```python
+# pkg/core.py
+from . import helpers
+
+STEP = helpers.add(1, 1)
+print("core", __name__)
+
+
+def twice(n: int) -> int:
+    return helpers.add(n, n)
+```
+
+```python
+# pkg/helpers.py
+def add(a: int, b: int) -> int:
+    return a + b
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyInt, PyNumber};
+
+const PYTHON: rt::Python = rt::Python::V3_12;
+
+fn run() -> rt::Result<()> {
+    crate::m1::run()?;
+    crate::m2::run()?;
+    crate::m1::run()?;
+    {
+        let p0 = crate::m2::f0(PyNumber::from(PyInt::from(4i64)))?;
+        let p1 = crate::m2::f0(PyNumber::from(PyInt::from(3i64)))?;
+        let p2 = crate::m2::f0(PyNumber::from(PyInt::from(5i64)))?;
+        println!("{} {} {}", p0.to_str()?, p1.to_str()?, p2.to_str()?);
+    }
+    println!("{}", rt::Global::attribute(&crate::m2::G0, "pkg.core", "STEP")?.to_str()?);
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+
+// `pkg`
+mod m1 {
+    use ferropy_runtime::{self as rt};
+
+    pub(crate) fn run() -> rt::Result<()> {
+        thread_local! { static MODULE: rt::Module = const { rt::Module::new() }; }
+        if !rt::Module::start(&MODULE) {
+            return Ok(());
+        }
+        crate::m2::run()?;
+        println!("{} {}", String::from("pkg"), String::from("pkg"));
+        Ok(())
+    }
+}
+
+// `pkg.core`
+mod m2 {
+    use ferropy_runtime::{self as rt, PyInt, PyNumber};
+
+    thread_local! {
+        pub(crate) static G0: rt::Global<PyNumber> = const { rt::Global::new() }; // STEP
+    }
+
+    pub(crate) fn f0(v0: PyNumber) -> rt::Result<PyNumber> {
+        return Ok(crate::m3::f0(v0.clone(), v0.clone())?);
+    }
+    pub(crate) fn run() -> rt::Result<()> {
+        thread_local! { static MODULE: rt::Module = const { rt::Module::new() }; }
+        if !rt::Module::start(&MODULE) {
+            return Ok(());
+        }
+        crate::m1::run()?;
+        crate::m3::run()?;
+        rt::Global::store(&G0, crate::m3::f0(PyNumber::from(PyInt::from(1i64)), PyNumber::from(PyInt::from(1i64)))?);
+        println!("{} {}", String::from("core"), String::from("pkg.core"));
+        Ok(())
+    }
+}
+
+// `pkg.helpers`
+mod m3 {
+    use ferropy_runtime::{self as rt, Op, PyNumber};
+
+    use crate::PYTHON;
+
+    pub(crate) fn f0(v0: PyNumber, v1: PyNumber) -> rt::Result<PyNumber> {
+        return Ok(v0.clone().binary(Op::Add, v1.clone(), PYTHON)?);
+    }
+    pub(crate) fn run() -> rt::Result<()> {
+        thread_local! { static MODULE: rt::Module = const { rt::Module::new() }; }
+        if !rt::Module::start(&MODULE) {
+            return Ok(());
+        }
+        Ok(())
+    }
+}
+```

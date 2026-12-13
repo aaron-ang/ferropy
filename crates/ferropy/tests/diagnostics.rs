@@ -147,7 +147,6 @@ fn emitter_rejections_report_in_one_run() {
     assert_eq!(
         positions(&errors),
         [
-            "input.py:2:12:",
             "input.py:5:10:",
             "input.py:8:7:",
             "input.py:9:8:",
@@ -157,11 +156,7 @@ fn emitter_rejections_report_in_one_run() {
         ],
         "{errors}"
     );
-    for code in [
-        "unsupported-global",
-        "unsupported-operation",
-        "possibly-unbound",
-    ] {
+    for code in ["unsupported-operation", "possibly-unbound"] {
         assert!(errors.contains(&format!("error[{code}]")), "{errors}");
     }
     assert!(!errors.contains("internal error"), "{errors}");
@@ -439,19 +434,16 @@ fn rejected_names_do_not_hide_other_rejections() {
     );
     // A read of a rejected name goes on to the statement's other rejections.
     let errors = report(indoc! {r#"
-        g = 1
-
-
         def f(n: int) -> int:
             x = "a" * n
-            return len(x) + g
+            return len(x) + ([1] < [2])
 
 
         print(f(1))
     "#});
     assert_eq!(
         positions(&errors),
-        ["input.py:5:9:", "input.py:6:21:"],
+        ["input.py:2:9:", "input.py:3:22:"],
         "{errors}"
     );
 }

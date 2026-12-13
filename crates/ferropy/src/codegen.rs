@@ -9,17 +9,14 @@ mod stmt;
 use std::{
     collections::{HashMap, HashSet},
     error::Error,
-    fmt,
+    fmt::{self, Write as _},
 };
 
 use anyhow::{Context, Result, anyhow};
-use ruff_db::{
-    parsed::{self, ParsedModuleRef},
-    system::SystemPath,
-};
+use ruff_db::{source, system::SystemPath};
 use ruff_python_ast::{Expr, PythonVersion, Stmt};
 use ruff_text_size::{Ranged, TextRange, TextSize};
-use ty_python_semantic::{Db as _, HasType, SemanticModel};
+use ty_python_semantic::{HasType, SemanticModel};
 
 use self::scope::Local;
 use crate::db::TranspilerDb;
@@ -28,7 +25,12 @@ use crate::program::Program;
 use crate::rust_type::{self, RustType};
 use crate::{analysis, syntax, validation};
 
-/// Generate a Rust program linked with ferropy-runtime for a typed Python file.
+/// Generate a Rust program linked with ferropy-runtime for a typed Python
+/// program, given its entry file.
+///
+/// The program includes every first-party module the entry file reaches
+/// through imports. The entry module becomes the crate root and every other
+/// module an inline `mod` block, so the output is one Rust file.
 ///
 /// The program follows `python` when given. Otherwise ferropy infers the
 /// release as ty does: from inline script metadata, the nearest `ty.toml` or
@@ -40,7 +42,8 @@ use crate::{analysis, syntax, validation};
 /// Returns an error if the file cannot be loaded or the Python release cannot
 /// be resolved or is unsupported. Returns a
 /// [`Rejection`](crate::diagnostics::Rejection), rendered in `format`, if ty
-/// reports a diagnostic or the program uses unsupported syntax or types.
+/// reports a diagnostic or any module uses unsupported syntax or types. One
+/// rejection covers every module.
 pub fn emit_rust(
     path: &SystemPath,
     python: Option<PythonVersion>,
@@ -49,22 +52,18 @@ pub fn emit_rust(
     let (db, file) = analysis::open(path, python, analysis::Purpose::Emit)?;
     let program = Program::load(&db, file, path);
     validation::validate(&program).map_err(|report| report.render(&db, file, path, format))?;
-    // The gate rejects imports of other modules, so the entry module is the
-    // whole program.
-    let model = SemanticModel::new(&db, db.program_file(file));
-    let parsed = parsed::parsed_module(&db, model.python_file()).load(&db);
     // Rejections that depend on emitter state are reported like the gate's.
     // Any other emitter error means the gate missed a construct. ty's
     // warnings, which the gate let through, are shown with the rejections.
     let mut report = Report::from_ty_all(program.modules.iter().map(|module| &module.model));
-    let (code, rejected) = emit(model, &program.modules[0].path, &parsed, &db)
+    let (code, rejected) = emit(&program, &db)
         .context("internal error: the strict gate accepted a program that the emitter rejects")?;
     if rejected.is_empty() {
         return Ok(code);
     }
-    for rejection in rejected {
+    for (module, rejection) in rejected {
         report.add(
-            file,
+            program.modules[module].model.file(),
             rejection.range,
             rejection.code,
             rejection.construct.message(),
@@ -107,42 +106,127 @@ impl fmt::Display for Unsupported {
 
 impl Error for Unsupported {}
 
-fn emit(
-    model: SemanticModel<'_>,
-    path: &SystemPath,
-    parsed: &ParsedModuleRef,
-    db: &TranspilerDb,
-) -> Result<(String, Vec<Unsupported>)> {
-    let mut emitter = Emitter {
-        model,
-        path,
-        functions: HashMap::new(),
-        returns: None,
-        locals: HashMap::new(),
-        widened: HashMap::new(),
+// State that every module's emitter reads or extends.
+struct Shared {
+    // Each module's own functions.
+    signatures: Vec<HashMap<String, Signature>>,
+    // Module-level names kept as module state, with their slot and storage.
+    globals: HashMap<(usize, String), (usize, RustType)>,
+    // The number of slots each module has used.
+    slots: HashMap<usize, usize>,
+    // Whether a global's storage widened, which changes code already emitted
+    // for other modules.
+    retry: bool,
+}
+
+// One module's emitted items, before its imports and globals are declared.
+struct Emitted {
+    body: String,
+    rejected: Vec<Unsupported>,
+}
+
+fn emit(program: &Program, db: &TranspilerDb) -> Result<(String, Vec<(usize, Unsupported)>)> {
+    let mut shared = Shared {
+        signatures: Vec::new(),
+        globals: HashMap::new(),
+        slots: HashMap::new(),
         retry: false,
-        bound: HashSet::new(),
-        output: String::new(),
-        indent: 0,
-        loop_depth: 0,
-        folding: false,
-        rejected: Vec::new(),
-        poisoned: HashSet::new(),
     };
-    let suite = emitter.reachable(parsed.suite());
-    for &stmt in &suite {
-        if let Stmt::FunctionDef(def) = stmt {
-            emitter.declare(def)?;
+    // Constant sites must differ between modules, so each module numbers
+    // them after the source text of the modules before it.
+    let mut sites = Vec::new();
+    let mut base = 0u32;
+    for module in &program.modules {
+        sites.push(base);
+        let length = source::source_text(db, module.model.file()).len();
+        base += u32::try_from(length).context("program source is too large")?;
+    }
+    for index in 0..program.modules.len() {
+        let mut emitter = Emitter::new(program, index, &mut shared, HashMap::new(), 0);
+        for stmt in emitter.reachable(program.modules[index].parsed.suite()) {
+            if let Stmt::FunctionDef(def) = stmt {
+                emitter.declare(def)?;
+            }
+        }
+        let functions = emitter.functions;
+        shared.signatures.push(functions);
+    }
+    // Widening a global changes how other modules read it, so emit every
+    // module again until no storage widens. Each pass widens at least one
+    // global up a finite lattice.
+    let emitted = loop {
+        shared.retry = false;
+        let mut emitted = Vec::new();
+        for (index, &base) in sites.iter().enumerate() {
+            emitted.push(emit_module(program, index, &mut shared, base)?);
+        }
+        if !shared.retry {
+            break emitted;
+        }
+    };
+    let mut rejected = Vec::new();
+    let mut texts = Vec::new();
+    for (index, module) in emitted.into_iter().enumerate() {
+        rejected.extend(module.rejected.into_iter().map(|r| (index, r)));
+        texts.push(declare_globals(&shared, index, module.body));
+    }
+    let uses_python = texts
+        .iter()
+        .any(|text| identifiers(text).contains("PYTHON"));
+    let mut code = String::new();
+    for (index, text) in texts.into_iter().enumerate() {
+        let mut preamble = runtime_imports(&text);
+        if index == 0 {
+            // Operations whose results changed between releases read this constant.
+            if uses_python {
+                let (major, minor) = db.program().python_version(db).as_tuple();
+                writeln!(
+                    preamble,
+                    "const PYTHON: rt::Python = rt::Python::V{major}_{minor};\n"
+                )?;
+            }
+            code.push_str(&preamble);
+            code.push_str(&text);
+        } else {
+            if identifiers(&text).contains("PYTHON") {
+                preamble.push_str("use crate::PYTHON;\n\n");
+            }
+            writeln!(code, "\n// `{}`", program.modules[index].name)?;
+            writeln!(code, "mod m{index} {{")?;
+            for line in preamble.lines().chain(text.lines()) {
+                if !line.is_empty() {
+                    code.push_str("    ");
+                }
+                code.push_str(line);
+                code.push('\n');
+            }
+            code.push_str("}\n");
         }
     }
+    Ok((code, rejected))
+}
+
+fn emit_module(program: &Program, index: usize, shared: &mut Shared, base: u32) -> Result<Emitted> {
+    let functions = imported_functions(program, index, shared);
+    let mut emitter = Emitter::new(program, index, shared, functions, base);
+    let suite = emitter.reachable(program.modules[index].parsed.suite());
     for &stmt in &suite {
         if let Stmt::FunctionDef(def) = stmt {
             emitter.scope(|scope| scope.function(def))?;
         }
     }
+    let entry = index == 0;
     emitter.scope(|scope| {
         let start = scope.output.len();
         scope.indent += 1;
+        if !entry {
+            // Python runs a module's code on its first import only.
+            scope
+                .line("thread_local! { static MODULE: rt::Module = const { rt::Module::new() }; }");
+            scope.line("if !rt::Module::start(&MODULE) {");
+            scope.line("    return Ok(());");
+            scope.line("}");
+        }
         for &stmt in &suite {
             if !matches!(stmt, Stmt::FunctionDef(_)) {
                 scope.checked(stmt)?;
@@ -150,11 +234,17 @@ fn emit(
         }
         scope.line("Ok(())");
         scope.indent -= 1;
-        scope.finish_scope(start, "fn run() -> rt::Result<()> {", 0);
+        let header = if entry {
+            "fn run() -> rt::Result<()> {"
+        } else {
+            "pub(crate) fn run() -> rt::Result<()> {"
+        };
+        scope.finish_scope(start, header, 0);
         Ok(())
     })?;
-    emitter.output.push_str(
-        r#"
+    if entry {
+        emitter.output.push_str(
+            r#"
 fn main() {
     if let Err(error) = run() {
         eprintln!("{error}");
@@ -162,8 +252,78 @@ fn main() {
     }
 }
 "#,
-    );
-    let used = identifiers(&emitter.output);
+        );
+    }
+    Ok(Emitted {
+        body: emitter.output,
+        rejected: emitter.rejected,
+    })
+}
+
+// Add the functions a module imports with `from ... import` to its own.
+fn imported_functions(
+    program: &Program,
+    index: usize,
+    shared: &Shared,
+) -> HashMap<String, Signature> {
+    let mut functions = shared.signatures[index].clone();
+    let module = &program.modules[index];
+    for stmt in module.parsed.suite() {
+        let Stmt::ImportFrom(import) = stmt else {
+            continue;
+        };
+        for alias in &import.names {
+            let name = alias.asname.as_ref().unwrap_or(&alias.name).as_str();
+            let Some((source, def)) = program.function(index, name) else {
+                continue;
+            };
+            if source == index {
+                continue;
+            }
+            if let Some(signature) = shared.signatures[source].get(def.name.as_str()) {
+                let id = format!("crate::m{source}::{}", signature.id);
+                functions.insert(
+                    name.to_owned(),
+                    Signature {
+                        id,
+                        ..signature.clone()
+                    },
+                );
+            }
+        }
+    }
+    functions
+}
+
+// Declare the module state a module's items read and write.
+fn declare_globals(shared: &Shared, index: usize, body: String) -> String {
+    let mut globals = shared
+        .globals
+        .iter()
+        .filter(|((module, _), _)| *module == index)
+        .map(|((_, name), (slot, ty))| (*slot, name, *ty))
+        .collect::<Vec<_>>();
+    if globals.is_empty() {
+        return body;
+    }
+    globals.sort_by_key(|(slot, _, _)| *slot);
+    let visibility = if index == 0 { "" } else { "pub(crate) " };
+    let mut text = String::from("thread_local! {\n");
+    for (slot, name, ty) in globals {
+        writeln!(
+            text,
+            "    {visibility}static G{slot}: rt::Global<{ty}> = const {{ rt::Global::new() }}; // {name}"
+        )
+        .expect("writing to a String cannot fail");
+    }
+    text.push_str("}\n\n");
+    text.push_str(&body);
+    text
+}
+
+// Import the runtime items a module's code names.
+fn runtime_imports(code: &str) -> String {
+    let used = identifiers(code);
     let mut imports = vec!["self as rt"];
     for item in [
         "Complex64",
@@ -179,19 +339,7 @@ fn main() {
             imports.push(item);
         }
     }
-    // Operations whose results changed between releases read this constant.
-    let python = if used.contains("PYTHON") {
-        let (major, minor) = db.program().python_version(db).as_tuple();
-        format!("const PYTHON: rt::Python = rt::Python::V{major}_{minor};\n\n")
-    } else {
-        String::new()
-    };
-    let code = format!(
-        "use ferropy_runtime::{{{}}};\n\n{python}{}",
-        imports.join(", "),
-        emitter.output
-    );
-    Ok((code, emitter.rejected))
+    format!("use ferropy_runtime::{{{}}};\n\n", imports.join(", "))
 }
 
 // Collect identifiers outside string literals, so Python text such as
@@ -234,9 +382,14 @@ struct Signature {
     returns: RustType,
 }
 
-struct Emitter<'db> {
+struct Emitter<'a, 'db> {
+    program: &'a Program<'db>,
+    // The module being emitted, as an index into the program's modules.
+    module: usize,
     model: SemanticModel<'db>,
-    path: &'db SystemPath,
+    shared: &'a mut Shared,
+    // The first constant site of this module.
+    site: u32,
     functions: HashMap<String, Signature>,
     returns: Option<RustType>,
     locals: HashMap<String, Local>,
@@ -256,10 +409,41 @@ struct Emitter<'db> {
     poisoned: HashSet<String>,
 }
 
-impl Emitter<'_> {
+impl<'a, 'db> Emitter<'a, 'db> {
+    fn new(
+        program: &'a Program<'db>,
+        module: usize,
+        shared: &'a mut Shared,
+        functions: HashMap<String, Signature>,
+        site: u32,
+    ) -> Self {
+        let model = &program.modules[module].model;
+        Self {
+            program,
+            module,
+            model: SemanticModel::new(model.db(), model.program_file()),
+            shared,
+            site,
+            functions,
+            returns: None,
+            locals: HashMap::new(),
+            widened: HashMap::new(),
+            retry: false,
+            bound: HashSet::new(),
+            output: String::new(),
+            indent: 0,
+            loop_depth: 0,
+            folding: false,
+            rejected: Vec::new(),
+            poisoned: HashSet::new(),
+        }
+    }
+}
+
+impl Emitter<'_, '_> {
     fn location(&self, offset: TextSize) -> String {
         let position = diagnostics::position(self.model.db(), self.model.file(), offset);
-        format!("{}:{position}", self.path)
+        format!("{}:{position}", self.program.modules[self.module].path)
     }
 
     // Describe an expression's type as Python code would write it.

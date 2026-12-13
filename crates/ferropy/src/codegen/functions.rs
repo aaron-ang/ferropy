@@ -18,7 +18,7 @@ fn boundary(ty: RustType) -> RustType {
     }
 }
 
-impl Emitter<'_> {
+impl Emitter<'_, '_> {
     pub(super) fn declare(&mut self, def: &StmtFunctionDef) -> Result<()> {
         let args = &def.parameters;
         if def.is_async
@@ -112,7 +112,13 @@ impl Emitter<'_> {
             .map(|p| self.locals[p.name().as_str()].declaration())
             .collect::<Vec<_>>()
             .join(", ");
-        let header = format!("fn {}({args}) -> rt::Result<{}> {{", sig.id, sig.returns);
+        // Other modules call a module's functions, but the entry module is
+        // never imported.
+        let visibility = if self.module == 0 { "" } else { "pub(crate) " };
+        let header = format!(
+            "{visibility}fn {}({args}) -> rt::Result<{}> {{",
+            sig.id, sig.returns
+        );
         self.finish_scope(start, &header, sig.params.len());
         self.returns = None;
         Ok(())

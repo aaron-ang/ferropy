@@ -6,7 +6,7 @@ use super::{Emitter, Unsupported, expr, stmt::Source};
 use crate::analysis;
 use crate::rust_type::RustType::{self, Dict, Int, List, Tuple};
 
-impl Emitter<'_> {
+impl Emitter<'_, '_> {
     // A loop can run zero times. Its assignments cannot establish a new
     // definitely bound name, and every assignment can run more than once.
     // The prologue binds the item before the body runs.

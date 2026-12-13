@@ -1,5 +1,7 @@
 use std::{
-    env, fs,
+    env,
+    fmt::Write as _,
+    fs,
     path::Path,
     process::{Command, Output},
     sync::OnceLock,
@@ -100,17 +102,21 @@ fn runtime_args() -> &'static [String] {
 }
 
 fn execute(source: &str, python: &str) -> (String, Output, Output) {
-    let (dir, output) = emit(source, python);
+    execute_program(&[("input.py", source)], python)
+}
+
+fn execute_program(files: &Files, python: &str) -> (String, Output, Output) {
+    let (dir, output) = emit_program(files, python);
     assert!(
         output.status.success(),
-        "{source}\n{}",
+        "{files:?}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
 
     let dir = dir.path();
     let interpreter = format!("python{python}");
     let python = Command::new(&interpreter)
-        .arg(dir.join("input.py"))
+        .arg(dir.join(files[0].0))
         .output()
         .unwrap_or_else(|error| panic!("{interpreter} must be on PATH: {error}"));
 
@@ -128,9 +134,13 @@ fn execute(source: &str, python: &str) -> (String, Output, Output) {
 }
 
 fn compare_error(source: &str, class: &str) {
+    compare_program_error(&[("input.py", source)], class);
+}
+
+fn compare_program_error(files: &Files, class: &str) {
     for version in PYTHONS {
-        let (_, python, native) = execute(source, version);
-        assert_eq!(native.stdout, python.stdout, "{source} on {version}");
+        let (_, python, native) = execute_program(files, version);
+        assert_eq!(native.stdout, python.stdout, "{files:?} on {version}");
         for output in [python, native] {
             let message = String::from_utf8(output.stderr).unwrap();
             assert!(
@@ -157,28 +167,47 @@ fn compare(snapshot: &str, source: &str, expected: &str) {
 // Compare each release's stdout with its own expectation. The first entry's
 // source becomes the snapshot.
 fn compare_versions(snapshot: &str, source: &str, outputs: &[(&str, &str)]) {
+    compare_outputs(snapshot, &[("input.py", source)], outputs);
+}
+
+// Compare a program of several modules on every release. The snapshot
+// labels each module with its path.
+fn compare_program(snapshot: &str, files: &Files, expected: &str) {
+    let outputs = PYTHONS.map(|version| (version, expected));
+    compare_outputs(snapshot, files, &outputs);
+}
+
+fn compare_outputs(snapshot: &str, files: &Files, outputs: &[(&str, &str)]) {
     let mut rust = None;
     for &(version, expected) in outputs {
-        let (code, python, native) = execute(source, version);
+        let (code, python, native) = execute_program(files, version);
         for output in [python, native] {
             assert!(
                 output.status.success(),
-                "{source} on {version}\n{}",
+                "{files:?} on {version}\n{}",
                 String::from_utf8_lossy(&output.stderr)
             );
             assert_eq!(
                 String::from_utf8(output.stdout).unwrap(),
                 expected,
-                "{source} on {version}"
+                "{files:?} on {version}"
             );
         }
         rust.get_or_insert(code);
     }
     let rust = rust.unwrap();
 
-    let python_source = source.strip_suffix('\n').unwrap_or(source);
+    let mut translation = String::new();
+    for (path, source) in files {
+        let source = source.strip_suffix('\n').unwrap_or(source);
+        if files.len() == 1 {
+            write!(translation, "```python\n{source}\n```\n\n").unwrap();
+        } else {
+            write!(translation, "```python\n# {path}\n{source}\n```\n\n").unwrap();
+        }
+    }
     let rust_source = rust.strip_suffix('\n').unwrap_or(&rust);
-    let translation = format!("```python\n{python_source}\n```\n\n```rust\n{rust_source}\n```");
+    write!(translation, "```rust\n{rust_source}\n```").unwrap();
     insta::assert_snapshot!(snapshot, translation);
 }
 
@@ -505,14 +534,6 @@ fn rejects_unsupported_code_before_writing_output() {
     reject(
         "print(1, end='')\n",
         "keyword argument is not supported yet",
-    );
-    reject(
-        indoc! {"
-            n = 1
-            def f() -> int:
-                return n
-        "},
-        "error[unsupported-global]",
     );
     reject(
         indoc! {"
@@ -1428,6 +1449,225 @@ fn unions_cross_function_boundaries() {
 }
 
 #[test]
+fn module_globals_are_module_state() {
+    compare(
+        "module_global",
+        indoc! {"
+            LIMIT: int | None = None
+            ITEMS: list[int] = []
+
+
+            def limit() -> int:
+                if LIMIT is None:
+                    return -1
+                return LIMIT
+
+
+            def add(n: int) -> None:
+                ITEMS.append(n)
+
+
+            print(limit())
+            LIMIT = 5
+            add(limit())
+            add(2)
+            print(ITEMS)
+        "},
+        indoc! {"
+            -1
+            [5, 2]
+        "},
+    );
+    // A function that reads a global before the module assigns it raises.
+    compare_error(
+        indoc! {"
+            def later() -> int:
+                return LATER
+
+
+            print(1)
+            print(later())
+            LATER = 2
+        "},
+        "NameError",
+    );
+    // Reading a global can raise, so it runs in Python's order.
+    compare_error(
+        indoc! {"
+            def unset() -> bool:
+                return LATER is None
+
+
+            def side() -> int:
+                print('side')
+                return 1
+
+
+            def show() -> None:
+                print(LATER, side())
+
+
+            print(1)
+            print(unset())
+            LATER = 2
+        "},
+        "NameError",
+    );
+    compare_error(
+        indoc! {"
+            def side() -> int:
+                print('side')
+                return 1
+
+
+            def show() -> None:
+                print(LATER, side())
+
+
+            show()
+            LATER = 2
+        "},
+        "NameError",
+    );
+}
+
+// The entry imports `left` and `right`, which both import `config`, so
+// `config` runs once, first.
+const DIAMOND: [(&str, &str); 4] = [
+    (
+        "input.py",
+        indoc! {r#"
+            import left
+            import right
+            from config import describe
+
+            TOTAL = left.value() + right.value()
+
+
+            def report(extra: int) -> int:
+                return TOTAL + extra + right.OFFSET
+
+
+            if __name__ == "__main__":
+                print(report(1))
+                print(describe(TOTAL))
+        "#},
+    ),
+    (
+        "config.py",
+        indoc! {r#"
+            print("config starts")
+            SCALE = 10
+            NAME = "config"
+
+
+            def describe(n: int) -> int:
+                return n * SCALE
+
+
+            if __name__ == "__main__":
+                print("config is not the entry")
+            print(__name__)
+        "#},
+    ),
+    (
+        "left.py",
+        indoc! {r#"
+            import config
+
+
+            def value() -> int:
+                return config.SCALE + 1
+
+
+            print("left", config.NAME)
+        "#},
+    ),
+    (
+        "right.py",
+        indoc! {"
+            from config import SCALE, describe
+
+            OFFSET = describe(2)
+
+
+            def value() -> int:
+                return OFFSET + SCALE
+        "},
+    ),
+];
+
+#[test]
+fn modules_initialize_once_in_import_order() {
+    compare_program(
+        "diamond",
+        &DIAMOND,
+        indoc! {"
+            config starts
+            config
+            left config
+            62
+            410
+        "},
+    );
+}
+
+#[test]
+fn packages_resolve_relative_imports_and_reexports() {
+    compare_program(
+        "package",
+        &[
+            (
+                "input.py",
+                indoc! {"
+                    import pkg.core
+                    from pkg import twice
+
+                    print(twice(4), pkg.twice(3), pkg.core.twice(5))
+                    print(pkg.core.STEP)
+                "},
+            ),
+            (
+                "pkg/__init__.py",
+                indoc! {r#"
+                    from __future__ import annotations
+
+                    from .core import twice
+
+                    print("pkg", __name__)
+                "#},
+            ),
+            (
+                "pkg/core.py",
+                indoc! {r#"
+                    from . import helpers
+
+                    STEP = helpers.add(1, 1)
+                    print("core", __name__)
+
+
+                    def twice(n: int) -> int:
+                        return helpers.add(n, n)
+                "#},
+            ),
+            (
+                "pkg/helpers.py",
+                indoc! {"
+                    def add(a: int, b: int) -> int:
+                        return a + b
+                "},
+            ),
+        ],
+        indoc! {"
+            core pkg.core
+            pkg pkg
+            8 6 10
+            2
+        "},
+    );
+}
+
+#[test]
 fn rejects_cycles_and_imports_across_files_in_one_report() {
     let errors = reject_program(&[
         (
@@ -1462,11 +1702,7 @@ fn rejects_cycles_and_imports_across_files_in_one_report() {
             "},
         ),
     ]);
-    // Imports of other modules are rejected until the emitter supports them.
-    let lines = errors
-        .lines()
-        .filter(|line| !line.contains("importing another module of the program"))
-        .collect::<Vec<_>>();
+    let lines = errors.lines().collect::<Vec<_>>();
     assert_eq!(
         lines,
         [
