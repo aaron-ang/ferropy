@@ -1,25 +1,16 @@
+mod support;
+
 use std::{
     env,
     fmt::Write as _,
     fs,
     path::Path,
     process::{Command, Output},
-    sync::OnceLock,
 };
 
 use indoc::indoc;
-use serde_json::Value;
-use tempfile::TempDir;
 
-fn run(command: &mut Command) -> String {
-    let result = command.output().unwrap();
-    assert!(
-        result.status.success(),
-        "{command:?}: {}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    String::from_utf8(result.stdout).unwrap()
-}
+use support::Slot;
 
 // Every differential test runs against each supported CPython release. The
 // first one also provides the source snapshot.
@@ -28,77 +19,57 @@ const PYTHONS: [&str; 5] = ["3.12", "3.11", "3.13", "3.14", "3.15"];
 // A program's modules by path. The first one is the entry file.
 type Files<'a> = [(&'a str, &'a str)];
 
-fn emit(source: &str, python: &str) -> (TempDir, Output) {
-    emit_program(&[("input.py", source)], python)
-}
-
-fn emit_program(files: &Files, python: &str) -> (TempDir, Output) {
-    let dir = tempfile::tempdir().unwrap();
-    for (path, source) in files {
-        let path = dir.path().join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, source).unwrap();
-    }
-    let output = Command::new(env!("CARGO_BIN_EXE_ferropy"))
-        .current_dir(dir.path())
-        .args([
-            "--emit-rust",
-            "--output-format",
-            "concise",
-            "--python-version",
-            python,
-        ])
-        .arg(files[0].0)
-        .output()
-        .unwrap();
-    (dir, output)
-}
-
 // FERROPY_OPTIMIZED=1 builds generated programs and the runtime with
 // optimizations, without rebuilding the compiler in release mode.
 fn optimized() -> bool {
     env::var_os("FERROPY_OPTIMIZED").is_some_and(|value| value == "1")
 }
 
-// Ask Cargo for the locked artifacts once per profile. Dependency directories
-// vary between Cargo versions and can contain stale builds.
-fn runtime_args() -> &'static [String] {
-    static ARGS: OnceLock<Vec<String>> = OnceLock::new();
-    ARGS.get_or_init(|| {
-        let mut cargo = Command::new(env!("CARGO"));
-        cargo.args([
-            "build",
-            "--locked",
-            "--offline",
-            "--message-format=json",
-            "-p",
-            "ferropy-runtime",
-        ]);
-        let mut args = Vec::new();
-        if optimized() {
-            cargo.arg("--release");
-            args.push("-Copt-level=3".to_owned());
-        }
-        for line in run(&mut cargo).lines() {
-            let message: Value = serde_json::from_str(line).unwrap();
-            let Some(files) = message["filenames"].as_array() else {
-                continue;
-            };
-            for file in files
-                .iter()
-                .filter_map(Value::as_str)
-                .filter(|f| Path::new(f).extension().is_some_and(|ext| ext == "rlib"))
-            {
-                if message["target"]["name"] == "ferropy_runtime" {
-                    args.push(format!("--extern=ferropy_runtime={file}"));
-                } else {
-                    let dir = Path::new(file).parent().unwrap();
-                    args.push(format!("-Ldependency={}", dir.display()));
-                }
-            }
-        }
-        args
-    })
+// The CLI in `dir`, building into `target` with the tests' profile.
+fn ferropy(dir: &Path, target: &Path, command: &str) -> Command {
+    let mut ferropy = Command::new(env!("CARGO_BIN_EXE_ferropy"));
+    ferropy
+        .current_dir(dir)
+        .env("CARGO_TARGET_DIR", target)
+        .arg(command);
+    if !optimized() && command != "check" {
+        ferropy.arg("--debug");
+    }
+    ferropy
+}
+
+// Write `files` to `dir` and build the entry file into `dir/output`.
+fn build(dir: &Path, target: &Path, files: &Files, python: &str) -> Output {
+    for (path, source) in files {
+        let path = dir.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, source).unwrap();
+    }
+    ferropy(dir, target, "build")
+        .args([
+            "--output-format",
+            "concise",
+            "--python-version",
+            python,
+            "-o",
+            "output",
+            files[0].0,
+        ])
+        .output()
+        .unwrap()
+}
+
+// Build a program that must be rejected. A rejected build writes nothing.
+fn build_rejected(files: &Files, python: &str) -> Output {
+    let dir = support::tempdir();
+    let output = build(dir.path(), &dir.path().join("target"), files, python);
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{files:?}");
+    assert!(
+        !dir.path().join(".ferropy").exists() && !dir.path().join("output").exists(),
+        "a rejected build wrote files: {error}"
+    );
+    output
 }
 
 fn execute(source: &str, python: &str) -> (String, Output, Output) {
@@ -106,30 +77,27 @@ fn execute(source: &str, python: &str) -> (String, Output, Output) {
 }
 
 fn execute_program(files: &Files, python: &str) -> (String, Output, Output) {
-    let (dir, output) = emit_program(files, python);
+    let slot = Slot::acquire();
+    let dir = slot.fresh_dir("program");
+    let entry = Path::new(files[0].0);
+    let package = dir.join(entry.parent().unwrap());
+    let name = entry.file_stem().unwrap().to_str().unwrap();
+    support::lock(&package, name);
+    let output = build(&dir, &slot.target(), files, python);
     assert!(
         output.status.success(),
         "{files:?}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let dir = dir.path();
     let interpreter = format!("python{python}");
     let python = Command::new(&interpreter)
-        .arg(dir.join(files[0].0))
+        .arg(dir.join(entry))
         .output()
         .unwrap_or_else(|error| panic!("{interpreter} must be on PATH: {error}"));
 
-    let rust = String::from_utf8(output.stdout).unwrap();
-    fs::write(dir.join("output.rs"), &rust).unwrap();
-    let binary = dir.join("output");
-    run(Command::new("rustc")
-        .args(runtime_args())
-        .arg("--edition=2024")
-        .arg(dir.join("output.rs"))
-        .arg("-o")
-        .arg(&binary));
-    let native = Command::new(binary).output().unwrap();
+    let rust = fs::read_to_string(package.join(".ferropy").join(name).join("src/main.rs")).unwrap();
+    let native = Command::new(dir.join("output")).output().unwrap();
     (rust, python, native)
 }
 
@@ -213,7 +181,7 @@ fn compare_outputs(snapshot: &str, files: &Files, outputs: &[(&str, &str)]) {
 
 // Return the concise report for a program that ferropy rejects.
 fn reject_program(files: &Files) -> String {
-    let (_dir, output) = emit_program(files, PYTHONS[0]);
+    let output = build_rejected(files, PYTHONS[0]);
     let error = String::from_utf8(output.stderr).unwrap();
     assert!(
         !output.status.success() && output.stdout.is_empty(),
@@ -224,7 +192,7 @@ fn reject_program(files: &Files) -> String {
 }
 
 fn reject(source: &str, reason: &str) {
-    let (_dir, output) = emit(source, PYTHONS[0]);
+    let output = build_rejected(&[("input.py", source)], PYTHONS[0]);
     assert!(
         !output.status.success() && output.stdout.is_empty(),
         "{source}"
@@ -893,7 +861,7 @@ fn mixed_complex_arithmetic_follows_the_target_release() {
 #[test]
 fn rejects_unsupported_python_versions() {
     for version in ["3.10", "3.16"] {
-        let (_dir, output) = emit("print(1)\n", version);
+        let output = build_rejected(&[("input.py", "print(1)\n")], version);
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(
             !output.status.success() && error.contains("unsupported"),
@@ -1799,5 +1767,95 @@ fn rejects_first_party_stubs() {
             "input.py:3:8: error[unsupported-syntax] importing `typed` from a stub file is not supported",
         ],
         "{errors}"
+    );
+}
+
+// `build` names the binary after the input in the working directory, and
+// `run` exits with the program's status.
+#[test]
+fn build_and_run_commands() {
+    let slot = Slot::acquire();
+    let dir = slot.fresh_dir("commands");
+    support::lock(&dir, "app");
+    let ferropy = |command: &str, source: &str| {
+        fs::write(dir.join("app.py"), source).unwrap();
+        let mut ferropy = ferropy(&dir, &slot.target(), command);
+        ferropy.args(["app.py", "--", "extra"]).output().unwrap()
+    };
+
+    let output = ferropy("run", "print(1 // 0)\n");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("ZeroDivisionError:"), "{error}");
+    let binary = dir.join(format!("app{}", env::consts::EXE_SUFFIX));
+    assert!(!binary.exists());
+
+    // Only `run` takes program arguments.
+    let output = ferropy("build", "print(6 * 7)\n");
+    assert!(
+        !output.status.success() && String::from_utf8(output.stderr).unwrap().contains("Usage:"),
+    );
+    let mut build = Command::new(env!("CARGO_BIN_EXE_ferropy"));
+    build
+        .current_dir(&dir)
+        .env("CARGO_TARGET_DIR", slot.target())
+        .arg("app.py");
+    if !optimized() {
+        build.arg("--debug");
+    }
+    let output = build.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let output = Command::new(binary).output().unwrap();
+    assert_eq!(output.stdout, b"42\n");
+
+    // Like cp, an existing directory receives the binary under its name.
+    fs::create_dir(dir.join("bin")).unwrap();
+    let output = build.args(["-o", "bin"]).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let binary = dir
+        .join("bin")
+        .join(format!("app{}", env::consts::EXE_SUFFIX));
+    assert_eq!(Command::new(binary).output().unwrap().stdout, b"42\n");
+}
+
+// A package directory runs as its `__main__.py`, and its binary is named
+// after the directory.
+#[test]
+fn package_directory_builds_its_main_module() {
+    let slot = Slot::acquire();
+    let dir = slot.fresh_dir("package");
+    fs::create_dir_all(dir.join("app")).unwrap();
+    fs::create_dir(dir.join("bin")).unwrap();
+    fs::write(dir.join("app/__main__.py"), "print(5)\n").unwrap();
+    support::lock(&dir.join("app"), "app");
+
+    let output = ferropy(&dir, &slot.target(), "build")
+        .arg("app")
+        .output()
+        .unwrap();
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        !output.status.success() && error.contains("would replace the input"),
+        "{error}"
+    );
+
+    let output = ferropy(&dir.join("bin"), &slot.target(), "build")
+        .arg("../app/")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let binary = dir.join(format!("bin/app{}", env::consts::EXE_SUFFIX));
+    assert_eq!(Command::new(binary).output().unwrap().stdout, b"5\n");
+    assert!(dir.join("app/.ferropy/app/src/main.rs").exists());
+
+    // The entry is the input too.
+    let output = ferropy(&dir, &slot.target(), "build")
+        .args(["app", "-o", "app/__main__.py"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(
+        fs::read(dir.join("app/__main__.py")).unwrap(),
+        b"print(5)\n"
     );
 }

@@ -1,7 +1,9 @@
-//! Inspect Python types with [`types_dump::dump_types`] or generate Rust with
-//! [`codegen::emit_rust`]. Generation checks the whole file before emitting code.
+//! Inspect Python types with [`types_dump::dump_types`], generate Rust with
+//! [`codegen::emit_rust`] or compile a native binary with [`build::build`].
+//! Generation checks the whole file before emitting code.
 
 mod analysis;
+pub mod build;
 pub mod codegen;
 pub mod db;
 pub mod diagnostics;
