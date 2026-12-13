@@ -1,16 +1,16 @@
 //! Python tuples as immutable shared sequences.
 
-use std::rc::Rc;
+use std::{mem, rc::Rc};
 
 use num_bigint::BigInt;
 
 use crate::{
-    PyInt, Python, Result, RuntimeError, Value,
+    PyInt, Python, Result, RuntimeError, Value, compare,
     value::{self, position, write_sequence},
 };
 
 /// A Python `tuple`. Its elements never change, so cloning it is not observable.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct PyTuple(Rc<[Value]>);
 
 impl PyTuple {
@@ -36,12 +36,40 @@ impl PyTuple {
             .ok_or(RuntimeError::new("IndexError: tuple index out of range"))
     }
 
-    /// Report whether an element equals `value`, as Python's `in` does.
+    /// Report whether an element is `value` or equals it, as Python's `in` does.
     ///
     /// # Errors
-    /// Never fails. The result type matches the other containers.
+    /// Raises `RecursionError` when comparing containers that contain themselves.
     pub fn contains(&self, value: &Value) -> Result<bool> {
-        Ok(self.0.iter().any(|item| item == value))
+        for item in self.0.iter() {
+            if compare::matches(item, value)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Compare with another tuple, as Python's `==` does.
+    ///
+    /// # Errors
+    /// Raises `RecursionError` when comparing tuples that contain themselves.
+    pub fn equals(&self, other: &Self) -> Result<bool> {
+        compare::equal(&self.clone().into(), &other.clone().into())
+    }
+
+    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    // Move the elements out when this is the last handle.
+    pub(crate) fn take_unique(&mut self, out: &mut Vec<Value>) {
+        if let Some(values) = Rc::get_mut(&mut self.0) {
+            out.extend(
+                values
+                    .iter_mut()
+                    .map(|value| mem::replace(value, Value::None)),
+            );
+        }
     }
 
     /// Unpack exactly `N` elements, as a tuple assignment target does.
@@ -73,6 +101,14 @@ impl PyTuple {
         }
         out.push(')');
         Ok(())
+    }
+}
+
+impl Drop for PyTuple {
+    fn drop(&mut self) {
+        let mut values = Vec::new();
+        self.take_unique(&mut values);
+        value::release(values);
     }
 }
 

@@ -10,7 +10,10 @@ use indexmap::IndexMap;
 use num_bigint::BigInt;
 use num_traits::FromPrimitive;
 
-use crate::{PyInt, PyNumber, PyTuple, Result, RuntimeError, Value, value::write_once};
+use crate::{
+    PyInt, PyNumber, PyTuple, Result, RuntimeError, Value, compare,
+    value::{self, write_once},
+};
 
 /// A hashable dict key. Equal keys hash equally across `bool`, `int`,
 /// `float` and `complex`, as in Python.
@@ -85,9 +88,10 @@ impl Hash for Key {
     }
 }
 
+// Keys match by identity or equality, as `CPython`'s dict lookup does.
 impl PartialEq for Key {
     fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0
+        compare::key_equal(&self.0, &other.0)
     }
 }
 
@@ -195,40 +199,74 @@ impl PyDict {
         Ok(out)
     }
 
+    /// Compare with another dict, as Python's `==` does.
+    ///
+    /// # Errors
+    /// Raises `RecursionError` when comparing dicts that contain themselves.
+    pub fn equals(&self, other: &Self) -> Result<bool> {
+        compare::equal(&self.clone().into(), &other.clone().into())
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.borrow().len()
+    }
+
+    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(crate) fn id(&self) -> *const () {
+        Rc::as_ptr(&self.0).cast()
+    }
+
+    // Move the keys and values out when this is the last handle.
+    pub(crate) fn take_unique(&mut self, out: &mut Vec<Value>) {
+        if let Some(entries) = Rc::get_mut(&mut self.0) {
+            for (key, value) in entries.get_mut().drain(..) {
+                out.extend([key.0, value]);
+            }
+        }
+    }
+
+    // Pass entry `index`'s value and the value `other` holds for the same key
+    // to `f`, or return `None` past the last entry.
+    pub(crate) fn with_entry<R>(
+        &self,
+        other: &Self,
+        index: usize,
+        f: impl FnOnce(&Value, Option<&Value>) -> R,
+    ) -> Option<R> {
+        let entries = self.0.borrow();
+        let (key, value) = entries.get_index(index)?;
+        Some(f(value, other.0.borrow().get(key)))
+    }
+
     pub(crate) fn keys(&self) -> Vec<Value> {
         self.0.borrow().keys().map(|key| key.0.clone()).collect()
     }
 
     pub(crate) fn write_repr(&self, out: &mut String, active: &mut Vec<*const ()>) -> Result<()> {
-        write_once(
-            out,
-            active,
-            Rc::as_ptr(&self.0).cast(),
-            "{...}",
-            |out, active| {
-                out.push('{');
-                for (i, (key, value)) in self.0.borrow().iter().enumerate() {
-                    if i > 0 {
-                        out.push_str(", ");
-                    }
-                    key.0.write_repr(out, active)?;
-                    out.push_str(": ");
-                    value.write_repr(out, active)?;
+        write_once(out, active, self.id(), "{...}", |out, active| {
+            out.push('{');
+            for (i, (key, value)) in self.0.borrow().iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
                 }
-                out.push('}');
-                Ok(())
-            },
-        )
+                key.0.write_repr(out, active)?;
+                out.push_str(": ");
+                value.write_repr(out, active)?;
+            }
+            out.push('}');
+            Ok(())
+        })
     }
 }
 
-impl PartialEq for PyDict {
-    fn eq(&self, other: &Self) -> bool {
-        if Rc::ptr_eq(&self.0, &other.0) {
-            return true;
-        }
-        let (a, b) = (self.0.borrow(), other.0.borrow());
-        a.len() == b.len() && a.iter().all(|(key, value)| b.get(key) == Some(value))
+impl Drop for PyDict {
+    fn drop(&mut self) {
+        let mut values = Vec::new();
+        self.take_unique(&mut values);
+        value::release(values);
     }
 }
 

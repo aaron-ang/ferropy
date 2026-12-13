@@ -46,6 +46,7 @@ pub fn emit_rust(path: &SystemPath, python: Option<PythonVersion>) -> Result<Str
         output: String::new(),
         indent: 0,
         loop_depth: 0,
+        folding: false,
     };
     let suite = emitter.reachable(parsed.suite());
     for &stmt in &suite {
@@ -161,6 +162,9 @@ struct Emitter<'db> {
     output: String,
     indent: usize,
     loop_depth: usize,
+    // Set while emitting a constant expression that `CPython` folds, whose
+    // operations create no objects at runtime.
+    folding: bool,
 }
 
 impl Emitter<'_> {

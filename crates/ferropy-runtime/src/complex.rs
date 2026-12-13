@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use crate::{Complex64, Op, Python, Result, RuntimeError, float};
+use crate::{Complex64, Op, Python, Result, RuntimeError, float, identity};
 
 pub(crate) fn display(z: Complex64, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     let component = |value| {
@@ -47,13 +47,17 @@ fn is_nan(z: Complex64) -> bool {
     z.re.is_nan() && z.im.is_nan()
 }
 
-/// Multiply two complex numbers as `python` does.
+/// Multiply two complex numbers as `python` does. The product is a new object.
 #[must_use]
+pub fn multiply(z: Complex64, w: Complex64, python: Python) -> Complex64 {
+    identity::fresh(product(z, w, python))
+}
+
 #[allow(
     clippy::many_single_char_names,
     reason = "mirrors CPython's _Py_c_prod"
 )]
-pub fn multiply(z: Complex64, w: Complex64, python: Python) -> Complex64 {
+fn product(z: Complex64, w: Complex64, python: Python) -> Complex64 {
     let (mut a, mut b, mut c, mut d) = (z.re, z.im, w.re, w.im);
     let (ac, bd, ad, bc) = (a * c, b * d, a * d, b * c);
     let product = Complex64::new(ac - bd, ad + bc);
@@ -158,7 +162,7 @@ pub(crate) fn binary(op: Op, a: Complex64, b: Complex64, python: Python) -> Resu
     match op {
         Op::Add => Ok(a + b),
         Op::Sub => Ok(a - b),
-        Op::Mul => Ok(multiply(a, b, python)),
+        Op::Mul => Ok(product(a, b, python)),
         Op::Div => divide(a, b, python),
         Op::FloorDiv | Op::Mod => Err(RuntimeError::TYPE),
     }

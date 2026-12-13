@@ -47,9 +47,9 @@ fn run() -> rt::Result<()> {
         println!("{} {} {}", v3.to_str()?, p1.to_str()?, p2.to_str()?);
     }
     {
-        let p0 = v0 == PyList::new(vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64)), Value::from(PyInt::from(3i64)), Value::from(PyInt::from(3i64))]);
-        let p1 = PyList::new(vec![Value::from(PyInt::from(1i64))]) == PyList::new(vec![Value::from(1.0f64)]);
-        let p2 = PyTuple::new(vec![Value::from(PyInt::from(1i64)), Value::from(String::from("a"))]) == PyTuple::new(vec![Value::from(PyInt::from(1i64)), Value::from(String::from("a"))]);
+        let p0 = v0.equals(&PyList::new(vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64)), Value::from(PyInt::from(3i64)), Value::from(PyInt::from(3i64))]))?;
+        let p1 = PyList::new(vec![Value::from(PyInt::from(1i64))]).equals(&PyList::new(vec![Value::from(1.0f64)]))?;
+        let p2 = PyTuple::new(vec![Value::from(PyInt::from(1i64)), Value::from(String::from("a"))]).equals(&PyTuple::new(vec![Value::from(PyInt::from(1i64)), Value::from(String::from("a"))]))?;
         println!("{} {} {}", PyNumber::from(p0), PyNumber::from(p1), PyNumber::from(p2));
     }
     {

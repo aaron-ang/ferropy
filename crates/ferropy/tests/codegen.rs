@@ -1148,3 +1148,61 @@ fn self_containing_list_prints_once() {
         "[1, [...]]\n",
     );
 }
+
+#[test]
+fn nan_matches_only_itself_in_containers() {
+    compare(
+        "nan_identity",
+        indoc! {"
+            def folded() -> float:
+                return 1e308 * 10 - 1e308 * 10
+
+            big = 1e308 * 10
+            x = big - big
+            y = big - big
+            print([x] == [x], [x] == [y], x == x, (x, 1) == (x, 1))
+            print(x in [x], x in [y], x in (y, x), x in {x: 1}, y in {x: 1})
+            print({x: 'a'}[x], {x: 1} == {x: 1}, {1: x} == {1: x}, {1: x} == {1: y})
+            print([abs(x)] == [x], [+x] == [x], [-(-x)] == [x])
+            print([folded()] == [folded()], folded() in [1e308 * 10 - 1e308 * 10])
+            items: list[float] = []
+            for _ in range(2):
+                items.append(1e308 * 10 - 1e308 * 10)
+            print(items[0] in [items[1]])
+            z = complex(x, 1.0)
+            print([z] == [z], [z] == [complex(x, 1.0)])
+            inf = 1e308 * 10.0
+            u = inf - inf
+            w = -u
+            print([u] == [u], [u] == [inf - inf], [w] == [w], [-w] == [u])
+            c = complex(inf, inf) * 0j
+            print([c] == [c], [c] == [c + 0j], c in [c], [-c] == [-c])
+        "},
+        indoc! {"
+            True False False True
+            True False True True False
+            a True True False
+            False True False
+            True False
+            True
+            True False
+            True False True False
+            True False True False
+        "},
+    );
+}
+
+#[test]
+fn self_containing_comparison_raises_recursion_error() {
+    compare_error(
+        indoc! {"
+            a: list[object] = [1]
+            a.append(a)
+            b: list[object] = [1]
+            b.append(b)
+            print(a == a, a in [a])
+            print(a == b)
+        "},
+        "RecursionError",
+    );
+}

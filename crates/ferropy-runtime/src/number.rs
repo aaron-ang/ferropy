@@ -1,6 +1,6 @@
 use std::{cmp::Ordering, fmt};
 
-use crate::{Complex64, PyInt, Python, Result, RuntimeError, complex, float};
+use crate::{Complex64, PyInt, Python, Result, RuntimeError, complex, float, identity};
 
 /// A numeric value whose Python kind is only known at runtime.
 #[derive(Debug, Clone)]
@@ -78,14 +78,14 @@ impl PyNumber {
         }
     }
 
-    /// Apply unary minus.
+    /// Apply unary minus, creating a new object as `CPython` does.
     #[must_use]
     pub fn negative(self) -> Self {
         match self {
             Self::Bool(b) => PyInt::from(-i64::from(b)).into(),
             Self::Int(n) => (-n).into(),
-            Self::Float(n) => (-n).into(),
-            Self::Complex(z) => (-z).into(),
+            Self::Float(n) => identity::fresh(-n).into(),
+            Self::Complex(z) => identity::fresh(-z).into(),
         }
     }
 
@@ -124,14 +124,15 @@ impl PyNumber {
         }
     }
 
-    /// Convert a number to a complex value.
+    /// Convert a number to a complex value. A complex argument is returned
+    /// unchanged, as `complex(z) is z` holds in `CPython`.
     ///
     /// # Errors
     /// Raises overflow for oversized integers.
     pub fn complex(&self) -> Result<Complex64> {
         match self {
             Self::Complex(z) => Ok(*z),
-            _ => Ok(Complex64::new(self.float()?, 0.0)),
+            _ => Ok(identity::fresh(Complex64::new(self.float()?, 0.0))),
         }
     }
 
@@ -152,14 +153,15 @@ impl PyNumber {
         } else {
             b.re
         };
-        Ok(Complex64::new(re, im))
+        Ok(identity::fresh(Complex64::new(re, im)))
     }
 
-    /// Real component in its Python numeric kind.
+    /// Real component in its Python numeric kind. A real number is its own
+    /// real part.
     #[must_use]
     pub fn real(self) -> Self {
         match self {
-            Self::Complex(z) => z.re.into(),
+            Self::Complex(z) => identity::fresh(z.re).into(),
             other => other.positive(),
         }
     }
@@ -168,7 +170,7 @@ impl PyNumber {
     #[must_use]
     pub fn imag(self) -> Self {
         match self {
-            Self::Complex(z) => z.im.into(),
+            Self::Complex(z) => identity::fresh(z.im).into(),
             Self::Float(_) => 0.0.into(),
             _ => PyInt::from(0).into(),
         }
@@ -178,12 +180,12 @@ impl PyNumber {
     #[must_use]
     pub fn conjugate(self) -> Self {
         match self {
-            Self::Complex(z) => z.conj().into(),
+            Self::Complex(z) => identity::fresh(z.conj()).into(),
             other => other.positive(),
         }
     }
 
-    /// Absolute value or complex magnitude.
+    /// Absolute value or complex magnitude, as a new object.
     ///
     /// # Errors
     /// Raises overflow for an unrepresentable finite magnitude.
@@ -194,9 +196,9 @@ impl PyNumber {
                 if r.is_infinite() && z.is_finite() {
                     return Err(RuntimeError::OVERFLOW);
                 }
-                Ok(r.into())
+                Ok(identity::fresh(r).into())
             }
-            Self::Float(n) => Ok(n.abs().into()),
+            Self::Float(n) => Ok(identity::fresh(n.abs()).into()),
             other => {
                 let n = other.integer()?;
                 Ok(if n < 0.into() { -n } else { n }.into())
@@ -210,16 +212,21 @@ impl PyNumber {
     /// Rejects complex values, invalid integer conversions and overflow.
     pub fn round(self, digits: Option<PyInt>) -> Result<Self> {
         match self {
-            Self::Float(n) => float::round(n, digits),
+            Self::Float(n) => float::round(n, digits).map(identity::fresh),
             other => Ok(float::round_integer(other.integer()?, digits).into()),
         }
     }
 
-    /// Apply `op` after both operands are evaluated, with `python`'s promotion rules.
+    /// Apply `op` after both operands are evaluated, with `python`'s promotion
+    /// rules. The result is a new object.
     ///
     /// # Errors
     /// Raises zero division, overflow or an invalid operand error.
     pub fn binary(self, op: Op, other: Self, python: Python) -> Result<Self> {
+        self.combine(op, other, python).map(identity::fresh)
+    }
+
+    fn combine(self, op: Op, other: Self, python: Python) -> Result<Self> {
         match (&self, &other) {
             (Self::Complex(a), Self::Complex(b)) => {
                 return Ok(complex::binary(op, *a, *b, python)?.into());

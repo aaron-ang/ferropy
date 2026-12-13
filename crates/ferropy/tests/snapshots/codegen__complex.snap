@@ -29,13 +29,13 @@ fn run() -> rt::Result<()> {
     println!("{}", PyNumber::from(v0).imag().to_str()?);
     println!("{}", PyNumber::from(v0).conjugate().to_str()?);
     println!("{}", PyNumber::from(v0).absolute()?.to_str()?);
-    println!("{}", PyNumber::from(PyInt::from(1i64)).binary(Op::Add, PyNumber::from(Complex64::new(0.0f64, 2.0f64)), PYTHON)?.binary(Op::Mul, PyNumber::from(PyInt::from(3i64)).binary(Op::Sub, PyNumber::from(Complex64::new(0.0f64, 4.0f64)), PYTHON)?, PYTHON)?.to_str()?);
-    println!("{}", PyNumber::from(PyInt::from(1i64)).binary(Op::Add, PyNumber::from(Complex64::new(0.0f64, 2.0f64)), PYTHON)?.binary(Op::Div, PyNumber::from(PyInt::from(3i64)).binary(Op::Sub, PyNumber::from(Complex64::new(0.0f64, 4.0f64)), PYTHON)?, PYTHON)?.to_str()?);
+    println!("{}", rt::constant(PyNumber::from(PyInt::from(1i64)).binary(Op::Add, PyNumber::from(Complex64::new(0.0f64, 2.0f64)), PYTHON)?.binary(Op::Mul, PyNumber::from(PyInt::from(3i64)).binary(Op::Sub, PyNumber::from(Complex64::new(0.0f64, 4.0f64)), PYTHON)?, PYTHON)?, 87).to_str()?);
+    println!("{}", rt::constant(PyNumber::from(PyInt::from(1i64)).binary(Op::Add, PyNumber::from(Complex64::new(0.0f64, 2.0f64)), PYTHON)?.binary(Op::Div, PyNumber::from(PyInt::from(3i64)).binary(Op::Sub, PyNumber::from(Complex64::new(0.0f64, 4.0f64)), PYTHON)?, PYTHON)?, 114).to_str()?);
     println!("{}", PyNumber::from(Complex64::new(0.0f64, 2.0f64) == PyNumber::from(PyInt::from(0i64)).pair(&PyNumber::from(PyInt::from(2i64)))?));
     println!("{}", PyNumber::from(-Complex64::new(0.0f64, 0.0f64)));
     println!("{}", PyNumber::from(PyNumber::from(-0.0f64).pair(&PyNumber::from(-0.0f64))?));
     println!("{}", PyNumber::from(PyNumber::from(1e300f64).pair(&PyNumber::from(1e-6f64))?));
-    println!("{}", PyNumber::from(PyNumber::from(f64::INFINITY).pair(&PyNumber::from(f64::INFINITY - f64::INFINITY))?));
+    println!("{}", PyNumber::from(PyNumber::from(f64::INFINITY).pair(&PyNumber::from(rt::constant(f64::INFINITY - f64::INFINITY, 249)))?));
     Ok(())
 }
 
