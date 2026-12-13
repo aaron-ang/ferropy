@@ -23,9 +23,20 @@ fn run(command: &mut Command) -> String {
 // first one also provides the source snapshot.
 const PYTHONS: [&str; 5] = ["3.12", "3.11", "3.13", "3.14", "3.15"];
 
+// A program's modules by path. The first one is the entry file.
+type Files<'a> = [(&'a str, &'a str)];
+
 fn emit(source: &str, python: &str) -> (TempDir, Output) {
+    emit_program(&[("input.py", source)], python)
+}
+
+fn emit_program(files: &Files, python: &str) -> (TempDir, Output) {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("input.py"), source).unwrap();
+    for (path, source) in files {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, source).unwrap();
+    }
     let output = Command::new(env!("CARGO_BIN_EXE_ferropy"))
         .current_dir(dir.path())
         .args([
@@ -35,7 +46,7 @@ fn emit(source: &str, python: &str) -> (TempDir, Output) {
             "--python-version",
             python,
         ])
-        .arg("input.py")
+        .arg(files[0].0)
         .output()
         .unwrap();
     (dir, output)
@@ -169,6 +180,18 @@ fn compare_versions(snapshot: &str, source: &str, outputs: &[(&str, &str)]) {
     let rust_source = rust.strip_suffix('\n').unwrap_or(&rust);
     let translation = format!("```python\n{python_source}\n```\n\n```rust\n{rust_source}\n```");
     insta::assert_snapshot!(snapshot, translation);
+}
+
+// Return the concise report for a program that ferropy rejects.
+fn reject_program(files: &Files) -> String {
+    let (_dir, output) = emit_program(files, PYTHONS[0]);
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        !output.status.success() && output.stdout.is_empty(),
+        "{files:?}\n{error}"
+    );
+    assert!(!error.contains("internal error"), "{error}");
+    error
 }
 
 fn reject(source: &str, reason: &str) {
@@ -470,7 +493,7 @@ fn rejects_unsupported_code_before_writing_output() {
             print(1)
             import json
         "},
-        "`import` statement is not supported yet",
+        "importing `json` from outside the source root is not supported yet",
     );
     reject(
         indoc! {"
@@ -1401,5 +1424,58 @@ fn unions_cross_function_boundaries() {
             True None False 1 None
             True
         "},
+    );
+}
+
+#[test]
+fn rejects_cycles_and_imports_across_files_in_one_report() {
+    let errors = reject_program(&[
+        (
+            "input.py",
+            indoc! {"
+                import json
+                import a
+                import helper
+            "},
+        ),
+        ("a.py", "import b\n\nX = 1\n"),
+        // The second import of `a` closes the same cycle.
+        (
+            "b.py",
+            indoc! {"
+                from a import X
+                import a
+
+                print(X, a.X)
+            "},
+        ),
+        (
+            "helper.py",
+            indoc! {"
+                import os
+                import input
+
+
+                def f() -> int:
+                    import a
+                    return 1
+            "},
+        ),
+    ]);
+    // Imports of other modules are rejected until the emitter supports them.
+    let lines = errors
+        .lines()
+        .filter(|line| !line.contains("importing another module of the program"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        lines,
+        [
+            "b.py:1:15: error[import-cycle] import cycle (`a` -> `b` -> `a`) is not supported",
+            "helper.py:1:8: error[unsupported-syntax] importing `os` from outside the source root is not supported yet",
+            "helper.py:2:8: error[unsupported-syntax] importing the entry module is not supported",
+            "helper.py:6:12: error[unsupported-syntax] `import` statement inside a function or block is not supported",
+            "input.py:1:8: error[unsupported-syntax] importing `json` from outside the source root is not supported yet",
+        ],
+        "{errors}"
     );
 }

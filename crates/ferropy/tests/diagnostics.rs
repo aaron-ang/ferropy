@@ -81,7 +81,7 @@ fn mixed_reports_each_error_once() {
     assert_eq!(
         errors.lines().collect::<Vec<_>>(),
         [
-            "input.py:1:1: error[unsupported-syntax] `import` statement is not supported yet",
+            "input.py:1:8: error[unsupported-syntax] importing `json` from outside the source root is not supported yet",
             "input.py:4:25: error[unsupported-type] `set[float]` has type set[float]",
             "input.py:11:5: error[missing-annotation] unannotated return for `untyped`",
             "input.py:11:13: error[missing-annotation] unannotated parameter `x`",
@@ -368,7 +368,7 @@ fn cascades_report_their_cause_once() {
         // One report covers an attribute chain.
         (
             "import os.path\nprint(os.path.sep)\n",
-            &["input.py:1:1:", "input.py:2:7:"],
+            &["input.py:1:8:", "input.py:2:7:"],
         ),
         // ty's error at an iterable covers the loop targets.
         (
@@ -472,7 +472,7 @@ fn statement_reports_cover_their_headers() {
     "});
     assert_eq!(
         positions(&errors),
-        ["input.py:1:1:", "input.py:5:5:", "input.py:9:7:"],
+        ["input.py:1:8:", "input.py:5:5:", "input.py:9:7:"],
         "{errors}"
     );
 }

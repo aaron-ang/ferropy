@@ -45,7 +45,7 @@ impl fmt::Display for Rejection {
 
 impl Error for Rejection {}
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Report(Vec<Diagnostic>);
 
 pub(crate) fn position(db: &dyn SourceDb, file: File, offset: TextSize) -> String {
@@ -57,6 +57,21 @@ pub(crate) fn position(db: &dyn SourceDb, file: File, offset: TextSize) -> Strin
 impl Report {
     pub(crate) fn from_ty(model: &SemanticModel) -> Self {
         Self(model.db().check_file(model.file()))
+    }
+
+    // Collect ty's diagnostics for every module of a program.
+    pub(crate) fn from_ty_all<'m, 'db: 'm>(
+        models: impl IntoIterator<Item = &'m SemanticModel<'db>>,
+    ) -> Self {
+        let mut report = Self(Vec::new());
+        for model in models {
+            report.extend(Self::from_ty(model));
+        }
+        report
+    }
+
+    pub(crate) fn extend(&mut self, other: Self) {
+        self.0.extend(other.0);
     }
 
     // The ranges errors point at in `file`.
@@ -98,7 +113,8 @@ impl Report {
         }
     }
 
-    // Sort by file and position, independent of the order checks ran in.
+    // Sort by the printed path, then by position, independent of the order
+    // checks ran in.
     // Ranges include the end offset, so nested expressions starting at the
     // same position survive deduplication.
     pub(crate) fn render(
@@ -118,7 +134,7 @@ impl Report {
             let span = diagnostic.primary_span();
             (
                 span.as_ref().map(|span| match span.file() {
-                    UnifiedFile::Ty(file) => resolver.path(*file).to_owned(),
+                    UnifiedFile::Ty(file) => resolver.relative(*file),
                     UnifiedFile::Ruff(file) => file.name().to_owned(),
                 }),
                 span.as_ref()
@@ -147,6 +163,17 @@ struct Resolver<'a> {
     file: File,
     path: &'a str,
     cwd: PathBuf,
+}
+
+impl Resolver<'_> {
+    // The path as the renderer prints it.
+    fn relative(&self, file: File) -> String {
+        let path = Path::new(self.path(file));
+        path.strip_prefix(&self.cwd)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .into_owned()
+    }
 }
 
 impl FileResolver for Resolver<'_> {

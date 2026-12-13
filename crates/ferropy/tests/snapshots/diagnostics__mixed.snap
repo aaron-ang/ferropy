@@ -2,7 +2,7 @@
 source: tests/diagnostics.rs
 expression: errors
 ---
-input.py:1:1: error[unsupported-syntax] `import` statement is not supported yet
+input.py:1:8: error[unsupported-syntax] importing `json` from outside the source root is not supported yet
 input.py:4:25: error[unsupported-type] `set[float]` has type set[float]
 input.py:11:5: error[missing-annotation] unannotated return for `untyped`
 input.py:11:13: error[missing-annotation] unannotated parameter `x`

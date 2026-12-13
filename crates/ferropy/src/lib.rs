@@ -5,6 +5,7 @@ mod analysis;
 pub mod codegen;
 pub mod db;
 pub mod diagnostics;
+mod program;
 mod python_version;
 pub mod rust_type;
 mod syntax;
