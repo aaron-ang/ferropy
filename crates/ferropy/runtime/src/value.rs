@@ -138,7 +138,7 @@ impl Value {
             Self::Int(n) => Some(PyNumber::Int(n.clone())),
             Self::Float(f) => Some(PyNumber::Float(*f)),
             Self::Complex(z) => Some(PyNumber::Complex(*z)),
-            _ => None,
+            Self::None | Self::Str(_) | Self::List(_) | Self::Dict(_) | Self::Tuple(_) => None,
         }
     }
 
@@ -147,7 +147,16 @@ impl Value {
     /// # Errors
     /// Raises a type error for any other kind.
     pub fn number(self) -> Result<PyNumber> {
-        self.as_number().ok_or_else(|| self.mismatch("a number"))
+        match self {
+            Self::Bool(b) => Ok(PyNumber::Bool(b)),
+            Self::Int(n) => Ok(PyNumber::Int(n)),
+            Self::Float(f) => Ok(PyNumber::Float(f)),
+            Self::Complex(z) => Ok(PyNumber::Complex(z)),
+            other
+            @ (Self::None | Self::Str(_) | Self::List(_) | Self::Dict(_) | Self::Tuple(_)) => {
+                Err(other.mismatch("a number"))
+            }
+        }
     }
 
     unbox!(

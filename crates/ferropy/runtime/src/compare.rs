@@ -31,6 +31,7 @@ fn scalar_equal(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::None, Value::None) => true,
         (Value::Str(x), Value::Str(y)) => x == y,
+        (Value::Int(x), Value::Int(y)) => x == y,
         _ => match (a.as_number(), b.as_number()) {
             (Some(x), Some(y)) => x == y,
             _ => false,

@@ -11,7 +11,7 @@ use num_bigint::BigInt;
 use num_traits::FromPrimitive;
 
 use crate::{
-    PyInt, PyNumber, PyTuple, Result, RuntimeError, Value, compare,
+    PyInt, PyTuple, Result, RuntimeError, Value, compare,
     value::{self, write_once},
 };
 
@@ -39,24 +39,12 @@ fn check_hashable(value: &Value) -> Result<()> {
 }
 
 // An integral number hashes as the equal integer. Other values hash their bits.
-fn hash_number<H: Hasher>(number: &PyNumber, state: &mut H) {
-    let real = |f: f64, state: &mut H| {
-        if f.is_finite() && f.fract() == 0.0 {
-            let n = BigInt::from_f64(f).expect("finite integral floats convert exactly");
-            PyInt::from(n).hash(state);
-        } else {
-            f.to_bits().hash(state);
-        }
-    };
-    match number {
-        PyNumber::Bool(b) => PyInt::from(i64::from(*b)).hash(state),
-        PyNumber::Int(n) => n.hash(state),
-        PyNumber::Float(f) => real(*f, state),
-        PyNumber::Complex(z) if z.im == 0.0 => real(z.re, state),
-        PyNumber::Complex(z) => {
-            z.re.to_bits().hash(state);
-            z.im.to_bits().hash(state);
-        }
+fn hash_real<H: Hasher>(f: f64, state: &mut H) {
+    if f.is_finite() && f.fract() == 0.0 {
+        let n = BigInt::from_f64(f).expect("finite integral floats convert exactly");
+        PyInt::from(n).hash(state);
+    } else {
+        f.to_bits().hash(state);
     }
 }
 
@@ -75,8 +63,17 @@ fn hash_value<H: Hasher>(value: &Value, state: &mut H) {
         }
         number => {
             3_u8.hash(state);
-            if let Some(number) = number.as_number() {
-                hash_number(&number, state);
+            match number {
+                Value::Bool(b) => PyInt::from(i64::from(*b)).hash(state),
+                Value::Int(n) => n.hash(state),
+                Value::Float(f) => hash_real(*f, state),
+                Value::Complex(z) if z.im == 0.0 => hash_real(z.re, state),
+                Value::Complex(z) => {
+                    z.re.to_bits().hash(state);
+                    z.im.to_bits().hash(state);
+                }
+                // Lists and dicts are unhashable, so they never become keys.
+                _ => {}
             }
         }
     }
