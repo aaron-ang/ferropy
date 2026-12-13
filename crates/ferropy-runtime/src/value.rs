@@ -7,6 +7,27 @@ use crate::{
     strings,
 };
 
+/// A builtin class that `isinstance` can test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    /// `bool`.
+    Bool,
+    /// `int`, which `bool` subclasses.
+    Int,
+    /// `float`.
+    Float,
+    /// `complex`.
+    Complex,
+    /// `str`.
+    Str,
+    /// `list`.
+    List,
+    /// `dict`.
+    Dict,
+    /// `tuple`.
+    Tuple,
+}
+
 /// A Python value whose kind is checked when it leaves a container.
 #[derive(Debug, Clone)]
 pub enum Value {
@@ -51,6 +72,12 @@ conversion!(PyTuple, Tuple);
 impl From<()> for Value {
     fn from((): ()) -> Self {
         Self::None
+    }
+}
+
+impl<T: Into<Value>> From<Option<T>> for Value {
+    fn from(value: Option<T>) -> Self {
+        value.map_or(Self::None, Into::into)
     }
 }
 
@@ -158,6 +185,56 @@ impl Value {
         "tuple",
         Tuple
     );
+
+    /// Unbox a value that may be `None`, unboxing anything else with `unbox`.
+    ///
+    /// # Errors
+    /// Raises the type error that `unbox` raises.
+    pub fn optional<T>(self, unbox: impl FnOnce(Self) -> Result<T>) -> Result<Option<T>> {
+        match self {
+            Self::None => Ok(None),
+            other => unbox(other).map(Some),
+        }
+    }
+
+    /// Report whether the value is `None`, as `value is None` does.
+    #[must_use]
+    pub fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    /// Test truthiness as Python's `bool` does: `None`, zero and empty
+    /// containers are false.
+    #[must_use]
+    pub fn truth(&self) -> bool {
+        match self {
+            Self::None => false,
+            Self::Str(s) => !s.is_empty(),
+            Self::List(list) => list.len() > 0,
+            Self::Dict(dict) => dict.len() > 0,
+            Self::Tuple(tuple) => !tuple.values().is_empty(),
+            number => number.as_number().is_some_and(|number| number.truth()),
+        }
+    }
+
+    /// Report whether the value is an instance of any of `classes`, as
+    /// `isinstance` does. A `bool` is also an `int`.
+    #[must_use]
+    pub fn is_instance(&self, classes: &[Class]) -> bool {
+        classes.iter().any(|class| {
+            matches!(
+                (class, self),
+                (Class::Bool | Class::Int, Self::Bool(_))
+                    | (Class::Int, Self::Int(_))
+                    | (Class::Float, Self::Float(_))
+                    | (Class::Complex, Self::Complex(_))
+                    | (Class::Str, Self::Str(_))
+                    | (Class::List, Self::List(_))
+                    | (Class::Dict, Self::Dict(_))
+                    | (Class::Tuple, Self::Tuple(_))
+            )
+        })
+    }
 
     /// Unbox `None`.
     ///

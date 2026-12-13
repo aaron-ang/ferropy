@@ -105,3 +105,16 @@ fn unreachable_code_is_never_bool() {
     .unwrap();
     assert_eq!(find(&found, "x + 1").rust_type, "Err(NotMapped(\"Never\"))");
 }
+
+#[test]
+fn unions_join_their_members() {
+    let found =
+        types_dump::dump_types(&common::fixture("unions.py"), Some(PythonVersion::PY312)).unwrap();
+    for (expr, ty) in [
+        ("find([1, 2], 2)", "Option<PyInt>"),
+        ("r + 1", "PyInt"),
+        ("mixed(True)", "Value"),
+    ] {
+        assert_eq!(find(&found, expr).rust_type, ty, "{expr}");
+    }
+}

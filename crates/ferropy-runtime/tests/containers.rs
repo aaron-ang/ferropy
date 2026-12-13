@@ -355,3 +355,37 @@ fn list_iteration_observes_mutation() {
     let items = tuple.into_iter().map(|v| v.to_str().unwrap());
     assert_eq!(items.collect::<Vec<_>>(), ["4", "5"]);
 }
+
+#[test]
+fn optional_values_box_unbox_and_test() {
+    let missing: Option<PyInt> = None;
+    assert!(Value::from(missing).is_none());
+    let present = Value::from(Some(PyInt::from(0)));
+    assert_eq!(present.repr().unwrap(), "0");
+    assert!(!present.truth());
+    let unboxed = present.clone().optional(Value::number).unwrap();
+    assert!(unboxed.is_some());
+    assert!(Value::None.optional(Value::number).unwrap().is_none());
+    let error = Value::Str("a".into()).optional(Value::number).unwrap_err();
+    assert_eq!(class(&error), "TypeError");
+    for (value, truth) in [
+        (Value::None, false),
+        (Value::Str(String::new()), false),
+        (Value::Str("a".into()), true),
+        (Value::List(PyList::default()), false),
+        (Value::Tuple(PyTuple::new(vec![int(0)])), true),
+        (Value::Float(-0.0), false),
+    ] {
+        assert_eq!(value.truth(), truth, "{}", value.repr().unwrap());
+    }
+}
+
+#[test]
+fn isinstance_follows_the_class_hierarchy() {
+    use ferropy_runtime::Class;
+    assert!(Value::Bool(true).is_instance(&[Class::Int]));
+    assert!(!int(1).is_instance(&[Class::Bool]));
+    assert!(!int(1).is_instance(&[Class::Float]));
+    assert!(Value::Str("a".into()).is_instance(&[Class::Int, Class::Str]));
+    assert!(!Value::None.is_instance(&[Class::Int, Class::Str]));
+}

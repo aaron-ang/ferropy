@@ -1,6 +1,6 @@
 //! Emit statements and track which names are bound across branches.
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use ruff_python_ast::{Expr, ExprSubscript, Stmt, StmtAssign, StmtAugAssign, StmtIf};
 use ruff_text_size::Ranged;
 
@@ -41,7 +41,7 @@ impl Emitter<'_> {
     }
 
     fn condition(&mut self, expr: &Expr) -> Result<String> {
-        let test = self.expected(expr, RustType::Bool)?;
+        let test = self.truth(expr)?;
         Ok(ungroup(&test).to_owned())
     }
 
@@ -111,6 +111,14 @@ impl Emitter<'_> {
                 self.line(&format!("{keyword};"));
             }
             Stmt::Pass(_) => {}
+            // Importing `typing` has no effect a program can observe.
+            Stmt::ImportFrom(import)
+                if import.level == 0
+                    && import
+                        .module
+                        .as_ref()
+                        .is_some_and(|m| m.as_str() == "typing") => {}
+            Stmt::Import(import) if import.names.iter().all(|a| a.name.as_str() == "typing") => {}
             Stmt::For(stmt) => self.for_loop(stmt)?,
             Stmt::While(stmt) => {
                 if !stmt.orelse.is_empty() {
@@ -134,18 +142,21 @@ impl Emitter<'_> {
                         self.location(stmt.start())
                     )
                 };
-                self.ty(&assign.annotation)?;
+                self.ty(assign.annotation.as_ref())?;
                 let (value, ty) = self.expr(value)?;
                 self.assign(name, &value, ty)?;
             }
             Stmt::Return(ret) => {
                 let value = match (&ret.value, self.returns) {
                     (Some(expr), Some(ty)) => self.expected(expr, ty)?,
-                    (None, Some(RustType::None)) => "()".into(),
-                    _ => bail!(
-                        "{}: expected a function return value",
-                        self.location(stmt.start())
-                    ),
+                    (None, Some(ty)) => expr::convert(("()".into(), RustType::None), ty)
+                        .ok_or_else(|| {
+                            anyhow!(
+                                "{}: expected a function return value",
+                                self.location(stmt.start())
+                            )
+                        })?,
+                    (_, None) => bail!("{}: return outside function", self.location(stmt.start())),
                 };
                 self.line(&format!("return Ok({value});"));
             }
@@ -153,7 +164,7 @@ impl Emitter<'_> {
                 if !call.arguments.keywords.is_empty() {
                     bail!("{}: keyword arguments", self.location(stmt.start()))
                 }
-                if analysis::builtin(&self.model, call, "print") {
+                if analysis::builtin(&self.model, &call.func, "print") {
                     self.print(&call.arguments.args)?;
                 } else {
                     let (value, _) = self.expr(&s.value)?;
@@ -210,6 +221,9 @@ impl Emitter<'_> {
                 let (code, ty) = self.expr(arg)?;
                 temporaries.push(format!("let p{i} = {};", ungroup(&code)));
                 (format!("p{i}"), ty)
+            } else if matches!(self.ty(arg)?, RustType::Optional(_)) {
+                // Boxing an optional local takes ownership, so read a copy.
+                self.expr(arg)?
             } else {
                 self.borrowed(arg)?
             };
@@ -222,8 +236,11 @@ impl Emitter<'_> {
                 | RustType::Number
                 | RustType::List
                 | RustType::Dict
-                | RustType::Tuple => format!("{value}.to_str()?"),
-                RustType::None => format!("{}.to_str()?", expr::boxed((value, ty))),
+                | RustType::Tuple
+                | RustType::Value => format!("{value}.to_str()?"),
+                RustType::None | RustType::Optional(_) => {
+                    format!("{}.to_str()?", expr::boxed((value, ty)))
+                }
                 RustType::String => value,
             });
         }
@@ -363,7 +380,10 @@ impl Emitter<'_> {
         self.indent += 1;
         self.line(&format!("let target = {container};"));
         self.line(&format!("let key = {};", ungroup(&key)));
-        let left = expr::unbox(&format!("target.get({read})?"), self.ty(&assign.target)?);
+        let left = expr::unbox(
+            &format!("target.get({read})?"),
+            self.ty(assign.target.as_ref())?,
+        );
         let right = self.expr(&assign.value)?;
         let value = self.binary(&assign.target, left, assign.op, right)?;
         self.line(&format!("let value = {};", expr::boxed(value)));

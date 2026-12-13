@@ -2,7 +2,7 @@
 
 use ruff_db::{parsed::ParsedModuleRef, source, system::SystemPath};
 use ruff_python_ast::{
-    AnyParameterRef, Comprehension, Expr, Stmt,
+    AnyParameterRef, CmpOp, Comprehension, Expr, Stmt, UnaryOp,
     visitor::{self, Visitor},
 };
 use ruff_text_size::Ranged;
@@ -50,12 +50,13 @@ struct Validator<'a, 'db> {
 impl Validator<'_, '_> {
     fn visit_iteration(&mut self, iter: &Expr, target: &Expr) {
         if let Expr::Call(call) = iter
-            && analysis::builtin(self.model, call, "range")
+            && analysis::builtin(self.model, &call.func, "range")
         {
             self.visit_arguments(&call.arguments);
         } else if let Some(dict) = self.dict_view(iter) {
             self.visit_expr(dict);
         } else {
+            self.check_union(iter);
             self.visit_expr(iter);
         }
         self.visit_expr(target);
@@ -93,12 +94,83 @@ impl Validator<'_, '_> {
                 }
             },
         };
+        self.add(expr, code, &reason);
+    }
+
+    // Report `expr`, quoting its source on one line.
+    fn add(&mut self, expr: &Expr, code: &str, reason: &str) {
         let text = &self.source[expr.range()];
         let message = format!("`{text}` {reason}")
             .replace('\n', "\\n")
             .replace('\r', "\\r");
         self.report
             .add(self.model, self.path, expr.range(), code, message);
+    }
+
+    // A union value is stored as an `Option` or a tagged `Value`, which
+    // arithmetic, ordering, indexing, methods and iteration do not accept.
+    // ty narrows a union before most such uses, so this reports the rest.
+    fn check_union(&mut self, expr: &Expr) {
+        let db = self.model.db();
+        let Some(ty) = expr.inferred_type(self.model) else {
+            return;
+        };
+        if !matches!(
+            rust_type::to_rust_type(db, &self.environment, ty),
+            Ok(RustType::Optional(_) | RustType::Value)
+        ) {
+            return;
+        }
+        let reason = format!(
+            "has union type {} where it needs one type",
+            ty.display(db, &self.environment)
+        );
+        self.add(expr, "unsupported-union", &reason);
+    }
+
+    // Report union operands of operations that need one type.
+    fn check_operands(&mut self, expr: &Expr) {
+        match expr {
+            Expr::BinOp(binary) => {
+                self.check_union(&binary.left);
+                self.check_union(&binary.right);
+            }
+            Expr::UnaryOp(unary) if matches!(unary.op, UnaryOp::UAdd | UnaryOp::USub) => {
+                self.check_union(&unary.operand);
+            }
+            Expr::Compare(compare)
+                if compare
+                    .ops
+                    .iter()
+                    .any(|op| matches!(op, CmpOp::Lt | CmpOp::LtE | CmpOp::Gt | CmpOp::GtE)) =>
+            {
+                for operand in &compare.operands {
+                    self.check_union(operand);
+                }
+            }
+            Expr::Compare(compare)
+                if compare
+                    .ops
+                    .iter()
+                    .any(|op| matches!(op, CmpOp::In | CmpOp::NotIn)) =>
+            {
+                for haystack in &compare.operands[1..] {
+                    self.check_union(haystack);
+                }
+            }
+            Expr::Subscript(subscript) => self.check_union(&subscript.value),
+            Expr::Attribute(attribute) => self.check_union(&attribute.value),
+            Expr::Call(call)
+                if ["len", "abs", "round", "complex"]
+                    .iter()
+                    .any(|name| analysis::builtin(self.model, &call.func, name)) =>
+            {
+                for arg in &call.arguments.args {
+                    self.check_union(arg);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -133,7 +205,7 @@ impl<'ast> Visitor<'ast> for Validator<'_, '_> {
             // Only discard the result type in these two statement contexts.
             Stmt::Expr(s)
                 if let Expr::Call(call) = s.value.as_ref()
-                    && analysis::builtin(self.model, call, "print") =>
+                    && analysis::builtin(self.model, &call.func, "print") =>
             {
                 self.visit_arguments(&call.arguments);
                 return;
@@ -174,6 +246,28 @@ impl<'ast> Visitor<'ast> for Validator<'_, '_> {
             return;
         }
         self.check_type(expr);
+        self.check_operands(expr);
+        // The emitter resolves the classes an `isinstance` call names.
+        if let Expr::Call(call) = expr
+            && analysis::builtin(self.model, &call.func, "isinstance")
+            && let [value, classes] = call.arguments.args.as_ref()
+        {
+            self.visit_expr(value);
+            let names = match classes {
+                Expr::Tuple(tuple) => tuple.elts.iter().collect(),
+                _ => vec![classes],
+            };
+            for name in names {
+                if analysis::builtin_class(self.model, name).is_none() {
+                    self.add(
+                        name,
+                        "unsupported-class",
+                        "is not a builtin class that isinstance supports",
+                    );
+                }
+            }
+            return;
+        }
         if let Expr::Call(call) = expr {
             // Direct callee names and module qualifiers don't need scalar mappings.
             match call.func.as_ref() {

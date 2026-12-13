@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result, anyhow};
 use ruff_db::{parsed, system::SystemPath};
-use ruff_python_ast::{Expr, PythonVersion, Stmt};
+use ruff_python_ast::{PythonVersion, Stmt};
 use ruff_text_size::{Ranged, TextSize};
 use ty_python_semantic::{Db as _, HasType, SemanticModel};
 
@@ -41,7 +41,8 @@ pub fn emit_rust(path: &SystemPath, python: Option<PythonVersion>) -> Result<Str
         functions: HashMap::new(),
         returns: None,
         locals: HashMap::new(),
-        widened: HashSet::new(),
+        widened: HashMap::new(),
+        retry: false,
         bound: HashSet::new(),
         output: String::new(),
         indent: 0,
@@ -148,6 +149,7 @@ fn identifiers(code: &str) -> HashSet<&str> {
 struct Signature {
     id: String,
     params: Vec<RustType>,
+    defaults: Vec<Option<String>>,
     returns: RustType,
 }
 
@@ -157,7 +159,8 @@ struct Emitter<'db> {
     functions: HashMap<String, Signature>,
     returns: Option<RustType>,
     locals: HashMap<String, Local>,
-    widened: HashSet<String>,
+    widened: HashMap<String, RustType>,
+    retry: bool,
     bound: HashSet<String>,
     output: String,
     indent: usize,
@@ -179,11 +182,11 @@ impl Emitter<'_> {
         self.output.push('\n');
     }
 
-    fn ty(&self, expr: &Expr) -> Result<RustType> {
-        let ty = expr
+    fn ty(&self, node: &(impl HasType + Ranged)) -> Result<RustType> {
+        let ty = node
             .inferred_type(&self.model)
-            .ok_or_else(|| anyhow!("{}: missing type", self.location(expr.start())))?;
+            .ok_or_else(|| anyhow!("{}: missing type", self.location(node.start())))?;
         rust_type::to_rust_type(self.model.db(), &self.model.program_environment(), ty)
-            .with_context(|| self.location(expr.start()))
+            .with_context(|| self.location(node.start()))
     }
 }

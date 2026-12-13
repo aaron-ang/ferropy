@@ -25,4 +25,4 @@ pub use number::{Op, PyNumber};
 pub use python::Python;
 pub use range::{Range, range};
 pub use tuple::{PyTuple, TupleIter};
-pub use value::Value;
+pub use value::{Class, Value};

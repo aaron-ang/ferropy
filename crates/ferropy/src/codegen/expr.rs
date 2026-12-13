@@ -1,4 +1,4 @@
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use ruff_python_ast::{
     BoolOp, CmpOp, Expr, ExprAttribute, ExprCall, ExprCompare, ExprDict, ExprSubscript, Int,
     Number, Operator, UnaryOp,
@@ -9,9 +9,9 @@ use super::{Emitter, stmt};
 use crate::analysis;
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, F64, List, Tuple};
 
-type Value = (String, RustType);
+type Typed = (String, RustType);
 
-fn number((code, ty): Value) -> String {
+fn number((code, ty): Typed) -> String {
     if ty == RustType::Number {
         code
     } else {
@@ -20,33 +20,84 @@ fn number((code, ty): Value) -> String {
 }
 
 // Box a typed value for storage in a container.
-pub(super) fn boxed((code, ty): Value) -> String {
-    if ty == RustType::None && code == "()" {
-        "Value::None".into()
-    } else {
-        format!("Value::from({})", stmt::ungroup(&code))
+pub(super) fn boxed((code, ty): Typed) -> String {
+    match ty {
+        RustType::Value => code,
+        RustType::None if code == "()" => "Value::None".into(),
+        _ => format!("Value::from({})", stmt::ungroup(&code)),
     }
 }
 
-// Unbox a container element to the type ty reports for the expression that
-// reads it. ty keeps a narrowed item type even after a call or an alias
-// mutates the container, so every number, including a `bool`, stays tagged.
-pub(super) fn unbox(code: &str, ty: RustType) -> Value {
-    let ty = if ty.is_numeric() {
-        RustType::Number
+// Unbox a tagged value to the type ty reports for the expression that reads
+// it. ty keeps a narrowed item type even after a call or an alias mutates the
+// container, so the accessors check it, and every number, including a
+// `bool`, stays tagged.
+pub(super) fn unbox(code: &str, ty: RustType) -> Typed {
+    // Name the accessor for one representation.
+    let accessor = |ty: RustType| match ty {
+        Bool | RustType::Int | F64 | Complex | RustType::Number => ("number", RustType::Number),
+        RustType::String => ("string", ty),
+        List => ("list", ty),
+        Dict => ("dict", ty),
+        Tuple => ("tuple", ty),
+        RustType::None => ("unit", ty),
+        RustType::Optional(_) | RustType::Value => unreachable!("unions have no accessor"),
+    };
+    match ty {
+        RustType::Value => (code.to_owned(), ty),
+        RustType::Optional(inner) => {
+            let (method, inner) = accessor(*inner);
+            (
+                format!("{code}.optional(Value::{method})?"),
+                inner.optional(),
+            )
+        }
+        _ => {
+            let (method, ty) = accessor(ty);
+            (format!("{code}.{method}()?"), ty)
+        }
+    }
+}
+
+// Convert a value to a representation that holds it, or return `None` when
+// the emitter has no conversion.
+pub(super) fn convert((code, ty): Typed, target: RustType) -> Option<String> {
+    Some(match (ty, target) {
+        _ if ty == target => code,
+        (_, RustType::Number) if ty.is_numeric() => number((code, ty)),
+        (Bool | RustType::Number, RustType::Int) => {
+            format!("{}.integer()?", number((code, ty)))
+        }
+        // A tagged number that ty proves is a `bool`.
+        (RustType::Number, Bool) => format!("{code}.truth()"),
+        (_, RustType::Value) => boxed((code, ty)),
+        (RustType::Value, _) => {
+            let unboxed = unbox(&code, target);
+            convert(unboxed, target)?
+        }
+        (RustType::None, RustType::Optional(_)) => discard(&code, "None"),
+        (RustType::Optional(inner), RustType::Optional(RustType::Number)) if inner.is_numeric() => {
+            format!("{code}.map(PyNumber::from)")
+        }
+        // An unboxed optional `bool` stays tagged until ty's type needs it.
+        (RustType::Optional(RustType::Number), RustType::Optional(Bool)) => {
+            format!("{code}.map(|v| v.truth())")
+        }
+        (RustType::Optional(_), _) => return None,
+        (_, RustType::Optional(inner)) => {
+            format!("Some({})", stmt::ungroup(&convert((code, ty), *inner)?))
+        }
+        _ => return None,
+    })
+}
+
+// Evaluate `code` for its side effects, then produce `value`.
+fn discard(code: &str, value: &str) -> String {
+    if code == "()" {
+        value.to_owned()
     } else {
-        ty
-    };
-    let method = match ty {
-        RustType::Number => "number",
-        RustType::String => "string",
-        List => "list",
-        Dict => "dict",
-        Tuple => "tuple",
-        RustType::None => "unit",
-        Bool | RustType::Int | F64 | Complex => unreachable!("numbers stay tagged"),
-    };
-    (format!("{code}.{method}()?"), ty)
+        format!("{{ {code}; {value} }}")
+    }
 }
 
 // Report whether `CPython` folds `expr` into a constant at compile time.
@@ -79,7 +130,7 @@ fn may_be_nan(expr: &Expr) -> bool {
     }
 }
 
-fn literal(number: &Number) -> Value {
+fn literal(number: &Number) -> Typed {
     match number {
         Number::Int(i) => (
             i.as_i64().map_or_else(
@@ -110,20 +161,41 @@ impl Emitter<'_> {
             return Ok("unreachable!()".into());
         }
         let (value, ty) = self.expr(expr)?;
-        match (ty, target) {
-            _ if ty == target => Ok(value),
-            (_, RustType::Number) if ty.is_numeric() => Ok(number((value, ty))),
-            (Bool | RustType::Number, RustType::Int) => {
-                Ok(format!("{}.integer()?", number((value, ty))))
-            }
-            // A tagged number in a condition follows Python truthiness.
-            (RustType::Number, Bool) => Ok(format!("{value}.truth()")),
-            _ => bail!(
-                "{}: expected {}, got {}",
-                self.location(expr.start()),
-                target.as_rust(),
-                ty.as_rust()
-            ),
+        convert((value, ty), target).ok_or_else(|| {
+            anyhow!(
+                "{}: expected {target}, got {ty}",
+                self.location(expr.start())
+            )
+        })
+    }
+
+    // Test a value with Python truthiness.
+    pub(super) fn truth(&mut self, expr: &Expr) -> Result<String> {
+        if analysis::unreachable(&self.model, expr.range()) {
+            return Ok("unreachable!()".into());
+        }
+        if self.ty(expr)? == RustType::Value {
+            return Ok(format!("{}.truth()", self.borrowed(expr)?.0));
+        }
+        let (code, ty) = self.expr(expr)?;
+        Ok(match ty {
+            Bool => code,
+            _ if ty.is_numeric() => format!("{}.truth()", number((code, ty))),
+            _ => format!("{}.truth()", boxed((code, ty))),
+        })
+    }
+
+    // Produce a tagged value for a runtime test, borrowing a tagged local.
+    fn tagged(&mut self, expr: &Expr) -> Result<String> {
+        if let Expr::Name(name) = expr
+            && let Some((place, RustType::Value)) = self.stored(name)
+        {
+            return Ok(place);
+        }
+        if self.ty(expr)? == RustType::Value {
+            Ok(self.borrowed(expr)?.0)
+        } else {
+            self.boxed(expr)
         }
     }
 
@@ -133,9 +205,9 @@ impl Emitter<'_> {
 
     // Formatting and string helpers borrow their inputs, so local names can
     // be used directly even for non-Copy values.
-    pub(super) fn borrowed(&mut self, expr: &Expr) -> Result<Value> {
+    pub(super) fn borrowed(&mut self, expr: &Expr) -> Result<Typed> {
         if let Expr::Name(name) = expr {
-            self.read_local(name)
+            self.read(name, false)
         } else {
             self.expr(expr)
         }
@@ -156,7 +228,7 @@ impl Emitter<'_> {
     // An index borrows an int local instead of cloning it.
     fn index(&mut self, expr: &Expr) -> Result<String> {
         if let Expr::Name(name) = expr {
-            let (value, ty) = self.read_local(name)?;
+            let (value, ty) = self.read(name, false)?;
             if ty == RustType::Int {
                 return Ok(format!("&{value}"));
             }
@@ -176,13 +248,13 @@ impl Emitter<'_> {
             _ => bail!(
                 "{}: unsupported subscript of {}",
                 self.location(sub.start()),
-                ty.as_rust()
+                ty
             ),
         };
         Ok((container, ty, key))
     }
 
-    pub(super) fn expr(&mut self, expr: &Expr) -> Result<Value> {
+    pub(super) fn expr(&mut self, expr: &Expr) -> Result<Typed> {
         if !self.folding && matches!(expr, Expr::UnaryOp(_) | Expr::BinOp(_)) && folds(expr) {
             return self.constant(expr);
         }
@@ -195,15 +267,8 @@ impl Emitter<'_> {
             Expr::List(list) => format!("PyList::new(vec![{}])", self.elements(&list.elts)?),
             Expr::Tuple(tuple) => format!("PyTuple::new(vec![{}])", self.elements(&tuple.elts)?),
             Expr::Dict(dict) => self.dict(dict)?,
-            Expr::Name(name) => {
-                let (value, ty) = self.read_local(name)?;
-                // Cloning a list or dict handle aliases it, as Python binding does.
-                let code = match ty {
-                    Bool | F64 | Complex | RustType::None => value,
-                    _ => format!("{value}.clone()"),
-                };
-                return Ok((code, ty));
-            }
+            // Cloning a list or dict handle aliases it, as Python binding does.
+            Expr::Name(name) => return self.read(name, true),
             Expr::Call(call) => return self.call(call, inferred),
             Expr::Attribute(attr) if matches!(attr.attr.as_str(), "real" | "imag") => {
                 let value = self.numeric(&attr.value)?;
@@ -220,14 +285,15 @@ impl Emitter<'_> {
                     unbox(&format!("{container}.get({key})?"), inferred)
                 });
             }
+            Expr::UnaryOp(unary) if unary.op == UnaryOp::Not => {
+                format!("(!{})", self.truth(&unary.operand)?)
+            }
             Expr::UnaryOp(unary) => {
                 if let Some(value) = signed_literal(expr) {
                     return Ok((format!("PyInt::from({value}i64)"), RustType::Int));
                 }
                 let (value, ty) = self.expr(&unary.operand)?;
                 return Ok(match (unary.op, ty) {
-                    (UnaryOp::Not, Bool) => (format!("(!{value})"), Bool),
-                    (UnaryOp::Not, RustType::Number) => (format!("(!{value}.truth())"), Bool),
                     (UnaryOp::UAdd, RustType::Int | F64 | Complex) => (value, ty),
                     (UnaryOp::USub, RustType::Int) => (format!("(-{value})"), ty),
                     (UnaryOp::USub, F64 | Complex) => (self.fresh(&format!("-{value}")), ty),
@@ -263,7 +329,7 @@ impl Emitter<'_> {
                 let values = boolean
                     .values
                     .iter()
-                    .map(|v| self.expected(v, Bool))
+                    .map(|v| self.truth(v))
                     .collect::<Result<Vec<_>>>()?;
                 format!("({})", values.join(join))
             }
@@ -275,7 +341,7 @@ impl Emitter<'_> {
 
     // `CPython` evaluates a folded expression once at compile time, so every
     // evaluation of its site yields the same object.
-    fn constant(&mut self, expr: &Expr) -> Result<Value> {
+    fn constant(&mut self, expr: &Expr) -> Result<Typed> {
         self.folding = true;
         let result = self.expr(expr);
         self.folding = false;
@@ -331,6 +397,14 @@ impl Emitter<'_> {
                 self.location(cmp.start())
             )
         };
+        if matches!(op, CmpOp::Is | CmpOp::IsNot) {
+            let test = self.is_none(cmp, left, right)?;
+            return Ok(if *op == CmpOp::Is {
+                test
+            } else {
+                format!("(!{test})")
+            });
+        }
         if matches!(op, CmpOp::In | CmpOp::NotIn) {
             let test = self.membership(cmp, left, right)?;
             return Ok(if *op == CmpOp::In {
@@ -350,6 +424,17 @@ impl Emitter<'_> {
             );
         }
         let ordering = !matches!(op, CmpOp::Eq | CmpOp::NotEq);
+        let union = |ty| matches!(ty, RustType::Optional(_) | RustType::Value);
+        if !ordering && (union(self.ty(left)?) || union(self.ty(right)?)) {
+            let a = self.tagged(left)?;
+            let b = self.tagged(right)?;
+            let test = format!("{a}.equals(&{b})?");
+            return Ok(if *op == CmpOp::Eq {
+                test
+            } else {
+                format!("(!{test})")
+            });
+        }
         let (a, l) = self.borrowed(left)?;
         let (b, r) = self.borrowed(right)?;
         if l == r && !ordering && matches!(l, List | Dict | Tuple) {
@@ -385,6 +470,29 @@ impl Emitter<'_> {
         ))
     }
 
+    // Identity between objects other than `None` waits for classes.
+    fn is_none(&mut self, cmp: &ExprCompare, left: &Expr, right: &Expr) -> Result<String> {
+        let ((operand, Expr::NoneLiteral(_)) | (Expr::NoneLiteral(_), operand)) = (left, right)
+        else {
+            bail!(
+                "{}: identity is only supported with None",
+                self.location(cmp.start())
+            )
+        };
+        if let Expr::Name(name) = operand
+            && let Some((place, RustType::Optional(_) | RustType::Value)) = self.stored(name)
+        {
+            return Ok(format!("{place}.is_none()"));
+        }
+        let (code, ty) = self.borrowed(operand)?;
+        Ok(match ty {
+            RustType::Optional(_) | RustType::Value => format!("{code}.is_none()"),
+            RustType::None => discard(&code, "true"),
+            _ if matches!(operand, Expr::Name(_)) => "false".into(),
+            _ => format!("{{ {code}; false }}"),
+        })
+    }
+
     // Python evaluates the needle before the container.
     fn membership(&mut self, cmp: &ExprCompare, left: &Expr, right: &Expr) -> Result<String> {
         let haystack = self.ty(right)?;
@@ -400,10 +508,16 @@ impl Emitter<'_> {
             );
         }
         let needle = self.boxed(left)?;
-        // Reading a local has no side effects, so it can follow the needle directly.
+        // Reading a local in place has no side effects, so it can follow the
+        // needle directly. Unwrapping or unboxing it can fail, so it cannot.
         if let Expr::Name(name) = right {
-            let (haystack, _) = self.read_local(name)?;
-            return Ok(format!("{haystack}.contains(&{needle})?"));
+            let (haystack, _) = self.read(name, false)?;
+            if self
+                .stored(name)
+                .is_some_and(|(place, _)| place == haystack)
+            {
+                return Ok(format!("{haystack}.contains(&{needle})?"));
+            }
         }
         let (haystack, _) = self.expr(right)?;
         Ok(format!(
@@ -411,7 +525,7 @@ impl Emitter<'_> {
         ))
     }
 
-    fn call(&mut self, call: &ExprCall, inferred: RustType) -> Result<Value> {
+    fn call(&mut self, call: &ExprCall, inferred: RustType) -> Result<Typed> {
         if !call.arguments.keywords.is_empty() {
             bail!("{}: keyword arguments", self.location(call.start()))
         }
@@ -422,7 +536,7 @@ impl Emitter<'_> {
         let Expr::Name(name) = call.func.as_ref() else {
             bail!("{}: expected direct call", self.location(call.start()))
         };
-        if analysis::builtin(&self.model, call, name.id.as_str()) {
+        if analysis::builtin(&self.model, &call.func, name.id.as_str()) {
             return self.builtin(call, name.id.as_str(), args);
         }
         let Some(sig) = self.functions.get(name.id.as_str()).cloned() else {
@@ -432,7 +546,9 @@ impl Emitter<'_> {
                 name.id
             )
         };
-        if call.arguments.args.len() != sig.params.len()
+        let given = args.len();
+        if given > sig.params.len()
+            || sig.defaults[given..].iter().any(Option::is_none)
             || self.locals.contains_key(name.id.as_str())
         {
             bail!(
@@ -441,18 +557,17 @@ impl Emitter<'_> {
                 name.id
             );
         }
-        let args = call
-            .arguments
-            .args
+        let mut args = args
             .iter()
             .zip(&sig.params)
             .map(|(arg, ty)| self.expected(arg, *ty))
             .collect::<Result<Vec<_>>>()?;
+        args.extend(sig.defaults[given..].iter().flatten().cloned());
         Ok((format!("{}({})?", sig.id, args.join(", ")), sig.returns))
     }
 
-    fn method(&mut self, attr: &ExprAttribute, args: &[Expr], inferred: RustType) -> Result<Value> {
-        let receiver = self.ty(&attr.value)?;
+    fn method(&mut self, attr: &ExprAttribute, args: &[Expr], inferred: RustType) -> Result<Typed> {
+        let receiver = self.ty(attr.value.as_ref())?;
         let name = attr.attr.as_str();
         if receiver.is_numeric() && name == "conjugate" && args.is_empty() {
             let value = self.numeric(&attr.value)?;
@@ -467,6 +582,7 @@ impl Emitter<'_> {
             }
             (List, "pop", []) => format!("{value}.pop(None)?"),
             (List, "pop", [index]) => format!("{value}.pop(Some({}))?", self.index(index)?),
+            (Dict, "get", [key]) => format!("{value}.get_or({}, Value::None)?", self.boxed(key)?),
             (Dict, "get", [key, default]) => {
                 let key = self.boxed(key)?;
                 format!("{value}.get_or({key}, {})?", self.boxed(default)?)
@@ -486,7 +602,7 @@ impl Emitter<'_> {
         Ok(unbox(&code, inferred))
     }
 
-    fn builtin(&mut self, call: &ExprCall, name: &str, args: &[Expr]) -> Result<Value> {
+    fn builtin(&mut self, call: &ExprCall, name: &str, args: &[Expr]) -> Result<Typed> {
         let result = match (name, args) {
             ("len", [arg]) => {
                 let (value, ty) = self.borrowed(arg)?;
@@ -497,6 +613,12 @@ impl Emitter<'_> {
                 };
                 (code, RustType::Int)
             }
+            ("isinstance", [value, classes]) => {
+                let value = self.tagged(value)?;
+                let classes = self.classes(classes)?;
+                (format!("{value}.is_instance(&[{classes}])"), Bool)
+            }
+            ("repr", [arg]) => (format!("{}.repr()?", self.tagged(arg)?), RustType::String),
             ("complex", []) => ("Complex64::default()".into(), Complex),
             ("complex", [arg]) => (format!("{}.complex()?", self.numeric(arg)?), Complex),
             ("complex", [a, b]) => (
@@ -521,6 +643,25 @@ impl Emitter<'_> {
         Ok(result)
     }
 
+    // Resolve the builtin classes an `isinstance` call tests.
+    fn classes(&self, expr: &Expr) -> Result<String> {
+        let names = match expr {
+            Expr::Tuple(tuple) => tuple.elts.iter().collect(),
+            _ => vec![expr],
+        };
+        let mut classes = Vec::new();
+        for name in names {
+            let Some(class) = analysis::builtin_class(&self.model, name) else {
+                bail!(
+                    "{}: isinstance needs builtin classes",
+                    self.location(name.start())
+                );
+            };
+            classes.push(format!("rt::Class::{class}"));
+        }
+        Ok(classes.join(", "))
+    }
+
     // Mark a native float or complex result as a new object, as `CPython`
     // allocates one, unless the expression is a folded constant.
     fn fresh(&self, code: &str) -> String {
@@ -534,10 +675,10 @@ impl Emitter<'_> {
     pub(super) fn binary(
         &self,
         expr: &Expr,
-        (a, l): Value,
+        (a, l): Typed,
         op: Operator,
-        (b, r): Value,
-    ) -> Result<Value> {
+        (b, r): Typed,
+    ) -> Result<Typed> {
         use Operator::{Add, Div, FloorDiv, Mod, Mult, Sub};
         if (l, r, op) == (RustType::String, RustType::String, Add) {
             return Ok((format!("({a} + &{b})"), RustType::String));

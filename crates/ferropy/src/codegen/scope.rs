@@ -6,33 +6,48 @@ use anyhow::{Result, bail};
 use ruff_python_ast::ExprName;
 use ruff_text_size::Ranged;
 
-use super::{Emitter, stmt};
+use super::{Emitter, expr, stmt};
 use crate::rust_type::RustType;
 
 pub(super) struct Local {
     slot: usize,
     ty: RustType,
     mutable: bool,
+    parameter: bool,
 }
 
 impl Local {
     pub(super) fn declaration(&self) -> String {
         let qualifier = if self.mutable { "mut " } else { "" };
-        format!("{qualifier}v{}: {}", self.slot, self.ty.as_rust())
+        format!("{qualifier}v{}: {}", self.slot, self.ty)
+    }
+}
+
+// Report whether storage can be read at a narrowed type. Stores decide the
+// kind of a stored number exactly, while ty widens a `float` result to
+// `int | float`, so any numeric read fits numeric storage.
+fn holds(storage: RustType, narrowed: RustType) -> bool {
+    match (storage, narrowed) {
+        _ if storage.join(narrowed) == storage => true,
+        _ if storage.is_numeric() && narrowed.is_numeric() => true,
+        (RustType::Optional(inner), RustType::Optional(narrowed)) => holds(*inner, *narrowed),
+        (RustType::Optional(inner), narrowed) => holds(*inner, narrowed),
+        _ => false,
     }
 }
 
 impl Emitter<'_> {
-    // A later assignment can require a tagged slot even on earlier paths.
-    // Resolve this per scope before keeping its output. Each retry widens at
-    // least one new local, and no Python code runs during emission.
+    // A local's storage joins every type stored in it and every type it is
+    // read at. Widening it changes code already emitted, so the scope emits
+    // again. Each retry widens at least one local up a finite lattice, and
+    // no Python code runs during emission.
     pub(super) fn scope(&mut self, emit: impl Fn(&mut Self) -> Result<()>) -> Result<()> {
         let start = self.output.len();
         self.widened.clear();
         loop {
-            let previous = self.widened.len();
+            self.retry = false;
             emit(self)?;
-            if self.widened.len() == previous {
+            if !self.retry {
                 return Ok(());
             }
             self.output.truncate(start);
@@ -47,12 +62,23 @@ impl Emitter<'_> {
                 slot,
                 ty,
                 mutable: false,
+                parameter: true,
             },
         );
         self.bound.insert(name.to_owned());
     }
 
-    pub(super) fn read_local(&self, name: &ExprName) -> Result<(String, RustType)> {
+    // Return a bound local's storage, ignoring narrowing. A runtime test
+    // reads the stored value directly.
+    pub(super) fn stored(&self, name: &ExprName) -> Option<(String, RustType)> {
+        let key = name.id.as_str();
+        let local = self.locals.get(key).filter(|_| self.bound.contains(key))?;
+        Some((format!("v{}", local.slot), local.ty))
+    }
+
+    // Read a local at the type ty narrows it to. A borrowed read returns the
+    // local itself when no conversion is needed, so the caller must not move it.
+    pub(super) fn read(&mut self, name: &ExprName, owned: bool) -> Result<(String, RustType)> {
         let key = name.id.as_str();
         if !self.bound.contains(key) {
             bail!(
@@ -60,46 +86,80 @@ impl Emitter<'_> {
                 self.location(name.start())
             );
         }
+        let narrowed = self.ty(name)?;
+        let storage = self.locals[key].ty;
+        let storage = if holds(storage, narrowed) {
+            storage
+        } else {
+            self.widen(name, narrowed)?
+        };
+        let id = format!("v{}", self.locals[key].slot);
+        let place = if owned && !storage.is_copy() {
+            format!("{id}.clone()")
+        } else {
+            id.clone()
+        };
+        Ok(match storage {
+            // ty proves a narrowed local holds a value, because calls cannot
+            // rebind a function's locals.
+            RustType::Optional(_) if narrowed == RustType::None => ("()".into(), RustType::None),
+            RustType::Optional(inner) if !matches!(narrowed, RustType::Optional(_)) => {
+                let value = if inner.is_copy() {
+                    format!("{id}.unwrap()")
+                } else {
+                    format!("{id}.clone().unwrap()")
+                };
+                (value, *inner)
+            }
+            RustType::Value if narrowed != RustType::Value => {
+                expr::unbox(&format!("{id}.clone()"), narrowed)
+            }
+            // A tagged number stays tagged when ty narrows it.
+            _ => (place, storage),
+        })
+    }
+
+    // Widen a local's storage so it also holds `ty`, and return the storage.
+    fn widen(&mut self, name: &ExprName, ty: RustType) -> Result<RustType> {
+        let key = name.id.as_str();
         let local = &self.locals[key];
-        let id = format!("v{}", local.slot);
-        Ok((id, local.ty))
+        let joined = local.ty.join(ty);
+        if joined == local.ty {
+            return Ok(joined);
+        }
+        if local.parameter {
+            bail!(
+                "{}: changing type of parameter {key} is unsupported",
+                self.location(name.start())
+            );
+        }
+        self.locals.get_mut(key).expect("local exists").ty = joined;
+        self.widened.insert(key.to_owned(), joined);
+        self.retry = true;
+        Ok(joined)
     }
 
     pub(super) fn assign(&mut self, name: &ExprName, value: &str, ty: RustType) -> Result<()> {
         let key = name.id.as_str();
         let slot = self.locals.len();
         let reassigned = self.locals.contains_key(key);
-        let local = self.locals.entry(key.to_string()).or_insert(Local {
+        let initial = self.widened.get(key).copied().unwrap_or(ty);
+        self.locals.entry(key.to_owned()).or_insert(Local {
             slot,
-            ty: if self.widened.contains(key) {
-                RustType::Number
-            } else {
-                ty
-            },
+            ty: initial,
             mutable: false,
+            parameter: false,
         });
-        // Only numbers widen to a tagged slot. Other kinds keep one type per local.
-        let value = if local.ty == ty {
-            value.to_owned()
-        } else if !local.ty.is_numeric() || !ty.is_numeric() {
-            bail!(
-                "{}: changing type of {key} is unsupported",
-                self.location(name.start())
-            );
-        } else if local.ty == RustType::Number {
-            format!("PyNumber::from({value})")
-        } else {
-            self.widened.insert(key.to_owned());
-            local.ty = RustType::Number;
-            value.to_owned()
-        };
+        let storage = self.widen(name, ty)?;
+        let value = expr::convert((value.to_owned(), ty), storage)
+            .expect("storage holds every assigned type");
+        let local = self.locals.get_mut(key).expect("local exists");
         local.mutable |= self.loop_depth > 0 || reassigned;
         let slot = local.slot;
-        self.bound.insert(key.to_string());
+        self.bound.insert(key.to_owned());
         self.line(&format!("v{slot} = {};", stmt::ungroup(&value)));
         Ok(())
     }
-
     // Python locals belong to the whole function, even when first assigned in a branch.
     pub(super) fn finish_scope(&mut self, start: usize, header: &str, parameters: usize) {
         let body = self.output.split_off(start);
