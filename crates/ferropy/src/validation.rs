@@ -348,7 +348,7 @@ impl<'a> Validator<'a, '_> {
             _ if !top_level => {
                 Unsupported::new("`import` statement inside a function or block", false)
             }
-            Source::FirstParty => Unsupported::new("importing another module of the program", true),
+            Source::FirstParty => return false,
             Source::Entry => Unsupported::new("importing the entry module", false),
             Source::External(name) => Unsupported::new(
                 format!("importing `{name}` from outside the source root"),

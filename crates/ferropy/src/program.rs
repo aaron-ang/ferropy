@@ -8,7 +8,7 @@ use ruff_db::{
     parsed::{self, ParsedModuleRef},
     system::{SystemPath, SystemPathBuf},
 };
-use ruff_python_ast::{Expr, Stmt};
+use ruff_python_ast::{Expr, Stmt, StmtFunctionDef, StmtImportFrom};
 use ruff_text_size::{Ranged, TextRange};
 use ty_module_resolver::{Module as ResolvedModule, ModuleName, SearchPath};
 use ty_python_semantic::{Db as _, HasType, SemanticModel, types::Type};
@@ -140,6 +140,22 @@ impl<'db> Program<'db> {
         stack.pop();
     }
 
+    /// Return the other modules an import statement in `module` initializes,
+    /// in order.
+    pub(crate) fn imports(&self, module: usize, stmt: &Stmt) -> Vec<usize> {
+        let model = &self.modules[module].model;
+        let mut found = Vec::new();
+        for imported in initialized(model, stmt) {
+            if let Some(&index) = imported.file(model.db()).and_then(|f| self.index.get(&f))
+                && index != module
+                && !found.contains(&index)
+            {
+                found.push(index);
+            }
+        }
+        found
+    }
+
     /// Classify the module that `import name` or `from name import ...`
     /// names in `module`.
     pub(crate) fn source(&self, module: usize, name: Option<&str>, level: u32) -> Source {
@@ -160,6 +176,13 @@ impl<'db> Program<'db> {
         }
     }
 
+    /// Return the program module that `from ... import` reads names from.
+    pub(crate) fn source_index(&self, module: usize, import: &StmtImportFrom) -> Option<usize> {
+        let model = &self.modules[module].model;
+        let resolved = model.resolve_module(import.module.as_deref(), import.level)?;
+        self.index.get(&resolved.file(model.db())?).copied()
+    }
+
     /// Return the program module that `expr` evaluates to, if any.
     pub(crate) fn module_of(&self, module: usize, expr: &Expr) -> Option<usize> {
         let model = &self.modules[module].model;
@@ -168,6 +191,41 @@ impl<'db> Program<'db> {
         };
         let file = literal.module(model.db()).file(model.db())?;
         self.index.get(&file).copied()
+    }
+
+    /// Return the module and definition of the function that `name` names in
+    /// `module`'s namespace, following `from ... import` re-exports.
+    pub(crate) fn function(&self, module: usize, name: &str) -> Option<(usize, &StmtFunctionDef)> {
+        let mut seen = HashSet::new();
+        let (mut module, mut name) = (module, name);
+        while seen.insert((module, name)) {
+            let current = &self.modules[module];
+            let mut next = None;
+            for stmt in current.parsed.suite() {
+                match stmt {
+                    Stmt::FunctionDef(def) if def.name.as_str() == name => {
+                        return Some((module, def));
+                    }
+                    Stmt::ImportFrom(import) => {
+                        let alias = import.names.iter().find(|alias| {
+                            alias.asname.as_ref().unwrap_or(&alias.name).as_str() == name
+                        });
+                        if let Some(alias) = alias
+                            && let Some(source) = current
+                                .model
+                                .resolve_module(import.module.as_deref(), import.level)
+                                .and_then(|m| m.file(current.model.db()))
+                                .and_then(|file| self.index.get(&file))
+                        {
+                            next = Some((*source, alias.name.as_str()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            (module, name) = next?;
+        }
+        None
     }
 
     /// Report each first-party import cycle once, at the import that

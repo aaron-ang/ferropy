@@ -4,9 +4,23 @@ use std::fmt::Write as _;
 
 use anyhow::Result;
 use ruff_python_ast::ExprName;
+use ruff_text_size::{Ranged, TextRange};
 
 use super::{Emitter, Unsupported, expr, stmt};
+use crate::analysis;
 use crate::rust_type::RustType;
+
+// How code reads a module-level name kept as state, which decides the
+// exception Python raises while the name is unbound.
+#[derive(Clone, Copy)]
+pub(super) enum Access {
+    // A name in its own module's code.
+    Name,
+    // `module.name`.
+    Attribute,
+    // `from module import name`.
+    Import,
+}
 
 pub(super) struct Local {
     slot: usize,
@@ -35,7 +49,7 @@ fn holds(storage: RustType, narrowed: RustType) -> bool {
     }
 }
 
-impl Emitter<'_> {
+impl Emitter<'_, '_> {
     // A local's storage joins every type stored in it and every type it is
     // read at. Widening it changes code already emitted, so the scope emits
     // again. Each retry widens at least one local up a finite lattice, and
@@ -86,8 +100,21 @@ impl Emitter<'_> {
     // local itself when no conversion is needed, so the caller must not move it.
     pub(super) fn read(&mut self, name: &ExprName, owned: bool) -> Result<(String, RustType)> {
         let key = name.id.as_str();
+        if analysis::implicit(&self.model, name) {
+            return self.module_attribute(name);
+        }
+        let function = self.returns.is_some();
+        if function && !self.bound.contains(key) && self.module_level(name) {
+            let narrowed = self.ty(name)?;
+            return Ok(self.read_global(self.module, key, narrowed, Access::Name));
+        }
         if !self.bound.contains(key) {
-            return Err(self.unbound(name));
+            return Err(Unsupported::error(
+                name,
+                "possibly-unbound",
+                format!("reading `{key}` before every path assigns it"),
+                false,
+            ));
         }
         let narrowed = self.ty(name)?;
         // A rejected statement assigned this name, so the program is already
@@ -96,11 +123,14 @@ impl Emitter<'_> {
         if self.poisoned.contains(key) {
             return Ok(("unreachable!()".to_owned(), narrowed));
         }
+        if !function && self.is_global(key) {
+            return Ok(self.read_global(self.module, key, narrowed, Access::Name));
+        }
         let storage = self.locals[key].ty;
         let storage = if holds(storage, narrowed) {
             storage
         } else {
-            self.widen(name, narrowed)?
+            self.widen(key, name.range(), narrowed)?
         };
         let id = format!("v{}", self.locals[key].slot);
         let place = if owned && !storage.is_copy() {
@@ -128,43 +158,120 @@ impl Emitter<'_> {
         })
     }
 
-    // Explain a read of a name that is not bound here. Module-level names are
-    // not visible inside functions, and every path to a local's read must
-    // assign it.
-    fn unbound(&self, name: &ExprName) -> anyhow::Error {
-        let key = name.id.as_str();
+    // Report whether every binding that can supply a name read in a function
+    // is at the module level.
+    fn module_level(&self, name: &ExprName) -> bool {
         let db: &dyn ty_python_core::Db = self.model.db();
-        let global = self.returns.is_some()
-            && self
-                .model
-                .reaching_definitions(name)
-                .is_some_and(|reaching| {
-                    let definitions = reaching.definitions();
-                    !definitions.is_empty()
-                        && definitions
-                            .iter()
-                            .all(|definition| definition.file_scope(db).is_global())
-                });
-        if global {
-            Unsupported::error(
+        self.model
+            .reaching_definitions(name)
+            .is_some_and(|reaching| {
+                let definitions = reaching.definitions();
+                !definitions.is_empty()
+                    && definitions
+                        .iter()
+                        .all(|definition| definition.file_scope(db).is_global())
+            })
+    }
+
+    // Read a module attribute that Python sets before the module's code runs.
+    // Only `__name__` has a value that does not depend on how Python runs.
+    fn module_attribute(&self, name: &ExprName) -> Result<(String, RustType)> {
+        if name.id.as_str() != "__name__" {
+            return Err(Unsupported::error(
                 name,
-                "unsupported-global",
-                format!("reading the module-level variable `{key}` inside a function"),
-                true,
-            )
-        } else {
-            Unsupported::error(
-                name,
-                "possibly-unbound",
-                format!("reading `{key}` before every path assigns it"),
+                "unsupported-operation",
+                format!("reading `{}`", name.id),
                 false,
-            )
+            ));
+        }
+        let module = &self.program.modules[self.module].name;
+        Ok((format!("String::from({module:?})"), RustType::String))
+    }
+
+    // Report whether a module-level name of this module is kept as module
+    // state. A module that others import keeps all its names, since
+    // importers can read any of them. The entry module keeps only the names
+    // its functions read, which they declare before its code is emitted.
+    fn is_global(&self, name: &str) -> bool {
+        self.module != 0
+            || self
+                .shared
+                .globals
+                .contains_key(&(self.module, name.to_owned()))
+    }
+
+    // Return the path and storage of a module-level name kept as state,
+    // creating it with storage for `ty` on first use.
+    fn global(&mut self, module: usize, name: &str, ty: RustType) -> (String, RustType) {
+        let shared = &mut *self.shared;
+        let (slot, storage) = *shared
+            .globals
+            .entry((module, name.to_owned()))
+            .or_insert_with(|| {
+                let slots = shared.slots.entry(module).or_default();
+                *slots += 1;
+                (*slots - 1, ty)
+            });
+        let path = if module == self.module {
+            format!("G{slot}")
+        } else {
+            format!("crate::m{module}::G{slot}")
+        };
+        (path, storage)
+    }
+
+    // Widen a global's storage so it also holds `ty`, and return the storage.
+    // Other modules may have read it already, so the program emits again.
+    fn widen_global(&mut self, module: usize, name: &str, ty: RustType) -> RustType {
+        let entry = self
+            .shared
+            .globals
+            .get_mut(&(module, name.to_owned()))
+            .expect("global exists");
+        let joined = entry.1.join(ty);
+        if joined != entry.1 {
+            entry.1 = joined;
+            self.shared.retry = true;
+        }
+        joined
+    }
+
+    // Read a module-level name kept as state at the type ty narrows it to.
+    // Only the module's own top-level code assigns it, so no call between
+    // ty's narrowing test and this read can rebind it.
+    pub(super) fn read_global(
+        &mut self,
+        module: usize,
+        name: &str,
+        narrowed: RustType,
+        access: Access,
+    ) -> (String, RustType) {
+        let (path, storage) = self.global(module, name, narrowed);
+        let storage = if holds(storage, narrowed) {
+            storage
+        } else {
+            self.widen_global(module, name, narrowed)
+        };
+        let owner = &self.program.modules[module].name;
+        let load = match access {
+            Access::Name => format!("rt::Global::name(&{path}, {name:?})?"),
+            Access::Attribute => format!("rt::Global::attribute(&{path}, {owner:?}, {name:?})?"),
+            Access::Import => format!("rt::Global::import(&{path}, {owner:?}, {name:?})?"),
+        };
+        match storage {
+            RustType::Optional(_) if narrowed == RustType::None => {
+                (expr::discard(&load, "()"), RustType::None)
+            }
+            RustType::Optional(inner) if !matches!(narrowed, RustType::Optional(_)) => {
+                (format!("{load}.unwrap()"), *inner)
+            }
+            RustType::Value if narrowed != RustType::Value => expr::unbox(&load, narrowed),
+            _ => (load, storage),
         }
     }
 
     // Widen a local's storage so it also holds `ty`, and return the storage.
-    fn widen(&mut self, name: &ExprName, ty: RustType) -> Result<RustType> {
-        let key = name.id.as_str();
+    fn widen(&mut self, key: &str, node: TextRange, ty: RustType) -> Result<RustType> {
         let local = &self.locals[key];
         let joined = local.ty.join(ty);
         if joined == local.ty {
@@ -172,7 +279,7 @@ impl Emitter<'_> {
         }
         if local.parameter {
             return Err(Unsupported::error(
-                name,
+                &node,
                 "unsupported-operation",
                 format!("changing the type of parameter `{key}`"),
                 false,
@@ -185,7 +292,30 @@ impl Emitter<'_> {
     }
 
     pub(super) fn assign(&mut self, name: &ExprName, value: &str, ty: RustType) -> Result<()> {
-        let key = name.id.as_str();
+        self.bind(name.id.as_str(), name.range(), value, ty)
+    }
+
+    // Assign a name at the top level or in a function.
+    pub(super) fn bind(
+        &mut self,
+        key: &str,
+        node: TextRange,
+        value: &str,
+        ty: RustType,
+    ) -> Result<()> {
+        if self.returns.is_none() && self.is_global(key) {
+            let (path, _) = self.global(self.module, key, ty);
+            let storage = self.widen_global(self.module, key, ty);
+            let value = expr::convert((value.to_owned(), ty), storage)
+                .expect("storage holds every assigned type");
+            self.bound.insert(key.to_owned());
+            self.poisoned.remove(key);
+            self.line(&format!(
+                "rt::Global::store(&{path}, {});",
+                stmt::ungroup(&value)
+            ));
+            return Ok(());
+        }
         let slot = self.locals.len();
         let reassigned = self.locals.contains_key(key);
         let initial = self.widened.get(key).copied().unwrap_or(ty);
@@ -195,7 +325,7 @@ impl Emitter<'_> {
             mutable: false,
             parameter: false,
         });
-        let storage = self.widen(name, ty)?;
+        let storage = self.widen(key, node, ty)?;
         let value = expr::convert((value.to_owned(), ty), storage)
             .expect("storage holds every assigned type");
         let local = self.locals.get_mut(key).expect("local exists");

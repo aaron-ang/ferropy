@@ -5,7 +5,7 @@ use std::fs;
 use anyhow::{Context, Result, anyhow};
 use ruff_db::files::{self, File};
 use ruff_db::system::{SystemPath, SystemPathBuf};
-use ruff_python_ast::{Expr, PythonVersion};
+use ruff_python_ast::{Expr, ExprName, PythonVersion};
 use ruff_text_size::TextRange;
 use ty_python_semantic::{SemanticModel, types::ide_support};
 
@@ -49,10 +49,26 @@ pub(crate) fn builtin(model: &SemanticModel, expr: &Expr, expected: &str) -> boo
     let Expr::Name(name) = expr else {
         return false;
     };
-    name.id == expected
-        && model
-            .reaching_definitions(name)
-            .is_some_and(|defs| defs.definitions().is_empty() && !defs.identifies_all_bindings())
+    name.id == expected && unbound(model, name)
+}
+
+// Report whether no binding in the program supplies `name`, so it names a
+// builtin or a module attribute that Python sets, such as `__name__`.
+fn unbound(model: &SemanticModel, name: &ExprName) -> bool {
+    model
+        .reaching_definitions(name)
+        .is_some_and(|defs| defs.definitions().is_empty() && !defs.identifies_all_bindings())
+}
+
+// Report whether `name` reads a module attribute that Python sets before
+// the module's code runs, such as `__name__`.
+pub(crate) fn implicit(model: &SemanticModel, name: &ExprName) -> bool {
+    let dunder = name
+        .id
+        .strip_prefix("__")
+        .and_then(|id| id.strip_suffix("__"))
+        .is_some_and(|id| !id.is_empty());
+    dunder && unbound(model, name)
 }
 
 // Builtin classes that `isinstance` accepts, with their runtime names.

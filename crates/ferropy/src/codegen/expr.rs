@@ -5,7 +5,7 @@ use ruff_python_ast::{
 };
 use ruff_text_size::Ranged;
 
-use super::{Emitter, Unsupported, stmt};
+use super::{Emitter, Signature, Unsupported, scope::Access, stmt};
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, F64, List, Tuple};
 use crate::{analysis, syntax};
 
@@ -113,7 +113,7 @@ fn supports_comparison(op: CmpOp, left: RustType, right: RustType) -> bool {
 }
 
 // Evaluate `code` for its side effects, then produce `value`.
-fn discard(code: &str, value: &str) -> String {
+pub(super) fn discard(code: &str, value: &str) -> String {
     if code == "()" {
         value.to_owned()
     } else {
@@ -176,7 +176,7 @@ fn float(n: f64) -> String {
     }
 }
 
-impl Emitter<'_> {
+impl Emitter<'_, '_> {
     pub(super) fn expected(&mut self, expr: &Expr, target: RustType) -> Result<String> {
         if analysis::unreachable(&self.model, expr.range()) {
             return Ok("unreachable!()".into());
@@ -291,10 +291,7 @@ impl Emitter<'_> {
             // Cloning a list or dict handle aliases it, as Python binding does.
             Expr::Name(name) => return self.read(name, true),
             Expr::Call(call) => return self.call(call, inferred),
-            Expr::Attribute(attr) if matches!(attr.attr.as_str(), "real" | "imag") => {
-                let value = self.numeric(&attr.value)?;
-                return Ok((format!("{value}.{}()", attr.attr), RustType::Number));
-            }
+            Expr::Attribute(attr) => return self.attribute(attr, inferred),
             Expr::Subscript(sub) => {
                 let (container, ty, key) = self.subscript(sub)?;
                 return Ok(if ty == RustType::String {
@@ -375,6 +372,19 @@ impl Emitter<'_> {
         Ok((code, inferred))
     }
 
+    // Read a first-party module's attribute, or a number's `real` or `imag`.
+    fn attribute(&mut self, attr: &ExprAttribute, inferred: RustType) -> Result<Typed> {
+        if let Some(module) = self.program.module_of(self.module, &attr.value) {
+            let name = attr.attr.as_str();
+            return Ok(self.read_global(module, name, inferred, Access::Attribute));
+        }
+        if !matches!(attr.attr.as_str(), "real" | "imag") {
+            bail!("{}: unsupported expression", self.location(attr.start()));
+        }
+        let value = self.numeric(&attr.value)?;
+        Ok((format!("{value}.{}()", attr.attr), RustType::Number))
+    }
+
     // `CPython` evaluates a folded expression once at compile time, so every
     // evaluation of its site yields the same object.
     fn constant(&mut self, expr: &Expr) -> Result<Typed> {
@@ -383,7 +393,7 @@ impl Emitter<'_> {
         self.folding = false;
         let (code, ty) = result?;
         Ok(if may_be_nan(expr) {
-            let site = expr.start().to_u32();
+            let site = self.site + expr.start().to_u32();
             (
                 format!("rt::constant({}, {site})", stmt::ungroup(&code)),
                 ty,
@@ -533,7 +543,10 @@ impl Emitter<'_> {
         Ok(match ty {
             RustType::Optional(_) | RustType::Value => format!("{code}.is_none()"),
             RustType::None => discard(&code, "true"),
-            _ if matches!(operand, Expr::Name(_)) => "false".into(),
+            // Reading a local has no effect; a global read can raise.
+            _ if matches!(operand, Expr::Name(name) if self.stored(name).is_some()) => {
+                "false".into()
+            }
             _ => format!("{{ {code}; false }}"),
         })
     }
@@ -576,6 +589,27 @@ impl Emitter<'_> {
         }
         let args = call.arguments.args.as_ref();
         if let Expr::Attribute(attr) = call.func.as_ref() {
+            if let Some(module) = self.program.module_of(self.module, &attr.value) {
+                let found = self
+                    .program
+                    .function(module, &attr.attr)
+                    .and_then(|(source, def)| {
+                        let sig = self.shared.signatures[source].get(def.name.as_str())?;
+                        Some((source, sig.clone()))
+                    });
+                let Some((source, mut sig)) = found else {
+                    return Err(Unsupported::error(
+                        call,
+                        "unsupported-operation",
+                        format!("calling `{}`, which is not a function", attr.attr),
+                        false,
+                    ));
+                };
+                if source != self.module {
+                    sig.id = format!("crate::m{source}::{}", sig.id);
+                }
+                return self.invoke(call, &sig, &attr.attr);
+            }
             return self.method(attr, args, inferred);
         }
         let Expr::Name(name) = call.func.as_ref() else {
@@ -600,13 +634,15 @@ impl Emitter<'_> {
                 false,
             ));
         }
+        self.invoke(call, &sig, &name.id)
+    }
+
+    // Call a first-party function, filling in defaults for missing arguments.
+    fn invoke(&mut self, call: &ExprCall, sig: &Signature, name: &str) -> Result<Typed> {
+        let args = call.arguments.args.as_ref();
         let given = args.len();
         if given > sig.params.len() || sig.defaults[given..].iter().any(Option::is_none) {
-            bail!(
-                "{}: invalid call to {}",
-                self.location(call.start()),
-                name.id
-            );
+            bail!("{}: invalid call to {name}", self.location(call.start()));
         }
         let mut args = args
             .iter()

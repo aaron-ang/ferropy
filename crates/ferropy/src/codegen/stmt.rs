@@ -5,8 +5,9 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 use ruff_text_size::Ranged;
+use ty_python_semantic::{HasType, types::Type};
 
-use super::{Emitter, Unsupported, expr};
+use super::{Emitter, Unsupported, expr, scope::Access};
 use crate::analysis;
 use crate::rust_type::RustType;
 
@@ -19,7 +20,7 @@ pub(super) enum Source {
     Boxed,
 }
 
-impl Emitter<'_> {
+impl Emitter<'_, '_> {
     pub(super) fn block(&mut self, body: &[Stmt]) -> Result<()> {
         self.indent += 1;
         let reachable = self.reachable(body);
@@ -159,14 +160,7 @@ impl Emitter<'_> {
                 self.line(&format!("{keyword};"));
             }
             Stmt::Pass(_) => {}
-            // Importing `typing` has no effect a program can observe.
-            Stmt::ImportFrom(import)
-                if import.level == 0
-                    && import
-                        .module
-                        .as_ref()
-                        .is_some_and(|m| m.as_str() == "typing") => {}
-            Stmt::Import(import) if import.names.iter().all(|a| a.name.as_str() == "typing") => {}
+            Stmt::Import(_) | Stmt::ImportFrom(_) => self.import(stmt)?,
             Stmt::For(stmt) => self.for_loop(stmt)?,
             Stmt::While(stmt) => {
                 if !stmt.orelse.is_empty() {
@@ -225,7 +219,7 @@ impl Emitter<'_> {
     }
 }
 
-impl Emitter<'_> {
+impl Emitter<'_, '_> {
     fn assignment(&mut self, assign: &StmtAssign) -> Result<()> {
         let [target] = assign.targets.as_slice() else {
             bail!(
@@ -257,15 +251,51 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    // Run the initializers of the modules an import names, in order, then
+    // bind the values that `from` imports. A module binding has no runtime
+    // value, since ty resolves every use of it, and imported functions are
+    // called by path. Importing `typing` has no effect a program can observe.
+    fn import(&mut self, stmt: &Stmt) -> Result<()> {
+        for module in self.program.imports(self.module, stmt) {
+            self.line(&format!("crate::m{module}::run()?;"));
+        }
+        let Stmt::ImportFrom(import) = stmt else {
+            return Ok(());
+        };
+        let Some(source) = self.program.source_index(self.module, import) else {
+            return Ok(());
+        };
+        for alias in &import.names {
+            if matches!(
+                alias.inferred_type(&self.model),
+                Some(Type::ModuleLiteral(_) | Type::FunctionLiteral(_))
+            ) {
+                continue;
+            }
+            let narrowed = self.ty(alias)?;
+            let (value, ty) =
+                self.read_global(source, alias.name.as_str(), narrowed, Access::Import);
+            let name = alias.asname.as_ref().unwrap_or(&alias.name);
+            self.bind(name.as_str(), name.range(), &value, ty)?;
+        }
+        Ok(())
+    }
+
     // Python evaluates every argument before it converts any to text, so a
-    // later argument can mutate an earlier container. Locals and literals
-    // cannot change while arguments run, so only other expressions need
-    // temporaries.
+    // later argument can mutate an earlier container. Locals, `__name__` and
+    // literals cannot change or raise while arguments run, so only other
+    // expressions, including global reads, need temporaries.
     fn print(&mut self, args: &[Expr]) -> Result<()> {
         let mut temporaries = Vec::new();
         let mut printables = Vec::new();
         for (i, arg) in args.iter().enumerate() {
-            let (value, ty) = if args.len() > 1 && !is_stable(arg) {
+            let stable = match arg {
+                Expr::Name(name) => {
+                    self.stored(name).is_some() || analysis::implicit(&self.model, name)
+                }
+                _ => is_literal(arg),
+            };
+            let (value, ty) = if args.len() > 1 && !stable {
                 let (code, ty) = self.expr(arg)?;
                 temporaries.push(format!("let p{i} = {};", ungroup(&code)));
                 (format!("p{i}"), ty)
@@ -479,11 +509,10 @@ fn terminates(body: &[Stmt], loop_exits: bool) -> bool {
     })
 }
 
-fn is_stable(expr: &Expr) -> bool {
+fn is_literal(expr: &Expr) -> bool {
     matches!(
         expr,
-        Expr::Name(_)
-            | Expr::NumberLiteral(_)
+        Expr::NumberLiteral(_)
             | Expr::StringLiteral(_)
             | Expr::BooleanLiteral(_)
             | Expr::NoneLiteral(_)
