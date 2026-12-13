@@ -177,7 +177,7 @@ fn self_containing_containers_raise_recursion_error() {
     };
     let error = dict().equals(&dict()).unwrap_err();
     assert_eq!(class(&error), "RecursionError");
-    // A cycle longer than the frames checked by scanning still raises.
+    // A long cycle raises too, once the stack has repeated its period.
     let ring = || {
         let innermost = PyList::default();
         let outer = (0..100).fold(innermost.clone(), |inner, _| {
@@ -187,6 +187,14 @@ fn self_containing_containers_raise_recursion_error() {
         outer
     };
     let error = ring().equals(&ring()).unwrap_err();
+    assert_eq!(class(&error), "RecursionError");
+    // So does a cycle that starts below acyclic nesting, through a tuple.
+    let prefixed = || {
+        (0..70).fold(Value::List(ring()), |inner, _| {
+            Value::Tuple(PyTuple::new(vec![int(0), inner]))
+        })
+    };
+    let error = prefixed().equals(&prefixed()).unwrap_err();
     assert_eq!(class(&error), "RecursionError");
     // The same pair met again in sequence, rather than nested, is not a cycle.
     let shared = cyclic();

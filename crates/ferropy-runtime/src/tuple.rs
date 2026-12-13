@@ -61,6 +61,10 @@ impl PyTuple {
         Rc::ptr_eq(&self.0, &other.0)
     }
 
+    pub(crate) fn id(&self) -> *const () {
+        Rc::as_ptr(&self.0).cast()
+    }
+
     // Move the elements out when this is the last handle.
     pub(crate) fn take_unique(&mut self, out: &mut Vec<Value>) {
         if let Some(values) = Rc::get_mut(&mut self.0) {
