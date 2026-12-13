@@ -57,17 +57,28 @@ mod private {
     // Keep tagging private, so only this module chooses identities.
     pub trait Tag: Sized {
         fn tag(self, id: u64) -> Self;
+
+        // Only NaN parts carry an identity.
+        fn has_nan(&self) -> bool;
     }
 
     impl Tag for f64 {
         fn tag(self, id: u64) -> Self {
             super::tag(self, id)
         }
+
+        fn has_nan(&self) -> bool {
+            self.is_nan()
+        }
     }
 
     impl Tag for Complex64 {
         fn tag(self, id: u64) -> Self {
             Self::new(self.re.tag(id), self.im.tag(id))
+        }
+
+        fn has_nan(&self) -> bool {
+            self.re.is_nan() || self.im.is_nan()
         }
     }
 
@@ -79,6 +90,14 @@ mod private {
                 other => other,
             }
         }
+
+        fn has_nan(&self) -> bool {
+            match self {
+                Self::Float(f) => f.has_nan(),
+                Self::Complex(z) => z.has_nan(),
+                _ => false,
+            }
+        }
     }
 }
 
@@ -86,7 +105,12 @@ mod private {
 /// operation that allocates a float does.
 #[must_use]
 pub fn fresh<T: Identity>(value: T) -> T {
-    value.tag(next_id())
+    // Values without a NaN cannot observe identity, so they skip the counter.
+    if value.has_nan() {
+        value.tag(next_id())
+    } else {
+        value
+    }
 }
 
 /// Mark the value of a constant expression that `CPython` folds at compile
