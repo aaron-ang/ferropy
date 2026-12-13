@@ -10,11 +10,21 @@ print(False and noisy())
 ```
 
 ```rust
-fn f0() -> bool {
-    println!("{}", 1i64);
-    return true;
+use ferropy_runtime::{self as rt, PyInt, PyNumber};
+
+fn f0() -> rt::Result<bool> {
+    println!("{}", PyInt::from(1i64).to_str()?);
+    return Ok(true);
 }
+fn run() -> rt::Result<()> {
+    println!("{}", PyNumber::from(false && f0()?));
+    Ok(())
+}
+
 fn main() {
-    println!("{}", if false && f0() { "True" } else { "False" });
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
 }
 ```

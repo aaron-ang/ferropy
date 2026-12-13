@@ -11,19 +11,29 @@ for i in range(end()):
 ```
 
 ```rust
-fn f0() -> i64 {
-    println!("{}", 9i64);
-    return 3i64;
+use ferropy_runtime::{self as rt, PyInt, PyNumber};
+
+fn f0() -> rt::Result<PyNumber> {
+    println!("{}", PyInt::from(9i64).to_str()?);
+    return Ok(PyNumber::from(PyInt::from(3i64)));
 }
-fn main() {
-    let mut v0: i64;
+fn run() -> rt::Result<()> {
+    let mut v0: PyInt;
     {
-        let (mut cursor, stop) = (i128::from(0i64), i128::from(f0()));
+        let (mut cursor, stop) = (PyInt::from(0), f0()?.integer()?);
         while cursor < stop {
-            v0 = cursor as i64;
-            cursor += 1i128;
-            println!("{}", v0);
+            v0 = cursor.clone();
+            cursor = cursor + PyInt::from(1i64);
+            println!("{}", v0.to_str()?);
         }
+    }
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        std::process::exit(1);
     }
 }
 ```

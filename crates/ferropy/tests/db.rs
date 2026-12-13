@@ -3,14 +3,21 @@ mod common;
 use ruff_db::files;
 use ruff_db::system::SystemPathBuf;
 use ruff_python_ast::PythonVersion;
-use ty_python_semantic::Db as _;
+use ty_python_semantic::{Db as _, PythonVersionSource, PythonVersionWithSource};
 
 use ferropy::db::TranspilerDb;
+
+fn py312() -> PythonVersionWithSource {
+    PythonVersionWithSource {
+        version: PythonVersion::PY312,
+        source: PythonVersionSource::Cli,
+    }
+}
 
 fn diagnostics_for(name: &str) -> Vec<String> {
     let path = common::fixture(name);
     let src_root = path.parent().unwrap().to_path_buf();
-    let db = TranspilerDb::new(src_root, PythonVersion::PY312).unwrap();
+    let db = TranspilerDb::new(src_root, py312()).unwrap();
     let file = files::system_path_to_file(&db, &path).unwrap();
 
     db.check_file(file)
@@ -34,5 +41,5 @@ fn wrong_argument_type_is_reported() {
 
 #[test]
 fn relative_source_root_is_supported() {
-    TranspilerDb::new(SystemPathBuf::from("tests/fixtures"), PythonVersion::PY312).unwrap();
+    TranspilerDb::new(SystemPathBuf::from("tests/fixtures"), py312()).unwrap();
 }

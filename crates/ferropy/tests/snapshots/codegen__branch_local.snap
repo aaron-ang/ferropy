@@ -13,16 +13,26 @@ print(pick(False))
 ```
 
 ```rust
-fn f0(v0: bool) -> String {
+use ferropy_runtime::{self as rt};
+
+fn f0(v0: bool) -> rt::Result<String> {
     let v1: String;
     if v0 {
-        return String::from("a");
+        return Ok(String::from("a"));
     } else {
         v1 = String::from("b");
     }
-    return v1.clone();
+    return Ok(v1.clone());
 }
+fn run() -> rt::Result<()> {
+    println!("{}", f0(false)?);
+    Ok(())
+}
+
 fn main() {
-    println!("{}", f0(false));
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
 }
 ```

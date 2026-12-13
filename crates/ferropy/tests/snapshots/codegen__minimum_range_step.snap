@@ -8,15 +8,25 @@ for i in range(2, -2, -9223372036854775808):
 ```
 
 ```rust
-fn main() {
-    let mut v0: i64;
+use ferropy_runtime::{self as rt, PyInt};
+
+fn run() -> rt::Result<()> {
+    let mut v0: PyInt;
     {
-        let (mut cursor, stop) = (i128::from(2i64), i128::from((-2i64)));
+        let (mut cursor, stop) = (PyInt::from(2i64), PyInt::from(-2i64));
         while cursor > stop {
-            v0 = cursor as i64;
-            cursor += -9223372036854775808i128;
-            println!("{}", v0);
+            v0 = cursor.clone();
+            cursor = cursor + PyInt::from(-9223372036854775808i64);
+            println!("{}", v0.to_str()?);
         }
+    }
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        std::process::exit(1);
     }
 }
 ```

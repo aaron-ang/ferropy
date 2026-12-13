@@ -88,7 +88,11 @@ impl Emitter<'_> {
                     bail!("{}: loop else is unsupported", self.location(stmt.start()));
                 }
                 let test = self.condition(&stmt.test)?;
-                self.line(&format!("while {test} {{"));
+                if test == "true" {
+                    self.line("loop {");
+                } else {
+                    self.line(&format!("while {test} {{"));
+                }
                 self.loop_body(&stmt.body, None)?;
             }
             Stmt::If(branch) => self.conditional(branch)?,
@@ -113,7 +117,7 @@ impl Emitter<'_> {
                     )
                 };
                 let value = self.expected(expr, ty)?;
-                self.line(&format!("return {value};"));
+                self.line(&format!("return Ok({value});"));
             }
             Stmt::Expr(s) if let Expr::Call(call) = s.value.as_ref() => {
                 if !call.arguments.keywords.is_empty() {
@@ -126,18 +130,16 @@ impl Emitter<'_> {
                             self.location(stmt.start())
                         )
                     };
-                    let (value, ty) = self.expr(arg)?;
-                    match ty {
-                        RustType::Bool => self.line(&format!(
-                            r#"println!("{{}}", if {} {{ "True" }} else {{ "False" }});"#,
-                            ungroup(&value)
-                        )),
-                        RustType::F64 => {
-                            self.helpers.float = true;
-                            self.line(&format!("print_float({});", ungroup(&value)));
+                    let (value, ty) = self.borrowed(arg)?;
+                    // Python limits integer text to 4300 digits.
+                    let printable = match ty {
+                        RustType::Bool | RustType::F64 | RustType::Complex => {
+                            format!("PyNumber::from({})", ungroup(&value))
                         }
-                        _ => self.line(&format!(r#"println!("{{}}", {value});"#)),
-                    }
+                        RustType::Int | RustType::Number => format!("{value}.to_str()?"),
+                        RustType::String => value,
+                    };
+                    self.line(&format!(r#"println!("{{}}", {printable});"#));
                 } else {
                     let (value, _) = self.expr(&s.value)?;
                     self.line(&format!("{value};"));
@@ -152,6 +154,8 @@ impl Emitter<'_> {
 pub(super) fn always_returns(body: &[Stmt]) -> bool {
     body.iter().any(|stmt| match stmt {
         Stmt::Return(_) => true,
+        // The subset has no `break`, so `while True` never falls through.
+        Stmt::While(w) => matches!(w.test.as_ref(), Expr::BooleanLiteral(b) if b.value),
         Stmt::If(branch) => {
             if branch.elif_else_clauses.is_empty()
                 && matches!(branch.test.as_ref(), Expr::BooleanLiteral(b) if b.value)
@@ -173,7 +177,7 @@ pub(super) fn always_returns(body: &[Stmt]) -> bool {
 }
 
 // Generated binary, comparison and unary expressions have an outer grouping pair.
-fn ungroup(value: &str) -> &str {
+pub(super) fn ungroup(value: &str) -> &str {
     value
         .strip_prefix('(')
         .and_then(|s| s.strip_suffix(')'))

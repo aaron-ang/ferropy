@@ -5,6 +5,15 @@ use ruff_python_ast::StmtFunctionDef;
 use ruff_text_size::Ranged;
 
 use super::{Emitter, Signature, stmt};
+use crate::rust_type::RustType;
+
+// An int parameter can receive a bool. An annotation never coerces the argument.
+fn boundary(ty: RustType) -> RustType {
+    match ty {
+        RustType::Int | RustType::F64 | RustType::Complex => RustType::Number,
+        other => other,
+    }
+}
 
 impl Emitter<'_> {
     pub(super) fn declare(&mut self, def: &StmtFunctionDef) -> Result<()> {
@@ -32,7 +41,7 @@ impl Emitter<'_> {
             let annotation = param.parameter.annotation.as_deref().ok_or_else(|| {
                 anyhow!("{}: unannotated parameter", self.location(param.start()))
             })?;
-            params.push(self.ty(annotation)?);
+            params.push(boundary(self.ty(annotation)?));
         }
         let annotation = def
             .returns
@@ -41,7 +50,7 @@ impl Emitter<'_> {
         let signature = Signature {
             id: format!("f{}", self.functions.len()),
             params,
-            returns: self.ty(annotation)?,
+            returns: boundary(self.ty(annotation)?),
         };
         if self
             .functions
@@ -71,7 +80,11 @@ impl Emitter<'_> {
             .map(|p| self.locals[p.name().as_str()].declaration())
             .collect::<Vec<_>>()
             .join(", ");
-        let header = format!("fn {}({args}) -> {} {{", sig.id, sig.returns.as_rust());
+        let header = format!(
+            "fn {}({args}) -> rt::Result<{}> {{",
+            sig.id,
+            sig.returns.as_rust()
+        );
         self.finish_scope(start, &header, sig.params.len());
         self.returns = None;
         Ok(())

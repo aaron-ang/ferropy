@@ -4,7 +4,7 @@ use ruff_text_size::Ranged;
 
 use super::{Emitter, expr};
 use crate::analysis;
-use crate::rust_type::RustType::I64;
+use crate::rust_type::RustType::Int;
 
 impl Emitter<'_> {
     // A loop can run zero times. Its assignments cannot establish a new
@@ -18,8 +18,8 @@ impl Emitter<'_> {
         self.loop_depth += 1;
         if let Some((name, step)) = counter {
             self.indent += 1;
-            self.assign(name, "cursor as i64", I64)?;
-            self.line(&format!("cursor += {step}i128;"));
+            self.assign(name, "cursor.clone()", Int)?;
+            self.line(&format!("cursor = cursor + PyInt::from({step}i64);"));
             self.indent -= 1;
         }
         self.block(body)?;
@@ -48,11 +48,11 @@ impl Emitter<'_> {
             );
         }
         let (start, end, step) = match call.arguments.args.as_ref() {
-            [end] => ("0i64".to_string(), self.expected(end, I64)?, 1),
-            [start, end] => (self.expected(start, I64)?, self.expected(end, I64)?, 1),
+            [end] => ("PyInt::from(0)".to_string(), self.expected(end, Int)?, 1),
+            [start, end] => (self.expected(start, Int)?, self.expected(end, Int)?, 1),
             [start, end, step] => (
-                self.expected(start, I64)?,
-                self.expected(end, I64)?,
+                self.expected(start, Int)?,
+                self.expected(end, Int)?,
                 self.step(step)?,
             ),
             _ => bail!(
@@ -61,12 +61,10 @@ impl Emitter<'_> {
             ),
         };
         let test = if step > 0 { "<" } else { ">" };
-        // i128 keeps the final increment in bounds even across either i64 limit.
+        // PyInt keeps arbitrary-precision bounds and the final increment exact.
         self.line("{");
         self.indent += 1;
-        self.line(&format!(
-            "let (mut cursor, stop) = (i128::from({start}), i128::from({end}));"
-        ));
+        self.line(&format!("let (mut cursor, stop) = ({start}, {end});"));
         self.line(&format!("while cursor {test} stop {{"));
         self.loop_body(&stmt.body, Some((name, step)))?;
         self.indent -= 1;
@@ -77,7 +75,7 @@ impl Emitter<'_> {
     fn step(&self, expr: &Expr) -> Result<i64> {
         match expr::signed_literal(expr) {
             Some(0) => bail!("{}: range step cannot be zero", self.location(expr.start())),
-            Some(value) if self.ty(expr)? == I64 => Ok(value),
+            Some(value) if self.ty(expr)? == Int => Ok(value),
             _ => bail!(
                 "{}: range step must be an integer literal",
                 self.location(expr.start())

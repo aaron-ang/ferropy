@@ -10,10 +10,14 @@ use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type, UnionType}
 pub enum RustType {
     /// Python `bool`.
     Bool,
-    /// Python `int` with checked 64-bit arithmetic.
-    I64,
-    /// Python `float` or an integer widened to a float.
+    /// Python `int` with arbitrary precision.
+    Int,
+    /// Python `float`.
     F64,
+    /// A concrete Python complex value.
+    Complex,
+    /// A numeric value whose runtime kind is unknown.
+    Number,
     /// Owned UTF-8 text for Python `str`.
     String,
 }
@@ -24,8 +28,10 @@ impl RustType {
     pub fn as_rust(self) -> &'static str {
         match self {
             RustType::Bool => "bool",
-            RustType::I64 => "i64",
+            RustType::Int => "PyInt",
             RustType::F64 => "f64",
+            RustType::Complex => "Complex64",
+            RustType::Number => "PyNumber",
             RustType::String => "String",
         }
     }
@@ -84,7 +90,8 @@ pub fn to_rust_type<'db>(
     }
 
     let instance = |known_class: KnownClass| known_class.to_instance(db, environment);
-    // A `float` annotation means `int | float` under the typing spec, so it maps to f64 too.
+    // A `float` annotation means `int | float` under the typing spec. Map it to a tagged
+    // number so values keep their runtime kind across call boundaries.
     let annotated_float = UnionType::from_two_elements(
         db,
         environment,
@@ -92,11 +99,21 @@ pub fn to_rust_type<'db>(
         instance(KnownClass::Float),
     );
 
-    // Checked in order: `bool` subclasses `int`, and `int` is part of `annotated_float`.
+    let annotated_complex = UnionType::from_two_elements(
+        db,
+        environment,
+        annotated_float,
+        instance(KnownClass::Complex),
+    );
+
+    // Checked in order: `bool` subclasses `int`, and the concrete classes must match
+    // before the `int | float | complex` union that numeric annotations widen to.
     let targets = [
         (instance(KnownClass::Bool), RustType::Bool),
-        (instance(KnownClass::Int), RustType::I64),
-        (annotated_float, RustType::F64),
+        (instance(KnownClass::Int), RustType::Int),
+        (instance(KnownClass::Float), RustType::F64),
+        (instance(KnownClass::Complex), RustType::Complex),
+        (annotated_complex, RustType::Number),
         (instance(KnownClass::Str), RustType::String),
     ];
     for (target, rust_type) in targets {

@@ -14,15 +14,27 @@ print(result)
 ```
 
 ```rust
-fn f0(v0: i64) -> i64 {
-    if (v0 == 0i64) || (v0 == 1i64) {
-        return 1i64;
+use ferropy_runtime::{self as rt, Op, PyInt, PyNumber};
+
+const PYTHON: rt::Python = rt::Python::V3_12;
+
+fn f0(v0: PyNumber) -> rt::Result<PyNumber> {
+    if (v0 == PyNumber::from(PyInt::from(0i64))) || (v0 == PyNumber::from(PyInt::from(1i64))) {
+        return Ok(PyNumber::from(PyInt::from(1i64)));
     }
-    return f0(v0.checked_sub(1i64).expect("integer overflow")).checked_add(f0(v0.checked_sub(2i64).expect("integer overflow"))).expect("integer overflow");
+    return Ok(f0(v0.clone().binary(Op::Sub, PyNumber::from(PyInt::from(1i64)), PYTHON)?)?.binary(Op::Add, f0(v0.clone().binary(Op::Sub, PyNumber::from(PyInt::from(2i64)), PYTHON)?)?, PYTHON)?);
 }
+fn run() -> rt::Result<()> {
+    let v0: PyNumber;
+    v0 = f0(PyNumber::from(PyInt::from(10i64)))?;
+    println!("{}", v0.to_str()?);
+    Ok(())
+}
+
 fn main() {
-    let v0: i64;
-    v0 = f0(10i64);
-    println!("{}", v0);
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
 }
 ```
