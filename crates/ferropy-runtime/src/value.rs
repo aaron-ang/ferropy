@@ -1,6 +1,6 @@
 //! Tagged Python values stored in containers.
 
-use std::{array, cell::RefCell};
+use std::array;
 
 use crate::{
     Complex64, PyDict, PyInt, PyList, PyNumber, PyTuple, Python, Result, RuntimeError, strings,
@@ -197,7 +197,7 @@ impl Value {
     /// Raises a value error for an integer with more than 4300 digits.
     pub fn repr(&self) -> Result<String> {
         let mut out = String::new();
-        self.write_repr(&mut out)?;
+        self.write_repr(&mut out, &mut Vec::new())?;
         Ok(out)
     }
 
@@ -212,13 +212,14 @@ impl Value {
         }
     }
 
-    pub(crate) fn write_repr(&self, out: &mut String) -> Result<()> {
+    // `active` holds the containers being formatted, outermost first.
+    pub(crate) fn write_repr(&self, out: &mut String, active: &mut Vec<*const ()>) -> Result<()> {
         match self {
             Self::None => out.push_str("None"),
             Self::Str(s) => out.push_str(&strings::repr(s)),
-            Self::List(list) => list.write_repr(out)?,
-            Self::Dict(dict) => dict.write_repr(out)?,
-            Self::Tuple(tuple) => tuple.write_repr(out)?,
+            Self::List(list) => list.write_repr(out, active)?,
+            Self::Dict(dict) => dict.write_repr(out, active)?,
+            Self::Tuple(tuple) => tuple.write_repr(out, active)?,
             number => {
                 let number = number.as_number().expect("remaining kinds are numeric");
                 out.push_str(&number.to_str()?);
@@ -253,36 +254,28 @@ pub(crate) fn unpack<const N: usize>(
     Ok(array::from_fn(|i| values[i].clone()))
 }
 
-thread_local! {
-    static REPRS: RefCell<Vec<*const ()>> = const { RefCell::new(Vec::new()) };
-}
-
 // Write `placeholder` for a container already being formatted, as CPython
 // does for a list or dict that contains itself.
 pub(crate) fn write_once(
     out: &mut String,
+    active: &mut Vec<*const ()>,
     id: *const (),
     placeholder: &str,
-    write: impl FnOnce(&mut String) -> Result<()>,
+    write: impl FnOnce(&mut String, &mut Vec<*const ()>) -> Result<()>,
 ) -> Result<()> {
-    let entered = REPRS.with_borrow_mut(|active| {
-        let entered = !active.contains(&id);
-        if entered {
-            active.push(id);
-        }
-        entered
-    });
-    if !entered {
+    if active.contains(&id) {
         out.push_str(placeholder);
         return Ok(());
     }
-    let result = write(out);
-    REPRS.with_borrow_mut(Vec::pop);
+    active.push(id);
+    let result = write(out, active);
+    active.pop();
     result
 }
 
 pub(crate) fn write_sequence<'a>(
     out: &mut String,
+    active: &mut Vec<*const ()>,
     values: impl IntoIterator<Item = &'a Value>,
 ) -> Result<usize> {
     let mut count = 0;
@@ -290,7 +283,7 @@ pub(crate) fn write_sequence<'a>(
         if count > 0 {
             out.push_str(", ");
         }
-        value.write_repr(out)?;
+        value.write_repr(out, active)?;
         count += 1;
     }
     Ok(count)

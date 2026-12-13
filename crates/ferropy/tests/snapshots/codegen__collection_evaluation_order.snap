@@ -74,15 +74,10 @@ fn run() -> rt::Result<()> {
         let p2 = v2.get(&PyInt::from(0i64))?.list()?.pop(Some(&PyInt::from(0i64)))?.number()?;
         println!("{} {} {} {}", v1.to_str()?, v2.to_str()?, p2.to_str()?, v2.to_str()?);
     }
-    {
-        let iterable = v0.clone();
-        let mut index = 0usize;
-        while let Some(item) = iterable.item(index) {
-            index += 1;
-            v3 = item.number()?;
-            if v0.length() < PyInt::from(6i64) {
-                v0.append(Value::from(v3.clone()));
-            }
+    for item in v0.clone() {
+        v3 = item.number()?;
+        if v0.length() < PyInt::from(6i64) {
+            v0.append(Value::from(v3.clone()));
         }
     }
     println!("{}", v0.to_str()?);

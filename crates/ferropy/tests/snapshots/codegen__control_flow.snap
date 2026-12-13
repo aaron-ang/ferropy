@@ -49,16 +49,12 @@ fn f1(v0: PyNumber) -> rt::Result<()> {
 }
 fn run() -> rt::Result<()> {
     let mut v0: PyInt;
-    {
-        let (mut cursor, stop) = (PyInt::from(0), PyInt::from(5i64));
-        while cursor < stop {
-            v0 = cursor.clone();
-            cursor = cursor + PyInt::from(1i64);
-            if v0 == PyInt::from(2i64) {
-                continue;
-            }
-            println!("{}", v0.to_str()?);
+    for item in rt::range(PyInt::from(0), PyInt::from(5i64), 1) {
+        v0 = item;
+        if v0 == PyInt::from(2i64) {
+            continue;
         }
+        println!("{}", v0.to_str()?);
     }
     f1(PyNumber::from(PyInt::from(-1i64)))?;
     f1(f0()?)?;

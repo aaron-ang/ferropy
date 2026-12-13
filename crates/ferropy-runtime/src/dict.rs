@@ -191,7 +191,7 @@ impl PyDict {
     /// Raises a value error for an integer with more than 4300 digits.
     pub fn to_str(&self) -> Result<String> {
         let mut out = String::new();
-        self.write_repr(&mut out)?;
+        self.write_repr(&mut out, &mut Vec::new())?;
         Ok(out)
     }
 
@@ -199,20 +199,26 @@ impl PyDict {
         self.0.borrow().keys().map(|key| key.0.clone()).collect()
     }
 
-    pub(crate) fn write_repr(&self, out: &mut String) -> Result<()> {
-        write_once(out, Rc::as_ptr(&self.0).cast(), "{...}", |out| {
-            out.push('{');
-            for (i, (key, value)) in self.0.borrow().iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
+    pub(crate) fn write_repr(&self, out: &mut String, active: &mut Vec<*const ()>) -> Result<()> {
+        write_once(
+            out,
+            active,
+            Rc::as_ptr(&self.0).cast(),
+            "{...}",
+            |out, active| {
+                out.push('{');
+                for (i, (key, value)) in self.0.borrow().iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    key.0.write_repr(out, active)?;
+                    out.push_str(": ");
+                    value.write_repr(out, active)?;
                 }
-                key.0.write_repr(out)?;
-                out.push_str(": ");
-                value.write_repr(out)?;
-            }
-            out.push('}');
-            Ok(())
-        })
+                out.push('}');
+                Ok(())
+            },
+        )
     }
 }
 
@@ -227,6 +233,9 @@ impl PartialEq for PyDict {
 }
 
 /// An iterator over a dict view that detects size changes, as `CPython` does.
+///
+/// # Errors
+/// Yields a runtime error when the dict changed size since iteration began.
 #[derive(Debug)]
 pub struct DictIter {
     dict: PyDict,
@@ -235,23 +244,19 @@ pub struct DictIter {
     len: usize,
 }
 
-impl DictIter {
-    /// Advance to the next entry.
-    ///
-    /// # Errors
-    /// Raises a runtime error when the dict changed size since iteration began.
-    pub fn advance(&mut self) -> Result<Option<Value>> {
+impl Iterator for DictIter {
+    type Item = Result<Value>;
+
+    fn next(&mut self) -> Option<Result<Value>> {
         let entries = self.dict.0.borrow();
         if entries.len() != self.len {
-            return Err(RuntimeError::new(
+            return Some(Err(RuntimeError::new(
                 "RuntimeError: dictionary changed size during iteration",
-            ));
+            )));
         }
-        let Some((key, value)) = entries.get_index(self.index) else {
-            return Ok(None);
-        };
+        let (key, value) = entries.get_index(self.index)?;
         self.index += 1;
-        Ok(Some(match self.view {
+        Some(Ok(match self.view {
             View::Keys => key.0.clone(),
             View::Values => value.clone(),
             View::Items => Value::Tuple(PyTuple::new(vec![key.0.clone(), value.clone()])),

@@ -1,6 +1,6 @@
 //! Python lists as shared, mutable handles.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, iter::FusedIterator, rc::Rc};
 
 use num_bigint::BigInt;
 
@@ -83,13 +83,6 @@ impl PyList {
         Ok(self.0.borrow().iter().any(|item| item == value))
     }
 
-    /// The element at a position, rereading the length on every call so that
-    /// iteration observes mutations made by the loop body.
-    #[must_use]
-    pub fn item(&self, index: usize) -> Option<Value> {
-        self.0.borrow().get(index).cloned()
-    }
-
     pub(crate) fn snapshot(&self) -> Vec<Value> {
         self.0.borrow().clone()
     }
@@ -100,17 +93,23 @@ impl PyList {
     /// Raises a value error for an integer with more than 4300 digits.
     pub fn to_str(&self) -> Result<String> {
         let mut out = String::new();
-        self.write_repr(&mut out)?;
+        self.write_repr(&mut out, &mut Vec::new())?;
         Ok(out)
     }
 
-    pub(crate) fn write_repr(&self, out: &mut String) -> Result<()> {
-        write_once(out, Rc::as_ptr(&self.0).cast(), "[...]", |out| {
-            out.push('[');
-            write_sequence(out, self.0.borrow().iter())?;
-            out.push(']');
-            Ok(())
-        })
+    pub(crate) fn write_repr(&self, out: &mut String, active: &mut Vec<*const ()>) -> Result<()> {
+        write_once(
+            out,
+            active,
+            Rc::as_ptr(&self.0).cast(),
+            "[...]",
+            |out, active| {
+                out.push('[');
+                write_sequence(out, active, self.0.borrow().iter())?;
+                out.push(']');
+                Ok(())
+            },
+        )
     }
 }
 
@@ -119,3 +118,40 @@ impl PartialEq for PyList {
         Rc::ptr_eq(&self.0, &other.0) || *self.0.borrow() == *other.0.borrow()
     }
 }
+
+impl IntoIterator for PyList {
+    type Item = Value;
+    type IntoIter = ListIter;
+
+    fn into_iter(self) -> ListIter {
+        ListIter {
+            list: Some(self),
+            index: 0,
+        }
+    }
+}
+
+/// An iterator over a list that rereads its length on every step, so the
+/// loop body observes its own mutations, as `CPython`'s list iterator does.
+/// Once exhausted, it stays exhausted.
+#[derive(Debug, Clone)]
+pub struct ListIter {
+    list: Option<PyList>,
+    index: usize,
+}
+
+impl Iterator for ListIter {
+    type Item = Value;
+
+    fn next(&mut self) -> Option<Value> {
+        let item = self.list.as_ref()?.0.borrow().get(self.index).cloned();
+        if item.is_some() {
+            self.index += 1;
+        } else {
+            self.list = None;
+        }
+        item
+    }
+}
+
+impl FusedIterator for ListIter {}

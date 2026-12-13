@@ -100,17 +100,11 @@ fn dict_keys_collide_across_numeric_kinds() {
 fn dict_iteration_detects_size_changes() {
     let dict = PyDict::from_pairs(vec![(int(1), int(2)), (int(3), int(4))]).unwrap();
     let mut items = dict.view(View::Items);
-    assert_eq!(
-        items.advance().unwrap().unwrap().to_str().unwrap(),
-        "(1, 2)"
-    );
+    assert_eq!(items.next().unwrap().unwrap().to_str().unwrap(), "(1, 2)");
     dict.set(int(1), int(5)).unwrap();
-    assert_eq!(
-        items.advance().unwrap().unwrap().to_str().unwrap(),
-        "(3, 4)"
-    );
+    assert_eq!(items.next().unwrap().unwrap().to_str().unwrap(), "(3, 4)");
     dict.set(int(6), int(7)).unwrap();
-    let error = items.advance().unwrap_err();
+    let error = items.next().unwrap().unwrap_err();
     assert_eq!(class(&error), "RuntimeError");
 }
 
@@ -197,4 +191,24 @@ fn self_containing_containers_repr_once() {
     let inner = PyList::new(vec![int(2)]);
     let outer = PyList::new(vec![Value::List(inner.clone()), Value::List(inner)]);
     assert_eq!(outer.to_str().unwrap(), "[[2], [2]]");
+}
+
+#[test]
+fn list_iteration_observes_mutation() {
+    let list = PyList::new(vec![int(1), int(2)]);
+    let mut seen = Vec::new();
+    for item in list.clone() {
+        if seen.is_empty() {
+            list.append(int(3));
+        }
+        seen.push(item.to_str().unwrap());
+    }
+    assert_eq!(seen, ["1", "2", "3"]);
+    let mut items = list.clone().into_iter();
+    while items.next().is_some() {}
+    list.append(int(4));
+    assert!(items.next().is_none());
+    let tuple = PyTuple::new(vec![int(4), int(5)]);
+    let items = tuple.into_iter().map(|v| v.to_str().unwrap());
+    assert_eq!(items.collect::<Vec<_>>(), ["4", "5"]);
 }
