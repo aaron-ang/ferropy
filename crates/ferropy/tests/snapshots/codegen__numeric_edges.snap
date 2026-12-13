@@ -12,52 +12,22 @@ print(0 / -1)
 ```
 
 ```rust
+use ferropy_runtime::{self as rt, PyInt, PyNumber};
+
+fn run() -> rt::Result<()> {
+    println!("{}", PyNumber::from(1e-5f64));
+    println!("{}", PyNumber::from(1e20f64));
+    println!("{}", PyNumber::from(PyNumber::from(PyInt::from(9007199254740993i64)) == PyNumber::from(9007199254740992.0f64)));
+    println!("{}", PyNumber::from(PyNumber::from(9007199254740992.0f64) < PyNumber::from(PyInt::from(9007199254740993i64))));
+    println!("{}", PyNumber::from(PyInt::from(9007199254740993i64).true_div(PyInt::from(3i64))?));
+    println!("{}", PyNumber::from(PyInt::from(0i64).true_div(PyInt::from(-1i64))?));
+    Ok(())
+}
+
 fn main() {
-    print_float(1e-5f64);
-    print_float(1e20f64);
-    println!("{}", if compare(9007199254740993i64, 9007199254740992.0f64).is_some_and(|o| o.is_eq()) { "True" } else { "False" });
-    println!("{}", if { let (x, y) = (9007199254740992.0f64, 9007199254740993i64); compare(y, x).map(std::cmp::Ordering::reverse) }.is_some_and(|o| o.is_lt()) { "True" } else { "False" });
-    print_float(int_div(9007199254740993i64, 3i64));
-    print_float(int_div(0i64, (-1i64)));
-}
-fn print_float(value: f64) {
-    let text = format!("{value:?}");
-    if let Some((mantissa, exponent)) = text.split_once('e') {
-        let exponent: i32 = exponent.parse().unwrap();
-        println!("{mantissa}e{exponent:+03}");
-    } else if value.is_nan() {
-        println!("nan");
-    } else {
-        println!("{text}");
-    }
-}
-// Round the ratio once. Converting either operand to f64 first loses bits above 2^53.
-fn int_div(a: i64, b: i64) -> f64 {
-    assert!(b != 0, "division by zero");
-    if a == 0 {
-        return 0.0 / b as f64;
-    }
-    let n = a.unsigned_abs() as u128;
-    let d = b.unsigned_abs() as u128;
-    let mut exponent = n.ilog2() as i32 - d.ilog2() as i32;
-    if (n << (-exponent).max(0)) < (d << exponent.max(0)) {
-        exponent -= 1;
-    }
-    // Scale into [2^52, 2^53) and round halfway cases to even.
-    let n = n << (52 - exponent).max(0);
-    let d = d << (exponent - 52).max(0);
-    let q = n / d;
-    let twice_rem = (n % d) * 2;
-    let up = twice_rem > d || (twice_rem == d && q % 2 == 1);
-    let value = (q + u128::from(up)) as f64 * 2.0_f64.powi(exponent - 52);
-    if (a < 0) != (b < 0) { -value } else { value }
-}
-// Preserve low integer bits when the float lies beyond the exact integer range of f64.
-fn compare(i: i64, f: f64) -> Option<std::cmp::Ordering> {
-    if f.abs() < 9007199254740992.0 || f.is_nan() {
-        (i as f64).partial_cmp(&f)
-    } else {
-        (i as i128).partial_cmp(&(f as i128))
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        std::process::exit(1);
     }
 }
 ```

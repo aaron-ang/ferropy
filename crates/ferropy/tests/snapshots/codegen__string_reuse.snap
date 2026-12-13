@@ -10,12 +10,22 @@ print(echo(s) + s)
 ```
 
 ```rust
-fn f0(v0: String) -> String {
-    return v0.clone();
+use ferropy_runtime::{self as rt};
+
+fn f0(v0: String) -> rt::Result<String> {
+    return Ok(v0.clone());
 }
-fn main() {
+fn run() -> rt::Result<()> {
     let v0: String;
     v0 = String::from("café");
-    println!("{}", (f0(v0.clone()) + &v0.clone()));
+    println!("{}", (f0(v0.clone())? + &v0.clone()));
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
 }
 ```

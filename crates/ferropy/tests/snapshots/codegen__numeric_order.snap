@@ -1,0 +1,43 @@
+---
+source: tests/codegen.rs
+expression: translation
+---
+```python
+def left() -> int:
+    print(1)
+    return 9223372036854775807
+def right() -> int:
+    print(2)
+    return 1
+print(left() + right())
+print(left() / right())
+print(left() > right())
+```
+
+```rust
+use ferropy_runtime::{self as rt, Op, PyInt, PyNumber};
+
+const PYTHON: rt::Python = rt::Python::V3_12;
+
+fn f0() -> rt::Result<PyNumber> {
+    println!("{}", PyInt::from(1i64).to_str()?);
+    return Ok(PyNumber::from(PyInt::from(9223372036854775807i64)));
+}
+fn f1() -> rt::Result<PyNumber> {
+    println!("{}", PyInt::from(2i64).to_str()?);
+    return Ok(PyNumber::from(PyInt::from(1i64)));
+}
+fn run() -> rt::Result<()> {
+    println!("{}", f0()?.binary(Op::Add, f1()?, PYTHON)?.to_str()?);
+    println!("{}", f0()?.binary(Op::Div, f1()?, PYTHON)?.to_str()?);
+    println!("{}", PyNumber::from(f0()? > f1()?));
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

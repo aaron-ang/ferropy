@@ -9,10 +9,20 @@ print(1)
 ```
 
 ```rust
-fn f0(v0: i64) -> i64 {
-    return v0;
+use ferropy_runtime::{self as rt, PyInt, PyNumber};
+
+fn f0(v0: PyNumber) -> rt::Result<PyNumber> {
+    return Ok(v0.clone());
 }
+fn run() -> rt::Result<()> {
+    f0(PyNumber::from(PyInt::from(1i64)))?;
+    Ok(())
+}
+
 fn main() {
-    f0(1i64);
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
 }
 ```

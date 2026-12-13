@@ -9,7 +9,6 @@ use ruff_db::diagnostic::Diagnostic;
 use ruff_db::files::{File, Files};
 use ruff_db::system::{OsSystem, System, SystemPathBuf};
 use ruff_db::vendored::VendoredFileSystem;
-use ruff_python_ast::PythonVersion;
 use salsa::Storage;
 use ty_module_resolver::{Db as ModuleResolverDb, FallibleStrategy, SearchPathSettings};
 use ty_python_core::platform::PythonPlatform;
@@ -17,7 +16,7 @@ use ty_python_core::program::ProgramSettings;
 use ty_python_core::{Program, ProgramFile};
 use ty_python_semantic::dependency::DependencyMetadata;
 use ty_python_semantic::lint::{LintRegistry, RuleSelection};
-use ty_python_semantic::{AnalysisSettings, PythonVersionSource, PythonVersionWithSource};
+use ty_python_semantic::{AnalysisSettings, PythonVersionWithSource};
 
 /// Salsa database for a source root and its Python type-checking settings.
 #[salsa::db]
@@ -40,7 +39,7 @@ impl TranspilerDb {
     ///
     /// Returns an error if the absolute source root cannot be resolved as UTF-8
     /// or ty cannot configure its import search paths.
-    pub fn new(src_root: SystemPathBuf, python_version: PythonVersion) -> Result<Self> {
+    pub fn new(src_root: SystemPathBuf, python_version: PythonVersionWithSource) -> Result<Self> {
         let src_root = SystemPathBuf::from_path_buf(path::absolute(src_root)?)
             .map_err(|path| anyhow!("Source root is not valid UTF-8: {}", path.display()))?;
         let system = OsSystem::new(&src_root);
@@ -51,10 +50,7 @@ impl TranspilerDb {
 
         let program_settings = ProgramSettings {
             python_environment: Ok(None),
-            python_version: PythonVersionWithSource {
-                version: python_version,
-                source: PythonVersionSource::default(),
-            },
+            python_version,
             python_platform: PythonPlatform::default(),
             search_paths,
         };

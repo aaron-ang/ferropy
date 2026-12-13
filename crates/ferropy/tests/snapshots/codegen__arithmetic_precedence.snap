@@ -8,8 +8,18 @@ print(not False)
 ```
 
 ```rust
+use ferropy_runtime::{self as rt, PyInt, PyNumber};
+
+fn run() -> rt::Result<()> {
+    println!("{}", PyNumber::from((PyInt::from(2i64) + (PyInt::from(3i64) * PyInt::from(4i64))) == PyInt::from(14i64)));
+    println!("{}", PyNumber::from(!false));
+    Ok(())
+}
+
 fn main() {
-    println!("{}", if 2i64.checked_add(3i64.checked_mul(4i64).expect("integer overflow")).expect("integer overflow") == 14i64 { "True" } else { "False" });
-    println!("{}", if !false { "True" } else { "False" });
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
 }
 ```

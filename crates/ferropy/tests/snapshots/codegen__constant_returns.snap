@@ -13,18 +13,27 @@ print(f())
 ```
 
 ```rust
-fn f0() -> i64 {
+use ferropy_runtime::{self as rt, PyInt, PyNumber};
+
+fn f0() -> rt::Result<PyNumber> {
     {
-        return f1();
+        return Ok(f1()?);
     }
 }
-fn f1() -> i64 {
-    while true {
-        return 3i64;
+fn f1() -> rt::Result<PyNumber> {
+    loop {
+        return Ok(PyNumber::from(PyInt::from(3i64)));
     }
-    unreachable!("ty ruled out implicit return")
 }
+fn run() -> rt::Result<()> {
+    println!("{}", f0()?.to_str()?);
+    Ok(())
+}
+
 fn main() {
-    println!("{}", f0());
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
 }
 ```

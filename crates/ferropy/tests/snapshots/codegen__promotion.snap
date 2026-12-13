@@ -1,0 +1,60 @@
+---
+source: tests/codegen.rs
+expression: translation
+---
+```python
+def inc(n: int) -> int:
+    return n + 1
+x = 9223372036854775807
+x += 1
+print(x)
+print(-(-9223372036854775808))
+print(inc(x) * 2 - 1)
+print(0x1_0000_0000_0000_0000)
+print(18446744073709551617 > 18446744073709551616.0)
+for i in range(x, x + 2):
+    print(i)
+x = inc(x)
+x += inc(x)
+print(x)
+```
+
+```rust
+use ferropy_runtime::{self as rt, Op, PyInt, PyNumber};
+
+const PYTHON: rt::Python = rt::Python::V3_12;
+
+fn f0(v0: PyNumber) -> rt::Result<PyNumber> {
+    return Ok(v0.clone().binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?);
+}
+fn run() -> rt::Result<()> {
+    let mut v0: PyNumber;
+    let mut v1: PyInt;
+    v0 = PyNumber::from(PyInt::from(9223372036854775807i64));
+    v0 = v0.clone().binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?;
+    println!("{}", v0.to_str()?);
+    println!("{}", (-PyInt::from(-9223372036854775808i64)).to_str()?);
+    println!("{}", f0(v0.clone())?.binary(Op::Mul, PyNumber::from(PyInt::from(2i64)), PYTHON)?.binary(Op::Sub, PyNumber::from(PyInt::from(1i64)), PYTHON)?.to_str()?);
+    println!("{}", "0x1_0000_0000_0000_0000".parse::<PyInt>()?.to_str()?);
+    println!("{}", PyNumber::from(PyNumber::from("18446744073709551617".parse::<PyInt>()?) > PyNumber::from(1.8446744073709552e19f64)));
+    {
+        let (mut cursor, stop) = (v0.clone().integer()?, v0.clone().binary(Op::Add, PyNumber::from(PyInt::from(2i64)), PYTHON)?.integer()?);
+        while cursor < stop {
+            v1 = cursor.clone();
+            cursor = cursor + PyInt::from(1i64);
+            println!("{}", v1.to_str()?);
+        }
+    }
+    v0 = f0(v0.clone())?;
+    v0 = v0.clone().binary(Op::Add, f0(v0.clone())?, PYTHON)?;
+    println!("{}", v0.to_str()?);
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

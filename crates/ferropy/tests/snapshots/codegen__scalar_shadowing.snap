@@ -1,0 +1,51 @@
+---
+source: tests/codegen.rs
+expression: translation
+---
+```python
+def len(x: str) -> int:
+    return 7
+def complex(x: int) -> int:
+    return x
+def round(x: int) -> int:
+    return x + 1
+def abs(x: int) -> int:
+    return x - 1
+print(len('abc'))
+print(complex(2))
+print(round(4))
+print(abs(4))
+```
+
+```rust
+use ferropy_runtime::{self as rt, Op, PyInt, PyNumber};
+
+const PYTHON: rt::Python = rt::Python::V3_12;
+
+fn f0(v0: String) -> rt::Result<PyNumber> {
+    return Ok(PyNumber::from(PyInt::from(7i64)));
+}
+fn f1(v0: PyNumber) -> rt::Result<PyNumber> {
+    return Ok(v0.clone());
+}
+fn f2(v0: PyNumber) -> rt::Result<PyNumber> {
+    return Ok(v0.clone().binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?);
+}
+fn f3(v0: PyNumber) -> rt::Result<PyNumber> {
+    return Ok(v0.clone().binary(Op::Sub, PyNumber::from(PyInt::from(1i64)), PYTHON)?);
+}
+fn run() -> rt::Result<()> {
+    println!("{}", f0(String::from("abc"))?.to_str()?);
+    println!("{}", f1(PyNumber::from(PyInt::from(2i64)))?.to_str()?);
+    println!("{}", f2(PyNumber::from(PyInt::from(4i64)))?.to_str()?);
+    println!("{}", f3(PyNumber::from(PyInt::from(4i64)))?.to_str()?);
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

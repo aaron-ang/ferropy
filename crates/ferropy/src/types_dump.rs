@@ -4,8 +4,8 @@ use anyhow::Result;
 use ruff_db::parsed;
 use ruff_db::source;
 use ruff_db::system::SystemPath;
-use ruff_python_ast::Expr;
 use ruff_python_ast::visitor::{self, Visitor};
+use ruff_python_ast::{Expr, PythonVersion};
 use ruff_text_size::Ranged;
 use ty_python_semantic::types::ProgramEnvironment;
 use ty_python_semantic::{Db as _, HasType, SemanticModel};
@@ -28,9 +28,12 @@ pub struct ExpressionType {
 /// # Errors
 ///
 /// Returns an error if the analysis database cannot be initialized or the file
-/// cannot be opened. Unsupported types appear in the returned records.
-pub fn dump_types(path: &SystemPath) -> Result<Vec<ExpressionType>> {
-    let (db, file) = analysis::open(path)?;
+/// cannot be opened, or the Python release cannot be resolved. `python`
+/// overrides the release inferred as in [`crate::codegen::emit_rust`], and any
+/// release ty accepts is allowed. Unsupported types appear in the returned
+/// records.
+pub fn dump_types(path: &SystemPath, python: Option<PythonVersion>) -> Result<Vec<ExpressionType>> {
+    let (db, file) = analysis::open(path, python, analysis::Purpose::Inspect)?;
     let model = SemanticModel::new(&db, db.program_file(file));
     let environment = ProgramEnvironment::from_program(model.program());
     let parsed = parsed::parsed_module(&db, model.python_file()).load(&db);
