@@ -8,27 +8,17 @@ on:
 permissions:
   contents: read
 
+env:
+  RUSTUP_TOOLCHAIN: stable
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
 jobs:
-  check:
+  lint:
     runs-on: ubuntu-latest
-    env:
-      RUSTUP_TOOLCHAIN: stable
-      INSTA_UPDATE: "no"
-      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # Differential tests compare each supported release with its own interpreter.
-      - uses: actions/setup-python@v7
-        with:
-          python-version: |
-            3.11
-            3.12
-            3.13
-            3.14
-            3.15
-          allow-prereleases: true
       - name: Install stable Rust
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
       - uses: Swatinem/rust-cache@v2
@@ -45,12 +35,41 @@ jobs:
         env:
           RUSTDOCFLAGS: "-D warnings -D missing_docs"
         run: cargo doc --workspace --locked --no-deps --all-features
-      - name: Run tests and verify snapshots
-        run: cargo test --workspace --locked --all-features
-      - name: Verify optimized programs and snapshots
-        run: cargo test --workspace --locked --all-features --release
+      # Generated programs link the runtime, so it must not pull in the compiler or libpython.
       - name: Keep the runtime independent of Python and the compiler
         run: |
           cargo tree -p ferropy-runtime --locked --edges normal --prefix none > runtime-deps.txt
           cat runtime-deps.txt
           ! grep -E '^(ty|ruff|salsa|pyo3)' runtime-deps.txt
+
+  test:
+    runs-on: ubuntu-latest
+    env:
+      INSTA_UPDATE: "no"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Differential tests compare each supported release with its own interpreter.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: |
+            3.11
+            3.12
+            3.13
+            3.14
+            3.15
+          allow-prereleases: true
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - name: Run tests and verify snapshots
+        run: cargo test --workspace --locked --all-features
+      # Optimization disables overflow checks and debug assertions. Test the runtime
+      # and generated programs optimized, but keep the compiler in debug mode.
+      - name: Verify optimized runtime
+        run: cargo test -p ferropy-runtime --locked --all-features --release
+      - name: Verify optimized programs and snapshots
+        env:
+          FERROPY_OPTIMIZED: "1"
+        run: cargo test -p ferropy --locked --all-features --test codegen

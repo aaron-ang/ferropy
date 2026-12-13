@@ -1,5 +1,5 @@
 use std::{
-    fs,
+    env, fs,
     path::Path,
     process::{Command, Output},
     sync::OnceLock,
@@ -34,6 +34,12 @@ fn emit(source: &str, python: &str) -> (TempDir, Output) {
     (dir, output)
 }
 
+// FERROPY_OPTIMIZED=1 builds generated programs and the runtime with
+// optimizations, without rebuilding the compiler in release mode.
+fn optimized() -> bool {
+    env::var_os("FERROPY_OPTIMIZED").is_some_and(|value| value == "1")
+}
+
 // Ask Cargo for the locked artifacts once per profile. Dependency directories
 // vary between Cargo versions and can contain stale builds.
 fn runtime_args() -> &'static [String] {
@@ -49,7 +55,7 @@ fn runtime_args() -> &'static [String] {
             "ferropy-runtime",
         ]);
         let mut args = Vec::new();
-        if !cfg!(debug_assertions) {
+        if optimized() {
             cargo.arg("--release");
             args.push("-Copt-level=3".to_owned());
         }
