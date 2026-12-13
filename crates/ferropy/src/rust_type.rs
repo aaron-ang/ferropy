@@ -110,6 +110,11 @@ pub fn to_rust_type<'db>(
     if contains_dynamic(db, ty) {
         return Err(UnsupportedType::Dynamic);
     }
+    // `Never` is assignable to every type, so it would match the first target.
+    // ty gives it to code that cannot run, which the emitter skips.
+    if matches!(ty, Type::Never) {
+        return Err(UnsupportedType::NotMapped("Never".into()));
+    }
     if ty.is_none(db) {
         return Ok(RustType::None);
     }

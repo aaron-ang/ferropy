@@ -1111,6 +1111,32 @@ fn item_reads_survive_stale_narrowing() {
 }
 
 #[test]
+fn unreachable_code_is_skipped() {
+    compare(
+        "unreachable_code",
+        indoc! {"
+            def first(x: int) -> int:
+                if x > 0:
+                    return 1
+                else:
+                    return 2
+                after = 'text' + x
+                return after
+
+            n = 0
+            while True:
+                n = n + 1
+                if n > 2:
+                    break
+            if False:
+                print('dead', n + 'text')
+            print(first(3), first(-3), n)
+        "},
+        "1 2 3\n",
+    );
+}
+
+#[test]
 fn self_containing_list_prints_once() {
     compare(
         "self_containing_list",

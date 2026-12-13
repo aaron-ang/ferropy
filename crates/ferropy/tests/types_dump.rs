@@ -95,3 +95,13 @@ fn containers_map_by_kind() {
         assert_eq!(find(&found, expr).rust_type, ty, "{expr}");
     }
 }
+
+#[test]
+fn unreachable_code_is_never_bool() {
+    let found = types_dump::dump_types(
+        &common::fixture("unreachable.py"),
+        Some(PythonVersion::PY312),
+    )
+    .unwrap();
+    assert_eq!(find(&found, "x + 1").rust_type, "Err(NotMapped(\"Never\"))");
+}

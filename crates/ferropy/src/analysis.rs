@@ -1,4 +1,4 @@
-//! File loading and builtin resolution shared by analysis and emission.
+//! File loading, builtin resolution and reachability shared by analysis and emission.
 
 use std::fs;
 
@@ -6,7 +6,8 @@ use anyhow::{Context, Result, anyhow};
 use ruff_db::files::{self, File};
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_ast::{Expr, ExprCall, PythonVersion};
-use ty_python_semantic::SemanticModel;
+use ruff_text_size::TextRange;
+use ty_python_semantic::{SemanticModel, types::ide_support};
 
 use crate::db::TranspilerDb;
 use crate::python_version;
@@ -51,4 +52,12 @@ pub(crate) fn builtin(model: &SemanticModel, call: &ExprCall, expected: &str) ->
         && model
             .reaching_definitions(name)
             .is_some_and(|defs| defs.definitions().is_empty() && !defs.identifies_all_bindings())
+}
+
+// ty proves this code never runs for the checked release, for example after
+// `return` or in a branch that narrowing rules out. CPython never runs it either.
+pub(crate) fn unreachable(model: &SemanticModel, range: TextRange) -> bool {
+    ide_support::unreachable_ranges(model.db(), model.program_file())
+        .iter()
+        .any(|unreachable| unreachable.range.contains_range(range))
 }

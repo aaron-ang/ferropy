@@ -1,0 +1,59 @@
+---
+source: tests/codegen.rs
+expression: translation
+---
+```python
+def first(x: int) -> int:
+    if x > 0:
+        return 1
+    else:
+        return 2
+    after = 'text' + x
+    return after
+
+n = 0
+while True:
+    n = n + 1
+    if n > 2:
+        break
+if False:
+    print('dead', n + 'text')
+print(first(3), first(-3), n)
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyInt, PyNumber};
+
+fn f0(v0: PyNumber) -> rt::Result<PyNumber> {
+    if v0 > PyNumber::from(PyInt::from(0i64)) {
+        return Ok(PyNumber::from(PyInt::from(1i64)));
+    } else {
+        return Ok(PyNumber::from(PyInt::from(2i64)));
+    }
+}
+fn run() -> rt::Result<()> {
+    let mut v0: PyInt;
+    v0 = PyInt::from(0i64);
+    loop {
+        v0 = v0.clone() + PyInt::from(1i64);
+        if v0 > PyInt::from(2i64) {
+            break;
+        }
+    }
+    if false {
+    }
+    {
+        let p0 = f0(PyNumber::from(PyInt::from(3i64)))?;
+        let p1 = f0(PyNumber::from(PyInt::from(-3i64)))?;
+        println!("{} {} {}", p0.to_str()?, p1.to_str()?, v0.to_str()?);
+    }
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```
