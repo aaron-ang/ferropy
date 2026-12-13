@@ -35,3 +35,8 @@ ignored = ["salsa-macro-rules", "salsa-macros"]
 
 [lints]
 workspace = true
+
+# Compare generated programs with CPython: `cargo bench -p ferropy --bench programs`.
+[[bench]]
+name = "programs"
+harness = false
