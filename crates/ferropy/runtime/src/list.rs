@@ -58,6 +58,7 @@ impl PyList {
     }
 
     /// Append an element.
+    #[inline]
     pub fn append(&self, value: Value) {
         self.0.borrow_mut().push(value);
     }

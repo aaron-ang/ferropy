@@ -165,6 +165,7 @@ impl PyDict {
     ///
     /// # Errors
     /// Raises a type error for an unhashable key.
+    #[inline]
     pub fn get_or(&self, key: Value, default: Value) -> Result<Value> {
         let key = Key::new(key)?;
         Ok(self.0.borrow().get(&key).cloned().unwrap_or(default))
@@ -174,6 +175,7 @@ impl PyDict {
     ///
     /// # Errors
     /// Raises a type error for an unhashable key.
+    #[inline]
     pub fn set(&self, key: Value, value: Value) -> Result<()> {
         let key = Key::new(key)?;
         self.0.borrow_mut().insert(key, value);

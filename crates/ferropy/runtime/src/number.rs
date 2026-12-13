@@ -222,6 +222,7 @@ impl PyNumber {
     ///
     /// # Errors
     /// Raises zero division, overflow or an invalid operand error.
+    #[inline]
     pub fn binary(self, op: Op, other: Self, python: Python) -> Result<Self> {
         self.combine(op, other, python).map(identity::fresh)
     }
