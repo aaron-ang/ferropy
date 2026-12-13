@@ -12,6 +12,7 @@ mod module;
 mod number;
 mod python;
 mod range;
+pub mod stdio;
 pub mod strings;
 mod tuple;
 mod value;

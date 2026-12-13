@@ -45,16 +45,16 @@ fn run() -> rt::Result<()> {
         let [t0, t1] = item.unpack(PYTHON)?;
         v1 = t0.string()?;
         v2 = t1.number()?;
-        println!("{} {}", v1, v2.to_str()?);
+        rt::println!("{} {}", v1, v2.to_str()?);
     }
-    println!("{}", v0.to_str()?);
-    println!("{}", v0.length().to_str()?);
+    rt::println!("{}", v0.to_str()?);
+    rt::println!("{}", v0.length().to_str()?);
     Ok(())
 }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("{error}");
+        rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }

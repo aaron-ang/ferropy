@@ -32,18 +32,18 @@ fn f2(v0: PyNumber) -> rt::Result<PyNumber> {
     return Ok(v0.clone());
 }
 fn run() -> rt::Result<()> {
-    println!("{}", f2(f1(f0(PyNumber::from(true))?)?)?.to_str()?);
-    println!("{}", f2(PyNumber::from(PyInt::from(1i64)))?.to_str()?);
-    println!("{}", f2(PyNumber::from(1.5f64))?.to_str()?);
-    println!("{}", f2(rt::constant(PyNumber::from(PyInt::from(1i64)).binary(Op::Add, PyNumber::from(Complex64::new(0.0f64, 2.0f64)), PYTHON)?, 225))?.to_str()?);
-    println!("{}", f1(PyNumber::from(PyInt::from(2i64)))?.binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?.to_str()?);
-    println!("{}", f2(PyNumber::from(Complex64::new(0.0f64, 2.0f64)))?.binary(Op::Mul, PyNumber::from(PyInt::from(3i64)), PYTHON)?.to_str()?);
+    rt::println!("{}", f2(f1(f0(PyNumber::from(true))?)?)?.to_str()?);
+    rt::println!("{}", f2(PyNumber::from(PyInt::from(1i64)))?.to_str()?);
+    rt::println!("{}", f2(PyNumber::from(1.5f64))?.to_str()?);
+    rt::println!("{}", f2(rt::constant(PyNumber::from(PyInt::from(1i64)).binary(Op::Add, PyNumber::from(Complex64::new(0.0f64, 2.0f64)), PYTHON)?, 225))?.to_str()?);
+    rt::println!("{}", f1(PyNumber::from(PyInt::from(2i64)))?.binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?.to_str()?);
+    rt::println!("{}", f2(PyNumber::from(Complex64::new(0.0f64, 2.0f64)))?.binary(Op::Mul, PyNumber::from(PyInt::from(3i64)), PYTHON)?.to_str()?);
     Ok(())
 }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("{error}");
+        rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }

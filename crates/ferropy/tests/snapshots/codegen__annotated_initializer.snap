@@ -14,14 +14,14 @@ use ferropy_runtime::{self as rt, PyInt};
 fn run() -> rt::Result<()> {
     let v0: PyInt;
     v0 = PyInt::from(3i64);
-    println!("{}", v0.to_str()?);
-    println!("{}", ((-v0.clone()) + PyInt::from(1i64)).to_str()?);
+    rt::println!("{}", v0.to_str()?);
+    rt::println!("{}", ((-v0.clone()) + PyInt::from(1i64)).to_str()?);
     Ok(())
 }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("{error}");
+        rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }

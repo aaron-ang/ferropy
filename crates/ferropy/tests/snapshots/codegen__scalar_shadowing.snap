@@ -35,16 +35,16 @@ fn f3(v0: PyNumber) -> rt::Result<PyNumber> {
     return Ok(v0.clone().binary(Op::Sub, PyNumber::from(PyInt::from(1i64)), PYTHON)?);
 }
 fn run() -> rt::Result<()> {
-    println!("{}", f0(String::from("abc"))?.to_str()?);
-    println!("{}", f1(PyNumber::from(PyInt::from(2i64)))?.to_str()?);
-    println!("{}", f2(PyNumber::from(PyInt::from(4i64)))?.to_str()?);
-    println!("{}", f3(PyNumber::from(PyInt::from(4i64)))?.to_str()?);
+    rt::println!("{}", f0(String::from("abc"))?.to_str()?);
+    rt::println!("{}", f1(PyNumber::from(PyInt::from(2i64)))?.to_str()?);
+    rt::println!("{}", f2(PyNumber::from(PyInt::from(4i64)))?.to_str()?);
+    rt::println!("{}", f3(PyNumber::from(PyInt::from(4i64)))?.to_str()?);
     Ok(())
 }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("{error}");
+        rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }

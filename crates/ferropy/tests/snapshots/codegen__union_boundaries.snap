@@ -54,17 +54,17 @@ fn run() -> rt::Result<()> {
         let p2 = f0(v1.get(&PyInt::from(1i64))?.optional(Value::number)?.map(|v| v.truth()))?;
         let p3 = f1()?;
         let p4 = f2(false)?;
-        println!("{} {} {} {} {}", Value::from(p0).to_str()?, Value::from(p1).to_str()?, Value::from(p2).to_str()?, p3.to_str()?, p4.to_str()?);
+        rt::println!("{} {} {} {} {}", Value::from(p0).to_str()?, Value::from(p1).to_str()?, Value::from(p2).to_str()?, p3.to_str()?, p4.to_str()?);
     }
     v2 = Value::from(PyList::new(vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))]));
     v2 = Value::from(String::from("ab"));
-    println!("{}", PyNumber::from(rt::strings::contains(&String::from("a"), &v2.clone().string()?)));
+    rt::println!("{}", PyNumber::from(rt::strings::contains(&String::from("a"), &v2.clone().string()?)));
     Ok(())
 }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("{error}");
+        rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }

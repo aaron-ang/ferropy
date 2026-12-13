@@ -18,14 +18,14 @@ fn f0(v0: PyNumber) -> rt::Result<PyNumber> {
     return Ok(v0.clone().binary(Op::Div, PyNumber::from(PyInt::from(2i64)), PYTHON)?);
 }
 fn run() -> rt::Result<()> {
-    println!("{}", f0(PyNumber::from(PyInt::from(5i64)))?.to_str()?);
-    println!("{}", PyNumber::from(PyInt::from(3i64).true_div(PyInt::from(2i64))?));
+    rt::println!("{}", f0(PyNumber::from(PyInt::from(5i64)))?.to_str()?);
+    rt::println!("{}", PyNumber::from(PyInt::from(3i64).true_div(PyInt::from(2i64))?));
     Ok(())
 }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("{error}");
+        rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }

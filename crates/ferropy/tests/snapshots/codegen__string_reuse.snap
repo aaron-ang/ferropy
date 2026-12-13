@@ -18,13 +18,13 @@ fn f0(v0: String) -> rt::Result<String> {
 fn run() -> rt::Result<()> {
     let v0: String;
     v0 = String::from("café");
-    println!("{}", (f0(v0.clone())? + &v0.clone()));
+    rt::println!("{}", (f0(v0.clone())? + &v0.clone()));
     Ok(())
 }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("{error}");
+        rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }

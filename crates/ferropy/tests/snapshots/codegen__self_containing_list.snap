@@ -15,13 +15,13 @@ fn run() -> rt::Result<()> {
     let v0: PyList;
     v0 = PyList::new(vec![Value::from(PyInt::from(1i64))]);
     v0.append(Value::from(v0.clone()));
-    println!("{}", v0.to_str()?);
+    rt::println!("{}", v0.to_str()?);
     Ok(())
 }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("{error}");
+        rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }

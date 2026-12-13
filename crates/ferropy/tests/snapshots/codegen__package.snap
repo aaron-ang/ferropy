@@ -51,15 +51,15 @@ fn run() -> rt::Result<()> {
         let p0 = crate::m2::f0(PyNumber::from(PyInt::from(4i64)))?;
         let p1 = crate::m2::f0(PyNumber::from(PyInt::from(3i64)))?;
         let p2 = crate::m2::f0(PyNumber::from(PyInt::from(5i64)))?;
-        println!("{} {} {}", p0.to_str()?, p1.to_str()?, p2.to_str()?);
+        rt::println!("{} {} {}", p0.to_str()?, p1.to_str()?, p2.to_str()?);
     }
-    println!("{}", rt::Global::attribute(&crate::m2::G0, "pkg.core", "STEP")?.to_str()?);
+    rt::println!("{}", rt::Global::attribute(&crate::m2::G0, "pkg.core", "STEP")?.to_str()?);
     Ok(())
 }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("{error}");
+        rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }
@@ -74,7 +74,7 @@ mod m1 {
             return Ok(());
         }
         crate::m2::run()?;
-        println!("{} {}", String::from("pkg"), String::from("pkg"));
+        rt::println!("{} {}", String::from("pkg"), String::from("pkg"));
         Ok(())
     }
 }
@@ -98,7 +98,7 @@ mod m2 {
         crate::m1::run()?;
         crate::m3::run()?;
         rt::Global::store(&G0, crate::m3::f0(PyNumber::from(PyInt::from(1i64)), PyNumber::from(PyInt::from(1i64)))?);
-        println!("{} {}", String::from("core"), String::from("pkg.core"));
+        rt::println!("{} {}", String::from("core"), String::from("pkg.core"));
         Ok(())
     }
 }

@@ -16,18 +16,18 @@ fn run() -> rt::Result<()> {
     let mut v0: PyInt;
     for item in rt::range(PyInt::from(9223372036854775806i64), "9223372036854775809".parse::<PyInt>()?, 1) {
         v0 = item;
-        println!("{}", v0.to_str()?);
+        rt::println!("{}", v0.to_str()?);
     }
     for item in rt::range(PyInt::from(-9223372036854775808i64), (-"9223372036854775811".parse::<PyInt>()?), -2) {
         v0 = item;
-        println!("{}", v0.to_str()?);
+        rt::println!("{}", v0.to_str()?);
     }
     Ok(())
 }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("{error}");
+        rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }

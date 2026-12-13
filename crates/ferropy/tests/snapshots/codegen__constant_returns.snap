@@ -26,13 +26,13 @@ fn f1() -> rt::Result<PyNumber> {
     }
 }
 fn run() -> rt::Result<()> {
-    println!("{}", f0()?.to_str()?);
+    rt::println!("{}", f0()?.to_str()?);
     Ok(())
 }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("{error}");
+        rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }

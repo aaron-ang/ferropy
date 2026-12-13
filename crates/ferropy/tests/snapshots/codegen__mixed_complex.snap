@@ -26,19 +26,19 @@ fn f0(v0: PyNumber, v1: PyNumber) -> rt::Result<PyNumber> {
 fn run() -> rt::Result<()> {
     let v0: f64;
     v0 = f64::INFINITY;
-    println!("{}", f0(PyNumber::from(PyNumber::from(v0).pair(&PyNumber::from(PyInt::from(0i64)))?), PyNumber::from(2.0f64))?.to_str()?);
-    println!("{}", rt::constant(PyNumber::from(-1.0f64).binary(Op::Mul, PyNumber::from(Complex64::new(0.0f64, 0.0f64)), PYTHON)?, 114).to_str()?);
-    println!("{}", PyNumber::from(1.0f64).binary(Op::Add, PyNumber::from(PyNumber::from(-0.0f64).pair(&PyNumber::from(-0.0f64))?), PYTHON)?.to_str()?);
-    println!("{}", rt::constant(PyNumber::from(1.0f64).binary(Op::Sub, PyNumber::from(Complex64::new(0.0f64, 0.0f64)), PYTHON)?, 164).to_str()?);
-    println!("{}", PyNumber::from(PyNumber::from(v0).pair(&PyNumber::from(v0))?).binary(Op::Div, PyNumber::from(2.0f64), PYTHON)?.to_str()?);
-    println!("{}", PyNumber::from(PyInt::from(1i64)).binary(Op::Div, PyNumber::from(PyNumber::from(v0).pair(&PyNumber::from(PyInt::from(0i64)))?), PYTHON)?.to_str()?);
-    println!("{}", PyNumber::from(rt::complex::multiply(PyNumber::from(v0).pair(&PyNumber::from(v0))?, PyNumber::from(PyInt::from(1i64)).pair(&PyNumber::from(PyInt::from(0i64)))?, PYTHON)));
+    rt::println!("{}", f0(PyNumber::from(PyNumber::from(v0).pair(&PyNumber::from(PyInt::from(0i64)))?), PyNumber::from(2.0f64))?.to_str()?);
+    rt::println!("{}", rt::constant(PyNumber::from(-1.0f64).binary(Op::Mul, PyNumber::from(Complex64::new(0.0f64, 0.0f64)), PYTHON)?, 114).to_str()?);
+    rt::println!("{}", PyNumber::from(1.0f64).binary(Op::Add, PyNumber::from(PyNumber::from(-0.0f64).pair(&PyNumber::from(-0.0f64))?), PYTHON)?.to_str()?);
+    rt::println!("{}", rt::constant(PyNumber::from(1.0f64).binary(Op::Sub, PyNumber::from(Complex64::new(0.0f64, 0.0f64)), PYTHON)?, 164).to_str()?);
+    rt::println!("{}", PyNumber::from(PyNumber::from(v0).pair(&PyNumber::from(v0))?).binary(Op::Div, PyNumber::from(2.0f64), PYTHON)?.to_str()?);
+    rt::println!("{}", PyNumber::from(PyInt::from(1i64)).binary(Op::Div, PyNumber::from(PyNumber::from(v0).pair(&PyNumber::from(PyInt::from(0i64)))?), PYTHON)?.to_str()?);
+    rt::println!("{}", PyNumber::from(rt::complex::multiply(PyNumber::from(v0).pair(&PyNumber::from(v0))?, PyNumber::from(PyInt::from(1i64)).pair(&PyNumber::from(PyInt::from(0i64)))?, PYTHON)));
     Ok(())
 }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("{error}");
+        rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }

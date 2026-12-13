@@ -23,13 +23,13 @@ fn f0(v0: bool) -> rt::Result<PyNumber> {
     return Ok(PyNumber::from(v1.clone()));
 }
 fn run() -> rt::Result<()> {
-    println!("{}", f0(false)?.to_str()?);
+    rt::println!("{}", f0(false)?.to_str()?);
     Ok(())
 }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("{error}");
+        rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }

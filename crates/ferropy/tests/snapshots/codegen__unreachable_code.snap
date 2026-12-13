@@ -84,14 +84,14 @@ fn run() -> rt::Result<()> {
         let p1 = f0(PyNumber::from(PyInt::from(-3i64)))?;
         let p3 = f1(PyNumber::from(PyInt::from(-1i64)))?;
         let p4 = f2(PyNumber::from(PyInt::from(-1i64)))?;
-        println!("{} {} {} {} {}", p0.to_str()?, p1.to_str()?, v0.to_str()?, p3.to_str()?, p4.to_str()?);
+        rt::println!("{} {} {} {} {}", p0.to_str()?, p1.to_str()?, v0.to_str()?, p3.to_str()?, p4.to_str()?);
     }
     Ok(())
 }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("{error}");
+        rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }
