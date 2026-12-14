@@ -8,6 +8,7 @@ use ruff_python_ast::{
 use ruff_text_size::Ranged;
 
 use super::{Emitter, Signature, Unsupported, imports, scope::Access, stmt};
+use crate::program::Binding;
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, F64, List, Tuple};
 use crate::{analysis, syntax};
 
@@ -671,18 +672,25 @@ impl Emitter<'_, '_> {
         let args = call.arguments.args.as_ref();
         if let Expr::Attribute(attr) = call.func.as_ref() {
             if let Some(module) = self.program.module_of(self.module, &attr.value) {
-                let found = self
-                    .program
-                    .function(module, &attr.attr)
-                    .and_then(|(source, def)| {
-                        let sig = self.shared.signatures[source].get(def.name.as_str())?;
-                        Some((source, sig.clone()))
-                    });
+                let binding = self.program.binding(module, &attr.attr);
+                let found = match binding {
+                    Binding::Function(source, def) => self.shared.signatures[source]
+                        .get(def.name.as_str())
+                        .map(|sig| (source, sig.clone())),
+                    _ => None,
+                };
                 let Some((source, mut sig)) = found else {
+                    let construct = match binding {
+                        Binding::Block(owner) => format!(
+                            "calling `{}`, which `{}` binds in a block",
+                            attr.attr, self.program.modules[owner].name
+                        ),
+                        _ => format!("calling `{}`, which is not a function", attr.attr),
+                    };
                     return Err(Unsupported::error(
                         call,
                         "unsupported-operation",
-                        format!("calling `{}`, which is not a function", attr.attr),
+                        construct,
                         false,
                     ));
                 };
@@ -703,13 +711,23 @@ impl Emitter<'_, '_> {
         if analysis::builtin(&self.model, &call.func, name.id.as_str()) {
             return self.builtin(call, name.id.as_str(), args);
         }
-        let Some(sig) = self.functions.get(name.id.as_str()).cloned() else {
-            return Err(Unsupported::error(
-                call,
-                "unsupported-operation",
-                format!("calling `{}`, which this module does not define", name.id),
-                false,
-            ));
+        // A rejected statement bound this name, so the program is already
+        // rejected. Go on with ty's type, as reads of such names do.
+        if self.poisoned.contains(name.id.as_str()) {
+            return Ok((quote!(unreachable!()), inferred));
+        }
+        let (sig, guard) = if let Some(found) = self.imported_function(call, name)? {
+            found
+        } else {
+            let Some(sig) = self.functions.get(name.id.as_str()).cloned() else {
+                return Err(Unsupported::error(
+                    call,
+                    "unsupported-operation",
+                    format!("calling `{}`, which this module does not define", name.id),
+                    false,
+                ));
+            };
+            (sig, None)
         };
         if self.locals.contains_key(name.id.as_str()) {
             return Err(Unsupported::error(
@@ -719,7 +737,6 @@ impl Emitter<'_, '_> {
                 false,
             ));
         }
-        let guard = self.guard_function(name)?;
         Ok(imports::guarded(guard, self.invoke(call, &sig, &name.id)?))
     }
 

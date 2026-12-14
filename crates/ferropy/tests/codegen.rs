@@ -2048,6 +2048,394 @@ fn module_reads_check_that_the_import_ran() {
     );
 }
 
+const HELPER: (&str, &str) = (
+    "helper.py",
+    indoc! {r#"
+        print("helper runs")
+        VALUE = 10
+
+
+        def double(n: int) -> int:
+            return n * 2
+    "#},
+);
+
+// An import in a block or function runs the module's code on the first
+// import that executes, and binds its names in the scope that runs it.
+#[test]
+fn imports_inside_blocks_and_functions() {
+    compare_program(
+        "block_imports",
+        &[
+            (
+                "input.py",
+                indoc! {r#"
+                    def local(n: int) -> int:
+                        import helper
+                        from helper import VALUE, double
+                        return helper.double(n) + double(VALUE)
+
+
+                    def later() -> int:
+                        return helper.VALUE
+
+
+                    def maybe(flag: bool) -> int:
+                        if flag:
+                            from helper import double as twice
+                            return twice(1)
+                        return 0
+
+
+                    def tool() -> int:
+                        from pkg.tools import triple
+                        return triple(2)
+
+
+                    print("start", maybe(False))
+                    for i in range(3):
+                        import helper
+                        print(i, helper.VALUE)
+                    print(local(1), later(), maybe(True))
+
+                    if __name__ == "__main__":
+                        import pkg.tools
+                        print(pkg.tools.triple(1), tool())
+                "#},
+            ),
+            HELPER,
+            ("pkg/__init__.py", "print('pkg runs')\n"),
+            (
+                "pkg/tools.py",
+                indoc! {"
+                    def triple(n: int) -> int:
+                        import helper
+                        return n * 3 + helper.VALUE - 10
+                "},
+            ),
+        ],
+        indoc! {"
+            start 0
+            helper runs
+            0 10
+            1 10
+            2 10
+            22 10 2
+            pkg runs
+            3 6
+        "},
+    );
+    // A function reads a module that only a branch the program skips imports.
+    compare_program_message(
+        &[
+            (
+                "input.py",
+                indoc! {"
+                    def flag() -> bool:
+                        return False
+
+
+                    def read() -> int:
+                        return helper.VALUE
+
+
+                    if flag():
+                        import helper
+                    print(read())
+                "},
+            ),
+            HELPER,
+        ],
+        "NameError: name 'helper' is not defined",
+    );
+}
+
+#[test]
+fn rejects_unbound_reads_and_unsupported_block_imports() {
+    // A module-level read needs an import on every path before it, and so
+    // does a read in the function that imports.
+    let errors = reject_program(&[
+        (
+            "input.py",
+            indoc! {"
+                def flag() -> bool:
+                    return False
+
+
+                def f() -> int:
+                    if flag():
+                        import helper
+                    return helper.VALUE
+
+
+                def g() -> int:
+                    if flag():
+                        from helper import double
+                    return double(1)
+
+
+                if flag():
+                    import helper
+                print(helper.VALUE)
+            "},
+        ),
+        HELPER,
+    ]);
+    assert_eq!(
+        errors.lines().collect::<Vec<_>>(),
+        [
+            "input.py:8:12: error[possibly-unbound] reading `helper` before every path assigns it is not supported",
+            "input.py:14:12: error[possibly-unbound] reading `double` before every path assigns it is not supported",
+            "input.py:19:7: error[possibly-unbound] reading `helper` before every path assigns it is not supported",
+        ],
+        "{errors}"
+    );
+    // A call needs one function, whichever import ran.
+    let errors = reject_program(&[
+        (
+            "input.py",
+            indoc! {"
+                def flag() -> bool:
+                    return False
+
+
+                if flag():
+                    from helper import double as g
+                else:
+                    from other import g
+                print(g(1))
+            "},
+        ),
+        HELPER,
+        ("other.py", "def g(n: int) -> int:\n    return n\n"),
+    ]);
+    assert_eq!(
+        errors.trim_end(),
+        "input.py:9:7: error[unsupported-operation] calling `g`, which imports bind to different functions is not supported",
+    );
+    // The gate still rejects a module the program cannot include, and an
+    // import cycle closed by an import in a function.
+    let errors = reject_program(&[
+        (
+            "input.py",
+            indoc! {r#"
+                import a
+
+                print(a.f())
+                if __name__ == "__main__":
+                    import doctest
+                    doctest.testmod()
+            "#},
+        ),
+        (
+            "a.py",
+            indoc! {"
+                def f() -> int:
+                    import b
+                    return b.X
+            "},
+        ),
+        ("b.py", "import a\n\nX = 1\n"),
+    ]);
+    assert_eq!(
+        errors.lines().collect::<Vec<_>>(),
+        [
+            "b.py:1:8: error[import-cycle] import cycle (`a` -> `b` -> `a`) is not supported",
+            "input.py:5:12: error[unsupported-syntax] importing `doctest` from outside the source root is not supported yet",
+        ],
+        "{errors}"
+    );
+}
+
+// A module binds a name in a block only on some paths, and a package has a
+// submodule attribute only once some import of the submodule finishes.
+#[test]
+fn rejects_reads_of_names_a_module_may_not_bind() {
+    const BLOCK: (&str, &str) = (
+        "block.py",
+        indoc! {"
+            def flag() -> bool:
+                return False
+
+
+            if flag():
+                from helper import double
+        "},
+    );
+    let errors = reject_program(&[
+        (
+            "input.py",
+            indoc! {"
+                import block
+                import pkg
+                from block import double
+
+
+                def load() -> None:
+                    import pkg.sub
+
+
+                print(block.double(1), pkg.sub.X)
+            "},
+        ),
+        BLOCK,
+        HELPER,
+        ("pkg/__init__.py", ""),
+        ("pkg/sub.py", "X = 1\n"),
+    ]);
+    assert_eq!(
+        errors.lines().collect::<Vec<_>>(),
+        [
+            "input.py:3:19: error[unsupported-operation] importing `double`, which `block` binds in a block is not supported",
+            "input.py:10:7: error[unsupported-operation] calling `double`, which `block` binds in a block is not supported",
+        ],
+        "{errors}"
+    );
+    let errors = reject_program(&[
+        (
+            "input.py",
+            indoc! {"
+                import pkg
+
+
+                def load() -> None:
+                    import pkg.sub
+
+
+                print(pkg.sub.X)
+            "},
+        ),
+        ("pkg/__init__.py", ""),
+        ("pkg/sub.py", "X = 1\n"),
+    ]);
+    assert_eq!(
+        errors.trim_end(),
+        "input.py:8:7: error[possibly-unbound] reading submodule `pkg.sub` before every path imports it is not supported",
+    );
+    // A call of a name that a rejected statement imports is not reported again.
+    let errors = reject_program(&[
+        (
+            "input.py",
+            indoc! {"
+                def flag() -> bool:
+                    return False
+
+
+                if flag():
+                    x = 1
+                if x > 0:
+                    import helper
+                    from helper import double
+                print(double(1), helper.VALUE)
+            "},
+        ),
+        HELPER,
+    ]);
+    assert_eq!(
+        errors.trim_end(),
+        "input.py:7:4: error[possibly-unbound] reading `x` before every path assigns it is not supported",
+    );
+}
+
+// What a module path or an imported name refers to can depend on which
+// imports ran.
+#[test]
+fn rejects_names_whose_target_depends_on_the_path() {
+    // A module that rebinds a function in a block may call either one.
+    let errors = reject_program(&[
+        (
+            "input.py",
+            indoc! {"
+                import rebind
+                from rebind import double as twice
+
+                print(rebind.double(1), twice(1))
+            "},
+        ),
+        (
+            "rebind.py",
+            indoc! {"
+                from helper import double
+
+
+                def flag() -> bool:
+                    return False
+
+
+                if flag():
+                    from other import double
+            "},
+        ),
+        HELPER,
+        ("other.py", "def double(n: int) -> int:\n    return n\n"),
+    ]);
+    assert_eq!(
+        errors.lines().collect::<Vec<_>>(),
+        [
+            "input.py:2:20: error[unsupported-type] `double` has type (def double(n: int) -> int) | (def double(n: int) -> int)",
+            "input.py:4:7: error[unsupported-operation] calling `double`, which `rebind` binds in a block is not supported",
+        ],
+        "{errors}"
+    );
+    // An import of `pkg.core` sets the attribute on the package, not on the
+    // module that an aliased import binds to `pkg`. A module that another
+    // imports in a block is not its submodule.
+    let errors = reject_program(&[
+        (
+            "input.py",
+            indoc! {"
+                import util as pkg
+                import pkg.core as c
+                import lazy
+
+
+                def read() -> int:
+                    return pkg.core.X
+
+
+                def load() -> None:
+                    import util.core
+
+
+                print(read(), c.X, lazy.helper.VALUE)
+            "},
+        ),
+        (
+            "lazy.py",
+            indoc! {"
+                def flag() -> bool:
+                    return False
+
+
+                if flag():
+                    import helper
+            "},
+        ),
+        HELPER,
+        ("util/__init__.py", ""),
+        ("util/core.py", "X = 2\n"),
+        ("pkg/__init__.py", ""),
+        ("pkg/core.py", "X = 1\n"),
+    ]);
+    assert_eq!(
+        errors.lines().collect::<Vec<_>>(),
+        [
+            "input.py:7:12: error[possibly-unbound] reading submodule `pkg.core` before every path imports it is not supported",
+            "input.py:14:20: error[possibly-unbound] reading `lazy.helper` before every path of `lazy` binds it is not supported",
+        ],
+        "{errors}"
+    );
+    // A function imported from outside the source root has no path to call.
+    let errors = reject_program(&[(
+        "input.py",
+        "from typing import is_typeddict\n\nprint(is_typeddict(1))\n",
+    )]);
+    assert_eq!(
+        errors.trim_end(),
+        "input.py:3:7: error[unsupported-operation] calling `is_typeddict`, which this module does not define is not supported",
+    );
+}
+
 #[test]
 fn rejects_cycles_and_imports_across_files_in_one_report() {
     let errors = reject_program(&[
@@ -2090,7 +2478,6 @@ fn rejects_cycles_and_imports_across_files_in_one_report() {
             "b.py:1:15: error[import-cycle] import cycle (`a` -> `b` -> `a`) is not supported",
             "helper.py:1:8: error[unsupported-syntax] importing `os` from outside the source root is not supported yet",
             "helper.py:2:8: error[unsupported-syntax] importing the entry module is not supported",
-            "helper.py:6:12: error[unsupported-syntax] `import` statement inside a function or block is not supported",
             "input.py:1:8: error[unsupported-syntax] importing `json` from outside the source root is not supported yet",
         ],
         "{errors}"
