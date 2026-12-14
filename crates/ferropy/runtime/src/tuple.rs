@@ -6,7 +6,7 @@ use num_bigint::BigInt;
 
 use crate::{
     PyInt, Python, Result, RuntimeError, Value, compare,
-    value::{self, position, write_sequence},
+    value::{self, position},
 };
 
 /// A Python `tuple`. Its elements never change, so cloning it is not observable.
@@ -88,19 +88,9 @@ impl PyTuple {
     ///
     /// # Errors
     /// Raises a value error for an integer with more than 4300 digits.
-    pub fn to_str(&self) -> Result<String> {
-        let mut out = String::new();
-        self.write_repr(&mut out, &mut Vec::new())?;
-        Ok(out)
-    }
-
-    pub(crate) fn write_repr(&self, out: &mut String, active: &mut Vec<*const ()>) -> Result<()> {
-        out.push('(');
-        if write_sequence(out, active, self.0.iter())? == 1 {
-            out.push(',');
-        }
-        out.push(')');
-        Ok(())
+    /// Raises a recursion error when container nesting exceeds the repr limit.
+    pub fn to_str(&self, python: Python) -> Result<String> {
+        Value::from(self.clone()).repr(python)
     }
 }
 

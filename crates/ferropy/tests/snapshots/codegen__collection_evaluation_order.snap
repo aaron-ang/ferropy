@@ -59,7 +59,7 @@ fn run() -> rt::Result<()> {
         let value = Value::from(f1(v0.clone())?);
         v0.set(&f0(v0.clone())?.integer()?, value)?;
     }
-    rt::println!("{}", v0.to_str()?);
+    rt::println!("{}", v0.to_str(PYTHON)?);
     v1 = PyDict::from_pairs(
         vec![(Value::from(String::from("a")), Value::from(PyInt::from(1i64)))],
     )?;
@@ -103,10 +103,10 @@ fn run() -> rt::Result<()> {
             .number()?;
         rt::println!(
             "{} {} {} {}",
-            v1.to_str()?,
-            v2.to_str()?,
+            v1.to_str(PYTHON)?,
+            v2.to_str(PYTHON)?,
             p2.to_str()?,
-            v2.to_str()?,
+            v2.to_str(PYTHON)?,
         );
     }
     for item in v0.clone() {
@@ -115,7 +115,7 @@ fn run() -> rt::Result<()> {
             v0.append(Value::from(v3.clone()));
         }
     }
-    rt::println!("{}", v0.to_str()?);
+    rt::println!("{}", v0.to_str(PYTHON)?);
     Ok(())
 }
 fn main() {

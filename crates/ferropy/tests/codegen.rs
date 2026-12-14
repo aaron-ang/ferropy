@@ -1,5 +1,7 @@
 #[path = "codegen/corpus.rs"]
 mod corpus;
+#[path = "codegen/repr.rs"]
+mod repr;
 mod support;
 
 use std::{

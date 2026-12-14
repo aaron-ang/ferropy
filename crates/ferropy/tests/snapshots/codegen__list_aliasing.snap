@@ -22,6 +22,7 @@ print(3 in xs, 7 not in xs, 'b' in 'abc', [4] in grid)
 
 ```rust
 use ferropy_runtime::{self as rt, PyInt, PyList, PyNumber, PyTuple, Value};
+const PYTHON: rt::Python = rt::Python::V3_12;
 fn f0(v0: PyList, v1: PyNumber) -> rt::Result<()> {
     v0.append(Value::from(v1.clone()));
     Ok(())
@@ -43,14 +44,14 @@ fn run() -> rt::Result<()> {
         ],
     );
     v2.get(&PyInt::from(0i64))?.list()?.append(Value::from(v0.length()));
-    rt::println!("{} {} {}", v0.to_str()?, v1.to_str()?, v2.to_str()?);
+    rt::println!("{} {} {}", v0.to_str(PYTHON)?, v1.to_str(PYTHON)?, v2.to_str(PYTHON)?);
     v1 = PyList::new(vec![Value::from(PyInt::from(9i64))]);
-    rt::println!("{} {}", v0.to_str()?, v1.to_str()?);
+    rt::println!("{} {}", v0.to_str(PYTHON)?, v1.to_str(PYTHON)?);
     v3 = PyList::new(vec![Value::from(true), Value::from(PyInt::from(2i64))]);
     {
         let p1 = v3.get(&PyInt::from(0i64))?.number()?;
         let p2 = v3.get(&PyInt::from(-1i64))?.number()?;
-        rt::println!("{} {} {}", v3.to_str()?, p1.to_str()?, p2.to_str()?);
+        rt::println!("{} {} {}", v3.to_str(PYTHON)?, p1.to_str()?, p2.to_str()?);
     }
     {
         let p0 = v0

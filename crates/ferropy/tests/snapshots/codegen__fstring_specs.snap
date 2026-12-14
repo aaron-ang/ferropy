@@ -107,9 +107,9 @@ fn f3(v0: Value, v1: Option<PyNumber>) -> rt::Result<String> {
         format!(
             "{}|{}|{}|{}|",
             v0.format(">6", PYTHON)?,
-            rt::format::string(&v0.repr()?, "^7", PYTHON)?,
-            rt::format::string(&Value::from(v1.clone()).repr()?, "<6", PYTHON)?,
-            rt::format::string(&Value::from(v1.clone()).to_str()?, ">5", PYTHON)?,
+            rt::format::string(&v0.repr(PYTHON)?, "^7", PYTHON)?,
+            rt::format::string(&Value::from(v1.clone()).repr(PYTHON)?, "<6", PYTHON)?,
+            rt::format::string(&Value::from(v1.clone()).to_str(PYTHON)?, ">5", PYTHON)?,
         ),
     );
 }

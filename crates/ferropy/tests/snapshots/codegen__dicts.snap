@@ -21,6 +21,7 @@ print('a b\x1cc'.split(), 'a,b,,c'.split(','))
 
 ```rust
 use ferropy_runtime::{self as rt, PyDict, PyInt, PyNumber, Value};
+const PYTHON: rt::Python = rt::Python::V3_12;
 fn run() -> rt::Result<()> {
     let v0: PyDict;
     let v1: PyDict;
@@ -33,7 +34,7 @@ fn run() -> rt::Result<()> {
             (Value::from(1.0f64), Value::from(String::from("c"))),
         ],
     )?;
-    rt::println!("{}", v0.to_str()?);
+    rt::println!("{}", v0.to_str(PYTHON)?);
     v1 = PyDict::new();
     {
         let value = Value::from(PyInt::from(1i64));
@@ -96,7 +97,7 @@ fn run() -> rt::Result<()> {
     {
         let p0 = rt::strings::split(&String::from("a b\u{1c}c"), None)?;
         let p1 = rt::strings::split(&String::from("a,b,,c"), Some(&String::from(",")))?;
-        rt::println!("{} {}", p0.to_str()?, p1.to_str()?);
+        rt::println!("{} {}", p0.to_str(PYTHON)?, p1.to_str(PYTHON)?);
     }
     Ok(())
 }

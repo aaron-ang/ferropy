@@ -27,12 +27,12 @@ fn run() -> rt::Result<()> {
             {
                 let value = v0.clone();
                 let spec = &format!("{}", f0(v0.clone())?);
-                rt::format::string(&value.to_str()?, spec, PYTHON)?
+                rt::format::string(&value.to_str(PYTHON)?, spec, PYTHON)?
             },
             {
                 let value = v0.clone();
                 let spec = &format!("{}>12", f0(v0.clone())?);
-                rt::format::string(&value.to_str()?, spec, PYTHON)?
+                rt::format::string(&value.to_str(PYTHON)?, spec, PYTHON)?
             },
         ),
     );
