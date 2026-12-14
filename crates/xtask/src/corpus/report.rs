@@ -1,0 +1,237 @@
+//! Aggregate the programs' verdicts and imports, ranked by how many programs
+//! each entry affects, and render them as Markdown.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    fmt::{Display, Write as _},
+    hash::Hash,
+};
+
+use anyhow::Result;
+
+use super::{Program, RELEASES, check::Verdict, manifest::Manifest, profile::Module};
+
+/// Rows each table shows.
+const ROWS: usize = 40;
+
+pub(super) struct Report {
+    repository: String,
+    commit: String,
+    python: String,
+    programs: usize,
+    accepted: usize,
+    /// Programs accepted for every supported release.
+    everywhere: usize,
+    /// Each construct, as its code and name, with the programs it rejects.
+    rejections: Vec<((String, String), usize)>,
+    /// Each module with the programs that import it.
+    imports: Vec<(Module, usize)>,
+    /// Programs `--sync` vendors that are not vendored.
+    missing: Vec<String>,
+    /// Vendored programs `--sync` no longer vendors.
+    stale: Vec<String>,
+    failures: BTreeMap<String, String>,
+}
+
+impl Report {
+    /// Aggregate `programs`, checked for `python`, of which `everywhere` are
+    /// accepted for every supported release, and compare the vendored
+    /// programs with `vendorable`, the ones `--sync` vendors.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the vendored programs cannot be listed.
+    pub(super) fn new(
+        manifest: &Manifest,
+        commit: &str,
+        python: &str,
+        programs: &[Program],
+        everywhere: usize,
+        vendorable: &BTreeSet<String>,
+    ) -> Result<Self> {
+        let mut rejections = HashMap::<(String, String), usize>::new();
+        let mut imports = HashMap::<Module, usize>::new();
+        let mut accepted = 0;
+        let mut failures = BTreeMap::new();
+        for program in programs {
+            for module in &program.profile.imports {
+                *imports.entry(module.clone()).or_default() += 1;
+            }
+            match &program.verdict {
+                Verdict::Accepted => accepted += 1,
+                Verdict::Rejected(found) => {
+                    let constructs: BTreeSet<_> = found
+                        .iter()
+                        .map(|r| (r.code.clone(), r.construct.clone()))
+                        .collect();
+                    for construct in constructs {
+                        *rejections.entry(construct).or_default() += 1;
+                    }
+                }
+                Verdict::Failed(message) => {
+                    failures.insert(program.path.clone(), message.clone());
+                }
+            }
+        }
+        let vendored: BTreeSet<_> = manifest.vendored()?.into_iter().collect();
+        Ok(Self {
+            repository: manifest.repository.clone(),
+            commit: commit.to_owned(),
+            python: python.to_owned(),
+            programs: programs.len(),
+            accepted,
+            everywhere,
+            rejections: ranked(rejections),
+            imports: ranked(imports),
+            missing: vendorable.difference(&vendored).cloned().collect(),
+            stale: vendored.difference(vendorable).cloned().collect(),
+            failures,
+        })
+    }
+
+    /// One line with the acceptance rates.
+    pub(super) fn summary(&self) -> String {
+        format!(
+            "Accepted {} of {} programs ({}) for Python {}, {} ({}) for every supported release",
+            self.accepted,
+            self.programs,
+            percent(self.accepted, self.programs),
+            self.python,
+            self.everywhere,
+            percent(self.everywhere, self.programs),
+        )
+    }
+
+    /// The report as Markdown.
+    pub(super) fn markdown(&self) -> String {
+        let mut md = String::new();
+        let short = &self.commit[..self.commit.len().min(12)];
+        let name = self.repository.trim_start_matches("https://github.com/");
+        let _ = write!(
+            md,
+            "# Corpus acceptance report\n\n\
+             `ferropy check` ran on {} programs from [{name}]({repo}) at \
+             [`{short}`]({repo}/tree/{}).\n\n\
+             | Python | Accepted | Rejected | Failed | Acceptance rate |\n\
+             | --- | ---: | ---: | ---: | ---: |\n\
+             | {} | {} | {} | {} | {} |\n\
+             | {} to {} | {} | | | {} |\n",
+            self.programs,
+            self.commit,
+            self.python,
+            self.accepted,
+            self.programs - self.accepted - self.failures.len(),
+            self.failures.len(),
+            percent(self.accepted, self.programs),
+            RELEASES[0],
+            RELEASES[RELEASES.len() - 1],
+            self.everywhere,
+            percent(self.everywhere, self.programs),
+            repo = self.repository,
+        );
+        table(
+            &mut md,
+            "Rejections",
+            "Constructs ranked by the programs they reject.",
+            &["Construct", "Code", "Programs"],
+            self.rejections.iter().map(|((code, construct), programs)| {
+                vec![construct.clone(), format!("`{code}`"), programs.to_string()]
+            }),
+        );
+        table(
+            &mut md,
+            "Imports",
+            "Modules ranked by the programs that import them, accepted or not.",
+            &["Module", "Origin", "Programs"],
+            self.imports.iter().map(|(module, programs)| {
+                vec![
+                    format!("`{}`", module.name),
+                    module.origin.label().to_owned(),
+                    programs.to_string(),
+                ]
+            }),
+        );
+        let code = |path: &String| format!("`{path}`");
+        list(&mut md, "Programs to vendor", self.missing.iter().map(code));
+        list(
+            &mut md,
+            "Vendored programs to remove",
+            self.stale.iter().map(code),
+        );
+        list(
+            &mut md,
+            "Programs ferropy failed on",
+            self.failures.iter().map(|(path, message)| {
+                let first = message.lines().next().unwrap_or_default();
+                format!("`{path}`: {first}")
+            }),
+        );
+        md
+    }
+}
+
+/// `counts` ranked by count, highest first, then by key.
+fn ranked<K: Ord + Hash>(counts: HashMap<K, usize>) -> Vec<(K, usize)> {
+    let mut rows: Vec<_> = counts.into_iter().collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    rows
+}
+
+fn percent(part: usize, whole: usize) -> String {
+    #[expect(clippy::cast_precision_loss, reason = "counts are small")]
+    let rate = if whole == 0 {
+        0.0
+    } else {
+        part as f64 * 100.0 / whole as f64
+    };
+    format!("{rate:.1}%")
+}
+
+// Write a numbered table of the first `ROWS` rows. Columns of numbers align
+// right.
+fn table(
+    md: &mut String,
+    title: &str,
+    description: &str,
+    headers: &[&str],
+    rows: impl ExactSizeIterator<Item = Vec<String>>,
+) {
+    let total = rows.len();
+    let _ = write!(md, "\n## {title}\n\n{description}");
+    if total > ROWS {
+        let _ = write!(md, " The top {ROWS} of {total}.");
+    }
+    md.push_str("\n\n");
+    let rows: Vec<Vec<String>> = rows
+        .take(ROWS)
+        .enumerate()
+        .map(|(rank, row)| {
+            let cells = row.iter().map(|cell| cell.replace('|', "\\|"));
+            [(rank + 1).to_string()].into_iter().chain(cells).collect()
+        })
+        .collect();
+    let headers: Vec<&str> = ["#"].into_iter().chain(headers.iter().copied()).collect();
+    let _ = writeln!(md, "| {} |", headers.join(" | "));
+    md.push('|');
+    for column in 0..headers.len() {
+        let numeric =
+            !rows.is_empty() && rows.iter().all(|row| row[column].parse::<usize>().is_ok());
+        md.push_str(if numeric { " ---: |" } else { " --- |" });
+    }
+    md.push('\n');
+    for row in rows {
+        let _ = writeln!(md, "| {} |", row.join(" | "));
+    }
+}
+
+// Write a list of Markdown items, if there are any.
+fn list(md: &mut String, title: &str, items: impl IntoIterator<Item = impl Display>) {
+    let mut items = items.into_iter().peekable();
+    if items.peek().is_none() {
+        return;
+    }
+    let _ = write!(md, "\n## {title}\n\n");
+    for item in items {
+        let _ = writeln!(md, "- {item}");
+    }
+}
