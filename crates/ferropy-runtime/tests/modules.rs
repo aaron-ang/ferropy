@@ -2,7 +2,7 @@
 
 use std::thread;
 
-use ferropy_runtime::{Global, Module};
+use ferropy_runtime::{Global, Module, Python};
 
 thread_local! {
     static MODULE: Module = const { Module::new() };
@@ -43,4 +43,20 @@ fn reentrant_import_observes_the_running_module() {
     Module::finish(&MODULE);
     assert!(!Module::running(&MODULE));
     assert!(!Module::start(&MODULE));
+}
+
+#[test]
+fn shadowing_hint_quotes_paths_only_for_import_errors() {
+    assert!(Module::start(&MODULE));
+    let path = r"C:\src\a.py";
+    let import = Module::import(&MODULE, &VALUE, "a", "x", path, Python::V3_13).unwrap_err();
+    let attribute = Module::attribute(&MODULE, &VALUE, "a", "x", path, Python::V3_13).unwrap_err();
+    assert!(
+        import.to_string().contains(r"renaming 'C:\\src\\a.py'"),
+        "{import}"
+    );
+    assert!(
+        attribute.to_string().contains(r"renaming 'C:\src\a.py'"),
+        "{attribute}"
+    );
 }
