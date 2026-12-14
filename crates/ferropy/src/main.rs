@@ -12,6 +12,7 @@ use ruff_python_ast::PythonVersion;
 
 use ferropy::{
     build::{self, Options, Profile, Program},
+    codegen::Crate,
     diagnostics::{OutputFormat, Rejection},
     types_dump,
 };
@@ -63,11 +64,17 @@ struct BuildArgs {
     #[command(flatten)]
     input: Input,
     /// Write the binary to this path [default: ./<name>]
-    #[arg(short)]
+    #[arg(short, conflicts_with = "lib")]
     output: Option<PathBuf>,
     /// Build with Cargo's dev profile instead of release
     #[arg(long)]
     debug: bool,
+    /// Build a Rust library crate in .ferropy/<name>.lib/ that Rust code calls as Python imports the module
+    ///
+    /// A Cargo workspace that depends on the crate must list the .ferropy
+    /// directory in workspace.exclude, because the crate is its own workspace.
+    #[arg(long)]
+    lib: bool,
 }
 
 #[derive(Args)]
@@ -77,6 +84,9 @@ struct CheckArgs {
     /// Print every expression's type instead of checking
     #[arg(long)]
     dump_types: bool,
+    /// Write a Rust library crate in .ferropy/<name>.lib/ instead of a program
+    #[arg(long, conflicts_with = "dump_types")]
+    lib: bool,
 }
 
 #[derive(Args)]
@@ -89,6 +99,10 @@ struct RunArgs {
     /// Arguments for the program
     #[arg(last = true)]
     args: Vec<OsString>,
+}
+
+fn kind(lib: bool) -> Crate {
+    if lib { Crate::Library } else { Crate::Binary }
 }
 
 fn parse_python_version(value: &str) -> Result<PythonVersion, String> {
@@ -120,7 +134,7 @@ fn main() -> Result<ExitCode> {
     // The binary to run once the build succeeds, if any.
     let result = match cli.command.unwrap_or(Mode::Build(cli.build)) {
         Mode::Check(args) => {
-            let program = Program::resolve(&args.input.path()?)?;
+            let program = Program::resolve(&args.input.path()?, kind(args.lib))?;
             let options = args.input.options(false);
             if args.dump_types {
                 dump_types(program.entry(), options.python)?;
@@ -128,13 +142,20 @@ fn main() -> Result<ExitCode> {
             }
             build::emit(&program, options).map(|()| None)
         }
+        Mode::Build(args) if args.lib => {
+            let program = Program::resolve(&args.input.path()?, Crate::Library)?;
+            build::build(&program, None, args.input.options(args.debug)).map(|package| {
+                println!("{}", package.display());
+                None
+            })
+        }
         Mode::Build(args) => {
-            let program = Program::resolve(&args.input.path()?)?;
+            let program = Program::resolve(&args.input.path()?, Crate::Binary)?;
             let output = args.output.unwrap_or_else(|| executable(program.name()));
             build::build(&program, Some(&output), args.input.options(args.debug)).map(|_| None)
         }
         Mode::Run(args) => {
-            let program = Program::resolve(&args.input.path()?)?;
+            let program = Program::resolve(&args.input.path()?, Crate::Binary)?;
             build::build(&program, None, args.input.options(args.debug))
                 .map(|binary| Some((binary, args.args)))
         }

@@ -537,6 +537,7 @@ dependencies = [
  "ruff_db",
  "ruff_notebook",
  "ruff_python_ast",
+ "ruff_python_stdlib",
  "ruff_text_size",
  "salsa",
  "salsa-macro-rules",

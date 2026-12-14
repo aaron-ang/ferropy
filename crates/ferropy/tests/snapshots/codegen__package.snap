@@ -66,6 +66,7 @@ fn main() {
 /// `pkg`
 mod m1 {
     use ferropy_runtime::{self as rt};
+    fn reset() {}
     thread_local! {
         pub(crate) static MODULE: rt::Module = const { rt::Module::new() };
     }
@@ -73,6 +74,14 @@ mod m1 {
         if !rt::Module::start(&MODULE) {
             return Ok(());
         }
+        let result = body();
+        if result.is_err() {
+            rt::Module::fail(&MODULE);
+            reset();
+        }
+        result
+    }
+    fn body() -> rt::Result<()> {
         crate::m2::run()?;
         rt::println!("{} {}", String::from("pkg"), String::from("pkg"));
         rt::Module::finish(&MODULE);
@@ -86,6 +95,9 @@ mod m2 {
         /// STEP
         pub(crate) static G0: rt::Global<PyNumber> = const { rt::Global::new() };
     }
+    fn reset() {
+        rt::Global::clear(&G0);
+    }
     pub(crate) fn f0(v0: PyNumber) -> rt::Result<PyNumber> {
         return Ok(crate::m3::f0(v0.clone(), v0.clone())?);
     }
@@ -96,6 +108,14 @@ mod m2 {
         if !rt::Module::start(&MODULE) {
             return Ok(());
         }
+        let result = body();
+        if result.is_err() {
+            rt::Module::fail(&MODULE);
+            reset();
+        }
+        result
+    }
+    fn body() -> rt::Result<()> {
         crate::m1::run()?;
         crate::m3::run()?;
         rt::Global::store(
@@ -114,6 +134,7 @@ mod m2 {
 mod m3 {
     use ferropy_runtime::{self as rt, Op, PyNumber};
     use crate::PYTHON;
+    fn reset() {}
     pub(crate) fn f0(v0: PyNumber, v1: PyNumber) -> rt::Result<PyNumber> {
         return Ok(v0.clone().binary(Op::Add, v1.clone(), PYTHON)?);
     }
@@ -124,6 +145,14 @@ mod m3 {
         if !rt::Module::start(&MODULE) {
             return Ok(());
         }
+        let result = body();
+        if result.is_err() {
+            rt::Module::fail(&MODULE);
+            reset();
+        }
+        result
+    }
+    fn body() -> rt::Result<()> {
         rt::Module::finish(&MODULE);
         Ok(())
     }

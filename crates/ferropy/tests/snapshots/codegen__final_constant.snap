@@ -190,6 +190,11 @@ mod m1 {
         /// CHOICE
         pub(crate) static G2: rt::Global<String> = const { rt::Global::new() };
     }
+    fn reset() {
+        rt::Global::clear(&G0);
+        rt::Global::clear(&G1);
+        rt::Global::clear(&G2);
+    }
     pub(crate) fn f0() -> rt::Result<String> {
         return Ok((String::from(K1) + &String::from(K1)));
     }
@@ -200,6 +205,14 @@ mod m1 {
         if !rt::Module::start(&MODULE) {
             return Ok(());
         }
+        let result = body();
+        if result.is_err() {
+            rt::Module::fail(&MODULE);
+            reset();
+        }
+        result
+    }
+    fn body() -> rt::Result<()> {
         rt::Global::store(&G0, PyInt::from(10i64));
         rt::Global::store(&G1, String::from("!"));
         rt::Global::store(&G2, String::from("c"));

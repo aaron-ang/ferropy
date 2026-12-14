@@ -1,0 +1,161 @@
+---
+source: tests/codegen/library.rs
+expression: snapshot.unwrap()
+---
+pub use ferropy_runtime as rt;
+/// `def tally(word: str) -> int`
+///
+/// Every argument must satisfy its Python annotation. Arguments with
+/// a default in Python are required here.
+///
+/// # Errors
+///
+/// Returns the exception the function, or the module's code on the
+/// first call, raised.
+pub fn tally(word: ::std::string::String) -> rt::Result<rt::PyNumber> {
+    m0::enter()?;
+    m0::f0(word)
+}
+/// `def type(x: int, step: int = 1) -> int`
+///
+/// Every argument must satisfy its Python annotation. Arguments with
+/// a default in Python are required here.
+///
+/// # Errors
+///
+/// Returns the exception the function, or the module's code on the
+/// first call, raised.
+pub fn r#type(x: rt::PyNumber, step: rt::PyNumber) -> rt::Result<rt::PyNumber> {
+    m0::enter()?;
+    m0::f1(x, step)
+}
+/// `def gen(_: int, __: int) -> int`
+///
+/// Every argument must satisfy its Python annotation. Arguments with
+/// a default in Python are required here.
+///
+/// # Errors
+///
+/// Returns the exception the function, or the module's code on the
+/// first call, raised.
+pub fn r#gen(__: rt::PyNumber, ___: rt::PyNumber) -> rt::Result<rt::PyNumber> {
+    m0::enter()?;
+    m0::f2(__, ___)
+}
+/// Run the module's code, as `import libt` does the first time. Each function runs it first if it has not run.
+///
+/// # Errors
+///
+/// Returns the exception the module's code raised.
+pub fn __import__() -> rt::Result<()> {
+    m0::enter()
+}
+/// `libt`
+mod m0 {
+    use ferropy_runtime::{self as rt, Op, PyDict, PyInt, PyList, PyNumber, Value};
+    pub(crate) const PYTHON: rt::Python = rt::Python::V3_12;
+    /// SCALE
+    const K0: i64 = 3i64;
+    thread_local! {
+        /// counts
+        static G0: rt::Global<PyDict> = const { rt::Global::new() };
+    }
+    fn reset() {
+        rt::Global::clear(&G0);
+    }
+    pub(crate) fn f0(v0: String) -> rt::Result<PyNumber> {
+        {
+            let value = Value::from(
+                rt::Global::name(&G0, "counts")?
+                    .get_or(Value::from(v0.clone()), Value::from(PyInt::from(0i64)))?
+                    .number()?
+                    .binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?,
+            );
+            rt::Global::name(&G0, "counts")?.set(Value::from(v0.clone()), value)?;
+        }
+        return Ok(
+            rt::Global::name(&G0, "counts")?
+                .get(Value::from(v0.clone()))?
+                .number()?
+                .binary(Op::Mul, PyNumber::from(PyInt::from(K0)), PYTHON)?,
+        );
+    }
+    pub(crate) fn f1(v0: PyNumber, v1: PyNumber) -> rt::Result<PyNumber> {
+        return Ok(v0.clone().binary(Op::Add, v1.clone(), PYTHON)?);
+    }
+    pub(crate) fn f2(v0: PyNumber, v1: PyNumber) -> rt::Result<PyNumber> {
+        return Ok(v0.clone().binary(Op::Sub, v1.clone(), PYTHON)?);
+    }
+    pub(crate) fn f3() -> rt::Result<PyNumber> {
+        return Ok(PyNumber::from(PyInt::from(0i64)));
+    }
+    thread_local! {
+        pub(crate) static MODULE: rt::Module = const { rt::Module::new() };
+    }
+    pub(crate) fn run() -> rt::Result<()> {
+        if !rt::Module::start(&MODULE) {
+            return Ok(());
+        }
+        let result = body();
+        if result.is_err() {
+            rt::Module::fail(&MODULE);
+            reset();
+        }
+        result
+    }
+    fn body() -> rt::Result<()> {
+        let v0: PyList;
+        crate::m1::run()?;
+        v0 = rt::Global::import(&crate::m1::G0, "state", "attempts")?;
+        rt::Global::store(&G0, PyDict::new());
+        rt::println!("{} {}", String::from("loading"), String::from("libt"));
+        v0.append(Value::from(PyInt::from(0i64)));
+        rt::println!(
+            "{}",
+            PyInt::from(K0)
+                .divmod((v0.length() - PyInt::from(1i64)), PYTHON)?
+                .0
+                .to_str()?,
+        );
+        if String::from("libt") == String::from("__main__") {
+            rt::println!("{}", String::from("main block"));
+        }
+        rt::Module::finish(&MODULE);
+        Ok(())
+    }
+    pub(crate) fn enter() -> rt::Result<()> {
+        static OWNER: rt::Owner = rt::Owner::new();
+        OWNER.enter()?;
+        run()
+    }
+}
+/// `state`
+mod m1 {
+    use ferropy_runtime::{self as rt, PyList};
+    thread_local! {
+        /// attempts
+        pub(crate) static G0: rt::Global<PyList> = const { rt::Global::new() };
+    }
+    fn reset() {
+        rt::Global::clear(&G0);
+    }
+    thread_local! {
+        pub(crate) static MODULE: rt::Module = const { rt::Module::new() };
+    }
+    pub(crate) fn run() -> rt::Result<()> {
+        if !rt::Module::start(&MODULE) {
+            return Ok(());
+        }
+        let result = body();
+        if result.is_err() {
+            rt::Module::fail(&MODULE);
+            reset();
+        }
+        result
+    }
+    fn body() -> rt::Result<()> {
+        rt::Global::store(&G0, PyList::new(vec![]));
+        rt::Module::finish(&MODULE);
+        Ok(())
+    }
+}
