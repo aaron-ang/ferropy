@@ -3,24 +3,25 @@ source: crates/ferropy/tests/codegen.rs
 expression: translation
 ---
 ```python
-def nest(depth: int) -> tuple[object, ...]:
-    k: tuple[object, ...] = ()
+def nest(depth: int, k: tuple[object, ...]) -> tuple[object, ...]:
     for _ in range(depth):
         k = (k,)
     return k
 
 
-k = nest(10000)
+k = nest(10000, ())
 d = {k: 1}
 print(k in d, d[k], len(d))
+e = {nest(500, ()): 2}
+print(nest(500, ()) in e, e[nest(500, ())], nest(499, ()) in e)
+f = {nest(500, ((1,), 2)): 3}
+print(nest(500, ((1,), 2)) in f, nest(500, ((1, 2),)) in f)
 ```
 
 ```rust
 use ferropy_runtime::{self as rt, PyDict, PyInt, PyNumber, PyTuple, Value};
-fn f0(v0: PyNumber) -> rt::Result<PyTuple> {
-    let mut v1: PyTuple;
+fn f0(v0: PyNumber, mut v1: PyTuple) -> rt::Result<PyTuple> {
     let mut v2: PyInt;
-    v1 = PyTuple::new(vec![]);
     for item in rt::range(PyInt::from(0), v0.clone().integer()?, 1) {
         v2 = item;
         v1 = PyTuple::new(vec![Value::from(v1.clone())]);
@@ -30,7 +31,9 @@ fn f0(v0: PyNumber) -> rt::Result<PyTuple> {
 fn run() -> rt::Result<()> {
     let v0: PyTuple;
     let v1: PyDict;
-    v0 = f0(PyNumber::from(PyInt::from(10000i64)))?;
+    let v2: PyDict;
+    let v3: PyDict;
+    v0 = f0(PyNumber::from(PyInt::from(10000i64)), PyTuple::new(vec![]))?;
     v1 = PyDict::from_pairs(
         vec![(Value::from(v0.clone()), Value::from(PyInt::from(1i64)))],
     )?;
@@ -39,6 +42,97 @@ fn run() -> rt::Result<()> {
         let p1 = v1.get(Value::from(v0.clone()))?.number()?;
         let p2 = v1.length();
         rt::println!("{} {} {}", PyNumber::from(p0), p1.to_str()?, p2.to_str()?);
+    }
+    v2 = PyDict::from_pairs(
+        vec![
+            (
+                Value::from(
+                    f0(PyNumber::from(PyInt::from(500i64)), PyTuple::new(vec![]))?,
+                ),
+                Value::from(PyInt::from(2i64)),
+            ),
+        ],
+    )?;
+    {
+        let p0 = v2
+            .contains(
+                &Value::from(
+                    f0(PyNumber::from(PyInt::from(500i64)), PyTuple::new(vec![]))?,
+                ),
+            )?;
+        let p1 = v2
+            .get(
+                Value::from(
+                    f0(PyNumber::from(PyInt::from(500i64)), PyTuple::new(vec![]))?,
+                ),
+            )?
+            .number()?;
+        let p2 = v2
+            .contains(
+                &Value::from(
+                    f0(PyNumber::from(PyInt::from(499i64)), PyTuple::new(vec![]))?,
+                ),
+            )?;
+        rt::println!("{} {} {}", PyNumber::from(p0), p1.to_str()?, PyNumber::from(p2));
+    }
+    v3 = PyDict::from_pairs(
+        vec![
+            (
+                Value::from(
+                    f0(
+                        PyNumber::from(PyInt::from(500i64)),
+                        PyTuple::new(
+                            vec![
+                                Value::from(
+                                    PyTuple::new(vec![Value::from(PyInt::from(1i64))]),
+                                ),
+                                Value::from(PyInt::from(2i64)),
+                            ],
+                        ),
+                    )?,
+                ),
+                Value::from(PyInt::from(3i64)),
+            ),
+        ],
+    )?;
+    {
+        let p0 = v3
+            .contains(
+                &Value::from(
+                    f0(
+                        PyNumber::from(PyInt::from(500i64)),
+                        PyTuple::new(
+                            vec![
+                                Value::from(
+                                    PyTuple::new(vec![Value::from(PyInt::from(1i64))]),
+                                ),
+                                Value::from(PyInt::from(2i64)),
+                            ],
+                        ),
+                    )?,
+                ),
+            )?;
+        let p1 = v3
+            .contains(
+                &Value::from(
+                    f0(
+                        PyNumber::from(PyInt::from(500i64)),
+                        PyTuple::new(
+                            vec![
+                                Value::from(
+                                    PyTuple::new(
+                                        vec![
+                                            Value::from(PyInt::from(1i64)),
+                                            Value::from(PyInt::from(2i64)),
+                                        ],
+                                    ),
+                                ),
+                            ],
+                        ),
+                    )?,
+                ),
+            )?;
+        rt::println!("{} {}", PyNumber::from(p0), PyNumber::from(p1));
     }
     Ok(())
 }

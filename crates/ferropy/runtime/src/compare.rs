@@ -7,6 +7,8 @@
 //! nesting cannot overflow the Rust stack, and it raises the same error once a
 //! pair of containers recurs inside its own comparison.
 
+use std::mem;
+
 use crate::{PyDict, PyList, PyTuple, Result, RuntimeError, Value, identity};
 
 const RECURSION: RuntimeError =
@@ -42,15 +44,55 @@ fn scalar_equal(a: &Value, b: &Value) -> bool {
 /// Compare dict keys. Keys are hashable, so they nest only through tuples,
 /// which cannot contain themselves.
 pub(crate) fn key_equal(a: &Value, b: &Value) -> bool {
-    if same(a, b) {
+    match (a, b) {
+        (Value::Tuple(x), Value::Tuple(y)) => key_tuples_equal(x, y),
+        _ => same(a, b) || scalar_equal(a, b),
+    }
+}
+
+// Compare tuple keys on a heap stack, so deep keys cannot overflow. Keys
+// hold no cycles, so unlike `run` the walk borrows instead of cloning.
+// Out of line to keep non-tuple keys fast.
+#[inline(never)]
+fn key_tuples_equal(x: &PyTuple, y: &PyTuple) -> bool {
+    if x.ptr_eq(y) {
         return true;
     }
-    match (a, b) {
-        (Value::Tuple(x), Value::Tuple(y)) => {
-            let (x, y) = (x.values(), y.values());
-            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| key_equal(a, b))
+    let (x, y) = (x.values(), y.values());
+    if x.len() != y.len() {
+        return false;
+    }
+    let mut entered = Vec::new();
+    let (mut left, mut right) = (x.iter(), y.iter());
+    loop {
+        let (Some(a), Some(b)) = (left.next(), right.next()) else {
+            // Equal lengths, so both sides end together.
+            match entered.pop() {
+                Some(outer) => {
+                    (left, right) = outer;
+                    continue;
+                }
+                None => return true,
+            }
+        };
+        match (a, b) {
+            (Value::Tuple(x), Value::Tuple(y)) if x.ptr_eq(y) => {}
+            (Value::Tuple(x), Value::Tuple(y)) => {
+                let (x, y) = (x.values(), y.values());
+                if x.len() != y.len() {
+                    return false;
+                }
+                let rest = (
+                    mem::replace(&mut left, x.iter()),
+                    mem::replace(&mut right, y.iter()),
+                );
+                if !rest.0.as_slice().is_empty() {
+                    entered.push(rest);
+                }
+            }
+            _ if same(a, b) || scalar_equal(a, b) => {}
+            _ => return false,
         }
-        _ => scalar_equal(a, b),
     }
 }
 

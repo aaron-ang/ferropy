@@ -189,6 +189,30 @@ fn deeply_nested_keys_hash_without_overflow() {
 }
 
 #[test]
+fn deeply_nested_keys_compare_without_overflow() {
+    let depth = 200_000;
+    let trailing = || nested_tuple(depth, int(1));
+    let dict = PyDict::from_pairs(vec![(trailing(), int(1))]).unwrap();
+    assert_eq!(repr([dict.get(trailing()).unwrap()]), ["1"]);
+    let leading = || {
+        (0..depth).fold(int(0), |inner, _| {
+            Value::Tuple(PyTuple::new(vec![inner, Value::Str("x".into())]))
+        })
+    };
+    dict.set(leading(), int(2)).unwrap();
+    assert_eq!(repr([dict.get(leading()).unwrap()]), ["2"]);
+    assert_eq!(dict.length(), PyInt::from(2i64));
+    // These keys hash alike but differ deep inside, in the inner tuples'
+    // lengths, so the lookup must compare them all the way down.
+    let pair = |inner: Vec<Value>| nested_tuple(depth, Value::Tuple(PyTuple::new(inner)));
+    let one = || Value::Tuple(PyTuple::new(vec![int(1)]));
+    dict.set(pair(vec![one(), int(2)]), int(3)).unwrap();
+    let split = Value::Tuple(PyTuple::new(vec![int(1), int(2)]));
+    assert!(!dict.contains(&pair(vec![split])).unwrap());
+    assert!(dict.contains(&pair(vec![one(), int(2)])).unwrap());
+}
+
+#[test]
 fn self_containing_containers_raise_recursion_error() {
     let cyclic = || {
         let list = PyList::new(vec![int(1)]);
