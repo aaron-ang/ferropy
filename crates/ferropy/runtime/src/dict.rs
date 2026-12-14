@@ -104,7 +104,8 @@ fn str_hash(s: &str) -> u64 {
     SIP.with(|sip| sip.hash_one(s))
 }
 
-// Hash a key's values in preorder, each tuple marking where it starts.
+// Hash a key's values in preorder. Each tuple adds its length, so
+// `((1,), 2)` and `((1, 2),)` hash apart.
 fn hash_value<H: Hasher>(value: &Value, state: &mut H) {
     let Ok(()) = walk(value, |value| {
         hash_one(value, state);
@@ -120,7 +121,10 @@ fn hash_one<H: Hasher>(value: &Value, state: &mut H) {
             1_u8.hash(state);
             str_hash(s).hash(state);
         }
-        Value::Tuple(_) => 2_u8.hash(state),
+        Value::Tuple(tuple) => {
+            2_u8.hash(state);
+            tuple.values().len().hash(state);
+        }
         number => {
             3_u8.hash(state);
             match number {
@@ -362,5 +366,38 @@ impl Iterator for DictIter {
             View::Values => value.clone(),
             View::Items => Value::Tuple(PyTuple::new(vec![key.0.clone(), value.clone()])),
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    use crate::{PyInt, PyTuple, Value};
+
+    use super::Key;
+
+    fn tuple(values: Vec<Value>) -> Value {
+        Value::Tuple(PyTuple::new(values))
+    }
+
+    fn hash(value: Value) -> u64 {
+        let mut state = DefaultHasher::new();
+        Key::new(value).expect("hashable").hash(&mut state);
+        state.finish()
+    }
+
+    #[test]
+    fn tuple_shapes_hash_apart() {
+        let one = || Value::Int(PyInt::from(1_i64));
+        let two = || Value::Int(PyInt::from(2_i64));
+        assert_ne!(
+            hash(tuple(vec![tuple(vec![one()]), two()])),
+            hash(tuple(vec![tuple(vec![one(), two()])])),
+        );
+        assert_ne!(
+            hash(tuple(vec![tuple(vec![tuple(vec![])])])),
+            hash(tuple(vec![tuple(vec![]), tuple(vec![])])),
+        );
     }
 }

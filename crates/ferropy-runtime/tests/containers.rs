@@ -202,8 +202,7 @@ fn deeply_nested_keys_compare_without_overflow() {
     dict.set(leading(), int(2)).unwrap();
     assert_eq!(repr([dict.get(leading()).unwrap()]), ["2"]);
     assert_eq!(dict.length(), PyInt::from(2i64));
-    // These keys hash alike but differ deep inside, in the inner tuples'
-    // lengths, so the lookup must compare them all the way down.
+    // These keys differ only deep inside.
     let pair = |inner: Vec<Value>| nested_tuple(depth, Value::Tuple(PyTuple::new(inner)));
     let one = || Value::Tuple(PyTuple::new(vec![int(1)]));
     dict.set(pair(vec![one(), int(2)]), int(3)).unwrap();
