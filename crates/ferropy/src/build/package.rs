@@ -1,6 +1,6 @@
 //! Write a program's Cargo package: its manifest and generated source.
 
-use std::{fs, path::Path};
+use std::{fs, path::Path, process};
 
 use anyhow::{Context, Result};
 use syn::Ident;
@@ -122,12 +122,18 @@ pub(super) fn fnv1a(bytes: &[u8]) -> u64 {
     })
 }
 
-// Leave unchanged files alone, so Cargo sees nothing new to rebuild.
-fn write_if_changed(path: &Path, contents: &str) -> Result<()> {
+// Leave unchanged files alone, so Cargo sees nothing new to rebuild. Write
+// through a temporary file, so a concurrent build never reads half a file.
+pub(super) fn write_if_changed(path: &Path, contents: &str) -> Result<()> {
     if fs::read_to_string(path).is_ok_and(|current| current == contents) {
         return Ok(());
     }
-    fs::write(path, contents).with_context(|| format!("cannot write {}", path.display()))
+    let temporary = path.with_extension(format!("{}.tmp", process::id()));
+    let written = fs::write(&temporary, contents).and_then(|()| fs::rename(&temporary, path));
+    if written.is_err() {
+        fs::remove_file(&temporary).ok();
+    }
+    written.with_context(|| format!("cannot write {}", path.display()))
 }
 
 #[cfg(test)]

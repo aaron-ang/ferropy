@@ -19,7 +19,10 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use proc_macro2::{Ident, Span, TokenStream, TokenTree};
 use quote::{format_ident, quote};
-use ruff_db::{source, system::SystemPath};
+use ruff_db::{
+    source,
+    system::{SystemPath, SystemPathBuf},
+};
 use ruff_python_ast::{Expr, PythonVersion, Stmt};
 use ruff_python_stdlib::identifiers;
 use ruff_text_size::{Ranged, TextRange, TextSize};
@@ -28,7 +31,7 @@ use ty_python_semantic::{HasType, SemanticModel};
 use self::scope::Local;
 use crate::db::TranspilerDb;
 use crate::diagnostics::{self, OutputFormat, Report};
-use crate::program::Program;
+use crate::program::{self, Program};
 use crate::rust_type::{self, RustType};
 use crate::{analysis, syntax, validation};
 
@@ -132,6 +135,96 @@ pub fn emit_rust(
         }
     }
     Err(report.render(&db, file, path, format).into())
+}
+
+/// The Python files a program runs and the release it targets, for a
+/// program the strict gate rejects.
+#[derive(Debug)]
+pub struct Sources {
+    /// The release the program follows, resolved as [`emit_rust`] does.
+    pub python: PythonVersion,
+    /// The directory imports resolve from: the entry file's directory.
+    pub root: SystemPathBuf,
+    /// The entry file, then each module under `root` that it imports.
+    pub modules: Vec<SystemPathBuf>,
+}
+
+/// Find the modules the program at `path` imports from its own directory,
+/// without checking them. `missing` names top-level packages the program
+/// cannot have, which its modules must not import.
+///
+/// # Errors
+///
+/// Returns a [`Rejection`](diagnostics::Rejection) if a module imports a
+/// package in `missing`. Returns an error if the file cannot be opened or
+/// the release cannot be resolved.
+pub fn sources(
+    path: &SystemPath,
+    python: Option<PythonVersion>,
+    format: OutputFormat,
+    missing: &[&str],
+) -> Result<Sources> {
+    let (db, file) = analysis::open(path, python, analysis::Purpose::Emit)?;
+    let program = Program::load(&db, file, path, "__main__");
+    let entry = file
+        .path(&db)
+        .as_system_path()
+        .context("the entry file is not on disk")?
+        .to_path_buf();
+    let root = entry
+        .parent()
+        .context("the entry file has no directory")?
+        .to_path_buf();
+    let mut report = Report::default();
+    let mut modules = vec![entry];
+    for (index, module) in program.modules.iter().enumerate() {
+        let Some(module_path) = module.model.file().path(&db).as_system_path() else {
+            continue;
+        };
+        if !module_path.starts_with(&root) {
+            continue;
+        }
+        if index > 0 {
+            modules.push(module_path.to_path_buf());
+        }
+        for stmt in program::import_statements(module.parsed.suite(), true) {
+            let names: Vec<(&str, TextRange)> = match stmt {
+                Stmt::Import(import) => import
+                    .names
+                    .iter()
+                    .map(|alias| (alias.name.as_str(), alias.range()))
+                    .collect(),
+                Stmt::ImportFrom(import) if import.level == 0 => import
+                    .module
+                    .iter()
+                    .map(|name| (name.as_str(), name.range()))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            for (name, range) in names {
+                let package = name.split('.').next().unwrap_or(name);
+                if missing.contains(&package) {
+                    let construct = format!(
+                        "importing `{package}` in a program that runs in the embedded interpreter"
+                    );
+                    report.add(
+                        module.model.file(),
+                        range,
+                        "unsupported-syntax",
+                        syntax::Unsupported::new(construct, false).message(),
+                    );
+                }
+            }
+        }
+    }
+    if let Err(report) = report.check() {
+        return Err(report.render(&db, file, path, format).into());
+    }
+    Ok(Sources {
+        python: db.program().python_version(&db),
+        root,
+        modules,
+    })
 }
 
 // A statement the emitter cannot translate, for a reason the strict gate

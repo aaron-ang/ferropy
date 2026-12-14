@@ -13,7 +13,7 @@ use std::{
 fn main() {
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    for name in ["runtime"] {
+    for name in ["runtime", "host"] {
         let root = manifest_dir.join(name);
         println!("cargo::rerun-if-changed={}", root.display());
         let mut files = Vec::new();
