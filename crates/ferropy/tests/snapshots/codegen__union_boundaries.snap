@@ -27,7 +27,6 @@ print('a' in ys)
 
 ```rust
 use ferropy_runtime::{self as rt, PyDict, PyInt, PyList, PyNumber, Value};
-
 fn f0(v0: Option<bool>) -> rt::Result<Option<bool>> {
     return Ok(v0);
 }
@@ -49,19 +48,42 @@ fn run() -> rt::Result<()> {
     v0 = PyDict::from_pairs(vec![(Value::from(String::from("k")), Value::from(true))])?;
     v1 = PyList::new(vec![Value::None, Value::from(false)]);
     {
-        let p0 = f0(v0.get_or(Value::from(String::from("k")), Value::None)?.optional(Value::number)?.map(|v| v.truth()))?;
-        let p1 = f0(v0.get_or(Value::from(String::from("z")), Value::None)?.optional(Value::number)?.map(|v| v.truth()))?;
-        let p2 = f0(v1.get(&PyInt::from(1i64))?.optional(Value::number)?.map(|v| v.truth()))?;
+        let p0 = f0(
+            v0
+                .get_or(Value::from(String::from("k")), Value::None)?
+                .optional(Value::number)?
+                .map(|v| v.truth()),
+        )?;
+        let p1 = f0(
+            v0
+                .get_or(Value::from(String::from("z")), Value::None)?
+                .optional(Value::number)?
+                .map(|v| v.truth()),
+        )?;
+        let p2 = f0(
+            v1.get(&PyInt::from(1i64))?.optional(Value::number)?.map(|v| v.truth()),
+        )?;
         let p3 = f1()?;
         let p4 = f2(false)?;
-        rt::println!("{} {} {} {} {}", Value::from(p0).to_str()?, Value::from(p1).to_str()?, Value::from(p2).to_str()?, p3.to_str()?, p4.to_str()?);
+        rt::println!(
+            "{} {} {} {} {}",
+            Value::from(p0).to_str()?,
+            Value::from(p1).to_str()?,
+            Value::from(p2).to_str()?,
+            p3.to_str()?,
+            p4.to_str()?,
+        );
     }
-    v2 = Value::from(PyList::new(vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))]));
+    v2 = Value::from(
+        PyList::new(vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))]),
+    );
     v2 = Value::from(String::from("ab"));
-    rt::println!("{}", PyNumber::from(rt::strings::contains(&String::from("a"), &v2.clone().string()?)));
+    rt::println!(
+        "{}",
+        PyNumber::from(rt::strings::contains(&String::from("a"), &v2.clone().string()?)),
+    );
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");

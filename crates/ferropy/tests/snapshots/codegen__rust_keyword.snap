@@ -10,7 +10,6 @@ print(match)
 
 ```rust
 use ferropy_runtime::{self as rt, PyInt};
-
 fn run() -> rt::Result<()> {
     let v0: PyInt;
     {
@@ -19,7 +18,6 @@ fn run() -> rt::Result<()> {
     rt::println!("{}", v0.to_str()?);
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");

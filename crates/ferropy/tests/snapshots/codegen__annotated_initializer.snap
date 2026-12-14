@@ -10,7 +10,6 @@ print(-x + 1)
 
 ```rust
 use ferropy_runtime::{self as rt, PyInt};
-
 fn run() -> rt::Result<()> {
     let v0: PyInt;
     v0 = PyInt::from(3i64);
@@ -18,7 +17,6 @@ fn run() -> rt::Result<()> {
     rt::println!("{}", ((-v0.clone()) + PyInt::from(1i64)).to_str()?);
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");

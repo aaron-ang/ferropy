@@ -21,9 +21,7 @@ print(x)
 
 ```rust
 use ferropy_runtime::{self as rt, Op, PyInt, PyNumber};
-
 const PYTHON: rt::Python = rt::Python::V3_12;
-
 fn f0(v0: PyNumber) -> rt::Result<PyNumber> {
     return Ok(v0.clone().binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?);
 }
@@ -34,10 +32,29 @@ fn run() -> rt::Result<()> {
     v0 = v0.clone().binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?;
     rt::println!("{}", v0.to_str()?);
     rt::println!("{}", (-PyInt::from(-9223372036854775808i64)).to_str()?);
-    rt::println!("{}", f0(v0.clone())?.binary(Op::Mul, PyNumber::from(PyInt::from(2i64)), PYTHON)?.binary(Op::Sub, PyNumber::from(PyInt::from(1i64)), PYTHON)?.to_str()?);
+    rt::println!(
+        "{}",
+        f0(v0.clone())?
+            .binary(Op::Mul, PyNumber::from(PyInt::from(2i64)), PYTHON)?
+            .binary(Op::Sub, PyNumber::from(PyInt::from(1i64)), PYTHON)?
+            .to_str()?,
+    );
     rt::println!("{}", "0x1_0000_0000_0000_0000".parse::<PyInt>()?.to_str()?);
-    rt::println!("{}", PyNumber::from(PyNumber::from("18446744073709551617".parse::<PyInt>()?) > PyNumber::from(1.8446744073709552e19f64)));
-    for item in rt::range(v0.clone().integer()?, v0.clone().binary(Op::Add, PyNumber::from(PyInt::from(2i64)), PYTHON)?.integer()?, 1) {
+    rt::println!(
+        "{}",
+        PyNumber::from(
+            PyNumber::from("18446744073709551617".parse::<PyInt>()?)
+                > PyNumber::from(1.8446744073709552e19f64),
+        ),
+    );
+    for item in rt::range(
+        v0.clone().integer()?,
+        v0
+            .clone()
+            .binary(Op::Add, PyNumber::from(PyInt::from(2i64)), PYTHON)?
+            .integer()?,
+        1,
+    ) {
         v1 = item;
         rt::println!("{}", v1.to_str()?);
     }
@@ -46,7 +63,6 @@ fn run() -> rt::Result<()> {
     rt::println!("{}", v0.to_str()?);
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");

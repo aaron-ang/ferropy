@@ -13,7 +13,6 @@ print(f(False))
 
 ```rust
 use ferropy_runtime::{self as rt, PyInt, PyNumber};
-
 fn f0(v0: bool) -> rt::Result<PyNumber> {
     let mut v1: PyInt;
     if v0 {
@@ -26,7 +25,6 @@ fn run() -> rt::Result<()> {
     rt::println!("{}", f0(false)?.to_str()?);
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");

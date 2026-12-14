@@ -21,27 +21,60 @@ print(round(-35.0, -1))
 
 ```rust
 use ferropy_runtime::{self as rt, Op, PyInt, PyNumber};
-
 const PYTHON: rt::Python = rt::Python::V3_12;
-
 fn run() -> rt::Result<()> {
     rt::println!("{}", PyInt::from(-7i64).divmod(PyInt::from(3i64))?.0.to_str()?);
     rt::println!("{}", PyInt::from(-7i64).divmod(PyInt::from(3i64))?.1.to_str()?);
     rt::println!("{}", PyInt::from(7i64).divmod(PyInt::from(-3i64))?.0.to_str()?);
     rt::println!("{}", PyInt::from(7i64).divmod(PyInt::from(-3i64))?.1.to_str()?);
     rt::println!("{}", PyInt::from(-7i64).divmod(PyInt::from(-3i64))?.0.to_str()?);
-    rt::println!("{}", PyInt::from(-9223372036854775808i64).divmod(PyInt::from(-1i64))?.0.to_str()?);
-    rt::println!("{}", rt::constant(PyNumber::from(1.0f64).binary(Op::FloorDiv, PyNumber::from(0.1f64), PYTHON)?, 114).to_str()?);
-    rt::println!("{}", rt::constant(PyNumber::from(4.0f64).binary(Op::Mod, PyNumber::from(PyInt::from(-2i64)), PYTHON)?, 132).to_str()?);
-    rt::println!("{}", rt::constant(PyNumber::from(PyInt::from(-1i64)).binary(Op::Mod, PyNumber::from(2.5f64), PYTHON)?, 148).to_str()?);
+    rt::println!(
+        "{}",
+        PyInt::from(-9223372036854775808i64).divmod(PyInt::from(-1i64))?.0.to_str()?,
+    );
+    rt::println!(
+        "{}",
+        rt::constant(
+                PyNumber::from(1.0f64)
+                    .binary(Op::FloorDiv, PyNumber::from(0.1f64), PYTHON)?,
+                114,
+            )
+            .to_str()?,
+    );
+    rt::println!(
+        "{}",
+        rt::constant(
+                PyNumber::from(4.0f64)
+                    .binary(Op::Mod, PyNumber::from(PyInt::from(-2i64)), PYTHON)?,
+                132,
+            )
+            .to_str()?,
+    );
+    rt::println!(
+        "{}",
+        rt::constant(
+                PyNumber::from(PyInt::from(-1i64))
+                    .binary(Op::Mod, PyNumber::from(2.5f64), PYTHON)?,
+                148,
+            )
+            .to_str()?,
+    );
     rt::println!("{}", PyNumber::from(2.5f64).round(None)?.to_str()?);
     rt::println!("{}", PyNumber::from(-3.5f64).round(None)?.to_str()?);
-    rt::println!("{}", PyNumber::from(2.675f64).round(Some(PyInt::from(2i64)))?.to_str()?);
-    rt::println!("{}", PyNumber::from(PyInt::from(25i64)).round(Some(PyInt::from(-1i64)))?.to_str()?);
-    rt::println!("{}", PyNumber::from(-35.0f64).round(Some(PyInt::from(-1i64)))?.to_str()?);
+    rt::println!(
+        "{}",
+        PyNumber::from(2.675f64).round(Some(PyInt::from(2i64)))?.to_str()?,
+    );
+    rt::println!(
+        "{}",
+        PyNumber::from(PyInt::from(25i64)).round(Some(PyInt::from(-1i64)))?.to_str()?,
+    );
+    rt::println!(
+        "{}",
+        PyNumber::from(-35.0f64).round(Some(PyInt::from(-1i64)))?.to_str()?,
+    );
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");

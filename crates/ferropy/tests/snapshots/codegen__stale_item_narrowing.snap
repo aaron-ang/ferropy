@@ -20,7 +20,6 @@ if xs[0]:
 
 ```rust
 use ferropy_runtime::{self as rt, PyInt, PyList, PyNumber, Value};
-
 fn f0(v0: PyList) -> rt::Result<()> {
     {
         let value = Value::from(PyInt::from(5i64));
@@ -31,7 +30,9 @@ fn f0(v0: PyList) -> rt::Result<()> {
 fn run() -> rt::Result<()> {
     let v0: PyList;
     let v1: PyList;
-    v0 = PyList::new(vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))]);
+    v0 = PyList::new(
+        vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))],
+    );
     {
         let value = Value::from(true);
         v0.set(&PyInt::from(0i64), value)?;
@@ -57,7 +58,6 @@ fn run() -> rt::Result<()> {
     }
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");

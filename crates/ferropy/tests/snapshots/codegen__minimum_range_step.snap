@@ -9,7 +9,6 @@ for i in range(2, -2, -9223372036854775808):
 
 ```rust
 use ferropy_runtime::{self as rt, PyInt};
-
 fn run() -> rt::Result<()> {
     let mut v0: PyInt;
     for item in rt::range(PyInt::from(2i64), PyInt::from(-2i64), -9223372036854775808) {
@@ -18,7 +17,6 @@ fn run() -> rt::Result<()> {
     }
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");

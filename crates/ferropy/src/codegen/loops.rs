@@ -1,4 +1,6 @@
 use anyhow::{Result, bail};
+use proc_macro2::{Literal, TokenStream};
+use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprCall, Stmt, StmtFor};
 use ruff_text_size::Ranged;
 
@@ -14,17 +16,14 @@ impl Emitter<'_, '_> {
         &mut self,
         body: &[Stmt],
         prologue: impl FnOnce(&mut Self) -> Result<()>,
-    ) -> Result<()> {
+    ) -> Result<TokenStream> {
         let before = self.bound.clone();
         self.loop_depth += 1;
-        self.indent += 1;
-        prologue(self)?;
-        self.indent -= 1;
-        self.block(body)?;
+        let mut code = self.capture(prologue)?;
+        code.extend(self.block(body)?);
         self.loop_depth -= 1;
         self.bound = before;
-        self.line("}");
-        Ok(())
+        Ok(code)
     }
 
     pub(super) fn for_loop(&mut self, stmt: &StmtFor) -> Result<()> {
@@ -40,11 +39,13 @@ impl Emitter<'_, '_> {
             return self.for_range(stmt, call);
         }
         if let Some((dict, view)) = self.dict_view(&stmt.iter)? {
-            self.line(&format!("for item in {dict}.view(rt::View::{view}) {{"));
-            return self.loop_body(&stmt.body, |scope| {
-                scope.line("let item = item?;");
+            let view = format_ident!("{view}");
+            let body = self.loop_body(&stmt.body, |scope| {
+                scope.push(quote!(let item = item?;));
                 scope.bind_item(&stmt.target)
-            });
+            })?;
+            self.push(quote!(for item in #dict.view(rt::View::#view) { #body }));
+            return Ok(());
         }
         let (iterable, ty) = self.expr(&stmt.iter)?;
         match ty {
@@ -63,12 +64,13 @@ impl Emitter<'_, '_> {
                 ty
             ),
         }
-        self.line(&format!("for item in {iterable} {{"));
-        self.loop_body(&stmt.body, |scope| scope.bind_item(&stmt.target))
+        let body = self.loop_body(&stmt.body, |scope| scope.bind_item(&stmt.target))?;
+        self.push(quote!(for item in #iterable { #body }));
+        Ok(())
     }
 
     // Return the dict and view that a `for` header iterates, if any.
-    fn dict_view(&mut self, iter: &Expr) -> Result<Option<(String, &'static str)>> {
+    fn dict_view(&mut self, iter: &Expr) -> Result<Option<(TokenStream, &'static str)>> {
         if let Expr::Call(call) = iter
             && let Expr::Attribute(attr) = call.func.as_ref()
             && call.arguments.is_empty()
@@ -90,9 +92,9 @@ impl Emitter<'_, '_> {
 
     fn bind_item(&mut self, target: &Expr) -> Result<()> {
         if let Expr::Tuple(tuple) = target {
-            self.unpack(&tuple.elts, "item")
+            self.unpack(&tuple.elts, &quote!(item))
         } else {
-            self.assign_target(target, "item", Source::Boxed)
+            self.assign_target(target, quote!(item), Source::Boxed)
         }
     }
 
@@ -110,7 +112,7 @@ impl Emitter<'_, '_> {
             );
         }
         let (start, end, step) = match call.arguments.args.as_ref() {
-            [end] => ("PyInt::from(0)".to_string(), self.expected(end, Int)?, 1),
+            [end] => (quote!(PyInt::from(0)), self.expected(end, Int)?, 1),
             [start, end] => (self.expected(start, Int)?, self.expected(end, Int)?, 1),
             [start, end, step] => (
                 self.expected(start, Int)?,
@@ -123,8 +125,10 @@ impl Emitter<'_, '_> {
             ),
         };
         // Python evaluates the bounds once, before the first iteration.
-        self.line(&format!("for item in rt::range({start}, {end}, {step}) {{"));
-        self.loop_body(&stmt.body, |scope| scope.assign(name, "item", Int))
+        let step = Literal::i64_unsuffixed(step);
+        let body = self.loop_body(&stmt.body, |scope| scope.assign(name, quote!(item), Int))?;
+        self.push(quote!(for item in rt::range(#start, #end, #step) { #body }));
+        Ok(())
     }
 
     fn step(&self, expr: &Expr) -> Result<i64> {

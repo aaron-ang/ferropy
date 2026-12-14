@@ -11,7 +11,6 @@ print(echo(s) + s)
 
 ```rust
 use ferropy_runtime::{self as rt};
-
 fn f0(v0: String) -> rt::Result<String> {
     return Ok(v0.clone());
 }
@@ -21,7 +20,6 @@ fn run() -> rt::Result<()> {
     rt::println!("{}", (f0(v0.clone())? + &v0.clone()));
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");

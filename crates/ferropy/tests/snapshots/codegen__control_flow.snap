@@ -28,7 +28,6 @@ print()
 
 ```rust
 use ferropy_runtime::{self as rt, Complex64, PyInt, PyNumber, Value};
-
 fn f0() -> rt::Result<PyNumber> {
     let mut v0: PyInt;
     v0 = PyInt::from(0i64);
@@ -58,11 +57,18 @@ fn run() -> rt::Result<()> {
     }
     f1(PyNumber::from(PyInt::from(-1i64)))?;
     f1(f0()?)?;
-    rt::println!("{} {} {} {} {} {}", PyInt::from(1i64).to_str()?, PyNumber::from(2.5f64), PyNumber::from(true), String::from("x"), PyNumber::from(Complex64::new(0.0f64, 1.0f64)), Value::None.to_str()?);
+    rt::println!(
+        "{} {} {} {} {} {}",
+        PyInt::from(1i64).to_str()?,
+        PyNumber::from(2.5f64),
+        PyNumber::from(true),
+        String::from("x"),
+        PyNumber::from(Complex64::new(0.0f64, 1.0f64)),
+        Value::None.to_str()?,
+    );
     rt::println!();
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");

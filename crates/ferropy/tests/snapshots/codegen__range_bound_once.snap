@@ -12,7 +12,6 @@ for i in range(end()):
 
 ```rust
 use ferropy_runtime::{self as rt, PyInt, PyNumber};
-
 fn f0() -> rt::Result<PyNumber> {
     rt::println!("{}", PyInt::from(9i64).to_str()?);
     return Ok(PyNumber::from(PyInt::from(3i64)));
@@ -25,7 +24,6 @@ fn run() -> rt::Result<()> {
     }
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");

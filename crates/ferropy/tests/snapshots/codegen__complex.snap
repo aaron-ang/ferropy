@@ -19,9 +19,7 @@ print(complex(1e999, 1e999 - 1e999))
 
 ```rust
 use ferropy_runtime::{self as rt, Complex64, Op, PyInt, PyNumber};
-
 const PYTHON: rt::Python = rt::Python::V3_12;
-
 fn run() -> rt::Result<()> {
     let v0: Complex64;
     v0 = PyNumber::from(PyInt::from(3i64)).pair(&PyNumber::from(PyInt::from(4i64)))?;
@@ -29,16 +27,78 @@ fn run() -> rt::Result<()> {
     rt::println!("{}", PyNumber::from(v0).imag().to_str()?);
     rt::println!("{}", PyNumber::from(v0).conjugate().to_str()?);
     rt::println!("{}", PyNumber::from(v0).absolute()?.to_str()?);
-    rt::println!("{}", rt::constant(PyNumber::from(PyInt::from(1i64)).binary(Op::Add, PyNumber::from(Complex64::new(0.0f64, 2.0f64)), PYTHON)?.binary(Op::Mul, PyNumber::from(PyInt::from(3i64)).binary(Op::Sub, PyNumber::from(Complex64::new(0.0f64, 4.0f64)), PYTHON)?, PYTHON)?, 87).to_str()?);
-    rt::println!("{}", rt::constant(PyNumber::from(PyInt::from(1i64)).binary(Op::Add, PyNumber::from(Complex64::new(0.0f64, 2.0f64)), PYTHON)?.binary(Op::Div, PyNumber::from(PyInt::from(3i64)).binary(Op::Sub, PyNumber::from(Complex64::new(0.0f64, 4.0f64)), PYTHON)?, PYTHON)?, 114).to_str()?);
-    rt::println!("{}", PyNumber::from(Complex64::new(0.0f64, 2.0f64) == PyNumber::from(PyInt::from(0i64)).pair(&PyNumber::from(PyInt::from(2i64)))?));
+    rt::println!(
+        "{}",
+        rt::constant(
+                PyNumber::from(PyInt::from(1i64))
+                    .binary(
+                        Op::Add,
+                        PyNumber::from(Complex64::new(0.0f64, 2.0f64)),
+                        PYTHON,
+                    )?
+                    .binary(
+                        Op::Mul,
+                        PyNumber::from(PyInt::from(3i64))
+                            .binary(
+                                Op::Sub,
+                                PyNumber::from(Complex64::new(0.0f64, 4.0f64)),
+                                PYTHON,
+                            )?,
+                        PYTHON,
+                    )?,
+                87,
+            )
+            .to_str()?,
+    );
+    rt::println!(
+        "{}",
+        rt::constant(
+                PyNumber::from(PyInt::from(1i64))
+                    .binary(
+                        Op::Add,
+                        PyNumber::from(Complex64::new(0.0f64, 2.0f64)),
+                        PYTHON,
+                    )?
+                    .binary(
+                        Op::Div,
+                        PyNumber::from(PyInt::from(3i64))
+                            .binary(
+                                Op::Sub,
+                                PyNumber::from(Complex64::new(0.0f64, 4.0f64)),
+                                PYTHON,
+                            )?,
+                        PYTHON,
+                    )?,
+                114,
+            )
+            .to_str()?,
+    );
+    rt::println!(
+        "{}",
+        PyNumber::from(
+            Complex64::new(0.0f64, 2.0f64)
+                == PyNumber::from(PyInt::from(0i64))
+                    .pair(&PyNumber::from(PyInt::from(2i64)))?,
+        ),
+    );
     rt::println!("{}", PyNumber::from(-Complex64::new(0.0f64, 0.0f64)));
-    rt::println!("{}", PyNumber::from(PyNumber::from(-0.0f64).pair(&PyNumber::from(-0.0f64))?));
-    rt::println!("{}", PyNumber::from(PyNumber::from(1e300f64).pair(&PyNumber::from(1e-6f64))?));
-    rt::println!("{}", PyNumber::from(PyNumber::from(f64::INFINITY).pair(&PyNumber::from(rt::constant(f64::INFINITY - f64::INFINITY, 249)))?));
+    rt::println!(
+        "{}",
+        PyNumber::from(PyNumber::from(-0.0f64).pair(&PyNumber::from(-0.0f64))?),
+    );
+    rt::println!(
+        "{}",
+        PyNumber::from(PyNumber::from(1e300f64).pair(&PyNumber::from(1e-6f64))?),
+    );
+    rt::println!(
+        "{}",
+        PyNumber::from(
+            PyNumber::from(f64::INFINITY)
+                .pair(&PyNumber::from(rt::constant(f64::INFINITY - f64::INFINITY, 249)))?,
+        ),
+    );
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");

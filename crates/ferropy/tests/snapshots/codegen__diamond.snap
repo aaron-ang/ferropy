@@ -61,15 +61,21 @@ def value() -> int:
 
 ```rust
 use ferropy_runtime::{self as rt, Op, PyInt, PyNumber};
-
 const PYTHON: rt::Python = rt::Python::V3_12;
-
 thread_local! {
-    static G0: rt::Global<PyNumber> = const { rt::Global::new() }; // TOTAL
+    /// TOTAL
+    static G0: rt::Global<PyNumber> = const { rt::Global::new() };
 }
-
 fn f0(v0: PyNumber) -> rt::Result<PyNumber> {
-    return Ok(rt::Global::name(&G0, "TOTAL")?.binary(Op::Add, v0.clone(), PYTHON)?.binary(Op::Add, rt::Global::attribute(&crate::m3::G0, "right", "OFFSET")?, PYTHON)?);
+    return Ok(
+        rt::Global::name(&G0, "TOTAL")?
+            .binary(Op::Add, v0.clone(), PYTHON)?
+            .binary(
+                Op::Add,
+                rt::Global::attribute(&crate::m3::G0, "right", "OFFSET")?,
+                PYTHON,
+            )?,
+    );
 }
 fn run() -> rt::Result<()> {
     crate::m1::run()?;
@@ -82,23 +88,27 @@ fn run() -> rt::Result<()> {
     }
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }
-
-// `left`
+/// `left`
 mod m1 {
     use ferropy_runtime::{self as rt, PyInt, PyNumber};
-
     pub(crate) fn f0() -> rt::Result<PyNumber> {
-        return Ok(PyNumber::from(rt::Global::attribute(&crate::m2::G0, "config", "SCALE")? + PyInt::from(1i64)));
+        return Ok(
+            PyNumber::from(
+                rt::Global::attribute(&crate::m2::G0, "config", "SCALE")?
+                    + PyInt::from(1i64),
+            ),
+        );
     }
     pub(crate) fn run() -> rt::Result<()> {
-        thread_local! { static MODULE: rt::Module = const { rt::Module::new() }; }
+        thread_local! {
+            static MODULE: rt::Module = const { rt::Module::new() };
+        }
         if !rt::Module::start(&MODULE) {
             return Ok(());
         }
@@ -110,23 +120,31 @@ mod m1 {
         Ok(())
     }
 }
-
-// `config`
+/// `config`
 mod m2 {
     use ferropy_runtime::{self as rt, Op, PyInt, PyNumber};
-
     use crate::PYTHON;
-
     thread_local! {
-        pub(crate) static G0: rt::Global<PyInt> = const { rt::Global::new() }; // SCALE
-        pub(crate) static G1: rt::Global<String> = const { rt::Global::new() }; // NAME
+        /// SCALE
+        pub(crate) static G0: rt::Global<PyInt> = const { rt::Global::new() };
+        /// NAME
+        pub(crate) static G1: rt::Global<String> = const { rt::Global::new() };
     }
-
     pub(crate) fn f0(v0: PyNumber) -> rt::Result<PyNumber> {
-        return Ok(v0.clone().binary(Op::Mul, PyNumber::from(rt::Global::name(&G0, "SCALE")?), PYTHON)?);
+        return Ok(
+            v0
+                .clone()
+                .binary(
+                    Op::Mul,
+                    PyNumber::from(rt::Global::name(&G0, "SCALE")?),
+                    PYTHON,
+                )?,
+        );
     }
     pub(crate) fn run() -> rt::Result<()> {
-        thread_local! { static MODULE: rt::Module = const { rt::Module::new() }; }
+        thread_local! {
+            static MODULE: rt::Module = const { rt::Module::new() };
+        }
         if !rt::Module::start(&MODULE) {
             return Ok(());
         }
@@ -140,23 +158,30 @@ mod m2 {
         Ok(())
     }
 }
-
-// `right`
+/// `right`
 mod m3 {
     use ferropy_runtime::{self as rt, Op, PyInt, PyNumber};
-
     use crate::PYTHON;
-
     thread_local! {
-        pub(crate) static G0: rt::Global<PyNumber> = const { rt::Global::new() }; // OFFSET
-        pub(crate) static G1: rt::Global<PyInt> = const { rt::Global::new() }; // SCALE
+        /// OFFSET
+        pub(crate) static G0: rt::Global<PyNumber> = const { rt::Global::new() };
+        /// SCALE
+        pub(crate) static G1: rt::Global<PyInt> = const { rt::Global::new() };
     }
-
     pub(crate) fn f0() -> rt::Result<PyNumber> {
-        return Ok(rt::Global::name(&G0, "OFFSET")?.binary(Op::Add, PyNumber::from(rt::Global::name(&G1, "SCALE")?), PYTHON)?);
+        return Ok(
+            rt::Global::name(&G0, "OFFSET")?
+                .binary(
+                    Op::Add,
+                    PyNumber::from(rt::Global::name(&G1, "SCALE")?),
+                    PYTHON,
+                )?,
+        );
     }
     pub(crate) fn run() -> rt::Result<()> {
-        thread_local! { static MODULE: rt::Module = const { rt::Module::new() }; }
+        thread_local! {
+            static MODULE: rt::Module = const { rt::Module::new() };
+        }
         if !rt::Module::start(&MODULE) {
             return Ok(());
         }

@@ -9,10 +9,12 @@ mod stmt;
 use std::{
     collections::{HashMap, HashSet},
     error::Error,
-    fmt::{self, Write as _},
+    fmt, mem,
 };
 
 use anyhow::{Context, Result, anyhow};
+use proc_macro2::{Ident, Span, TokenStream, TokenTree};
+use quote::{format_ident, quote};
 use ruff_db::{source, system::SystemPath};
 use ruff_python_ast::{Expr, PythonVersion, Stmt};
 use ruff_text_size::{Ranged, TextRange, TextSize};
@@ -73,7 +75,7 @@ pub fn emit_rust(
             "internal error: the strict gate accepted a program that the emitter rejects",
         )?;
         if rejected.is_empty() {
-            return Ok(code);
+            return pretty(code).context("internal error: the emitter produced invalid Rust");
         }
         add(&mut report, rejected);
         return Err(report.render(&db, file, path, format).into());
@@ -151,15 +153,21 @@ struct Shared {
 
 // One module's emitted items, before its imports and globals are declared.
 struct Emitted {
-    body: String,
+    items: TokenStream,
     rejected: Vec<Unsupported>,
+}
+
+// Format an emitted program as Rust source.
+fn pretty(code: TokenStream) -> Result<String> {
+    let file = syn::parse2::<syn::File>(code)?;
+    Ok(prettyplease::unparse(&file))
 }
 
 fn emit(
     program: &Program,
     db: &TranspilerDb,
     gated: Vec<Vec<TextRange>>,
-) -> Result<(String, Vec<(usize, Unsupported)>)> {
+) -> Result<(TokenStream, Vec<(usize, Unsupported)>)> {
     let mut shared = Shared {
         signatures: Vec::new(),
         globals: HashMap::new(),
@@ -200,42 +208,41 @@ fn emit(
         }
     };
     let mut rejected = Vec::new();
-    let mut texts = Vec::new();
+    let mut bodies = Vec::new();
     for (index, module) in emitted.into_iter().enumerate() {
         rejected.extend(module.rejected.into_iter().map(|r| (index, r)));
-        texts.push(declare_globals(&shared, index, module.body));
+        let globals = declare_globals(&shared, index);
+        let items = module.items;
+        let body = quote!(#globals #items);
+        let used = identifiers(&body);
+        bodies.push((body, used));
     }
-    let uses_python = texts
-        .iter()
-        .any(|text| identifiers(text).contains("PYTHON"));
-    let mut code = String::new();
-    for (index, text) in texts.into_iter().enumerate() {
-        let mut preamble = runtime_imports(&text);
+    let uses_python = bodies.iter().any(|(_, used)| used.contains("PYTHON"));
+    let mut code = TokenStream::new();
+    for (index, (body, used)) in bodies.into_iter().enumerate() {
+        let imports = runtime_imports(&used);
         if index == 0 {
             // Operations whose results changed between releases read this constant.
-            if uses_python {
+            let python = uses_python.then(|| {
                 let (major, minor) = db.program().python_version(db).as_tuple();
-                writeln!(
-                    preamble,
-                    "const PYTHON: rt::Python = rt::Python::V{major}_{minor};\n"
-                )?;
-            }
-            code.push_str(&preamble);
-            code.push_str(&text);
+                let release = format_ident!("V{major}_{minor}");
+                quote!(const PYTHON: rt::Python = rt::Python::#release;)
+            });
+            code.extend(quote!(#imports #python #body));
         } else {
-            if identifiers(&text).contains("PYTHON") {
-                preamble.push_str("use crate::PYTHON;\n\n");
-            }
-            writeln!(code, "\n// `{}`", program.modules[index].name)?;
-            writeln!(code, "mod m{index} {{")?;
-            for line in preamble.lines().chain(text.lines()) {
-                if !line.is_empty() {
-                    code.push_str("    ");
+            let python = used
+                .contains("PYTHON")
+                .then(|| quote! { use crate::PYTHON; });
+            let name = format!(" `{}`", program.modules[index].name);
+            let module = format_ident!("m{index}");
+            code.extend(quote! {
+                #[doc = #name]
+                mod #module {
+                    #imports
+                    #python
+                    #body
                 }
-                code.push_str(line);
-                code.push('\n');
-            }
-            code.push_str("}\n");
+            });
         }
     }
     Ok((code, rejected))
@@ -245,52 +252,58 @@ fn emit_module(program: &Program, index: usize, shared: &mut Shared, base: u32) 
     let functions = imported_functions(program, index, shared);
     let mut emitter = Emitter::new(program, index, shared, functions, base);
     let suite = emitter.reachable(program.modules[index].parsed.suite());
+    let mut items = TokenStream::new();
     for &stmt in &suite {
         if let Stmt::FunctionDef(def) = stmt {
-            emitter.scope(|scope| scope.function(def))?;
+            items.extend(emitter.scope(|scope| scope.function(def))?);
         }
     }
     let entry = index == 0;
-    emitter.scope(|scope| {
-        let start = scope.output.len();
-        scope.indent += 1;
-        if !entry {
-            // Python runs a module's code on its first import only.
-            scope
-                .line("thread_local! { static MODULE: rt::Module = const { rt::Module::new() }; }");
-            scope.line("if !rt::Module::start(&MODULE) {");
-            scope.line("    return Ok(());");
-            scope.line("}");
-        }
-        for &stmt in &suite {
-            if !matches!(stmt, Stmt::FunctionDef(_)) {
-                scope.checked(stmt)?;
+    items.extend(emitter.scope(|scope| {
+        let body = scope.capture(|scope| {
+            for &stmt in &suite {
+                if !matches!(stmt, Stmt::FunctionDef(_)) {
+                    scope.checked(stmt)?;
+                }
             }
-        }
-        scope.line("Ok(())");
-        scope.indent -= 1;
-        let header = if entry {
-            "fn run() -> rt::Result<()> {"
+            Ok(())
+        })?;
+        let locals = scope.finish_scope(0);
+        Ok(if entry {
+            quote! {
+                fn run() -> rt::Result<()> {
+                    #locals
+                    #body
+                    Ok(())
+                }
+            }
         } else {
-            "pub(crate) fn run() -> rt::Result<()> {"
-        };
-        scope.finish_scope(start, header, 0);
-        Ok(())
-    })?;
+            // Python runs a module's code on its first import only.
+            quote! {
+                pub(crate) fn run() -> rt::Result<()> {
+                    #locals
+                    thread_local! { static MODULE: rt::Module = const { rt::Module::new() }; }
+                    if !rt::Module::start(&MODULE) {
+                        return Ok(());
+                    }
+                    #body
+                    Ok(())
+                }
+            }
+        })
+    })?);
     if entry {
-        emitter.output.push_str(
-            r#"
-fn main() {
-    if let Err(error) = run() {
-        rt::eprintln!("{error}");
-        std::process::exit(1);
-    }
-}
-"#,
-        );
+        items.extend(quote! {
+            fn main() {
+                if let Err(error) = run() {
+                    rt::eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            }
+        });
     }
     Ok(Emitted {
-        body: emitter.output,
+        items,
         rejected: emitter.rejected,
     })
 }
@@ -316,11 +329,10 @@ fn imported_functions(
                 continue;
             }
             if let Some(signature) = shared.signatures[source].get(def.name.as_str()) {
-                let id = format!("crate::m{source}::{}", signature.id);
                 functions.insert(
                     name.to_owned(),
                     Signature {
-                        id,
+                        id: signature.path(source),
                         ..signature.clone()
                     },
                 );
@@ -331,7 +343,7 @@ fn imported_functions(
 }
 
 // Declare the module state a module's items read and write.
-fn declare_globals(shared: &Shared, index: usize, body: String) -> String {
+fn declare_globals(shared: &Shared, index: usize) -> Option<TokenStream> {
     let mut globals = shared
         .globals
         .iter()
@@ -339,28 +351,24 @@ fn declare_globals(shared: &Shared, index: usize, body: String) -> String {
         .map(|((_, name), (slot, ty))| (*slot, name, *ty))
         .collect::<Vec<_>>();
     if globals.is_empty() {
-        return body;
+        return None;
     }
     globals.sort_by_key(|(slot, _, _)| *slot);
-    let visibility = if index == 0 { "" } else { "pub(crate) " };
-    let mut text = String::from("thread_local! {\n");
-    for (slot, name, ty) in globals {
-        writeln!(
-            text,
-            "    {visibility}static G{slot}: rt::Global<{ty}> = const {{ rt::Global::new() }}; // {name}"
-        )
-        .expect("writing to a String cannot fail");
-    }
-    text.push_str("}\n\n");
-    text.push_str(&body);
-    text
+    let visibility = (index != 0).then(|| quote!(pub(crate)));
+    let statics = globals.into_iter().map(|(slot, name, ty)| {
+        let name = format!(" {name}");
+        let id = format_ident!("G{slot}");
+        quote! {
+            #[doc = #name]
+            #visibility static #id: rt::Global<#ty> = const { rt::Global::new() };
+        }
+    });
+    Some(quote!(thread_local! { #(#statics)* }))
 }
 
 // Import the runtime items a module's code names.
-fn runtime_imports(code: &str) -> String {
-    let used = identifiers(code);
-    let mut imports = vec!["self as rt"];
-    for item in [
+fn runtime_imports(used: &HashSet<String>) -> TokenStream {
+    let items = [
         "Complex64",
         "Op",
         "PyDict",
@@ -369,52 +377,48 @@ fn runtime_imports(code: &str) -> String {
         "PyNumber",
         "PyTuple",
         "Value",
-    ] {
-        if used.contains(item) {
-            imports.push(item);
-        }
-    }
-    format!("use ferropy_runtime::{{{}}};\n\n", imports.join(", "))
+    ]
+    .into_iter()
+    .filter(|item| used.contains(*item))
+    .map(|item| Ident::new(item, Span::call_site()));
+    quote!(use ferropy_runtime::{self as rt #(, #items)*};)
 }
 
-// Collect identifiers outside string literals, so Python text such as
-// "Open" cannot add an unused runtime import. Emitted literals use Rust's
-// debug escapes and never contain raw strings.
-fn identifiers(code: &str) -> HashSet<&str> {
-    let mut found = HashSet::new();
-    let mut chars = code.char_indices().peekable();
-    while let Some((start, c)) = chars.next() {
-        if c == '"' {
-            while let Some((_, c)) = chars.next() {
-                match c {
-                    '\\' => {
-                        chars.next();
-                    }
-                    '"' => break,
-                    _ => {}
+// Collect the identifiers in emitted code. String literals are single
+// tokens, so Python text such as "Open" cannot add an unused runtime import.
+fn identifiers(code: &TokenStream) -> HashSet<String> {
+    fn collect(code: TokenStream, found: &mut HashSet<String>) {
+        for tree in code {
+            match tree {
+                TokenTree::Ident(ident) => {
+                    found.insert(ident.to_string());
                 }
+                TokenTree::Group(group) => collect(group.stream(), found),
+                TokenTree::Punct(_) | TokenTree::Literal(_) => {}
             }
-        } else if c.is_alphabetic() || c == '_' {
-            let mut end = start + c.len_utf8();
-            while let Some(&(i, c)) = chars.peek() {
-                if !(c.is_alphanumeric() || c == '_') {
-                    break;
-                }
-                end = i + c.len_utf8();
-                chars.next();
-            }
-            found.insert(&code[start..end]);
         }
     }
+    let mut found = HashSet::new();
+    collect(code.clone(), &mut found);
     found
 }
 
 #[derive(Clone)]
 struct Signature {
-    id: String,
+    // The function's path from the module that calls it.
+    id: TokenStream,
     params: Vec<RustType>,
-    defaults: Vec<Option<String>>,
+    defaults: Vec<Option<TokenStream>>,
     returns: RustType,
+}
+
+impl Signature {
+    // The function's path from another module, given the module defining it.
+    fn path(&self, source: usize) -> TokenStream {
+        let module = format_ident!("m{source}");
+        let id = &self.id;
+        quote!(crate::#module::#id)
+    }
 }
 
 struct Emitter<'a, 'db> {
@@ -431,8 +435,8 @@ struct Emitter<'a, 'db> {
     widened: HashMap<String, RustType>,
     retry: bool,
     bound: HashSet<String>,
-    output: String,
-    indent: usize,
+    // The statements emitted so far in the innermost block.
+    output: TokenStream,
     loop_depth: usize,
     // Set while emitting a constant expression that `CPython` folds, whose
     // operations create no objects at runtime.
@@ -465,8 +469,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             widened: HashMap::new(),
             retry: false,
             bound: HashSet::new(),
-            output: String::new(),
-            indent: 0,
+            output: TokenStream::new(),
             loop_depth: 0,
             folding: false,
             rejected: Vec::new(),
@@ -492,10 +495,17 @@ impl Emitter<'_, '_> {
         )
     }
 
-    fn line(&mut self, text: &str) {
-        self.output.push_str(&"    ".repeat(self.indent));
-        self.output.push_str(text);
-        self.output.push('\n');
+    // Emit a statement into the innermost block.
+    fn push(&mut self, statement: TokenStream) {
+        self.output.extend(statement);
+    }
+
+    // Emit statements into a block of their own and return its contents.
+    fn capture(&mut self, emit: impl FnOnce(&mut Self) -> Result<()>) -> Result<TokenStream> {
+        let outer = mem::take(&mut self.output);
+        let result = emit(self);
+        let block = mem::replace(&mut self.output, outer);
+        result.map(|()| block)
     }
 
     fn ty(&self, node: &(impl HasType + Ranged)) -> Result<RustType> {

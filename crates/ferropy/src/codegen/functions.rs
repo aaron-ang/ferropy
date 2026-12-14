@@ -1,6 +1,8 @@
 //! Collect signatures before emitting bodies so recursive calls can resolve.
 
 use anyhow::{Result, anyhow, bail};
+use proc_macro2::TokenStream;
+use quote::{format_ident, quote};
 use ruff_python_ast::StmtFunctionDef;
 use ruff_text_size::Ranged;
 use ty_python_semantic::{HasType, types::Type};
@@ -56,7 +58,10 @@ impl Emitter<'_, '_> {
             .as_deref()
             .ok_or_else(|| anyhow!("{}: unannotated return", self.location(def.start())))?;
         let signature = Signature {
-            id: format!("f{}", self.functions.len()),
+            id: {
+                let id = format_ident!("f{}", self.functions.len());
+                quote!(#id)
+            },
             params,
             defaults,
             returns: boundary(self.ty(annotation)?),
@@ -87,40 +92,42 @@ impl Emitter<'_, '_> {
         }
     }
 
-    pub(super) fn function(&mut self, def: &StmtFunctionDef) -> Result<()> {
+    pub(super) fn function(&mut self, def: &StmtFunctionDef) -> Result<TokenStream> {
         let sig = self.functions[def.name.as_str()].clone();
         for (param, &ty) in def.parameters.iter_non_variadic_params().zip(&sig.params) {
             self.bind_parameter(param.name().as_str(), ty);
         }
         self.returns = Some(sig.returns);
-        let start = self.output.len();
-        self.block(&def.body)?;
+        let mut body = self.block(&def.body)?;
         if !stmt::always_returns(&def.body) {
             // Falling off the end returns `None`, when the annotation allows it.
-            if let Some(none) = expr::convert(("()".into(), RustType::None), sig.returns)
-                .filter(|_| self.returns_none(def))
-            {
-                self.line(&format!("    Ok({none})"));
-            } else {
-                // ty can prove more paths unreachable than rustc can.
-                self.line("    unreachable!(\"ty ruled out implicit return\")");
-            }
+            body.extend(
+                if let Some(none) = expr::convert((quote!(()), RustType::None), sig.returns)
+                    .filter(|_| self.returns_none(def))
+                {
+                    quote!(Ok(#none))
+                } else {
+                    // ty can prove more paths unreachable than rustc can.
+                    quote!(unreachable!("ty ruled out implicit return"))
+                },
+            );
         }
         let args = def
             .parameters
             .iter_non_variadic_params()
             .map(|p| self.locals[p.name().as_str()].declaration())
-            .collect::<Vec<_>>()
-            .join(", ");
+            .collect::<Vec<_>>();
         // Other modules call a module's functions, but the entry module is
         // never imported.
-        let visibility = if self.module == 0 { "" } else { "pub(crate) " };
-        let header = format!(
-            "{visibility}fn {}({args}) -> rt::Result<{}> {{",
-            sig.id, sig.returns
-        );
-        self.finish_scope(start, &header, sig.params.len());
+        let visibility = (self.module != 0).then(|| quote!(pub(crate)));
+        let locals = self.finish_scope(sig.params.len());
         self.returns = None;
-        Ok(())
+        let (id, returns) = (&sig.id, sig.returns);
+        Ok(quote! {
+            #visibility fn #id(#(#args),*) -> rt::Result<#returns> {
+                #locals
+                #body
+            }
+        })
     }
 }
