@@ -15,8 +15,8 @@
 //! emits code for, including in a development checkout.
 
 mod cargo;
+mod embedded;
 mod package;
-mod runtime;
 
 use std::{
     env, fs, io,
@@ -151,7 +151,7 @@ fn package(program: &Program, options: Options) -> Result<PathBuf> {
     let target = cargo::target_dir()?;
     let parent = target.join("ferropy");
     fs::create_dir_all(&parent).with_context(|| format!("cannot create {}", parent.display()))?;
-    let runtime = runtime::install(&parent)?;
+    let runtime = embedded::RUNTIME.install(&parent)?;
     package::write(
         &program.build_dir,
         &program.name,

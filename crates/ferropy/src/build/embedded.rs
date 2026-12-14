@@ -1,0 +1,108 @@
+//! Crates embedded in ferropy and written out for the programs it builds, so
+//! each program links the code this compiler emits for, including in a
+//! development checkout.
+
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    process,
+};
+
+use anyhow::{Context, Result};
+
+use super::package;
+
+/// A crate's manifest and its Rust files, by path relative to the crate.
+pub(super) struct Embedded {
+    name: &'static str,
+    manifest: &'static str,
+    files: &'static [(&'static str, &'static str)],
+}
+
+/// The runtime that generated code calls.
+pub(super) const RUNTIME: Embedded = Embedded {
+    name: "runtime",
+    manifest: include_str!("../../runtime/Cargo.toml.in"),
+    files: include!(concat!(env!("OUT_DIR"), "/runtime_sources.rs")),
+};
+
+impl Embedded {
+    /// Write the crate into `parent` unless it is there already, and return
+    /// its directory.
+    ///
+    /// The directory is named after ferropy's version and a hash of the
+    /// sources, so a ferropy built from changed sources writes a fresh copy.
+    /// Each copy is written to a temporary directory and renamed into place,
+    /// so concurrent builds never see a partial one.
+    pub(super) fn install(&self, parent: &Path) -> Result<PathBuf> {
+        let name = format!(
+            "{}-{}-{:016x}",
+            self.name,
+            env!("CARGO_PKG_VERSION"),
+            self.hash()
+        );
+        let dir = parent.join(&name);
+        if self.complete(&dir) {
+            return Ok(dir);
+        }
+        // Tools that prune target directories, such as CI caches, can leave
+        // a copy with files missing, so an incomplete copy is replaced.
+        fs::remove_dir_all(&dir).ok();
+        let temporary = parent.join(format!(".{name}.{}.tmp", process::id()));
+        let written = self
+            .write(&temporary)
+            .and_then(|()| fs::rename(&temporary, &dir));
+        if written.is_err() {
+            fs::remove_dir_all(&temporary).ok();
+        }
+        // Another build may have renamed its copy into place first.
+        if self.complete(&dir) {
+            return Ok(dir);
+        }
+        written.with_context(|| {
+            format!("cannot write the {} crate to {}", self.name, dir.display())
+        })?;
+        Ok(dir)
+    }
+
+    fn complete(&self, dir: &Path) -> bool {
+        dir.join("Cargo.toml").is_file()
+            && self.files.iter().all(|(path, _)| dir.join(path).is_file())
+    }
+
+    fn write(&self, dir: &Path) -> io::Result<()> {
+        fs::remove_dir_all(dir).ok();
+        fs::create_dir_all(dir)?;
+        fs::write(dir.join("Cargo.toml"), self.manifest)?;
+        for (path, contents) in self.files {
+            let path = dir.join(path);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(path, contents)?;
+        }
+        Ok(())
+    }
+
+    // Source text has no NUL bytes, so they separate the files unambiguously.
+    fn hash(&self) -> u64 {
+        let mut bytes = self.manifest.as_bytes().to_vec();
+        for (path, contents) in self.files {
+            for part in [path, contents] {
+                bytes.push(0);
+                bytes.extend_from_slice(part.as_bytes());
+            }
+        }
+        package::fnv1a(&bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RUNTIME;
+
+    #[test]
+    fn the_runtime_includes_its_library_root() {
+        assert!(RUNTIME.files.iter().any(|(path, _)| *path == "src/lib.rs"));
+    }
+}
