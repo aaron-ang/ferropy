@@ -3,10 +3,13 @@
 use std::{fs, path::Path};
 
 use anyhow::{Context, Result};
+use syn::Ident;
+
+use crate::codegen::Crate;
 
 /// Write the package for the program `name`, whose Rust is `code`, to `dir`.
 /// It depends on the runtime crate in `runtime`.
-pub(super) fn write(dir: &Path, name: &str, code: &str, runtime: &Path) -> Result<()> {
+pub(super) fn write(dir: &Path, name: &str, code: &str, runtime: &Path, kind: Crate) -> Result<()> {
     let src = dir.join("src");
     fs::create_dir_all(&src)
         .with_context(|| format!("cannot create the build directory {}", dir.display()))?;
@@ -19,14 +22,25 @@ pub(super) fn write(dir: &Path, name: &str, code: &str, runtime: &Path) -> Resul
                 .with_context(|| format!("cannot write {}", ignore.display()))?;
         }
     }
-    write_if_changed(&dir.join("Cargo.toml"), &manifest(dir, name, runtime)?)?;
-    write_if_changed(&src.join("main.rs"), code)
+    let (manifest, root) = match kind {
+        Crate::Binary => (binary_manifest(dir, name, runtime)?, "main.rs"),
+        Crate::Library => (library_manifest(name, runtime)?, "lib.rs"),
+    };
+    write_if_changed(&dir.join("Cargo.toml"), &manifest)?;
+    write_if_changed(&src.join(root), code)
+}
+
+fn runtime_path(runtime: &Path) -> Result<toml::Value> {
+    let runtime = runtime
+        .to_str()
+        .with_context(|| format!("{} is not valid UTF-8", runtime.display()))?;
+    Ok(toml::Value::String(runtime.to_owned()))
 }
 
 // Programs share a target directory, so each package name is unique to its
 // build directory, however the path to it is spelled. The name is ASCII, so
 // it needs no TOML escaping.
-fn manifest(dir: &Path, name: &str, runtime: &Path) -> Result<String> {
+fn binary_manifest(dir: &Path, name: &str, runtime: &Path) -> Result<String> {
     let dir =
         dunce::canonicalize(dir).with_context(|| format!("cannot resolve {}", dir.display()))?;
     let hash = fnv1a(dir.as_os_str().as_encoded_bytes());
@@ -37,10 +51,7 @@ fn manifest(dir: &Path, name: &str, runtime: &Path) -> Result<String> {
     if !package_name.starts_with(|c: char| c.is_ascii_alphabetic()) {
         package_name.insert(0, 'p');
     }
-    let runtime = runtime
-        .to_str()
-        .with_context(|| format!("{} is not valid UTF-8", runtime.display()))?;
-    let runtime = toml::Value::String(runtime.to_owned());
+    let runtime = runtime_path(runtime)?;
     // Lints in generated code are not the user's to fix. A panic is a
     // ferropy bug, never a Python exception, and nothing catches it, so
     // release builds abort instead of unwinding, which makes them faster.
@@ -61,6 +72,45 @@ warnings = \"allow\"
 
 [profile.release]
 panic = \"abort\"
+
+[workspace]
+"
+    ))
+}
+
+// Rust projects name a library by its crate name, so it is the module's name
+// as far as Cargo allows. A module name is a Python identifier, so only
+// characters outside ASCII, Rust keywords and the standard crates' names
+// need changing. Cargo builds a dependency in its own directory under the
+// target, so libraries with the same name do not clash. A dependency's
+// profile is ignored, so the manifest sets none, and the program that links
+// the library chooses the global allocator. The runtime path points into
+// ferropy's target directory, which must stay in place.
+fn library_manifest(name: &str, runtime: &Path) -> Result<String> {
+    let mut crate_name: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let reserved = matches!(
+        crate_name.as_str(),
+        "std" | "core" | "alloc" | "test" | "proc_macro" | "gen"
+    );
+    if reserved || syn::parse_str::<Ident>(&crate_name).is_err() {
+        crate_name.push('_');
+    }
+    let runtime = runtime_path(runtime)?;
+    Ok(format!(
+        "[package]
+name = \"{crate_name}\"
+version = \"0.0.0\"
+edition = \"2024\"
+publish = false
+
+[dependencies]
+ferropy-runtime = {{ path = {runtime}, default-features = false }}
+
+[lints.rust]
+warnings = \"allow\"
 
 [workspace]
 "

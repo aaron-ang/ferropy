@@ -5,6 +5,7 @@ mod finals;
 mod fstring;
 mod functions;
 mod imports;
+mod library;
 mod loops;
 mod scope;
 mod stmt;
@@ -30,12 +31,31 @@ use crate::program::Program;
 use crate::rust_type::{self, RustType};
 use crate::{analysis, syntax, validation};
 
-/// Generate a Rust program linked with ferropy-runtime for a typed Python
+/// The kind of crate to generate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Crate {
+    /// A program whose `main` runs the entry module as `__main__`.
+    #[default]
+    Binary,
+    /// A library that Rust code calls, as Python code imports the module.
+    ///
+    /// The entry module takes its file's name, which must be a Python
+    /// identifier, so `if __name__ == "__main__":` blocks do not run. The
+    /// crate root exports a function for each of the module's top-level
+    /// functions whose name does not start with `_`, and `__import__`, which
+    /// runs the module's code. Each function runs the module's code first,
+    /// once. Module state belongs to the first thread that calls the library,
+    /// and other threads get a `RuntimeError`, even after that thread exits.
+    Library,
+}
+
+/// Generate a Rust crate linked with ferropy-runtime for a typed Python
 /// program, given its entry file.
 ///
-/// The program includes every first-party module the entry file reaches
-/// through imports. The entry module becomes the crate root and every other
-/// module an inline `mod` block, so the output is one Rust file.
+/// The crate includes every first-party module the entry file reaches
+/// through imports. A binary's entry module becomes the crate root and every
+/// other module an inline `mod` block, so the output is one Rust file. A
+/// library's entry module is a `mod` block too, beside its public items.
 ///
 /// The program follows `python` when given. Otherwise ferropy infers the
 /// release as ty does: from inline script metadata, the nearest `ty.toml` or
@@ -53,9 +73,14 @@ pub fn emit_rust(
     path: &SystemPath,
     python: Option<PythonVersion>,
     format: OutputFormat,
+    kind: Crate,
 ) -> Result<String> {
     let (db, file) = analysis::open(path, python, analysis::Purpose::Emit)?;
-    let program = Program::load(&db, file, path);
+    let name = match kind {
+        Crate::Binary => "__main__",
+        Crate::Library => path.file_stem().unwrap_or_default(),
+    };
+    let program = Program::load(&db, file, path, name);
     let gate = validation::validate(&program);
     let add = |report: &mut Report, rejected: Vec<(usize, Unsupported)>| {
         for (module, rejection) in rejected {
@@ -74,7 +99,7 @@ pub fn emit_rust(
         // rejections.
         let mut report = Report::from_ty_all(program.modules.iter().map(|module| &module.model));
         let gated = vec![Vec::new(); program.modules.len()];
-        let (code, rejected) = emit(&program, &db, gated).context(
+        let (code, rejected) = emit(&program, &db, gated, kind).context(
             "internal error: the strict gate accepted a program that the emitter rejects",
         )?;
         if rejected.is_empty() {
@@ -98,7 +123,7 @@ pub fn emit_rust(
             .iter()
             .map(|module| report.ranges(module.model.file()).collect())
             .collect();
-        if let Ok((_, rejected)) = emit(&program, &db, gated) {
+        if let Ok((_, rejected)) = emit(&program, &db, gated, kind) {
             add(&mut report, rejected);
         }
     }
@@ -154,6 +179,7 @@ struct Shared {
     retry: bool,
     // Each module's ranges that ty or the strict gate rejected.
     gated: Vec<Vec<TextRange>>,
+    kind: Crate,
 }
 
 // One module's emitted items, before its imports and globals are declared.
@@ -172,6 +198,7 @@ fn emit(
     program: &Program,
     db: &TranspilerDb,
     gated: Vec<Vec<TextRange>>,
+    kind: Crate,
 ) -> Result<(TokenStream, Vec<(usize, Unsupported)>)> {
     let mut shared = Shared {
         signatures: Vec::new(),
@@ -180,6 +207,7 @@ fn emit(
         slots: HashMap::new(),
         retry: false,
         gated,
+        kind,
     };
     // Constant sites must differ between modules, so each module numbers
     // them after the source text of the modules before it.
@@ -230,21 +258,37 @@ fn emit(
         bodies.push((body, used));
     }
     let uses_python = bodies.iter().any(|(_, used)| used.contains("PYTHON"));
+    // Operations whose results changed between releases read this constant.
+    // A library's root holds only public items, so its entry module keeps it.
+    let python = uses_python.then(|| {
+        let (major, minor) = db.program().python_version(db).as_tuple();
+        let release = format_ident!("V{major}_{minor}");
+        quote!(const PYTHON: rt::Python = rt::Python::#release;)
+    });
+    let library = kind == Crate::Library;
     let mut code = TokenStream::new();
+    if library {
+        let (root, unexported) = library::root(program, db, &shared.signatures[0]);
+        code.extend(root);
+        rejected.extend(unexported.into_iter().map(|r| (0, r)));
+    }
     for (index, (body, used)) in bodies.into_iter().enumerate() {
         let imports = runtime_imports(&used);
-        if index == 0 {
-            // Operations whose results changed between releases read this constant.
-            let python = uses_python.then(|| {
-                let (major, minor) = db.program().python_version(db).as_tuple();
-                let release = format_ident!("V{major}_{minor}");
-                quote!(const PYTHON: rt::Python = rt::Python::#release;)
-            });
+        if index == 0 && !library {
             code.extend(quote!(#imports #python #body));
         } else {
-            let python = used
-                .contains("PYTHON")
-                .then(|| quote! { use crate::PYTHON; });
+            let python = if index == 0 {
+                python.as_ref().map(|python| quote!(pub(crate) #python))
+            } else if used.contains("PYTHON") {
+                let root = if library {
+                    quote!(crate::m0)
+                } else {
+                    quote!(crate)
+                };
+                Some(quote! { use #root::PYTHON; })
+            } else {
+                None
+            };
             let name = format!(" `{}`", program.modules[index].name);
             let module = format_ident!("m{index}");
             code.extend(quote! {
@@ -262,6 +306,8 @@ fn emit(
 
 fn emit_module(program: &Program, index: usize, shared: &mut Shared, base: u32) -> Result<Emitted> {
     let functions = shared.signatures[index].clone();
+    let root = index == 0 && shared.kind == Crate::Binary;
+    let library = index == 0 && !root;
     let mut emitter = Emitter::new(program, index, shared, functions, base);
     let suite = emitter.reachable(program.modules[index].parsed.suite());
     let cyclic = program.modules[index].cyclic;
@@ -274,7 +320,6 @@ fn emit_module(program: &Program, index: usize, shared: &mut Shared, base: u32) 
             items.extend(emitter.scope(|scope| scope.function(def))?);
         }
     }
-    let entry = index == 0;
     items.extend(emitter.scope(|scope| {
         let body = scope.capture(|scope| {
             for &stmt in &suite {
@@ -290,7 +335,7 @@ fn emit_module(program: &Program, index: usize, shared: &mut Shared, base: u32) 
             Ok(())
         })?;
         let locals = scope.finish_scope(0);
-        Ok(if entry {
+        Ok(if root {
             quote! {
                 fn run() -> rt::Result<()> {
                     #locals
@@ -299,14 +344,23 @@ fn emit_module(program: &Program, index: usize, shared: &mut Shared, base: u32) 
                 }
             }
         } else {
-            // Python runs a module's code on its first import only.
+            // Python runs a module's code on its first import only. Code that
+            // raised runs again on the next import, in an empty namespace.
             quote! {
                 thread_local! { pub(crate) static MODULE: rt::Module = const { rt::Module::new() }; }
                 pub(crate) fn run() -> rt::Result<()> {
-                    #locals
                     if !rt::Module::start(&MODULE) {
                         return Ok(());
                     }
+                    let result = body();
+                    if result.is_err() {
+                        rt::Module::fail(&MODULE);
+                        reset();
+                    }
+                    result
+                }
+                fn body() -> rt::Result<()> {
+                    #locals
                     #body
                     rt::Module::finish(&MODULE);
                     Ok(())
@@ -314,7 +368,16 @@ fn emit_module(program: &Program, index: usize, shared: &mut Shared, base: u32) 
             }
         })
     })?);
-    if entry {
+    if library {
+        items.extend(quote! {
+            pub(crate) fn enter() -> rt::Result<()> {
+                static OWNER: rt::Owner = rt::Owner::new();
+                OWNER.enter()?;
+                run()
+            }
+        });
+    }
+    if root {
         items.extend(quote! {
             fn main() {
                 if let Err(error) = run() {
@@ -330,28 +393,37 @@ fn emit_module(program: &Program, index: usize, shared: &mut Shared, base: u32) 
     })
 }
 
-// Declare the module state a module's items read and write.
-fn declare_globals(shared: &Shared, index: usize) -> Option<TokenStream> {
+// Declare the module state a module's items read and write. A module whose
+// code runs on import also gets `reset`, which unbinds every name.
+fn declare_globals(shared: &Shared, index: usize) -> TokenStream {
     let mut globals = shared
         .globals
         .iter()
         .filter(|((module, _), _)| *module == index)
         .map(|((_, name), (slot, ty))| (*slot, name, *ty))
         .collect::<Vec<_>>();
-    if globals.is_empty() {
-        return None;
-    }
     globals.sort_by_key(|(slot, _, _)| *slot);
+    let ids: Vec<_> = globals
+        .iter()
+        .map(|(slot, _, _)| format_ident!("G{slot}"))
+        .collect();
     let visibility = (index != 0).then(|| quote!(pub(crate)));
-    let statics = globals.into_iter().map(|(slot, name, ty)| {
+    let statics = globals.iter().zip(&ids).map(|((_, name, ty), id)| {
         let name = format!(" {name}");
-        let id = format_ident!("G{slot}");
         quote! {
             #[doc = #name]
             #visibility static #id: rt::Global<#ty> = const { rt::Global::new() };
         }
     });
-    Some(quote!(thread_local! { #(#statics)* }))
+    let statics = (!globals.is_empty()).then(|| quote!(thread_local! { #(#statics)* }));
+    let reset = (index != 0 || shared.kind == Crate::Library).then(|| {
+        quote! {
+            fn reset() {
+                #(rt::Global::clear(&#ids);)*
+            }
+        }
+    });
+    quote!(#statics #reset)
 }
 
 // Import the runtime items a module's code names.

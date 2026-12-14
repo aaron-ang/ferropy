@@ -97,6 +97,7 @@ fn main() {
 /// `left`
 mod m1 {
     use ferropy_runtime::{self as rt, PyInt, PyNumber};
+    fn reset() {}
     pub(crate) fn f0() -> rt::Result<PyNumber> {
         return Ok(
             PyNumber::from(
@@ -112,6 +113,14 @@ mod m1 {
         if !rt::Module::start(&MODULE) {
             return Ok(());
         }
+        let result = body();
+        if result.is_err() {
+            rt::Module::fail(&MODULE);
+            reset();
+        }
+        result
+    }
+    fn body() -> rt::Result<()> {
         crate::m2::run()?;
         {
             let p1 = rt::Global::attribute(&crate::m2::G1, "config", "NAME")?;
@@ -131,6 +140,10 @@ mod m2 {
         /// NAME
         pub(crate) static G1: rt::Global<String> = const { rt::Global::new() };
     }
+    fn reset() {
+        rt::Global::clear(&G0);
+        rt::Global::clear(&G1);
+    }
     pub(crate) fn f0(v0: PyNumber) -> rt::Result<PyNumber> {
         return Ok(
             v0
@@ -149,6 +162,14 @@ mod m2 {
         if !rt::Module::start(&MODULE) {
             return Ok(());
         }
+        let result = body();
+        if result.is_err() {
+            rt::Module::fail(&MODULE);
+            reset();
+        }
+        result
+    }
+    fn body() -> rt::Result<()> {
         rt::println!("{}", String::from("config starts"));
         rt::Global::store(&G0, PyInt::from(10i64));
         rt::Global::store(&G1, String::from("config"));
@@ -170,6 +191,10 @@ mod m3 {
         /// SCALE
         pub(crate) static G1: rt::Global<PyInt> = const { rt::Global::new() };
     }
+    fn reset() {
+        rt::Global::clear(&G0);
+        rt::Global::clear(&G1);
+    }
     pub(crate) fn f0() -> rt::Result<PyNumber> {
         return Ok(
             rt::Global::name(&G0, "OFFSET")?
@@ -187,6 +212,14 @@ mod m3 {
         if !rt::Module::start(&MODULE) {
             return Ok(());
         }
+        let result = body();
+        if result.is_err() {
+            rt::Module::fail(&MODULE);
+            reset();
+        }
+        result
+    }
+    fn body() -> rt::Result<()> {
         crate::m2::run()?;
         rt::Global::store(&G1, rt::Global::import(&crate::m2::G0, "config", "SCALE")?);
         rt::Global::store(&G0, crate::m2::f0(PyNumber::from(PyInt::from(2i64)))?);

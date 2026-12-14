@@ -3,10 +3,11 @@
 //!
 //! Each program's package lives in its build directory, `.ferropy/<name>/`
 //! next to the input file or inside the package directory, with `Cargo.toml`
-//! and `src/main.rs`. Cargo runs in the package directory, so the project's
-//! Cargo configuration applies. Programs share one target directory,
-//! `CARGO_TARGET_DIR` or ferropy's cache directory, so the runtime is
-//! compiled once per profile.
+//! and `src/main.rs`. A library's package is `.ferropy/<name>.lib/`, with
+//! `src/lib.rs`, so a program built from the same file leaves it alone.
+//! Cargo runs in the package directory, so the project's Cargo configuration
+//! applies. Programs share one target directory, `CARGO_TARGET_DIR` or
+//! ferropy's cache directory, so the runtime is compiled once per profile.
 //!
 //! ferropy embeds the runtime crate's sources and writes them to
 //! `ferropy/runtime-<version>-<hash>/` in the target directory, which every
@@ -26,8 +27,12 @@ use std::{
 use anyhow::{Context, Result, bail};
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_ast::PythonVersion;
+use ruff_python_stdlib::identifiers;
 
-use crate::{codegen, diagnostics::OutputFormat};
+use crate::{
+    codegen::{self, Crate},
+    diagnostics::OutputFormat,
+};
 
 /// How a program is compiled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -59,18 +64,24 @@ pub struct Program {
     entry: SystemPathBuf,
     name: String,
     build_dir: PathBuf,
+    kind: Crate,
 }
 
 impl Program {
-    /// Resolve the program at `input`. A file is named after its stem and
-    /// its Cargo package lives in `.ferropy/<name>` beside it. A package is
-    /// named after its directory and keeps `.ferropy/<name>` inside it.
+    /// Resolve the program at `input`, built as `kind`. A file is named
+    /// after its stem and its Cargo package lives in `.ferropy/<name>`
+    /// beside it, or `.ferropy/<name>.lib` for a library. A package is named
+    /// after its directory and keeps `.ferropy/<name>` inside it.
     ///
     /// # Errors
     ///
     /// Returns an error if `input` has no name, its name is not UTF-8, or a
-    /// directory cannot be resolved.
-    pub fn resolve(input: &SystemPath) -> Result<Self> {
+    /// directory cannot be resolved. A library must be a file named like a
+    /// Python module.
+    pub fn resolve(input: &SystemPath, kind: Crate) -> Result<Self> {
+        if kind == Crate::Library && input.as_std_path().is_dir() {
+            bail!("a library is one module: pass a Python file instead of the directory {input}");
+        }
         let (entry, name, parent) = if input.as_std_path().is_dir() {
             // `.` and `..` name their package only once resolved. Other
             // names stay as given, even through a symbolic link.
@@ -98,12 +109,22 @@ impl Program {
         if name.is_empty() {
             bail!("{input} has no name");
         }
-        let build_dir = parent.join(".ferropy").join(&name);
+        let build_dir = match kind {
+            Crate::Binary => parent.join(".ferropy").join(&name),
+            Crate::Library => {
+                // Code imports a module by its name, which must be an identifier.
+                if !identifiers::is_identifier(&name) {
+                    bail!("a library is named after its module, and `{name}` is not a module name");
+                }
+                parent.join(".ferropy").join(format!("{name}.lib"))
+            }
+        };
         Ok(Self {
             input: input.to_path_buf(),
             entry,
             name,
             build_dir,
+            kind,
         })
     }
 
@@ -138,12 +159,18 @@ pub fn emit(program: &Program, options: Options) -> Result<()> {
 // Write the program's package and the runtime it depends on, and return the
 // target directory.
 fn package(program: &Program, options: Options) -> Result<PathBuf> {
-    let code = codegen::emit_rust(&program.entry, options.python, options.format)?;
+    let code = codegen::emit_rust(&program.entry, options.python, options.format, program.kind)?;
     let target = cargo::target_dir()?;
     let parent = target.join("ferropy");
     fs::create_dir_all(&parent).with_context(|| format!("cannot create {}", parent.display()))?;
     let runtime = runtime::install(&parent)?;
-    package::write(&program.build_dir, &program.name, &code, &runtime)?;
+    package::write(
+        &program.build_dir,
+        &program.name,
+        &code,
+        &runtime,
+        program.kind,
+    )?;
     Ok(target)
 }
 
@@ -152,15 +179,24 @@ fn package(program: &Program, options: Options) -> Result<PathBuf> {
 ///
 /// Returns the binary: `output` if given, which receives a copy, or else the
 /// executable in Cargo's target directory. An existing directory as `output`
-/// receives the binary under the program's name, as with `cp`. Nothing is
-/// written if the program is rejected.
+/// receives the binary under the program's name, as with `cp`. A library
+/// returns its package directory, which Rust projects depend on by path.
+/// Nothing is written if the program is rejected.
 ///
 /// # Errors
 ///
 /// Returns the errors of [`emit`]. Returns an error if `output` is the input
-/// itself, `cargo` cannot be run, the build fails, or the binary cannot be
-/// copied to `output`.
+/// itself or is given for a library, `cargo` cannot be run, the build fails,
+/// or the binary cannot be copied to `output`.
 pub fn build(program: &Program, output: Option<&Path>, options: Options) -> Result<PathBuf> {
+    if program.kind == Crate::Library {
+        if output.is_some() {
+            bail!("a library is its package directory, so -o does not apply");
+        }
+        let target = package(program, options)?;
+        cargo::build(&program.build_dir, &target, options.profile)?;
+        return Ok(program.build_dir.clone());
+    }
     let output = output.map(|given| {
         let resolved = if given.is_dir() {
             given.join(format!("{}{}", program.name, env::consts::EXE_SUFFIX))
@@ -182,7 +218,8 @@ pub fn build(program: &Program, output: Option<&Path>, options: Options) -> Resu
         );
     }
     let target = package(program, options)?;
-    let executable = cargo::build(&program.build_dir, &target, options.profile)?;
+    let executable = cargo::build(&program.build_dir, &target, options.profile)?
+        .context("Cargo did not report the program's executable")?;
     let Some((_, output)) = output else {
         return Ok(executable);
     };

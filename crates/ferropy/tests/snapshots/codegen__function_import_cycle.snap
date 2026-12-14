@@ -74,6 +74,11 @@ mod m1 {
         /// b
         pub(crate) static G2: rt::Global<()> = const { rt::Global::new() };
     }
+    fn reset() {
+        rt::Global::clear(&G0);
+        rt::Global::clear(&G1);
+        rt::Global::clear(&G2);
+    }
     thread_local! {
         pub(crate) static MODULE: rt::Module = const { rt::Module::new() };
     }
@@ -81,6 +86,14 @@ mod m1 {
         if !rt::Module::start(&MODULE) {
             return Ok(());
         }
+        let result = body();
+        if result.is_err() {
+            rt::Module::fail(&MODULE);
+            reset();
+        }
+        result
+    }
+    fn body() -> rt::Result<()> {
         rt::Global::store(&G1, ());
         crate::m2::run()?;
         rt::Global::store(&G2, ());
@@ -112,6 +125,9 @@ mod m2 {
         /// read
         pub(crate) static G0: rt::Global<()> = const { rt::Global::new() };
     }
+    fn reset() {
+        rt::Global::clear(&G0);
+    }
     pub(crate) fn f0() -> rt::Result<PyNumber> {
         crate::m1::run()?;
         return Ok(
@@ -134,6 +150,14 @@ mod m2 {
         if !rt::Module::start(&MODULE) {
             return Ok(());
         }
+        let result = body();
+        if result.is_err() {
+            rt::Module::fail(&MODULE);
+            reset();
+        }
+        result
+    }
+    fn body() -> rt::Result<()> {
         rt::Global::store(&G0, ());
         rt::Module::finish(&MODULE);
         Ok(())

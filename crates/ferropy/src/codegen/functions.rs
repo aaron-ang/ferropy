@@ -7,7 +7,7 @@ use ruff_python_ast::StmtFunctionDef;
 use ruff_text_size::Ranged;
 use ty_python_semantic::{HasType, types::Type};
 
-use super::{Emitter, Signature, expr, stmt};
+use super::{Crate, Emitter, Signature, expr, stmt};
 use crate::rust_type::RustType;
 use crate::syntax;
 
@@ -117,9 +117,11 @@ impl Emitter<'_, '_> {
             .iter_non_variadic_params()
             .map(|p| self.locals[p.name().as_str()].declaration())
             .collect::<Vec<_>>();
-        // Other modules call a module's functions, but the entry module is
-        // never imported.
-        let visibility = (self.module != 0).then(|| quote!(pub(crate)));
+        // Other modules call a module's functions, and a library's root
+        // calls its entry module's. A program's entry module is never
+        // imported.
+        let visibility =
+            (self.module != 0 || self.shared.kind == Crate::Library).then(|| quote!(pub(crate)));
         let locals = self.finish_scope(sig.params.len());
         self.returns = None;
         let (id, returns) = (&sig.id, sig.returns);

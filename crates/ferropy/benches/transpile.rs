@@ -22,5 +22,11 @@ fn emit(name: &str) -> String {
         .join("benches/programs")
         .join(format!("{name}.py"));
     let path = SystemPath::from_std_path(&path).unwrap();
-    codegen::emit_rust(path, Some(PythonVersion::PY312), OutputFormat::Concise).unwrap()
+    codegen::emit_rust(
+        path,
+        Some(PythonVersion::PY312),
+        OutputFormat::Concise,
+        codegen::Crate::Binary,
+    )
+    .unwrap()
 }

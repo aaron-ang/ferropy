@@ -2,6 +2,8 @@
 mod corpus;
 #[path = "codegen/cycles.rs"]
 mod cycles;
+#[path = "codegen/library.rs"]
+mod library;
 #[path = "codegen/repr.rs"]
 mod repr;
 mod support;
@@ -120,12 +122,13 @@ fn runtime_args() -> &'static [String] {
                 .filter_map(Value::as_str)
                 .filter(|f| Path::new(f).extension().is_some_and(|ext| ext == "rlib"))
             {
+                // A crate that links a compiled library finds the runtime,
+                // like every other dependency, by searching these directories.
                 if message["target"]["name"] == "ferropy_runtime" {
                     args.push(format!("--extern=ferropy_runtime={file}"));
-                } else {
-                    let dir = Path::new(file).parent().unwrap();
-                    args.push(format!("-Ldependency={}", dir.display()));
                 }
+                let dir = Path::new(file).parent().unwrap();
+                args.push(format!("-Ldependency={}", dir.display()));
             }
         }
         args

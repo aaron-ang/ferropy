@@ -80,21 +80,16 @@ pub(crate) enum Binding<'a> {
 
 impl<'db> Program<'db> {
     /// Load the entry file and the modules it imports, depth first, as
-    /// Python initializes them.
-    pub(crate) fn load(db: &'db TranspilerDb, entry: File, path: &SystemPath) -> Self {
+    /// Python initializes them. The entry module is named `name`: `__main__` for a program, or its
+    /// module name for a library.
+    pub(crate) fn load(db: &'db TranspilerDb, entry: File, path: &SystemPath, name: &str) -> Self {
         let mut program = Self {
             modules: Vec::new(),
             index: HashMap::new(),
             cycles: Vec::new(),
         };
         let mut graph = cycles::Graph::default();
-        program.visit(
-            db,
-            entry,
-            "__main__".to_owned(),
-            path.to_path_buf(),
-            &mut graph,
-        );
+        program.visit(db, entry, name.to_owned(), path.to_path_buf(), &mut graph);
         graph.analyze(&mut program);
         program
     }

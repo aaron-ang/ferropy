@@ -13,8 +13,8 @@ use serde_json::Value;
 use super::Profile;
 
 /// Build the package in `dir` into `target` and return the executable Cargo
-/// reports.
-pub(super) fn build(dir: &Path, target: &Path, profile: Profile) -> Result<PathBuf> {
+/// reports, if it builds one.
+pub(super) fn build(dir: &Path, target: &Path, profile: Profile) -> Result<Option<PathBuf>> {
     let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     cargo
         .current_dir(dir)
@@ -41,7 +41,7 @@ pub(super) fn build(dir: &Path, target: &Path, profile: Profile) -> Result<PathB
             executable = Some(PathBuf::from(path));
         }
     }
-    executable.context("Cargo did not report the program's executable")
+    Ok(executable)
 }
 
 /// The shared target directory: `CARGO_TARGET_DIR`, or ferropy's cache
