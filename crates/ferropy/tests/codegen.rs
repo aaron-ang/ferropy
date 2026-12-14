@@ -1391,6 +1391,27 @@ fn self_containing_comparison_raises_recursion_error() {
     );
 }
 
+// CPython hashes deep keys without a depth limit.
+#[test]
+fn deeply_nested_tuple_keys_hash() {
+    compare(
+        "deep_tuple_keys",
+        indoc! {"
+            def nest(depth: int) -> tuple[object, ...]:
+                k: tuple[object, ...] = ()
+                for _ in range(depth):
+                    k = (k,)
+                return k
+
+
+            k = nest(10000)
+            d = {k: 1}
+            print(k in d, d[k], len(d))
+        "},
+        "True 1 1\n",
+    );
+}
+
 #[test]
 fn optional_reads_narrow_to_the_checked_type() {
     compare(

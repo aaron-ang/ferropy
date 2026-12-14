@@ -2,8 +2,11 @@
 
 use std::{
     cell::RefCell,
+    convert::Infallible,
     hash::{self, BuildHasher, Hash, Hasher},
+    mem,
     rc::Rc,
+    result,
 };
 
 use foldhash::fast::RandomState;
@@ -29,13 +32,55 @@ impl Key {
 }
 
 fn check_hashable(value: &Value) -> Result<()> {
-    match value {
+    walk(value, |value| match value {
         Value::List(_) | Value::Dict(_) => Err(RuntimeError::owned(format!(
             "TypeError: unhashable type: '{}'",
             value.type_name()
         ))),
-        Value::Tuple(tuple) => tuple.values().iter().try_for_each(check_hashable),
         _ => Ok(()),
+    })
+}
+
+// Visit `value` and its nested tuple elements in preorder, stopping at the
+// first error. A heap stack keeps deep keys from overflowing.
+fn walk<'a, E>(
+    value: &'a Value,
+    mut visit: impl FnMut(&'a Value) -> result::Result<(), E>,
+) -> result::Result<(), E> {
+    visit(value)?;
+    match value {
+        Value::Tuple(tuple) => walk_items(tuple, visit),
+        _ => Ok(()),
+    }
+}
+
+// Out of line to keep non-tuple keys fast.
+#[inline(never)]
+fn walk_items<'a, E>(
+    tuple: &'a PyTuple,
+    mut visit: impl FnMut(&'a Value) -> result::Result<(), E>,
+) -> result::Result<(), E> {
+    let mut entered = Vec::new();
+    let mut items = tuple.values().iter();
+    loop {
+        let Some(item) = items.next() else {
+            match entered.pop() {
+                Some(outer) => {
+                    items = outer;
+                    continue;
+                }
+                None => return Ok(()),
+            }
+        };
+        visit(item)?;
+        if let Value::Tuple(inner) = item {
+            // Entering a last element saves no place, so `((x,),)` never
+            // allocates.
+            let rest = mem::replace(&mut items, inner.values().iter());
+            if !rest.as_slice().is_empty() {
+                entered.push(rest);
+            }
+        }
     }
 }
 
@@ -59,19 +104,23 @@ fn str_hash(s: &str) -> u64 {
     SIP.with(|sip| sip.hash_one(s))
 }
 
+// Hash a key's values in preorder, each tuple marking where it starts.
 fn hash_value<H: Hasher>(value: &Value, state: &mut H) {
+    let Ok(()) = walk(value, |value| {
+        hash_one(value, state);
+        Ok::<(), Infallible>(())
+    });
+}
+
+// Hash one value, leaving a tuple's elements to the caller.
+fn hash_one<H: Hasher>(value: &Value, state: &mut H) {
     match value {
         Value::None => 0_u8.hash(state),
         Value::Str(s) => {
             1_u8.hash(state);
             str_hash(s).hash(state);
         }
-        Value::Tuple(tuple) => {
-            2_u8.hash(state);
-            for item in tuple.values() {
-                hash_value(item, state);
-            }
-        }
+        Value::Tuple(_) => 2_u8.hash(state),
         number => {
             3_u8.hash(state);
             match number {

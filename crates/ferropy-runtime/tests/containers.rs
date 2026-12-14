@@ -163,6 +163,31 @@ fn deeply_nested_containers_drop_without_overflow() {
     drop(keyed);
 }
 
+// Nest `depth` tuples inside one another around `innermost`.
+fn nested_tuple(depth: usize, innermost: Value) -> Value {
+    (0..depth).fold(innermost, |inner, _| {
+        Value::Tuple(PyTuple::new(vec![inner]))
+    })
+}
+
+#[test]
+fn deeply_nested_keys_hash_without_overflow() {
+    let depth = 200_000;
+    let key = nested_tuple(depth, Value::Tuple(PyTuple::new(vec![])));
+    let dict = PyDict::from_pairs(vec![(key.clone(), int(1))]).unwrap();
+    assert!(dict.contains(&key).unwrap());
+    assert_eq!(repr([dict.get(key).unwrap()]), ["1"]);
+    // Tuples nested before other elements must resume each enclosing tuple.
+    let leading = (0..depth).fold(int(0), |inner, i| {
+        Value::Tuple(PyTuple::new(vec![inner, int(i64::from(i % 2 == 0))]))
+    });
+    dict.set(leading.clone(), int(2)).unwrap();
+    assert_eq!(repr([dict.get(leading).unwrap()]), ["2"]);
+    let unhashable = nested_tuple(depth, Value::List(PyList::default()));
+    let error = dict.set(unhashable, int(2)).unwrap_err();
+    assert_eq!(error.to_string(), "TypeError: unhashable type: 'list'");
+}
+
 #[test]
 fn self_containing_containers_raise_recursion_error() {
     let cyclic = || {
