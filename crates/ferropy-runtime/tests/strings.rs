@@ -49,3 +49,9 @@ fn split_matches_cpython() {
     let error = strings::split("a", Some("")).unwrap_err().to_string();
     assert!(error.starts_with("ValueError:"), "{error}");
 }
+
+#[test]
+fn ascii_escapes_code_points_outside_ascii() {
+    assert_eq!(strings::ascii("'abc'"), "'abc'");
+    assert_eq!(strings::ascii("'é\u{2028}🦀'"), r"'\xe9\u2028\U0001f980'");
+}

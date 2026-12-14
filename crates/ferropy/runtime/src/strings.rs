@@ -117,3 +117,27 @@ pub fn repr(value: &str) -> String {
     out.push(quote);
     out
 }
+
+/// Escape the code points outside ASCII in a `repr`, as Python's `ascii`
+/// does.
+#[must_use]
+pub fn ascii(repr: &str) -> String {
+    if repr.is_ascii() {
+        return repr.to_owned();
+    }
+    let mut out = String::with_capacity(repr.len());
+    for c in repr.chars() {
+        let code = u32::from(c);
+        let escape = match code {
+            0..=0x7f => {
+                out.push(c);
+                continue;
+            }
+            0x80..=0xff => format!("\\x{code:02x}"),
+            0x100..=0xffff => format!("\\u{code:04x}"),
+            _ => format!("\\U{code:08x}"),
+        };
+        out.push_str(&escape);
+    }
+    out
+}

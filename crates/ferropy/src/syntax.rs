@@ -1,7 +1,7 @@
 //! Name the Python constructs the emitter never translates, whatever their
 //! types, and whether a milestone plans each one.
 
-use ruff_python_ast::{CmpOp, Expr, Operator, Stmt, UnaryOp};
+use ruff_python_ast::{CmpOp, Expr, ExprFString, Operator, Stmt, UnaryOp};
 
 /// A construct the emitter does not translate.
 #[derive(Debug)]
@@ -120,7 +120,9 @@ pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
         Expr::Dict(dict) if dict.items.iter().any(|item| item.key.is_none()) => {
             unsupported("dict unpacking", UNPLANNED)
         }
-        Expr::FString(_) => unsupported("f-string", UNPLANNED),
+        Expr::FString(fstring) if has_format_spec(fstring) => {
+            unsupported("format spec in an f-string", PLANNED)
+        }
         Expr::TString(_) => unsupported("t-string", UNPLANNED),
         Expr::BytesLiteral(_) => unsupported("bytes literal", UNPLANNED),
         Expr::EllipsisLiteral(_) => unsupported("`...` literal", UNPLANNED),
@@ -157,6 +159,18 @@ pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
         Expr::IpyEscapeCommand(_) => unsupported("IPython escape command", UNPLANNED),
         _ => None,
     }
+}
+
+// Report whether any field of an f-string has a nonempty format spec.
+fn has_format_spec(fstring: &ExprFString) -> bool {
+    fstring.value.elements().any(|element| {
+        element.as_interpolation().is_some_and(|field| {
+            field
+                .format_spec
+                .as_ref()
+                .is_some_and(|spec| !spec.elements.is_empty())
+        })
+    })
 }
 
 /// Report whether the emitter translates an augmented or binary operator.
