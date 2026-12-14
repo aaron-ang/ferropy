@@ -24,7 +24,7 @@ pub use error::{Result, RuntimeError};
 pub use identity::{Identity, constant, fresh};
 pub use int::PyInt;
 pub use list::{ListIter, PyList};
-pub use module::{Global, Module};
+pub use module::{Global, Module, Owner};
 pub use num_complex::Complex64;
 pub use number::{Op, PyNumber};
 pub use python::Python;

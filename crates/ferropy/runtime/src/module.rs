@@ -6,7 +6,8 @@
 
 use std::{
     cell::{Cell, RefCell},
-    thread::LocalKey,
+    sync::OnceLock,
+    thread::{self, LocalKey, ThreadId},
 };
 
 use crate::{Python, Result, RuntimeError, strings};
@@ -50,6 +51,13 @@ impl Module {
     /// Mark a successful initialization complete.
     pub fn finish(key: &'static LocalKey<Self>) {
         key.with(|module| module.0.set(State::Done));
+    }
+
+    /// Mark the initializer as not started after it raised. Python removes
+    /// a module whose code raised from `sys.modules`, so the next import runs
+    /// its code again.
+    pub fn fail(key: &'static LocalKey<Self>) {
+        key.with(|module| module.0.set(State::New));
     }
 
     /// Whether an import can see a partially initialized namespace.
@@ -139,6 +147,39 @@ fn shadowing(message: &str, quoted_origin: &str) -> RuntimeError {
     ))
 }
 
+/// The thread that owns a library's module state.
+///
+/// Module state is thread-local, so a second thread would run every module's
+/// code again with names of its own, which Python never does. A library
+/// therefore serves only the first thread that calls it.
+#[derive(Debug, Default)]
+pub struct Owner(OnceLock<ThreadId>);
+
+impl Owner {
+    /// A library no thread has called yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(OnceLock::new())
+    }
+
+    /// Claim the library for the calling thread if no thread has called it.
+    ///
+    /// # Errors
+    ///
+    /// Raises `RuntimeError` if another thread called the library first.
+    pub fn enter(&self) -> Result<()> {
+        let current = thread::current().id();
+        if *self.0.get_or_init(|| current) == current {
+            Ok(())
+        } else {
+            Err(RuntimeError::new(
+                "RuntimeError: the library was first called from another thread, \
+                 and its module state belongs to that thread",
+            ))
+        }
+    }
+}
+
 /// A module-level name, unbound until the module's code assigns it.
 #[derive(Debug)]
 pub struct Global<T>(RefCell<Option<T>>);
@@ -154,6 +195,12 @@ impl<T> Global<T> {
     #[must_use]
     pub const fn new() -> Self {
         Self(RefCell::new(None))
+    }
+
+    /// Unbind the name, as a module whose code runs again starts with an
+    /// empty namespace.
+    pub fn clear(key: &'static LocalKey<Self>) {
+        key.with(|global| *global.0.borrow_mut() = None);
     }
 }
 
