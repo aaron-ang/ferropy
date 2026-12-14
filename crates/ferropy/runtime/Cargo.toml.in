@@ -9,7 +9,7 @@ publish = false
 [dependencies]
 foldhash = "0.2"
 indexmap = "2"
-mimalloc = "0.1"
+mimalloc = { version = "0.1", optional = true }
 num-bigint = "0.4"
 num-complex = "0.4"
 num-integer = "0.1"
@@ -17,6 +17,12 @@ num-rational = "0.4"
 num-traits = "0.2"
 ryu = "1"
 unicode-general-category = "1"
+
+# Programs use mimalloc as the global allocator. A library leaves the choice
+# to the Rust program that links it.
+[features]
+default = ["mimalloc"]
+mimalloc = ["dep:mimalloc"]
 
 # Programs build the runtime from a local path, so Cargo shows its warnings.
 # Like the generated code's, they are not the user's to fix.

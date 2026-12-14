@@ -11,14 +11,15 @@ fn manifest(path: &str) -> Table {
 }
 
 // The runtime that ferropy writes out builds the same sources as the
-// workspace's runtime crate, so it must resolve the same dependencies and
-// edition.
+// workspace's runtime crate, so it must resolve the same dependencies,
+// features and edition.
 #[test]
 fn written_runtime_matches_the_workspace_crate() {
     let written = manifest("runtime/Cargo.toml.in");
     let member = manifest("../ferropy-runtime/Cargo.toml");
     let workspace = manifest("../../Cargo.toml");
     assert_eq!(written["dependencies"], member["dependencies"]);
+    assert_eq!(written["features"], member["features"]);
     assert_eq!(
         written["package"]["edition"],
         workspace["workspace"]["package"]["edition"]
