@@ -1,7 +1,8 @@
 use std::{cmp::Ordering, fmt};
 
 use crate::{
-    Complex64, PyInt, Python, Result, RuntimeError, complex, error::Operands, float, identity,
+    Complex64, PyInt, Python, Result, RuntimeError, complex, error::Operands, float, format,
+    identity,
 };
 
 /// A numeric value whose Python kind is only known at runtime.
@@ -68,6 +69,19 @@ impl PyNumber {
         match self {
             Self::Int(n) => n.to_str(),
             other => Ok(other.to_string()),
+        }
+    }
+
+    /// Format the number as Python's `format(value, spec)` does.
+    ///
+    /// # Errors
+    /// Raises the `ValueError` Python raises for an invalid spec.
+    pub fn format(&self, spec: &str, python: Python) -> Result<String> {
+        match self {
+            Self::Bool(b) => format::boolean(*b, spec, python),
+            Self::Int(n) => format::int(n, spec, python),
+            Self::Float(f) => format::float(*f, spec, python),
+            Self::Complex(z) => format::complex(*z, spec, python),
         }
     }
 

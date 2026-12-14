@@ -5,6 +5,7 @@ pub mod complex;
 mod dict;
 mod error;
 mod float;
+pub mod format;
 mod identity;
 mod int;
 mod list;

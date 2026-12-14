@@ -1,15 +1,15 @@
 //! Emit f-strings as Rust `format!` calls.
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use proc_macro2::{Literal, TokenStream};
 use quote::quote;
 use ruff_python_ast::{
     ConversionFlag, Expr, ExprFString, FStringPartRef, InterpolatedElement,
-    InterpolatedStringElement,
+    InterpolatedStringElement, InterpolatedStringElements, InterpolatedStringFormatSpec,
+    PythonVersion,
 };
-use ruff_text_size::Ranged;
 
-use super::{Emitter, expr};
+use super::{Emitter, expr, expr::Typed};
 use crate::rust_type::RustType;
 
 // A `format!` template and its arguments, in source order.
@@ -32,6 +32,12 @@ impl Template {
         self.text.push_str("{}");
         self.args.push(arg);
     }
+
+    fn format(self) -> TokenStream {
+        let text = Literal::string(&self.text);
+        let args = self.args;
+        quote!(format!(#text, #(#args),*))
+    }
 }
 
 impl Emitter<'_, '_> {
@@ -44,16 +50,7 @@ impl Emitter<'_, '_> {
             match part {
                 FStringPartRef::Literal(literal) => template.literal(&literal.value),
                 FStringPartRef::FString(fstring) => {
-                    for element in &fstring.elements {
-                        match element {
-                            InterpolatedStringElement::Literal(literal) => {
-                                template.literal(&literal.value);
-                            }
-                            InterpolatedStringElement::Interpolation(field) => {
-                                self.field(field, &mut template)?;
-                            }
-                        }
-                    }
+                    self.template(&fstring.elements, &mut template)?;
                 }
             }
         }
@@ -61,54 +58,143 @@ impl Emitter<'_, '_> {
             let text = template.literal;
             return Ok(quote!(String::from(#text)));
         }
-        let text = Literal::string(&template.text);
-        let args = template.args;
-        Ok(quote!(format!(#text, #(#args),*)))
+        Ok(template.format())
+    }
+
+    fn template(
+        &mut self,
+        elements: &InterpolatedStringElements,
+        template: &mut Template,
+    ) -> Result<()> {
+        for element in elements {
+            match element {
+                InterpolatedStringElement::Literal(literal) => template.literal(&literal.value),
+                InterpolatedStringElement::Interpolation(field) => self.field(field, template)?,
+            }
+        }
+        Ok(())
     }
 
     fn field(&mut self, field: &InterpolatedElement, template: &mut Template) -> Result<()> {
-        let spec = field.format_spec.as_ref();
-        if spec.is_some_and(|spec| !spec.elements.is_empty()) {
-            bail!("{}: unsupported format spec", self.location(field.start()));
-        }
         // `{x=}` writes its source text and, without a conversion or spec,
-        // the value's `repr`.
+        // the value's `repr`. An empty spec formats as `str`.
         let mut conversion = field.conversion;
         if let Some(debug) = &field.debug_text {
             template.literal(debug.as_str());
-            if conversion == ConversionFlag::None && spec.is_none() {
+            if conversion == ConversionFlag::None && field.format_spec.is_none() {
                 conversion = ConversionFlag::Repr;
             }
         }
-        let text = self.converted(&field.expression, conversion)?;
+        let value = &field.expression;
+        let text = match field.format_spec.as_deref() {
+            Some(spec) if !spec.elements.is_empty() => self.formatted(value, conversion, spec)?,
+            _ => {
+                let typed = self.value(value, false)?;
+                converted(typed, conversion, false)
+            }
+        };
         template.field(text);
         Ok(())
     }
 
-    // Convert a field's value to text as `str`, `repr` or `ascii` does.
-    fn converted(&mut self, value: &Expr, conversion: ConversionFlag) -> Result<TokenStream> {
-        // Boxing an optional local takes ownership, so read a copy.
-        let (value, ty) = if matches!(self.ty(value)?, RustType::Optional(_)) {
-            self.expr(value)?
-        } else {
-            self.borrowed(value)?
-        };
-        let quoted = matches!(conversion, ConversionFlag::Repr | ConversionFlag::Ascii);
-        // Only text differs between `str` and `repr`, and only text and
-        // containers can hold code points outside ASCII.
-        let repr = match ty {
-            RustType::String if quoted => quote!(rt::strings::repr(&#value)),
-            RustType::Value | RustType::None | RustType::Optional(_) if quoted => {
-                let value = expr::boxed((value, ty));
-                quote!(#value.repr()?)
+    // Read a field's value, borrowing a local unless boxing it to a tagged
+    // value would move it. Only an optional boxes on every path; containers
+    // box only to call `format`.
+    fn value(&mut self, value: &Expr, boxed: bool) -> Result<Typed> {
+        match self.ty(value)? {
+            RustType::Optional(_) => self.expr(value),
+            RustType::List | RustType::Dict | RustType::Tuple if boxed => self.expr(value),
+            _ => self.borrowed(value),
+        }
+    }
+
+    // Produce a spec as a `&str`: a literal, or the text of its own fields.
+    fn spec(&mut self, spec: &InterpolatedStringFormatSpec) -> Result<TokenStream> {
+        let mut template = Template::default();
+        self.template(&spec.elements, &mut template)?;
+        if template.args.is_empty() {
+            let text = template.literal;
+            return Ok(quote!(#text));
+        }
+        let text = template.format();
+        Ok(quote!(&#text))
+    }
+
+    // Format a field's value with a spec. Python evaluates the value, then
+    // the spec's fields. Python 3.11 and 3.12 convert the value after those
+    // fields and later releases before them, which a field that mutates the
+    // value can observe.
+    fn formatted(
+        &mut self,
+        value: &Expr,
+        conversion: ConversionFlag,
+        spec: &InterpolatedStringFormatSpec,
+    ) -> Result<TokenStream> {
+        if conversion != ConversionFlag::None {
+            let dynamic = spec.elements.interpolations().next().is_some();
+            if dynamic && self.python() < PythonVersion::PY313 {
+                let (owned, ty) = self.expr(value)?;
+                let spec = self.spec(spec)?;
+                let text = converted((quote!(value), ty), conversion, true);
+                return Ok(quote!({
+                    let value = #owned;
+                    let spec = #spec;
+                    rt::format::string(&#text, spec, PYTHON)?
+                }));
             }
-            _ if ty.is_numeric() => return Ok(expr::displayed((value, ty))),
-            _ => expr::displayed((value, ty)),
-        };
-        Ok(if conversion == ConversionFlag::Ascii {
-            quote!(rt::strings::ascii(&#repr))
-        } else {
-            repr
+            let typed = self.value(value, false)?;
+            let text = converted(typed, conversion, true);
+            let spec = self.spec(spec)?;
+            return Ok(quote!(rt::format::string(&#text, #spec, PYTHON)?));
+        }
+        let (value, ty) = self.value(value, true)?;
+        let spec = self.spec(spec)?;
+        Ok(match ty {
+            RustType::String => quote!(rt::format::string(&#value, #spec, PYTHON)?),
+            RustType::Int => quote!(rt::format::int(&#value, #spec, PYTHON)?),
+            RustType::Bool => quote!(rt::format::boolean(#value, #spec, PYTHON)?),
+            RustType::F64 => quote!(rt::format::float(#value, #spec, PYTHON)?),
+            RustType::Number | RustType::Value => quote!(#value.format(#spec, PYTHON)?),
+            RustType::Complex => quote!(rt::format::complex(#value, #spec, PYTHON)?),
+            RustType::List
+            | RustType::Dict
+            | RustType::Tuple
+            | RustType::None
+            | RustType::Optional(_) => {
+                let value = expr::boxed((value, ty));
+                quote!(#value.format(#spec, PYTHON)?)
+            }
         })
+    }
+
+    fn python(&self) -> PythonVersion {
+        let db = self.model.db();
+        self.model.program_file().program(db).python_version(db)
+    }
+}
+
+// Convert a value to text as `str`, `repr` or `ascii` does. With `owned`,
+// the text is a `String` rather than any value that displays as one.
+fn converted((value, ty): Typed, conversion: ConversionFlag, owned: bool) -> TokenStream {
+    let quoted = matches!(conversion, ConversionFlag::Repr | ConversionFlag::Ascii);
+    // Only text differs between `str` and `repr`, and only text and
+    // containers can hold code points outside ASCII.
+    let repr = match ty {
+        RustType::String if quoted => quote!(rt::strings::repr(&#value)),
+        RustType::Value | RustType::None | RustType::Optional(_) if quoted => {
+            let value = expr::boxed((value, ty));
+            quote!(#value.repr()?)
+        }
+        RustType::Bool | RustType::F64 | RustType::Complex if owned => {
+            let value = expr::displayed((value, ty));
+            return quote!(#value.to_str()?);
+        }
+        _ if ty.is_numeric() => return expr::displayed((value, ty)),
+        _ => expr::displayed((value, ty)),
+    };
+    if conversion == ConversionFlag::Ascii {
+        quote!(rt::strings::ascii(&#repr))
+    } else {
+        repr
     }
 }

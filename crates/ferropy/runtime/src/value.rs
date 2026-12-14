@@ -4,7 +4,7 @@ use std::{array, mem};
 
 use crate::{
     Complex64, PyDict, PyInt, PyList, PyNumber, PyTuple, Python, Result, RuntimeError, compare,
-    strings,
+    format, strings,
 };
 
 /// A builtin class that `isinstance` can test.
@@ -308,6 +308,26 @@ impl Value {
         match self {
             Self::Str(s) => Ok(s.clone()),
             other => other.repr(),
+        }
+    }
+
+    /// Format the value as Python's `format(value, spec)` does. `None` and
+    /// containers take only an empty spec, which formats them as `str`.
+    ///
+    /// # Errors
+    /// Raises the `ValueError` Python raises for an invalid spec, and a type
+    /// error for a nonempty spec on `None` or a container.
+    pub fn format(&self, spec: &str, python: Python) -> Result<String> {
+        match self {
+            Self::Str(s) => format::string(s, spec, python),
+            Self::None | Self::List(_) | Self::Dict(_) | Self::Tuple(_) => {
+                format::object(self.type_name(), spec)?;
+                self.repr()
+            }
+            Self::Bool(b) => format::boolean(*b, spec, python),
+            Self::Int(n) => format::int(n, spec, python),
+            Self::Float(f) => format::float(*f, spec, python),
+            Self::Complex(z) => format::complex(*z, spec, python),
         }
     }
 

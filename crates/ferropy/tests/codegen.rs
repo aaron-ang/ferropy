@@ -236,18 +236,21 @@ fn compare_program_error(files: &Files, class: &str) {
     }
 }
 
-// Compare the exception line, class and message, that each release prints.
-fn compare_error_message(source: &str) {
+// Compare stdout, the exit status and the final stderr line, which holds
+// any exception and its message, on every release.
+fn compare_messages(source: &str) {
     for version in PYTHONS {
         let (_, python, native) = execute(source, version);
         assert_eq!(native.stdout, python.stdout, "{source} on {version}");
+        assert_eq!(
+            native.status.success(),
+            python.status.success(),
+            "{source} on {version}"
+        );
         let [python, native] = [python, native].map(|output| {
-            let message = String::from_utf8(output.stderr).unwrap();
-            assert!(
-                !output.status.success() && !message.contains("panicked"),
-                "{message}"
-            );
-            message.lines().last().unwrap().to_owned()
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert!(!error.contains("panicked"), "{error}");
+            error.lines().last().unwrap_or_default().to_owned()
         });
         assert_eq!(native, python, "{source} on {version}");
     }
@@ -806,7 +809,7 @@ fn zero_division_messages() {
         "2j / zero",
         "1 / 0j",
     ] {
-        compare_error_message(&format!("zero = 0\nfzero = 0.0\nprint({expr})\n"));
+        compare_messages(&format!("zero = 0\nfzero = 0.0\nprint({expr})\n"));
     }
 }
 
@@ -975,6 +978,143 @@ fn fstrings() {
 
         "#},
     );
+}
+
+#[test]
+fn fstring_format_specs() {
+    compare(
+        "fstring_specs",
+        indoc! {r#"
+            def ints(n: int) -> str:
+                return f"{n:,}|{n:_}|{n:_x}|{n:#_b}|{n:#o}|{n:X}|{n:+08}|{n: }|{n:=+12,}|{n:*^9}|{n:e}|{n:.2%}|{n:n}|{n:d}"
+            def floats(x: float) -> str:
+                return f"{x:.2f}|{x:>10.3e}|{x:+,.1f}|{x:.3%}|{x:g}|{x:.12G}|{x:010}|{x:z.1f}|{x:#.0f}|{x:_}|{x:E}|{x:<9.2}|{x:n}"
+            def strs(s: str) -> str:
+                return f"{s:*^9}|{s:.2}|{s:>6.3s}|{s:<5}|{s:=<4}|{s!r:>8}|{s!a:^10.4}|"
+            def mixed(v: int | str | float, o: int | None) -> str:
+                return f"{v:>6}|{v!r:^7}|{o!r:<6}|{o!s:>5}|"
+            def cplx(z: complex) -> str:
+                return f"{z:>12}|{z:+}|{z: }|{z:.3}|{z:g}|{z:e}|{z:*^20.2f}|{z:n}|{z:z.1f}|{z:#}|{z:,}|{z:<10.0f}|{z:E}|{z:z}|"
+            def either(v: int | complex) -> str:
+                return f"{v:^10}|{v:.2f}|"
+            w = 12
+            p = 3
+            b = True
+            big = 12345678901234567890123
+            num: int | float = 2.5
+            val: int | str = 7
+            print(ints(1234567), ints(-255), ints(0))
+            print(f"{big:,} {big:_x} {big:.3e} {65:c} {0x1F600:c} {big:>{w}}")
+            print(floats(3.14159), floats(-0.0), floats(2.5), floats(1e22), floats(-1e-7))
+            inf = 1e999
+            print(floats(inf), floats(inf - inf), floats(123456789.0))
+            print(strs("héllo"), strs(""))
+            print(f"{b:>5} {b:d} {b:x} {b:.1f} {b!r:>6} {b!s:^7}|")
+            print(f"{num:08.3f} {num:+} {val:>4} {val:#x} {val!r:5}|")
+            n = 5
+            print(f"{n:{'>'}{w}}")
+            print(mixed(7, 3), mixed('é', None), mixed(-0.5, 0))
+            z = 1 + 2j
+            print(f"{z!r:>8}|{z!s:^10}|{z!a:.3}|{2j!r:>5}|{z:^9.1f}|{z:<8}|")
+            print(f"{3.14159:{'.'}{p}{'f'}} {'x':{w}} {w=:>5} {p=!r:^5}|")
+            print(cplx(1 + 2j), cplx(2.5j), cplx(-1e20 - 1e-5j))
+            print(cplx(complex(-0.0, -0.0)), cplx(complex(inf, inf - inf)), cplx(1234567.5 + 0j))
+            print(either(3), either(-1.5j), f"{2j:+}")
+        "#},
+        indoc! {r"
+            1,234,567|1_234_567|12_d687|0b1_0010_1101_0110_1000_0111|0o4553207|12D687|+1234567| 1234567|+  1,234,567|*1234567*|1.234567e+06|123456700.00%|1234567|1234567 -255|-255|-ff|-0b1111_1111|-0o377|-FF|-0000255|-255|-        255|**-255***|-2.550000e+02|-25500.00%|-255|-255 0|0|0|0b0|0o0|0|+0000000| 0|+          0|****0****|0.000000e+00|0.00%|0|0
+            12,345,678,901,234,567,890,123 29d_42b6_4e76_7142_44cb 1.235e+22 A 😀 12345678901234567890123
+            3.14| 3.142e+00|+3.1|314.159%|3.14159|3.14159|0003.14159|3.1|3.|3.14159|3.141590E+00|3.1      |3.14159 -0.00|-0.000e+00|-0.0|-0.000%|-0|-0|-0000000.0|0.0|-0.|-0.0|-0.000000E+00|-0.0     |-0 2.50| 2.500e+00|+2.5|250.000%|2.5|2.5|00000002.5|2.5|2.|2.5|2.500000E+00|2.5      |2.5 10000000000000000000000.00| 1.000e+22|+10,000,000,000,000,000,000,000.0|999999999999999983222784.000%|1e+22|1E+22|000001e+22|10000000000000000000000.0|10000000000000000000000.|1e+22|1.000000E+22|1e+22    |1e+22 -0.00|-1.000e-07|-0.0|-0.000%|-1e-07|-1E-07|-00001e-07|0.0|-0.|-1e-07|-1.000000E-07|-1e-07   |-1e-07
+            inf|       inf|+inf|inf%|inf|INF|0000000inf|inf|inf|inf|INF|inf      |inf nan|       nan|+nan|nan%|nan|NAN|0000000nan|nan|nan|nan|NAN|nan      |nan 123456789.00| 1.235e+08|+123,456,789.0|12345678900.000%|1.23457e+08|123456789|123456789.0|123456789.0|123456789.|123_456_789.0|1.234568E+08|1.2e+08  |1.23457e+08
+            **héllo**|hé|   hél|héllo|héllo| 'héllo'|   'h\x   | *********||      |     |====|      ''|    ''    |
+                1 1 1 1.0   True  True  |
+            0002.500 +2.5    7 0x7 7    |
+                       5
+                 7|   7   |3     |    3|      é|  'é'  |None  | None|   -0.5| -0.5  |0     |    0|
+              (1+2j)|  (1+2j)  |(1+|   2j|1.0+2.0j |(1+2j)  |
+            3.142 x            w=   12 p=  3  |
+                  (1+2j)|(+1+2j)|( 1+2j)|(1+2j)|1+2j|1.000000e+00+2.000000e+00j|*****1.00+2.00j*****|1+2j|1.0+2.0j|(1.+2.j)|(1+2j)|1+2j      |1.000000E+00+2.000000E+00j|(1+2j)|         2.5j|+2.5j| 2.5j|2.5j|0+2.5j|0.000000e+00+2.500000e+00j|*****0.00+2.50j*****|0+2.5j|0.0+2.5j|2.5j|2.5j|0+2j      |0.000000E+00+2.500000E+00j|2.5j| (-1e+20-1e-05j)|(-1e+20-1e-05j)|(-1e+20-1e-05j)|(-1e+20-1e-05j)|-1e+20-1e-05j|-1.000000e+20-1.000000e-05j|-100000000000000000000.00-0.00j|-1e+20-1e-05j|-100000000000000000000.0+0.0j|(-1.e+20-1.e-05j)|(-1e+20-1e-05j)|-100000000000000000000-0j|-1.000000E+20-1.000000E-05j|(-1e+20-1e-05j)|
+                 (-0-0j)|(-0-0j)|(-0-0j)|(-0-0j)|-0-0j|-0.000000e+00-0.000000e+00j|****-0.00-0.00j*****|-0-0j|0.0+0.0j|(-0.-0.j)|(-0-0j)|-0-0j     |-0.000000E+00-0.000000E+00j|(0+0j)|   (inf+nanj)|(+inf+nanj)|( inf+nanj)|(inf+nanj)|inf+nanj|inf+nanj|******inf+nanj******|inf+nanj|inf+nanj|(inf+nanj)|(inf+nanj)|inf+nanj  |INF+NANj|(inf+nanj)| (1234567.5+0j)|(+1234567.5+0j)|( 1234567.5+0j)|(1.23e+06+0j)|1.23457e+06+0j|1.234568e+06+0.000000e+00j|**1234567.50+0.00j**|1.23457e+06+0j|1234567.5+0.0j|(1234567.5+0.j)|(1,234,567.5+0j)|1234568+0j|1.234568E+06+0.000000E+00j|(1234567.5+0j)|
+                3     |3.00| (-0-1.5j) |-0.00-1.50j| +2j
+        "},
+    );
+}
+
+// Python 3.11 and 3.12 convert a value after evaluating the fields of its
+// spec, and later releases before them.
+#[test]
+fn fstring_conversion_order() {
+    compare_versions(
+        "fstring_conversion_order",
+        indoc! {r#"
+            def grow(items: list[int]) -> str:
+                items.append(len(items))
+                return ""
+            items = [1]
+            print(f"{items!r:{grow(items)}}|{items!s:{grow(items)}>12}|")
+        "#},
+        &[
+            ("3.11", "[1, 1]|   [1, 1, 2]|\n"),
+            ("3.12", "[1, 1]|   [1, 1, 2]|\n"),
+            ("3.13", "[1]|      [1, 1]|\n"),
+            ("3.14", "[1]|      [1, 1]|\n"),
+            ("3.15", "[1]|      [1, 1]|\n"),
+        ],
+    );
+}
+
+#[test]
+fn fstring_format_errors() {
+    // Python 3.14 added grouping for the fraction.
+    compare_messages("x = 1234.5678912\nprint(f'{x:,.6_f} {x:_.3,f} {x:.7_e}')\n");
+    compare_messages("z = 1234.5678912 + 2j\nprint(f'{z:,.6_f} {z:._g}')\n");
+    // Precisions past a float's exact expansion only add zeros.
+    compare_messages(indoc! {r#"
+        x = 1.5
+        tiny = 5e-324
+        n = 5
+        print(f"{x:.70000f}", f"{tiny:.70000e}", f"{x:.70000g}", f"{n:.70000f}")
+        print(f"{tiny:.1100f}", f"{0.1:.800e}")
+    "#});
+    let huge = format!("1{}", "0".repeat(400));
+    for field in [
+        "1:.2",
+        "'s':d",
+        "1.5:x",
+        "True:s",
+        "[1]:>3",
+        "None:>3",
+        "1:z",
+        "'s':=5",
+        "1:,_",
+        "1:,c",
+        "1114112:c",
+        "-1:c",
+        "1180591620717411303424:c",
+        &format!("{huge}:e"),
+        "1:{'99999999999999999999'}",
+        "2.5:{'.'}{'99999999999999999999'}",
+        "65:\x7f",
+        "1:,\x7f",
+        "1j:010",
+        "1j:0<10",
+        "1j:x=10",
+        "1j:%",
+        "1j:d",
+        "1j:s",
+        "1j:c",
+        "1j:,n",
+        "1j:.2147483648f",
+        "1j:0.2147483648f",
+        // No address space holds these widths.
+        "1:4611686018427387904",
+        "1:04611686018427387904",
+        "'a':4611686018427387904",
+        "1.5:4611686018427387904",
+        "1j:4611686018427387904",
+    ] {
+        compare_messages(&format!("print('ok')\nprint(f\"{{{field}}}\")\n"));
+    }
 }
 
 #[test]

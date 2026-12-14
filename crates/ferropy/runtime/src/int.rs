@@ -149,6 +149,21 @@ impl PyInt {
         }
     }
 
+    // The digits of the absolute value in base 2, 8 or 16, in lowercase.
+    pub(crate) fn magnitude_radix(&self, radix: u32) -> String {
+        match &self.0 {
+            Repr::Small(n) => {
+                let n = n.unsigned_abs();
+                match radix {
+                    2 => format!("{n:b}"),
+                    8 => format!("{n:o}"),
+                    _ => format!("{n:x}"),
+                }
+            }
+            Repr::Big(n) => n.magnitude().to_str_radix(radix),
+        }
+    }
+
     #[inline]
     pub(crate) fn small(&self) -> Option<i64> {
         match self.0 {
