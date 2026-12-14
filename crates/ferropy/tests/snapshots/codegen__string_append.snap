@@ -1,0 +1,79 @@
+---
+source: tests/codegen.rs
+expression: translation
+---
+```python
+def build(n: int) -> str:
+    s = ''
+    for i in range(n):
+        s = s + 'é,'
+        s += 'x'
+    return s
+def double(s: str) -> str:
+    t = s
+    s = s + s
+    s += s[0]
+    return t + '|' + s
+prefix = 'a'
+alias = prefix
+prefix += 'b'
+prefix = prefix + alias
+print(build(2), double('ab'), prefix, alias)
+GREETING = 'hi'
+def greet() -> str:
+    return GREETING
+GREETING = GREETING + '!'
+print(greet())
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyInt, PyNumber};
+thread_local! {
+    /// GREETING
+    static G0: rt::Global<String> = const { rt::Global::new() };
+}
+fn f0(v0: PyNumber) -> rt::Result<String> {
+    let mut v1: String;
+    let mut v2: PyInt;
+    v1 = String::from("");
+    for item in rt::range(PyInt::from(0), v0.clone().integer()?, 1) {
+        v2 = item;
+        v1.push_str("é,");
+        v1.push_str("x");
+    }
+    return Ok(v1.clone());
+}
+fn f1(mut v0: String) -> rt::Result<String> {
+    let v1: String;
+    v1 = v0.clone();
+    v0.push_str(&v0.clone());
+    v0.push_str(&rt::strings::index(&v0, &PyInt::from(0i64))?);
+    return Ok(((v1.clone() + &String::from("|")) + &v0.clone()));
+}
+fn f2() -> rt::Result<String> {
+    return Ok(rt::Global::name(&G0, "GREETING")?);
+}
+fn run() -> rt::Result<()> {
+    let mut v0: String;
+    let v1: String;
+    v0 = String::from("a");
+    v1 = v0.clone();
+    v0.push_str("b");
+    v0.push_str(&v1);
+    {
+        let p0 = f0(PyNumber::from(PyInt::from(2i64)))?;
+        let p1 = f1(String::from("ab"))?;
+        rt::println!("{} {} {} {}", p0, p1, v0, v1);
+    }
+    rt::Global::store(&G0, String::from("hi"));
+    rt::Global::store(&G0, rt::Global::name(&G0, "GREETING")? + &String::from("!"));
+    rt::println!("{}", f2()?);
+    Ok(())
+}
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

@@ -3,7 +3,7 @@
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::ExprName;
+use ruff_python_ast::{Expr, ExprName};
 use ruff_text_size::{Ranged, TextRange};
 
 use super::{
@@ -351,6 +351,37 @@ impl Emitter<'_, '_> {
         let value = stmt::ungroup(value);
         self.push(quote!(#id = #value;));
         Ok(())
+    }
+
+    // Emit `name = name + right` or `name += right` on a `str` local as an
+    // append, and report whether it applies. Python builds a new string, but
+    // each local owns its `String`, so no other name sees the change, and an
+    // exception while evaluating `right` leaves the local as it was.
+    pub(super) fn append(&mut self, name: &ExprName, left: &Expr, right: &Expr) -> Result<bool> {
+        let key = name.id.as_str();
+        if self.returns.is_none() && self.is_global(key) {
+            return Ok(false);
+        }
+        let Some((id, RustType::String)) = self.stored(name) else {
+            return Ok(false);
+        };
+        if self.ty(left)? != RustType::String || self.ty(right)? != RustType::String {
+            return Ok(false);
+        }
+        // Reading the local itself borrows it, which the append cannot.
+        let text = match right {
+            Expr::Name(other) if other.id == name.id => {
+                let (value, _) = self.expr(right)?;
+                quote!(&#value)
+            }
+            _ => self.text(right)?,
+        };
+        self.locals
+            .get_mut(key)
+            .expect("a stored name is a local")
+            .mutable = true;
+        self.push(quote!(#id.push_str(#text);));
+        Ok(true)
     }
 
     // Declare the scope's locals, other than its parameters, and forget them.

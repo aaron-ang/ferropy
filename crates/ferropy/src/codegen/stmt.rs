@@ -3,7 +3,7 @@ use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    Expr, ExprSubscript, Stmt, StmtAssign, StmtAugAssign, StmtIf,
+    Expr, ExprSubscript, Operator, Stmt, StmtAssign, StmtAugAssign, StmtIf,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
@@ -174,6 +174,9 @@ impl Emitter<'_, '_> {
         match stmt {
             Stmt::Assign(assign) => self.assignment(assign)?,
             Stmt::AugAssign(assign) => match assign.target.as_ref() {
+                Expr::Name(name)
+                    if assign.op == Operator::Add
+                        && self.append(name, &assign.target, &assign.value)? => {}
                 Expr::Name(name) => {
                     let left = self.expr(&assign.target)?;
                     let right = self.expr(&assign.value)?;
@@ -263,6 +266,11 @@ impl Emitter<'_, '_> {
             )
         };
         match target {
+            Expr::Name(name)
+                if let Expr::BinOp(sum) = assign.value.as_ref()
+                    && sum.op == Operator::Add
+                    && matches!(sum.left.as_ref(), Expr::Name(left) if left.id == name.id)
+                    && self.append(name, &sum.left, &sum.right)? => {}
             Expr::Name(name) => {
                 let (value, ty) = self.expr(&assign.value)?;
                 self.assign(name, value, ty)?;
