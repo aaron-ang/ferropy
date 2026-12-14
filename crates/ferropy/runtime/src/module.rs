@@ -9,7 +9,7 @@ use std::{
     thread::LocalKey,
 };
 
-use crate::{Python, Result, RuntimeError};
+use crate::{Python, Result, RuntimeError, strings};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum State {
@@ -90,7 +90,7 @@ impl Module {
         Global::load(global).ok_or_else(|| {
             let missing = format!("has no attribute '{name}'");
             if python >= Python::V3_13 && !module.contains('.') {
-                return shadowing(&format!("AttributeError: module '{module}' {missing}"), origin);
+                return shadowing(&format!("AttributeError: module '{module}' {missing}"), &format!("'{origin}'"));
             }
             let source = if python >= Python::V3_13 {
                 format!(" from '{origin}'")
@@ -121,7 +121,8 @@ impl Module {
         Global::load(global).ok_or_else(|| {
             let missing = format!("ImportError: cannot import name '{name}' from");
             if python >= Python::V3_13 && !module.contains('.') {
-                return shadowing(&format!("{missing} '{module}'"), origin);
+                // ImportError uses repr(origin), while AttributeError quotes the raw path.
+                return shadowing(&format!("{missing} '{module}'"), &strings::repr(origin));
             }
             RuntimeError::owned(format!(
                 "{missing} partially initialized module '{module}' (most likely due to a circular import) ({origin})"
@@ -132,9 +133,9 @@ impl Module {
 
 // From 3.13, CPython points out that a module in the script directory
 // can shadow an installed library. A nested submodule cannot do so.
-fn shadowing(message: &str, origin: &str) -> RuntimeError {
+fn shadowing(message: &str, quoted_origin: &str) -> RuntimeError {
     RuntimeError::owned(format!(
-        "{message} (consider renaming '{origin}' if it has the same name as a library you intended to import)"
+        "{message} (consider renaming {quoted_origin} if it has the same name as a library you intended to import)"
     ))
 }
 
