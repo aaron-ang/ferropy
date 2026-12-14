@@ -25,3 +25,13 @@ fn written_runtime_matches_the_workspace_crate() {
         workspace["workspace"]["package"]["edition"]
     );
 }
+
+// The host that ferropy writes out builds the same sources as the
+// workspace's host crate.
+#[test]
+fn written_host_matches_the_workspace_crate() {
+    let written = manifest("host/Cargo.toml.in");
+    let member = manifest("../ferropy-host/Cargo.toml");
+    assert_eq!(written["dependencies"], member["dependencies"]);
+    assert_eq!(written["build-dependencies"], member["build-dependencies"]);
+}

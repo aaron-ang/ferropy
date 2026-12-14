@@ -1,0 +1,162 @@
+//! Link the host against a python-build-standalone distribution.
+//!
+//! `FERROPY_PYTHON_DIST` names the distribution's extracted `python`
+//! directory. The build links its static libpython and the extension modules
+//! that libpython does not already contain, and registers those modules with
+//! `CPython`'s table of built-in modules. Without it, the host only type-checks,
+//! as in ferropy's own workspace.
+
+use std::{
+    collections::HashSet,
+    env,
+    fmt::Write as _,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use serde_json::Value;
+
+// Extensions that need libraries the static build cannot provide alone.
+const SKIPPED: &[&str] = &["_tkinter"];
+
+fn main() {
+    println!("cargo::rerun-if-env-changed=FERROPY_PYTHON_DIST");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let Some(dist) = env::var_os("FERROPY_PYTHON_DIST").map(PathBuf::from) else {
+        fs::write(out.join("inittab.rs"), inittab(&[])).unwrap();
+        return;
+    };
+    println!(
+        "cargo::rerun-if-changed={}",
+        dist.join("PYTHON.json").display()
+    );
+    let metadata: Value =
+        serde_json::from_str(&fs::read_to_string(dist.join("PYTHON.json")).unwrap()).unwrap();
+    let info = &metadata["build_info"];
+    let static_lib = dist.join(info["core"]["static_lib"].as_str().unwrap());
+    let config = static_lib.parent().unwrap().join("config.c");
+    let core = core_modules(&fs::read_to_string(config).unwrap());
+
+    let mut link = Link::default();
+    link.libraries(&dist, &info["core"]["links"]);
+    let mut modules = Vec::new();
+    let mut extensions: Vec<_> = info["extensions"].as_object().unwrap().iter().collect();
+    extensions.sort_by_key(|(name, _)| *name);
+    for (name, variants) in extensions {
+        let extension = &variants[0];
+        let init = extension["init_fn"].as_str().unwrap_or_default();
+        if SKIPPED.contains(&name.as_str()) {
+            continue;
+        }
+        link.libraries(&dist, &extension["links"]);
+        if extension["in_core"].as_bool() == Some(true) || core.contains(init) {
+            continue;
+        }
+        for object in extension["objs"].as_array().into_iter().flatten() {
+            link.object(dist.join(object.as_str().unwrap()));
+        }
+        modules.push((name.clone(), init.to_owned()));
+    }
+    // The hash modules share HACL* objects that no extension lists.
+    let hacl = dist.join("build/Modules/_hacl");
+    if let Ok(entries) = fs::read_dir(&hacl) {
+        let mut objects: Vec<_> = entries
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "o"))
+            .collect();
+        objects.sort();
+        for object in objects {
+            link.object(object);
+        }
+    }
+    link.emit(&static_lib);
+    fs::write(out.join("inittab.rs"), inittab(&modules)).unwrap();
+}
+
+// The modules libpython's own table already registers.
+fn core_modules(config: &str) -> HashSet<String> {
+    config
+        .lines()
+        .filter_map(|line| line.strip_prefix("extern PyObject* "))
+        .filter_map(|line| line.strip_suffix("(void);"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[derive(Default)]
+struct Link {
+    objects: Vec<PathBuf>,
+    archives: Vec<PathBuf>,
+    system: Vec<String>,
+}
+
+impl Link {
+    fn object(&mut self, path: PathBuf) {
+        if !self.objects.contains(&path) {
+            self.objects.push(path);
+        }
+    }
+
+    fn libraries(&mut self, dist: &Path, links: &Value) {
+        for link in links.as_array().into_iter().flatten() {
+            if let Some(path) = link["path_static"].as_str() {
+                let path = dist.join(path);
+                if !self.archives.contains(&path) {
+                    self.archives.push(path);
+                }
+            } else if let Some(name) = link["name"].as_str()
+                && !self.system.iter().any(|known| known == name)
+            {
+                self.system.push(name.to_owned());
+            }
+        }
+    }
+
+    // CPython's objects are LLVM bitcode, which only an LLVM linker reads.
+    // Rust ships lld, as `rust-lld` behind a `gcc-ld` wrapper directory.
+    fn emit(&self, libpython: &Path) {
+        assert_eq!(
+            env::var("CARGO_CFG_TARGET_OS").unwrap(),
+            "linux",
+            "the embedded interpreter supports only Linux so far"
+        );
+        let rustc = env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let sysroot = Command::new(rustc)
+            .args(["--print", "sysroot"])
+            .output()
+            .unwrap();
+        let sysroot = PathBuf::from(String::from_utf8(sysroot.stdout).unwrap().trim());
+        let host = env::var("HOST").unwrap();
+        let gcc_ld = sysroot.join("lib/rustlib").join(host).join("bin/gcc-ld");
+        println!("cargo::rustc-link-arg=-B{}", gcc_ld.display());
+        println!("cargo::rustc-link-arg=-fuse-ld=lld");
+        for object in &self.objects {
+            println!("cargo::rustc-link-arg={}", object.display());
+        }
+        println!("cargo::rustc-link-arg=-Wl,--start-group");
+        println!("cargo::rustc-link-arg={}", libpython.display());
+        for archive in &self.archives {
+            println!("cargo::rustc-link-arg={}", archive.display());
+        }
+        println!("cargo::rustc-link-arg=-Wl,--end-group");
+        for name in self.system.iter().map(String::as_str).chain(["m"]) {
+            println!("cargo::rustc-link-arg=-l{name}");
+        }
+    }
+}
+
+fn inittab(modules: &[(String, String)]) -> String {
+    let mut code = String::from("unsafe extern \"C\" {\n");
+    for (_, init) in modules {
+        writeln!(code, "    fn {init}() -> *mut PyObject;").unwrap();
+    }
+    code.push_str(
+        "}\n\npub(crate) const INITTAB: &[(&CStr, unsafe extern \"C\" fn() -> *mut PyObject)] = &[\n",
+    );
+    for (name, init) in modules {
+        writeln!(code, "    (c{name:?}, {init}),").unwrap();
+    }
+    code.push_str("];\n");
+    code
+}
