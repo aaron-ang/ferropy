@@ -1,3 +1,5 @@
+#[path = "codegen/corpus.rs"]
+mod corpus;
 mod support;
 
 use std::{
@@ -192,10 +194,17 @@ fn text_mode(expected: &str) -> String {
     }
 }
 
-// Run `script` with CPython `version`. Windows has no `pythonX.Y` commands,
-// so its launcher picks the release. Native programs write UTF-8, which
-// CPython on Windows writes only in its UTF-8 mode.
+// Run `script` with CPython `version`.
 fn cpython(version: &str, script: &Path) -> Output {
+    cpython_command(version, script)
+        .output()
+        .unwrap_or_else(|error| panic!("CPython {version} must be installed: {error}"))
+}
+
+// The command that runs `script` with CPython `version`. Windows has no
+// `pythonX.Y` commands, so its launcher picks the release. Native programs
+// write UTF-8, which CPython on Windows writes only in its UTF-8 mode.
+fn cpython_command(version: &str, script: &Path) -> Command {
     let mut python = if cfg!(windows) {
         let mut python = Command::new("py");
         python.arg(format!("-{version}"));
@@ -203,11 +212,8 @@ fn cpython(version: &str, script: &Path) -> Output {
     } else {
         Command::new(format!("python{version}"))
     };
+    python.env("PYTHONUTF8", "1").arg(script);
     python
-        .env("PYTHONUTF8", "1")
-        .arg(script)
-        .output()
-        .unwrap_or_else(|error| panic!("CPython {version} must be installed: {error}"))
 }
 
 fn compare_error(source: &str, class: &str) {
