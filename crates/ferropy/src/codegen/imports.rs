@@ -1,26 +1,19 @@
 //! Emit import statements and check that the names they bind are bound
 //! where code reads them.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, ptr};
 
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_python_ast::{Alias, Expr, ExprName, Stmt};
+use ruff_python_ast::{Expr, ExprAttribute, ExprCall, ExprName, Stmt, StmtFunctionDef};
 use ruff_text_size::Ranged;
+use ty_python_core::definition::DefinitionKind;
 use ty_python_semantic::{HasType, types::Type};
 
-use super::{Emitter, Unsupported, expr::Typed, finals, scope::Access};
+use super::{Emitter, Signature, Unsupported, expr::Typed, finals, scope::Access};
+use crate::program::{Binding, bound_name};
 use crate::rust_type::RustType;
-
-// The name an import alias binds: `import a.b` binds `a`.
-fn bound_name(alias: &Alias, from: bool) -> &str {
-    match &alias.asname {
-        Some(name) => name.as_str(),
-        None if from => alias.name.as_str(),
-        None => alias.name.split('.').next().unwrap_or_default(),
-    }
-}
 
 // Return the names that the imports among `stmts` bind.
 fn bound_names<'s>(stmts: impl IntoIterator<Item = &'s Stmt>) -> HashSet<String> {
@@ -55,8 +48,29 @@ impl Emitter<'_, '_> {
         let prefix = suite
             .iter()
             .copied()
-            .take_while(|&stmt| finals::inert(stmt));
-        self.early = bound_names(prefix);
+            .take_while(|&stmt| finals::inert(stmt))
+            .collect::<Vec<_>>();
+        self.early = bound_names(prefix.iter().copied());
+        self.early_modules.clear();
+        for stmt in prefix {
+            let (aliases, from) = match stmt {
+                Stmt::Import(import) => (&import.names, false),
+                Stmt::ImportFrom(import) => (&import.names, true),
+                _ => continue,
+            };
+            for alias in aliases {
+                let modules = self
+                    .early_modules
+                    .entry(bound_name(alias, from).to_owned())
+                    .or_default();
+                // Any other import binds the name to something else.
+                if from || alias.asname.is_some() {
+                    modules.clear();
+                } else {
+                    modules.push(alias.name.to_string());
+                }
+            }
+        }
     }
 
     // Run the initializers of the modules an import names, in order, then
@@ -82,10 +96,25 @@ impl Emitter<'_, '_> {
         let source = self.program.source_index(self.module, import);
         for alias in &import.names {
             let name = alias.asname.as_ref().unwrap_or(&alias.name);
-            let marker = matches!(
-                alias.inferred_type(&self.model),
-                Some(Type::ModuleLiteral(_) | Type::FunctionLiteral(_))
-            );
+            let ty = alias.inferred_type(&self.model);
+            // Calls reach a function by path, so the function a module binds
+            // must not depend on the path the module took.
+            if let Some(source) = source
+                && matches!(ty, Some(Type::FunctionLiteral(_)))
+                && let Binding::Block(module) = self.program.binding(source, &alias.name)
+            {
+                let module = &self.program.modules[module].name;
+                return Err(Unsupported::error(
+                    alias,
+                    "unsupported-operation",
+                    format!(
+                        "importing `{}`, which `{module}` binds in a block",
+                        alias.name
+                    ),
+                    false,
+                ));
+            }
+            let marker = matches!(ty, Some(Type::ModuleLiteral(_) | Type::FunctionLiteral(_)));
             match source {
                 Some(source) if !marker => {
                     let narrowed = self.ty(alias)?;
@@ -113,32 +142,187 @@ impl Emitter<'_, '_> {
         }
     }
 
-    // Check the name at the base of a module expression such as `pkg.core`.
+    // Check the name at the base of a module expression such as `pkg.core`,
+    // and that each submodule it reads through a package was imported.
     pub(super) fn guard_module(&mut self, expr: &Expr) -> Result<Option<TokenStream>> {
+        let mut steps = Vec::new();
         let mut base = expr;
         while let Expr::Attribute(attr) = base {
+            steps.push((base, attr));
             base = &attr.value;
         }
-        match base {
-            Expr::Name(name) => self.guard(name),
-            _ => Ok(None),
+        let Expr::Name(name) = base else {
+            return Ok(None);
+        };
+        let mut dotted = name.id.to_string();
+        for (expr, step) in steps.into_iter().rev() {
+            dotted = format!("{dotted}.{}", step.attr);
+            self.check_submodule(name, expr, step, &dotted)?;
         }
+        self.guard(name)
     }
 
-    // Check a function name that an import binds, as a call reads it.
-    pub(super) fn guard_function(&mut self, name: &ExprName) -> Result<Option<TokenStream>> {
+    // Python sets a package's attribute for a submodule when the submodule's
+    // import finishes. So reading `pkg.core` needs the package's own code to
+    // bind `core`, or an import of `pkg.core` that ran first: the one that
+    // binds `pkg` on every path, or, in a function, one that runs before any
+    // call can.
+    fn check_submodule(
+        &self,
+        base: &ExprName,
+        expr: &Expr,
+        step: &ExprAttribute,
+        dotted: &str,
+    ) -> Result<()> {
+        let Some(package) = self.program.module_of(self.module, &step.value) else {
+            return Ok(());
+        };
+        let package = &self.program.modules[package];
+        if bound_names(package.parsed.suite()).contains(step.attr.as_str()) {
+            return Ok(());
+        }
+        // Another module that the package imports in a block is bound only
+        // on the paths that ran the import.
+        let submodule = format!("{}.{}", package.name, step.attr);
+        let target = self.program.module_of(self.module, expr);
+        if target.is_some_and(|target| self.program.modules[target].name != submodule) {
+            return Err(Unsupported::error(
+                step,
+                "possibly-unbound",
+                format!(
+                    "reading `{dotted}` before every path of `{}` binds it",
+                    package.name
+                ),
+                false,
+            ));
+        }
+        let covers = |name: &str| {
+            name.strip_prefix(dotted)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        };
+        if self.returns.is_some()
+            && self.module_level(base)
+            && self
+                .early_modules
+                .get(base.id.as_str())
+                .is_some_and(|names| names.iter().any(|name| covers(name)))
+        {
+            return Ok(());
+        }
         let db: &dyn ty_python_core::Db = self.model.db();
+        let parsed = &self.program.modules[self.module].parsed;
         let imported = self
             .model
-            .reaching_definitions(name)
+            .reaching_definitions(base)
             .is_some_and(|reaching| {
                 let definitions = reaching.definitions();
                 !definitions.is_empty()
                     && definitions
                         .iter()
-                        .all(|definition| definition.kind(db).is_import())
+                        .all(|definition| match definition.kind(db) {
+                            DefinitionKind::Import(kind) => {
+                                let alias = kind.alias(parsed);
+                                alias.asname.is_none() && covers(&alias.name)
+                            }
+                            _ => false,
+                        })
             });
-        if imported { self.guard(name) } else { Ok(None) }
+        if imported {
+            return Ok(());
+        }
+        Err(Unsupported::error(
+            step,
+            "possibly-unbound",
+            format!("reading submodule `{dotted}` before every path imports it"),
+            false,
+        ))
+    }
+
+    // Return the signature of the function that imports bind to `name`, with
+    // the check that the name is bound, or `None` if no import binds it. Every
+    // import that can supply the name must bind the same function.
+    pub(super) fn imported_function(
+        &mut self,
+        call: &ExprCall,
+        name: &ExprName,
+    ) -> Result<Option<(Signature, Option<TokenStream>)>> {
+        let db: &dyn ty_python_core::Db = self.model.db();
+        let Some(reaching) = self.model.reaching_definitions(name) else {
+            return Ok(None);
+        };
+        let definitions = reaching.definitions();
+        if definitions.is_empty()
+            || !definitions
+                .iter()
+                .all(|definition| definition.kind(db).is_import())
+        {
+            return Ok(None);
+        }
+        let parsed = &self.program.modules[self.module].parsed;
+        let mut found = None;
+        for definition in definitions {
+            let binding = match definition.kind(db) {
+                DefinitionKind::ImportFrom(kind) => {
+                    match self.program.source_index(self.module, kind.import(parsed)) {
+                        Some(source) => self
+                            .program
+                            .binding(source, kind.alias(parsed).name.as_str()),
+                        None => Binding::External,
+                    }
+                }
+                _ => Binding::Other,
+            };
+            let construct = match binding {
+                Binding::Function(module, def)
+                    if found.is_none_or(|(other, other_def): (usize, &StmtFunctionDef)| {
+                        other == module && ptr::eq(other_def, def)
+                    }) =>
+                {
+                    found = Some((module, def));
+                    continue;
+                }
+                Binding::Function(..) => format!(
+                    "calling `{}`, which imports bind to different functions",
+                    name.id
+                ),
+                Binding::Block(module) => format!(
+                    "calling `{}`, which `{}` binds in a block",
+                    name.id, self.program.modules[module].name
+                ),
+                Binding::External => {
+                    format!("calling `{}`, which this module does not define", name.id)
+                }
+                Binding::Other => format!("calling `{}`, which is not a function", name.id),
+            };
+            return Err(Unsupported::error(
+                call,
+                "unsupported-operation",
+                construct,
+                false,
+            ));
+        }
+        let signature = found.and_then(|(source, def)| {
+            let signature = self.shared.signatures[source].get(def.name.as_str())?;
+            let id = if source == self.module {
+                signature.id.clone()
+            } else {
+                signature.path(source)
+            };
+            Some(Signature {
+                id,
+                ..signature.clone()
+            })
+        });
+        let Some(signature) = signature else {
+            return Err(Unsupported::error(
+                call,
+                "unsupported-operation",
+                format!("calling `{}`, which is not a function", name.id),
+                false,
+            ));
+        };
+        let guard = self.guard(name)?;
+        Ok(Some((signature, guard)))
     }
 
     // Return the check that a name an import binds is bound where code reads

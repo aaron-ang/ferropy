@@ -341,17 +341,11 @@ impl<'a> Validator<'a, '_> {
     }
 
     // Report an import the program cannot include, and whether it was
-    // rejected. Imports run only at the top level, so the order modules
-    // initialize in is known before the program runs.
-    fn import(&mut self, stmt: &Stmt, name: Option<&str>, level: u32, range: TextRange) -> bool {
-        let top_level = self.parsed.suite().iter().any(|top| ptr::eq(top, stmt));
+    // rejected.
+    fn import(&mut self, name: Option<&str>, level: u32, range: TextRange) -> bool {
         let unsupported = match self.program.source(self.module, name, level) {
-            Source::Inert => return false,
+            Source::Inert | Source::FirstParty => return false,
             Source::Unresolved => return true,
-            _ if !top_level => {
-                Unsupported::new("`import` statement inside a function or block", false)
-            }
-            Source::FirstParty => return false,
             Source::Entry => Unsupported::new("importing the entry module", false),
             Source::Stub(name) => {
                 Unsupported::new(format!("importing `{name}` from a stub file"), false)
@@ -475,11 +469,11 @@ impl<'a> Validator<'a, '_> {
     }
 }
 
-// The names that a module's top-level imports bind. Imports anywhere else
-// are rejected on their own.
+// The names that a module's imports bind in its namespace, including those
+// in blocks but not in functions.
 fn imported<'a>(model: &SemanticModel, parsed: &'a ParsedModuleRef) -> HashSet<&'a str> {
     let mut names = HashSet::new();
-    for stmt in parsed.suite() {
+    for stmt in program::import_statements(parsed.suite(), false) {
         if analysis::unreachable(model, stmt.range()) {
             continue;
         }
@@ -587,7 +581,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             // program does not include.
             Stmt::Import(import) => {
                 for alias in &import.names {
-                    if self.import(stmt, Some(&alias.name), 0, alias.range()) {
+                    if self.import(Some(&alias.name), 0, alias.range()) {
                         let name = alias.asname.as_ref().unwrap_or(&alias.name);
                         self.tainted.insert(name.range());
                     }
@@ -595,7 +589,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             }
             Stmt::ImportFrom(import) => {
                 let range = import.module.as_ref().map_or(stmt.range(), Ranged::range);
-                if self.import(stmt, import.module.as_deref(), import.level, range) {
+                if self.import(import.module.as_deref(), import.level, range) {
                     for alias in &import.names {
                         let name = alias.asname.as_ref().unwrap_or(&alias.name);
                         self.tainted.insert(name.range());

@@ -1,14 +1,20 @@
-//! Find the first-party modules a program imports, in the order Python
-//! initializes them, and the import cycles among them.
+//! Find the first-party modules a program imports, in an order Python can
+//! initialize them in, and the import cycles among them.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    slice,
+};
 
 use ruff_db::{
     files::File,
     parsed::{self, ParsedModuleRef},
     system::{SystemPath, SystemPathBuf},
 };
-use ruff_python_ast::{Expr, Stmt, StmtFunctionDef, StmtImportFrom};
+use ruff_python_ast::{
+    Alias, Expr, Stmt, StmtFunctionDef, StmtImportFrom,
+    visitor::{self, Visitor},
+};
 use ruff_text_size::{Ranged, TextRange};
 use ty_module_resolver::{Module as ResolvedModule, ModuleName, SearchPath};
 use ty_python_semantic::{Db as _, HasType, SemanticModel, types::Type};
@@ -29,7 +35,8 @@ pub(crate) struct Module<'db> {
 }
 
 /// The entry module and every first-party module it reaches through
-/// top-level imports, numbered in the order Python starts initializing them.
+/// imports, numbered in the order Python starts initializing them when every
+/// import runs in source order.
 pub(crate) struct Program<'db> {
     pub(crate) modules: Vec<Module<'db>>,
     index: HashMap<File, usize>,
@@ -54,6 +61,19 @@ pub(crate) enum Source {
     Unresolved,
 }
 
+/// What a module's namespace binds a name to once the module has run.
+pub(crate) enum Binding<'a> {
+    /// A function the program defines, with the module that defines it.
+    Function(usize, &'a StmtFunctionDef),
+    /// A module that binds the name by an import in a block, so its value
+    /// depends on the path the module took.
+    Block(usize),
+    /// A name imported from outside the program, such as `typing.cast`.
+    External,
+    /// No function: another value, or nothing.
+    Other,
+}
+
 impl<'db> Program<'db> {
     /// Load the entry file and the modules it imports, depth first, as
     /// Python initializes them.
@@ -76,8 +96,10 @@ impl<'db> Program<'db> {
         program
     }
 
-    // Load a module and, statement by statement, the modules it imports.
-    // An import of a module still on `stack` closes a cycle.
+    // Load a module and, import by import, the modules it imports, including
+    // the imports in blocks and functions. An import of a module still on
+    // `stack` closes a cycle, even when it runs only in a function, so no
+    // module runs while another is partly initialized.
     fn visit(
         &mut self,
         db: &'db TranspilerDb,
@@ -98,7 +120,7 @@ impl<'db> Program<'db> {
             path,
         });
         stack.push(index);
-        for stmt in parsed.suite() {
+        for stmt in import_statements(parsed.suite(), true) {
             let model = &self.modules[index].model;
             if analysis::unreachable(model, stmt.range()) {
                 continue;
@@ -203,39 +225,61 @@ impl<'db> Program<'db> {
         self.index.get(&file).copied()
     }
 
-    /// Return the module and definition of the function that `name` names in
-    /// `module`'s namespace, following `from ... import` re-exports.
-    pub(crate) fn function(&self, module: usize, name: &str) -> Option<(usize, &StmtFunctionDef)> {
+    /// Return what `name` names in `module`'s namespace once the module has
+    /// run, following top-level `from ... import` re-exports.
+    pub(crate) fn binding(&self, module: usize, name: &str) -> Binding<'_> {
         let mut seen = HashSet::new();
         let (mut module, mut name) = (module, name);
         while seen.insert((module, name)) {
             let current = &self.modules[module];
-            let mut next = None;
-            for stmt in current.parsed.suite() {
+            let suite = current.parsed.suite();
+            if block_binds(&current.model, suite, name) {
+                return Binding::Block(module);
+            }
+            // The last top-level binding is the one other modules see. A
+            // re-export names the module and name to follow.
+            let mut last = None;
+            for stmt in suite {
                 match stmt {
                     Stmt::FunctionDef(def) if def.name.as_str() == name => {
-                        return Some((module, def));
+                        last = Some(Ok(Binding::Function(module, def)));
+                    }
+                    Stmt::Import(import)
+                        if import
+                            .names
+                            .iter()
+                            .any(|alias| bound_name(alias, false) == name) =>
+                    {
+                        last = Some(Ok(Binding::Other));
                     }
                     Stmt::ImportFrom(import) => {
-                        let alias = import.names.iter().find(|alias| {
-                            alias.asname.as_ref().unwrap_or(&alias.name).as_str() == name
+                        let Some(alias) = import
+                            .names
+                            .iter()
+                            .find(|alias| bound_name(alias, true) == name)
+                        else {
+                            continue;
+                        };
+                        let source = current
+                            .model
+                            .resolve_module(import.module.as_deref(), import.level)
+                            .and_then(|m| m.file(current.model.db()))
+                            .and_then(|file| self.index.get(&file));
+                        last = Some(match source {
+                            Some(&source) => Err((source, alias.name.as_str())),
+                            None => Ok(Binding::External),
                         });
-                        if let Some(alias) = alias
-                            && let Some(source) = current
-                                .model
-                                .resolve_module(import.module.as_deref(), import.level)
-                                .and_then(|m| m.file(current.model.db()))
-                                .and_then(|file| self.index.get(&file))
-                        {
-                            next = Some((*source, alias.name.as_str()));
-                        }
                     }
                     _ => {}
                 }
             }
-            (module, name) = next?;
+            match last {
+                Some(Err(next)) => (module, name) = next,
+                Some(Ok(found)) => return found,
+                None => return Binding::Other,
+            }
         }
-        None
+        Binding::Other
     }
 
     /// Report each first-party import cycle once, at the import that
@@ -250,6 +294,65 @@ impl<'db> Program<'db> {
             );
         }
     }
+}
+
+/// Return the import statements in `body` and the blocks nested in it, in
+/// source order. With `functions`, include those in function bodies too.
+/// Classes are rejected, so their imports are not part of the program.
+pub(crate) fn import_statements(body: &[Stmt], functions: bool) -> Vec<&Stmt> {
+    struct Imports<'a> {
+        found: Vec<&'a Stmt>,
+        functions: bool,
+    }
+    impl<'a> Visitor<'a> for Imports<'a> {
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            match stmt {
+                Stmt::Import(_) | Stmt::ImportFrom(_) => self.found.push(stmt),
+                Stmt::ClassDef(_) => {}
+                Stmt::FunctionDef(_) if !self.functions => {}
+                _ => visitor::walk_stmt(self, stmt),
+            }
+        }
+
+        // Expressions hold no statements.
+        fn visit_expr(&mut self, _: &'a Expr) {}
+    }
+    let mut imports = Imports {
+        found: Vec::new(),
+        functions,
+    };
+    imports.visit_body(body);
+    imports.found
+}
+
+/// Return the name an import alias binds: `import a.b` binds `a`.
+pub(crate) fn bound_name(alias: &Alias, from: bool) -> &str {
+    match &alias.asname {
+        Some(name) => name.as_str(),
+        None if from => alias.name.as_str(),
+        None => alias.name.split('.').next().unwrap_or_default(),
+    }
+}
+
+// Report whether an import in a reachable module-level block binds `name`.
+// A function's import binds a local, since `global` is rejected.
+fn block_binds(model: &SemanticModel, suite: &[Stmt], name: &str) -> bool {
+    suite
+        .iter()
+        .filter(|stmt| !matches!(stmt, Stmt::Import(_) | Stmt::ImportFrom(_)))
+        .flat_map(|stmt| import_statements(slice::from_ref(stmt), false))
+        .filter(|stmt| !analysis::unreachable(model, stmt.range()))
+        .any(|stmt| match stmt {
+            Stmt::Import(import) => import
+                .names
+                .iter()
+                .any(|alias| bound_name(alias, false) == name),
+            Stmt::ImportFrom(import) => import
+                .names
+                .iter()
+                .any(|alias| bound_name(alias, true) == name),
+            _ => false,
+        })
 }
 
 fn first_party(db: &dyn ty_module_resolver::Db, module: ResolvedModule) -> bool {

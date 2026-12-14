@@ -258,7 +258,7 @@ fn emit(
 }
 
 fn emit_module(program: &Program, index: usize, shared: &mut Shared, base: u32) -> Result<Emitted> {
-    let functions = imported_functions(program, index, shared);
+    let functions = shared.signatures[index].clone();
     let mut emitter = Emitter::new(program, index, shared, functions, base);
     let suite = emitter.reachable(program.modules[index].parsed.suite());
     emitter.find_early_imports(&suite);
@@ -316,40 +316,6 @@ fn emit_module(program: &Program, index: usize, shared: &mut Shared, base: u32) 
         items,
         rejected: emitter.rejected,
     })
-}
-
-// Add the functions a module imports with `from ... import` to its own.
-fn imported_functions(
-    program: &Program,
-    index: usize,
-    shared: &Shared,
-) -> HashMap<String, Signature> {
-    let mut functions = shared.signatures[index].clone();
-    let module = &program.modules[index];
-    for stmt in module.parsed.suite() {
-        let Stmt::ImportFrom(import) = stmt else {
-            continue;
-        };
-        for alias in &import.names {
-            let name = alias.asname.as_ref().unwrap_or(&alias.name).as_str();
-            let Some((source, def)) = program.function(index, name) else {
-                continue;
-            };
-            if source == index {
-                continue;
-            }
-            if let Some(signature) = shared.signatures[source].get(def.name.as_str()) {
-                functions.insert(
-                    name.to_owned(),
-                    Signature {
-                        id: signature.path(source),
-                        ..signature.clone()
-                    },
-                );
-            }
-        }
-    }
-    functions
 }
 
 // Declare the module state a module's items read and write.
@@ -459,6 +425,10 @@ struct Emitter<'a, 'db> {
     // Names that the module's imports bind before it runs any code that
     // could call its functions.
     early: HashSet<String>,
+    // The modules that unaliased `import` statements among those imports
+    // initialize, by dotted name, keyed by the name they bind, while it
+    // stays bound to that package.
+    early_modules: HashMap<String, Vec<String>>,
 }
 
 impl<'a, 'db> Emitter<'a, 'db> {
@@ -488,6 +458,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             rejected: Vec::new(),
             poisoned: HashSet::new(),
             early: HashSet::new(),
+            early_modules: HashMap::new(),
         }
     }
 }
