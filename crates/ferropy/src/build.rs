@@ -13,9 +13,14 @@
 //! `ferropy/runtime-<version>-<hash>/` in the target directory, which every
 //! program depends on by path. Programs always link the runtime this compiler
 //! emits code for, including in a development checkout.
+//!
+//! With [`Options::fallback`], a program the strict gate rejects runs in an
+//! embedded `CPython` interpreter instead. Its binary is a prebuilt host with
+//! the program's sources appended, so it compiles no Rust.
 
 mod cargo;
 mod embedded;
+mod fallback;
 mod package;
 
 use std::{
@@ -30,7 +35,7 @@ use ruff_python_ast::PythonVersion;
 
 use crate::{
     codegen::{self, Crate},
-    diagnostics::OutputFormat,
+    diagnostics::{OutputFormat, Rejection},
 };
 
 /// How a program is compiled.
@@ -53,6 +58,9 @@ pub struct Options {
     pub format: OutputFormat,
     /// The Cargo profile the program is built with.
     pub profile: Profile,
+    /// Run a program the strict gate rejects in an embedded `CPython`
+    /// interpreter instead of failing. A library never falls back.
+    pub fallback: bool,
 }
 
 /// A program to build: a Python file, or a package directory that runs as
@@ -137,7 +145,7 @@ impl Program {
 ///
 /// # Errors
 ///
-/// Returns a [`Rejection`](crate::diagnostics::Rejection) if the program
+/// Returns a [`Rejection`] if the program
 /// does not pass the strict gate, and the errors of
 /// [`codegen::emit_rust`]. Returns an error if the package or the runtime
 /// crate it depends on cannot be written.
@@ -182,7 +190,7 @@ pub fn build(program: &Program, output: Option<&Path>, options: Options) -> Resu
             bail!("a library is its package directory, so -o does not apply");
         }
         let target = package(program, options)?;
-        cargo::build(&program.build_dir, &target, options.profile)?;
+        cargo::build(&program.build_dir, &target, options.profile, &[])?;
         return Ok(program.build_dir.clone());
     }
     let output = output.map(|given| {
@@ -205,9 +213,37 @@ pub fn build(program: &Program, output: Option<&Path>, options: Options) -> Resu
             given.display()
         );
     }
-    let target = package(program, options)?;
-    let executable = cargo::build(&program.build_dir, &target, options.profile)?
-        .context("Cargo did not report the program's executable")?;
+    let executable = match package(program, options) {
+        Ok(target) => cargo::build(&program.build_dir, &target, options.profile, &[])?
+            .context("Cargo did not report the program's executable")?,
+        Err(error) if options.fallback && error.is::<Rejection>() => {
+            eprint!("{error}");
+            eprintln!(
+                "warning: the strict gate rejected {}, so it runs in the embedded CPython \
+                 interpreter",
+                program.input
+            );
+            let sources = codegen::sources(
+                &program.entry,
+                options.python,
+                options.format,
+                fallback::MISSING,
+            )?;
+            fs::create_dir_all(&program.build_dir).with_context(|| {
+                format!(
+                    "cannot create the build directory {}",
+                    program.build_dir.display()
+                )
+            })?;
+            let executable =
+                program
+                    .build_dir
+                    .join(format!("{}{}", program.name, env::consts::EXE_SUFFIX));
+            fallback::build(&sources, &cargo::target_dir()?, &executable)?;
+            executable
+        }
+        Err(error) => return Err(error),
+    };
     let Some((_, output)) = output else {
         return Ok(executable);
     };

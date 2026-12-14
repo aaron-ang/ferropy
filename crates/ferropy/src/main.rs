@@ -75,6 +75,12 @@ struct BuildArgs {
     /// directory in workspace.exclude, because the crate is its own workspace.
     #[arg(long)]
     lib: bool,
+    /// Run the program in an embedded `CPython` interpreter if the strict gate rejects it
+    ///
+    /// The binary still needs no Python installed. The first build for each
+    /// Python release downloads a `CPython` build and links it once.
+    #[arg(long, conflicts_with = "lib")]
+    fallback: bool,
 }
 
 #[derive(Args)]
@@ -96,6 +102,12 @@ struct RunArgs {
     /// Build with Cargo's dev profile instead of release
     #[arg(long)]
     debug: bool,
+    /// Run the program in an embedded `CPython` interpreter if the strict gate rejects it
+    ///
+    /// The binary still needs no Python installed. The first build for each
+    /// Python release downloads a `CPython` build and links it once.
+    #[arg(long)]
+    fallback: bool,
     /// Arguments for the program
     #[arg(last = true)]
     args: Vec<OsString>,
@@ -116,8 +128,9 @@ impl Input {
             .map_err(|path| anyhow!("Path is not valid UTF-8: {}", path.display()))
     }
 
-    fn options(&self, debug: bool) -> Options {
+    fn options(&self, debug: bool, fallback: bool) -> Options {
         Options {
+            fallback,
             python: self.python_version,
             format: self.output_format,
             profile: if debug {
@@ -134,7 +147,7 @@ fn main() -> Result<ExitCode> {
     let result = match cli.command.unwrap_or(Mode::Build(cli.build)) {
         Mode::Check(args) => {
             let program = Program::resolve(&args.input.path()?, kind(args.lib))?;
-            let options = args.input.options(false);
+            let options = args.input.options(false, false);
             if args.dump_types {
                 dump_types(program.entry(), options.python)?;
                 return Ok(ExitCode::SUCCESS);
@@ -143,7 +156,7 @@ fn main() -> Result<ExitCode> {
         }
         Mode::Build(args) if args.lib => {
             let program = Program::resolve(&args.input.path()?, Crate::Library)?;
-            build::build(&program, None, args.input.options(args.debug)).map(|package| {
+            build::build(&program, None, args.input.options(args.debug, false)).map(|package| {
                 println!("{}", package.display());
                 None
             })
@@ -151,12 +164,21 @@ fn main() -> Result<ExitCode> {
         Mode::Build(args) => {
             let program = Program::resolve(&args.input.path()?, Crate::Binary)?;
             let output = args.output.unwrap_or_else(|| executable(program.name()));
-            build::build(&program, Some(&output), args.input.options(args.debug)).map(|_| None)
+            build::build(
+                &program,
+                Some(&output),
+                args.input.options(args.debug, args.fallback),
+            )
+            .map(|_| None)
         }
         Mode::Run(args) => {
             let program = Program::resolve(&args.input.path()?, Crate::Binary)?;
-            build::build(&program, None, args.input.options(args.debug))
-                .map(|binary| Some((binary, args.args)))
+            build::build(
+                &program,
+                None,
+                args.input.options(args.debug, args.fallback),
+            )
+            .map(|binary| Some((binary, args.args)))
         }
     };
     match result {

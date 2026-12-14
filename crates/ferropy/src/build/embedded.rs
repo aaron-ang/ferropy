@@ -26,6 +26,13 @@ pub(super) const RUNTIME: Embedded = Embedded {
     files: include!(concat!(env!("OUT_DIR"), "/runtime_sources.rs")),
 };
 
+/// The host that runs programs in the embedded interpreter.
+pub(super) const HOST: Embedded = Embedded {
+    name: "host",
+    manifest: include_str!("../../host/Cargo.toml.in"),
+    files: include!(concat!(env!("OUT_DIR"), "/host_sources.rs")),
+};
+
 impl Embedded {
     /// Write the crate into `parent` unless it is there already, and return
     /// its directory.

@@ -1,7 +1,9 @@
 //! Run Cargo on a program's package and find the binary it builds.
 
 use std::{
-    env, io,
+    env,
+    ffi::OsStr,
+    io,
     path::{self, Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -14,12 +16,19 @@ use super::Profile;
 
 /// Build the package in `dir` into `target` and return its executable, if
 /// any.
-pub(super) fn build(dir: &Path, target: &Path, profile: Profile) -> Result<Option<PathBuf>> {
+/// `variables` are set in Cargo's environment.
+pub(super) fn build(
+    dir: &Path,
+    target: &Path,
+    profile: Profile,
+    variables: &[(&str, &OsStr)],
+) -> Result<Option<PathBuf>> {
     let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     cargo
         .current_dir(dir)
         .args(["build", "--message-format=json-render-diagnostics"])
-        .env("CARGO_TARGET_DIR", target);
+        .env("CARGO_TARGET_DIR", target)
+        .envs(variables.iter().copied());
     if profile == Profile::Release {
         cargo.arg("--release");
     }
