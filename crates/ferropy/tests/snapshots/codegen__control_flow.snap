@@ -28,12 +28,13 @@ print()
 
 ```rust
 use ferropy_runtime::{self as rt, Complex64, PyInt, PyNumber, Value};
+const PYTHON: rt::Python = rt::Python::V3_12;
 fn f0() -> rt::Result<PyNumber> {
     let mut v0: PyInt;
     v0 = PyInt::from(0i64);
     loop {
         v0 = v0.clone() + PyInt::from(1i64);
-        if v0.clone().modulo(PyInt::from(2i64))? == PyInt::from(0i64) {
+        if v0.clone().modulo(PyInt::from(2i64), PYTHON)? == PyInt::from(0i64) {
             break;
         }
     }

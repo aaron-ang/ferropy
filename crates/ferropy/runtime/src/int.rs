@@ -10,7 +10,7 @@ use num_integer::Integer;
 use num_rational::BigRational;
 use num_traits::{FromPrimitive, ToPrimitive, Zero};
 
-use crate::{Result, RuntimeError};
+use crate::{Op, Python, Result, RuntimeError, error::Operands};
 
 /// An integer with inline storage for signed 64-bit values.
 // Values that fit in i64 always use `Small`, so the derived `Hash` agrees with `Eq`.
@@ -197,10 +197,10 @@ impl PyInt {
     /// Return the remainder with the divisor's sign, as Python's `%` does.
     ///
     /// # Errors
-    /// Raises zero division for a zero divisor.
-    pub fn modulo(self, divisor: Self) -> Result<Self> {
+    /// Raises zero division for a zero divisor, with `python`'s message.
+    pub fn modulo(self, divisor: Self, python: Python) -> Result<Self> {
         if divisor.small() == Some(0) {
-            return Err(RuntimeError::ZERO);
+            return Err(RuntimeError::zero_division(Op::Mod, Operands::Int, python));
         }
         if let (Some(a), Some(b)) = (self.small(), divisor.small()) {
             // `i64::MIN % -1` wraps to the exact remainder, 0. A nonzero
@@ -220,9 +220,10 @@ impl PyInt {
     /// Return the floor quotient and a remainder with the divisor's sign.
     ///
     /// # Errors
-    /// Raises zero division for a zero divisor.
+    /// Raises zero division for a zero divisor, with the message `python`
+    /// reports for `//`.
     #[inline]
-    pub fn divmod(self, divisor: Self) -> Result<(Self, Self)> {
+    pub fn divmod(self, divisor: Self, python: Python) -> Result<(Self, Self)> {
         if let (Some(a), Some(b)) = (self.small(), divisor.small())
             && b != 0
             && (a, b) != (i64::MIN, -1)
@@ -230,13 +231,17 @@ impl PyInt {
             let (q, r) = a.div_mod_floor(&b);
             return Ok((q.into(), r.into()));
         }
-        self.divmod_big(divisor)
+        self.divmod_big(divisor, python)
     }
 
     #[inline(never)]
-    fn divmod_big(self, divisor: Self) -> Result<(Self, Self)> {
+    fn divmod_big(self, divisor: Self, python: Python) -> Result<(Self, Self)> {
         if divisor.small() == Some(0) {
-            return Err(RuntimeError::ZERO);
+            return Err(RuntimeError::zero_division(
+                Op::FloorDiv,
+                Operands::Int,
+                python,
+            ));
         }
         let (q, r) = self.into_big().div_mod_floor(&divisor.into_big());
         Ok((q.into(), r.into()))

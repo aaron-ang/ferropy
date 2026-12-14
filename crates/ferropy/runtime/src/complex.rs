@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use crate::{Complex64, Op, Python, Result, RuntimeError, float, identity};
+use crate::{Complex64, Op, Python, Result, RuntimeError, error::Operands, float, identity};
 
 pub(crate) fn display(z: Complex64, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     let component = |value| {
@@ -23,14 +23,6 @@ pub(crate) fn display(z: Complex64, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             '+'
         };
         write!(f, "({}{}{}j)", component(z.re), sign, component(z.im.abs()))
-    }
-}
-
-fn zero_division(python: Python) -> RuntimeError {
-    if python >= Python::V3_14 {
-        RuntimeError::ZERO
-    } else {
-        RuntimeError::COMPLEX_ZERO
     }
 }
 
@@ -98,7 +90,11 @@ fn divide(a: Complex64, b: Complex64, python: Python) -> Result<Complex64> {
     let (abs_re, abs_im) = (b.re.abs(), b.im.abs());
     let quotient = if abs_re >= abs_im {
         if abs_re == 0.0 {
-            return Err(zero_division(python));
+            return Err(RuntimeError::zero_division(
+                Op::Div,
+                Operands::Complex,
+                python,
+            ));
         }
         let ratio = b.im / b.re;
         let denom = b.re + b.im * ratio;
