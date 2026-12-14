@@ -34,3 +34,13 @@ fn globals_raise_python_errors_until_bound() {
     Global::store(&VALUE, 3);
     assert_eq!(Global::name(&VALUE, "x").unwrap(), 3);
 }
+
+#[test]
+fn reentrant_import_observes_the_running_module() {
+    assert!(Module::start(&MODULE));
+    assert!(!Module::start(&MODULE));
+    assert!(Module::running(&MODULE));
+    Module::finish(&MODULE);
+    assert!(!Module::running(&MODULE));
+    assert!(!Module::start(&MODULE));
+}

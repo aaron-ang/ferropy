@@ -105,10 +105,10 @@ mod m1 {
             ),
         );
     }
+    thread_local! {
+        pub(crate) static MODULE: rt::Module = const { rt::Module::new() };
+    }
     pub(crate) fn run() -> rt::Result<()> {
-        thread_local! {
-            static MODULE: rt::Module = const { rt::Module::new() };
-        }
         if !rt::Module::start(&MODULE) {
             return Ok(());
         }
@@ -117,6 +117,7 @@ mod m1 {
             let p1 = rt::Global::attribute(&crate::m2::G1, "config", "NAME")?;
             rt::println!("{} {}", String::from("left"), p1);
         }
+        rt::Module::finish(&MODULE);
         Ok(())
     }
 }
@@ -141,10 +142,10 @@ mod m2 {
                 )?,
         );
     }
+    thread_local! {
+        pub(crate) static MODULE: rt::Module = const { rt::Module::new() };
+    }
     pub(crate) fn run() -> rt::Result<()> {
-        thread_local! {
-            static MODULE: rt::Module = const { rt::Module::new() };
-        }
         if !rt::Module::start(&MODULE) {
             return Ok(());
         }
@@ -155,6 +156,7 @@ mod m2 {
             rt::println!("{}", String::from("config is not the entry"));
         }
         rt::println!("{}", String::from("config"));
+        rt::Module::finish(&MODULE);
         Ok(())
     }
 }
@@ -178,16 +180,17 @@ mod m3 {
                 )?,
         );
     }
+    thread_local! {
+        pub(crate) static MODULE: rt::Module = const { rt::Module::new() };
+    }
     pub(crate) fn run() -> rt::Result<()> {
-        thread_local! {
-            static MODULE: rt::Module = const { rt::Module::new() };
-        }
         if !rt::Module::start(&MODULE) {
             return Ok(());
         }
         crate::m2::run()?;
         rt::Global::store(&G1, rt::Global::import(&crate::m2::G0, "config", "SCALE")?);
         rt::Global::store(&G0, crate::m2::f0(PyNumber::from(PyInt::from(2i64)))?);
+        rt::Module::finish(&MODULE);
         Ok(())
     }
 }

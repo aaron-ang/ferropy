@@ -9,7 +9,15 @@ use std::{
     thread::LocalKey,
 };
 
-use crate::{Result, RuntimeError};
+use crate::{Python, Result, RuntimeError};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum State {
+    #[default]
+    New,
+    Running,
+    Done,
+}
 
 /// Whether a module's initializer has started.
 ///
@@ -18,20 +26,116 @@ use crate::{Result, RuntimeError};
 /// again. Like each [`Global`], the flag is thread-local, so a thread that
 /// runs the program initializes its own module state.
 #[derive(Debug, Default)]
-pub struct Module(Cell<bool>);
+pub struct Module(Cell<State>);
 
 impl Module {
     /// A module whose initializer has not started.
     #[must_use]
     pub const fn new() -> Self {
-        Self(Cell::new(false))
+        Self(Cell::new(State::New))
     }
 
     /// Mark the initializer as started, and report whether this call started it.
     #[must_use]
     pub fn start(key: &'static LocalKey<Self>) -> bool {
-        key.with(|module| !module.0.replace(true))
+        key.with(|module| {
+            if module.0.get() != State::New {
+                return false;
+            }
+            module.0.set(State::Running);
+            true
+        })
     }
+
+    /// Mark a successful initialization complete.
+    pub fn finish(key: &'static LocalKey<Self>) {
+        key.with(|module| module.0.set(State::Done));
+    }
+
+    /// Whether an import can see a partially initialized namespace.
+    #[must_use]
+    pub fn running(key: &'static LocalKey<Self>) -> bool {
+        key.with(|module| module.0.get() == State::Running)
+    }
+
+    /// Check that import machinery has attached a submodule to its package.
+    ///
+    /// # Errors
+    /// Raises `AttributeError` when a circular import reads it too early.
+    pub fn submodule(key: &'static LocalKey<Self>, package: &str, name: &str) -> Result<()> {
+        if Self::running(key) {
+            return Err(RuntimeError::owned(format!(
+                "AttributeError: cannot access submodule '{name}' of module '{package}' (most likely due to a circular import)"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Read a module attribute that can be reached by a circular import.
+    ///
+    /// # Errors
+    /// Raises `AttributeError` for a missing attribute, with the source path
+    /// and the shadowing hint used by the selected Python release.
+    pub fn attribute<T: Clone + 'static>(
+        key: &'static LocalKey<Self>,
+        global: &'static LocalKey<Global<T>>,
+        module: &str,
+        name: &str,
+        origin: &str,
+        python: Python,
+    ) -> Result<T> {
+        if !Self::running(key) {
+            return Global::attribute(global, module, name);
+        }
+        Global::load(global).ok_or_else(|| {
+            let missing = format!("has no attribute '{name}'");
+            if python >= Python::V3_13 && !module.contains('.') {
+                return shadowing(&format!("AttributeError: module '{module}' {missing}"), origin);
+            }
+            let source = if python >= Python::V3_13 {
+                format!(" from '{origin}'")
+            } else {
+                String::new()
+            };
+            RuntimeError::owned(format!(
+                "AttributeError: partially initialized module '{module}'{source} {missing} (most likely due to a circular import)"
+            ))
+        })
+    }
+
+    /// Read a name for a potentially circular `from` import.
+    ///
+    /// # Errors
+    /// Raises `ImportError` if the requested binding does not exist yet.
+    pub fn import<T: Clone + 'static>(
+        key: &'static LocalKey<Self>,
+        global: &'static LocalKey<Global<T>>,
+        module: &str,
+        name: &str,
+        origin: &str,
+        python: Python,
+    ) -> Result<T> {
+        if !Self::running(key) {
+            return Global::import(global, module, name);
+        }
+        Global::load(global).ok_or_else(|| {
+            let missing = format!("ImportError: cannot import name '{name}' from");
+            if python >= Python::V3_13 && !module.contains('.') {
+                return shadowing(&format!("{missing} '{module}'"), origin);
+            }
+            RuntimeError::owned(format!(
+                "{missing} partially initialized module '{module}' (most likely due to a circular import) ({origin})"
+            ))
+        })
+    }
+}
+
+// From 3.13, CPython points out that a module in the script directory
+// can shadow an installed library. A nested submodule cannot do so.
+fn shadowing(message: &str, origin: &str) -> RuntimeError {
+    RuntimeError::owned(format!(
+        "{message} (consider renaming '{origin}' if it has the same name as a library you intended to import)"
+    ))
 }
 
 /// A module-level name, unbound until the module's code assigns it.

@@ -193,7 +193,9 @@ fn emit(
     for index in 0..program.modules.len() {
         let mut emitter = Emitter::new(program, index, &mut shared, HashMap::new(), 0);
         let suite = emitter.reachable(program.modules[index].parsed.suite());
-        emitter.find_constants(&suite);
+        if !program.modules[index].cyclic {
+            emitter.find_constants(&suite);
+        }
         for stmt in suite {
             if let Stmt::FunctionDef(def) = stmt {
                 emitter.declare(def)?;
@@ -262,7 +264,10 @@ fn emit_module(program: &Program, index: usize, shared: &mut Shared, base: u32) 
     let functions = shared.signatures[index].clone();
     let mut emitter = Emitter::new(program, index, shared, functions, base);
     let suite = emitter.reachable(program.modules[index].parsed.suite());
-    emitter.find_early_imports(&suite);
+    let cyclic = program.modules[index].cyclic;
+    if !cyclic {
+        emitter.find_early_imports(&suite);
+    }
     let mut items = TokenStream::new();
     for &stmt in &suite {
         if let Stmt::FunctionDef(def) = stmt {
@@ -273,7 +278,12 @@ fn emit_module(program: &Program, index: usize, shared: &mut Shared, base: u32) 
     items.extend(emitter.scope(|scope| {
         let body = scope.capture(|scope| {
             for &stmt in &suite {
-                if !matches!(stmt, Stmt::FunctionDef(_)) {
+                if let Stmt::FunctionDef(def) = stmt {
+                    // Calling by Rust path must not expose a function before Python's def.
+                    if cyclic {
+                        scope.bind_import(def.name.as_str());
+                    }
+                } else {
                     scope.checked(stmt)?;
                 }
             }
@@ -291,13 +301,14 @@ fn emit_module(program: &Program, index: usize, shared: &mut Shared, base: u32) 
         } else {
             // Python runs a module's code on its first import only.
             quote! {
+                thread_local! { pub(crate) static MODULE: rt::Module = const { rt::Module::new() }; }
                 pub(crate) fn run() -> rt::Result<()> {
                     #locals
-                    thread_local! { static MODULE: rt::Module = const { rt::Module::new() }; }
                     if !rt::Module::start(&MODULE) {
                         return Ok(());
                     }
                     #body
+                    rt::Module::finish(&MODULE);
                     Ok(())
                 }
             }

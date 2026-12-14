@@ -718,7 +718,16 @@ impl Emitter<'_, '_> {
                 if source != self.module {
                     sig.id = sig.path(source);
                 }
-                let guard = self.guard_module(&attr.value)?;
+                let mut guard = self.guard_module(&attr.value)?;
+                if self.program.modules[module].cyclic {
+                    let (check, _) = self.read_global(
+                        module,
+                        attr.attr.as_str(),
+                        RustType::None,
+                        Access::Attribute,
+                    );
+                    guard = Some(quote! { #guard #check; });
+                }
                 return Ok(imports::guarded(
                     guard,
                     self.invoke(call, &sig, &attr.attr)?,
@@ -748,7 +757,13 @@ impl Emitter<'_, '_> {
                     false,
                 ));
             };
-            (sig, None)
+            // A callback during initialization can precede a later def.
+            let guard = if self.program.modules[self.module].cyclic {
+                self.guard(name)?
+            } else {
+                None
+            };
+            (sig, guard)
         };
         if self.locals.contains_key(name.id.as_str()) {
             return Err(Unsupported::error(

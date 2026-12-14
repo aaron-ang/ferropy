@@ -78,21 +78,26 @@ impl Emitter<'_, '_> {
     // since ty resolves every use of a module and functions are called by
     // path, so its name only records that the import ran. Importing `typing`
     // has no effect a program can observe.
-    pub(super) fn import(&mut self, stmt: &Stmt) -> Result<()> {
-        for module in self.program.imports(self.module, stmt) {
+    fn run_imports(&mut self, modules: Vec<usize>) {
+        for module in modules {
             let module = format_ident!("m{module}");
             self.push(quote!(crate::#module::run()?;));
         }
+    }
+
+    pub(super) fn import(&mut self, stmt: &Stmt) -> Result<()> {
         let import = match stmt {
             Stmt::ImportFrom(import) => import,
             Stmt::Import(import) => {
                 for alias in &import.names {
+                    self.run_imports(self.program.import_alias(self.module, alias));
                     self.bind_import(bound_name(alias, false));
                 }
                 return Ok(());
             }
             _ => return Ok(()),
         };
+        self.run_imports(self.program.import_from(self.module, import));
         let source = self.program.source_index(self.module, import);
         for alias in &import.names {
             let name = alias.asname.as_ref().unwrap_or(&alias.name);
@@ -122,6 +127,19 @@ impl Emitter<'_, '_> {
                         self.read_global(source, alias.name.as_str(), narrowed, Access::Import);
                     self.bind(name.as_str(), name.range(), value, ty)?;
                 }
+                Some(source)
+                    if self.program.modules[source].cyclic
+                        && matches!(ty, Some(Type::FunctionLiteral(_))) =>
+                {
+                    let (check, _) = self.read_global(
+                        source,
+                        alias.name.as_str(),
+                        RustType::None,
+                        Access::Import,
+                    );
+                    self.push(quote!(#check;));
+                    self.bind_import(name.as_str());
+                }
                 _ => self.bind_import(name.as_str()),
             }
         }
@@ -130,12 +148,13 @@ impl Emitter<'_, '_> {
 
     // Bind a name that an import gives no runtime value. Module state
     // records the binding when a function checks it.
-    fn bind_import(&mut self, name: &str) {
+    pub(super) fn bind_import(&mut self, name: &str) {
         self.bound.insert(name.to_owned());
         self.poisoned.remove(name);
         let key = (self.module, name.to_owned());
         if self.returns.is_none()
-            && let Some(&(_, RustType::None)) = self.shared.globals.get(&key)
+            && (self.program.modules[self.module].cyclic
+                || matches!(self.shared.globals.get(&key), Some((_, RustType::None))))
         {
             let (path, _) = self.global(self.module, name, RustType::None);
             self.push(quote!(rt::Global::store(&#path, ());));
@@ -154,12 +173,33 @@ impl Emitter<'_, '_> {
         let Expr::Name(name) = base else {
             return Ok(None);
         };
+        let mut guard = self.guard(name)?;
         let mut dotted = name.id.to_string();
         for (expr, step) in steps.into_iter().rev() {
             dotted = format!("{dotted}.{}", step.attr);
             self.check_submodule(name, expr, step, &dotted)?;
+            let Some(parent) = self.program.module_of(self.module, &step.value) else {
+                continue;
+            };
+            let Some(child) = self.program.module_of(self.module, expr) else {
+                continue;
+            };
+            let package = &self.program.modules[parent].name;
+            let target = &self.program.modules[child];
+            let attr = step.attr.as_str();
+            if target.name == format!("{package}.{attr}") {
+                if target.cyclic {
+                    let module = format_ident!("m{child}");
+                    guard = Some(
+                        quote! { #guard rt::Module::submodule(&crate::#module::MODULE, #package, #attr)?; },
+                    );
+                }
+            } else if self.program.modules[parent].cyclic {
+                let (check, _) = self.read_global(parent, attr, RustType::None, Access::Attribute);
+                guard = Some(quote! { #guard #check; });
+            }
         }
-        self.guard(name)
+        Ok(guard)
     }
 
     // Python sets a package's attribute for a submodule when the submodule's
@@ -329,7 +369,7 @@ impl Emitter<'_, '_> {
     // it, which Python reports as a `NameError`. A function can run before
     // the module's import does, so it checks module state, unless the import
     // runs before any call can. Elsewhere, every path must have bound it.
-    fn guard(&mut self, name: &ExprName) -> Result<Option<TokenStream>> {
+    pub(super) fn guard(&mut self, name: &ExprName) -> Result<Option<TokenStream>> {
         let key = name.id.as_str();
         if self.returns.is_some() && self.module_level(name) {
             if self.early.contains(key) {
