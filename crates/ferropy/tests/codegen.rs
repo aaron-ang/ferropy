@@ -945,6 +945,39 @@ fn unicode_strings() {
 }
 
 #[test]
+fn fstrings() {
+    compare(
+        "fstring_fields",
+        indoc! {r#"
+            def show(n: int, x: float, s: str) -> str:
+                return f"n={n} x={x} s={s!r} {s!a} {{braces}} {n=} {x = } {s=!s} {s=:}"
+            def grow(items: list[int]) -> str:
+                items.append(len(items))
+                return "+"
+            items = [1]
+            o: int | None = None
+            u: int | str = 'é'
+            print(show(7, 1e16, 'café'))
+            print(show(-3, -0.0, "it's"))
+            print(f"{items}{grow(items)}{items!r} {[1, 'é', None]!a} {(True, 0.5)!s}")
+            print(f"{ {'k': 2.5} } {o} {o!r} {o=} {u} {u!r} {u!a} {None} {True}")
+            print(f"plain" f" {1 + 2j} " "lit" f'{1000000000000000000000:}')
+            print(f"{'nested ' + f'{3}{u!r}'}")
+            print(f"")
+        "#},
+        indoc! {r#"
+            n=7 x=1e+16 s='café' 'caf\xe9' {braces} n=7 x = 1e+16 s=café s=café
+            n=-3 x=-0.0 s="it's" "it's" {braces} n=-3 x = -0.0 s=it's s=it's
+            [1]+[1, 1] [1, '\xe9', None] (True, 0.5)
+            {'k': 2.5} None None o=None é 'é' '\xe9' None True
+            plain (1+2j) lit1000000000000000000000
+            nested 3'é'
+
+        "#},
+    );
+}
+
+#[test]
 fn scalar_builtin_shadowing() {
     compare(
         "scalar_shadowing",

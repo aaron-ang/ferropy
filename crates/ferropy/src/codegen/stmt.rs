@@ -357,24 +357,7 @@ impl Emitter<'_, '_> {
             } else {
                 self.borrowed(arg)?
             };
-            // Python limits integer text to 4300 digits, also inside containers.
-            printables.push(match ty {
-                RustType::Bool | RustType::F64 | RustType::Complex => {
-                    let value = ungroup(value);
-                    quote!(PyNumber::from(#value))
-                }
-                RustType::Int
-                | RustType::Number
-                | RustType::List
-                | RustType::Dict
-                | RustType::Tuple
-                | RustType::Value => quote!(#value.to_str()?),
-                RustType::None | RustType::Optional(_) => {
-                    let value = expr::boxed((value, ty));
-                    quote!(#value.to_str()?)
-                }
-                RustType::String => value,
-            });
+            printables.push(expr::displayed((value, ty)));
         }
         if printables.is_empty() {
             self.push(quote!(rt::println!();));

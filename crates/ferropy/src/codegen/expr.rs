@@ -35,6 +35,27 @@ pub(super) fn boxed((code, ty): Typed) -> TokenStream {
     }
 }
 
+// Convert a value to something that displays as Python's `str` does. Only
+// a `str` stays borrowed: every other kind is converted or copied, so the
+// text cannot change after this expression runs. Python limits integer text
+// to 4300 digits, also inside containers.
+pub(super) fn displayed((value, ty): Typed) -> TokenStream {
+    match ty {
+        Bool | F64 | Complex => {
+            let value = stmt::ungroup(value);
+            quote!(PyNumber::from(#value))
+        }
+        RustType::Int | RustType::Number | List | Dict | Tuple | RustType::Value => {
+            quote!(#value.to_str()?)
+        }
+        RustType::None | RustType::Optional(_) => {
+            let value = boxed((value, ty));
+            quote!(#value.to_str()?)
+        }
+        RustType::String => value,
+    }
+}
+
 // Report whether `code` is the unit value `()`, which has no effects.
 fn is_unit(code: &TokenStream) -> bool {
     let mut trees = code.clone().into_iter();
@@ -423,6 +444,7 @@ impl Emitter<'_, '_> {
                 ));
             }
             Expr::Compare(cmp) => self.comparison(cmp)?,
+            Expr::FString(fstring) => self.fstring(fstring)?,
             _ => bail!("{}: unsupported expression", self.location(expr.start())),
         };
         Ok((code, inferred))

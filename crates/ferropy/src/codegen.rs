@@ -2,6 +2,7 @@
 
 mod expr;
 mod finals;
+mod fstring;
 mod functions;
 mod loops;
 mod scope;

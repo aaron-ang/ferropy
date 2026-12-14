@@ -125,7 +125,7 @@ fn unsupported_constructs_in_source_order() {
     let errors = report(indoc! {r#"
         ys = [v * 2 for v in [1, 2]]
         g = lambda v: v
-        print(f"{1}", end="")
+        print(f"{1:>3}", end="")
         s = {1, 2}
         class P:
             pass
@@ -142,7 +142,7 @@ fn unsupported_constructs_in_source_order() {
         [
             "list comprehension is not supported yet",
             "lambda is not supported yet",
-            "f-string is not supported",
+            "format spec in an f-string is not supported yet",
             "keyword argument is not supported yet",
             "set display is not supported yet",
             "class definition is not supported yet",
