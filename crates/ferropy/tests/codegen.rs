@@ -680,6 +680,11 @@ fn rejects_unsupported_code_before_writing_output() {
         "`else` clause on a loop",
     );
     reject("print('abc'[1:])\n", "slicing is not supported yet");
+    // A module value is rejected even where it only receives a method call.
+    reject(
+        "__import__('math').floor(1.5)\n",
+        "`__import__('math')` has type <module 'math'>",
+    );
 }
 
 #[test]

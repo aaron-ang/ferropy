@@ -748,14 +748,19 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 }
             }
             Expr::Call(call) => {
-                // Direct callee names and module qualifiers don't need scalar mappings.
+                // Direct callee names and module qualifiers don't need scalar
+                // mappings. Any other expression that yields a module, such as
+                // `__import__("m")`, is a module value and is checked.
                 match call.func.as_ref() {
                     Expr::Name(_) => {}
                     Expr::Attribute(attr) => {
-                        if !matches!(
-                            attr.value.inferred_type(self.model),
-                            Some(Type::ModuleLiteral(_))
-                        ) {
+                        let qualifier =
+                            matches!(attr.value.as_ref(), Expr::Name(_) | Expr::Attribute(_))
+                                && matches!(
+                                    attr.value.inferred_type(self.model),
+                                    Some(Type::ModuleLiteral(_))
+                                );
+                        if !qualifier {
                             self.visit_expr(&attr.value);
                         }
                     }
