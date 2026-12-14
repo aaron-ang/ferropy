@@ -1391,24 +1391,28 @@ fn self_containing_comparison_raises_recursion_error() {
     );
 }
 
-// CPython hashes deep keys without a depth limit.
+// CPython hashes deep keys without a limit, but comparing distinct keys hits
+// the recursion limit near depth 1000 on 3.11.
 #[test]
-fn deeply_nested_tuple_keys_hash() {
+fn deeply_nested_tuple_keys() {
     compare(
         "deep_tuple_keys",
         indoc! {"
-            def nest(depth: int) -> tuple[object, ...]:
-                k: tuple[object, ...] = ()
+            def nest(depth: int, k: tuple[object, ...]) -> tuple[object, ...]:
                 for _ in range(depth):
                     k = (k,)
                 return k
 
 
-            k = nest(10000)
+            k = nest(10000, ())
             d = {k: 1}
             print(k in d, d[k], len(d))
+            e = {nest(500, ()): 2}
+            print(nest(500, ()) in e, e[nest(500, ())], nest(499, ()) in e)
+            f = {nest(500, ((1,), 2)): 3}
+            print(nest(500, ((1,), 2)) in f, nest(500, ((1, 2),)) in f)
         "},
-        "True 1 1\n",
+        "True 1 1\nTrue 2 False\nTrue False\n",
     );
 }
 
