@@ -9,6 +9,9 @@ print(7 // -3)
 print(7 % -3)
 print(-7 // -3)
 print(-9223372036854775808 // -1)
+print(-9223372036854775808 % -1)
+print(-9223372036854775808 % 3)
+print(9223372036854775807 % -2)
 print(1.0 // 0.1)
 print(4.0 % -2)
 print(-1 % 2.5)
@@ -24,9 +27,9 @@ use ferropy_runtime::{self as rt, Op, PyInt, PyNumber};
 const PYTHON: rt::Python = rt::Python::V3_12;
 fn run() -> rt::Result<()> {
     rt::println!("{}", PyInt::from(-7i64).divmod(PyInt::from(3i64))?.0.to_str()?);
-    rt::println!("{}", PyInt::from(-7i64).divmod(PyInt::from(3i64))?.1.to_str()?);
+    rt::println!("{}", PyInt::from(-7i64).modulo(PyInt::from(3i64))?.to_str()?);
     rt::println!("{}", PyInt::from(7i64).divmod(PyInt::from(-3i64))?.0.to_str()?);
-    rt::println!("{}", PyInt::from(7i64).divmod(PyInt::from(-3i64))?.1.to_str()?);
+    rt::println!("{}", PyInt::from(7i64).modulo(PyInt::from(-3i64))?.to_str()?);
     rt::println!("{}", PyInt::from(-7i64).divmod(PyInt::from(-3i64))?.0.to_str()?);
     rt::println!(
         "{}",
@@ -34,10 +37,22 @@ fn run() -> rt::Result<()> {
     );
     rt::println!(
         "{}",
+        PyInt::from(-9223372036854775808i64).modulo(PyInt::from(-1i64))?.to_str()?,
+    );
+    rt::println!(
+        "{}",
+        PyInt::from(-9223372036854775808i64).modulo(PyInt::from(3i64))?.to_str()?,
+    );
+    rt::println!(
+        "{}",
+        PyInt::from(9223372036854775807i64).modulo(PyInt::from(-2i64))?.to_str()?,
+    );
+    rt::println!(
+        "{}",
         rt::constant(
                 PyNumber::from(1.0f64)
                     .binary(Op::FloorDiv, PyNumber::from(0.1f64), PYTHON)?,
-                114,
+                211,
             )
             .to_str()?,
     );
@@ -46,7 +61,7 @@ fn run() -> rt::Result<()> {
         rt::constant(
                 PyNumber::from(4.0f64)
                     .binary(Op::Mod, PyNumber::from(PyInt::from(-2i64)), PYTHON)?,
-                132,
+                229,
             )
             .to_str()?,
     );
@@ -55,7 +70,7 @@ fn run() -> rt::Result<()> {
         rt::constant(
                 PyNumber::from(PyInt::from(-1i64))
                     .binary(Op::Mod, PyNumber::from(2.5f64), PYTHON)?,
-                148,
+                245,
             )
             .to_str()?,
     );
