@@ -45,8 +45,9 @@ fn literal(expr: &Expr) -> Option<(TokenStream, TokenStream, RustType)> {
 
 // Report whether a top-level statement runs no code that can read the
 // module's names. Defaults are always literals, and an imported module
-// cannot reach this one, since the gate rejects import cycles and imports
-// of the entry module.
+// cannot reach this one. The gate rejects imports of the entry module and
+// eager import cycles. The emitter skips this analysis for every module
+// that participates in a cycle through a function.
 pub(super) fn inert(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::FunctionDef(_) | Stmt::Pass(_) | Stmt::Import(_) | Stmt::ImportFrom(_) => true,

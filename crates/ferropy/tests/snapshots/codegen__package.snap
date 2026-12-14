@@ -66,15 +66,16 @@ fn main() {
 /// `pkg`
 mod m1 {
     use ferropy_runtime::{self as rt};
+    thread_local! {
+        pub(crate) static MODULE: rt::Module = const { rt::Module::new() };
+    }
     pub(crate) fn run() -> rt::Result<()> {
-        thread_local! {
-            static MODULE: rt::Module = const { rt::Module::new() };
-        }
         if !rt::Module::start(&MODULE) {
             return Ok(());
         }
         crate::m2::run()?;
         rt::println!("{} {}", String::from("pkg"), String::from("pkg"));
+        rt::Module::finish(&MODULE);
         Ok(())
     }
 }
@@ -88,10 +89,10 @@ mod m2 {
     pub(crate) fn f0(v0: PyNumber) -> rt::Result<PyNumber> {
         return Ok(crate::m3::f0(v0.clone(), v0.clone())?);
     }
+    thread_local! {
+        pub(crate) static MODULE: rt::Module = const { rt::Module::new() };
+    }
     pub(crate) fn run() -> rt::Result<()> {
-        thread_local! {
-            static MODULE: rt::Module = const { rt::Module::new() };
-        }
         if !rt::Module::start(&MODULE) {
             return Ok(());
         }
@@ -105,6 +106,7 @@ mod m2 {
             )?,
         );
         rt::println!("{} {}", String::from("core"), String::from("pkg.core"));
+        rt::Module::finish(&MODULE);
         Ok(())
     }
 }
@@ -115,13 +117,14 @@ mod m3 {
     pub(crate) fn f0(v0: PyNumber, v1: PyNumber) -> rt::Result<PyNumber> {
         return Ok(v0.clone().binary(Op::Add, v1.clone(), PYTHON)?);
     }
+    thread_local! {
+        pub(crate) static MODULE: rt::Module = const { rt::Module::new() };
+    }
     pub(crate) fn run() -> rt::Result<()> {
-        thread_local! {
-            static MODULE: rt::Module = const { rt::Module::new() };
-        }
         if !rt::Module::start(&MODULE) {
             return Ok(());
         }
+        rt::Module::finish(&MODULE);
         Ok(())
     }
 }

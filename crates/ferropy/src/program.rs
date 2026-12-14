@@ -1,6 +1,8 @@
 //! Find the first-party modules a program imports, in an order Python can
 //! initialize them in, and the import cycles among them.
 
+mod cycles;
+
 use std::{
     collections::{HashMap, HashSet},
     slice,
@@ -32,6 +34,8 @@ pub(crate) struct Module<'db> {
     pub(crate) name: String,
     /// The path reports print.
     pub(crate) path: SystemPathBuf,
+    /// Another import can observe this module before its initializer finishes.
+    pub(crate) cyclic: bool,
 }
 
 /// The entry module and every first-party module it reaches through
@@ -83,31 +87,31 @@ impl<'db> Program<'db> {
             index: HashMap::new(),
             cycles: Vec::new(),
         };
-        let mut stack = Vec::new();
-        let mut seen = HashSet::new();
+        let mut graph = cycles::Graph::default();
         program.visit(
             db,
             entry,
             "__main__".to_owned(),
             path.to_path_buf(),
-            &mut stack,
-            &mut seen,
+            &mut graph,
         );
+        graph.analyze(&mut program);
         program
     }
 
     // Load a module and, import by import, the modules it imports, including
     // the imports in blocks and functions. An import of a module still on
-    // `stack` closes a cycle, even when it runs only in a function, so no
-    // module runs while another is partly initialized.
+    // the loader's stack closes a cycle, even when it runs only in a function.
+    // Rejecting every such cycle would ensure no module runs while another
+    // is partly initialized, but would also reject safe deferred imports.
+    // Record both graphs and check them independently after loading.
     fn visit(
         &mut self,
         db: &'db TranspilerDb,
         file: File,
         name: String,
         path: SystemPathBuf,
-        stack: &mut Vec<usize>,
-        seen: &mut HashSet<Vec<usize>>,
+        graph: &mut cycles::Graph,
     ) {
         let model = SemanticModel::new(db, db.program_file(file));
         let parsed = parsed::parsed_module(db, model.python_file()).load(db);
@@ -118,8 +122,14 @@ impl<'db> Program<'db> {
             parsed: parsed.clone(),
             name,
             path,
+            cyclic: false,
         });
-        stack.push(index);
+        graph.importers.push(Vec::new());
+        graph.eager.push(Vec::new());
+        let eager = import_statements(parsed.suite(), false)
+            .into_iter()
+            .map(Ranged::range)
+            .collect::<HashSet<_>>();
         for stmt in import_statements(parsed.suite(), true) {
             let model = &self.modules[index].model;
             if analysis::unreachable(model, stmt.range()) {
@@ -136,7 +146,21 @@ impl<'db> Program<'db> {
                         || SystemPathBuf::from(file.path(db).as_str()),
                         SystemPath::to_path_buf,
                     );
-                    self.visit(db, file, module.name(db).to_string(), path, stack, seen);
+                    self.visit(db, file, module.name(db).to_string(), path, graph);
+                }
+                let target = self.index[&file];
+                // A submodule's package is already loaded or running. The
+                // implicit parent lookup cannot start it again and exposes
+                // no binding. Count it only when explicitly named.
+                let parent = self.modules[index]
+                    .name
+                    .strip_prefix(&self.modules[target].name)
+                    .is_some_and(|rest| rest.starts_with('.'));
+                if target != 0
+                    && target != index
+                    && (!parent || named.iter().any(|(m, _)| m.file(db) == Some(file)))
+                {
+                    graph.importers[target].push(index);
                 }
             }
             for (module, range) in named {
@@ -144,33 +168,30 @@ impl<'db> Program<'db> {
                 let Some(&target) = module.file(db).and_then(|file| self.index.get(&file)) else {
                     continue;
                 };
-                if target == 0 || target == index {
-                    continue;
-                }
-                let Some(start) = stack.iter().position(|&open| open == target) else {
-                    continue;
-                };
-                let cycle = stack[start..].to_vec();
-                if seen.insert(cycle.clone()) {
-                    let path = cycle
-                        .iter()
-                        .chain([&target])
-                        .map(|&module| format!("`{}`", self.modules[module].name))
-                        .collect::<Vec<_>>();
-                    let construct = format!("import cycle ({})", path.join(" -> "));
-                    self.cycles.push((index, range, construct));
+                if target == index && target != 0 {
+                    self.modules[index].cyclic = true;
+                } else if target != 0 && eager.contains(&stmt.range()) {
+                    graph.eager[index].push((target, range));
                 }
             }
         }
-        stack.pop();
+        graph.finished.push(index);
     }
 
     /// Return the other modules an import statement in `module` initializes,
-    /// in order.
-    pub(crate) fn imports(&self, module: usize, stmt: &Stmt) -> Vec<usize> {
+    /// in order. Each plain import binds its alias before the next one runs.
+    pub(crate) fn import_alias(&self, module: usize, alias: &Alias) -> Vec<usize> {
+        self.indices(module, alias_chain(&self.modules[module].model, alias))
+    }
+
+    pub(crate) fn import_from(&self, module: usize, import: &StmtImportFrom) -> Vec<usize> {
+        self.indices(module, from_chain(&self.modules[module].model, import))
+    }
+
+    fn indices(&self, module: usize, imports: Vec<ResolvedModule<'db>>) -> Vec<usize> {
         let model = &self.modules[module].model;
         let mut found = Vec::new();
-        for imported in initialized(model, stmt) {
+        for imported in imports {
             if let Some(&index) = imported.file(model.db()).and_then(|f| self.index.get(&f))
                 && index != module
                 && !found.contains(&index)
@@ -400,28 +421,34 @@ fn chain<'db>(model: &SemanticModel<'db>, name: &ModuleName) -> Vec<ResolvedModu
 // submodules. A name that `from` imports is a submodule when ty types it as
 // a module.
 fn initialized<'db>(model: &SemanticModel<'db>, stmt: &Stmt) -> Vec<ResolvedModule<'db>> {
-    let db = model.db();
-    let mut found = Vec::new();
-    let mut add = |name: &ModuleName| found.extend(chain(model, name));
     match stmt {
-        Stmt::Import(import) => {
-            for alias in &import.names {
-                if let Some(name) = ModuleName::new(&alias.name) {
-                    add(&name);
-                }
-            }
+        Stmt::Import(import) => import
+            .names
+            .iter()
+            .flat_map(|alias| alias_chain(model, alias))
+            .collect(),
+        Stmt::ImportFrom(import) => from_chain(model, import),
+        _ => Vec::new(),
+    }
+}
+
+fn alias_chain<'db>(model: &SemanticModel<'db>, alias: &Alias) -> Vec<ResolvedModule<'db>> {
+    ModuleName::new(&alias.name).map_or_else(Vec::new, |name| chain(model, &name))
+}
+
+fn from_chain<'db>(
+    model: &SemanticModel<'db>,
+    import: &StmtImportFrom,
+) -> Vec<ResolvedModule<'db>> {
+    let db = model.db();
+    let Some(module) = model.resolve_module(import.module.as_deref(), import.level) else {
+        return Vec::new();
+    };
+    let mut found = chain(model, module.name(db));
+    for alias in &import.names {
+        if let Some(Type::ModuleLiteral(literal)) = alias.inferred_type(model) {
+            found.extend(chain(model, literal.module(db).name(db)));
         }
-        Stmt::ImportFrom(import) => {
-            if let Some(module) = model.resolve_module(import.module.as_deref(), import.level) {
-                add(module.name(db));
-                for alias in &import.names {
-                    if let Some(Type::ModuleLiteral(literal)) = alias.inferred_type(model) {
-                        add(literal.module(db).name(db));
-                    }
-                }
-            }
-        }
-        _ => {}
     }
     found
 }

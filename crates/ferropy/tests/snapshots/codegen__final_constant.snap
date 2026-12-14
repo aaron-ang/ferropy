@@ -193,16 +193,17 @@ mod m1 {
     pub(crate) fn f0() -> rt::Result<String> {
         return Ok((String::from(K1) + &String::from(K1)));
     }
+    thread_local! {
+        pub(crate) static MODULE: rt::Module = const { rt::Module::new() };
+    }
     pub(crate) fn run() -> rt::Result<()> {
-        thread_local! {
-            static MODULE: rt::Module = const { rt::Module::new() };
-        }
         if !rt::Module::start(&MODULE) {
             return Ok(());
         }
         rt::Global::store(&G0, PyInt::from(10i64));
         rt::Global::store(&G1, String::from("!"));
         rt::Global::store(&G2, String::from("c"));
+        rt::Module::finish(&MODULE);
         Ok(())
     }
 }

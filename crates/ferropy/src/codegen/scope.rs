@@ -3,7 +3,7 @@
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprName};
+use ruff_python_ast::{Expr, ExprName, PythonVersion};
 use ruff_text_size::{Ranged, TextRange};
 
 use super::{
@@ -263,7 +263,9 @@ impl Emitter<'_, '_> {
         access: Access,
     ) -> Typed {
         // A function can read `module.name` before the import runs, which
-        // only module state detects. Elsewhere the module has run.
+        // only module state detects. Elsewhere the module has run unless an
+        // import cycle is still initializing it. Cyclic modules never
+        // register constants, so their reads always check module state.
         let checked = matches!(access, Access::Attribute) && self.returns.is_some();
         if !checked && let Some(constant) = self.read_constant(module, name, narrowed) {
             return constant;
@@ -274,8 +276,28 @@ impl Emitter<'_, '_> {
         } else {
             self.widen_global(module, name, narrowed)
         };
-        let owner = &self.program.modules[module].name;
+        let target = &self.program.modules[module];
+        let owner = &target.name;
         let load = match access {
+            Access::Attribute | Access::Import if target.cyclic => {
+                let state = format_ident!("m{module}");
+                let db = self.model.db();
+                // An attribute error before 3.13 never includes the file name.
+                let origin = if matches!(access, Access::Attribute)
+                    && self.model.program_file().program(db).python_version(db)
+                        < PythonVersion::PY313
+                {
+                    ""
+                } else {
+                    target.path.as_str()
+                };
+                let method = if matches!(access, Access::Attribute) {
+                    quote!(attribute)
+                } else {
+                    quote!(import)
+                };
+                quote!(rt::Module::#method(&crate::#state::MODULE, &#path, #owner, #name, #origin, PYTHON)?)
+            }
             Access::Name => quote!(rt::Global::name(&#path, #name)?),
             Access::Attribute => quote!(rt::Global::attribute(&#path, #owner, #name)?),
             Access::Import => quote!(rt::Global::import(&#path, #owner, #name)?),

@@ -1,5 +1,7 @@
 #[path = "codegen/corpus.rs"]
 mod corpus;
+#[path = "codegen/cycles.rs"]
+mod cycles;
 #[path = "codegen/repr.rs"]
 mod repr;
 mod support;
@@ -2425,7 +2427,7 @@ fn rejects_unbound_reads_and_unsupported_block_imports() {
         "input.py:9:7: error[unsupported-operation] calling `g`, which imports bind to different functions is not supported",
     );
     // The gate still rejects a module the program cannot include, and an
-    // import cycle closed by an import in a function.
+    // import cycle closed by an import in a function is now accepted independently.
     let errors = reject_program(&[
         (
             "input.py",
@@ -2451,7 +2453,6 @@ fn rejects_unbound_reads_and_unsupported_block_imports() {
     assert_eq!(
         errors.lines().collect::<Vec<_>>(),
         [
-            "b.py:1:8: error[import-cycle] import cycle (`a` -> `b` -> `a`) is not supported",
             "input.py:5:12: error[unsupported-syntax] importing `doctest` from outside the source root is not supported yet",
         ],
         "{errors}"
