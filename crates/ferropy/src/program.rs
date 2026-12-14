@@ -26,7 +26,6 @@ use crate::db::TranspilerDb;
 use crate::diagnostics::Report;
 use crate::syntax::Unsupported;
 
-/// A first-party module of the program.
 pub(crate) struct Module<'db> {
     pub(crate) model: SemanticModel<'db>,
     pub(crate) parsed: ParsedModuleRef,
@@ -79,9 +78,8 @@ pub(crate) enum Binding<'a> {
 }
 
 impl<'db> Program<'db> {
-    /// Load the entry file and the modules it imports, depth first, as
-    /// Python initializes them. The entry module is named `name`: `__main__` for a program, or its
-    /// module name for a library.
+    /// Load the entry file, named `name`, and the modules it imports, depth
+    /// first, as Python initializes them.
     pub(crate) fn load(db: &'db TranspilerDb, entry: File, path: &SystemPath, name: &str) -> Self {
         let mut program = Self {
             modules: Vec::new(),

@@ -1,11 +1,10 @@
-//! The public items of a library crate: one wrapper per function the module
-//! exports, and an entry point that runs the module's code.
+//! A library crate's root: a wrapper per exported function, `__import__` and
+//! `rt`.
 //!
-//! The crate root holds only these items and `pub use ferropy_runtime as
-//! rt`. The module itself is `m0`, so the wrappers, which live in Rust's
-//! value namespace, cannot clash with the root's modules and `rt`, which live
-//! in the type namespace. Wrappers are the only way into the library, which
-//! leaves one place to check arguments once Python code can call in.
+//! The module itself is `m0`. Wrappers live in the value namespace, so they
+//! cannot clash with `m0` and `rt` in the type namespace. Wrappers are the
+//! only way in, which leaves one place to check arguments once Python code
+//! can call in.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -25,8 +24,7 @@ use crate::program::Program;
 use crate::rust_type::RustType;
 use crate::syntax;
 
-/// The crate root of a library: the runtime, a wrapper per exported
-/// function and `__import__`, with the functions it cannot export.
+/// The library's root items, and the functions it cannot export.
 pub(super) fn root(
     program: &Program,
     db: &TranspilerDb,
@@ -142,9 +140,9 @@ fn rust_name(name: &str) -> Option<Ident> {
     }
 }
 
-/// A parameter's Rust name, unique among the function's parameters.
-/// Parameter names are not part of a Rust function's interface, so a name
-/// Rust cannot spell takes a trailing underscore.
+/// A parameter's Rust name, unique in the function. Parameter names are not
+/// part of a Rust function's interface, so an unspellable name takes
+/// trailing underscores.
 fn parameter(name: &str, taken: &mut HashSet<String>) -> Ident {
     let mut name = name.to_owned();
     while rust_name(&name).is_none() || taken.contains(&name) {

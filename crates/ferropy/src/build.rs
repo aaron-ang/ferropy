@@ -69,9 +69,7 @@ pub struct Program {
 
 impl Program {
     /// Resolve the program at `input`, built as `kind`. A file is named
-    /// after its stem and its Cargo package lives in `.ferropy/<name>`
-    /// beside it, or `.ferropy/<name>.lib` for a library. A package is named
-    /// after its directory and keeps `.ferropy/<name>` inside it.
+    /// after its stem, and a package after its directory.
     ///
     /// # Errors
     ///
@@ -112,7 +110,6 @@ impl Program {
         let build_dir = match kind {
             Crate::Binary => parent.join(".ferropy").join(&name),
             Crate::Library => {
-                // Code imports a module by its name, which must be an identifier.
                 if !identifiers::is_identifier(&name) {
                     bail!("a library is named after its module, and `{name}` is not a module name");
                 }
@@ -148,16 +145,13 @@ impl Program {
 ///
 /// Returns a [`Rejection`](crate::diagnostics::Rejection) if the program
 /// does not pass the strict gate, and the errors of
-/// [`codegen::emit_rust`]. Returns an error if the package cannot be written.
-///
-/// The package depends on the runtime crate, which is written to the target
-/// directory if it is not there yet.
+/// [`codegen::emit_rust`]. Returns an error if the package or the runtime
+/// crate it depends on cannot be written.
 pub fn emit(program: &Program, options: Options) -> Result<()> {
     package(program, options).map(|_| ())
 }
 
-// Write the program's package and the runtime it depends on, and return the
-// target directory.
+// Write the package and the runtime, and return the target directory.
 fn package(program: &Program, options: Options) -> Result<PathBuf> {
     let code = codegen::emit_rust(&program.entry, options.python, options.format, program.kind)?;
     let target = cargo::target_dir()?;

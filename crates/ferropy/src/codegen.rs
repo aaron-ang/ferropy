@@ -37,25 +37,22 @@ pub enum Crate {
     /// A program whose `main` runs the entry module as `__main__`.
     #[default]
     Binary,
-    /// A library that Rust code calls, as Python code imports the module.
+    /// A library that Rust code calls as Python code imports the module.
     ///
-    /// The entry module takes its file's name, which must be a Python
-    /// identifier, so `if __name__ == "__main__":` blocks do not run. The
-    /// crate root exports a function for each of the module's top-level
-    /// functions whose name does not start with `_`, and `__import__`, which
-    /// runs the module's code. Each function runs the module's code first,
-    /// once. Module state belongs to the first thread that calls the library,
-    /// and other threads get a `RuntimeError`, even after that thread exits.
+    /// The entry module is named after its file, so `__main__` blocks do not
+    /// run. The root exports each top-level function not starting with `_`,
+    /// plus `__import__`. Each export runs the module's code first, once.
+    /// Module state belongs to the first calling thread. Other threads get a
+    /// `RuntimeError`, even after that thread exits.
     Library,
 }
 
 /// Generate a Rust crate linked with ferropy-runtime for a typed Python
 /// program, given its entry file.
 ///
-/// The crate includes every first-party module the entry file reaches
-/// through imports. A binary's entry module becomes the crate root and every
-/// other module an inline `mod` block, so the output is one Rust file. A
-/// library's entry module is a `mod` block too, beside its public items.
+/// The crate holds every first-party module the entry file imports, each an
+/// inline `mod` block, so the output is one Rust file. A binary's entry
+/// module is the crate root instead.
 ///
 /// The program follows `python` when given. Otherwise ferropy infers the
 /// release as ty does: from inline script metadata, the nearest `ty.toml` or
@@ -93,10 +90,8 @@ pub fn emit_rust(
         }
     };
     let Err(mut report) = gate else {
-        // Rejections that depend on emitter state are reported like the
-        // gate's. Any other emitter error means the gate missed a construct.
-        // ty's warnings, which the gate let through, are shown with the
-        // rejections.
+        // Emitter rejections report like the gate's. Any other emitter error
+        // means the gate missed a construct. ty's warnings show with them.
         let mut report = Report::from_ty_all(program.modules.iter().map(|module| &module.model));
         let gated = vec![Vec::new(); program.modules.len()];
         let (code, rejected) = emit(&program, &db, gated, kind).context(
@@ -108,11 +103,10 @@ pub fn emit_rust(
         add(&mut report, rejected);
         return Err(report.render(&db, file, path, format).into());
     };
-    // Check the rest of a rejected program too, so one run reports the
-    // emitter's rejections with the gate's. Parser recovery nodes have no
-    // meaning to emit. The emitter does not report the statements that ty
-    // or the gate rejected. If it fails outside a statement, the gate's
-    // report stands alone.
+    // Emit a rejected program too, so one run reports the emitter's
+    // rejections with the gate's, skipping statements ty or the gate already
+    // rejected. Parser recovery nodes have no meaning to emit. If emitting
+    // fails outside a statement, the gate's report stands alone.
     if !program
         .modules
         .iter()
@@ -166,13 +160,11 @@ impl Error for Unsupported {}
 
 // State that every module's emitter reads or extends.
 struct Shared {
-    // Each module's own functions.
     signatures: Vec<HashMap<String, Signature>>,
     // Module-level `Final` names emitted as Rust constants.
     constants: HashMap<(usize, String), finals::Constant>,
     // Module-level names kept as module state, with their slot and storage.
     globals: HashMap<(usize, String), (usize, RustType)>,
-    // The number of slots each module has used.
     slots: HashMap<usize, usize>,
     // Whether a global's storage widened, which changes code already emitted
     // for other modules.
@@ -188,7 +180,6 @@ struct Emitted {
     rejected: Vec<Unsupported>,
 }
 
-// Format an emitted program as Rust source.
 fn pretty(code: TokenStream) -> Result<String> {
     let file = syn::parse2::<syn::File>(code)?;
     Ok(prettyplease::unparse(&file))
@@ -344,8 +335,8 @@ fn emit_module(program: &Program, index: usize, shared: &mut Shared, base: u32) 
                 }
             }
         } else {
-            // Python runs a module's code on its first import only. Code that
-            // raised runs again on the next import, in an empty namespace.
+            // Python runs a module's code on first import only. Code that
+            // raised reruns on the next import, in an empty namespace.
             quote! {
                 thread_local! { pub(crate) static MODULE: rt::Module = const { rt::Module::new() }; }
                 pub(crate) fn run() -> rt::Result<()> {
@@ -426,7 +417,6 @@ fn declare_globals(shared: &Shared, index: usize) -> TokenStream {
     quote!(#statics #reset)
 }
 
-// Import the runtime items a module's code names.
 fn runtime_imports(used: &HashSet<String>) -> TokenStream {
     let items = [
         "Complex64",
@@ -553,7 +543,6 @@ impl Emitter<'_, '_> {
         format!("{}:{position}", self.program.modules[self.module].path)
     }
 
-    // Describe an expression's type as Python code would write it.
     fn python_type(&self, expr: &Expr) -> String {
         expr.inferred_type(&self.model).map_or_else(
             || "unknown".to_owned(),
@@ -564,7 +553,6 @@ impl Emitter<'_, '_> {
         )
     }
 
-    // Emit a statement into the innermost block.
     fn push(&mut self, statement: TokenStream) {
         self.output.extend(statement);
     }

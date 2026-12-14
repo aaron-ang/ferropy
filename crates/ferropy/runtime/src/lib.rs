@@ -34,8 +34,7 @@ pub use value::{Class, Value};
 
 // Python programs allocate many small strings and containers, and the
 // platform allocator spent much of the benchmarks' time in malloc and free.
-// Every program links the runtime, so it chooses the allocator. A library's
-// dependents choose their own, so libraries turn the feature off.
+// Libraries turn the feature off so their dependents choose the allocator.
 #[cfg(feature = "mimalloc")]
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
