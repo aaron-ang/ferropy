@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand};
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_ast::PythonVersion;
 
@@ -54,8 +54,8 @@ struct Input {
     #[arg(long, value_name = "X.Y", value_parser = parse_python_version)]
     python_version: Option<PythonVersion>,
     /// How diagnostics are printed
-    #[arg(long, value_enum, default_value_t = Format::Full)]
-    output_format: Format,
+    #[arg(long, value_enum, default_value_t = OutputFormat::Full)]
+    output_format: OutputFormat,
 }
 
 #[derive(Args)]
@@ -91,12 +91,6 @@ struct RunArgs {
     args: Vec<OsString>,
 }
 
-#[derive(Clone, Copy, ValueEnum)]
-enum Format {
-    Full,
-    Concise,
-}
-
 fn parse_python_version(value: &str) -> Result<PythonVersion, String> {
     value.parse().map_err(|error| format!("{error}"))
 }
@@ -111,10 +105,7 @@ impl Input {
     fn options(&self, debug: bool) -> Options {
         Options {
             python: self.python_version,
-            format: match self.output_format {
-                Format::Full => OutputFormat::Full,
-                Format::Concise => OutputFormat::Concise,
-            },
+            format: self.output_format,
             profile: if debug {
                 Profile::Debug
             } else {

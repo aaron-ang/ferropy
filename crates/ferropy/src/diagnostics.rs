@@ -8,6 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use clap::ValueEnum;
 use ruff_db::{
     Db as SourceDb,
     diagnostic::{
@@ -24,7 +25,7 @@ use ruff_text_size::{TextRange, TextSize};
 use ty_python_semantic::SemanticModel;
 
 /// How a rejected program's diagnostics are printed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub enum OutputFormat {
     /// ty's full format, with code frames and sub-diagnostics.
     #[default]
