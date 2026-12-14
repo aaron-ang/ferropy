@@ -2,11 +2,13 @@
 
 use std::thread;
 
-use ferropy_runtime::{Global, Module, Python};
+use ferropy_runtime::{Global, Module, Owner, Python};
 
 thread_local! {
     static MODULE: Module = const { Module::new() };
+    static FAILED: Module = const { Module::new() };
     static VALUE: Global<i64> = const { Global::new() };
+    static CLEARED: Global<i64> = const { Global::new() };
 }
 
 #[test]
@@ -59,4 +61,31 @@ fn shadowing_hint_quotes_paths_only_for_import_errors() {
         attribute.to_string().contains(r"renaming 'C:\src\a.py'"),
         "{attribute}"
     );
+}
+
+#[test]
+fn a_failed_module_starts_again() {
+    assert!(Module::start(&FAILED));
+    Module::fail(&FAILED);
+    assert!(Module::start(&FAILED));
+    assert!(!Module::start(&FAILED));
+}
+
+#[test]
+fn cleared_globals_are_unbound() {
+    Global::store(&CLEARED, 1);
+    Global::clear(&CLEARED);
+    assert_eq!(
+        Global::name(&CLEARED, "x").unwrap_err().to_string(),
+        "NameError: name 'x' is not defined"
+    );
+}
+
+#[test]
+fn only_the_first_thread_enters_a_library() {
+    static OWNER: Owner = Owner::new();
+    assert!(OWNER.enter().is_ok());
+    assert!(OWNER.enter().is_ok());
+    let other = thread::spawn(|| OWNER.enter()).join().unwrap();
+    assert!(other.unwrap_err().to_string().starts_with("RuntimeError: "));
 }
