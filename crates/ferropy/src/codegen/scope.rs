@@ -134,6 +134,9 @@ impl Emitter<'_, '_> {
         if self.poisoned.contains(key) {
             return Ok((quote!(unreachable!()), narrowed));
         }
+        if !function && let Some(constant) = self.read_constant(self.module, key, narrowed) {
+            return Ok(constant);
+        }
         if !function && self.is_global(key) {
             return Ok(self.read_global(self.module, key, narrowed, Access::Name));
         }
@@ -259,6 +262,12 @@ impl Emitter<'_, '_> {
         narrowed: RustType,
         access: Access,
     ) -> Typed {
+        // A function can read `module.name` before the import runs, which
+        // only module state detects. Elsewhere the module has run.
+        let checked = matches!(access, Access::Attribute) && self.returns.is_some();
+        if !checked && let Some(constant) = self.read_constant(module, name, narrowed) {
+            return constant;
+        }
         let (path, storage) = self.global(module, name, narrowed);
         let storage = if holds(storage, narrowed) {
             storage

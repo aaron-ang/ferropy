@@ -21,7 +21,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PROGRAMS: [&str; 5] = ["numeric", "strings", "containers", "globals", "locals"];
+const PROGRAMS: [&str; 6] = [
+    "numeric",
+    "strings",
+    "containers",
+    "globals",
+    "constants",
+    "locals",
+];
 
 fn main() {
     // Cargo passes `--bench` and any name filter to every benchmark target.

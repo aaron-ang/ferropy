@@ -3,9 +3,9 @@
 use anyhow::{Context, Result, anyhow};
 use ruff_db::files::{self, File};
 use ruff_db::system::{SystemPath, SystemPathBuf};
-use ruff_python_ast::{Expr, ExprName, PythonVersion};
+use ruff_python_ast::{Expr, ExprName, ExprRef, PythonVersion};
 use ruff_text_size::TextRange;
-use ty_python_semantic::{SemanticModel, types::ide_support};
+use ty_python_semantic::{SemanticModel, TypeQualifiers, types::ide_support};
 
 use crate::db::TranspilerDb;
 use crate::python_version;
@@ -87,6 +87,14 @@ pub(crate) fn builtin_class(model: &SemanticModel, expr: &Expr) -> Option<&'stat
         .iter()
         .find(|(python, _)| builtin(model, expr, python))
         .map(|(_, class)| *class)
+}
+
+// Report whether ty declares `name` with the `Final` qualifier, which it
+// enforces by rejecting every other binding of the name.
+pub(crate) fn is_final(model: &SemanticModel, name: &ExprName) -> bool {
+    model
+        .type_qualifiers(ExprRef::Name(name))
+        .contains(TypeQualifiers::FINAL)
 }
 
 // ty proves this code never runs for the checked release, for example after
