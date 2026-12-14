@@ -1,0 +1,106 @@
+# Contributing to ferropy
+
+Thank you for your interest in ferropy. This guide explains how to set up the
+repository, run the checks, and send a change.
+
+## Finding ways to help
+
+Issues labeled
+[`good first issue`](https://github.com/aaron-ang/ferropy/labels/good%20first%20issue)
+or [`help wanted`](https://github.com/aaron-ang/ferropy/labels/help%20wanted)
+are ready for outside contributions. Comment on an issue before you start, so
+two people do not work on the same thing.
+
+Discuss a new feature in an issue before you open a pull request for it.
+Supporting a Python construct means matching CPython exactly, and the design
+needs agreement first.
+
+## Reporting issues
+
+[Open an issue](https://github.com/aaron-ang/ferropy/issues) with:
+
+- the smallest Python program that shows the problem
+- the command you ran and its full output
+- the Python version you compared against, and your operating system
+
+If ferropy compiled a program that behaves differently from CPython, include
+CPython's output too. A silent mismatch is the most serious kind of bug.
+
+## Setup
+
+You need:
+
+- a stable Rust toolchain from [rustup](https://rustup.rs), at least the
+  `rust-version` in [`Cargo.toml`](Cargo.toml)
+- [cargo-nextest](https://nexte.st) to run the tests
+- [cargo-insta](https://insta.rs) to review snapshots
+- [cargo-machete](https://github.com/bnjbvr/cargo-machete) to check for
+  unused dependencies
+- every Python release in the `python-version` list of
+  [`.github/workflows/ci.yml`](.github/workflows/ci.yml). Tests run
+  `pythonX.Y` on Linux and macOS and `py -X.Y` on Windows.
+
+```bash
+cargo install --locked cargo-nextest cargo-insta cargo-machete
+```
+
+## Repository layout
+
+- `crates/ferropy` is the compiler: the command-line tool, the strict gate,
+  and the Rust emitter.
+- `crates/ferropy-runtime` is the runtime that compiled programs link. It must
+  never depend on ty, ruff, salsa or PyO3.
+- `crates/xtask` holds repository tasks. Run them with `cargo xtask`.
+
+## Running checks
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) is the source of truth
+for what CI runs. These commands cover most of it:
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --all-features --locked -- -D clippy::pedantic -D warnings
+cargo nextest run --workspace --all-features --locked
+cargo test --workspace --doc --all-features --locked
+```
+
+Set `FERROPY_OPTIMIZED=1` to compile test programs with optimizations, as one
+CI job does.
+
+### Snapshots
+
+Tests snapshot the Rust that ferropy emits. When a change alters the output on
+purpose, review each snapshot and accept it:
+
+```bash
+cargo insta review
+```
+
+Never accept a snapshot you have not read.
+
+## Making a change
+
+Before you write code, read the design principles and Rust conventions in
+[`AGENTS.md`](AGENTS.md). In short:
+
+- ferropy relies on ty for correctness and rejects any construct it cannot
+  prove safe, instead of emulating CPython at runtime.
+- Every supported construct matches CPython exactly and has a differential
+  test that compares it with each supported Python release.
+- Every rejection names the construct and uses the shared message helper.
+
+When you send a pull request:
+
+1. Split the work into commits that each make one logical change and build
+   and pass the tests on their own.
+2. Write commit messages in the
+   [Conventional Commits](https://www.conventionalcommits.org) style, such as
+   `feat: support set literals` or `fix(runtime): ...`.
+3. Run the checks above before you push.
+4. In the pull request description, explain the change and link the issue it
+   addresses.
+
+## License
+
+By contributing, you agree that your contributions are licensed under the
+[Apache License 2.0](LICENSE).
