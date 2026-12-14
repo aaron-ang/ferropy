@@ -1,6 +1,8 @@
 use std::{cmp::Ordering, fmt};
 
-use crate::{Complex64, PyInt, Python, Result, RuntimeError, complex, float, identity};
+use crate::{
+    Complex64, PyInt, Python, Result, RuntimeError, complex, error::Operands, float, identity,
+};
 
 /// A numeric value whose Python kind is only known at runtime.
 #[derive(Debug, Clone)]
@@ -246,10 +248,12 @@ impl PyNumber {
                 Op::Add => a + b,
                 Op::Sub => a - b,
                 Op::Mul => a * b,
-                Op::Div if b == 0.0 => return Err(RuntimeError::ZERO),
+                Op::Div | Op::FloorDiv | Op::Mod if b == 0.0 => {
+                    return Err(RuntimeError::zero_division(op, Operands::Float, python));
+                }
                 Op::Div => a / b,
-                Op::FloorDiv => float::divmod(a, b)?.0,
-                Op::Mod => float::divmod(a, b)?.1,
+                Op::FloorDiv => float::divmod(a, b).0,
+                Op::Mod => float::divmod(a, b).1,
             }
             .into());
         }
@@ -259,8 +263,8 @@ impl PyNumber {
             Op::Sub => a - b,
             Op::Mul => a * b,
             Op::Div => return Ok(a.true_div(b)?.into()),
-            Op::FloorDiv => a.divmod(b)?.0,
-            Op::Mod => a.divmod(b)?.1,
+            Op::FloorDiv => a.divmod(b, python)?.0,
+            Op::Mod => a.modulo(b, python)?,
         }
         .into())
     }

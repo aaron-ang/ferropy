@@ -236,6 +236,23 @@ fn compare_program_error(files: &Files, class: &str) {
     }
 }
 
+// Compare the exception line, class and message, that each release prints.
+fn compare_error_message(source: &str) {
+    for version in PYTHONS {
+        let (_, python, native) = execute(source, version);
+        assert_eq!(native.stdout, python.stdout, "{source} on {version}");
+        let [python, native] = [python, native].map(|output| {
+            let message = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                !output.status.success() && !message.contains("panicked"),
+                "{message}"
+            );
+            message.lines().last().unwrap().to_owned()
+        });
+        assert_eq!(native, python, "{source} on {version}");
+    }
+}
+
 fn compare(snapshot: &str, source: &str, expected: &str) {
     let outputs = PYTHONS.map(|version| (version, expected));
     compare_versions(snapshot, source, &outputs);
@@ -750,16 +767,6 @@ fn runtime_errors() {
         "},
         "ZeroDivisionError",
     );
-    for expr in [
-        "1 // zero",
-        "1 % zero",
-        "1.0 / zero",
-        "2.5 // zero",
-        "2.5 % zero",
-        "2j / zero",
-    ] {
-        compare_error(&format!("zero = 0\nprint({expr})\n"), "ZeroDivisionError");
-    }
     compare_error("print(round(1e999))\n", "OverflowError");
     compare_error(
         "x = 1\nfor i in range(4300):\n    x = x * 10\nprint(len('ok'))\nprint(x)\n",
@@ -770,6 +777,37 @@ fn runtime_errors() {
         &format!("print(1{} / 1)\n", "0".repeat(400)),
         "OverflowError",
     );
+}
+
+// Releases before 3.14 name the operator and operand type in the message.
+#[test]
+fn zero_division_messages() {
+    let big = format!("1{}", "0".repeat(30));
+    for expr in [
+        "1 / zero",
+        "1 // zero",
+        "1 % zero",
+        &format!("{big} // zero"),
+        &format!("{big} % zero"),
+        "True / False",
+        "True // False",
+        "True % False",
+        "1.0 / fzero",
+        "2.5 // fzero",
+        "2.5 % fzero",
+        "1.0 / zero",
+        "2.5 // zero",
+        "2.5 % zero",
+        "1 / fzero",
+        "1 // fzero",
+        "1 % fzero",
+        "2.5 % False",
+        "True % fzero",
+        "2j / zero",
+        "1 / 0j",
+    ] {
+        compare_error_message(&format!("zero = 0\nfzero = 0.0\nprint({expr})\n"));
+    }
 }
 
 #[test]

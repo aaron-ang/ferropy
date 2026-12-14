@@ -61,8 +61,8 @@ fn collatz_steps(limit: PyInt) -> rt::Result<PyInt> {
         v2 = item;
         v3 = v2.clone();
         while v3 != PyInt::from(1i64) {
-            if v3.clone().divmod(PyInt::from(2i64))?.1 == PyInt::from(0i64) {
-                v3 = v3.clone().divmod(PyInt::from(2i64))?.0;
+            if v3.clone().divmod(PyInt::from(2i64), PYTHON)?.1 == PyInt::from(0i64) {
+                v3 = v3.clone().divmod(PyInt::from(2i64), PYTHON)?.0;
             } else {
                 v3 = (PyInt::from(3i64) * v3.clone()) + PyInt::from(1i64);
             }
@@ -82,7 +82,7 @@ fn build(rows: PyInt) -> rt::Result<PyInt> {
         v3 = String::from("");
         for item in rt::range(PyInt::from(0), PyInt::from(30i64), 1) {
             v4 = item;
-            if v4.clone().divmod(PyInt::from(3i64))?.1 == PyInt::from(0i64) {
+            if v4.clone().divmod(PyInt::from(3i64), PYTHON)?.1 == PyInt::from(0i64) {
                 v3 = v3.clone() + &String::from("fizz,");
             } else {
                 v3 = v3.clone() + &String::from("é,");
@@ -104,7 +104,7 @@ fn histogram(n: PyInt) -> rt::Result<PyDict> {
         v2 = item;
         v1.append(Value::from(
             (v2.clone() * PyInt::from(7919i64))
-                .divmod(PyInt::from(1000i64))?
+                .divmod(PyInt::from(1000i64), PYTHON)?
                 .1,
         ));
     }

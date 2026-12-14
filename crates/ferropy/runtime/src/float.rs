@@ -27,10 +27,8 @@ pub(crate) fn display(value: f64) -> String {
     }
 }
 
-pub(crate) fn divmod(a: f64, b: f64) -> Result<(f64, f64)> {
-    if b == 0.0 {
-        return Err(RuntimeError::ZERO);
-    }
+// The caller rejects a zero divisor, whose message depends on the operator.
+pub(crate) fn divmod(a: f64, b: f64) -> (f64, f64) {
     let mut r = a % b;
     let mut q = (a - r) / b;
     if r == 0.0 {
@@ -48,7 +46,7 @@ pub(crate) fn divmod(a: f64, b: f64) -> Result<(f64, f64)> {
     } else {
         floor
     };
-    Ok((q, r))
+    (q, r)
 }
 
 fn nearest(n: &BigInt, d: &BigInt) -> BigInt {
