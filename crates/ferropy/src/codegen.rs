@@ -237,8 +237,7 @@ struct Unsupported {
 }
 
 impl Unsupported {
-    // Reject `construct` at `node`, to be recorded by `checked`. The
-    // message has the same form as the strict gate's.
+    // Recorded by `checked`, with a message in the strict gate's form.
     fn error(
         node: &impl Ranged,
         code: &'static str,
@@ -485,8 +484,8 @@ fn emit_module(program: &Program, index: usize, shared: &mut Shared, base: u32) 
     })
 }
 
-// Declare the module state a module's items read and write. A module whose
-// code runs on import also gets `reset`, which unbinds every name.
+// A module whose code runs on import also gets `reset`, which unbinds every
+// name.
 fn declare_globals(shared: &Shared, index: usize) -> TokenStream {
     let mut globals = shared
         .globals
@@ -535,8 +534,8 @@ fn runtime_imports(used: &HashSet<String>) -> TokenStream {
     quote!(use ferropy_runtime::{self as rt #(, #items)*};)
 }
 
-// Collect the identifiers in emitted code. String literals are single
-// tokens, so Python text such as "Open" cannot add an unused runtime import.
+// String literals are single tokens, so Python text such as "Open" cannot
+// add an unused runtime import.
 fn identifiers(code: &TokenStream) -> HashSet<String> {
     fn collect(code: TokenStream, found: &mut HashSet<String>) {
         for tree in code {
@@ -574,7 +573,7 @@ impl Signature {
 
 struct Emitter<'a, 'db> {
     program: &'a Program<'db>,
-    // The module being emitted, as an index into the program's modules.
+    // Index into the program's modules.
     module: usize,
     model: SemanticModel<'db>,
     shared: &'a mut Shared,
@@ -658,7 +657,6 @@ impl Emitter<'_, '_> {
         self.output.extend(statement);
     }
 
-    // Emit statements into a block of their own and return its contents.
     fn capture(&mut self, emit: impl FnOnce(&mut Self) -> Result<()>) -> Result<TokenStream> {
         let outer = mem::take(&mut self.output);
         let result = emit(self);

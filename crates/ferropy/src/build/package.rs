@@ -7,8 +7,6 @@ use syn::Ident;
 
 use crate::codegen::Crate;
 
-/// Write the package for the program `name`, whose Rust is `code`, to `dir`.
-/// It depends on the runtime crate in `runtime`.
 pub(super) fn write(dir: &Path, name: &str, code: &str, runtime: &Path, kind: Crate) -> Result<()> {
     let src = dir.join("src");
     fs::create_dir_all(&src)
@@ -78,11 +76,9 @@ panic = \"abort\"
     ))
 }
 
-// The crate is named after the module, with non-ASCII characters, Rust
-// keywords and standard crate names changed. Cargo ignores a dependency's
-// profile, so the manifest sets none, and the linking program chooses the
-// global allocator. The runtime path points into ferropy's target directory,
-// which must stay in place.
+// Cargo ignores a dependency's profile, so the manifest sets none, and the
+// linking program chooses the global allocator. The runtime path points into
+// ferropy's target directory, which must stay in place.
 fn library_manifest(name: &str, runtime: &Path) -> Result<String> {
     let mut crate_name: String = name
         .chars()

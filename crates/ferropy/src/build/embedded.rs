@@ -34,13 +34,11 @@ pub(super) const HOST: Embedded = Embedded {
 };
 
 impl Embedded {
-    /// Write the crate into `parent` unless it is there already, and return
-    /// its directory.
+    /// Write the crate into `parent` unless it is there already.
     ///
-    /// The directory is named after ferropy's version and a hash of the
-    /// sources, so a ferropy built from changed sources writes a fresh copy.
-    /// Each copy is written to a temporary directory and renamed into place,
-    /// so concurrent builds never see a partial one.
+    /// The directory name holds ferropy's version and a hash of the sources,
+    /// so changed sources get a fresh copy. Each copy is renamed into place
+    /// from a temporary directory, so concurrent builds never see a partial one.
     pub(super) fn install(&self, parent: &Path) -> Result<PathBuf> {
         let name = format!(
             "{}-{}-{:016x}",

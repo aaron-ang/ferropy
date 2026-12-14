@@ -77,7 +77,6 @@ const LAYOUT: &Files = &[
     ),
 ];
 
-// Build `files` with `--fallback` for `python` and return the binary.
 fn build(dir: &Path, files: &Files, python: &str) -> PathBuf {
     for (path, source) in files {
         let path = dir.join(path);

@@ -9,10 +9,9 @@
 //! applies. Programs share one target directory, `CARGO_TARGET_DIR` or
 //! ferropy's cache directory, so the runtime is compiled once per profile.
 //!
-//! ferropy embeds the runtime crate's sources and writes them to
+//! ferropy writes the embedded runtime crate to
 //! `ferropy/runtime-<version>-<hash>/` in the target directory, which every
-//! program depends on by path. Programs always link the runtime this compiler
-//! emits code for, including in a development checkout.
+//! program depends on by path.
 //!
 //! With [`Options::fallback`], a program the strict gate rejects runs in an
 //! embedded `CPython` interpreter instead. Its binary is a prebuilt host with
@@ -145,15 +144,14 @@ impl Program {
 ///
 /// # Errors
 ///
-/// Returns a [`Rejection`] if the program
-/// does not pass the strict gate, and the errors of
-/// [`codegen::emit_rust`]. Returns an error if the package or the runtime
-/// crate it depends on cannot be written.
+/// Returns a [`Rejection`] if the program does not pass the strict gate, and
+/// the errors of [`codegen::emit_rust`]. Returns an error if the package or
+/// the runtime crate cannot be written.
 pub fn emit(program: &Program, options: Options) -> Result<()> {
     package(program, options).map(|_| ())
 }
 
-// Write the package and the runtime, and return the target directory.
+// Returns the shared target directory.
 fn package(program: &Program, options: Options) -> Result<PathBuf> {
     let code = codegen::emit_rust(&program.entry, options.python, options.format, program.kind)?;
     let target = cargo::target_dir()?;

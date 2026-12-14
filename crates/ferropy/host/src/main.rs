@@ -160,8 +160,7 @@ fn argv() -> Vec<CString> {
         .collect()
 }
 
-// Run `__main__.py` from the archive in `__main__`'s namespace, with the
-// archive's importer as its loader so tracebacks show its source lines.
+// The archive's importer is the loader, so tracebacks show source lines.
 unsafe fn run(exe: &str) -> Status {
     unsafe {
         let main = ffi::PyImport_AddModule(c"__main__".as_ptr());
@@ -226,8 +225,7 @@ unsafe fn text(value: &str) -> *mut ffi::PyObject {
     }
 }
 
-// Print the exception as CPython does. `SystemExit` exits from inside
-// `PyErr_Print`, with its own status.
+// `SystemExit` exits from inside `PyErr_Print`, with its own status.
 unsafe fn failed() -> Status {
     unsafe {
         let interrupted = ffi::PyErr_ExceptionMatches(ffi::PyExc_KeyboardInterrupt) != 0;
