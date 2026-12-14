@@ -14,10 +14,7 @@ use indexmap::IndexMap;
 use num_bigint::BigInt;
 use num_traits::FromPrimitive;
 
-use crate::{
-    PyInt, PyTuple, Result, RuntimeError, Value, compare,
-    value::{self, write_once},
-};
+use crate::{PyInt, PyTuple, Python, Result, RuntimeError, Value, compare, repr, value};
 
 /// A hashable dict key. Equal keys hash equally across `bool`, `int`,
 /// `float` and `complex`, as in Python.
@@ -211,7 +208,9 @@ impl PyDict {
         if let Some(value) = self.0.borrow().get(&key) {
             return Ok(value.clone());
         }
-        Err(RuntimeError::owned(format!("KeyError: {}", key.0.repr()?)))
+        // A failed key repr must not mask the original missing-key exception.
+        let text = repr::render(&key.0).unwrap_or_else(|_| "<exception str() failed>".into());
+        Err(RuntimeError::owned(format!("KeyError: {text}")))
     }
 
     /// Look up `key`, returning `default` when it is missing, as `dict.get` does.
@@ -259,10 +258,9 @@ impl PyDict {
     ///
     /// # Errors
     /// Raises a value error for an integer with more than 4300 digits.
-    pub fn to_str(&self) -> Result<String> {
-        let mut out = String::new();
-        self.write_repr(&mut out, &mut Vec::new())?;
-        Ok(out)
+    /// Raises a recursion error when container nesting exceeds the repr limit.
+    pub fn to_str(&self, python: Python) -> Result<String> {
+        Value::from(self.clone()).repr(python)
     }
 
     /// Compare with another dict, as Python's `==` does.
@@ -308,24 +306,20 @@ impl PyDict {
         Some(f(value, other.0.borrow().get(key)))
     }
 
-    pub(crate) fn keys(&self) -> Vec<Value> {
-        self.0.borrow().keys().map(|key| key.0.clone()).collect()
+    // Visit alternating keys and values in insertion order, borrowing only
+    // until the formatting step has copied a handle or written a scalar.
+    pub(crate) fn with_item<R>(&self, index: usize, f: impl FnOnce(&Value) -> R) -> R {
+        let entries = self.0.borrow();
+        let (key, value) = entries.get_index(index / 2).expect("index within dict");
+        f(if index.is_multiple_of(2) {
+            &key.0
+        } else {
+            value
+        })
     }
 
-    pub(crate) fn write_repr(&self, out: &mut String, active: &mut Vec<*const ()>) -> Result<()> {
-        write_once(out, active, self.id(), "{...}", |out, active| {
-            out.push('{');
-            for (i, (key, value)) in self.0.borrow().iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
-                key.0.write_repr(out, active)?;
-                out.push_str(": ");
-                value.write_repr(out, active)?;
-            }
-            out.push('}');
-            Ok(())
-        })
+    pub(crate) fn keys(&self) -> Vec<Value> {
+        self.0.borrow().keys().map(|key| key.0.clone()).collect()
     }
 }
 

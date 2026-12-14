@@ -93,10 +93,10 @@ fn run() -> rt::Result<()> {
         let p3 = f1(PyList::new(vec![Value::from(String::from("a"))]))?;
         rt::println!(
             "{} {} {} {}",
-            Value::from(v0.clone()).to_str()?,
-            Value::from(p1).to_str()?,
-            Value::from(p2).to_str()?,
-            Value::from(p3).to_str()?,
+            Value::from(v0.clone()).to_str(PYTHON)?,
+            Value::from(p1).to_str(PYTHON)?,
+            Value::from(p2).to_str(PYTHON)?,
+            Value::from(p3).to_str(PYTHON)?,
         );
     }
     if !v0.is_none() {
@@ -124,7 +124,7 @@ fn run() -> rt::Result<()> {
             rt::println!(
                 "{} {} {} {} {}",
                 String::from("falsy"),
-                Value::from(v1.clone()).to_str()?,
+                Value::from(v1.clone()).to_str(PYTHON)?,
                 PyNumber::from(p2),
                 PyNumber::from(p3),
                 PyNumber::from(p4),
@@ -148,8 +148,8 @@ fn run() -> rt::Result<()> {
             .is_none();
         rt::println!(
             "{} {} {} {}",
-            Value::from(v3.clone()).to_str()?,
-            Value::from(p1).to_str()?,
+            Value::from(v3.clone()).to_str(PYTHON)?,
+            Value::from(p1).to_str(PYTHON)?,
             PyNumber::from(p2),
             PyNumber::from(p3),
         );
@@ -161,12 +161,12 @@ fn run() -> rt::Result<()> {
         v5 = item.optional(Value::number)?;
         if !v5.is_none() {
             {
-                let p1 = Value::from(v5.clone().unwrap()).repr()?;
+                let p1 = Value::from(v5.clone().unwrap()).repr(PYTHON)?;
                 rt::println!("{} {}", v5.clone().unwrap().to_str()?, p1);
             }
         } else {
             {
-                let p1 = Value::None.repr()?;
+                let p1 = Value::None.repr(PYTHON)?;
                 rt::println!("{} {}", String::from("none"), p1);
             }
         }

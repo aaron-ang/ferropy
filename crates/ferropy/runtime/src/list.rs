@@ -9,8 +9,8 @@ use std::{
 use num_bigint::BigInt;
 
 use crate::{
-    PyInt, Result, RuntimeError, Value, compare,
-    value::{self, position, write_once, write_sequence},
+    PyInt, Python, Result, RuntimeError, Value, compare,
+    value::{self, position},
 };
 
 /// A Python `list`. Cloning the handle aliases the same list, as Python names do.
@@ -132,19 +132,9 @@ impl PyList {
     ///
     /// # Errors
     /// Raises a value error for an integer with more than 4300 digits.
-    pub fn to_str(&self) -> Result<String> {
-        let mut out = String::new();
-        self.write_repr(&mut out, &mut Vec::new())?;
-        Ok(out)
-    }
-
-    pub(crate) fn write_repr(&self, out: &mut String, active: &mut Vec<*const ()>) -> Result<()> {
-        write_once(out, active, self.id(), "[...]", |out, active| {
-            out.push('[');
-            write_sequence(out, active, self.0.borrow().iter())?;
-            out.push(']');
-            Ok(())
-        })
+    /// Raises a recursion error when container nesting exceeds the repr limit.
+    pub fn to_str(&self, python: Python) -> Result<String> {
+        Value::from(self.clone()).repr(python)
     }
 }
 

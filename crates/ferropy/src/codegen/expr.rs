@@ -46,12 +46,11 @@ pub(super) fn displayed((value, ty): Typed) -> TokenStream {
             let value = stmt::ungroup(value);
             quote!(PyNumber::from(#value))
         }
-        RustType::Int | RustType::Number | List | Dict | Tuple | RustType::Value => {
-            quote!(#value.to_str()?)
-        }
+        RustType::Int | RustType::Number => quote!(#value.to_str()?),
+        List | Dict | Tuple | RustType::Value => quote!(#value.to_str(PYTHON)?),
         RustType::None | RustType::Optional(_) => {
             let value = boxed((value, ty));
-            quote!(#value.to_str()?)
+            quote!(#value.to_str(PYTHON)?)
         }
         RustType::String => value,
     }
@@ -855,7 +854,11 @@ impl Emitter<'_, '_> {
             }
             ("repr", [arg]) => {
                 let value = self.tagged(arg)?;
-                (quote!(#value.repr()?), RustType::String)
+                (quote!(#value.repr(PYTHON)?), RustType::String)
+            }
+            ("str", [arg]) => {
+                let value = self.tagged(arg)?;
+                (quote!(#value.to_str(PYTHON)?), RustType::String)
             }
             ("complex", []) => (quote!(Complex64::default()), Complex),
             ("complex", [arg]) => {

@@ -71,9 +71,9 @@ fn run() -> rt::Result<()> {
         "{}",
         format!(
             "{}{}{} {} {}",
-            v0.to_str()?,
+            v0.to_str(PYTHON)?,
             f1(v0.clone())?,
-            v0.to_str()?,
+            v0.to_str(PYTHON)?,
             rt::strings::ascii(
                 &PyList::new(
                         vec![
@@ -82,9 +82,9 @@ fn run() -> rt::Result<()> {
                             Value::None,
                         ],
                     )
-                    .to_str()?,
+                    .to_str(PYTHON)?,
             ),
-            PyTuple::new(vec![Value::from(true), Value::from(0.5f64)]).to_str()?,
+            PyTuple::new(vec![Value::from(true), Value::from(0.5f64)]).to_str(PYTHON)?,
         ),
     );
     rt::println!(
@@ -94,14 +94,14 @@ fn run() -> rt::Result<()> {
             PyDict::from_pairs(
                     vec![(Value::from(String::from("k")), Value::from(2.5f64))],
                 )?
-                .to_str()?,
-            Value::from(v1).to_str()?,
-            Value::from(v1).repr()?,
-            Value::from(v1).repr()?,
+                .to_str(PYTHON)?,
+            Value::from(v1).to_str(PYTHON)?,
+            Value::from(v1).repr(PYTHON)?,
+            Value::from(v1).repr(PYTHON)?,
             v2,
             rt::strings::repr(&v2),
             rt::strings::ascii(&rt::strings::repr(&v2)),
-            Value::None.to_str()?,
+            Value::None.to_str(PYTHON)?,
             PyNumber::from(true),
         ),
     );

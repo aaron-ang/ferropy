@@ -56,12 +56,12 @@ fn run() -> rt::Result<()> {
         let p5 = PyTuple::new(vec![]);
         rt::println!(
             "{} {} {} {} {} {}",
-            v0.to_str()?,
+            v0.to_str(PYTHON)?,
             p1,
             p2.to_str()?,
             p3.to_str()?,
-            p4.to_str()?,
-            p5.to_str()?,
+            p4.to_str(PYTHON)?,
+            p5.to_str(PYTHON)?,
         );
     }
     {

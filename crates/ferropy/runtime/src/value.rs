@@ -4,7 +4,7 @@ use std::{array, mem};
 
 use crate::{
     Complex64, PyDict, PyInt, PyList, PyNumber, PyTuple, Python, Result, RuntimeError, compare,
-    format, strings,
+    format, repr,
 };
 
 /// A builtin class that `isinstance` can test.
@@ -294,20 +294,20 @@ impl Value {
     ///
     /// # Errors
     /// Raises a value error for an integer with more than 4300 digits.
-    pub fn repr(&self) -> Result<String> {
-        let mut out = String::new();
-        self.write_repr(&mut out, &mut Vec::new())?;
-        Ok(out)
+    /// Raises a recursion error when container nesting exceeds the repr limit.
+    pub fn repr(&self, python: Python) -> Result<String> {
+        repr::render(self).map_err(|error| error.exception(python))
     }
 
     /// Format the value as Python's `str` does.
     ///
     /// # Errors
     /// Raises a value error for an integer with more than 4300 digits.
-    pub fn to_str(&self) -> Result<String> {
+    /// Raises a recursion error when container nesting exceeds the repr limit.
+    pub fn to_str(&self, python: Python) -> Result<String> {
         match self {
             Self::Str(s) => Ok(s.clone()),
-            other => other.repr(),
+            other => other.repr(python),
         }
     }
 
@@ -317,34 +317,19 @@ impl Value {
     /// # Errors
     /// Raises the `ValueError` Python raises for an invalid spec, and a type
     /// error for a nonempty spec on `None` or a container.
+    /// An empty spec propagates the errors of [`Self::repr`].
     pub fn format(&self, spec: &str, python: Python) -> Result<String> {
         match self {
             Self::Str(s) => format::string(s, spec, python),
             Self::None | Self::List(_) | Self::Dict(_) | Self::Tuple(_) => {
                 format::object(self.type_name(), spec)?;
-                self.repr()
+                self.repr(python)
             }
             Self::Bool(b) => format::boolean(*b, spec, python),
             Self::Int(n) => format::int(n, spec, python),
             Self::Float(f) => format::float(*f, spec, python),
             Self::Complex(z) => format::complex(*z, spec, python),
         }
-    }
-
-    // `active` holds the containers being formatted, outermost first.
-    pub(crate) fn write_repr(&self, out: &mut String, active: &mut Vec<*const ()>) -> Result<()> {
-        match self {
-            Self::None => out.push_str("None"),
-            Self::Str(s) => out.push_str(&strings::repr(s)),
-            Self::List(list) => list.write_repr(out, active)?,
-            Self::Dict(dict) => dict.write_repr(out, active)?,
-            Self::Tuple(tuple) => tuple.write_repr(out, active)?,
-            number => {
-                let number = number.as_number().expect("remaining kinds are numeric");
-                out.push_str(&number.to_str()?);
-            }
-        }
-        Ok(())
     }
 }
 
@@ -371,41 +356,6 @@ pub(crate) fn unpack<const N: usize>(
         )));
     }
     Ok(array::from_fn(|i| values[i].clone()))
-}
-
-// Write `placeholder` for a container already being formatted, as CPython
-// does for a list or dict that contains itself.
-pub(crate) fn write_once(
-    out: &mut String,
-    active: &mut Vec<*const ()>,
-    id: *const (),
-    placeholder: &str,
-    write: impl FnOnce(&mut String, &mut Vec<*const ()>) -> Result<()>,
-) -> Result<()> {
-    if active.contains(&id) {
-        out.push_str(placeholder);
-        return Ok(());
-    }
-    active.push(id);
-    let result = write(out, active);
-    active.pop();
-    result
-}
-
-pub(crate) fn write_sequence<'a>(
-    out: &mut String,
-    active: &mut Vec<*const ()>,
-    values: impl IntoIterator<Item = &'a Value>,
-) -> Result<usize> {
-    let mut count = 0;
-    for value in values {
-        if count > 0 {
-            out.push_str(", ");
-        }
-        value.write_repr(out, active)?;
-        count += 1;
-    }
-    Ok(count)
 }
 
 // Free values whose containers may nest deeply, using a work list instead of
