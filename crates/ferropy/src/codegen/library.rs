@@ -17,64 +17,41 @@ use ruff_db::source;
 use ruff_python_ast::{Stmt, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextRange};
 
-use super::{Signature, Unsupported};
+use super::Signature;
 use crate::analysis;
 use crate::db::TranspilerDb;
 use crate::program::Program;
 use crate::rust_type::RustType;
-use crate::syntax;
 
-/// The library's root items, and the functions it cannot export.
+/// The library's root items. The strict gate rejects the functions Rust
+/// cannot name.
 pub(super) fn root(
     program: &Program,
     db: &TranspilerDb,
     signatures: &HashMap<String, Signature>,
-) -> (TokenStream, Vec<Unsupported>) {
+) -> TokenStream {
     let module = &program.modules[0];
     let source = source::source_text(db, module.model.file());
     let mut wrappers = TokenStream::new();
-    let mut rejected = Vec::new();
-    let mut seen = HashSet::new();
-    // Python's last definition of a name wins, and its signature is the one
-    // the emitter declared.
-    let defs: Vec<&StmtFunctionDef> = module
-        .parsed
-        .suite()
-        .iter()
-        .filter(|stmt| !analysis::unreachable(&module.model, stmt.range()))
-        .filter_map(|stmt| match stmt {
-            Stmt::FunctionDef(def) => Some(def),
-            _ => None,
-        })
-        .collect();
-    for def in defs.iter().rev() {
+    for stmt in module.parsed.suite() {
+        let Stmt::FunctionDef(def) = stmt else {
+            continue;
+        };
         let name = def.name.as_str();
-        if name.starts_with('_') || !seen.insert(name) {
+        if name.starts_with('_') || analysis::unreachable(&module.model, stmt.range()) {
             continue;
         }
-        let Some(signature) = signatures.get(name) else {
+        let (Some(signature), Some(id)) = (signatures.get(name), rust_name(name)) else {
             continue;
         };
-        let Some(id) = rust_name(name) else {
-            rejected.push(Unsupported {
-                range: def.name.range(),
-                code: "unsupported-syntax",
-                construct: syntax::Unsupported::new(
-                    format!("a library function named `{name}`"),
-                    false,
-                ),
-            });
-            continue;
-        };
-        let item = wrapper(def, &id, signature, &source.as_str()[header(def)]);
-        wrappers = quote!(#item #wrappers);
+        wrappers.extend(wrapper(def, &id, signature, &source.as_str()[header(def)]));
     }
     let doc = format!(
         " Run the module's code, as `import {}` does the first time. Each \
          function runs it first if it has not run.",
         module.name
     );
-    let code = quote! {
+    quote! {
         pub use ferropy_runtime as rt;
         #wrappers
         #[doc = #doc]
@@ -85,8 +62,7 @@ pub(super) fn root(
         pub fn __import__() -> rt::Result<()> {
             m0::enter()
         }
-    };
-    (code, rejected)
+    }
 }
 
 /// The definition's header, from `def` to the end of its return annotation.
