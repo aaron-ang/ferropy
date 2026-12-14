@@ -1,0 +1,340 @@
+---
+source: crates/ferropy/tests/codegen.rs
+expression: translation
+---
+```python
+def ints(n: int) -> str:
+    return f"{n:,}|{n:_}|{n:_x}|{n:#_b}|{n:#o}|{n:X}|{n:+08}|{n: }|{n:=+12,}|{n:*^9}|{n:e}|{n:.2%}|{n:n}|{n:d}"
+def floats(x: float) -> str:
+    return f"{x:.2f}|{x:>10.3e}|{x:+,.1f}|{x:.3%}|{x:g}|{x:.12G}|{x:010}|{x:z.1f}|{x:#.0f}|{x:_}|{x:E}|{x:<9.2}|{x:n}"
+def strs(s: str) -> str:
+    return f"{s:*^9}|{s:.2}|{s:>6.3s}|{s:<5}|{s:=<4}|{s!r:>8}|{s!a:^10.4}|"
+def mixed(v: int | str | float, o: int | None) -> str:
+    return f"{v:>6}|{v!r:^7}|{o!r:<6}|{o!s:>5}|"
+def cplx(z: complex) -> str:
+    return f"{z:>12}|{z:+}|{z: }|{z:.3}|{z:g}|{z:e}|{z:*^20.2f}|{z:n}|{z:z.1f}|{z:#}|{z:,}|{z:<10.0f}|{z:E}|{z:z}|"
+def either(v: int | complex) -> str:
+    return f"{v:^10}|{v:.2f}|"
+w = 12
+p = 3
+b = True
+big = 12345678901234567890123
+num: int | float = 2.5
+val: int | str = 7
+print(ints(1234567), ints(-255), ints(0))
+print(f"{big:,} {big:_x} {big:.3e} {65:c} {0x1F600:c} {big:>{w}}")
+print(floats(3.14159), floats(-0.0), floats(2.5), floats(1e22), floats(-1e-7))
+inf = 1e999
+print(floats(inf), floats(inf - inf), floats(123456789.0))
+print(strs("héllo"), strs(""))
+print(f"{b:>5} {b:d} {b:x} {b:.1f} {b!r:>6} {b!s:^7}|")
+print(f"{num:08.3f} {num:+} {val:>4} {val:#x} {val!r:5}|")
+n = 5
+print(f"{n:{'>'}{w}}")
+print(mixed(7, 3), mixed('é', None), mixed(-0.5, 0))
+z = 1 + 2j
+print(f"{z!r:>8}|{z!s:^10}|{z!a:.3}|{2j!r:>5}|{z:^9.1f}|{z:<8}|")
+print(f"{3.14159:{'.'}{p}{'f'}} {'x':{w}} {w=:>5} {p=!r:^5}|")
+print(cplx(1 + 2j), cplx(2.5j), cplx(-1e20 - 1e-5j))
+print(cplx(complex(-0.0, -0.0)), cplx(complex(inf, inf - inf)), cplx(1234567.5 + 0j))
+print(either(3), either(-1.5j), f"{2j:+}")
+```
+
+```rust
+use ferropy_runtime::{self as rt, Complex64, Op, PyInt, PyNumber, Value};
+const PYTHON: rt::Python = rt::Python::V3_12;
+fn f0(v0: PyNumber) -> rt::Result<String> {
+    return Ok(
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            v0.format(",", PYTHON)?,
+            v0.format("_", PYTHON)?,
+            v0.format("_x", PYTHON)?,
+            v0.format("#_b", PYTHON)?,
+            v0.format("#o", PYTHON)?,
+            v0.format("X", PYTHON)?,
+            v0.format("+08", PYTHON)?,
+            v0.format(" ", PYTHON)?,
+            v0.format("=+12,", PYTHON)?,
+            v0.format("*^9", PYTHON)?,
+            v0.format("e", PYTHON)?,
+            v0.format(".2%", PYTHON)?,
+            v0.format("n", PYTHON)?,
+            v0.format("d", PYTHON)?,
+        ),
+    );
+}
+fn f1(v0: PyNumber) -> rt::Result<String> {
+    return Ok(
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            v0.format(".2f", PYTHON)?,
+            v0.format(">10.3e", PYTHON)?,
+            v0.format("+,.1f", PYTHON)?,
+            v0.format(".3%", PYTHON)?,
+            v0.format("g", PYTHON)?,
+            v0.format(".12G", PYTHON)?,
+            v0.format("010", PYTHON)?,
+            v0.format("z.1f", PYTHON)?,
+            v0.format("#.0f", PYTHON)?,
+            v0.format("_", PYTHON)?,
+            v0.format("E", PYTHON)?,
+            v0.format("<9.2", PYTHON)?,
+            v0.format("n", PYTHON)?,
+        ),
+    );
+}
+fn f2(v0: String) -> rt::Result<String> {
+    return Ok(
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}|",
+            rt::format::string(&v0, "*^9", PYTHON)?,
+            rt::format::string(&v0, ".2", PYTHON)?,
+            rt::format::string(&v0, ">6.3s", PYTHON)?,
+            rt::format::string(&v0, "<5", PYTHON)?,
+            rt::format::string(&v0, "=<4", PYTHON)?,
+            rt::format::string(&rt::strings::repr(&v0), ">8", PYTHON)?,
+            rt::format::string(
+                &rt::strings::ascii(&rt::strings::repr(&v0)),
+                "^10.4",
+                PYTHON,
+            )?,
+        ),
+    );
+}
+fn f3(v0: Value, v1: Option<PyNumber>) -> rt::Result<String> {
+    return Ok(
+        format!(
+            "{}|{}|{}|{}|",
+            v0.format(">6", PYTHON)?,
+            rt::format::string(&v0.repr()?, "^7", PYTHON)?,
+            rt::format::string(&Value::from(v1.clone()).repr()?, "<6", PYTHON)?,
+            rt::format::string(&Value::from(v1.clone()).to_str()?, ">5", PYTHON)?,
+        ),
+    );
+}
+fn f4(v0: PyNumber) -> rt::Result<String> {
+    return Ok(
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|",
+            v0.format(">12", PYTHON)?,
+            v0.format("+", PYTHON)?,
+            v0.format(" ", PYTHON)?,
+            v0.format(".3", PYTHON)?,
+            v0.format("g", PYTHON)?,
+            v0.format("e", PYTHON)?,
+            v0.format("*^20.2f", PYTHON)?,
+            v0.format("n", PYTHON)?,
+            v0.format("z.1f", PYTHON)?,
+            v0.format("#", PYTHON)?,
+            v0.format(",", PYTHON)?,
+            v0.format("<10.0f", PYTHON)?,
+            v0.format("E", PYTHON)?,
+            v0.format("z", PYTHON)?,
+        ),
+    );
+}
+fn f5(v0: PyNumber) -> rt::Result<String> {
+    return Ok(format!("{}|{}|", v0.format("^10", PYTHON)?, v0.format(".2f", PYTHON)?));
+}
+fn run() -> rt::Result<()> {
+    let v0: PyInt;
+    let v1: PyInt;
+    let v2: bool;
+    let v3: PyInt;
+    let v4: f64;
+    let v5: PyInt;
+    let v6: f64;
+    let v7: PyInt;
+    let v8: PyNumber;
+    v0 = PyInt::from(12i64);
+    v1 = PyInt::from(3i64);
+    v2 = true;
+    v3 = "12345678901234567890123".parse::<PyInt>()?;
+    v4 = 2.5f64;
+    v5 = PyInt::from(7i64);
+    {
+        let p0 = f0(PyNumber::from(PyInt::from(1234567i64)))?;
+        let p1 = f0(PyNumber::from(PyInt::from(-255i64)))?;
+        let p2 = f0(PyNumber::from(PyInt::from(0i64)))?;
+        rt::println!("{} {} {}", p0, p1, p2);
+    }
+    rt::println!(
+        "{}",
+        format!(
+            "{} {} {} {} {} {}",
+            rt::format::int(&v3, ",", PYTHON)?,
+            rt::format::int(&v3, "_x", PYTHON)?,
+            rt::format::int(&v3, ".3e", PYTHON)?,
+            rt::format::int(&PyInt::from(65i64), "c", PYTHON)?,
+            rt::format::int(&PyInt::from(128512i64), "c", PYTHON)?,
+            rt::format::int(&v3, &format!(">{}", v0.to_str()?), PYTHON)?,
+        ),
+    );
+    {
+        let p0 = f1(PyNumber::from(3.14159f64))?;
+        let p1 = f1(PyNumber::from(-0.0f64))?;
+        let p2 = f1(PyNumber::from(2.5f64))?;
+        let p3 = f1(PyNumber::from(1e22f64))?;
+        let p4 = f1(PyNumber::from(-1e-7f64))?;
+        rt::println!("{} {} {} {} {}", p0, p1, p2, p3, p4);
+    }
+    v6 = f64::INFINITY;
+    {
+        let p0 = f1(PyNumber::from(v6))?;
+        let p1 = f1(PyNumber::from(rt::fresh(v6 - v6)))?;
+        let p2 = f1(PyNumber::from(123456789.0f64))?;
+        rt::println!("{} {} {}", p0, p1, p2);
+    }
+    {
+        let p0 = f2(String::from("héllo"))?;
+        let p1 = f2(String::from(""))?;
+        rt::println!("{} {}", p0, p1);
+    }
+    rt::println!(
+        "{}",
+        format!(
+            "{} {} {} {} {} {}|",
+            rt::format::boolean(v2, ">5", PYTHON)?,
+            rt::format::boolean(v2, "d", PYTHON)?,
+            rt::format::boolean(v2, "x", PYTHON)?,
+            rt::format::boolean(v2, ".1f", PYTHON)?,
+            rt::format::string(&PyNumber::from(v2).to_str()?, ">6", PYTHON)?,
+            rt::format::string(&PyNumber::from(v2).to_str()?, "^7", PYTHON)?,
+        ),
+    );
+    rt::println!(
+        "{}",
+        format!(
+            "{} {} {} {} {}|",
+            rt::format::float(v4, "08.3f", PYTHON)?,
+            rt::format::float(v4, "+", PYTHON)?,
+            rt::format::int(&v5, ">4", PYTHON)?,
+            rt::format::int(&v5, "#x", PYTHON)?,
+            rt::format::string(&v5.to_str()?, "5", PYTHON)?,
+        ),
+    );
+    v7 = PyInt::from(5i64);
+    rt::println!(
+        "{}",
+        format!(
+            "{}",
+            rt::format::int(
+                &v7,
+                &format!("{}{}", String::from(">"), v0.to_str()?),
+                PYTHON,
+            )?,
+        ),
+    );
+    {
+        let p0 = f3(
+            Value::from(PyInt::from(7i64)),
+            Some(PyNumber::from(PyInt::from(3i64))),
+        )?;
+        let p1 = f3(Value::from(String::from("é")), None)?;
+        let p2 = f3(Value::from(-0.5f64), Some(PyNumber::from(PyInt::from(0i64))))?;
+        rt::println!("{} {} {}", p0, p1, p2);
+    }
+    v8 = rt::constant(
+        PyNumber::from(PyInt::from(1i64))
+            .binary(Op::Add, PyNumber::from(Complex64::new(0.0f64, 2.0f64)), PYTHON)?,
+        1290,
+    );
+    rt::println!(
+        "{}",
+        format!(
+            "{}|{}|{}|{}|{}|{}|",
+            rt::format::string(&v8.to_str()?, ">8", PYTHON)?,
+            rt::format::string(&v8.to_str()?, "^10", PYTHON)?,
+            rt::format::string(&v8.to_str()?, ".3", PYTHON)?,
+            rt::format::string(
+                &PyNumber::from(Complex64::new(0.0f64, 2.0f64)).to_str()?,
+                ">5",
+                PYTHON,
+            )?,
+            v8.format("^9.1f", PYTHON)?,
+            v8.format("<8", PYTHON)?,
+        ),
+    );
+    rt::println!(
+        "{}",
+        format!(
+            "{} {} w={} p={}|",
+            rt::format::float(
+                3.14159f64,
+                &format!("{}{}{}", String::from("."), v1.to_str()?, String::from("f")),
+                PYTHON,
+            )?,
+            rt::format::string(
+                &String::from("x"),
+                &format!("{}", v0.to_str()?),
+                PYTHON,
+            )?,
+            rt::format::int(&v0, ">5", PYTHON)?,
+            rt::format::string(&v1.to_str()?, "^5", PYTHON)?,
+        ),
+    );
+    {
+        let p0 = f4(
+            rt::constant(
+                PyNumber::from(PyInt::from(1i64))
+                    .binary(
+                        Op::Add,
+                        PyNumber::from(Complex64::new(0.0f64, 2.0f64)),
+                        PYTHON,
+                    )?,
+                1437,
+            ),
+        )?;
+        let p1 = f4(PyNumber::from(Complex64::new(0.0f64, 2.5f64)))?;
+        let p2 = f4(
+            rt::constant(
+                PyNumber::from(-1e20f64)
+                    .binary(
+                        Op::Sub,
+                        PyNumber::from(Complex64::new(0.0f64, 1e-5f64)),
+                        PYTHON,
+                    )?,
+                1463,
+            ),
+        )?;
+        rt::println!("{} {} {}", p0, p1, p2);
+    }
+    {
+        let p0 = f4(
+            PyNumber::from(PyNumber::from(-0.0f64).pair(&PyNumber::from(-0.0f64))?),
+        )?;
+        let p1 = f4(
+            PyNumber::from(PyNumber::from(v6).pair(&PyNumber::from(rt::fresh(v6 - v6)))?),
+        )?;
+        let p2 = f4(
+            rt::constant(
+                PyNumber::from(1234567.5f64)
+                    .binary(
+                        Op::Add,
+                        PyNumber::from(Complex64::new(0.0f64, 0.0f64)),
+                        PYTHON,
+                    )?,
+                1548,
+            ),
+        )?;
+        rt::println!("{} {} {}", p0, p1, p2);
+    }
+    {
+        let p0 = f5(PyNumber::from(PyInt::from(3i64)))?;
+        let p1 = f5(PyNumber::from(-Complex64::new(0.0f64, 1.5f64)))?;
+        let p2 = format!(
+            "{}",
+            rt::format::complex(Complex64::new(0.0f64, 2.0f64), "+", PYTHON)?,
+        );
+        rt::println!("{} {} {}", p0, p1, p2);
+    }
+    Ok(())
+}
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

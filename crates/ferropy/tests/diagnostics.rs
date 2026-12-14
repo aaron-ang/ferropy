@@ -142,7 +142,6 @@ fn unsupported_constructs_in_source_order() {
         [
             "list comprehension is not supported yet",
             "lambda is not supported yet",
-            "format spec in an f-string is not supported yet",
             "keyword argument is not supported yet",
             "set display is not supported yet",
             "class definition is not supported yet",
