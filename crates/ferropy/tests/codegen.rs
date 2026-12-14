@@ -1358,6 +1358,59 @@ fn unreachable_code_is_skipped() {
     );
 }
 
+// A docstring or any other string literal statement emits nothing, and a
+// module docstring before `Final` literals keeps them constants.
+#[test]
+fn docstrings_emit_nothing() {
+    compare(
+        "docstrings",
+        indoc! {r#"
+            """Count things.
+
+            >>> count(3)
+            3
+            """
+            from typing import Final
+
+            STEP: Final = 1
+
+
+            def count(n: int) -> int:
+                """Return `n`, one step at a time."""
+                total = 0
+                for _ in range(n):
+                    "a string statement in a loop"
+                    total += STEP
+                return total
+
+
+            def nothing() -> None:
+                '''Only a docstring.'''
+
+
+            "a string statement" " implicitly concatenated"
+            nothing()
+            print(count(3))
+        "#},
+        "3\n",
+    );
+    reject(
+        indoc! {r#"
+            """Doc."""
+            print(__doc__)
+        "#},
+        "reading `__doc__` is not supported",
+    );
+    reject(
+        indoc! {r#"
+            def f() -> None:
+                """Doc."""
+                print(__doc__)
+        "#},
+        "reading `__doc__` is not supported",
+    );
+}
+
 #[test]
 fn self_containing_list_prints_once() {
     compare(
