@@ -1,0 +1,209 @@
+---
+source: crates/ferropy/tests/codegen.rs
+expression: translation
+---
+```python
+# input.py
+from typing import Final
+
+import limits
+from limits import TAG
+
+STEP: Final = 3
+LOW: Final[int] = -9223372036854775808
+RATE: Final = 2.5
+HUGE: Final = 1e400
+ON: Final = True
+NAME: Final[str] = 'é'
+WIDE: Final[float] = 1
+BIG: Final = 99999999999999999999
+EITHER: Final[int | str] = 5
+LOOSE: Final[object] = 's'
+
+
+def either() -> bool:
+    return isinstance(EITHER, int) and EITHER == 5
+
+
+def total(n: int) -> int:
+    t = 0
+    for i in range(n):
+        t += STEP
+    return t
+
+
+def scaled() -> float:
+    k: Final = 2
+    return RATE * k
+
+
+LATE: Final = 7
+print(total(4), LOW, RATE, HUGE, ON, NAME, WIDE, BIG, LATE)
+print(scaled(), WIDE / 2, NAME + TAG, limits.LIMIT, limits.label())
+DERIVED: Final = STEP * 2
+AFTER: Final = 'after'
+print(DERIVED, AFTER)
+print(either(), isinstance(EITHER, str), LOOSE, isinstance(limits.CHOICE, str))
+```
+
+```python
+# limits.py
+from typing import Final
+
+LIMIT: Final = 10
+TAG: Final = '!'
+CHOICE: Final[int | str] = 'c'
+
+
+def label() -> str:
+    return TAG + TAG
+```
+
+```rust
+use ferropy_runtime::{self as rt, Op, PyInt, PyNumber, Value};
+const PYTHON: rt::Python = rt::Python::V3_12;
+/// STEP
+const K0: i64 = 3i64;
+/// LOW
+const K1: i64 = -9223372036854775808i64;
+/// RATE
+const K2: f64 = 2.5f64;
+/// HUGE
+const K3: f64 = f64::INFINITY;
+/// ON
+const K4: bool = true;
+/// NAME
+const K5: &str = "é";
+/// WIDE
+const K6: i64 = 1i64;
+/// EITHER
+const K7: i64 = 5i64;
+/// LOOSE
+const K8: &str = "s";
+/// LATE
+const K9: i64 = 7i64;
+fn f0() -> rt::Result<bool> {
+    return Ok(
+        (Value::from(PyInt::from(K7)).is_instance(&[rt::Class::Int])
+            && (PyInt::from(K7) == PyInt::from(5i64))),
+    );
+}
+fn f1(v0: PyNumber) -> rt::Result<PyNumber> {
+    let mut v1: PyInt;
+    let mut v2: PyInt;
+    v1 = PyInt::from(0i64);
+    for item in rt::range(PyInt::from(0), v0.clone().integer()?, 1) {
+        v2 = item;
+        v1 = v1.clone() + PyInt::from(K0);
+    }
+    return Ok(PyNumber::from(v1.clone()));
+}
+fn f2() -> rt::Result<PyNumber> {
+    let v0: PyInt;
+    v0 = PyInt::from(2i64);
+    return Ok(PyNumber::from(K2).binary(Op::Mul, PyNumber::from(v0.clone()), PYTHON)?);
+}
+fn run() -> rt::Result<()> {
+    let v0: String;
+    let v1: PyInt;
+    let v2: PyInt;
+    let v3: String;
+    crate::m1::run()?;
+    crate::m1::run()?;
+    v0 = String::from(crate::m1::K1);
+    v1 = "99999999999999999999".parse::<PyInt>()?;
+    {
+        let p0 = f1(PyNumber::from(PyInt::from(4i64)))?;
+        let p1 = PyInt::from(K1);
+        let p2 = K2;
+        let p3 = K3;
+        let p4 = K4;
+        let p5 = String::from(K5);
+        let p6 = PyInt::from(K6);
+        let p8 = PyInt::from(K9);
+        rt::println!(
+            "{} {} {} {} {} {} {} {} {}",
+            p0.to_str()?,
+            p1.to_str()?,
+            PyNumber::from(p2),
+            PyNumber::from(p3),
+            PyNumber::from(p4),
+            p5,
+            p6.to_str()?,
+            v1.to_str()?,
+            p8.to_str()?,
+        );
+    }
+    {
+        let p0 = f2()?;
+        let p1 = PyInt::from(K6).true_div(PyInt::from(2i64))?;
+        let p2 = String::from(K5) + &v0.clone();
+        let p3 = PyInt::from(crate::m1::K0);
+        let p4 = crate::m1::f0()?;
+        rt::println!(
+            "{} {} {} {} {}",
+            p0.to_str()?,
+            PyNumber::from(p1),
+            p2,
+            p3.to_str()?,
+            p4,
+        );
+    }
+    v2 = PyInt::from(K0) * PyInt::from(2i64);
+    v3 = String::from("after");
+    rt::println!("{} {}", v2.to_str()?, v3);
+    {
+        let p0 = f0()?;
+        let p1 = Value::from(PyInt::from(K7)).is_instance(&[rt::Class::Str]);
+        let p2 = String::from(K8);
+        let p3 = Value::from(String::from(crate::m1::K2)).is_instance(&[rt::Class::Str]);
+        rt::println!(
+            "{} {} {} {}",
+            PyNumber::from(p0),
+            PyNumber::from(p1),
+            p2,
+            PyNumber::from(p3),
+        );
+    }
+    Ok(())
+}
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+/// `limits`
+mod m1 {
+    use ferropy_runtime::{self as rt, PyInt};
+    /// LIMIT
+    pub(crate) const K0: i64 = 10i64;
+    /// TAG
+    pub(crate) const K1: &str = "!";
+    /// CHOICE
+    pub(crate) const K2: &str = "c";
+    thread_local! {
+        /// LIMIT
+        pub(crate) static G0: rt::Global<PyInt> = const { rt::Global::new() };
+        /// TAG
+        pub(crate) static G1: rt::Global<String> = const { rt::Global::new() };
+        /// CHOICE
+        pub(crate) static G2: rt::Global<String> = const { rt::Global::new() };
+    }
+    pub(crate) fn f0() -> rt::Result<String> {
+        return Ok((String::from(K1) + &String::from(K1)));
+    }
+    pub(crate) fn run() -> rt::Result<()> {
+        thread_local! {
+            static MODULE: rt::Module = const { rt::Module::new() };
+        }
+        if !rt::Module::start(&MODULE) {
+            return Ok(());
+        }
+        rt::Global::store(&G0, PyInt::from(10i64));
+        rt::Global::store(&G1, String::from("!"));
+        rt::Global::store(&G2, String::from("c"));
+        Ok(())
+    }
+}
+```

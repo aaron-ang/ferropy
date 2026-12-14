@@ -190,7 +190,7 @@ fn literal(number: &Number) -> Typed {
 }
 
 // Python float literals are never negative or NaN.
-fn float(n: f64) -> TokenStream {
+pub(super) fn float(n: f64) -> TokenStream {
     if n.is_infinite() {
         quote!(f64::INFINITY)
     } else {

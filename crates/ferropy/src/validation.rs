@@ -571,9 +571,15 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 if let Some(value) = &s.value {
                     self.visit_expr(value);
                 }
-                self.visit_annotation(&s.annotation);
-                if self.type_error(&s.annotation).is_some() {
-                    self.taint(&s.target);
+                // ty declares a `Final` name with the type of its value or
+                // of the qualifier's argument, which reads of it check.
+                let qualified = matches!(s.target.as_ref(), Expr::Name(name)
+                    if analysis::is_final(self.model, name));
+                if !qualified {
+                    self.visit_annotation(&s.annotation);
+                    if self.type_error(&s.annotation).is_some() {
+                        self.taint(&s.target);
+                    }
                 }
                 self.visit_target(&s.target, s.value.as_deref());
             }

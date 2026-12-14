@@ -1,6 +1,7 @@
 //! Emit a Rust program linked with ferropy-runtime from ty's typed syntax tree.
 
 mod expr;
+mod finals;
 mod functions;
 mod loops;
 mod scope;
@@ -140,6 +141,8 @@ impl Error for Unsupported {}
 struct Shared {
     // Each module's own functions.
     signatures: Vec<HashMap<String, Signature>>,
+    // Module-level `Final` names emitted as Rust constants.
+    constants: HashMap<(usize, String), finals::Constant>,
     // Module-level names kept as module state, with their slot and storage.
     globals: HashMap<(usize, String), (usize, RustType)>,
     // The number of slots each module has used.
@@ -170,6 +173,7 @@ fn emit(
 ) -> Result<(TokenStream, Vec<(usize, Unsupported)>)> {
     let mut shared = Shared {
         signatures: Vec::new(),
+        constants: HashMap::new(),
         globals: HashMap::new(),
         slots: HashMap::new(),
         retry: false,
@@ -186,7 +190,9 @@ fn emit(
     }
     for index in 0..program.modules.len() {
         let mut emitter = Emitter::new(program, index, &mut shared, HashMap::new(), 0);
-        for stmt in emitter.reachable(program.modules[index].parsed.suite()) {
+        let suite = emitter.reachable(program.modules[index].parsed.suite());
+        emitter.find_constants(&suite);
+        for stmt in suite {
             if let Stmt::FunctionDef(def) = stmt {
                 emitter.declare(def)?;
             }
@@ -194,9 +200,10 @@ fn emit(
         let functions = emitter.functions;
         shared.signatures.push(functions);
     }
-    // Widening a global changes how other modules read it, so emit every
-    // module again until no storage widens. Each pass widens at least one
-    // global up a finite lattice.
+    // Widening a global changes how other modules read it, and so does
+    // demoting a constant to module state, so emit every module again until
+    // neither happens. Each pass widens a global up a finite lattice or
+    // demotes one of finitely many constants.
     let emitted = loop {
         shared.retry = false;
         let mut emitted = Vec::new();
@@ -211,9 +218,10 @@ fn emit(
     let mut bodies = Vec::new();
     for (index, module) in emitted.into_iter().enumerate() {
         rejected.extend(module.rejected.into_iter().map(|r| (index, r)));
+        let constants = finals::declare_constants(&shared, index);
         let globals = declare_globals(&shared, index);
         let items = module.items;
-        let body = quote!(#globals #items);
+        let body = quote!(#constants #globals #items);
         let used = identifiers(&body);
         bodies.push((body, used));
     }

@@ -1708,6 +1708,95 @@ const DIAMOND: [(&str, &str); 4] = [
 ];
 
 #[test]
+fn final_literals_are_constants() {
+    compare_program(
+        "final_constant",
+        &[
+            (
+                "input.py",
+                indoc! {"
+                    from typing import Final
+
+                    import limits
+                    from limits import TAG
+
+                    STEP: Final = 3
+                    LOW: Final[int] = -9223372036854775808
+                    RATE: Final = 2.5
+                    HUGE: Final = 1e400
+                    ON: Final = True
+                    NAME: Final[str] = 'é'
+                    WIDE: Final[float] = 1
+                    BIG: Final = 99999999999999999999
+                    EITHER: Final[int | str] = 5
+                    LOOSE: Final[object] = 's'
+
+
+                    def either() -> bool:
+                        return isinstance(EITHER, int) and EITHER == 5
+
+
+                    def total(n: int) -> int:
+                        t = 0
+                        for i in range(n):
+                            t += STEP
+                        return t
+
+
+                    def scaled() -> float:
+                        k: Final = 2
+                        return RATE * k
+
+
+                    LATE: Final = 7
+                    print(total(4), LOW, RATE, HUGE, ON, NAME, WIDE, BIG, LATE)
+                    print(scaled(), WIDE / 2, NAME + TAG, limits.LIMIT, limits.label())
+                    DERIVED: Final = STEP * 2
+                    AFTER: Final = 'after'
+                    print(DERIVED, AFTER)
+                    print(either(), isinstance(EITHER, str), LOOSE, isinstance(limits.CHOICE, str))
+                "},
+            ),
+            (
+                "limits.py",
+                indoc! {"
+                    from typing import Final
+
+                    LIMIT: Final = 10
+                    TAG: Final = '!'
+                    CHOICE: Final[int | str] = 'c'
+
+
+                    def label() -> str:
+                        return TAG + TAG
+                "},
+            ),
+        ],
+        indoc! {"
+            12 -9223372036854775808 2.5 inf True é 1 99999999999999999999 7
+            5.0 0.5 é! 10 !!
+            6 after
+            True False s True
+        "},
+    );
+    // A `Final` name bound after code that reads it stays module state.
+    compare_error(
+        indoc! {"
+            from typing import Final
+
+
+            def later() -> int:
+                return LATER
+
+
+            print(later())
+            LATER: Final = 2
+        "},
+        "NameError",
+    );
+}
+
+#[test]
 fn modules_initialize_once_in_import_order() {
     compare_program(
         "diamond",

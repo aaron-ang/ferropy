@@ -222,7 +222,15 @@ impl Emitter<'_, '_> {
                         self.location(stmt.start())
                     )
                 };
-                self.ty(assign.annotation.as_ref())?;
+                // Only the entry module, which no module imports, can skip
+                // the module state of a constant.
+                if self.module == 0 && self.returns.is_none() && self.is_final_constant(name) {
+                    self.bound.insert(name.id.to_string());
+                    return Ok(());
+                }
+                if !analysis::is_final(&self.model, name) {
+                    self.ty(assign.annotation.as_ref())?;
+                }
                 let (value, ty) = self.expr(value)?;
                 self.assign(name, value, ty)?;
             }
