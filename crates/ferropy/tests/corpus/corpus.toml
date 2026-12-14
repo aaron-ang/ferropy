@@ -1,0 +1,17 @@
+# The corpus of real Python programs that `cargo xtask corpus` checks.
+#
+# The report checks the head of the repository's default branch and names
+# the commit it checked. Programs the strict gate
+# accepts for every supported release, and whose imports of modules beside
+# them are vendored too, are vendored under `programs/` by
+# `cargo xtask corpus --sync`, and the codegen tests compare each of them
+# with CPython. The vendored files
+# keep the corpus's license, in LICENSE.md.
+
+repository = "https://github.com/TheAlgorithms/Python"
+
+# Accepted programs the differential test cannot run, by path, with the
+# reason. `--sync` does not vendor them. A program needs an entry when it
+# reads input, which tests leave empty, or when it runs for longer than the
+# test's time limit.
+[skip]
