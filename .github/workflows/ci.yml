@@ -4,6 +4,13 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Lets CodSpeed run the benchmarks on earlier commits, to fill in the
+  # history a new pull request is compared against.
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -91,10 +98,51 @@ jobs:
           FERROPY_OPTIMIZED: "1"
         run: cargo nextest run -p ferropy --locked --all-features --test codegen
 
+  benchmarks:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # for actions/checkout
+      id-token: write # for OIDC authentication with CodSpeed
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up the Rust toolchain, cache and cargo-codspeed
+        uses: moonrepo/setup-rust@v1
+        env:
+          # cargo-binstall fetches cargo-codspeed through the GitHub API,
+          # which rate-limits anonymous requests from runners.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          channel: stable
+          cache-target: release
+          # Save the cache only on the default branch; other refs restore it.
+          cache-base: ${{ github.event.repository.default_branch }}
+          # Keep in step with the codspeed-divan-compat version.
+          bins: cargo-codspeed@6.1.0
+
+      # The `programs` benchmark times whole processes against CPython, so
+      # it stays a local tool. These two run in-process.
+      - name: Build the benchmarks
+        run: >-
+          cargo codspeed build -m simulation --locked
+          -p ferropy-runtime --bench runtime
+          -p ferropy --bench transpile
+
+      # CPU simulation counts instructions and cache misses on a simulated
+      # CPU, so results do not depend on the shared runner's load. It leaves
+      # out system calls, so the benchmarks measure in-process work.
+      - name: Run the benchmarks
+        uses: CodSpeedHQ/action@v5
+        with:
+          mode: simulation
+          run: cargo codspeed run
+
   # The branch ruleset requires only this job, so its name stays stable
   # whatever jobs or matrix entries come and go.
   conclusion:
-    needs: [lint, tests]
+    needs: [lint, tests, benchmarks]
     if: always()
     runs-on: ubuntu-latest
     steps:
