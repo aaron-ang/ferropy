@@ -9,6 +9,7 @@ mod support;
 use std::{
     collections::HashMap,
     env,
+    ffi::OsStr,
     fmt::Write as _,
     fs,
     path::{Path, PathBuf},
@@ -165,6 +166,14 @@ fn execute(source: &str, python: &str) -> (String, Output, Output) {
 }
 
 fn execute_program(files: &Files, python: &str) -> (String, Output, Output) {
+    execute_with(files, python, cpython)
+}
+
+fn execute_with(
+    files: &Files,
+    python: &str,
+    run_python: impl FnOnce(&str, &Path) -> Output,
+) -> (String, Output, Output) {
     let dir = support::test_dir();
     let entry = Path::new(files[0].0);
     let package = dir.join(entry.parent().unwrap());
@@ -176,7 +185,7 @@ fn execute_program(files: &Files, python: &str) -> (String, Output, Output) {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let python = cpython(python, &dir.join(entry));
+    let python = run_python(python, &dir.join(entry));
 
     let rust = fs::read_to_string(package.join(".ferropy").join(name).join("src/main.rs")).unwrap();
     let native = Command::new(compile(&rust)).output().unwrap();
@@ -208,7 +217,7 @@ fn cpython(version: &str, script: &Path) -> Output {
 // The command that runs `script` with CPython `version`. Windows has no
 // `pythonX.Y` commands, so its launcher picks the release. Native programs
 // write UTF-8, which CPython on Windows writes only in its UTF-8 mode.
-fn cpython_command(version: &str, script: &Path) -> Command {
+fn cpython_command(version: &str, script: impl AsRef<OsStr>) -> Command {
     let mut python = if cfg!(windows) {
         let mut python = Command::new("py");
         python.arg(format!("-{version}"));
