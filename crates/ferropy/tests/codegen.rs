@@ -1957,6 +1957,97 @@ fn packages_resolve_relative_imports_and_reexports() {
     );
 }
 
+// Run a program that fails on every release and check that the native
+// program ends with CPython's error message. CPython's traceback may add a
+// suggestion for a misspelled name, which is not part of the message.
+fn compare_program_message(files: &Files, message: &str) {
+    let suggestion = format!("{message}. Did you mean");
+    for version in PYTHONS {
+        let (_, python, native) = execute_program(files, version);
+        assert_eq!(native.stdout, python.stdout, "{files:?} on {version}");
+        for output in [python, native] {
+            let error = String::from_utf8(output.stderr).unwrap();
+            let last = error.lines().last().unwrap_or_default();
+            assert!(!output.status.success(), "{files:?} on {version}");
+            assert!(
+                last == message || last.starts_with(&suggestion),
+                "{version}: {error}"
+            );
+        }
+    }
+}
+
+// A module that a function reads must be imported when the read runs. An
+// import before any code that can call the module's functions needs no check.
+#[test]
+fn module_reads_check_that_the_import_ran() {
+    const LATE: (&str, &str) = (
+        "late.py",
+        indoc! {"
+            VALUE = 1
+
+
+            def double(n: int) -> int:
+                return n * 2
+        "},
+    );
+    compare_program(
+        "late_import",
+        &[
+            (
+                "input.py",
+                indoc! {"
+                    import early
+
+
+                    def total() -> int:
+                        return early.BASE + late.VALUE + late.double(2) + double(1)
+
+
+                    print(early.BASE)
+                    import late
+                    from late import double
+
+                    print(total())
+                "},
+            ),
+            ("early.py", "BASE = 100\n"),
+            LATE,
+        ],
+        "100\n107\n",
+    );
+    for (entry, name) in [
+        ("def f() -> int:\n    return late.VALUE\n", "late"),
+        ("def f() -> int:\n    return late.double(1)\n", "late"),
+        ("def f() -> int:\n    return double(1)\n", "double"),
+    ] {
+        let entry = format!("{entry}\n\nprint(f())\nimport late\nfrom late import double\n");
+        compare_program_message(
+            &[("input.py", &entry), LATE],
+            &format!("NameError: name '{name}' is not defined"),
+        );
+    }
+    // A module that another module imports checks its own imports too.
+    compare_program_message(
+        &[
+            ("input.py", "import reader\n"),
+            (
+                "reader.py",
+                indoc! {"
+                    def f() -> int:
+                        return late.VALUE
+
+
+                    print(f())
+                    import late
+                "},
+            ),
+            LATE,
+        ],
+        "NameError: name 'late' is not defined",
+    );
+}
+
 #[test]
 fn rejects_cycles_and_imports_across_files_in_one_report() {
     let errors = reject_program(&[

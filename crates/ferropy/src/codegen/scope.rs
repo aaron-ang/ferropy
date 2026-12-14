@@ -174,7 +174,7 @@ impl Emitter<'_, '_> {
 
     // Report whether every binding that can supply a name read in a function
     // is at the module level.
-    fn module_level(&self, name: &ExprName) -> bool {
+    pub(super) fn module_level(&self, name: &ExprName) -> bool {
         let db: &dyn ty_python_core::Db = self.model.db();
         self.model
             .reaching_definitions(name)
@@ -216,7 +216,7 @@ impl Emitter<'_, '_> {
 
     // Return the path and storage of a module-level name kept as state,
     // creating it with storage for `ty` on first use.
-    fn global(&mut self, module: usize, name: &str, ty: RustType) -> Typed {
+    pub(super) fn global(&mut self, module: usize, name: &str, ty: RustType) -> Typed {
         let shared = &mut *self.shared;
         let (slot, storage) = *shared
             .globals
