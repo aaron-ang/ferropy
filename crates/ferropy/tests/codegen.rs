@@ -357,6 +357,36 @@ fn scalars() {
         "cafécafé\n",
     );
     compare(
+        "string_append",
+        indoc! {"
+            def build(n: int) -> str:
+                s = ''
+                for i in range(n):
+                    s = s + 'é,'
+                    s += 'x'
+                return s
+            def double(s: str) -> str:
+                t = s
+                s = s + s
+                s += s[0]
+                return t + '|' + s
+            prefix = 'a'
+            alias = prefix
+            prefix += 'b'
+            prefix = prefix + alias
+            print(build(2), double('ab'), prefix, alias)
+            GREETING = 'hi'
+            def greet() -> str:
+                return GREETING
+            GREETING = GREETING + '!'
+            print(greet())
+        "},
+        indoc! {"
+            é,xé,x ab|ababa aba a
+            hi!
+        "},
+    );
+    compare(
         "float_widening",
         indoc! {"
             def half(x: float) -> float:

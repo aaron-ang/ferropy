@@ -297,6 +297,16 @@ impl Emitter<'_, '_> {
         Ok(value)
     }
 
+    // Produce a `&str` for a `str` operand. A literal needs no `String`.
+    pub(super) fn text(&mut self, expr: &Expr) -> Result<TokenStream> {
+        if let Expr::StringLiteral(literal) = expr {
+            let value = literal.value.to_str();
+            return Ok(quote!(#value));
+        }
+        let value = self.string(expr)?;
+        Ok(quote!(&#value))
+    }
+
     pub(super) fn boxed(&mut self, expr: &Expr) -> Result<TokenStream> {
         Ok(boxed(self.expr(expr)?))
     }
