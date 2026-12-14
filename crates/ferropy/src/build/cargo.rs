@@ -14,9 +14,6 @@ use serde_json::Value;
 
 use super::Profile;
 
-/// Build the package in `dir` into `target` and return its executable, if
-/// any.
-/// `variables` are set in Cargo's environment.
 pub(super) fn build(
     dir: &Path,
     target: &Path,
@@ -53,9 +50,8 @@ pub(super) fn build(
     Ok(executable)
 }
 
-/// The shared target directory: `CARGO_TARGET_DIR`, or ferropy's cache
-/// directory. Cargo runs in the package directory, so a relative
-/// `CARGO_TARGET_DIR` is resolved against ours.
+/// `CARGO_TARGET_DIR`, or ferropy's cache directory. Cargo runs in the
+/// package directory, so a relative `CARGO_TARGET_DIR` is resolved here first.
 pub(super) fn target_dir() -> Result<PathBuf> {
     if let Some(target) = env::var_os("CARGO_TARGET_DIR").filter(|target| !target.is_empty()) {
         return path::absolute(target).context("cannot resolve CARGO_TARGET_DIR");

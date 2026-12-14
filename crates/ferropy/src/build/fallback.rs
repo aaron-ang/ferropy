@@ -45,8 +45,8 @@ pub(super) fn build(sources: &Sources, target: &Path, output: &Path) -> Result<(
     written.with_context(|| format!("cannot write {}", output.display()))
 }
 
-// Build the host against `python`. Each CPython build has its own target
-// directory, so switching releases rebuilds nothing.
+// Each CPython build has its own target directory, so switching releases
+// rebuilds nothing.
 fn host(python: &Python, target: &Path) -> Result<PathBuf> {
     llvm(&python.dir)?;
     let parent = target.join("ferropy");
