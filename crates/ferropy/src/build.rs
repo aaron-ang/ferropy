@@ -27,7 +27,6 @@ use std::{
 use anyhow::{Context, Result, bail};
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_ast::PythonVersion;
-use ruff_python_stdlib::identifiers;
 
 use crate::{
     codegen::{self, Crate},
@@ -109,12 +108,7 @@ impl Program {
         }
         let build_dir = match kind {
             Crate::Binary => parent.join(".ferropy").join(&name),
-            Crate::Library => {
-                if !identifiers::is_identifier(&name) {
-                    bail!("a library is named after its module, and `{name}` is not a module name");
-                }
-                parent.join(".ferropy").join(format!("{name}.lib"))
-            }
+            Crate::Library => parent.join(".ferropy").join(format!("{name}.lib")),
         };
         Ok(Self {
             input: input.to_path_buf(),

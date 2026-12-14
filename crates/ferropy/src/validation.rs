@@ -16,6 +16,7 @@ use ty_python_semantic::{
 
 use crate::{
     analysis,
+    codegen::Crate,
     diagnostics::Report,
     program::{self, Module, Program, Source},
     rust_type::{self, RustType, UnsupportedType},
@@ -24,13 +25,64 @@ use crate::{
 
 /// Check every module of a program and its import cycles, and collect the
 /// findings in one report.
-pub(crate) fn validate(program: &Program) -> Result<(), Report> {
+pub(crate) fn validate(program: &Program, kind: Crate) -> Result<(), Report> {
     let mut report = Report::default();
     for module in 0..program.modules.len() {
         report.extend(validate_module(program, module));
     }
     program.check_cycles(&mut report);
+    if kind == Crate::Library {
+        check_library(program, &mut report);
+    }
     report.check()
+}
+
+// Rust has no spelling for these function names. A failed import leaves the
+// partial module alive for its cycle, while a library resets its state.
+fn check_library(program: &Program, report: &mut Report) {
+    let entry = &program.modules[0];
+    for stmt in entry.parsed.suite() {
+        if let Stmt::FunctionDef(def) = stmt
+            && matches!(def.name.as_str(), "self" | "super" | "crate" | "Self")
+            && !analysis::unreachable(&entry.model, stmt.range())
+        {
+            let construct = format!("a library function named `{}`", def.name);
+            report.add(
+                entry.model.file(),
+                def.name.range(),
+                "unsupported-syntax",
+                Unsupported::new(construct, false).message(),
+            );
+        }
+    }
+    for (index, module) in program.modules.iter().enumerate() {
+        if !module.cyclic {
+            continue;
+        }
+        let closing = program::import_statements(module.parsed.suite(), true)
+            .into_iter()
+            .filter(|stmt| !analysis::unreachable(&module.model, stmt.range()))
+            .find(|stmt| {
+                let targets = match stmt {
+                    Stmt::Import(import) => import
+                        .names
+                        .iter()
+                        .flat_map(|alias| program.import_alias(index, alias))
+                        .collect(),
+                    Stmt::ImportFrom(import) => program.import_from(index, import),
+                    _ => Vec::new(),
+                };
+                targets.iter().any(|&target| program.modules[target].cyclic)
+            });
+        if let Some(stmt) = closing {
+            report.add(
+                module.model.file(),
+                stmt.range(),
+                "import-cycle",
+                Unsupported::new("an import cycle in a library", false).message(),
+            );
+        }
+    }
 }
 
 fn validate_module(program: &Program, module: usize) -> Report {

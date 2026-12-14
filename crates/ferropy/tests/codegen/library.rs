@@ -163,6 +163,22 @@ fn library_rejections() {
     assert!(error.contains("`my-lib` is not a module name"), "{error}");
     let error = check("pkg/__main__.py", "print(1)\n", "pkg");
     assert!(error.contains("a library is one module"), "{error}");
+    let error = check("pkg/__init__.py", "print(1)\n", "pkg/__init__.py");
+    assert!(error.contains("`__init__` is not a module name"), "{error}");
+
+    // A failed import leaves the partial module alive for its cycle, so the
+    // library cannot reset it.
+    fs::write(dir.join("x.py"), "import y\n").unwrap();
+    fs::write(
+        dir.join("y.py"),
+        "def f() -> int:\n    import x\n    return 1\n",
+    )
+    .unwrap();
+    let error = check("cyclic.py", "import x\n", "cyclic.py");
+    assert!(
+        error.contains("an import cycle in a library is not supported"),
+        "{error}"
+    );
 }
 
 // A Rust project depends on the printed directory by path. A library has no

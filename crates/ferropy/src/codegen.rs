@@ -16,11 +16,12 @@ use std::{
     fmt, mem,
 };
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use proc_macro2::{Ident, Span, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use ruff_db::{source, system::SystemPath};
 use ruff_python_ast::{Expr, PythonVersion, Stmt};
+use ruff_python_stdlib::identifiers;
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::{HasType, SemanticModel};
 
@@ -43,7 +44,8 @@ pub enum Crate {
     /// run. The root exports each top-level function not starting with `_`,
     /// plus `__import__`. Each export runs the module's code first, once.
     /// Module state belongs to the first calling thread. Other threads get a
-    /// `RuntimeError`, even after that thread exits.
+    /// `RuntimeError`, even after that thread exits. Import cycles are
+    /// rejected, because a library resets a module whose code raised.
     Library,
 }
 
@@ -75,10 +77,18 @@ pub fn emit_rust(
     let (db, file) = analysis::open(path, python, analysis::Purpose::Emit)?;
     let name = match kind {
         Crate::Binary => "__main__",
-        Crate::Library => path.file_stem().unwrap_or_default(),
+        Crate::Library => {
+            // Code imports a module by its name. `__main__` and `__init__`
+            // name a script and a package, not an importable module.
+            let name = path.file_stem().unwrap_or_default();
+            if !identifiers::is_identifier(name) || matches!(name, "__main__" | "__init__") {
+                bail!("a library is named after its module, and `{name}` is not a module name");
+            }
+            name
+        }
     };
     let program = Program::load(&db, file, path, name);
-    let gate = validation::validate(&program);
+    let gate = validation::validate(&program, kind);
     let add = |report: &mut Report, rejected: Vec<(usize, Unsupported)>| {
         for (module, rejection) in rejected {
             report.add(
@@ -259,9 +269,7 @@ fn emit(
     let library = kind == Crate::Library;
     let mut code = TokenStream::new();
     if library {
-        let (root, unexported) = library::root(program, db, &shared.signatures[0]);
-        code.extend(root);
-        rejected.extend(unexported.into_iter().map(|r| (0, r)));
+        code.extend(library::root(program, db, &shared.signatures[0]));
     }
     for (index, (body, used)) in bodies.into_iter().enumerate() {
         let imports = runtime_imports(&used);
