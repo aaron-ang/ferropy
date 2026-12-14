@@ -69,7 +69,7 @@ struct BuildArgs {
     /// Build with Cargo's dev profile instead of release
     #[arg(long)]
     debug: bool,
-    /// Build a Rust library crate in .ferropy/<name>.lib/ that Rust code calls as Python imports the module
+    /// Build a Rust library crate in .ferropy/<name>.lib/ instead of a program
     ///
     /// A Cargo workspace that depends on the crate must list the .ferropy
     /// directory in workspace.exclude, because the crate is its own workspace.
@@ -131,7 +131,6 @@ impl Input {
 
 fn main() -> Result<ExitCode> {
     let cli = Cli::parse();
-    // The binary to run once the build succeeds, if any.
     let result = match cli.command.unwrap_or(Mode::Build(cli.build)) {
         Mode::Check(args) => {
             let program = Program::resolve(&args.input.path()?, kind(args.lib))?;

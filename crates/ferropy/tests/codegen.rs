@@ -27,7 +27,7 @@ use tempfile::TempDir;
 // first one also provides the source snapshot.
 const PYTHONS: [&str; 5] = ["3.12", "3.11", "3.13", "3.14", "3.15"];
 
-// A program's modules by path. The first one is the entry file.
+// A program's modules by path, entry file first.
 type Files<'a> = [(&'a str, &'a str)];
 
 // FERROPY_OPTIMIZED=1 builds generated programs and the runtime with
@@ -66,7 +66,7 @@ fn check(dir: &Path, files: &Files, python: &str) -> Output {
         .unwrap()
 }
 
-// Check a program that must be rejected. A rejected program writes nothing.
+// A rejected program writes nothing.
 fn check_rejected(files: &Files, python: &str) -> Output {
     let dir = support::tempdir();
     let output = check(dir.path(), files, python);
@@ -122,8 +122,8 @@ fn runtime_args() -> &'static [String] {
                 .filter_map(Value::as_str)
                 .filter(|f| Path::new(f).extension().is_some_and(|ext| ext == "rlib"))
             {
-                // A crate that links a compiled library finds the runtime,
-                // like every other dependency, by searching these directories.
+                // A crate linking a compiled library finds the runtime through
+                // `-L`, not `--extern`.
                 if message["target"]["name"] == "ferropy_runtime" {
                     args.push(format!("--extern=ferropy_runtime={file}"));
                 }
@@ -195,7 +195,6 @@ fn execute_with(
     (rust, python, native)
 }
 
-// The file name of the binary `name` on this platform.
 fn binary(name: &str) -> String {
     format!("{name}{}", env::consts::EXE_SUFFIX)
 }
@@ -210,7 +209,6 @@ fn text_mode(expected: &str) -> String {
     }
 }
 
-// Run `script` with CPython `version`.
 fn cpython(version: &str, script: &Path) -> Output {
     cpython_command(version, script)
         .output()
@@ -330,7 +328,6 @@ fn compare_outputs(snapshot: &str, files: &Files, outputs: &[(&str, &str)]) {
     insta::assert_snapshot!(snapshot, translation);
 }
 
-// Return the concise report for a program that ferropy rejects.
 fn reject_program(files: &Files) -> String {
     let output = check_rejected(files, PYTHONS[0]);
     let error = String::from_utf8(output.stderr).unwrap();

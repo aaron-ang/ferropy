@@ -13,8 +13,8 @@ pub(super) fn write(dir: &Path, name: &str, code: &str, runtime: &Path, kind: Cr
     let src = dir.join("src");
     fs::create_dir_all(&src)
         .with_context(|| format!("cannot create the build directory {}", dir.display()))?;
-    // Keep the build directories out of version control, as `.ruff_cache` does.
-    // Users may edit it, so it is written only once.
+    // Keep build directories out of version control, as `.ruff_cache` does.
+    // Users may edit the file, so it is written only once.
     if let Some(root) = dir.parent() {
         let ignore = root.join(".gitignore");
         if !ignore.exists() {
@@ -78,14 +78,11 @@ panic = \"abort\"
     ))
 }
 
-// Rust projects name a library by its crate name, so it is the module's name
-// as far as Cargo allows. A module name is a Python identifier, so only
-// characters outside ASCII, Rust keywords and the standard crates' names
-// need changing. Cargo builds a dependency in its own directory under the
-// target, so libraries with the same name do not clash. A dependency's
-// profile is ignored, so the manifest sets none, and the program that links
-// the library chooses the global allocator. The runtime path points into
-// ferropy's target directory, which must stay in place.
+// The crate is named after the module, with non-ASCII characters, Rust
+// keywords and standard crate names changed. Cargo ignores a dependency's
+// profile, so the manifest sets none, and the linking program chooses the
+// global allocator. The runtime path points into ferropy's target directory,
+// which must stay in place.
 fn library_manifest(name: &str, runtime: &Path) -> Result<String> {
     let mut crate_name: String = name
         .chars()

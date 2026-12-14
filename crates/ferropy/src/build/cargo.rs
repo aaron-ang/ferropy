@@ -12,8 +12,8 @@ use serde_json::Value;
 
 use super::Profile;
 
-/// Build the package in `dir` into `target` and return the executable Cargo
-/// reports, if it builds one.
+/// Build the package in `dir` into `target` and return its executable, if
+/// any.
 pub(super) fn build(dir: &Path, target: &Path, profile: Profile) -> Result<Option<PathBuf>> {
     let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     cargo

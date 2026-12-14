@@ -1,5 +1,4 @@
-//! Library output: Rust code calls a module's functions as Python code that
-//! imports the module does.
+//! Library output, compared with importing the module in Python.
 
 use std::{fs, path::Path, process::Command};
 
@@ -81,7 +80,6 @@ const RUST_CALLER: &str = indoc! {r#"
     }
 "#};
 
-// Check `libt.py` as a library for `python` and return its crate root.
 fn emit_library(dir: &Path, python: &str) -> String {
     fs::write(dir.join("state.py"), STATE).unwrap();
     fs::write(dir.join("libt.py"), MODULE).unwrap();
@@ -96,8 +94,6 @@ fn emit_library(dir: &Path, python: &str) -> String {
     fs::read_to_string(dir.join(".ferropy/libt.lib/src/lib.rs")).unwrap()
 }
 
-// Compile the library and a Rust program that calls it, and return the
-// program's output.
 fn call_library(dir: &Path, rust: &str) -> String {
     let library = dir.join("lib.rs");
     let rlib = dir.join("liblibt.rlib");
@@ -120,9 +116,9 @@ fn call_library(dir: &Path, rust: &str) -> String {
     run(&mut Command::new(program))
 }
 
-// The library runs its module's code once, as `import libt` does, under the
-// module's own name, and again after the code raised. A Rust keyword names a
-// function with a raw identifier, and names starting with `_` stay private.
+// The module's code runs once under its own name, and again after it raised.
+// Keywords become raw identifiers, clashing parameters gain `_`, and `_` names
+// stay private.
 #[test]
 fn library_calls_match_importing_the_module() {
     let mut snapshot = None;
@@ -169,8 +165,8 @@ fn library_rejections() {
     assert!(error.contains("a library is one module"), "{error}");
 }
 
-// `build --lib` builds the crate with Cargo and prints its directory, which a
-// Rust project depends on by path. A library has no binary to name.
+// A Rust project depends on the printed directory by path. A library has no
+// binary, so `-o` does not apply.
 #[test]
 fn build_library_command() {
     let dir = support::test_dir();

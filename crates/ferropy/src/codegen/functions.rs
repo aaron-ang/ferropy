@@ -117,9 +117,8 @@ impl Emitter<'_, '_> {
             .iter_non_variadic_params()
             .map(|p| self.locals[p.name().as_str()].declaration())
             .collect::<Vec<_>>();
-        // Other modules call a module's functions, and a library's root
-        // calls its entry module's. A program's entry module is never
-        // imported.
+        // Other modules call a module's functions, and a library's root calls
+        // its entry module's.
         let visibility =
             (self.module != 0 || self.shared.kind == Crate::Library).then(|| quote!(pub(crate)));
         let locals = self.finish_scope(sig.params.len());

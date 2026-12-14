@@ -53,9 +53,8 @@ impl Module {
         key.with(|module| module.0.set(State::Done));
     }
 
-    /// Mark the initializer as not started after it raised. Python removes
-    /// a module whose code raised from `sys.modules`, so the next import runs
-    /// its code again.
+    /// Mark the initializer as not started after it raised. Python drops
+    /// such a module from `sys.modules`, so the next import runs it again.
     pub fn fail(key: &'static LocalKey<Self>) {
         key.with(|module| module.0.set(State::New));
     }
@@ -149,9 +148,9 @@ fn shadowing(message: &str, quoted_origin: &str) -> RuntimeError {
 
 /// The thread that owns a library's module state.
 ///
-/// Module state is thread-local, so a second thread would run every module's
-/// code again with names of its own, which Python never does. A library
-/// therefore serves only the first thread that calls it.
+/// Module state is thread-local, so a second thread would rerun every
+/// module's code with its own names, which Python never does. A library
+/// serves only the first thread that calls it.
 #[derive(Debug, Default)]
 pub struct Owner(OnceLock<ThreadId>);
 
@@ -162,7 +161,7 @@ impl Owner {
         Self(OnceLock::new())
     }
 
-    /// Claim the library for the calling thread if no thread has called it.
+    /// Claim the library for the calling thread if no thread has yet.
     ///
     /// # Errors
     ///
