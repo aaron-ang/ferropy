@@ -10,7 +10,6 @@ print(items)
 
 ```rust
 use ferropy_runtime::{self as rt, PyInt, PyList, Value};
-
 fn run() -> rt::Result<()> {
     let v0: PyList;
     v0 = PyList::new(vec![Value::from(PyInt::from(1i64))]);
@@ -18,7 +17,6 @@ fn run() -> rt::Result<()> {
     rt::println!("{}", v0.to_str()?);
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");

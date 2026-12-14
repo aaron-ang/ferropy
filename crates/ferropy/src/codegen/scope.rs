@@ -1,12 +1,16 @@
 //! Assign stable slots and emit declarations for Python function locals.
 
-use std::fmt::Write as _;
-
 use anyhow::Result;
+use proc_macro2::{Ident, TokenStream};
+use quote::{format_ident, quote};
 use ruff_python_ast::ExprName;
 use ruff_text_size::{Ranged, TextRange};
 
-use super::{Emitter, Unsupported, expr, stmt};
+use super::{
+    Emitter, Unsupported,
+    expr::{self, Typed},
+    stmt,
+};
 use crate::analysis;
 use crate::rust_type::RustType;
 
@@ -30,9 +34,14 @@ pub(super) struct Local {
 }
 
 impl Local {
-    pub(super) fn declaration(&self) -> String {
-        let qualifier = if self.mutable { "mut " } else { "" };
-        format!("{qualifier}v{}: {}", self.slot, self.ty)
+    fn id(&self) -> Ident {
+        format_ident!("v{}", self.slot)
+    }
+
+    pub(super) fn declaration(&self) -> TokenStream {
+        let qualifier = self.mutable.then(|| quote!(mut));
+        let (id, ty) = (self.id(), self.ty);
+        quote!(#qualifier #id: #ty)
     }
 }
 
@@ -52,10 +61,12 @@ fn holds(storage: RustType, narrowed: RustType) -> bool {
 impl Emitter<'_, '_> {
     // A local's storage joins every type stored in it and every type it is
     // read at. Widening it changes code already emitted, so the scope emits
-    // again. Each retry widens at least one local up a finite lattice, and
-    // no Python code runs during emission.
-    pub(super) fn scope(&mut self, emit: impl Fn(&mut Self) -> Result<()>) -> Result<()> {
-        let start = self.output.len();
+    // its item again. Each retry widens at least one local up a finite
+    // lattice, and no Python code runs during emission.
+    pub(super) fn scope(
+        &mut self,
+        emit: impl Fn(&mut Self) -> Result<TokenStream>,
+    ) -> Result<TokenStream> {
         let rejected = self.rejected.len();
         self.widened.clear();
         loop {
@@ -63,11 +74,10 @@ impl Emitter<'_, '_> {
             // Each pass checks the whole scope again.
             self.rejected.truncate(rejected);
             self.poisoned.clear();
-            emit(self)?;
+            let item = emit(self)?;
             if !self.retry {
-                return Ok(());
+                return Ok(item);
             }
-            self.output.truncate(start);
         }
     }
 
@@ -87,18 +97,19 @@ impl Emitter<'_, '_> {
 
     // Return a bound local's storage, ignoring narrowing. A runtime test
     // reads the stored value directly.
-    pub(super) fn stored(&self, name: &ExprName) -> Option<(String, RustType)> {
+    pub(super) fn stored(&self, name: &ExprName) -> Option<Typed> {
         let key = name.id.as_str();
         let local = self
             .locals
             .get(key)
             .filter(|_| self.bound.contains(key) && !self.poisoned.contains(key))?;
-        Some((format!("v{}", local.slot), local.ty))
+        let id = local.id();
+        Some((quote!(#id), local.ty))
     }
 
     // Read a local at the type ty narrows it to. A borrowed read returns the
     // local itself when no conversion is needed, so the caller must not move it.
-    pub(super) fn read(&mut self, name: &ExprName, owned: bool) -> Result<(String, RustType)> {
+    pub(super) fn read(&mut self, name: &ExprName, owned: bool) -> Result<Typed> {
         let key = name.id.as_str();
         if analysis::implicit(&self.model, name) {
             return self.module_attribute(name);
@@ -121,7 +132,7 @@ impl Emitter<'_, '_> {
         // rejected. Go on with ty's type to report the statement's other
         // rejections, which never produce output.
         if self.poisoned.contains(key) {
-            return Ok(("unreachable!()".to_owned(), narrowed));
+            return Ok((quote!(unreachable!()), narrowed));
         }
         if !function && self.is_global(key) {
             return Ok(self.read_global(self.module, key, narrowed, Access::Name));
@@ -132,26 +143,26 @@ impl Emitter<'_, '_> {
         } else {
             self.widen(key, name.range(), narrowed)?
         };
-        let id = format!("v{}", self.locals[key].slot);
+        let id = self.locals[key].id();
         let place = if owned && !storage.is_copy() {
-            format!("{id}.clone()")
+            quote!(#id.clone())
         } else {
-            id.clone()
+            quote!(#id)
         };
         Ok(match storage {
             // ty proves a narrowed local holds a value, because calls cannot
             // rebind a function's locals.
-            RustType::Optional(_) if narrowed == RustType::None => ("()".into(), RustType::None),
+            RustType::Optional(_) if narrowed == RustType::None => (quote!(()), RustType::None),
             RustType::Optional(inner) if !matches!(narrowed, RustType::Optional(_)) => {
                 let value = if inner.is_copy() {
-                    format!("{id}.unwrap()")
+                    quote!(#id.unwrap())
                 } else {
-                    format!("{id}.clone().unwrap()")
+                    quote!(#id.clone().unwrap())
                 };
                 (value, *inner)
             }
             RustType::Value if narrowed != RustType::Value => {
-                expr::unbox(&format!("{id}.clone()"), narrowed)
+                expr::unbox(quote!(#id.clone()), narrowed)
             }
             // A tagged number stays tagged when ty narrows it.
             _ => (place, storage),
@@ -175,7 +186,7 @@ impl Emitter<'_, '_> {
 
     // Read a module attribute that Python sets before the module's code runs.
     // Only `__name__` has a value that does not depend on how Python runs.
-    fn module_attribute(&self, name: &ExprName) -> Result<(String, RustType)> {
+    fn module_attribute(&self, name: &ExprName) -> Result<Typed> {
         if name.id.as_str() != "__name__" {
             return Err(Unsupported::error(
                 name,
@@ -185,7 +196,7 @@ impl Emitter<'_, '_> {
             ));
         }
         let module = &self.program.modules[self.module].name;
-        Ok((format!("String::from({module:?})"), RustType::String))
+        Ok((quote!(String::from(#module)), RustType::String))
     }
 
     // Report whether a module-level name of this module is kept as module
@@ -202,7 +213,7 @@ impl Emitter<'_, '_> {
 
     // Return the path and storage of a module-level name kept as state,
     // creating it with storage for `ty` on first use.
-    fn global(&mut self, module: usize, name: &str, ty: RustType) -> (String, RustType) {
+    fn global(&mut self, module: usize, name: &str, ty: RustType) -> Typed {
         let shared = &mut *self.shared;
         let (slot, storage) = *shared
             .globals
@@ -212,10 +223,12 @@ impl Emitter<'_, '_> {
                 *slots += 1;
                 (*slots - 1, ty)
             });
+        let id = format_ident!("G{slot}");
         let path = if module == self.module {
-            format!("G{slot}")
+            quote!(#id)
         } else {
-            format!("crate::m{module}::G{slot}")
+            let module = format_ident!("m{module}");
+            quote!(crate::#module::#id)
         };
         (path, storage)
     }
@@ -245,7 +258,7 @@ impl Emitter<'_, '_> {
         name: &str,
         narrowed: RustType,
         access: Access,
-    ) -> (String, RustType) {
+    ) -> Typed {
         let (path, storage) = self.global(module, name, narrowed);
         let storage = if holds(storage, narrowed) {
             storage
@@ -254,18 +267,18 @@ impl Emitter<'_, '_> {
         };
         let owner = &self.program.modules[module].name;
         let load = match access {
-            Access::Name => format!("rt::Global::name(&{path}, {name:?})?"),
-            Access::Attribute => format!("rt::Global::attribute(&{path}, {owner:?}, {name:?})?"),
-            Access::Import => format!("rt::Global::import(&{path}, {owner:?}, {name:?})?"),
+            Access::Name => quote!(rt::Global::name(&#path, #name)?),
+            Access::Attribute => quote!(rt::Global::attribute(&#path, #owner, #name)?),
+            Access::Import => quote!(rt::Global::import(&#path, #owner, #name)?),
         };
         match storage {
             RustType::Optional(_) if narrowed == RustType::None => {
-                (expr::discard(&load, "()"), RustType::None)
+                (expr::discard(&load, quote!(())), RustType::None)
             }
             RustType::Optional(inner) if !matches!(narrowed, RustType::Optional(_)) => {
-                (format!("{load}.unwrap()"), *inner)
+                (quote!(#load.unwrap()), *inner)
             }
-            RustType::Value if narrowed != RustType::Value => expr::unbox(&load, narrowed),
+            RustType::Value if narrowed != RustType::Value => expr::unbox(load, narrowed),
             _ => (load, storage),
         }
     }
@@ -291,7 +304,12 @@ impl Emitter<'_, '_> {
         Ok(joined)
     }
 
-    pub(super) fn assign(&mut self, name: &ExprName, value: &str, ty: RustType) -> Result<()> {
+    pub(super) fn assign(
+        &mut self,
+        name: &ExprName,
+        value: TokenStream,
+        ty: RustType,
+    ) -> Result<()> {
         self.bind(name.id.as_str(), name.range(), value, ty)
     }
 
@@ -300,20 +318,18 @@ impl Emitter<'_, '_> {
         &mut self,
         key: &str,
         node: TextRange,
-        value: &str,
+        value: TokenStream,
         ty: RustType,
     ) -> Result<()> {
         if self.returns.is_none() && self.is_global(key) {
             let (path, _) = self.global(self.module, key, ty);
             let storage = self.widen_global(self.module, key, ty);
-            let value = expr::convert((value.to_owned(), ty), storage)
-                .expect("storage holds every assigned type");
+            let value =
+                expr::convert((value, ty), storage).expect("storage holds every assigned type");
             self.bound.insert(key.to_owned());
             self.poisoned.remove(key);
-            self.line(&format!(
-                "rt::Global::store(&{path}, {});",
-                stmt::ungroup(&value)
-            ));
+            let value = stmt::ungroup(value);
+            self.push(quote!(rt::Global::store(&#path, #value);));
             return Ok(());
         }
         let slot = self.locals.len();
@@ -326,30 +342,31 @@ impl Emitter<'_, '_> {
             parameter: false,
         });
         let storage = self.widen(key, node, ty)?;
-        let value = expr::convert((value.to_owned(), ty), storage)
-            .expect("storage holds every assigned type");
+        let value = expr::convert((value, ty), storage).expect("storage holds every assigned type");
         let local = self.locals.get_mut(key).expect("local exists");
         local.mutable |= self.loop_depth > 0 || reassigned;
-        let slot = local.slot;
+        let id = local.id();
         self.bound.insert(key.to_owned());
         self.poisoned.remove(key);
-        self.line(&format!("v{slot} = {};", stmt::ungroup(&value)));
+        let value = stmt::ungroup(value);
+        self.push(quote!(#id = #value;));
         Ok(())
     }
-    // Python locals belong to the whole function, even when first assigned in a branch.
-    pub(super) fn finish_scope(&mut self, start: usize, header: &str, parameters: usize) {
-        let body = self.output.split_off(start);
-        self.line(header);
+
+    // Declare the scope's locals, other than its parameters, and forget them.
+    // Python locals belong to the whole function, even when first assigned in
+    // a branch, so the declarations open the function's body.
+    pub(super) fn finish_scope(&mut self, parameters: usize) -> TokenStream {
         let mut locals = self.locals.values().collect::<Vec<_>>();
         locals.sort_by_key(|local| local.slot);
-        for local in locals.into_iter().skip(parameters) {
-            writeln!(self.output, "    let {};", local.declaration())
-                .expect("writing to a String cannot fail");
-        }
-        self.output.push_str(&body);
-        self.line("}");
+        let declarations = locals
+            .into_iter()
+            .skip(parameters)
+            .map(Local::declaration)
+            .collect::<Vec<_>>();
         self.locals.clear();
         self.bound.clear();
         self.poisoned.clear();
+        quote!(#(let #declarations;)*)
     }
 }

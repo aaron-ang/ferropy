@@ -19,9 +19,7 @@ print(abs(4))
 
 ```rust
 use ferropy_runtime::{self as rt, Op, PyInt, PyNumber};
-
 const PYTHON: rt::Python = rt::Python::V3_12;
-
 fn f0(v0: String) -> rt::Result<PyNumber> {
     return Ok(PyNumber::from(PyInt::from(7i64)));
 }
@@ -41,7 +39,6 @@ fn run() -> rt::Result<()> {
     rt::println!("{}", f3(PyNumber::from(PyInt::from(4i64)))?.to_str()?);
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");

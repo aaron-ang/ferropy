@@ -10,7 +10,6 @@ print(1)
 
 ```rust
 use ferropy_runtime::{self as rt, PyInt, PyNumber};
-
 fn f0(v0: PyNumber) -> rt::Result<PyNumber> {
     return Ok(v0.clone());
 }
@@ -18,7 +17,6 @@ fn run() -> rt::Result<()> {
     f0(PyNumber::from(PyInt::from(1i64)))?;
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");

@@ -49,9 +49,7 @@ print(n)
 
 ```rust
 use ferropy_runtime::{self as rt, Op, PyDict, PyInt, PyList, PyNumber, Value};
-
 const PYTHON: rt::Python = rt::Python::V3_12;
-
 fn f0(v0: PyList, v1: PyNumber) -> rt::Result<Option<PyNumber>> {
     let mut v2: PyInt;
     for item in rt::range(PyInt::from(0), v0.length(), 1) {
@@ -76,37 +74,89 @@ fn run() -> rt::Result<()> {
     let v4: PyList;
     let mut v5: Option<PyNumber>;
     let mut v6: Option<PyInt>;
-    v0 = f0(PyList::new(vec![Value::from(PyInt::from(4i64)), Value::from(PyInt::from(5i64)), Value::from(PyInt::from(6i64))]), PyNumber::from(PyInt::from(5i64)))?;
+    v0 = f0(
+        PyList::new(
+            vec![
+                Value::from(PyInt::from(4i64)),
+                Value::from(PyInt::from(5i64)),
+                Value::from(PyInt::from(6i64)),
+            ],
+        ),
+        PyNumber::from(PyInt::from(5i64)),
+    )?;
     {
-        let p1 = f0(PyList::new(vec![Value::from(PyInt::from(1i64))]), PyNumber::from(PyInt::from(9i64)))?;
+        let p1 = f0(
+            PyList::new(vec![Value::from(PyInt::from(1i64))]),
+            PyNumber::from(PyInt::from(9i64)),
+        )?;
         let p2 = f1(PyList::new(vec![]))?;
         let p3 = f1(PyList::new(vec![Value::from(String::from("a"))]))?;
-        rt::println!("{} {} {} {}", Value::from(v0.clone()).to_str()?, Value::from(p1).to_str()?, Value::from(p2).to_str()?, Value::from(p3).to_str()?);
+        rt::println!(
+            "{} {} {} {}",
+            Value::from(v0.clone()).to_str()?,
+            Value::from(p1).to_str()?,
+            Value::from(p2).to_str()?,
+            Value::from(p3).to_str()?,
+        );
     }
     if !v0.is_none() {
-        rt::println!("{}", v0.clone().unwrap().binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?.to_str()?);
+        rt::println!(
+            "{}",
+            v0
+                .clone()
+                .unwrap()
+                .binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?
+                .to_str()?,
+        );
     }
     if Value::from(v0.clone()).truth() {
         rt::println!("{} {}", String::from("truthy"), v0.clone().unwrap().to_str()?);
     }
-    v1 = f0(PyList::new(vec![Value::from(PyInt::from(0i64))]), PyNumber::from(PyInt::from(0i64)))?;
+    v1 = f0(
+        PyList::new(vec![Value::from(PyInt::from(0i64))]),
+        PyNumber::from(PyInt::from(0i64)),
+    )?;
     if !Value::from(v1.clone()).truth() {
         {
             let p2 = v1.is_none();
             let p3 = Value::from(v1.clone()).equals(&Value::from(PyInt::from(0i64)))?;
             let p4 = !Value::from(v1.clone()).equals(&Value::None)?;
-            rt::println!("{} {} {} {} {}", String::from("falsy"), Value::from(v1.clone()).to_str()?, PyNumber::from(p2), PyNumber::from(p3), PyNumber::from(p4));
+            rt::println!(
+                "{} {} {} {} {}",
+                String::from("falsy"),
+                Value::from(v1.clone()).to_str()?,
+                PyNumber::from(p2),
+                PyNumber::from(p3),
+                PyNumber::from(p4),
+            );
         }
     }
-    v2 = PyDict::from_pairs(vec![(Value::from(String::from("a")), Value::from(PyInt::from(1i64)))])?;
-    v3 = v2.get_or(Value::from(String::from("a")), Value::None)?.optional(Value::number)?;
+    v2 = PyDict::from_pairs(
+        vec![(Value::from(String::from("a")), Value::from(PyInt::from(1i64)))],
+    )?;
+    v3 = v2
+        .get_or(Value::from(String::from("a")), Value::None)?
+        .optional(Value::number)?;
     {
-        let p1 = v2.get_or(Value::from(String::from("b")), Value::None)?.optional(Value::number)?;
+        let p1 = v2
+            .get_or(Value::from(String::from("b")), Value::None)?
+            .optional(Value::number)?;
         let p2 = Value::from(v3.clone()).equals(&Value::from(PyInt::from(1i64)))?;
-        let p3 = v2.get_or(Value::from(String::from("b")), Value::None)?.optional(Value::number)?.is_none();
-        rt::println!("{} {} {} {}", Value::from(v3.clone()).to_str()?, Value::from(p1).to_str()?, PyNumber::from(p2), PyNumber::from(p3));
+        let p3 = v2
+            .get_or(Value::from(String::from("b")), Value::None)?
+            .optional(Value::number)?
+            .is_none();
+        rt::println!(
+            "{} {} {} {}",
+            Value::from(v3.clone()).to_str()?,
+            Value::from(p1).to_str()?,
+            PyNumber::from(p2),
+            PyNumber::from(p3),
+        );
     }
-    v4 = PyList::new(vec![Value::from(PyInt::from(1i64)), Value::None, Value::from(true)]);
+    v4 = PyList::new(
+        vec![Value::from(PyInt::from(1i64)), Value::None, Value::from(true)],
+    );
     for item in v4.clone() {
         v5 = item.optional(Value::number)?;
         if !v5.is_none() {
@@ -122,7 +172,14 @@ fn run() -> rt::Result<()> {
         }
     }
     if !v4.get(&PyInt::from(0i64))?.optional(Value::number)?.is_none() {
-        rt::println!("{}", v4.get(&PyInt::from(0i64))?.number()?.binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?.to_str()?);
+        rt::println!(
+            "{}",
+            v4
+                .get(&PyInt::from(0i64))?
+                .number()?
+                .binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?
+                .to_str()?,
+        );
     }
     v6 = None;
     while v6.is_none() || (v6.clone().unwrap() < PyInt::from(3i64)) {
@@ -135,7 +192,6 @@ fn run() -> rt::Result<()> {
     rt::println!("{}", v6.clone().unwrap().to_str()?);
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");

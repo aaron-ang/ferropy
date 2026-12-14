@@ -22,9 +22,7 @@ for e, f in ['ab', 'cd']:
 
 ```rust
 use ferropy_runtime::{self as rt, Op, PyInt, PyList, PyNumber, PyTuple, Value};
-
 const PYTHON: rt::Python = rt::Python::V3_12;
-
 fn f0(v0: PyTuple) -> rt::Result<PyTuple> {
     let v1: PyNumber;
     let v2: String;
@@ -45,14 +43,26 @@ fn run() -> rt::Result<()> {
     let mut v6: PyNumber;
     let mut v7: String;
     let mut v8: String;
-    v0 = f0(PyTuple::new(vec![Value::from(PyInt::from(1i64)), Value::from(String::from("one"))]))?;
+    v0 = f0(
+        PyTuple::new(
+            vec![Value::from(PyInt::from(1i64)), Value::from(String::from("one"))],
+        ),
+    )?;
     {
         let p1 = v0.get(&PyInt::from(0i64))?.string()?;
         let p2 = v0.get(&PyInt::from(-1i64))?.number()?;
         let p3 = v0.length();
         let p4 = PyTuple::new(vec![Value::from(PyInt::from(1i64))]);
         let p5 = PyTuple::new(vec![]);
-        rt::println!("{} {} {} {} {} {}", v0.to_str()?, p1, p2.to_str()?, p3.to_str()?, p4.to_str()?, p5.to_str()?);
+        rt::println!(
+            "{} {} {} {} {} {}",
+            v0.to_str()?,
+            p1,
+            p2.to_str()?,
+            p3.to_str()?,
+            p4.to_str()?,
+            p5.to_str()?,
+        );
     }
     {
         let t0 = PyInt::from(1i64);
@@ -67,19 +77,42 @@ fn run() -> rt::Result<()> {
         v2 = t1;
     }
     rt::println!("{} {}", v1.to_str()?, v2.to_str()?);
-    for item in PyList::new(vec![Value::from(PyTuple::new(vec![Value::from(PyInt::from(1i64)), Value::from(String::from("p"))])), Value::from(PyTuple::new(vec![Value::from(PyInt::from(2i64)), Value::from(String::from("q"))]))]) {
+    for item in PyList::new(
+        vec![
+            Value::from(
+                PyTuple::new(
+                    vec![Value::from(PyInt::from(1i64)), Value::from(String::from("p"))],
+                ),
+            ),
+            Value::from(
+                PyTuple::new(
+                    vec![Value::from(PyInt::from(2i64)), Value::from(String::from("q"))],
+                ),
+            ),
+        ],
+    ) {
         let [t0, t1] = item.unpack(PYTHON)?;
         v3 = t0.number()?;
         v4 = t1.string()?;
         rt::println!("{} {}", v3.to_str()?, v4);
     }
-    for item in PyList::new(vec![Value::from(PyList::new(vec![Value::from(PyInt::from(3i64)), Value::from(PyInt::from(4i64))]))]) {
+    for item in PyList::new(
+        vec![
+            Value::from(
+                PyList::new(
+                    vec![Value::from(PyInt::from(3i64)), Value::from(PyInt::from(4i64))],
+                ),
+            ),
+        ],
+    ) {
         let [t0, t1] = item.unpack(PYTHON)?;
         v5 = t0.number()?;
         v6 = t1.number()?;
         rt::println!("{}", v5.clone().binary(Op::Add, v6.clone(), PYTHON)?.to_str()?);
     }
-    for item in PyList::new(vec![Value::from(String::from("ab")), Value::from(String::from("cd"))]) {
+    for item in PyList::new(
+        vec![Value::from(String::from("ab")), Value::from(String::from("cd"))],
+    ) {
         let [t0, t1] = item.unpack(PYTHON)?;
         v7 = t0.string()?;
         v8 = t1.string()?;
@@ -87,7 +120,6 @@ fn run() -> rt::Result<()> {
     }
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");

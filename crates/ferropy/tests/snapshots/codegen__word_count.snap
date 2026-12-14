@@ -19,9 +19,7 @@ print(len(counts))
 
 ```rust
 use ferropy_runtime::{self as rt, Op, PyDict, PyInt, PyNumber, Value};
-
 const PYTHON: rt::Python = rt::Python::V3_12;
-
 fn f0(v0: String) -> rt::Result<PyDict> {
     let v1: PyDict;
     let mut v2: String;
@@ -29,7 +27,12 @@ fn f0(v0: String) -> rt::Result<PyDict> {
     for item in rt::strings::split(&v0, None)? {
         v2 = item.string()?;
         {
-            let value = Value::from(v1.get_or(Value::from(v2.clone()), Value::from(PyInt::from(0i64)))?.number()?.binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?);
+            let value = Value::from(
+                v1
+                    .get_or(Value::from(v2.clone()), Value::from(PyInt::from(0i64)))?
+                    .number()?
+                    .binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?,
+            );
             v1.set(Value::from(v2.clone()), value)?;
         }
     }
@@ -51,7 +54,6 @@ fn run() -> rt::Result<()> {
     rt::println!("{}", v0.length().to_str()?);
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");

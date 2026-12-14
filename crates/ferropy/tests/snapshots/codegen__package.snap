@@ -40,9 +40,7 @@ def add(a: int, b: int) -> int:
 
 ```rust
 use ferropy_runtime::{self as rt, PyInt, PyNumber};
-
 const PYTHON: rt::Python = rt::Python::V3_12;
-
 fn run() -> rt::Result<()> {
     crate::m1::run()?;
     crate::m2::run()?;
@@ -53,23 +51,25 @@ fn run() -> rt::Result<()> {
         let p2 = crate::m2::f0(PyNumber::from(PyInt::from(5i64)))?;
         rt::println!("{} {} {}", p0.to_str()?, p1.to_str()?, p2.to_str()?);
     }
-    rt::println!("{}", rt::Global::attribute(&crate::m2::G0, "pkg.core", "STEP")?.to_str()?);
+    rt::println!(
+        "{}",
+        rt::Global::attribute(&crate::m2::G0, "pkg.core", "STEP")?.to_str()?,
+    );
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");
         std::process::exit(1);
     }
 }
-
-// `pkg`
+/// `pkg`
 mod m1 {
     use ferropy_runtime::{self as rt};
-
     pub(crate) fn run() -> rt::Result<()> {
-        thread_local! { static MODULE: rt::Module = const { rt::Module::new() }; }
+        thread_local! {
+            static MODULE: rt::Module = const { rt::Module::new() };
+        }
         if !rt::Module::start(&MODULE) {
             return Ok(());
         }
@@ -78,42 +78,47 @@ mod m1 {
         Ok(())
     }
 }
-
-// `pkg.core`
+/// `pkg.core`
 mod m2 {
     use ferropy_runtime::{self as rt, PyInt, PyNumber};
-
     thread_local! {
-        pub(crate) static G0: rt::Global<PyNumber> = const { rt::Global::new() }; // STEP
+        /// STEP
+        pub(crate) static G0: rt::Global<PyNumber> = const { rt::Global::new() };
     }
-
     pub(crate) fn f0(v0: PyNumber) -> rt::Result<PyNumber> {
         return Ok(crate::m3::f0(v0.clone(), v0.clone())?);
     }
     pub(crate) fn run() -> rt::Result<()> {
-        thread_local! { static MODULE: rt::Module = const { rt::Module::new() }; }
+        thread_local! {
+            static MODULE: rt::Module = const { rt::Module::new() };
+        }
         if !rt::Module::start(&MODULE) {
             return Ok(());
         }
         crate::m1::run()?;
         crate::m3::run()?;
-        rt::Global::store(&G0, crate::m3::f0(PyNumber::from(PyInt::from(1i64)), PyNumber::from(PyInt::from(1i64)))?);
+        rt::Global::store(
+            &G0,
+            crate::m3::f0(
+                PyNumber::from(PyInt::from(1i64)),
+                PyNumber::from(PyInt::from(1i64)),
+            )?,
+        );
         rt::println!("{} {}", String::from("core"), String::from("pkg.core"));
         Ok(())
     }
 }
-
-// `pkg.helpers`
+/// `pkg.helpers`
 mod m3 {
     use ferropy_runtime::{self as rt, Op, PyNumber};
-
     use crate::PYTHON;
-
     pub(crate) fn f0(v0: PyNumber, v1: PyNumber) -> rt::Result<PyNumber> {
         return Ok(v0.clone().binary(Op::Add, v1.clone(), PYTHON)?);
     }
     pub(crate) fn run() -> rt::Result<()> {
-        thread_local! { static MODULE: rt::Module = const { rt::Module::new() }; }
+        thread_local! {
+            static MODULE: rt::Module = const { rt::Module::new() };
+        }
         if !rt::Module::start(&MODULE) {
             return Ok(());
         }

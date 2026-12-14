@@ -21,9 +21,7 @@ print(scale(), scale(2), scale(1, 1j))
 
 ```rust
 use ferropy_runtime::{self as rt, Complex64, Op, PyInt, PyNumber};
-
 const PYTHON: rt::Python = rt::Python::V3_12;
-
 fn f0(mut v0: Option<String>, v1: PyNumber, v2: bool) -> rt::Result<String> {
     if v0.is_none() {
         v0 = Some(String::from("world"));
@@ -39,20 +37,32 @@ fn f1(v0: PyNumber, v1: PyNumber) -> rt::Result<PyNumber> {
 fn run() -> rt::Result<()> {
     {
         let p0 = f0(None, PyNumber::from(PyInt::from(2i64)), false)?;
-        let p1 = f0(Some(String::from("ann")), PyNumber::from(PyInt::from(2i64)), false)?;
+        let p1 = f0(
+            Some(String::from("ann")),
+            PyNumber::from(PyInt::from(2i64)),
+            false,
+        )?;
         let p2 = f0(Some(String::from("bo")), PyNumber::from(PyInt::from(3i64)), false)?;
         let p3 = f0(None, PyNumber::from(PyInt::from(1i64)), true)?;
         rt::println!("{} {} {} {}", p0, p1, p2, p3);
     }
     {
-        let p0 = f1(PyNumber::from(-1.5f64), PyNumber::from(Complex64::new(0.0f64, 2.0f64)))?;
-        let p1 = f1(PyNumber::from(PyInt::from(2i64)), PyNumber::from(Complex64::new(0.0f64, 2.0f64)))?;
-        let p2 = f1(PyNumber::from(PyInt::from(1i64)), PyNumber::from(Complex64::new(0.0f64, 1.0f64)))?;
+        let p0 = f1(
+            PyNumber::from(-1.5f64),
+            PyNumber::from(Complex64::new(0.0f64, 2.0f64)),
+        )?;
+        let p1 = f1(
+            PyNumber::from(PyInt::from(2i64)),
+            PyNumber::from(Complex64::new(0.0f64, 2.0f64)),
+        )?;
+        let p2 = f1(
+            PyNumber::from(PyInt::from(1i64)),
+            PyNumber::from(Complex64::new(0.0f64, 1.0f64)),
+        )?;
         rt::println!("{} {} {}", p0.to_str()?, p1.to_str()?, p2.to_str()?);
     }
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");

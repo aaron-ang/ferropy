@@ -26,12 +26,12 @@ print(ITEMS)
 
 ```rust
 use ferropy_runtime::{self as rt, PyInt, PyList, PyNumber, Value};
-
 thread_local! {
-    static G0: rt::Global<Option<PyInt>> = const { rt::Global::new() }; // LIMIT
-    static G1: rt::Global<PyList> = const { rt::Global::new() }; // ITEMS
+    /// LIMIT
+    static G0: rt::Global<Option<PyInt>> = const { rt::Global::new() };
+    /// ITEMS
+    static G1: rt::Global<PyList> = const { rt::Global::new() };
 }
-
 fn f0() -> rt::Result<PyNumber> {
     if rt::Global::name(&G0, "LIMIT")?.is_none() {
         return Ok(PyNumber::from(PyInt::from(-1i64)));
@@ -52,7 +52,6 @@ fn run() -> rt::Result<()> {
     rt::println!("{}", rt::Global::name(&G1, "ITEMS")?.to_str()?);
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");

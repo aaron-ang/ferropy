@@ -2,6 +2,8 @@
 
 use std::{error::Error, fmt};
 
+use proc_macro2::TokenStream;
+use quote::{ToTokens, quote};
 use ty_python_semantic::Db;
 use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type};
 
@@ -106,6 +108,25 @@ impl fmt::Display for RustType {
             RustType::Optional(inner) => write!(f, "Option<{inner}>"),
             RustType::Value => f.write_str("Value"),
         }
+    }
+}
+
+impl ToTokens for RustType {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        tokens.extend(match self {
+            RustType::Bool => quote!(bool),
+            RustType::Int => quote!(PyInt),
+            RustType::F64 => quote!(f64),
+            RustType::Complex => quote!(Complex64),
+            RustType::Number => quote!(PyNumber),
+            RustType::String => quote!(String),
+            RustType::List => quote!(PyList),
+            RustType::Dict => quote!(PyDict),
+            RustType::Tuple => quote!(PyTuple),
+            RustType::None => quote!(()),
+            RustType::Optional(inner) => quote!(Option<#inner>),
+            RustType::Value => quote!(Value),
+        });
     }
 }
 

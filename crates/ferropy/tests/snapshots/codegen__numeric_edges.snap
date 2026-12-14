@@ -13,17 +13,30 @@ print(0 / -1)
 
 ```rust
 use ferropy_runtime::{self as rt, PyInt, PyNumber};
-
 fn run() -> rt::Result<()> {
     rt::println!("{}", PyNumber::from(1e-5f64));
     rt::println!("{}", PyNumber::from(1e20f64));
-    rt::println!("{}", PyNumber::from(PyNumber::from(PyInt::from(9007199254740993i64)) == PyNumber::from(9007199254740992.0f64)));
-    rt::println!("{}", PyNumber::from(PyNumber::from(9007199254740992.0f64) < PyNumber::from(PyInt::from(9007199254740993i64))));
-    rt::println!("{}", PyNumber::from(PyInt::from(9007199254740993i64).true_div(PyInt::from(3i64))?));
+    rt::println!(
+        "{}",
+        PyNumber::from(
+            PyNumber::from(PyInt::from(9007199254740993i64))
+                == PyNumber::from(9007199254740992.0f64),
+        ),
+    );
+    rt::println!(
+        "{}",
+        PyNumber::from(
+            PyNumber::from(9007199254740992.0f64)
+                < PyNumber::from(PyInt::from(9007199254740993i64)),
+        ),
+    );
+    rt::println!(
+        "{}",
+        PyNumber::from(PyInt::from(9007199254740993i64).true_div(PyInt::from(3i64))?),
+    );
     rt::println!("{}", PyNumber::from(PyInt::from(0i64).true_div(PyInt::from(-1i64))?));
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");

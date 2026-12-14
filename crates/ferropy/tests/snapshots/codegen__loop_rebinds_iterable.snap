@@ -12,11 +12,12 @@ print(xs)
 
 ```rust
 use ferropy_runtime::{self as rt, PyInt, PyList, PyNumber, Value};
-
 fn run() -> rt::Result<()> {
     let mut v0: PyList;
     let mut v1: PyNumber;
-    v0 = PyList::new(vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))]);
+    v0 = PyList::new(
+        vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))],
+    );
     for item in v0.clone() {
         v1 = item.number()?;
         v0 = PyList::new(vec![Value::from(PyInt::from(9i64))]);
@@ -25,7 +26,6 @@ fn run() -> rt::Result<()> {
     rt::println!("{}", v0.to_str()?);
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");

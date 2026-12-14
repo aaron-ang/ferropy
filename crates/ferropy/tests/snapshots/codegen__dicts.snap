@@ -21,13 +21,18 @@ print('a b\x1cc'.split(), 'a,b,,c'.split(','))
 
 ```rust
 use ferropy_runtime::{self as rt, PyDict, PyInt, PyNumber, Value};
-
 fn run() -> rt::Result<()> {
     let v0: PyDict;
     let v1: PyDict;
     let mut v2: String;
     let mut v3: PyNumber;
-    v0 = PyDict::from_pairs(vec![(Value::from(PyInt::from(1i64)), Value::from(String::from("a"))), (Value::from(true), Value::from(String::from("b"))), (Value::from(1.0f64), Value::from(String::from("c")))])?;
+    v0 = PyDict::from_pairs(
+        vec![
+            (Value::from(PyInt::from(1i64)), Value::from(String::from("a"))),
+            (Value::from(true), Value::from(String::from("b"))),
+            (Value::from(1.0f64), Value::from(String::from("c"))),
+        ],
+    )?;
     rt::println!("{}", v0.to_str()?);
     v1 = PyDict::new();
     {
@@ -42,8 +47,16 @@ fn run() -> rt::Result<()> {
         let p0 = v1.contains(&Value::from(String::from("x")))?;
         let p1 = v1.contains(&Value::from(String::from("z")))?;
         let p2 = v1.length();
-        let p3 = v1.get_or(Value::from(String::from("z")), Value::from(PyInt::from(0i64)))?.number()?;
-        rt::println!("{} {} {} {}", PyNumber::from(p0), PyNumber::from(p1), p2.to_str()?, p3.to_str()?);
+        let p3 = v1
+            .get_or(Value::from(String::from("z")), Value::from(PyInt::from(0i64)))?
+            .number()?;
+        rt::println!(
+            "{} {} {} {}",
+            PyNumber::from(p0),
+            PyNumber::from(p1),
+            p2.to_str()?,
+            p3.to_str()?,
+        );
     }
     for item in v1.view(rt::View::Keys) {
         let item = item?;
@@ -60,7 +73,26 @@ fn run() -> rt::Result<()> {
         v2 = item.string()?;
         rt::println!("{}", v2);
     }
-    rt::println!("{}", PyNumber::from(v1.equals(&PyDict::from_pairs(vec![(Value::from(String::from("y")), Value::from(PyInt::from(2i64))), (Value::from(String::from("x")), Value::from(PyInt::from(1i64)))])?)?));
+    rt::println!(
+        "{}",
+        PyNumber::from(
+            v1
+                .equals(
+                    &PyDict::from_pairs(
+                        vec![
+                            (
+                                Value::from(String::from("y")),
+                                Value::from(PyInt::from(2i64)),
+                            ),
+                            (
+                                Value::from(String::from("x")),
+                                Value::from(PyInt::from(1i64)),
+                            ),
+                        ],
+                    )?,
+                )?,
+        ),
+    );
     {
         let p0 = rt::strings::split(&String::from("a b\u{1c}c"), None)?;
         let p1 = rt::strings::split(&String::from("a,b,,c"), Some(&String::from(",")))?;
@@ -68,7 +100,6 @@ fn run() -> rt::Result<()> {
     }
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");

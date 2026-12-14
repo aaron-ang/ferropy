@@ -40,7 +40,6 @@ print(first(3), first(-3), n, second(-1), third(-1))
 
 ```rust
 use ferropy_runtime::{self as rt, PyInt, PyNumber};
-
 fn f0(v0: PyNumber) -> rt::Result<PyNumber> {
     if v0 > PyNumber::from(PyInt::from(0i64)) {
         return Ok(PyNumber::from(PyInt::from(1i64)));
@@ -77,18 +76,23 @@ fn run() -> rt::Result<()> {
             break;
         }
     }
-    if false {
-    }
+    if false {}
     {
         let p0 = f0(PyNumber::from(PyInt::from(3i64)))?;
         let p1 = f0(PyNumber::from(PyInt::from(-3i64)))?;
         let p3 = f1(PyNumber::from(PyInt::from(-1i64)))?;
         let p4 = f2(PyNumber::from(PyInt::from(-1i64)))?;
-        rt::println!("{} {} {} {} {}", p0.to_str()?, p1.to_str()?, v0.to_str()?, p3.to_str()?, p4.to_str()?);
+        rt::println!(
+            "{} {} {} {} {}",
+            p0.to_str()?,
+            p1.to_str()?,
+            v0.to_str()?,
+            p3.to_str()?,
+            p4.to_str()?,
+        );
     }
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");

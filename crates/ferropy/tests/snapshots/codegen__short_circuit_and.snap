@@ -11,7 +11,6 @@ print(False and noisy())
 
 ```rust
 use ferropy_runtime::{self as rt, PyInt, PyNumber};
-
 fn f0() -> rt::Result<bool> {
     rt::println!("{}", PyInt::from(1i64).to_str()?);
     return Ok(true);
@@ -20,7 +19,6 @@ fn run() -> rt::Result<()> {
     rt::println!("{}", PyNumber::from(false && unreachable!()));
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");

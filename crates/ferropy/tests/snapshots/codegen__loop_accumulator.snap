@@ -13,7 +13,6 @@ print(total(5))
 
 ```rust
 use ferropy_runtime::{self as rt, PyInt, PyNumber};
-
 fn f0(v0: PyNumber) -> rt::Result<PyNumber> {
     let mut v1: PyInt;
     let mut v2: PyInt;
@@ -28,7 +27,6 @@ fn run() -> rt::Result<()> {
     rt::println!("{}", f0(PyNumber::from(PyInt::from(5i64)))?.to_str()?);
     Ok(())
 }
-
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");
