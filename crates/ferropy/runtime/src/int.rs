@@ -194,6 +194,29 @@ impl PyInt {
             .ok_or(RuntimeError::OVERFLOW)
     }
 
+    /// Return the remainder with the divisor's sign, as Python's `%` does.
+    ///
+    /// # Errors
+    /// Raises zero division for a zero divisor.
+    pub fn modulo(self, divisor: Self) -> Result<Self> {
+        if divisor.small() == Some(0) {
+            return Err(RuntimeError::ZERO);
+        }
+        if let (Some(a), Some(b)) = (self.small(), divisor.small()) {
+            // `i64::MIN % -1` wraps to the exact remainder, 0. A nonzero
+            // remainder takes the dividend's sign, and adding the divisor
+            // gives it the divisor's sign without overflow.
+            let r = a.wrapping_rem(b);
+            let r = if r != 0 && (r < 0) != (b < 0) {
+                r + b
+            } else {
+                r
+            };
+            return Ok(r.into());
+        }
+        Ok(self.into_big().mod_floor(&divisor.into_big()).into())
+    }
+
     /// Return the floor quotient and a remainder with the divisor's sign.
     ///
     /// # Errors

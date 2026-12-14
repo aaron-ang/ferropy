@@ -935,7 +935,7 @@ impl Emitter<'_, '_> {
             return Ok(match op {
                 Div => (quote!(#a.true_div(#b)?), F64),
                 FloorDiv => (quote!(#a.divmod(#b)?.0), l),
-                Mod => (quote!(#a.divmod(#b)?.1), l),
+                Mod => (quote!(#a.modulo(#b)?), l),
                 _ => unreachable!(),
             });
         }

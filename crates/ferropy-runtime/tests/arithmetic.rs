@@ -5,6 +5,7 @@ fn floor_identity() {
     for n in [i64::MIN, -7, -1, 0, 1, 7, i64::MAX] {
         for d in [i64::MIN, -3, -1, 1, 3, i64::MAX] {
             let (q, r) = PyInt::from(n).divmod(d.into()).unwrap();
+            assert_eq!(PyInt::from(n).modulo(d.into()).unwrap(), r);
             assert_eq!(q * d.into() + r.clone(), n.into());
             if d > 0 {
                 assert!(r >= 0.into() && r < d.into());
@@ -13,6 +14,15 @@ fn floor_identity() {
             }
         }
     }
+}
+
+#[test]
+fn modulo_takes_the_divisor_sign() {
+    let wide = "1".repeat(31).parse::<PyInt>().unwrap();
+    let (_, r) = wide.clone().divmod((-7).into()).unwrap();
+    assert_eq!(wide.clone().modulo((-7).into()).unwrap(), r);
+    assert!(r < 0.into());
+    assert!(wide.modulo(0.into()).is_err());
 }
 
 #[test]

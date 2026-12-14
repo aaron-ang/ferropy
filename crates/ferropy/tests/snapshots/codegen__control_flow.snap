@@ -33,7 +33,7 @@ fn f0() -> rt::Result<PyNumber> {
     v0 = PyInt::from(0i64);
     loop {
         v0 = v0.clone() + PyInt::from(1i64);
-        if v0.clone().divmod(PyInt::from(2i64))?.1 == PyInt::from(0i64) {
+        if v0.clone().modulo(PyInt::from(2i64))? == PyInt::from(0i64) {
             break;
         }
     }
