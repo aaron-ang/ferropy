@@ -3,13 +3,12 @@ use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    Expr, ExprSubscript, Operator, Stmt, StmtAssign, StmtAugAssign, StmtIf,
+    Alias, Expr, ExprSubscript, Operator, Stmt, StmtAssign, StmtAugAssign, StmtIf,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
-use ty_python_semantic::{HasType, types::Type};
 
-use super::{Emitter, Unsupported, expr, scope::Access};
+use super::{Emitter, Unsupported, expr};
 use crate::analysis;
 use crate::rust_type::RustType;
 
@@ -54,6 +53,11 @@ impl Emitter<'_, '_> {
                     self.0.push(name.id.as_str());
                 }
                 visitor::walk_expr(self, expr);
+            }
+
+            fn visit_alias(&mut self, alias: &'e Alias) {
+                let name = alias.asname.as_ref().unwrap_or(&alias.name);
+                self.0.push(name.split('.').next().unwrap_or_default());
             }
         }
 
@@ -300,37 +304,6 @@ impl Emitter<'_, '_> {
                 "{}: unsupported assignment target",
                 self.location(target.start())
             ),
-        }
-        Ok(())
-    }
-
-    // Run the initializers of the modules an import names, in order, then
-    // bind the values that `from` imports. A module binding has no runtime
-    // value, since ty resolves every use of it, and imported functions are
-    // called by path. Importing `typing` has no effect a program can observe.
-    fn import(&mut self, stmt: &Stmt) -> Result<()> {
-        for module in self.program.imports(self.module, stmt) {
-            let module = format_ident!("m{module}");
-            self.push(quote!(crate::#module::run()?;));
-        }
-        let Stmt::ImportFrom(import) = stmt else {
-            return Ok(());
-        };
-        let Some(source) = self.program.source_index(self.module, import) else {
-            return Ok(());
-        };
-        for alias in &import.names {
-            if matches!(
-                alias.inferred_type(&self.model),
-                Some(Type::ModuleLiteral(_) | Type::FunctionLiteral(_))
-            ) {
-                continue;
-            }
-            let narrowed = self.ty(alias)?;
-            let (value, ty) =
-                self.read_global(source, alias.name.as_str(), narrowed, Access::Import);
-            let name = alias.asname.as_ref().unwrap_or(&alias.name);
-            self.bind(name.as_str(), name.range(), value, ty)?;
         }
         Ok(())
     }

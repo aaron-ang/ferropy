@@ -3,6 +3,7 @@
 mod expr;
 mod finals;
 mod functions;
+mod imports;
 mod loops;
 mod scope;
 mod stmt;
@@ -260,6 +261,7 @@ fn emit_module(program: &Program, index: usize, shared: &mut Shared, base: u32) 
     let functions = imported_functions(program, index, shared);
     let mut emitter = Emitter::new(program, index, shared, functions, base);
     let suite = emitter.reachable(program.modules[index].parsed.suite());
+    emitter.find_early_imports(&suite);
     let mut items = TokenStream::new();
     for &stmt in &suite {
         if let Stmt::FunctionDef(def) = stmt {
@@ -454,6 +456,9 @@ struct Emitter<'a, 'db> {
     // Names that rejected statements assign, until another assignment
     // binds them. Reads of them take ty's type and emit a placeholder.
     poisoned: HashSet<String>,
+    // Names that the module's imports bind before it runs any code that
+    // could call its functions.
+    early: HashSet<String>,
 }
 
 impl<'a, 'db> Emitter<'a, 'db> {
@@ -482,6 +487,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             folding: false,
             rejected: Vec::new(),
             poisoned: HashSet::new(),
+            early: HashSet::new(),
         }
     }
 }

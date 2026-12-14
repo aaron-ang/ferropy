@@ -7,7 +7,7 @@ use ruff_python_ast::{
 };
 use ruff_text_size::Ranged;
 
-use super::{Emitter, Signature, Unsupported, scope::Access, stmt};
+use super::{Emitter, Signature, Unsupported, imports, scope::Access, stmt};
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, F64, List, Tuple};
 use crate::{analysis, syntax};
 
@@ -458,8 +458,10 @@ impl Emitter<'_, '_> {
     // Read a first-party module's attribute, or a number's `real` or `imag`.
     fn attribute(&mut self, attr: &ExprAttribute, inferred: RustType) -> Result<Typed> {
         if let Some(module) = self.program.module_of(self.module, &attr.value) {
+            let guard = self.guard_module(&attr.value)?;
             let name = attr.attr.as_str();
-            return Ok(self.read_global(module, name, inferred, Access::Attribute));
+            let read = self.read_global(module, name, inferred, Access::Attribute);
+            return Ok(imports::guarded(guard, read));
         }
         if !matches!(attr.attr.as_str(), "real" | "imag") {
             bail!("{}: unsupported expression", self.location(attr.start()));
@@ -687,7 +689,11 @@ impl Emitter<'_, '_> {
                 if source != self.module {
                     sig.id = sig.path(source);
                 }
-                return self.invoke(call, &sig, &attr.attr);
+                let guard = self.guard_module(&attr.value)?;
+                return Ok(imports::guarded(
+                    guard,
+                    self.invoke(call, &sig, &attr.attr)?,
+                ));
             }
             return self.method(attr, args, inferred);
         }
@@ -713,7 +719,8 @@ impl Emitter<'_, '_> {
                 false,
             ));
         }
-        self.invoke(call, &sig, &name.id)
+        let guard = self.guard_function(name)?;
+        Ok(imports::guarded(guard, self.invoke(call, &sig, &name.id)?))
     }
 
     // Call a first-party function, filling in defaults for missing arguments.

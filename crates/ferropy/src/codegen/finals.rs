@@ -47,7 +47,7 @@ fn literal(expr: &Expr) -> Option<(TokenStream, TokenStream, RustType)> {
 // module's names. Defaults are always literals, and an imported module
 // cannot reach this one, since the gate rejects import cycles and imports
 // of the entry module.
-fn inert(stmt: &Stmt) -> bool {
+pub(super) fn inert(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::FunctionDef(_) | Stmt::Pass(_) | Stmt::Import(_) | Stmt::ImportFrom(_) => true,
         Stmt::Expr(s) => s.value.is_string_literal_expr(),
