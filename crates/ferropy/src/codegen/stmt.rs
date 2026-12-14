@@ -198,6 +198,9 @@ impl Emitter<'_, '_> {
                 });
             }
             Stmt::Pass(_) => {}
+            // CPython keeps a docstring in `__doc__`, which reads reject, and
+            // discards any other string literal statement.
+            Stmt::Expr(s) if s.value.is_string_literal_expr() => {}
             Stmt::Import(_) | Stmt::ImportFrom(_) => self.import(stmt)?,
             Stmt::For(stmt) => self.for_loop(stmt)?,
             Stmt::While(stmt) => {

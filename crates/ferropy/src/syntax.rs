@@ -46,13 +46,9 @@ pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
         Stmt::ImportFrom(import) if import.names.iter().any(|alias| &alias.name == "*") => {
             unsupported("`import *`", UNPLANNED)
         }
-        Stmt::Expr(s) if !s.value.is_call_expr() => {
-            let construct = if s.value.is_string_literal_expr() {
-                "docstring"
-            } else {
-                "expression statement other than a call"
-            };
-            unsupported(construct, UNPLANNED)
+        // A string literal statement, such as a docstring, has no effect.
+        Stmt::Expr(s) if !s.value.is_call_expr() && !s.value.is_string_literal_expr() => {
+            unsupported("expression statement other than a call", UNPLANNED)
         }
         Stmt::AugAssign(assign) if !arithmetic(assign.op) => {
             unsupported(&format!("`{}=` operator", assign.op.as_str()), UNPLANNED)
