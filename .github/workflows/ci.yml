@@ -102,6 +102,8 @@ jobs:
       - name: Install stable Rust
         run: rustup toolchain install stable --profile minimal
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: python-${{ matrix.python }}
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
