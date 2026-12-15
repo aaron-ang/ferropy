@@ -12,10 +12,12 @@ mod distribution;
 pub(super) use self::bundle::MISSING;
 
 use std::{
-    env, fs,
-    path::{Path, PathBuf},
+    env,
+    fs::{self, File},
+    path::Path,
     process::{self, Command},
     str,
+    time::SystemTime,
 };
 
 use anyhow::{Context, Result, bail};
@@ -28,10 +30,8 @@ use crate::codegen::Sources;
 /// for its release with its archive appended.
 pub(super) fn build(sources: &Sources, target: &Path, output: &Path) -> Result<()> {
     let python = distribution::fetch(sources.python)?;
-    let host = host(&python, target)?;
-    let archive = bundle::archive(sources, &python.dir)?;
-    let mut binary = fs::read(&host).with_context(|| format!("cannot read {}", host.display()))?;
-    binary.extend_from_slice(&archive);
+    let mut binary = host(&python, target)?;
+    binary.extend_from_slice(&bundle::archive(sources, &python.dir)?);
     // Replace the output rather than rewrite it, since a running copy keeps
     // the old file open for execution.
     let temporary = output.with_extension(format!("{}.tmp", process::id()));
@@ -45,19 +45,27 @@ pub(super) fn build(sources: &Sources, target: &Path, output: &Path) -> Result<(
     written.with_context(|| format!("cannot write {}", output.display()))
 }
 
-// Each CPython build has its own target directory, so switching releases
-// rebuilds nothing.
-fn host(python: &Python, target: &Path) -> Result<PathBuf> {
+// Return the host for `python`. Each CPython build has its own target
+// directory, so switching releases rebuilds nothing and a new host version
+// rebuilds only what changed. A lock keeps concurrent builds with other host
+// versions from replacing the executable before it is read.
+fn host(python: &Python, target: &Path) -> Result<Vec<u8>> {
     llvm(&python.dir)?;
     let parent = target.join("ferropy");
-    fs::create_dir_all(&parent).with_context(|| format!("cannot create {}", parent.display()))?;
+    let hosts = parent.join("hosts");
+    fs::create_dir_all(&hosts).with_context(|| format!("cannot create {}", hosts.display()))?;
     let crate_dir = embedded::HOST.install(&parent)?;
     let config = python.dir.join("pyo3-config.txt");
     // Cargo reruns PyO3's build scripts, and relinks CPython, whenever the
     // file changes.
     package::write_if_changed(&config, &pyo3_config(&python.dir)?)?;
-    let host_target = parent.join("hosts").join(&python.name);
-    cargo::build(
+    let host_target = hosts.join(&python.name);
+    let lock = hosts.join(format!("{}.lock", python.name));
+    let lock = File::create(&lock)
+        .and_then(|file| file.lock().map(|()| file))
+        .with_context(|| format!("cannot lock {}", lock.display()))?;
+    refresh(&crate_dir, &host_target)?;
+    let host = cargo::build(
         &crate_dir,
         &host_target,
         Profile::Release,
@@ -66,7 +74,41 @@ fn host(python: &Python, target: &Path) -> Result<PathBuf> {
             ("FERROPY_PYTHON_DIST", python.dir.as_os_str()),
         ],
     )?
-    .context("Cargo did not report the host's executable")
+    .context("Cargo did not report the host's executable")?;
+    let binary = fs::read(&host).with_context(|| format!("cannot read {}", host.display()))?;
+    drop(lock);
+    Ok(binary)
+}
+
+// Cargo rebuilds when sources are newer than its last build, so a host copy
+// installed before another copy was built looks up to date. Touch a copy's
+// sources whenever the target directory last built another one.
+fn refresh(crate_dir: &Path, target: &Path) -> Result<()> {
+    let built = target.join("ferropy-host-sources");
+    let name = crate_dir.to_string_lossy();
+    if fs::read_to_string(&built).is_ok_and(|last| last == name) {
+        return Ok(());
+    }
+    touch(crate_dir)?;
+    fs::create_dir_all(target).with_context(|| format!("cannot create {}", target.display()))?;
+    fs::write(&built, name.as_bytes()).with_context(|| format!("cannot write {}", built.display()))
+}
+
+fn touch(dir: &Path) -> Result<()> {
+    let now = SystemTime::now();
+    for entry in fs::read_dir(dir).with_context(|| format!("cannot read {}", dir.display()))? {
+        let path = entry?.path();
+        if path.is_dir() {
+            touch(&path)?;
+        } else {
+            File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_modified(now))
+                .with_context(|| format!("cannot touch {}", path.display()))?;
+        }
+    }
+    Ok(())
 }
 
 // PyO3 reads the interpreter's configuration from this file instead of
@@ -140,4 +182,58 @@ fn executable(path: &Path) -> Result<()> {
 #[cfg(not(unix))]
 fn executable(_: &Path) -> Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs::{self, File},
+        path::Path,
+        time::{Duration, SystemTime},
+    };
+
+    use super::refresh;
+
+    fn modified(path: &Path) -> SystemTime {
+        fs::metadata(path).unwrap().modified().unwrap()
+    }
+
+    fn age(path: &Path, time: SystemTime) {
+        File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    }
+
+    // A copy that the target directory built before another one comes out
+    // newer than the last build, so Cargo rebuilds it. A copy built last
+    // stays as it is, so Cargo reuses its build.
+    #[test]
+    fn refresh_dates_a_copy_after_the_last_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        let copies = ["a", "b"].map(|name| {
+            let copy = dir.path().join(name);
+            fs::create_dir_all(copy.join("src")).unwrap();
+            fs::write(copy.join("src/main.rs"), name).unwrap();
+            copy
+        });
+        let [a, b] = &copies;
+        let source = a.join("src/main.rs");
+        let long_ago = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+        let build = target.join("build");
+
+        refresh(a, &target).unwrap();
+        fs::write(&build, "a").unwrap();
+        age(&source, long_ago);
+        refresh(a, &target).unwrap();
+        assert_eq!(modified(&source), long_ago);
+
+        refresh(b, &target).unwrap();
+        fs::write(&build, "b").unwrap();
+        refresh(a, &target).unwrap();
+        assert!(modified(&source) >= modified(&build));
+    }
 }
