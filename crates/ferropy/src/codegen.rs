@@ -119,8 +119,7 @@ pub fn emit_rust(
     };
     // Emit a rejected program too, so one run reports the emitter's
     // rejections with the gate's, skipping statements ty or the gate already
-    // rejected. Parser recovery nodes have no meaning to emit. If emitting
-    // fails outside a statement, the gate's report stands alone.
+    // rejected. Parser recovery nodes have no meaning to emit.
     if !program
         .modules
         .iter()
@@ -131,9 +130,9 @@ pub fn emit_rust(
             .iter()
             .map(|module| report.ranges(module.model.file()).collect())
             .collect();
-        if let Ok((_, rejected)) = emit(&program, &db, gated, kind) {
-            add(&mut report, rejected);
-        }
+        let (_, rejected) = emit(&program, &db, gated, kind)
+            .context("internal error: the emitter failed outside the code the gate rejected")?;
+        add(&mut report, rejected);
     }
     Err(report.render(&db, file, path, format).into())
 }
