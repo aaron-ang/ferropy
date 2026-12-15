@@ -77,6 +77,35 @@ const LAYOUT: &Files = &[
     ),
 ];
 
+// Threads that share a list and a dict under a lock, and a thread pool.
+const THREADS: &Files = &[(
+    "threads.py",
+    indoc! {"
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        lock = threading.Lock()
+        items = []
+        counts = {}
+
+        def work(n):
+            for i in range(1000):
+                with lock:
+                    items.append(i)
+                    counts[n] = counts.get(n, 0) + 1
+
+        threads = [threading.Thread(target=work, args=(n,)) for n in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        print(len(items), sum(items), sorted(counts.items()))
+        with ThreadPoolExecutor(4) as executor:
+            print(list(executor.map(lambda x: x * x, range(10))))
+        print(threading.active_count(), threading.current_thread().name)
+    "},
+)];
+
 fn build(dir: &Path, files: &Files, python: &str) -> PathBuf {
     for (path, source) in files {
         let path = dir.join(path);
@@ -161,6 +190,14 @@ fn matches_cpython(python: &str) {
         assert!(traceback.contains("    return {}[x]"), "{traceback}");
     }
     assert_same(python, &native, &cpython(python, &dir, raises[0].0, &[]));
+
+    // LAYOUT's `queue.py` would shadow the module `concurrent.futures`
+    // imports.
+    let dir = dir.join("concurrency");
+    fs::create_dir(&dir).unwrap();
+    let binary = build(&dir, THREADS, python);
+    let native = Command::new(&binary).output().unwrap();
+    assert_same(python, &native, &cpython(python, &dir, THREADS[0].0, &[]));
 }
 
 #[test]
