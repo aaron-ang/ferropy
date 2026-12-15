@@ -222,11 +222,16 @@ impl<'db> Program<'db> {
         }
     }
 
+    /// Return the program module of `file`, if any.
+    pub(crate) fn module_index(&self, file: File) -> Option<usize> {
+        self.index.get(&file).copied()
+    }
+
     /// Return the program module that `from ... import` reads names from.
     pub(crate) fn source_index(&self, module: usize, import: &StmtImportFrom) -> Option<usize> {
         let model = &self.modules[module].model;
         let resolved = model.resolve_module(import.module.as_deref(), import.level)?;
-        self.index.get(&resolved.file(model.db())?).copied()
+        self.module_index(resolved.file(model.db())?)
     }
 
     /// Return the program module that `expr` evaluates to, if any.
@@ -235,8 +240,7 @@ impl<'db> Program<'db> {
         let Some(Type::ModuleLiteral(literal)) = expr.inferred_type(model) else {
             return None;
         };
-        let file = literal.module(model.db()).file(model.db())?;
-        self.index.get(&file).copied()
+        self.module_index(literal.module(model.db()).file(model.db())?)
     }
 
     /// Return what `name` names in `module`'s namespace once the module has
