@@ -1,21 +1,23 @@
 //! Build a program the strict gate rejects into one binary that runs it in
 //! an embedded `CPython` interpreter.
 //!
-//! The host, a small Rust binary that links `CPython` statically, is built
-//! once per `CPython` build and cached. Each program then copies the host and
-//! appends a zip archive of its modules and the standard library, so no
-//! program compiles any Rust.
+//! The host, a small Rust binary that links `CPython`, is built once per
+//! `CPython` build and cached. Each program then copies the host and appends
+//! a zip archive of its modules and the standard library, so no program
+//! compiles any Rust. Where `CPython` cannot link statically, its shared
+//! libraries go beside the binary.
 
 mod bundle;
 mod distribution;
+mod libraries;
 
-pub(super) use self::bundle::MISSING;
+pub(super) use self::{bundle::MISSING, libraries::copy_all};
 
 use std::{
     env,
     ffi::OsStr,
     fs::{self, File},
-    path::Path,
+    path::{Path, PathBuf},
     process::{self, Command},
     str,
     time::SystemTime,
@@ -30,9 +32,17 @@ use crate::codegen::Sources;
 
 /// Write the program `sources` describes to `output`, as a copy of the host
 /// for its release with its archive appended.
-pub(super) fn build(sources: &Sources, target: &Path, output: &Path) -> Result<()> {
+///
+/// Returns the libraries the binary loads from its directory, relative to
+/// it, which this places there first.
+pub(super) fn build(sources: &Sources, target: &Path, output: &Path) -> Result<Vec<PathBuf>> {
     let python = distribution::fetch(sources.python)?;
-    let mut binary = host(&python, target)?;
+    let metadata: Value =
+        serde_json::from_str(&fs::read_to_string(python.dir.join("PYTHON.json"))?)
+            .context("cannot read PYTHON.json")?;
+    let mut binary = host(&python, &metadata, target)?;
+    let libraries = libraries::list(&python.dir, &metadata)?;
+    libraries::place(&libraries, output.parent().unwrap_or(Path::new("")))?;
     binary.extend_from_slice(&bundle::archive(sources, &python.dir)?);
     // Replace the output rather than rewrite it, since a running copy keeps
     // the old file open for execution.
@@ -40,22 +50,20 @@ pub(super) fn build(sources: &Sources, target: &Path, output: &Path) -> Result<(
     let written = fs::write(&temporary, binary)
         .map_err(anyhow::Error::from)
         .and_then(|()| executable(&temporary))
-        .and_then(|()| Ok(fs::rename(&temporary, output)?));
+        .and_then(|()| fs::rename(&temporary, output).map_err(super::replacing));
     if written.is_err() {
         fs::remove_file(&temporary).ok();
     }
-    written.with_context(|| format!("cannot write {}", output.display()))
+    written.with_context(|| format!("cannot write {}", output.display()))?;
+    Ok(libraries.into_iter().map(|library| library.path).collect())
 }
 
 // Return the host for `python`. Each CPython build has its own target
 // directory, so switching releases rebuilds nothing and a new host version
 // rebuilds only what changed. A lock keeps concurrent builds with other host
 // versions from replacing the executable before it is read.
-fn host(python: &Python, target: &Path) -> Result<Vec<u8>> {
-    let metadata: Value =
-        serde_json::from_str(&fs::read_to_string(python.dir.join("PYTHON.json"))?)
-            .context("cannot read PYTHON.json")?;
-    llvm(&python.dir, &metadata)?;
+fn host(python: &Python, metadata: &Value, target: &Path) -> Result<Vec<u8>> {
+    llvm(&python.dir, metadata)?;
     let parent = target.join("ferropy");
     let hosts = parent.join("hosts");
     fs::create_dir_all(&hosts).with_context(|| format!("cannot create {}", hosts.display()))?;
@@ -63,7 +71,7 @@ fn host(python: &Python, target: &Path) -> Result<Vec<u8>> {
     let config = python.dir.join("pyo3-config.txt");
     // Cargo reruns PyO3's build scripts, and relinks CPython, whenever the
     // file changes.
-    package::write_if_changed(&config, &pyo3_config(&metadata)?)?;
+    package::write_if_changed(&config, &pyo3_config(metadata)?)?;
     let host_target = hosts.join(&python.name);
     let lock = hosts.join(format!("{}.lock", python.name));
     let lock = File::create(&lock)
@@ -74,6 +82,11 @@ fn host(python: &Python, target: &Path) -> Result<Vec<u8>> {
         ("PYO3_CONFIG_FILE", config.as_os_str()),
         ("FERROPY_PYTHON_DIST", python.dir.as_os_str()),
     ];
+    // PyO3 links a shared CPython without its import library, which the
+    // build lacks, only through raw-dylib.
+    if !metadata["build_info"]["core"]["static_lib"].is_string() {
+        variables.push(("PYO3_USE_RAW_DYLIB", OsStr::new("1")));
+    }
     // Rust's oldest macOS can predate the one CPython was built for.
     if let Some(macos) = metadata["apple_sdk_deployment_target"].as_str() {
         variables.push(("MACOSX_DEPLOYMENT_TARGET", OsStr::new(macos)));
@@ -117,26 +130,41 @@ fn touch(dir: &Path) -> Result<()> {
 }
 
 // PyO3 reads the interpreter's configuration from this file instead of
-// running an interpreter. The host's build script links CPython itself.
+// running an interpreter. The host's build script links a static CPython
+// itself; PyO3 links a shared one.
 fn pyo3_config(metadata: &Value) -> Result<String> {
     let version = metadata["python_major_minor_version"]
         .as_str()
         .context("PYTHON.json names no version")?;
+    let core = &metadata["build_info"]["core"];
+    let (shared, name) = if core["static_lib"].is_string() {
+        (false, format!("python{version}"))
+    } else {
+        let library = core["shared_lib"]
+            .as_str()
+            .context("PYTHON.json names no libpython")?;
+        let name = Path::new(library)
+            .file_stem()
+            .and_then(OsStr::to_str)
+            .context("libpython has no name")?;
+        (true, name.to_owned())
+    };
     Ok(format!(
-        "implementation=CPython\nversion={version}\nshared=false\nabi3=false\n\
-         lib_name=python{version}\npointer_width=64\nbuild_flags=\n\
-         suppress_build_script_link_lines=true\n"
+        "implementation=CPython\nversion={version}\nshared={shared}\nabi3=false\n\
+         lib_name={name}\npointer_width=64\nbuild_flags=\n\
+         suppress_build_script_link_lines={}\n",
+        !shared
     ))
 }
 
 // CPython's objects are LLVM bitcode, which only an LLVM as new as the one
-// that wrote them can read. Rust links them with its own lld.
+// that wrote them can read. Rust links them with its own lld. A shared
+// CPython links no objects.
 fn llvm(python: &Path, metadata: &Value) -> Result<()> {
-    let library = python.join(
-        metadata["build_info"]["core"]["static_lib"]
-            .as_str()
-            .context("PYTHON.json names no static library")?,
-    );
+    let Some(library) = metadata["build_info"]["core"]["static_lib"].as_str() else {
+        return Ok(());
+    };
+    let library = python.join(library);
     let bytes = fs::read(&library).with_context(|| format!("cannot read {}", library.display()))?;
     let marker = b"clang version ";
     let Some(start) = bytes
@@ -181,6 +209,7 @@ fn executable(path: &Path) -> Result<()> {
 }
 
 #[cfg(not(unix))]
+#[expect(clippy::unnecessary_wraps, reason = "Unix can fail to mark it")]
 fn executable(_: &Path) -> Result<()> {
     Ok(())
 }

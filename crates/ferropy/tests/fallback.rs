@@ -1,14 +1,13 @@
 // Programs the strict gate rejects run in the embedded interpreter and must
-// behave as CPython runs them, on every supported release. Windows has no
-// embedded interpreter yet.
-
-#![cfg(unix)]
+// behave as CPython runs them, on every supported release.
 
 mod support;
 
 use std::{
+    env,
+    ffi::OsString,
     fs,
-    io::{BufRead as _, BufReader, ErrorKind, Read},
+    io::{ErrorKind, Read},
     mem,
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
@@ -23,12 +22,12 @@ use indoc::indoc;
 type Files<'a> = [(&'a str, &'a str)];
 
 // Untyped code, the standard library, C extension modules and a module of
-// the program's own.
+// the program's own. JSON keeps the arguments ASCII on every console.
 const PROGRAM: &Files = &[
     (
         "program.py",
         indoc! {r#"
-            import collections, decimal, hashlib, json, sqlite3, sys
+            import collections, decimal, hashlib, json, sqlite3, ssl, sys
             from helper import double
 
             def untyped(x):
@@ -39,7 +38,9 @@ const PROGRAM: &Files = &[
             print(counts.most_common(2), decimal.Decimal("1.1") * 3)
             print(hashlib.sha256(b"x").hexdigest()[:12])
             print(sqlite3.connect(":memory:").execute("select 1 + 1").fetchone())
-            print(sys.argv[1:], __name__)
+            print(ssl.PROTOCOL_TLS_CLIENT.name)
+            print(__name__)
+            print(json.dumps(sys.argv))
         "#},
     ),
     (
@@ -145,9 +146,16 @@ const PROCESSES: &Files = &[(
     "#},
 )];
 
-// The start methods Linux supports, forkserver first as the default since
-// 3.14.
-const START_METHODS: &[&str] = &["forkserver", "spawn", "fork"];
+// The start methods each platform supports, its default first: forkserver
+// on Linux since 3.14, spawn elsewhere. CPython defaults to spawn on macOS
+// because fork is unsafe with the system frameworks, so fork stays out there.
+const START_METHODS: &[&str] = if cfg!(target_os = "linux") {
+    &["forkserver", "spawn", "fork"]
+} else if cfg!(target_os = "macos") {
+    &["spawn", "forkserver"]
+} else {
+    &["spawn"]
+};
 
 // Settings that CPython passes on to workers as interpreter flags: `-OO`,
 // `-P`, `-W` and `-X dev`.
@@ -180,8 +188,17 @@ fn build(dir: &Path, files: &Files, python: &str) -> PathBuf {
         error.contains("runs in the embedded CPython interpreter"),
         "{error}"
     );
-    let stem = Path::new(files[0].0).file_stem().unwrap();
-    dir.join(stem)
+    let stem = Path::new(files[0].0).file_stem().unwrap().to_str().unwrap();
+    dir.join(format!("{stem}{}", env::consts::EXE_SUFFIX))
+}
+
+// CI names the interpreter for `FERROPY_TEST_PYTHON`'s release, since
+// setup-python installs no `pythonX.Y` command on Windows.
+fn interpreter(python: &str) -> OsString {
+    match env::var_os("FERROPY_TEST_CPYTHON") {
+        Some(path) if env::var("FERROPY_TEST_PYTHON").is_ok_and(|test| test == python) => path,
+        _ => format!("python{python}").into(),
+    }
 }
 
 fn cpython(python: &str, dir: &Path, script: &str, args: &[&str]) -> Output {
@@ -195,7 +212,7 @@ fn cpython_with(
     args: &[&str],
     env: &[(&str, &str)],
 ) -> Output {
-    run(Command::new(format!("python{python}"))
+    run(Command::new(interpreter(python))
         .current_dir(dir)
         .arg(script)
         .args(args)
@@ -267,7 +284,9 @@ fn drain(mut pipe: impl Read + Send + 'static) -> (Arc<Mutex<Vec<u8>>>, JoinHand
 
 // Remove and return the last line of stdout.
 fn last_line(output: &mut Output) -> String {
-    let stdout = String::from_utf8(mem::take(&mut output.stdout)).unwrap();
+    let stdout = String::from_utf8(mem::take(&mut output.stdout))
+        .unwrap()
+        .replace("\r\n", "\n");
     let (rest, last) = stdout
         .trim_end_matches('\n')
         .rsplit_once('\n')
@@ -301,9 +320,16 @@ fn assert_same(python: &str, native: &Output, expected: &Output) {
 fn matches_cpython(python: &str) {
     let dir = support::test_dir();
     let binary = build(&dir, PROGRAM, python);
-    let args = ["one", "two words"];
-    let native = Command::new(&binary).args(args).output().unwrap();
-    assert_same(python, &native, &cpython(python, &dir, PROGRAM[0].0, &args));
+    let args = ["one", "two words", "é", "😀"];
+    let mut native = run(Command::new(&binary).args(args));
+    let mut expected = cpython(python, &dir, PROGRAM[0].0, &args);
+    let decode =
+        |output: &mut Output| -> Vec<String> { serde_json::from_str(&last_line(output)).unwrap() };
+    // `sys.argv[0]` is the program as invoked, as with a zip application.
+    let mut invoked = decode(&mut expected);
+    binary.to_str().unwrap().clone_into(&mut invoked[0]);
+    assert_eq!(decode(&mut native), invoked, "{python}");
+    assert_same(python, &native, &expected);
 
     let binary = build(&dir, LAYOUT, python);
     let native = Command::new(&binary).output().unwrap();
@@ -360,7 +386,7 @@ fn matches_cpython(python: &str) {
     // A worker runs its command as `python -c` does, from the working
     // directory, which comes first on `sys.path`. The program passes `-s`
     // on, where CPython's workers get no flag.
-    let binary = fs::canonicalize(binary).unwrap();
+    let binary = dunce::canonicalize(binary).unwrap();
     let args = [
         "-c",
         "from multiprocessing.resource_tracker import main;main(-1) if 0 else exec(\
@@ -374,7 +400,7 @@ fn matches_cpython(python: &str) {
         .arg("-s")
         .args(args)
         .env("FERROPY_WORKER", &binary));
-    let mut expected = run(Command::new(format!("python{python}"))
+    let mut expected = run(Command::new(interpreter(python))
         .current_dir(&dir)
         .args(args));
     assert_eq!(last_line(&mut native), "no_user_site 1", "{python}");
@@ -436,7 +462,7 @@ fn runs_only_its_own_workers(python: &str) {
         "echo.py",
         "import sys\nprint(sys.argv[1:], 'site' in sys.modules, sys.flags.no_site)\n",
     )];
-    let binary = fs::canonicalize(build(&dir, echo, python)).unwrap();
+    let binary = dunce::canonicalize(build(&dir, echo, python)).unwrap();
     let spawn = [
         "-s",
         "-c",
@@ -484,7 +510,8 @@ per_release!(runs_only_its_own_workers:
 );
 
 // Files that redirect an installed Python's imports, placed beside the
-// binary and one directory up, leave the program's imports alone.
+// binary and one directory up, leave the program's imports alone. On
+// Windows, extension modules load from a second directory.
 #[test]
 #[cfg_attr(
     all(test_python, not(test_python = "3.14")),
@@ -496,24 +523,29 @@ fn ignores_files_beside_the_binary() {
     fs::create_dir_all(&bin).unwrap();
     let probe: &Files = &[(
         "probe.py",
-        "import sys\nprint(sys.path == [sys.executable], sys.prefix == sys.executable)\n",
+        "import sys\nprint(sys.path[0] == sys.executable, sys.prefix == sys.executable, len(sys.path))\n",
     )];
     let binary = build(&bin, probe, "3.14");
-    let packages = dir.join("lib/python3.14/site-packages");
-    fs::create_dir_all(&packages).unwrap();
-    fs::write(
-        packages.join("planted.pth"),
-        "import sys; print('planted')\n",
-    )
-    .unwrap();
+    for packages in ["lib/python3.14/site-packages", "Lib/site-packages"] {
+        let packages = dir.join(packages);
+        fs::create_dir_all(&packages).unwrap();
+        fs::write(
+            packages.join("planted.pth"),
+            "import sys; print('planted')\n",
+        )
+        .unwrap();
+    }
     for venv in [&dir, &bin] {
         fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
     }
-    fs::write(bin.join("probe._pth"), "/tmp\n").unwrap();
+    for pth in ["probe._pth", "python314._pth"] {
+        fs::write(bin.join(pth), "/tmp\n").unwrap();
+    }
     let output = Command::new(&binary).output().unwrap();
+    let paths = if cfg!(windows) { 2 } else { 1 };
     assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        "True True\n",
+        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+        format!("True True {paths}\n"),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -542,13 +574,20 @@ fn rejects_packages_left_out() {
     );
 }
 
-// A build replaces the binary that `ferropy run` is still running.
+// A build replaces the binary that `ferropy run` is still running. Windows
+// cannot replace a running executable.
+#[cfg(unix)]
 #[test]
 #[cfg_attr(
     all(test_python, not(test_python = "3.14")),
     ignore = "FERROPY_TEST_PYTHON names another release"
 )]
 fn rebuilds_a_running_binary() {
+    use std::{
+        io::{BufRead as _, BufReader},
+        process::Stdio,
+    };
+
     let dir = support::test_dir();
     let waits: &Files = &[(
         "waits.py",
@@ -579,3 +618,44 @@ fn rebuilds_a_running_binary() {
     assert_eq!(line, "first\n");
     assert!(running.wait().unwrap().success());
 }
+
+// A binary written to another directory runs from there, with the libraries
+// it loads from its directory on Windows.
+fn runs_from_another_directory(python: &str) {
+    let dir = support::test_dir();
+    let out = dir.join("out");
+    fs::create_dir_all(&out).unwrap();
+    let source = indoc! {r#"
+        import decimal, sqlite3
+
+        def untyped(x):
+            return x
+
+        print(untyped(sqlite3.connect(":memory:").execute("select 6 * 7").fetchone()[0]))
+        print(decimal.Decimal("0.1") + decimal.Decimal("0.2"))
+    "#};
+    fs::write(dir.join("moved.py"), source).unwrap();
+    let output = support::ferropy(&dir)
+        .args(["build", "--fallback", "--python-version", python, "-o"])
+        .arg(&out)
+        .arg("moved.py")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = out.join(format!("moved{}", env::consts::EXE_SUFFIX));
+    let elsewhere = support::tempdir();
+    let native = run(Command::new(&binary).current_dir(elsewhere.path()));
+    assert_same(python, &native, &cpython(python, &dir, "moved.py", &[]));
+}
+
+per_release!(runs_from_another_directory:
+    runs_from_another_directory_3_11 = "3.11",
+    runs_from_another_directory_3_12 = "3.12",
+    runs_from_another_directory_3_13 = "3.13",
+    runs_from_another_directory_3_14 = "3.14",
+    runs_from_another_directory_3_15 = "3.15",
+);

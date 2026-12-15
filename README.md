@@ -70,7 +70,7 @@ ferropy build app.py             # build an executable (the default command)
 ferropy run app.py -- ARGS       # build, then run with arguments
 ferropy check app.py             # report diagnostics and write the package, without compiling
 ferropy build --lib util.py      # build a Rust library crate from a module
-ferropy build --fallback app.py  # embed CPython for code Ferropy rejects (Linux, macOS)
+ferropy build --fallback app.py  # embed CPython for code Ferropy rejects
 ```
 
 The input can be a file or a package directory with a `__main__.py`. Ferropy
@@ -95,12 +95,60 @@ Each rejection names a construct Ferropy cannot compile to Rust yet. Build
 with `--fallback` to ship the program anyway, and open an issue with a small
 example if you need that construct compiled.
 
+#### What does a `--fallback` build ship?
+
+On Linux and macOS, one executable. Windows cannot link CPython statically,
+so `ferropy build` writes these files beside the executable, wherever `-o`
+puts it. For a program that targets Python 3.14:
+
+```text
+app.exe
+python314.dll          CPython, for the release the program targets
+vcruntime140.dll       the C runtime CPython needs
+vcruntime140_1.dll
+python314\             extension modules such as _ssl.pyd and the DLLs they load
+```
+
+The `python3XY` names follow the target release, such as `python311.dll` for
+3.11. Copy the files together. Programs built for the same release can share
+them. `ferropy build -o` writes these files beside the executable and
+replaces any with the same names, but never the input or the executable.
+
 #### Can I sign a macOS `--fallback` build?
 
 Not yet. The build appends the program's archive after the code signature, so
 `codesign` cannot re-sign the executable and Apple cannot notarize it.
 On Apple silicon, `codesign --verify --strict` rejects the executable as
 failing strict validation, but macOS runs it. Intel builds are unsigned.
+
+#### How does a `--fallback` build differ from `python app.pyz`?
+
+It runs the program as CPython runs a zip application: `sys.argv[0]` is the
+command as typed, and `__file__` lies inside the archive. The binary is its
+own interpreter and has no installation, so these differ:
+
+- `sys.path[0]` is the binary's absolute path, with symlinks resolved on Linux
+  and macOS, since a command found through `PATH` has no path in
+  `sys.argv[0]`.
+- `sys.executable` is the binary. Running it, even with `-c` or `-m`, starts
+  the program again, except for the commands `multiprocessing` starts its
+  workers with.
+- `sys.prefix` and `sys.exec_prefix` are the binary too, so no site-packages
+  directory exists.
+- User site-packages stay off: `sys.flags.no_user_site` is 1, and workers get
+  `-s`.
+- `__main__.__spec__` is `None`, as under `python app.py`. A zip
+  application's spec stops spawn and forkserver workers from loading the main
+  module, so they could not find the functions it defines.
+- Every process the program starts inherits the `FERROPY_WORKER` environment
+  variable, which the program's own `os.environ` leaves out.
+
+On Windows, `sys.path` also lists the `python3XY\` directory.
+
+The standard library leaves out `tkinter`, `_tkinter`, `turtle`,
+`turtledemo`, `idlelib` and `test` on every platform, and a build that
+imports one fails. Modules that CPython itself offers only on some platforms,
+such as `curses` or `winreg`, stay that way.
 
 #### When do I build a library instead of an executable?
 
