@@ -40,6 +40,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 divan = { package = "codspeed-divan-compat", version = "6.1.0" }
 indoc = "2"
 insta = { version = "1.49.0", default-features = false }
+syn = { version = "3", default-features = false, features = ["full", "parsing", "printing", "visit-mut"] }
 tempfile = "3"
 
 # Keep the Salsa macro crates aligned with salsa even though only transitive dependencies use them.
