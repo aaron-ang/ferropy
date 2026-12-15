@@ -13,6 +13,7 @@ use ruff_python_ast::script::ScriptTag;
 use toml::{Table, Value};
 use ty_python_semantic::{
     PythonEnvironment, PythonVersionFileSource, PythonVersionSource, PythonVersionWithSource,
+    SitePackagesPaths,
 };
 
 // Python releases whose semantics generated programs can follow. These are
@@ -76,37 +77,79 @@ fn infer(path: &SystemPath) -> Result<(PythonVersionWithSource, String)> {
     let directory = path
         .parent()
         .context("Python file must have a parent directory")?;
-    let project = directory.ancestors().find(|ancestor| {
-        ["ty.toml", "pyproject.toml"]
-            .iter()
-            .any(|name| ancestor.join(name).as_std_path().is_file())
-    });
-    if let Some(root) = project
+    if let Some(root) = project(directory)
         && let Some(found) = project_version(root)?
     {
         return Ok(found);
     }
 
-    let system = OsSystem::new(directory);
-    let environment = PythonEnvironment::discover(Some(project.unwrap_or(directory)), &system)
-        .context("Cannot discover the Python environment")?;
-    if let Some(environment) = environment {
-        let origin = format!("the Python environment at {}", &**environment.sys_prefix());
-        if let Some(version) = environment.python_version_from_metadata() {
-            return Ok((version.clone(), origin));
-        }
-        if let Some(version) = environment
-            .site_packages_paths(&system)
-            .ok()
-            .and_then(|paths| paths.python_version_from_layout())
-        {
-            return Ok((version, origin));
-        }
+    if let Some(environment) = Environment::discover(path)?
+        && let Some(version) = environment.release()
+    {
+        return Ok((version, environment.origin()));
     }
     Ok((
         PythonVersionWithSource::default(),
         "ty's default".to_owned(),
     ))
+}
+
+fn project(directory: &SystemPath) -> Option<&SystemPath> {
+    directory.ancestors().find(|ancestor| {
+        ["ty.toml", "pyproject.toml"]
+            .iter()
+            .any(|name| ancestor.join(name).as_std_path().is_file())
+    })
+}
+
+/// The Python environment ty uses for a program.
+pub(crate) struct Environment {
+    python: PythonEnvironment,
+    system: OsSystem,
+}
+
+impl Environment {
+    /// Discover the environment for the program at `path`: an activated
+    /// one, the project's `.venv`, or the interpreter on `PATH`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `path` has no directory or an activated
+    /// environment cannot be read.
+    pub(crate) fn discover(path: &SystemPath) -> Result<Option<Self>> {
+        let directory = path
+            .parent()
+            .context("Python file must have a parent directory")?;
+        let system = OsSystem::new(directory);
+        let python =
+            PythonEnvironment::discover(Some(project(directory).unwrap_or(directory)), &system)
+                .context("Cannot discover the Python environment")?;
+        Ok(python.map(|python| Self { python, system }))
+    }
+
+    /// The release from `pyvenv.cfg`, or else from the `site-packages` path.
+    pub(crate) fn release(&self) -> Option<PythonVersionWithSource> {
+        self.python
+            .python_version_from_metadata()
+            .cloned()
+            .or_else(|| self.site_packages().ok()?.python_version_from_layout())
+    }
+
+    /// The environment's `site-packages` directories.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the environment cannot be read.
+    pub(crate) fn site_packages(&self) -> Result<SitePackagesPaths> {
+        self.python
+            .site_packages_paths(&self.system)
+            .with_context(|| format!("cannot read {}", self.origin()))
+    }
+
+    /// A description of the environment for messages.
+    pub(crate) fn origin(&self) -> String {
+        format!("the Python environment at {}", &**self.python.sys_prefix())
+    }
 }
 
 // `ty.toml` replaces `[tool.ty]` in `pyproject.toml`, but `requires-python`
