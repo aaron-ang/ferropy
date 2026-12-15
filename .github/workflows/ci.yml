@@ -90,13 +90,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest]
         python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/setup-python@v7
+        id: python
         with:
           python-version: ${{ matrix.python }}
           allow-prereleases: true
@@ -104,14 +106,25 @@ jobs:
         run: rustup toolchain install stable --profile minimal
       - uses: Swatinem/rust-cache@v2
         with:
-          key: python-${{ matrix.python }}
+          key: python-${{ matrix.python }}-${{ runner.os }}
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
       - name: Run the embedded interpreter's tests
         env:
           FERROPY_TEST_PYTHON: ${{ matrix.python }}
+          FERROPY_TEST_CPYTHON: ${{ steps.python.outputs.python-path }}
         run: cargo nextest run -p ferropy --locked --all-features --test fallback
+      # The archive follows the signature, so verification is expected to
+      # fail. The step reports the result without failing the job.
+      - name: Verify the macOS signature
+        if: runner.os == 'macOS' && matrix.python == '3.14'
+        continue-on-error: true
+        working-directory: ${{ runner.temp }}
+        run: |
+          printf 'def untyped(x):\n    return x\n\nprint(untyped(1))\n' > signed.py
+          cargo run --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p ferropy --locked -- build --fallback --python-version 3.14 signed.py
+          codesign --verify --strict --verbose=2 signed
 
   corpus:
     name: Corpus acceptance report
