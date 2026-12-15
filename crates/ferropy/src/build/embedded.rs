@@ -22,14 +22,17 @@ pub(super) struct Embedded {
 /// The runtime that generated code calls.
 pub(super) const RUNTIME: Embedded = Embedded {
     name: "runtime",
-    manifest: include_str!("../../runtime/Cargo.toml.in"),
+    manifest: include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/runtime/Cargo.toml.in"
+    )),
     files: include!(concat!(env!("OUT_DIR"), "/runtime_sources.rs")),
 };
 
 /// The host that runs programs in the embedded interpreter.
 pub(super) const HOST: Embedded = Embedded {
     name: "host",
-    manifest: include_str!("../../host/Cargo.toml.in"),
+    manifest: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/host/Cargo.toml.in")),
     files: include!(concat!(env!("OUT_DIR"), "/host_sources.rs")),
 };
 
