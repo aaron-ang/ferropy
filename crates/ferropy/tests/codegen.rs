@@ -680,6 +680,64 @@ fn loops() {
 }
 
 #[test]
+fn dict_views_reject_targets_without_types() {
+    reject(
+        indoc! {"
+            def f() -> None:
+                d = {}
+                for k in d.keys():
+                    pass
+        "},
+        "`k` has type Unknown",
+    );
+    reject(
+        indoc! {"
+            def f() -> None:
+                d = {}
+                for v in d.values():
+                    pass
+        "},
+        "`v` has type Unknown",
+    );
+    reject(
+        indoc! {"
+            def f() -> None:
+                d = {}
+                for k, v in d.items():
+                    pass
+        "},
+        "`k` has type Unknown",
+    );
+}
+
+#[test]
+fn dict_views_keep_typed_targets() {
+    compare(
+        "dict_view_targets",
+        indoc! {"
+            def show(d: dict[str, int], pairs: dict[str, tuple[int, int]]) -> None:
+                for k, v in d.items():
+                    print(k, v)
+                for item in d.items():
+                    print(item)
+                for k, pair in pairs.items():
+                    a, b = pair
+                    print(k, a + b)
+
+
+            show({'x': 1, 'y': 2}, {'p': (3, 4)})
+        "},
+        indoc! {"
+            x 1
+            y 2
+            ('x', 1)
+            ('y', 2)
+            p 7
+        "},
+    );
+}
+
+#[test]
 fn numeric_edges() {
     compare(
         "numeric_edges",
