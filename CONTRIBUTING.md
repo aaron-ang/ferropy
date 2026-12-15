@@ -1,6 +1,6 @@
-# Contributing to ferropy
+# Contributing to Ferropy
 
-Thank you for your interest in ferropy. This guide explains how to set up the
+Thank you for your interest in Ferropy. This guide explains how to set up the
 repository, run the checks, and send a change.
 
 ## Finding ways to help
@@ -23,7 +23,7 @@ needs agreement first.
 - the command you ran and its full output
 - the Python version you compared against, and your operating system
 
-If ferropy compiled a program that behaves differently from CPython, include
+If Ferropy compiled a program that behaves differently from CPython, include
 CPython's output too. A silent mismatch is the most serious kind of bug.
 
 ## Setup
@@ -69,7 +69,7 @@ CI job does.
 
 ### Snapshots
 
-Tests snapshot the Rust that ferropy emits. When a change alters the output on
+Tests snapshot the Rust that Ferropy emits. When a change alters the output on
 purpose, review each snapshot and accept it:
 
 ```bash
@@ -83,7 +83,7 @@ Never accept a snapshot you have not read.
 Before you write code, read the design principles and Rust conventions in
 [`AGENTS.md`](AGENTS.md). In short:
 
-- ferropy relies on ty for correctness and rejects any construct it cannot
+- Ferropy relies on ty for correctness and rejects any construct it cannot
   prove safe, instead of emulating CPython at runtime.
 - Every supported construct matches CPython exactly and has a differential
   test that compares it with each supported Python release.
