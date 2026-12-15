@@ -100,6 +100,24 @@ impl Report {
         self.0.push(diagnostic);
     }
 
+    // Add a note, which explains the errors without rejecting anything. The
+    // full format also marks the `cause` range.
+    pub(crate) fn note(
+        &mut self,
+        file: File,
+        range: TextRange,
+        cause: Option<TextRange>,
+        code: &'static str,
+        message: String,
+    ) {
+        let mut diagnostic = Diagnostic::new(DiagnosticId::lint(code), Severity::Info, message);
+        diagnostic.annotate(Annotation::primary(Span::from(file).with_range(range)));
+        if let Some(cause) = cause {
+            diagnostic.annotate(Annotation::secondary(Span::from(file).with_range(cause)));
+        }
+        self.0.push(diagnostic);
+    }
+
     // Fail on errors only. Warnings, such as unused suppression comments,
     // are shown alongside errors but do not reject a program.
     pub(crate) fn check(self) -> Result<(), Self> {
@@ -114,8 +132,8 @@ impl Report {
         }
     }
 
-    // Sort by the printed path, then by position, independent of the order
-    // checks ran in.
+    // Sort notes after the problems they explain, then by the printed path
+    // and position, independent of the order checks ran in.
     // Ranges include the end offset, so nested expressions starting at the
     // same position survive deduplication.
     pub(crate) fn render(
@@ -134,6 +152,7 @@ impl Report {
         let key = |diagnostic: &Diagnostic| {
             let span = diagnostic.primary_span();
             (
+                diagnostic.severity() == Severity::Info,
                 span.as_ref().map(|span| match span.file() {
                     UnifiedFile::Ty(file) => resolver.relative(*file),
                     UnifiedFile::Ruff(file) => file.name().to_owned(),

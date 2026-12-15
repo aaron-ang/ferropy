@@ -1,0 +1,48 @@
+---
+source: tests/diagnostics.rs
+expression: errors
+---
+error[missing-annotation]: unannotated return for `rejected`
+ --> input.py:1:5
+  |
+1 | def rejected(x):
+  |     ^^^^^^^^
+2 |     return x
+  |
+
+error[missing-annotation]: unannotated parameter `x`
+ --> input.py:1:14
+  |
+1 | def rejected(x):
+  |              ^
+2 |     return x
+  |
+
+error[dynamic-type]: `rejected(1)` has type Unknown
+ --> input.py:6:5
+  |
+5 | def caller() -> None:
+6 |     rejected(1)
+  |     ^^^^^^^^^^^
+
+info[fallback]: `rejected` needs the interpreter: it has an error
+ --> input.py:1:5
+  |
+1 | def rejected(x):
+  |     ^^^^^^^^
+2 |     return x
+  |
+
+info[fallback]: `caller` needs the interpreter: it calls `rejected`, which needs the interpreter
+ --> input.py:5:5
+  |
+5 | def caller() -> None:
+  |     ^^^^^^
+6 |     rejected(1)
+  |     --------
+
+info[fallback]: the top level of `__main__` needs the interpreter: it calls `caller`, which needs the interpreter
+ --> input.py:9:1
+  |
+9 | caller()
+  | ^^^^^^

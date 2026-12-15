@@ -464,7 +464,12 @@ fn reject_program(files: &Files) -> String {
         "{files:?}\n{error}"
     );
     assert!(!error.contains("internal error"), "{error}");
+    // Keep the errors. tests/diagnostics.rs covers the fallback notes.
     error
+        .lines()
+        .filter(|line| !line.contains(" info[fallback] "))
+        .flat_map(|line| [line, "\n"])
+        .collect()
 }
 
 fn reject(source: &str, reason: &str) {

@@ -34,7 +34,7 @@ use crate::db::TranspilerDb;
 use crate::diagnostics::{self, OutputFormat, Report};
 use crate::program::{self, Program};
 use crate::rust_type::{self, RustType};
-use crate::{analysis, syntax, third_party, validation};
+use crate::{analysis, syntax, third_party, units, validation};
 
 /// The kind of crate to generate.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -108,13 +108,14 @@ pub fn emit_rust(
         // means the gate missed a construct. ty's warnings show with them.
         let mut report = Report::from_ty_all(program.modules.iter().map(|module| &module.model));
         let gated = vec![Vec::new(); program.modules.len()];
-        let (code, rejected) = emit(&program, &db, gated, kind).context(
+        let Emission { code, rejected, .. } = emit(&program, &db, gated, kind).context(
             "internal error: the strict gate accepted a program that the emitter rejects",
         )?;
         if rejected.is_empty() {
             return pretty(code).context("internal error: the emitter produced invalid Rust");
         }
         add(&mut report, rejected);
+        units::report(&program, &mut report, &[]);
         return Err(report.render(&db, file, path, format).into());
     };
     // Emit a rejected program too, so one run reports the emitter's
@@ -130,9 +131,12 @@ pub fn emit_rust(
             .iter()
             .map(|module| report.ranges(module.model.file()).collect())
             .collect();
-        let (_, rejected) = emit(&program, &db, gated, kind)
+        let Emission {
+            rejected, silenced, ..
+        } = emit(&program, &db, gated, kind)
             .context("internal error: the emitter failed outside the code the gate rejected")?;
         add(&mut report, rejected);
+        units::report(&program, &mut report, &silenced);
     }
     Err(report.render(&db, file, path, format).into())
 }
@@ -287,6 +291,9 @@ struct Shared {
     // Functions that did not declare in a rejected program, by module and
     // start.
     undeclared: HashSet<(usize, TextSize)>,
+    // Statements and signatures in a rejected program that the emitter
+    // failed on without a rejection, so their units fall back.
+    silenced: Vec<(usize, TextRange)>,
     kind: Crate,
 }
 
@@ -302,6 +309,14 @@ impl fmt::Display for Undeclared {
 }
 
 impl Error for Undeclared {}
+
+// A program's code, the emitter's rejections, and the ranges in a rejected
+// program where the emitter failed without one.
+struct Emission {
+    code: TokenStream,
+    rejected: Vec<(usize, Unsupported)>,
+    silenced: Vec<(usize, TextRange)>,
+}
 
 // One module's emitted items, before its imports and globals are declared.
 struct Emitted {
@@ -319,7 +334,7 @@ fn emit(
     db: &TranspilerDb,
     gated: Vec<Vec<TextRange>>,
     kind: Crate,
-) -> Result<(TokenStream, Vec<(usize, Unsupported)>)> {
+) -> Result<Emission> {
     let mut shared = Shared {
         signatures: Vec::new(),
         constants: HashMap::new(),
@@ -328,6 +343,7 @@ fn emit(
         retry: false,
         gated,
         undeclared: HashSet::new(),
+        silenced: Vec::new(),
         kind,
     };
     // Constant sites must differ between modules, so each module numbers
@@ -353,8 +369,10 @@ fn emit(
     // demoting a constant to module state, so emit every module again until
     // neither happens. Each pass widens a global up a finite lattice or
     // demotes one of finitely many constants.
+    let declared = shared.silenced.len();
     let emitted = loop {
         shared.retry = false;
+        shared.silenced.truncate(declared);
         let mut emitted = Vec::new();
         for (index, &base) in sites.iter().enumerate() {
             emitted.push(emit_module(program, index, &mut shared, base)?);
@@ -416,7 +434,11 @@ fn emit(
             });
         }
     }
-    Ok((code, rejected))
+    Ok(Emission {
+        code,
+        rejected,
+        silenced: shared.silenced,
+    })
 }
 
 fn emit_module(program: &Program, index: usize, shared: &mut Shared, base: u32) -> Result<Emitted> {

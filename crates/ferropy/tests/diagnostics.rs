@@ -49,8 +49,26 @@ fn report(source: &str) -> String {
     report_program(&[("input.py", source)])
 }
 
+// The concise errors, without the fallback notes.
 fn report_program(files: &Files) -> String {
+    concise(files)
+        .lines()
+        .filter(|line| !line.contains(" info[fallback] "))
+        .flat_map(|line| [line, "\n"])
+        .collect()
+}
+
+fn concise(files: &Files) -> String {
     rejection(files, &["--output-format", "concise"])
+}
+
+// The fallback notes, without the errors.
+fn fallback(files: &Files) -> Vec<String> {
+    concise(files)
+        .lines()
+        .filter_map(|line| line.split_once(" info[fallback] "))
+        .map(|(position, message)| format!("{position} {message}"))
+        .collect()
 }
 
 // Reported positions and codes, without the messages.
@@ -640,5 +658,669 @@ fn compound_headers_report_with_their_bodies() {
         positions(&errors),
         ["input.py:1:4:", "input.py:2:13:"],
         "{errors}"
+    );
+}
+
+#[test]
+fn fallback_spreads_to_callers_and_uses() {
+    let notes = fallback(&[(
+        "input.py",
+        indoc! {"
+            def rejected(x):
+                return x
+
+
+            def caller() -> None:
+                rejected(1)
+
+
+            def user() -> None:
+                f = rejected
+
+
+            def native() -> int:
+                return 1
+
+
+            def chained() -> None:
+                caller()
+
+
+            print(native())
+            chained()
+        "},
+    )]);
+    assert_eq!(
+        notes,
+        [
+            "input.py:1:5: `rejected` needs the interpreter: it has an error",
+            "input.py:5:5: `caller` needs the interpreter: it calls `rejected`, which needs the interpreter",
+            "input.py:9:5: `user` needs the interpreter: it uses `rejected`, which needs the interpreter",
+            "input.py:17:5: `chained` needs the interpreter: it calls `caller`, which needs the interpreter",
+            "input.py:22:1: the top level of `__main__` needs the interpreter: it calls `chained`, which needs the interpreter",
+        ]
+    );
+}
+
+#[test]
+fn fallback_spreads_across_modules() {
+    let notes = fallback(&[
+        (
+            "input.py",
+            indoc! {"
+                import util
+                from util import wrapper
+
+
+                def main() -> None:
+                    print(util.helper())
+
+
+                print(wrapper())
+            "},
+        ),
+        (
+            "util.py",
+            indoc! {"
+                def helper() -> int:
+                    items = {1}
+                    return 1
+
+
+                def wrapper() -> int:
+                    return helper()
+            "},
+        ),
+    ]);
+    assert_eq!(
+        notes,
+        [
+            "input.py:2:18: the top level of `__main__` needs the interpreter: it uses `wrapper`, which needs the interpreter",
+            "input.py:5:5: `main` needs the interpreter: it calls `util.helper`, which needs the interpreter",
+            "util.py:1:5: `helper` needs the interpreter: it has an error",
+            "util.py:6:5: `wrapper` needs the interpreter: it calls `helper`, which needs the interpreter",
+        ]
+    );
+}
+
+#[test]
+fn fallback_spreads_to_readers_of_rejected_globals() {
+    let notes = fallback(&[(
+        "input.py",
+        indoc! {"
+            a, b = 'ab'
+
+
+            def reader() -> str:
+                return a
+
+
+            def shadow() -> str:
+                a = 'c'
+                return a
+
+
+            def param(b: str) -> str:
+                return b
+
+
+            print(shadow(), param('d'))
+        "},
+    )]);
+    assert_eq!(
+        notes,
+        [
+            "input.py:1:8: the top level of `__main__` needs the interpreter: it has an error",
+            "input.py:4:5: `reader` needs the interpreter: it reads `a`, which code in the interpreter binds",
+        ]
+    );
+}
+
+#[test]
+fn fallback_covers_emitter_rejections() {
+    let notes = fallback(&[(
+        "input.py",
+        indoc! {"
+            def compare() -> bool:
+                return [1] < [2]
+
+
+            print(compare())
+        "},
+    )]);
+    assert_eq!(
+        notes,
+        [
+            "input.py:1:5: `compare` needs the interpreter: it has an error",
+            "input.py:5:7: the top level of `__main__` needs the interpreter: it calls `compare`, which needs the interpreter",
+        ]
+    );
+}
+
+#[test]
+fn fallback_skips_programs_with_invalid_syntax() {
+    let errors = concise(&[("input.py", "def f(x):\n    return x\ny = )\n")]);
+    assert!(!errors.contains("info[fallback]"), "{errors}");
+}
+
+#[test]
+fn full_format_marks_fallback_causes() {
+    let errors = full_report(indoc! {"
+        def rejected(x):
+            return x
+
+
+        def caller() -> None:
+            rejected(1)
+
+
+        caller()
+    "});
+    insta::assert_snapshot!("fallback", errors);
+}
+
+#[test]
+fn fallback_keeps_errors_on_native_calls() {
+    let notes = fallback(&[(
+        "input.py",
+        indoc! {"
+            def items() -> list[int]:
+                return [1]
+
+
+            def user() -> None:
+                s = frozenset(items())
+
+
+            user()
+        "},
+    )]);
+    assert_eq!(
+        notes,
+        [
+            "input.py:5:5: `user` needs the interpreter: it has an error",
+            "input.py:9:1: the top level of `__main__` needs the interpreter: it calls `user`, which needs the interpreter",
+        ]
+    );
+}
+
+#[test]
+fn fallback_spreads_to_readers_of_fallen_top_levels() {
+    let notes = fallback(&[(
+        "input.py",
+        indoc! {"
+            def rejected() -> int:
+                items = {1}
+                return 1
+
+
+            X = rejected()
+
+
+            def reader() -> int:
+                return X
+        "},
+    )]);
+    assert_eq!(
+        notes,
+        [
+            "input.py:1:5: `rejected` needs the interpreter: it has an error",
+            "input.py:6:5: the top level of `__main__` needs the interpreter: it calls `rejected`, which needs the interpreter",
+            "input.py:9:5: `reader` needs the interpreter: it reads `X`, which code in the interpreter binds",
+        ]
+    );
+}
+
+#[test]
+fn fallback_spreads_to_readers_of_global_rebindings() {
+    let notes = fallback(&[(
+        "input.py",
+        indoc! {"
+            x = 1
+
+
+            def setter() -> None:
+                global x
+                x = 2
+
+
+            def reader() -> int:
+                return x
+        "},
+    )]);
+    assert_eq!(
+        notes,
+        [
+            "input.py:1:1: the top level of `__main__` needs the interpreter: it binds `x`, which code in the interpreter also binds",
+            "input.py:4:5: `setter` needs the interpreter: it has an error",
+            "input.py:9:5: `reader` needs the interpreter: it reads `x`, which code in the interpreter binds",
+        ]
+    );
+}
+
+#[test]
+fn fallback_follows_globals_across_modules() {
+    let notes = fallback(&[
+        (
+            "input.py",
+            indoc! {"
+                import util
+                from util import X
+
+
+                def imported() -> str:
+                    return X
+
+
+                def attribute() -> str:
+                    return util.Y
+            "},
+        ),
+        ("util.py", "X, Y = 'ab'\n"),
+    ]);
+    assert_eq!(
+        notes,
+        [
+            "input.py:2:18: the top level of `__main__` needs the interpreter: it reads `X`, which code in the interpreter binds",
+            "input.py:5:5: `imported` needs the interpreter: it reads `X`, which code in the interpreter binds",
+            "input.py:9:5: `attribute` needs the interpreter: it reads `util.Y`, which code in the interpreter binds",
+            "util.py:1:8: the top level of `util` needs the interpreter: it has an error",
+        ]
+    );
+}
+
+#[test]
+fn fallback_ignores_scopes_that_shadow_rejected_globals() {
+    let notes = fallback(&[(
+        "input.py",
+        indoc! {"
+            a, b = 'ab'
+
+
+            def assigned() -> str:
+                a = 'x'
+                return a
+
+
+            def parameter(a: str) -> str:
+                return a
+
+
+            def reader() -> str:
+                return a
+        "},
+    )]);
+    assert_eq!(
+        notes,
+        [
+            "input.py:1:8: the top level of `__main__` needs the interpreter: it has an error",
+            "input.py:13:5: `reader` needs the interpreter: it reads `a`, which code in the interpreter binds",
+        ]
+    );
+}
+
+#[test]
+fn fallback_spreads_through_classes_and_decorators() {
+    let notes = fallback(&[(
+        "input.py",
+        indoc! {"
+            class C:
+                def m(self) -> int:
+                    return 1
+
+
+            def deco(fn):
+                return fn
+
+
+            @deco
+            def decorated() -> int:
+                return 1
+
+
+            def method() -> int:
+                return C().m()
+
+
+            def caller() -> int:
+                return decorated()
+        "},
+    )]);
+    assert_eq!(
+        notes,
+        [
+            "input.py:1:7: the top level of `__main__` needs the interpreter: it has an error",
+            "input.py:6:5: `deco` needs the interpreter: it has an error",
+            "input.py:11:5: `decorated` needs the interpreter: it has an error",
+            "input.py:15:5: `method` needs the interpreter: it calls `C`, which needs the interpreter",
+            "input.py:19:5: `caller` needs the interpreter: it calls `decorated`, which needs the interpreter",
+        ]
+    );
+}
+
+#[test]
+fn fallback_records_globals_that_nested_functions_declare() {
+    let notes = fallback(&[(
+        "input.py",
+        indoc! {"
+            def outer() -> None:
+                def inner() -> None:
+                    global x
+                    x = 1
+
+
+            def reader() -> int:
+                return x
+        "},
+    )]);
+    assert_eq!(
+        notes,
+        [
+            "input.py:1:5: `outer` needs the interpreter: it has an error",
+            "input.py:7:5: `reader` needs the interpreter: it reads `x`, which code in the interpreter binds",
+        ]
+    );
+}
+
+#[test]
+fn fallback_records_names_that_decorators_bind() {
+    let notes = fallback(&[(
+        "input.py",
+        indoc! {"
+            class C:
+                pass
+
+
+            @(d := C)
+            def f() -> int:
+                return 1
+
+
+            def reader() -> None:
+                print(d)
+        "},
+    )]);
+    assert_eq!(
+        notes,
+        [
+            "input.py:1:7: the top level of `__main__` needs the interpreter: it has an error",
+            "input.py:6:5: `f` needs the interpreter: it has an error",
+            "input.py:10:5: `reader` needs the interpreter: it reads `d`, which code in the interpreter binds",
+        ]
+    );
+}
+
+#[test]
+fn fallback_spreads_through_star_imports() {
+    let notes = fallback(&[
+        (
+            "input.py",
+            indoc! {"
+                from util import *
+
+
+                def reader() -> None:
+                    print(X)
+            "},
+        ),
+        ("util.py", "X, Y = 'ab'\n"),
+    ]);
+    assert_eq!(
+        notes,
+        [
+            "input.py:1:1: the top level of `__main__` needs the interpreter: it has an error",
+            "input.py:4:5: `reader` needs the interpreter: it reads `X`, which code in the interpreter binds",
+            "util.py:1:8: the top level of `util` needs the interpreter: it has an error",
+        ]
+    );
+}
+
+#[test]
+fn fallback_assumes_external_star_imports_bind_every_global() {
+    let notes = fallback(&[(
+        "input.py",
+        indoc! {"
+            from math import *
+
+
+            def area(r: float) -> float:
+                return pi * r * r
+
+
+            def show() -> None:
+                print(1)
+
+
+            def double(n: int) -> int:
+                return n * 2
+        "},
+    )]);
+    assert_eq!(
+        notes,
+        [
+            "input.py:1:1: the top level of `__main__` needs the interpreter: it has an error",
+            "input.py:4:5: `area` needs the interpreter: it reads `float`, which `from math import *` may bind",
+            "input.py:8:5: `show` needs the interpreter: it calls `print`, which `from math import *` may bind",
+            "input.py:12:5: `double` needs the interpreter: it reads `int`, which `from math import *` may bind",
+        ]
+    );
+}
+
+#[test]
+fn rejected_programs_fall_back_without_internal_errors() {
+    let files = [
+        (
+            "input.py",
+            "import util
+
+print(len(util.ITEMS))
+",
+        ),
+        (
+            "util.py",
+            "ITEMS = frozenset([1])
+",
+        ),
+    ];
+    let errors = concise(&files);
+    assert!(!errors.contains("internal error"), "{errors}");
+    assert_eq!(
+        fallback(&files),
+        [
+            "input.py:3:11: the top level of `__main__` needs the interpreter: it reads `util.ITEMS`, which code in the interpreter binds",
+            "util.py:1:9: the top level of `util` needs the interpreter: it has an error",
+        ]
+    );
+}
+
+#[test]
+fn fallback_follows_external_star_imports_through_star_imports() {
+    let notes = fallback(&[
+        (
+            "input.py",
+            indoc! {"
+                from util import *
+
+
+                def area() -> None:
+                    r = pi
+                    print(r)
+            "},
+        ),
+        ("util.py", "from math import *\n"),
+    ]);
+    assert_eq!(
+        notes,
+        [
+            "input.py:1:1: the top level of `__main__` needs the interpreter: it has an error",
+            "input.py:4:5: `area` needs the interpreter: it reads `pi`, which `from math import *` may bind",
+            "util.py:1:1: the top level of `util` needs the interpreter: it has an error",
+        ]
+    );
+}
+
+#[test]
+fn fallback_follows_external_star_imports_through_named_imports() {
+    let notes = fallback(&[
+        (
+            "input.py",
+            indoc! {"
+                from util import pi
+
+
+                def area() -> None:
+                    r = pi
+                    print(r)
+            "},
+        ),
+        ("util.py", "from math import *\n"),
+    ]);
+    assert_eq!(
+        notes,
+        [
+            "input.py:1:18: the top level of `__main__` needs the interpreter: it reads `pi`, which `from math import *` may bind",
+            "input.py:4:5: `area` needs the interpreter: it reads `pi`, which `from math import *` may bind",
+            "util.py:1:1: the top level of `util` needs the interpreter: it has an error",
+        ]
+    );
+}
+
+#[test]
+fn fallback_follows_star_import_exports() {
+    let notes = fallback(&[
+        (
+            "input.py",
+            indoc! {"
+                from util import *
+                from listed import *
+
+
+                def _helper() -> int:
+                    return 2
+
+
+                def hidden() -> int:
+                    return 3
+
+
+                def reader() -> int:
+                    return _helper() + hidden()
+            "},
+        ),
+        (
+            "util.py",
+            indoc! {"
+                def _helper() -> int:
+                    s = frozenset([1])
+                    return 1
+            "},
+        ),
+        (
+            "listed.py",
+            indoc! {"
+                __all__ = ['shown']
+
+
+                def hidden() -> int:
+                    s = frozenset([1])
+                    return 1
+
+
+                def shown() -> int:
+                    return 1
+            "},
+        ),
+    ]);
+    assert_eq!(
+        notes,
+        [
+            "input.py:1:1: the top level of `__main__` needs the interpreter: it has an error",
+            "listed.py:4:5: `hidden` needs the interpreter: it has an error",
+            "util.py:1:5: `_helper` needs the interpreter: it has an error",
+        ]
+    );
+}
+
+#[test]
+fn fallback_spells_split_names_on_one_line() {
+    let notes = fallback(&[
+        (
+            "input.py",
+            indoc! {"
+                import util
+
+
+                def caller() -> int:
+                    return (util
+                        .h)()
+            "},
+        ),
+        (
+            "util.py",
+            "def h() -> int:\n    items = frozenset([1])\n    return 1\n",
+        ),
+    ]);
+    assert_eq!(
+        notes,
+        [
+            "input.py:4:5: `caller` needs the interpreter: it calls `util.h`, which needs the interpreter",
+            "util.py:1:5: `h` needs the interpreter: it has an error",
+        ]
+    );
+}
+
+#[test]
+fn fallback_records_module_attribute_stores() {
+    let notes = fallback(&[
+        (
+            "input.py",
+            indoc! {"
+                import util
+
+
+                def reset() -> None:
+                    util.X = 2
+
+
+                def reader() -> int:
+                    return util.X
+            "},
+        ),
+        ("util.py", "X: int = 1\n"),
+    ]);
+    assert_eq!(
+        notes,
+        [
+            "input.py:4:5: `reset` needs the interpreter: it has an error",
+            "input.py:8:5: `reader` needs the interpreter: it reads `util.X`, which code in the interpreter binds",
+            "util.py:1:1: the top level of `util` needs the interpreter: it binds `X`, which code in the interpreter also binds",
+        ]
+    );
+}
+
+#[test]
+fn fallback_spells_names_as_written() {
+    let notes = fallback(&[
+        (
+            "input.py",
+            indoc! {"
+                import util as u
+
+
+                def caller() -> int:
+                    return u.h()
+            "},
+        ),
+        (
+            "util.py",
+            "def h() -> int:\n    items = {1}\n    return 1\n",
+        ),
+    ]);
+    assert_eq!(
+        notes,
+        [
+            "input.py:4:5: `caller` needs the interpreter: it calls `u.h`, which needs the interpreter",
+            "util.py:1:5: `h` needs the interpreter: it has an error",
+        ]
     );
 }

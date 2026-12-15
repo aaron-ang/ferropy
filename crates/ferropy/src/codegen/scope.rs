@@ -68,11 +68,13 @@ impl Emitter<'_, '_> {
         emit: impl Fn(&mut Self) -> Result<TokenStream>,
     ) -> Result<TokenStream> {
         let rejected = self.rejected.len();
+        let silenced = self.shared.silenced.len();
         self.widened.clear();
         loop {
             self.retry = false;
             // Each pass checks the whole scope again.
             self.rejected.truncate(rejected);
+            self.shared.silenced.truncate(silenced);
             self.poisoned.clear();
             let item = emit(self)?;
             if !self.retry {

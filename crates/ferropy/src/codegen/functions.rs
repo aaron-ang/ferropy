@@ -22,7 +22,8 @@ fn boundary(ty: RustType) -> RustType {
 
 impl Emitter<'_, '_> {
     // Declare a module's functions. In a rejected program, a function that
-    // cannot declare is skipped, and statements that call it are skipped.
+    // cannot declare is skipped, its unit falls back, and statements that
+    // call it are skipped.
     pub(super) fn declare_all(&mut self, suite: &[&Stmt]) -> Result<()> {
         let rejected = self.shared.gated.iter().any(|ranges| !ranges.is_empty());
         for stmt in suite {
@@ -33,6 +34,7 @@ impl Emitter<'_, '_> {
                     return Err(error);
                 }
                 self.shared.undeclared.insert((self.module, def.start()));
+                self.shared.silenced.push((self.module, def.name.range()));
             }
         }
         Ok(())
