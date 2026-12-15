@@ -164,26 +164,46 @@ fn matches_cpython(python: &str) {
 }
 
 #[test]
+#[cfg_attr(
+    all(test_python, not(test_python = "3.11")),
+    ignore = "FERROPY_TEST_PYTHON names another release"
+)]
 fn matches_cpython_3_11() {
     matches_cpython("3.11");
 }
 
 #[test]
+#[cfg_attr(
+    all(test_python, not(test_python = "3.12")),
+    ignore = "FERROPY_TEST_PYTHON names another release"
+)]
 fn matches_cpython_3_12() {
     matches_cpython("3.12");
 }
 
 #[test]
+#[cfg_attr(
+    all(test_python, not(test_python = "3.13")),
+    ignore = "FERROPY_TEST_PYTHON names another release"
+)]
 fn matches_cpython_3_13() {
     matches_cpython("3.13");
 }
 
 #[test]
+#[cfg_attr(
+    all(test_python, not(test_python = "3.14")),
+    ignore = "FERROPY_TEST_PYTHON names another release"
+)]
 fn matches_cpython_3_14() {
     matches_cpython("3.14");
 }
 
 #[test]
+#[cfg_attr(
+    all(test_python, not(test_python = "3.15")),
+    ignore = "FERROPY_TEST_PYTHON names another release"
+)]
 fn matches_cpython_3_15() {
     matches_cpython("3.15");
 }
@@ -191,6 +211,10 @@ fn matches_cpython_3_15() {
 // Files that redirect an installed Python's imports, placed beside the
 // binary and one directory up, leave the program's imports alone.
 #[test]
+#[cfg_attr(
+    all(test_python, not(test_python = "3.14")),
+    ignore = "FERROPY_TEST_PYTHON names another release"
+)]
 fn ignores_files_beside_the_binary() {
     let dir = support::test_dir();
     let bin = dir.join("bin");
@@ -222,6 +246,10 @@ fn ignores_files_beside_the_binary() {
 
 // A package the archive leaves out fails the build instead of the program.
 #[test]
+#[cfg_attr(
+    all(test_python, not(test_python = "3.14")),
+    ignore = "FERROPY_TEST_PYTHON names another release"
+)]
 fn rejects_packages_left_out() {
     let dir = support::test_dir();
     fs::write(dir.join("gui.py"), "import tkinter\n").unwrap();
@@ -241,6 +269,10 @@ fn rejects_packages_left_out() {
 
 // A build replaces the binary that `ferropy run` is still running.
 #[test]
+#[cfg_attr(
+    all(test_python, not(test_python = "3.14")),
+    ignore = "FERROPY_TEST_PYTHON names another release"
+)]
 fn rebuilds_a_running_binary() {
     let dir = support::test_dir();
     let waits: &Files = &[(

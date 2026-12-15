@@ -10,6 +10,13 @@ use std::{
 };
 
 fn main() {
+    println!("cargo::rerun-if-env-changed=FERROPY_TEST_PYTHON");
+    println!("cargo::rustc-check-cfg=cfg(test_python)");
+    println!("cargo::rustc-check-cfg=cfg(test_python, values(any()))");
+    if let Ok(release) = env::var("FERROPY_TEST_PYTHON") {
+        println!("cargo::rustc-cfg=test_python");
+        println!("cargo::rustc-cfg=test_python={release:?}");
+    }
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     for name in ["runtime", "host"] {
