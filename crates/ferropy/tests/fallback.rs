@@ -1,8 +1,8 @@
 // Programs the strict gate rejects run in the embedded interpreter and must
-// behave as CPython runs them, on every supported release. Only Linux has
-// an embedded interpreter so far.
+// behave as CPython runs them, on every supported release. Windows has no
+// embedded interpreter yet.
 
-#![cfg(target_os = "linux")]
+#![cfg(unix)]
 
 mod support;
 

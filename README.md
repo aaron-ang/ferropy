@@ -70,7 +70,7 @@ ferropy build app.py             # build an executable (the default command)
 ferropy run app.py -- ARGS       # build, then run with arguments
 ferropy check app.py             # report diagnostics and write the package, without compiling
 ferropy build --lib util.py      # build a Rust library crate from a module
-ferropy build --fallback app.py  # embed CPython for code Ferropy rejects (Linux only)
+ferropy build --fallback app.py  # embed CPython for code Ferropy rejects (Linux, macOS)
 ```
 
 The input can be a file or a package directory with a `__main__.py`. Ferropy
@@ -94,6 +94,13 @@ get started.
 Each rejection names a construct Ferropy cannot compile to Rust yet. Build
 with `--fallback` to ship the program anyway, and open an issue with a small
 example if you need that construct compiled.
+
+#### Can I sign a macOS `--fallback` build?
+
+Not yet. The build appends the program's archive after the code signature, so
+`codesign` cannot re-sign the executable and Apple cannot notarize it.
+On Apple silicon, `codesign --verify --strict` rejects the executable as
+failing strict validation, but macOS runs it. Intel builds are unsigned.
 
 #### When do I build a library instead of an executable?
 
