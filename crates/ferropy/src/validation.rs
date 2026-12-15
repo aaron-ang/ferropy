@@ -158,7 +158,10 @@ impl<'a> Validator<'a, '_> {
                 return;
             }
         } else if let Some(dict) = self.dict_view(iter) {
+            // The view itself is not checked, so the target reports its type.
             self.visit_expr(dict);
+            self.visit_target(target, Some(dict));
+            return;
         } else {
             self.check_union(iter);
             self.visit_expr(iter);
