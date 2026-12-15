@@ -39,6 +39,11 @@ const DISTRIBUTIONS: &[Distribution] = &[
     },
     Distribution {
         release: "3.11.18",
+        target: "x86_64-pc-windows-msvc",
+        sha256: "66b85fe2c3bd196eb5ac83a2a7bdfebb0170a44c863f2b68341e21827f531306",
+    },
+    Distribution {
+        release: "3.11.18",
         target: "x86_64-unknown-linux-gnu",
         sha256: "2263264102988130d615bfbd176729f5ef3eae5e8daa7301097624d5594f29ba",
     },
@@ -56,6 +61,11 @@ const DISTRIBUTIONS: &[Distribution] = &[
         release: "3.12.16",
         target: "x86_64-apple-darwin",
         sha256: "f1124bd1f8a09b37674b8c1cf6f95a780d5bb9fb7e839a198f55789addb74605",
+    },
+    Distribution {
+        release: "3.12.16",
+        target: "x86_64-pc-windows-msvc",
+        sha256: "613f47f3b8b8631f705b31381b27ddfa53edd9c9b744b0fa50dc1bd9dd285016",
     },
     Distribution {
         release: "3.12.16",
@@ -79,6 +89,11 @@ const DISTRIBUTIONS: &[Distribution] = &[
     },
     Distribution {
         release: "3.13.18",
+        target: "x86_64-pc-windows-msvc",
+        sha256: "f5feb3cf582a6f254e26b4accac6d234e09459b2e1be28af475d49016062d858",
+    },
+    Distribution {
+        release: "3.13.18",
         target: "x86_64-unknown-linux-gnu",
         sha256: "a87700b610229d34973e5ca5bb468d8b5efc3aa60073988b24d2b8105d54b276",
     },
@@ -96,6 +111,11 @@ const DISTRIBUTIONS: &[Distribution] = &[
         release: "3.14.11",
         target: "x86_64-apple-darwin",
         sha256: "ed1dc0d52ffa86d952ad58bf42b266b45d79808da6e21c3857b26c212ac7fcfe",
+    },
+    Distribution {
+        release: "3.14.11",
+        target: "x86_64-pc-windows-msvc",
+        sha256: "1c9cf6d699c967fc75d2af3184f760c30d19471470209201badd007c8bfb0620",
     },
     Distribution {
         release: "3.14.11",
@@ -119,6 +139,11 @@ const DISTRIBUTIONS: &[Distribution] = &[
     },
     Distribution {
         release: "3.15.3",
+        target: "x86_64-pc-windows-msvc",
+        sha256: "a2d22fcd0dbfbd6659bab5da404486d9a235e0f14694c8ce474ea97aabad5bed",
+    },
+    Distribution {
+        release: "3.15.3",
         target: "x86_64-unknown-linux-gnu",
         sha256: "f253dfafb43860af50fdbeb6ae7148e918304ae2bc4d5134e8b6217e91df622a",
     },
@@ -127,10 +152,13 @@ const DISTRIBUTIONS: &[Distribution] = &[
 impl Distribution {
     /// The archive's name without its extension, unique per build.
     pub(super) fn name(&self) -> String {
-        format!(
-            "cpython-{}+{TAG}-{}-pgo+lto-full",
-            self.release, self.target
-        )
+        // python-build-standalone offers no `pgo+lto` build for Windows.
+        let flavor = if self.target.ends_with("-windows-msvc") {
+            "pgo-full"
+        } else {
+            "pgo+lto-full"
+        };
+        format!("cpython-{}+{TAG}-{}-{flavor}", self.release, self.target)
     }
 }
 
@@ -154,6 +182,7 @@ fn target() -> Result<&'static str> {
         ("aarch64", "linux") => Ok("aarch64-unknown-linux-gnu"),
         ("x86_64", "macos") => Ok("x86_64-apple-darwin"),
         ("aarch64", "macos") => Ok("aarch64-apple-darwin"),
+        ("x86_64", "windows") => Ok("x86_64-pc-windows-msvc"),
         (arch, os) => bail!("the embedded interpreter does not support {arch} {os} yet"),
     }
 }

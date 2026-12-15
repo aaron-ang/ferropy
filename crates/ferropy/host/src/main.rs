@@ -3,24 +3,27 @@
 //! ferropy appends a zip archive to a copy of this binary. The archive holds
 //! the program's entry file as `__main__.py`, its other modules and the
 //! standard library. The host starts `CPython` with this binary as its only
-//! import path and runs `__main__.py` as `python <file>` runs a script, or
-//! runs a `multiprocessing` worker as `python -c` does.
+//! import path, and on Windows the directory of extension modules beside it.
+//! It runs `__main__.py` as `python <file>` runs a script, or runs a
+//! `multiprocessing` worker as `python -c` does.
 
 #![allow(unsafe_code)]
 
 mod inittab;
 mod worker;
 
-#[cfg(unix)]
-use std::fs;
+#[cfg(windows)]
+use std::path::Path;
 use std::{
     env,
-    ffi::{CStr, CString, c_char, c_int},
+    ffi::{CStr, CString, c_int},
     mem::MaybeUninit,
     path::MAIN_SEPARATOR,
     process::{self, ExitCode},
     ptr,
 };
+#[cfg(unix)]
+use std::{ffi::c_char, fs};
 
 use pyo3::ffi;
 
@@ -84,18 +87,20 @@ unsafe fn initialize(exe: &str, args: &[CString], worker: bool) {
         let mut config = config.assume_init();
         config.parse_argv = c_int::from(worker);
         config.user_site_directory = 0;
-        let mut pointers: Vec<*const c_char> = args.iter().map(|arg| arg.as_ptr()).collect();
-        let count = ffi::Py_ssize_t::try_from(pointers.len()).unwrap_or(0);
-        check(ffi::PyConfig_SetBytesArgv(
-            &raw mut config,
-            count,
-            pointers.as_mut_ptr(),
-        ));
+        set_argv(&raw mut config, args);
+        // `python` takes paths as bytes on Unix and as UTF-16 on Windows.
+        #[cfg(unix)]
         let archive = CString::new(exe).unwrap_or_default();
+        #[cfg(windows)]
+        let archive = wide(exe);
+        let config_ptr = &raw mut config;
+        #[cfg(unix)]
+        let set = |field| ffi::PyConfig_SetBytesString(config_ptr, field, archive.as_ptr());
+        #[cfg(windows)]
+        let set = |field| ffi::PyConfig_SetString(config_ptr, field, archive.as_ptr());
         // The prefixes name the archive, a file, so no stdlib or
         // site-packages directory is found. `home` stops the search for
         // ._pth and build files beside the binary.
-        let config_ptr = &raw mut config;
         for field in [
             &raw mut config.executable,
             &raw mut config.home,
@@ -104,18 +109,27 @@ unsafe fn initialize(exe: &str, args: &[CString], worker: bool) {
             &raw mut config.base_prefix,
             &raw mut config.base_exec_prefix,
         ] {
-            check(ffi::PyConfig_SetBytesString(
-                config_ptr,
-                field,
-                archive.as_ptr(),
-            ));
+            check(set(field));
         }
-        let wide = ffi::Py_DecodeLocale(archive.as_ptr(), ptr::null_mut());
-        check(ffi::PyWideStringList_Append(
-            &raw mut config.module_search_paths,
-            wide,
-        ));
-        ffi::PyMem_RawFree(wide.cast());
+        let paths = &raw mut config.module_search_paths;
+        #[cfg(unix)]
+        {
+            let wide = ffi::Py_DecodeLocale(archive.as_ptr(), ptr::null_mut());
+            check(ffi::PyWideStringList_Append(paths, wide));
+            ffi::PyMem_RawFree(wide.cast());
+        }
+        #[cfg(windows)]
+        {
+            check(ffi::PyWideStringList_Append(paths, archive.as_ptr()));
+            // Windows loads extension modules only from files, which ferropy
+            // places in a directory beside the binary.
+            if let Some(name) = option_env!("FERROPY_EXTENSIONS")
+                && let Some(dir) = Path::new(exe).parent()
+            {
+                let dir = wide(&dir.join(name).to_string_lossy());
+                check(ffi::PyWideStringList_Append(paths, dir.as_ptr()));
+            }
+        }
         config.module_search_paths_set = 1;
         // Reading parses a worker's flags, among them `-S`.
         check(ffi::PyConfig_Read(&raw mut config));
@@ -130,6 +144,11 @@ unsafe fn initialize(exe: &str, args: &[CString], worker: bool) {
             site(exe);
         }
     }
+}
+
+#[cfg(windows)]
+fn wide(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain([0]).collect()
 }
 
 // getpath and site treat a pyvenv.cfg beside the binary, or one directory
@@ -201,11 +220,39 @@ fn argv() -> Vec<CString> {
         .collect()
 }
 
-#[cfg(not(unix))]
+// Only recognizing a worker reads these, so a lossy conversion is enough.
+#[cfg(windows)]
 fn argv() -> Vec<CString> {
     env::args_os()
         .map(|arg| CString::new(arg.to_string_lossy().into_owned()).unwrap_or_default())
         .collect()
+}
+
+#[cfg(unix)]
+unsafe fn set_argv(config: *mut ffi::PyConfig, args: &[CString]) {
+    let mut pointers: Vec<*const c_char> = args.iter().map(|arg| arg.as_ptr()).collect();
+    let count = ffi::Py_ssize_t::try_from(pointers.len()).unwrap_or(0);
+    unsafe {
+        check(ffi::PyConfig_SetBytesArgv(
+            config,
+            count,
+            pointers.as_mut_ptr(),
+        ));
+    }
+}
+
+#[cfg(windows)]
+unsafe fn set_argv(config: *mut ffi::PyConfig, _: &[CString]) {
+    use std::os::windows::ffi::OsStrExt as _;
+
+    let args: Vec<Vec<u16>> = env::args_os()
+        .map(|arg| arg.encode_wide().chain([0]).collect())
+        .collect();
+    let mut pointers: Vec<*const u16> = args.iter().map(Vec::as_ptr).collect();
+    let count = ffi::Py_ssize_t::try_from(pointers.len()).unwrap_or(0);
+    unsafe {
+        check(ffi::PyConfig_SetArgv(config, count, pointers.as_mut_ptr()));
+    }
 }
 
 // The archive's importer is the loader, so tracebacks show source lines.
@@ -307,5 +354,7 @@ fn interrupted() -> ExitCode {
 // CPython on Windows exits with the console's Ctrl-C status.
 #[cfg(not(unix))]
 fn interrupted() -> ExitCode {
-    std::process::exit(0xC000_013A_u32.cast_signed())
+    use std::process;
+
+    process::exit(0xC000_013A_u32.cast_signed())
 }

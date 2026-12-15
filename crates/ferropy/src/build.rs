@@ -28,7 +28,7 @@ use std::{
     process,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_ast::PythonVersion;
 
@@ -173,8 +173,10 @@ fn package(program: &Program, options: Options) -> Result<PathBuf> {
 ///
 /// Returns the binary: `output` if given, which receives a copy, or else the
 /// executable in Cargo's target directory. An existing directory as `output`
-/// receives the binary under the program's name, as with `cp`. A library
-/// returns its package directory, which Rust projects depend on by path.
+/// receives the binary under the program's name, as with `cp`. A binary that
+/// loads `CPython`'s shared libraries, as on Windows, gets them beside it. A
+/// library returns its package directory, which Rust projects depend on by
+/// path.
 /// Nothing is written if the program is rejected.
 ///
 /// # Errors
@@ -211,9 +213,12 @@ pub fn build(program: &Program, output: Option<&Path>, options: Options) -> Resu
             given.display()
         );
     }
-    let executable = match package(program, options) {
-        Ok(target) => cargo::build(&program.build_dir, &target, options.profile, &[])?
-            .context("Cargo did not report the program's executable")?,
+    let (executable, libraries) = match package(program, options) {
+        Ok(target) => (
+            cargo::build(&program.build_dir, &target, options.profile, &[])?
+                .context("Cargo did not report the program's executable")?,
+            Vec::new(),
+        ),
         Err(error) if options.fallback && error.is::<Rejection>() => {
             eprint!("{error}");
             eprintln!(
@@ -237,14 +242,36 @@ pub fn build(program: &Program, output: Option<&Path>, options: Options) -> Resu
                 program
                     .build_dir
                     .join(format!("{}{}", program.name, env::consts::EXE_SUFFIX));
-            fallback::build(&sources, &cargo::target_dir()?, &executable)?;
-            executable
+            let libraries = fallback::build(&sources, &cargo::target_dir()?, &executable)?;
+            (executable, libraries)
         }
         Err(error) => return Err(error),
     };
     let Some((_, output)) = output else {
         return Ok(executable);
     };
+    let beside = |path: &Path| path.parent().unwrap_or(Path::new("")).to_owned();
+    let dir = beside(&output);
+    if !dir.as_os_str().is_empty() && !dir.is_dir() {
+        bail!(
+            "cannot write {}: the directory {} does not exist",
+            output.display(),
+            dir.display()
+        );
+    }
+    let kept = [
+        program.input.as_std_path(),
+        program.entry.as_std_path(),
+        &output,
+    ];
+    if let Some((library, path)) = collision(&kept, &dir, &libraries) {
+        bail!(
+            "the library {} would replace {}; choose another path with -o",
+            library.display(),
+            path.display()
+        );
+    }
+    fallback::copy_all(&libraries, &beside(&executable), &dir)?;
     install(&executable, &output).with_context(|| {
         format!(
             "cannot copy {} to {}",
@@ -263,15 +290,83 @@ fn replaces_input(program: &Program, output: &Path) -> bool {
     })
 }
 
+// Return a library destination in `dir`, or a directory holding one, that is
+// one of the `kept` paths. Libraries exist only on Windows, whose file
+// system ignores case.
+fn collision(kept: &[&Path], dir: &Path, libraries: &[PathBuf]) -> Option<(PathBuf, PathBuf)> {
+    let key = |path: &Path| {
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let parent = dunce::canonicalize(parent).unwrap_or_else(|_| parent.to_owned());
+        let name = path.file_name().unwrap_or_default();
+        parent.join(name).to_string_lossy().to_lowercase()
+    };
+    let kept: Vec<_> = kept.iter().map(|path| (key(path), *path)).collect();
+    libraries
+        .iter()
+        .flat_map(|library| library.ancestors())
+        .filter(|library| !library.as_os_str().is_empty())
+        .find_map(|library| {
+            let destination = dir.join(library);
+            let destination_key = key(&destination);
+            kept.iter()
+                .find(|(key, _)| *key == destination_key)
+                .map(|(_, path)| (destination, path.to_path_buf()))
+        })
+}
+
 // Copy the binary beside `output`, then rename it into place. Overwriting the
 // old file in place would fail while it runs and, on macOS, would make the
 // kernel kill the new binary for a stale code signature.
-fn install(executable: &Path, output: &Path) -> io::Result<()> {
+fn install(executable: &Path, output: &Path) -> Result<()> {
     let name = output.file_name().unwrap_or_default().to_string_lossy();
     let temporary = output.with_file_name(format!(".{name}.{}.tmp", process::id()));
     fs::copy(executable, &temporary)
-        .and_then(|_| fs::rename(&temporary, output))
+        .map_err(anyhow::Error::from)
+        .and_then(|_| fs::rename(&temporary, output).map_err(replacing))
         .inspect_err(|_| {
             fs::remove_file(&temporary).ok();
         })
+}
+
+// Windows refuses to replace a file that a running program holds open.
+fn replacing(error: io::Error) -> anyhow::Error {
+    if cfg!(windows) && error.kind() == io::ErrorKind::PermissionDenied {
+        anyhow!("{error}; close the program if it is running")
+    } else {
+        error.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::collision;
+
+    #[test]
+    fn finds_a_library_that_would_replace_a_kept_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let libraries = [
+            PathBuf::from("python314/_ssl.pyd"),
+            PathBuf::from("python314.dll"),
+            PathBuf::from("vcruntime140.dll"),
+        ];
+        let input = dir.join("VCRuntime140.DLL");
+        let output = dir.join("app.exe");
+        let found = collision(&[&input, &output], dir, &libraries).unwrap();
+        assert_eq!(found, (dir.join("vcruntime140.dll"), input));
+        let output = dir.join("python314.dll");
+        assert_eq!(collision(&[&output], dir, &libraries).unwrap().1, output);
+        let output = dir.join("Python314");
+        assert_eq!(
+            collision(&[&output], dir, &libraries).unwrap().0,
+            dir.join("python314")
+        );
+        let output = dir.join("app.exe");
+        assert!(collision(&[&output, Path::new("app.py")], dir, &libraries).is_none());
+    }
 }

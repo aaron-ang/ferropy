@@ -3,8 +3,10 @@
 //! `FERROPY_PYTHON_DIST` names the distribution's extracted `python`
 //! directory. The build links its static libpython and the extension modules
 //! that libpython does not already contain, and registers those modules with
-//! `CPython`'s table of built-in modules. Without it, the host only type-checks,
-//! as in ferropy's own workspace.
+//! `CPython`'s table of built-in modules. A distribution without a static
+//! libpython, as on Windows, links the shared one through `PyO3` instead.
+//! Without `FERROPY_PYTHON_DIST`, the host only type-checks, as in ferropy's
+//! own workspace.
 
 use std::{
     collections::HashSet,
@@ -34,7 +36,16 @@ fn main() {
     let metadata: Value =
         serde_json::from_str(&fs::read_to_string(dist.join("PYTHON.json")).unwrap()).unwrap();
     let info = &metadata["build_info"];
-    let static_lib = dist.join(info["core"]["static_lib"].as_str().unwrap());
+    // Extension modules load from a directory named after the shared
+    // libpython, which registers its own built-in modules.
+    let Some(static_lib) = info["core"]["static_lib"].as_str() else {
+        let shared = Path::new(info["core"]["shared_lib"].as_str().unwrap());
+        let name = shared.file_stem().unwrap().to_str().unwrap();
+        println!("cargo::rustc-env=FERROPY_EXTENSIONS={name}");
+        fs::write(out.join("inittab.rs"), inittab(&[])).unwrap();
+        return;
+    };
+    let static_lib = dist.join(static_lib);
     let config = static_lib.parent().unwrap().join("config.c");
     let core = core_modules(&fs::read_to_string(config).unwrap());
 
