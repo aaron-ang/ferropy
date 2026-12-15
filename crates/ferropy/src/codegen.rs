@@ -285,8 +285,24 @@ struct Shared {
     retry: bool,
     // Each module's ranges that ty or the strict gate rejected.
     gated: Vec<Vec<TextRange>>,
+    // Functions that did not declare in a rejected program, by module and
+    // start.
+    undeclared: HashSet<(usize, TextSize)>,
     kind: Crate,
 }
+
+/// A call to a function that did not declare, so the emitter skips the
+/// statement without a report of its own.
+#[derive(Debug)]
+struct Undeclared;
+
+impl fmt::Display for Undeclared {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a call to a function that did not declare")
+    }
+}
+
+impl Error for Undeclared {}
 
 // One module's emitted items, before its imports and globals are declared.
 struct Emitted {
@@ -312,6 +328,7 @@ fn emit(
         slots: HashMap::new(),
         retry: false,
         gated,
+        undeclared: HashSet::new(),
         kind,
     };
     // Constant sites must differ between modules, so each module numbers
@@ -329,11 +346,7 @@ fn emit(
         if !program.modules[index].cyclic {
             emitter.find_constants(&suite);
         }
-        for stmt in suite {
-            if let Stmt::FunctionDef(def) = stmt {
-                emitter.declare(def)?;
-            }
-        }
+        emitter.declare_all(&suite)?;
         let functions = emitter.functions;
         shared.signatures.push(functions);
     }
@@ -420,7 +433,11 @@ fn emit_module(program: &Program, index: usize, shared: &mut Shared, base: u32) 
     let mut items = TokenStream::new();
     for &stmt in &suite {
         if let Stmt::FunctionDef(def) = stmt {
-            items.extend(emitter.scope(|scope| scope.function(def))?);
+            if emitter.shared.undeclared.contains(&(index, def.start())) {
+                emitter.scope(|scope| scope.check_body(def))?;
+            } else {
+                items.extend(emitter.scope(|scope| scope.function(def))?);
+            }
         }
     }
     items.extend(emitter.scope(|scope| {

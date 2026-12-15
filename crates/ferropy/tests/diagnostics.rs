@@ -570,6 +570,67 @@ fn emitter_rejections_report_across_modules() {
 }
 
 #[test]
+fn rejected_signatures_keep_emitter_rejections() {
+    let errors = report_program(&[(
+        "input.py",
+        indoc! {"
+            def f(x: int = len('a')) -> int:
+                return x
+
+
+            print(f())
+            print([1] < [2])
+        "},
+    )]);
+    assert_eq!(
+        positions(&errors),
+        ["input.py:1:16:", "input.py:6:7:"],
+        "{errors}"
+    );
+}
+
+#[test]
+fn duplicate_functions_keep_the_first_signature() {
+    let errors = report_program(&[(
+        "input.py",
+        indoc! {"
+            def f(a: int, b: int) -> int:
+                return a
+
+
+            def f(a: int) -> int:
+                print([1] < [2])
+                return a
+
+
+            print(f(1))
+        "},
+    )]);
+    assert_eq!(
+        positions(&errors),
+        ["input.py:5:5:", "input.py:6:11:"],
+        "{errors}"
+    );
+}
+
+#[test]
+fn rejected_signatures_keep_rejections_in_their_bodies() {
+    let errors = report_program(&[(
+        "input.py",
+        indoc! {"
+            def f(x):
+                print([1] < [2])
+                return x
+        "},
+    )]);
+    assert_eq!(
+        positions(&errors),
+        ["input.py:1:5:", "input.py:1:7:", "input.py:2:11:"],
+        "{errors}"
+    );
+}
+
+#[test]
 fn compound_headers_report_with_their_bodies() {
     let errors = report(indoc! {"
         if [1] < [2]:
