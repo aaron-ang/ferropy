@@ -70,6 +70,13 @@ fn main() {
             link.object(object);
         }
     }
+    // CPython's objects call compiler-rt's availability checks, which the
+    // macOS build ships beside them.
+    if env::var("CARGO_CFG_TARGET_OS").unwrap() == "macos" {
+        let compiler_rt = dist.join("build/lib/libclang_rt.osx.a");
+        assert!(compiler_rt.is_file(), "missing {}", compiler_rt.display());
+        link.archives.push(compiler_rt);
+    }
     link.emit(&static_lib);
     fs::write(out.join("inittab.rs"), inittab(&modules)).unwrap();
 }
@@ -89,6 +96,7 @@ struct Link {
     objects: Vec<PathBuf>,
     archives: Vec<PathBuf>,
     system: Vec<String>,
+    frameworks: Vec<String>,
 }
 
 impl Link {
@@ -105,21 +113,27 @@ impl Link {
                 if !self.archives.contains(&path) {
                     self.archives.push(path);
                 }
-            } else if let Some(name) = link["name"].as_str()
-                && !self.system.iter().any(|known| known == name)
-            {
-                self.system.push(name.to_owned());
+            } else if let Some(name) = link["name"].as_str() {
+                let names = if link["framework"].as_bool() == Some(true) {
+                    &mut self.frameworks
+                } else {
+                    &mut self.system
+                };
+                if !names.iter().any(|known| known == name) {
+                    names.push(name.to_owned());
+                }
             }
         }
     }
 
-    // CPython's objects are LLVM bitcode, which only an LLVM linker reads.
-    // Rust ships lld, as `rust-lld` behind a `gcc-ld` wrapper directory.
+    // CPython's objects are LLVM bitcode, which only an LLVM as new as the
+    // one that wrote them links: Rust's lld, behind its `gcc-ld` wrappers.
+    // Apple's linker reads bitcode through Xcode's older LLVM.
     fn emit(&self, libpython: &Path) {
-        assert_eq!(
-            env::var("CARGO_CFG_TARGET_OS").unwrap(),
-            "linux",
-            "the embedded interpreter supports only Linux so far"
+        let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
+        assert!(
+            ["linux", "macos"].contains(&os.as_str()),
+            "the embedded interpreter cannot link CPython statically on {os}"
         );
         let rustc = env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
         let sysroot = Command::new(rustc)
@@ -129,19 +143,36 @@ impl Link {
         let sysroot = PathBuf::from(String::from_utf8(sysroot.stdout).unwrap().trim());
         let host = env::var("HOST").unwrap();
         let gcc_ld = sysroot.join("lib/rustlib").join(host).join("bin/gcc-ld");
-        println!("cargo::rustc-link-arg=-B{}", gcc_ld.display());
-        println!("cargo::rustc-link-arg=-fuse-ld=lld");
+        // Mach-O linkers search archives in any order, so only ELF needs a
+        // group for the archives that refer to each other.
+        let elf = os == "linux";
+        if elf {
+            println!("cargo::rustc-link-arg=-B{}", gcc_ld.display());
+            println!("cargo::rustc-link-arg=-fuse-ld=lld");
+        } else {
+            println!(
+                "cargo::rustc-link-arg=--ld-path={}",
+                gcc_ld.join("ld64.lld").display()
+            );
+        }
         for object in &self.objects {
             println!("cargo::rustc-link-arg={}", object.display());
         }
-        println!("cargo::rustc-link-arg=-Wl,--start-group");
+        if elf {
+            println!("cargo::rustc-link-arg=-Wl,--start-group");
+        }
         println!("cargo::rustc-link-arg={}", libpython.display());
         for archive in &self.archives {
             println!("cargo::rustc-link-arg={}", archive.display());
         }
-        println!("cargo::rustc-link-arg=-Wl,--end-group");
+        if elf {
+            println!("cargo::rustc-link-arg=-Wl,--end-group");
+        }
         for name in self.system.iter().map(String::as_str).chain(["m"]) {
             println!("cargo::rustc-link-arg=-l{name}");
+        }
+        for name in &self.frameworks {
+            println!("cargo::rustc-link-lib=framework={name}");
         }
     }
 }

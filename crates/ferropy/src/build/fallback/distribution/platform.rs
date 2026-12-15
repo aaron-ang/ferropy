@@ -24,8 +24,18 @@ pub(super) struct Distribution {
 const DISTRIBUTIONS: &[Distribution] = &[
     Distribution {
         release: "3.11.18",
+        target: "aarch64-apple-darwin",
+        sha256: "dd1d40444b71242bf037443cea988be9a0414fc8dd536333396e7082119c9f99",
+    },
+    Distribution {
+        release: "3.11.18",
         target: "aarch64-unknown-linux-gnu",
         sha256: "7a88c01eb2d58b932c3df2153f24cbde9db50b8b6ca7f9a68d9e3687996697b4",
+    },
+    Distribution {
+        release: "3.11.18",
+        target: "x86_64-apple-darwin",
+        sha256: "3ab223b41b7b359a834981a3a1378e3f70667f5590c4c3eb5121e113beaa5dac",
     },
     Distribution {
         release: "3.11.18",
@@ -34,8 +44,18 @@ const DISTRIBUTIONS: &[Distribution] = &[
     },
     Distribution {
         release: "3.12.16",
+        target: "aarch64-apple-darwin",
+        sha256: "f73a5f7fa8539ea11608d28a237081790b43395b6a74b4f293f4fcd9b69a9de7",
+    },
+    Distribution {
+        release: "3.12.16",
         target: "aarch64-unknown-linux-gnu",
         sha256: "b61108db5cfef3c5da6a087d1a6710d535d32ab979f30be7e5f348e277013b3a",
+    },
+    Distribution {
+        release: "3.12.16",
+        target: "x86_64-apple-darwin",
+        sha256: "f1124bd1f8a09b37674b8c1cf6f95a780d5bb9fb7e839a198f55789addb74605",
     },
     Distribution {
         release: "3.12.16",
@@ -44,8 +64,18 @@ const DISTRIBUTIONS: &[Distribution] = &[
     },
     Distribution {
         release: "3.13.18",
+        target: "aarch64-apple-darwin",
+        sha256: "7fd2e4d0fee46ba2d4d4d26aae9259fb3934a6da412c6e8bb4978eec3fea486b",
+    },
+    Distribution {
+        release: "3.13.18",
         target: "aarch64-unknown-linux-gnu",
         sha256: "379741f8f934c5a2f9fb5c10797dad753d0fc6e3257411d62033a312a82691ae",
+    },
+    Distribution {
+        release: "3.13.18",
+        target: "x86_64-apple-darwin",
+        sha256: "0ac89dc5f62234ffb2108a2447056c1dd57814750f902b10451d37d729f5a0da",
     },
     Distribution {
         release: "3.13.18",
@@ -54,8 +84,18 @@ const DISTRIBUTIONS: &[Distribution] = &[
     },
     Distribution {
         release: "3.14.11",
+        target: "aarch64-apple-darwin",
+        sha256: "c88fd7744ea4bed98844996d84e43656545c247fe708ee040fdc57e93acff07e",
+    },
+    Distribution {
+        release: "3.14.11",
         target: "aarch64-unknown-linux-gnu",
         sha256: "b3ef66d04de423f7d220ce347ade0a7b7fb87bb0b3a558df17c6e08ac5dcab72",
+    },
+    Distribution {
+        release: "3.14.11",
+        target: "x86_64-apple-darwin",
+        sha256: "ed1dc0d52ffa86d952ad58bf42b266b45d79808da6e21c3857b26c212ac7fcfe",
     },
     Distribution {
         release: "3.14.11",
@@ -64,8 +104,18 @@ const DISTRIBUTIONS: &[Distribution] = &[
     },
     Distribution {
         release: "3.15.3",
+        target: "aarch64-apple-darwin",
+        sha256: "1f72a0f616a605b0fe01a8e21ff27b5973a7ba580f059940549c061e91488b0c",
+    },
+    Distribution {
+        release: "3.15.3",
         target: "aarch64-unknown-linux-gnu",
         sha256: "0d949eb543a40d0ec6adac0afd9f12891cbc2ea695a638f9d5f98a22e9a9599e",
+    },
+    Distribution {
+        release: "3.15.3",
+        target: "x86_64-apple-darwin",
+        sha256: "606f9617fbe97f86601cf4bb0fb886c96f68125a63c2b865095a9bc403c91bed",
     },
     Distribution {
         release: "3.15.3",
@@ -102,6 +152,8 @@ fn target() -> Result<&'static str> {
     match (env::consts::ARCH, env::consts::OS) {
         ("x86_64", "linux") => Ok("x86_64-unknown-linux-gnu"),
         ("aarch64", "linux") => Ok("aarch64-unknown-linux-gnu"),
+        ("x86_64", "macos") => Ok("x86_64-apple-darwin"),
+        ("aarch64", "macos") => Ok("aarch64-apple-darwin"),
         (arch, os) => bail!("the embedded interpreter does not support {arch} {os} yet"),
     }
 }

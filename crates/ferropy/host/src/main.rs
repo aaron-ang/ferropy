@@ -11,6 +11,8 @@
 mod inittab;
 mod worker;
 
+#[cfg(unix)]
+use std::fs;
 use std::{
     env,
     ffi::{CStr, CString, c_char, c_int},
@@ -23,7 +25,12 @@ use std::{
 use pyo3::ffi;
 
 fn main() -> ExitCode {
-    let Ok(exe) = env::current_exe() else {
+    // Linux resolves the binary's symlinks and macOS does not, so resolve
+    // them on both. Windows would return a verbatim `\\?\` path.
+    let exe = env::current_exe();
+    #[cfg(unix)]
+    let exe = exe.and_then(fs::canonicalize);
+    let Ok(exe) = exe else {
         eprintln!("Fatal Python error: cannot find the program's executable");
         return ExitCode::from(1);
     };

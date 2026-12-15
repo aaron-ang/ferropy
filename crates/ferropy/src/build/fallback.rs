@@ -13,6 +13,7 @@ pub(super) use self::bundle::MISSING;
 
 use std::{
     env,
+    ffi::OsStr,
     fs::{self, File},
     path::Path,
     process::{self, Command},
@@ -21,6 +22,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use serde_json::Value;
 
 use self::distribution::Python;
 use super::{Profile, cargo, embedded, package};
@@ -50,7 +52,10 @@ pub(super) fn build(sources: &Sources, target: &Path, output: &Path) -> Result<(
 // rebuilds only what changed. A lock keeps concurrent builds with other host
 // versions from replacing the executable before it is read.
 fn host(python: &Python, target: &Path) -> Result<Vec<u8>> {
-    llvm(&python.dir)?;
+    let metadata: Value =
+        serde_json::from_str(&fs::read_to_string(python.dir.join("PYTHON.json"))?)
+            .context("cannot read PYTHON.json")?;
+    llvm(&python.dir, &metadata)?;
     let parent = target.join("ferropy");
     let hosts = parent.join("hosts");
     fs::create_dir_all(&hosts).with_context(|| format!("cannot create {}", hosts.display()))?;
@@ -58,23 +63,23 @@ fn host(python: &Python, target: &Path) -> Result<Vec<u8>> {
     let config = python.dir.join("pyo3-config.txt");
     // Cargo reruns PyO3's build scripts, and relinks CPython, whenever the
     // file changes.
-    package::write_if_changed(&config, &pyo3_config(&python.dir)?)?;
+    package::write_if_changed(&config, &pyo3_config(&metadata)?)?;
     let host_target = hosts.join(&python.name);
     let lock = hosts.join(format!("{}.lock", python.name));
     let lock = File::create(&lock)
         .and_then(|file| file.lock().map(|()| file))
         .with_context(|| format!("cannot lock {}", lock.display()))?;
     refresh(&crate_dir, &host_target)?;
-    let host = cargo::build(
-        &crate_dir,
-        &host_target,
-        Profile::Release,
-        &[
-            ("PYO3_CONFIG_FILE", config.as_os_str()),
-            ("FERROPY_PYTHON_DIST", python.dir.as_os_str()),
-        ],
-    )?
-    .context("Cargo did not report the host's executable")?;
+    let mut variables = vec![
+        ("PYO3_CONFIG_FILE", config.as_os_str()),
+        ("FERROPY_PYTHON_DIST", python.dir.as_os_str()),
+    ];
+    // Rust's oldest macOS can predate the one CPython was built for.
+    if let Some(macos) = metadata["apple_sdk_deployment_target"].as_str() {
+        variables.push(("MACOSX_DEPLOYMENT_TARGET", OsStr::new(macos)));
+    }
+    let host = cargo::build(&crate_dir, &host_target, Profile::Release, &variables)?
+        .context("Cargo did not report the host's executable")?;
     let binary = fs::read(&host).with_context(|| format!("cannot read {}", host.display()))?;
     drop(lock);
     Ok(binary)
@@ -113,9 +118,7 @@ fn touch(dir: &Path) -> Result<()> {
 
 // PyO3 reads the interpreter's configuration from this file instead of
 // running an interpreter. The host's build script links CPython itself.
-fn pyo3_config(python: &Path) -> Result<String> {
-    let metadata: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(python.join("PYTHON.json"))?)?;
+fn pyo3_config(metadata: &Value) -> Result<String> {
     let version = metadata["python_major_minor_version"]
         .as_str()
         .context("PYTHON.json names no version")?;
@@ -128,9 +131,7 @@ fn pyo3_config(python: &Path) -> Result<String> {
 
 // CPython's objects are LLVM bitcode, which only an LLVM as new as the one
 // that wrote them can read. Rust links them with its own lld.
-fn llvm(python: &Path) -> Result<()> {
-    let metadata: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(python.join("PYTHON.json"))?)?;
+fn llvm(python: &Path, metadata: &Value) -> Result<()> {
     let library = python.join(
         metadata["build_info"]["core"]["static_lib"]
             .as_str()
