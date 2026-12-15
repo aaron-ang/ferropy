@@ -13,3 +13,9 @@ unused_qualifications = "warn"
 
 [workspace.lints.clippy]
 absolute_paths = "warn"
+
+# Tests spend much of their time transpiling, which runs ty, ruff and salsa.
+# Optimize only dependencies, so the workspace's own crates keep fast
+# rebuilds and debug checks.
+[profile.dev.package."*"]
+opt-level = 2
