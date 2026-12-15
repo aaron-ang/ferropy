@@ -1,0 +1,193 @@
+//! Find the parts of a rejected program that need the interpreter: each
+//! top-level function with an error, each module's top level with a rejected
+//! statement, and the code that depends on them.
+
+mod bindings;
+mod exports;
+mod references;
+mod spread;
+
+use std::{collections::HashMap, fmt};
+
+use ruff_python_ast::{Stmt, StmtFunctionDef};
+use ruff_text_size::{Ranged, TextRange};
+
+use crate::diagnostics::Report;
+use crate::program::Program;
+
+/// Add a note to `report` for each part of the program that needs the
+/// interpreter, given the program's errors in `report` and the ranges where
+/// the emitter failed without reporting an error.
+pub(crate) fn report(program: &Program, report: &mut Report, silenced: &[(usize, TextRange)]) {
+    // Parser recovery invents statements that no unit runs.
+    if program
+        .modules
+        .iter()
+        .any(|module| module.parsed.has_invalid_syntax())
+    {
+        return;
+    }
+    let mut units = Vec::new();
+    let mut functions = HashMap::new();
+    let mut tops = Vec::new();
+    for (index, module) in program.modules.iter().enumerate() {
+        for stmt in module.parsed.suite() {
+            if let Stmt::FunctionDef(def) = stmt {
+                functions.insert((index, def.name.start()), units.len());
+                units.push(Unit::new(index, Some(def)));
+            }
+        }
+        tops.push(units.len());
+        units.push(Unit::new(index, None));
+    }
+
+    let unit_of = |index: usize, range: TextRange| {
+        let stmt = program.modules[index]
+            .parsed
+            .suite()
+            .iter()
+            .find(|stmt| stmt.range().contains_range(range));
+        match stmt {
+            Some(Stmt::FunctionDef(def)) => functions[&(index, def.name.start())],
+            _ => tops[index],
+        }
+    };
+    for (index, module) in program.modules.iter().enumerate() {
+        for range in report.ranges(module.model.file()) {
+            units[unit_of(index, range)].errors.push(range);
+        }
+    }
+    for &(index, range) in silenced {
+        units[unit_of(index, range)].failures.push(range);
+    }
+    for unit in &mut units {
+        unit.errors
+            .sort_by_key(|range| (range.start(), range.end()));
+        unit.failures
+            .sort_by_key(|range| (range.start(), range.end()));
+    }
+
+    let owners = bindings::owners(program, &functions, &tops);
+    references::collect(program, &mut units, &functions, &owners);
+    spread::fall_back(&mut units);
+
+    for unit in &units {
+        let Some((reason, range)) = &unit.fallback else {
+            continue;
+        };
+        let module = &program.modules[unit.module];
+        let (anchor, cause, message) = match unit.function {
+            Some(def) => (
+                def.name.range(),
+                (!matches!(reason, Reason::Rejected | Reason::Signature)).then_some(*range),
+                format!("`{}` needs the interpreter: {reason}", def.name),
+            ),
+            None => (
+                *range,
+                None,
+                format!(
+                    "the top level of `{}` needs the interpreter: {reason}",
+                    module.name
+                ),
+            ),
+        };
+        report.note(module.model.file(), anchor, cause, "fallback", message);
+    }
+}
+
+/// A top-level function, or a module's other top-level statements, which
+/// run natively or in the interpreter as a whole.
+struct Unit<'a> {
+    module: usize,
+    function: Option<&'a StmtFunctionDef>,
+    /// The unit's errors, in source order.
+    errors: Vec<TextRange>,
+    /// Where the emitter failed in the unit without an error, in source
+    /// order.
+    failures: Vec<TextRange>,
+    references: Vec<Reference>,
+    /// Why the unit needs the interpreter, and where.
+    fallback: Option<(Reason, TextRange)>,
+}
+
+impl<'a> Unit<'a> {
+    fn new(module: usize, function: Option<&'a StmtFunctionDef>) -> Self {
+        Self {
+            module,
+            function,
+            errors: Vec::new(),
+            failures: Vec::new(),
+            references: Vec::new(),
+            fallback: None,
+        }
+    }
+}
+
+/// Code in one unit that depends on another unit.
+struct Reference {
+    target: usize,
+    kind: Kind,
+    /// The name as the referring code spells it.
+    name: String,
+    range: TextRange,
+    /// The code through which the target may bind the name, such as a `*`
+    /// import, if the target is not known to bind it.
+    star: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    /// Calls a function.
+    Call,
+    /// Uses a function as a value.
+    Use,
+    /// Reads a global that the target binds.
+    Read,
+    /// Binds a global that the target also binds.
+    Write,
+}
+
+enum Reason {
+    Rejected,
+    Failed,
+    Signature,
+    Depends(Kind, String),
+    Star(Kind, String, String),
+}
+
+impl fmt::Display for Reason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Rejected => f.write_str("it has an error"),
+            Self::Failed => f.write_str("the emitter failed on a statement in it"),
+            Self::Signature => f.write_str("the emitter failed on its signature"),
+            Self::Star(kind, name, import) => {
+                let verb = match kind {
+                    Kind::Call => "calls",
+                    Kind::Use => "uses",
+                    Kind::Read => "reads",
+                    Kind::Write => "binds",
+                };
+                write!(f, "it {verb} `{name}`, which `{import}` may bind")
+            }
+            Self::Depends(Kind::Call, name) => {
+                write!(f, "it calls `{name}`, which needs the interpreter")
+            }
+            Self::Depends(Kind::Use, name) => {
+                write!(f, "it uses `{name}`, which needs the interpreter")
+            }
+            Self::Depends(Kind::Read, name) => {
+                write!(f, "it reads `{name}`, which code in the interpreter binds")
+            }
+            Self::Depends(Kind::Write, name) => {
+                write!(
+                    f,
+                    "it binds `{name}`, which code in the interpreter also binds"
+                )
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -72,12 +72,14 @@ impl Emitter<'_, '_> {
             Ok(()) => {}
             Err(error) => {
                 // Once the program is rejected, other emitter errors come
-                // from the partial types of rejected code.
+                // from the partial types of rejected code, so the statement's
+                // unit falls back.
                 match error.downcast::<Unsupported>() {
                     Ok(rejection) if !gated => self.rejected.push(rejection),
                     Err(error) if self.shared.gated.iter().all(Vec::is_empty) => {
                         return Err(error);
                     }
+                    Err(_) if !gated => self.shared.silenced.push((self.module, stmt.range())),
                     _ => {}
                 }
                 (self.loop_depth, self.folding, self.bound) = (loop_depth, folding, bound);

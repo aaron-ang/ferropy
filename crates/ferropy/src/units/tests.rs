@@ -1,0 +1,646 @@
+//! Feed emitter failures to `report` directly. No known program makes the
+//! emitter fail without an error, and the gate rejects the scopes and
+//! statements many cases need, so these tests isolate each rule from the
+//! gate's errors.
+
+use std::fs;
+
+use indoc::indoc;
+use ruff_db::system::SystemPath;
+use ruff_python_ast::PythonVersion;
+use ruff_text_size::{TextRange, TextSize};
+
+use crate::analysis::{self, Purpose};
+use crate::diagnostics::{OutputFormat, Report};
+use crate::program::Program;
+
+// The fallback notes for a program whose entry is the first file, when the
+// emitter fails without an error on each `(file, text, len)` span, at the
+// first `text` in `file`.
+fn notes(files: &[(&str, &str)], failures: &[(&str, &str, usize)]) -> Vec<String> {
+    let directory = tempfile::tempdir().unwrap();
+    // The renderer prints the entry by the given path and other modules by
+    // their canonical paths, which differ under a temporary directory's
+    // short name on Windows.
+    let root = dunce::canonicalize(directory.path()).unwrap();
+    for (name, source) in files {
+        fs::write(root.join(name), source).unwrap();
+    }
+    let path = root.join(files[0].0);
+    let path = SystemPath::from_std_path(&path).unwrap();
+    let (db, file) = analysis::open(path, Some(PythonVersion::PY312), Purpose::Inspect).unwrap();
+    let program = Program::load(&db, file, path, "__main__");
+    let silenced: Vec<_> = failures
+        .iter()
+        .map(|&(name, text, len)| {
+            let module = program
+                .modules
+                .iter()
+                .position(|module| {
+                    let path = module.model.file().path(&db);
+                    path.as_system_path()
+                        .and_then(SystemPath::file_name)
+                        .is_some_and(|file_name| file_name == name)
+                })
+                .unwrap();
+            let source = files.iter().find(|(file, _)| *file == name).unwrap().1;
+            let start = TextSize::try_from(source.find(text).unwrap()).unwrap();
+            (
+                module,
+                TextRange::at(start, TextSize::try_from(len).unwrap()),
+            )
+        })
+        .collect();
+    let mut report = Report::default();
+    super::report(&program, &mut report, &silenced);
+    let rendered = report
+        .render(&db, file, path, OutputFormat::Concise)
+        .to_string();
+    rendered
+        .lines()
+        .filter_map(|line| line.split_once(" info[fallback] "))
+        .map(|(position, note)| {
+            let position = position.rsplit(['/', '\\']).next().unwrap();
+            format!("{position} {note}")
+        })
+        .collect()
+}
+
+fn single(source: &str, failures: &[(&str, usize)]) -> Vec<String> {
+    let failures: Vec<_> = failures
+        .iter()
+        .map(|&(text, len)| ("input.py", text, len))
+        .collect();
+    notes(&[("input.py", source)], &failures)
+}
+
+#[test]
+fn emitter_failures_fall_back() {
+    let source = indoc! {"
+        def f(n: int) -> int:
+            return n
+
+
+        def g() -> None:
+            print(1)
+    "};
+    assert_eq!(
+        single(source, &[("f(n", 1), ("print(1)", 8)]),
+        [
+            "input.py:1:5: `f` needs the interpreter: the emitter failed on its signature",
+            "input.py:5:5: `g` needs the interpreter: the emitter failed on a statement in it",
+        ]
+    );
+}
+
+#[test]
+fn class_and_method_locals_bind_no_globals() {
+    let source = indoc! {"
+        def reset() -> None:
+            global total
+            total = 1
+
+
+        class Counter:
+            total = 2
+
+            def count(self) -> int:
+                total = 3
+                return total
+    "};
+    assert_eq!(
+        single(source, &[("total = 1", 9)]),
+        ["input.py:1:5: `reset` needs the interpreter: the emitter failed on a statement in it"]
+    );
+}
+
+#[test]
+fn comprehension_targets_bind_no_globals() {
+    let source = indoc! {"
+        def reset() -> None:
+            global x
+            x = 1
+
+
+        print([x for x in range(3)])
+    "};
+    assert_eq!(
+        single(source, &[("x = 1", 5)]),
+        ["input.py:1:5: `reset` needs the interpreter: the emitter failed on a statement in it"]
+    );
+}
+
+#[test]
+fn global_declarations_without_stores_bind_nothing() {
+    let source = indoc! {"
+        total = 1
+
+
+        def declare() -> None:
+            global total
+            print(1)
+
+
+        def reader() -> int:
+            return total
+    "};
+    assert_eq!(
+        single(source, &[("print(1)", 8)]),
+        ["input.py:4:5: `declare` needs the interpreter: the emitter failed on a statement in it"]
+    );
+}
+
+#[test]
+fn nested_scopes_bind_the_globals_they_declare() {
+    let source = indoc! {"
+        n = 0
+
+
+        def outer() -> None:
+            def inner() -> None:
+                global n
+                n = 1
+
+            print(1)
+
+
+        def reader() -> int:
+            return n
+    "};
+    assert_eq!(
+        single(source, &[("print(1)", 8)]),
+        [
+            "input.py:1:1: the top level of `__main__` needs the interpreter: it binds `n`, which code in the interpreter also binds",
+            "input.py:4:5: `outer` needs the interpreter: the emitter failed on a statement in it",
+            "input.py:12:5: `reader` needs the interpreter: it reads `n`, which code in the interpreter binds",
+        ]
+    );
+}
+
+#[test]
+fn nested_scopes_use_their_own_declarations() {
+    let source = indoc! {"
+        m = 0
+        x = 0
+
+
+        def declares() -> None:
+            global m
+
+            def inner() -> None:
+                m = 1
+
+            print(2)
+
+
+        def encloses() -> None:
+            x = 1
+
+            def inner() -> None:
+                nonlocal x
+                x = 2
+
+            print(3)
+
+
+        def reader() -> int:
+            return m + x
+    "};
+    assert_eq!(
+        single(source, &[("print(2)", 8), ("print(3)", 8)]),
+        [
+            "input.py:5:5: `declares` needs the interpreter: the emitter failed on a statement in it",
+            "input.py:14:5: `encloses` needs the interpreter: the emitter failed on a statement in it",
+        ]
+    );
+}
+
+#[test]
+fn deletions_bind() {
+    let files = [
+        (
+            "input.py",
+            indoc! {"
+                import util
+
+                x = 0
+
+
+                def forget() -> None:
+                    global x
+                    del x
+                    print(1)
+
+
+                def drop() -> None:
+                    del util.X
+                    print(2)
+
+
+                def read_x() -> int:
+                    return x
+
+
+                def read_util() -> int:
+                    return util.X
+            "},
+        ),
+        ("util.py", "X = 1\n"),
+    ];
+    let failures = [("input.py", "print(1)", 8), ("input.py", "print(2)", 8)];
+    assert_eq!(
+        notes(&files, &failures),
+        [
+            "input.py:3:1: the top level of `__main__` needs the interpreter: it binds `x`, which code in the interpreter also binds",
+            "input.py:6:5: `forget` needs the interpreter: the emitter failed on a statement in it",
+            "input.py:12:5: `drop` needs the interpreter: the emitter failed on a statement in it",
+            "input.py:17:5: `read_x` needs the interpreter: it reads `x`, which code in the interpreter binds",
+            "input.py:21:5: `read_util` needs the interpreter: it reads `util.X`, which code in the interpreter binds",
+            "util.py:1:1: the top level of `util` needs the interpreter: it binds `X`, which code in the interpreter also binds",
+        ]
+    );
+}
+
+#[test]
+fn module_attribute_stores_bind() {
+    let files = [
+        (
+            "input.py",
+            indoc! {"
+                import util as u
+
+
+                def assign() -> None:
+                    u.X = 2
+                    print(1)
+
+
+                def increment() -> None:
+                    u.Y += 1
+                    print(2)
+
+
+                def fill() -> None:
+                    print([0 for u.Z in range(2)])
+                    print(3)
+
+
+                def read_x() -> int:
+                    return u.X
+
+
+                def read_y() -> int:
+                    return u.Y
+
+
+                def read_z() -> int:
+                    return u.Z
+            "},
+        ),
+        ("util.py", ""),
+    ];
+    let failures = [
+        ("input.py", "print(1)", 8),
+        ("input.py", "print(2)", 8),
+        ("input.py", "print(3)", 8),
+    ];
+    assert_eq!(
+        notes(&files, &failures),
+        [
+            "input.py:4:5: `assign` needs the interpreter: the emitter failed on a statement in it",
+            "input.py:9:5: `increment` needs the interpreter: the emitter failed on a statement in it",
+            "input.py:14:5: `fill` needs the interpreter: the emitter failed on a statement in it",
+            "input.py:19:5: `read_x` needs the interpreter: it reads `u.X`, which code in the interpreter binds",
+            "input.py:23:5: `read_y` needs the interpreter: it reads `u.Y`, which code in the interpreter binds",
+            "input.py:27:5: `read_z` needs the interpreter: it reads `u.Z`, which code in the interpreter binds",
+        ]
+    );
+}
+
+#[test]
+fn comprehension_subscript_targets_read() {
+    let files = [
+        (
+            "input.py",
+            indoc! {"
+                import util
+
+
+                def index() -> None:
+                    a = [0]
+                    print([0 for a[util.X] in range(1)])
+            "},
+        ),
+        ("util.py", "X = 0\nprint(1)\n"),
+    ];
+    assert_eq!(
+        notes(&files, &[("util.py", "print(1)", 8)]),
+        [
+            "input.py:4:5: `index` needs the interpreter: it reads `util.X`, which code in the interpreter binds",
+            "util.py:2:1: the top level of `util` needs the interpreter: the emitter failed on a statement in it",
+        ]
+    );
+}
+
+#[test]
+fn walrus_in_comprehensions_binds_the_enclosing_scope() {
+    let source = indoc! {"
+        y = 0
+
+
+        def fill() -> None:
+            global y
+            print([(y := i) for i in range(2)])
+            print(1)
+
+
+        def reader() -> int:
+            return y
+    "};
+    assert_eq!(
+        single(source, &[("print(1)", 8)]),
+        [
+            "input.py:1:1: the top level of `__main__` needs the interpreter: it binds `y`, which code in the interpreter also binds",
+            "input.py:4:5: `fill` needs the interpreter: the emitter failed on a statement in it",
+            "input.py:10:5: `reader` needs the interpreter: it reads `y`, which code in the interpreter binds",
+        ]
+    );
+}
+
+#[test]
+fn setattr_and_delattr_bind() {
+    let files = [
+        (
+            "input.py",
+            indoc! {"
+                import util
+
+
+                def named() -> None:
+                    setattr(util, 'X', 2)
+                    print(1)
+
+
+                def removed() -> None:
+                    delattr(util, 'Y')
+                    print(2)
+
+
+                def computed(key: str) -> None:
+                    setattr(util, key, 2)
+                    print(3)
+
+
+                def read_x() -> int:
+                    return util.X
+
+
+                def read_y() -> int:
+                    return util.Y
+
+
+                def read_z() -> int:
+                    return util.Z
+            "},
+        ),
+        ("util.py", "X = 1\nY = 1\nZ = 1\n"),
+    ];
+    let failures = [
+        ("input.py", "print(1)", 8),
+        ("input.py", "print(2)", 8),
+        ("input.py", "print(3)", 8),
+    ];
+    assert_eq!(
+        notes(&files, &failures),
+        [
+            "input.py:4:5: `named` needs the interpreter: the emitter failed on a statement in it",
+            "input.py:9:5: `removed` needs the interpreter: the emitter failed on a statement in it",
+            "input.py:14:5: `computed` needs the interpreter: the emitter failed on a statement in it",
+            "input.py:19:5: `read_x` needs the interpreter: it reads `util.X`, which code in the interpreter binds",
+            "input.py:23:5: `read_y` needs the interpreter: it reads `util.Y`, which code in the interpreter binds",
+            "input.py:27:5: `read_z` needs the interpreter: it reads `util.Z`, which `setattr(util, key, 2)` may bind",
+            "util.py:1:1: the top level of `util` needs the interpreter: it binds `X`, which code in the interpreter also binds",
+        ]
+    );
+}
+
+#[test]
+fn setattr_writes_reference_owners() {
+    let files = [
+        (
+            "input.py",
+            indoc! {"
+                import util
+
+
+                def named() -> None:
+                    setattr(util, 'X', 2)
+
+
+                def computed(key: str) -> None:
+                    setattr(util, key, 2)
+            "},
+        ),
+        ("util.py", "X = 1\nprint(1)\n"),
+    ];
+    assert_eq!(
+        notes(&files, &[("util.py", "print(1)", 8)]),
+        [
+            "input.py:4:5: `named` needs the interpreter: it binds `util.X`, which code in the interpreter also binds",
+            "input.py:8:5: `computed` needs the interpreter: it binds `util.X`, which code in the interpreter also binds",
+            "util.py:2:1: the top level of `util` needs the interpreter: the emitter failed on a statement in it",
+        ]
+    );
+}
+
+#[test]
+fn imports_in_functions_bind_declared_globals() {
+    let files = [
+        (
+            "input.py",
+            indoc! {"
+                def reader() -> float:
+                    return pi
+
+
+                def load() -> None:
+                    global pi
+                    from util import pi
+            "},
+        ),
+        ("util.py", "from math import *\n"),
+    ];
+    assert_eq!(
+        notes(&files, &[("util.py", "from math import *", 18)]),
+        [
+            "input.py:1:5: `reader` needs the interpreter: it reads `pi`, which `from math import *` may bind",
+            "input.py:5:5: `load` needs the interpreter: it reads `pi`, which `from math import *` may bind",
+            "util.py:1:1: the top level of `util` needs the interpreter: the emitter failed on a statement in it",
+        ]
+    );
+}
+
+#[test]
+fn star_imports_follow_exports() {
+    let setter = |name: &str| {
+        format!(
+            "def set_{name}() -> None:\n    global {name}\n    {name} = 5\n    print('{name}')\n\n\n"
+        )
+    };
+    let listed = format!(
+        "__all__ = ['x', '_p']\n__all__ += ['y']\nx = 1\ny = 2\nz = 3\n_p = 4\n\n\n{}{}{}",
+        setter("y"),
+        setter("z"),
+        setter("_p"),
+    );
+    let changed = format!(
+        "__all__ = ['x']\n__all__.append('w')\nx = 1\nw = 2\n\n\n{}",
+        setter("w"),
+    );
+    let reexported = format!("v = 1\n\n\n{}", setter("v"));
+    let files = [
+        (
+            "input.py",
+            indoc! {"
+                from listed import *
+                from changed import *
+                from middle import *
+
+
+                def read_y() -> int:
+                    return y
+
+
+                def read_z() -> int:
+                    return z
+
+
+                def read_p() -> int:
+                    return _p
+
+
+                def read_w() -> int:
+                    return w
+
+
+                def read_v() -> int:
+                    return v
+            "},
+        ),
+        ("listed.py", listed.as_str()),
+        ("changed.py", changed.as_str()),
+        ("middle.py", "from deep import *\n"),
+        ("deep.py", reexported.as_str()),
+    ];
+    let failures = [
+        ("listed.py", "print('y')", 10),
+        ("listed.py", "print('z')", 10),
+        ("listed.py", "print('_p')", 11),
+        ("changed.py", "print('w')", 10),
+        ("deep.py", "print('v')", 10),
+    ];
+    assert_eq!(
+        notes(&files, &failures),
+        [
+            "changed.py:4:1: the top level of `changed` needs the interpreter: it binds `w`, which code in the interpreter also binds",
+            "changed.py:7:5: `set_w` needs the interpreter: the emitter failed on a statement in it",
+            "deep.py:1:1: the top level of `deep` needs the interpreter: it binds `v`, which code in the interpreter also binds",
+            "deep.py:4:5: `set_v` needs the interpreter: the emitter failed on a statement in it",
+            "input.py:6:5: `read_y` needs the interpreter: it reads `y`, which code in the interpreter binds",
+            "input.py:14:5: `read_p` needs the interpreter: it reads `_p`, which code in the interpreter binds",
+            "input.py:18:5: `read_w` needs the interpreter: it reads `w`, which code in the interpreter binds",
+            "input.py:22:5: `read_v` needs the interpreter: it reads `v`, which code in the interpreter binds",
+            "listed.py:4:1: the top level of `listed` needs the interpreter: it binds `y`, which code in the interpreter also binds",
+            "listed.py:9:5: `set_y` needs the interpreter: the emitter failed on a statement in it",
+            "listed.py:15:5: `set_z` needs the interpreter: the emitter failed on a statement in it",
+            "listed.py:21:5: `set__p` needs the interpreter: the emitter failed on a statement in it",
+        ]
+    );
+}
+
+#[test]
+fn setattr_is_the_builtin_ty_resolves() {
+    let files = [
+        (
+            "input.py",
+            indoc! {"
+                import builtins
+
+                import helpers
+                import util
+                import util as u
+
+
+                def aliased() -> None:
+                    sa = setattr
+                    sa(util, 'A', 2)
+                    print(1)
+
+
+                def qualified() -> None:
+                    builtins.setattr(util, 'B', 2)
+                    print(2)
+
+
+                def renamed() -> None:
+                    setattr(u, 'C', 2)
+                    print(3)
+
+
+                def custom() -> None:
+                    helpers.setattr(util, 'D', 2)
+                    print(4)
+
+
+                def boxed(util: object) -> None:
+                    setattr(util, 'E', 2)
+                    print(5)
+
+
+                def read_a() -> int:
+                    return util.A
+
+
+                def read_b() -> int:
+                    return util.B
+
+
+                def read_c() -> int:
+                    return util.C
+
+
+                def read_d() -> int:
+                    return util.D
+
+
+                def read_e() -> int:
+                    return util.E
+            "},
+        ),
+        ("util.py", ""),
+        (
+            "helpers.py",
+            "def setattr(obj: object, name: str, value: int) -> None:\n    pass\n",
+        ),
+    ];
+    let failures = [
+        ("input.py", "print(1)", 8),
+        ("input.py", "print(2)", 8),
+        ("input.py", "print(3)", 8),
+        ("input.py", "print(4)", 8),
+        ("input.py", "print(5)", 8),
+    ];
+    assert_eq!(
+        notes(&files, &failures),
+        [
+            "input.py:8:5: `aliased` needs the interpreter: the emitter failed on a statement in it",
+            "input.py:14:5: `qualified` needs the interpreter: the emitter failed on a statement in it",
+            "input.py:19:5: `renamed` needs the interpreter: the emitter failed on a statement in it",
+            "input.py:24:5: `custom` needs the interpreter: the emitter failed on a statement in it",
+            "input.py:29:5: `boxed` needs the interpreter: the emitter failed on a statement in it",
+            "input.py:34:5: `read_a` needs the interpreter: it reads `util.A`, which code in the interpreter binds",
+            "input.py:38:5: `read_b` needs the interpreter: it reads `util.B`, which code in the interpreter binds",
+            "input.py:42:5: `read_c` needs the interpreter: it reads `util.C`, which code in the interpreter binds",
+        ]
+    );
+}
