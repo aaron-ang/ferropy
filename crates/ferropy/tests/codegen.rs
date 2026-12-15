@@ -13,9 +13,10 @@ use std::{
     env,
     ffi::OsStr,
     fmt::Write as _,
-    fs,
+    fs::{self, File},
+    hash::{DefaultHasher, Hash as _, Hasher as _},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{self, Command, Output},
     sync::{Arc, Mutex, OnceLock},
 };
 
@@ -95,6 +96,11 @@ fn run(command: &mut Command) -> String {
 // than through `ferropy build`: Cargo locks a target directory for each
 // build, so tests sharing one would build one at a time. The command tests
 // below cover the Cargo build.
+//
+// Every build, even one with nothing to compile, rewrites the runtime's
+// library in the target directory, by copying it on macOS. Test processes
+// build one at a time and link a copy named by its contents, which no
+// later build touches, so `rustc` never reads a half-written library.
 fn runtime_args() -> &'static [String] {
     static ARGS: OnceLock<Vec<String>> = OnceLock::new();
     ARGS.get_or_init(|| {
@@ -112,6 +118,10 @@ fn runtime_args() -> &'static [String] {
             cargo.arg("--release");
             args.push("-Copt-level=3".to_owned());
         }
+        let target = support::target();
+        fs::create_dir_all(&target).unwrap();
+        let lock = File::create(target.join("runtime.lock")).unwrap();
+        lock.lock().unwrap();
         for line in run(&mut cargo).lines() {
             let message: Value = serde_json::from_str(line).unwrap();
             let Some(files) = message["filenames"].as_array() else {
@@ -124,15 +134,35 @@ fn runtime_args() -> &'static [String] {
             {
                 // A crate linking a compiled library finds the runtime through
                 // `-L`, not `--extern`.
-                if message["target"]["name"] == "ferropy_runtime" {
-                    args.push(format!("--extern=ferropy_runtime={file}"));
-                }
-                let dir = Path::new(file).parent().unwrap();
+                let library = if message["target"]["name"] == "ferropy_runtime" {
+                    let library = frozen(Path::new(file));
+                    args.push(format!("--extern=ferropy_runtime={}", library.display()));
+                    library
+                } else {
+                    PathBuf::from(file)
+                };
+                let dir = library.parent().unwrap();
                 args.push(format!("-Ldependency={}", dir.display()));
             }
         }
         args
     })
+}
+
+// A copy of `library` that no build rewrites.
+fn frozen(library: &Path) -> PathBuf {
+    let bytes = fs::read(library).unwrap();
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    let dir = support::target().join("frozen");
+    fs::create_dir_all(&dir).unwrap();
+    let copy = dir.join(format!("libferropy_runtime-{:016x}.rlib", hasher.finish()));
+    if !copy.exists() {
+        let temporary = copy.with_extension(format!("{}.tmp", process::id()));
+        fs::write(&temporary, bytes).unwrap();
+        fs::rename(&temporary, &copy).unwrap();
+    }
+    copy
 }
 
 // Compile generated Rust into a binary. Most programs emit the same code for
