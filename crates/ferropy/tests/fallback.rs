@@ -8,9 +8,13 @@ mod support;
 
 use std::{
     fs,
-    io::{BufRead as _, BufReader},
+    io::{BufRead as _, BufReader, ErrorKind, Read},
+    mem,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Child, Command, Output, Stdio},
+    sync::{Arc, Mutex},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 
 use indoc::indoc;
@@ -106,6 +110,54 @@ const THREADS: &Files = &[(
     "},
 )];
 
+// Process pools and a process under the start method the first argument
+// names. Each worker reports the name its main module runs under, which
+// differs between fork and the methods that start the binary again, and
+// whether it imported site. The last line shows that the program and its
+// workers leave out user site-packages.
+const PROCESSES: &Files = &[(
+    "processes.py",
+    indoc! {r#"
+        import multiprocessing, os, sys
+        from concurrent.futures import ProcessPoolExecutor
+
+        def square(x):
+            environ = "FERROPY_WORKER" in os.environ
+            site = "site" in sys.modules, sys.flags.no_site
+            return x * x, __name__, sys.argv[1:], environ, site
+
+        def no_user_site():
+            return sys.flags.no_user_site
+
+        if __name__ == "__main__":
+            method = sys.argv[1]
+            context = multiprocessing.get_context(method)
+            with context.Pool(2) as pool:
+                print(pool.map(square, range(4)), flush=True)
+            with ProcessPoolExecutor(2, mp_context=context) as executor:
+                print(list(executor.map(square, range(4))), flush=True)
+            process = context.Process(target=sys.exit, args=(3,))
+            process.start()
+            process.join()
+            print(process.exitcode, "FERROPY_WORKER" in os.environ)
+            with context.Pool(1) as pool:
+                print("no_user_site", sys.flags.no_user_site, pool.apply(no_user_site))
+    "#},
+)];
+
+// The start methods Linux supports, forkserver first as the default since
+// 3.14.
+const START_METHODS: &[&str] = &["forkserver", "spawn", "fork"];
+
+// Settings that CPython passes on to workers as interpreter flags: `-OO`,
+// `-P`, `-W` and `-X dev`.
+const FLAGS: &[(&str, &str)] = &[
+    ("PYTHONOPTIMIZE", "2"),
+    ("PYTHONSAFEPATH", "1"),
+    ("PYTHONWARNINGS", "ignore::DeprecationWarning"),
+    ("PYTHONDEVMODE", "1"),
+];
+
 fn build(dir: &Path, files: &Files, python: &str) -> PathBuf {
     for (path, source) in files {
         let path = dir.join(path);
@@ -133,12 +185,99 @@ fn build(dir: &Path, files: &Files, python: &str) -> PathBuf {
 }
 
 fn cpython(python: &str, dir: &Path, script: &str, args: &[&str]) -> Output {
-    Command::new(format!("python{python}"))
+    cpython_with(python, dir, script, args, &[])
+}
+
+fn cpython_with(
+    python: &str,
+    dir: &Path,
+    script: &str,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> Output {
+    run(Command::new(format!("python{python}"))
         .current_dir(dir)
         .arg(script)
         .args(args)
-        .output()
-        .unwrap_or_else(|error| panic!("CPython {python} must be installed: {error}"))
+        .envs(env.iter().copied()))
+}
+
+// Run `command` to completion. A process pool that deadlocks is killed and
+// fails with its stderr so far instead of hanging the test run.
+fn run(command: &mut Command) -> Output {
+    // Far above the seconds a run takes, so only a hang reaches it.
+    const DEADLINE: Duration = Duration::from_mins(2);
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|error| panic!("cannot run {command:?}: {error}"));
+    let stdout = drain(child.stdout.take().unwrap());
+    let stderr = drain(child.stderr.take().unwrap());
+    let start = Instant::now();
+    let expired = |child: &mut Child| {
+        if start.elapsed() > DEADLINE {
+            child.kill().ok();
+            child.wait().ok();
+            panic!(
+                "{command:?} ran past {DEADLINE:?}:\n{}",
+                String::from_utf8_lossy(&stderr.0.lock().unwrap())
+            );
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        expired(&mut child);
+    };
+    // Workers that outlive the process keep its pipes open.
+    while !(stdout.1.is_finished() && stderr.1.is_finished()) {
+        expired(&mut child);
+    }
+    let take =
+        |pipe: (Arc<Mutex<Vec<u8>>>, JoinHandle<()>)| mem::take(&mut *pipe.0.lock().unwrap());
+    Output {
+        status,
+        stdout: take(stdout),
+        stderr: take(stderr),
+    }
+}
+
+fn drain(mut pipe: impl Read + Send + 'static) -> (Arc<Mutex<Vec<u8>>>, JoinHandle<()>) {
+    let bytes = Arc::new(Mutex::new(Vec::new()));
+    let shared = Arc::clone(&bytes);
+    // Each chunk is stored as it arrives, so a run past the deadline still
+    // shows its stderr.
+    let reader = thread::spawn(move || {
+        let mut chunk = [0; 4096];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(count) => shared.lock().unwrap().extend_from_slice(&chunk[..count]),
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(error) => panic!("cannot read the output: {error}"),
+            }
+        }
+    });
+    (bytes, reader)
+}
+
+// Remove and return the last line of stdout.
+fn last_line(output: &mut Output) -> String {
+    let stdout = String::from_utf8(mem::take(&mut output.stdout)).unwrap();
+    let (rest, last) = stdout
+        .trim_end_matches('\n')
+        .rsplit_once('\n')
+        .unwrap_or(("", stdout.trim_end_matches('\n')));
+    output.stdout = if rest.is_empty() {
+        Vec::new()
+    } else {
+        format!("{rest}\n").into_bytes()
+    };
+    last.to_owned()
 }
 
 // Compare stdout, the exit status and the final stderr line.
@@ -198,6 +337,50 @@ fn matches_cpython(python: &str) {
     let binary = build(&dir, THREADS, python);
     let native = Command::new(&binary).output().unwrap();
     assert_same(python, &native, &cpython(python, &dir, THREADS[0].0, &[]));
+
+    let binary = build(&dir, PROCESSES, python);
+    for env in [&[], FLAGS] {
+        for method in START_METHODS {
+            let mut native = run(Command::new(&binary).arg(method).envs(env.iter().copied()));
+            let mut expected = cpython_with(python, &dir, PROCESSES[0].0, &[method], env);
+            assert_eq!(
+                last_line(&mut native),
+                "no_user_site 1 1",
+                "{python} {method}"
+            );
+            assert_eq!(
+                last_line(&mut expected),
+                "no_user_site 0 0",
+                "{python} {method}"
+            );
+            assert_same(&format!("{python} {method} {env:?}"), &native, &expected);
+        }
+    }
+
+    // A worker runs its command as `python -c` does, from the working
+    // directory, which comes first on `sys.path`. The program passes `-s`
+    // on, where CPython's workers get no flag.
+    let binary = fs::canonicalize(binary).unwrap();
+    let args = [
+        "-c",
+        "from multiprocessing.resource_tracker import main;main(-1) if 0 else exec(\
+         \"import os, sys\\nprint(repr(sys.path[0]), sys.argv, os.getcwd(), \
+         'site' in sys.modules, sys.flags.no_site)\\nprint('no_user_site', \
+         sys.flags.no_user_site)\")",
+        "extra",
+    ];
+    let mut native = run(Command::new(&binary)
+        .current_dir(&dir)
+        .arg("-s")
+        .args(args)
+        .env("FERROPY_WORKER", &binary));
+    let mut expected = run(Command::new(format!("python{python}"))
+        .current_dir(&dir)
+        .args(args));
+    assert_eq!(last_line(&mut native), "no_user_site 1", "{python}");
+    assert_eq!(last_line(&mut expected), "no_user_site 0", "{python}");
+    assert!(String::from_utf8_lossy(&native.stdout).starts_with("'' "));
+    assert_same(&format!("{python} worker"), &native, &expected);
 }
 
 #[test]
@@ -244,6 +427,61 @@ fn matches_cpython_3_14() {
 fn matches_cpython_3_15() {
     matches_cpython("3.15");
 }
+
+// A worker's command line reaches the program as its arguments unless this
+// binary set the token, and only `multiprocessing`'s commands run as `-c`.
+fn runs_only_its_own_workers(python: &str) {
+    let dir = support::test_dir();
+    let echo: &Files = &[(
+        "echo.py",
+        "import sys\nprint(sys.argv[1:], 'site' in sys.modules, sys.flags.no_site)\n",
+    )];
+    let binary = fs::canonicalize(build(&dir, echo, python)).unwrap();
+    let spawn = [
+        "-s",
+        "-c",
+        "from multiprocessing.spawn import spawn_main; spawn_main(tracker_fd=5, pipe_handle=7)",
+        "--multiprocessing-fork",
+    ];
+    let command = ["-c", "print('interpreter')"];
+    let elsewhere = dir.join("elsewhere");
+    for (args, token) in [
+        (&spawn[..], None),
+        (&spawn[..], Some(elsewhere.as_path())),
+        (&command[..], Some(binary.as_path())),
+    ] {
+        let mut native = Command::new(&binary);
+        native.args(args).env_remove("FERROPY_WORKER");
+        if let Some(token) = token {
+            native.env("FERROPY_WORKER", token);
+        }
+        let native = run(&mut native);
+        assert_same(python, &native, &cpython(python, &dir, echo[0].0, args));
+    }
+}
+
+// One test of `$check` per release, which runs only where
+// FERROPY_TEST_PYTHON names that release or nothing.
+macro_rules! per_release {
+    ($check:ident: $($name:ident = $python:literal),* $(,)?) => {$(
+        #[test]
+        #[cfg_attr(
+            all(test_python, not(test_python = $python)),
+            ignore = "FERROPY_TEST_PYTHON names another release"
+        )]
+        fn $name() {
+            $check($python);
+        }
+    )*};
+}
+
+per_release!(runs_only_its_own_workers:
+    runs_only_its_own_workers_3_11 = "3.11",
+    runs_only_its_own_workers_3_12 = "3.12",
+    runs_only_its_own_workers_3_13 = "3.13",
+    runs_only_its_own_workers_3_14 = "3.14",
+    runs_only_its_own_workers_3_15 = "3.15",
+);
 
 // Files that redirect an installed Python's imports, placed beside the
 // binary and one directory up, leave the program's imports alone.

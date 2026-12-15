@@ -3,18 +3,20 @@
 //! ferropy appends a zip archive to a copy of this binary. The archive holds
 //! the program's entry file as `__main__.py`, its other modules and the
 //! standard library. The host starts `CPython` with this binary as its only
-//! import path and runs `__main__.py` as `python <file>` runs a script.
+//! import path and runs `__main__.py` as `python <file>` runs a script, or
+//! runs a `multiprocessing` worker as `python -c` does.
 
 #![allow(unsafe_code)]
 
 mod inittab;
+mod worker;
 
 use std::{
     env,
     ffi::{CStr, CString, c_char, c_int},
     mem::MaybeUninit,
     path::MAIN_SEPARATOR,
-    process::ExitCode,
+    process::{self, ExitCode},
     ptr,
 };
 
@@ -29,10 +31,15 @@ fn main() -> ExitCode {
         eprintln!("Fatal Python error: the executable's path is not UTF-8");
         return ExitCode::from(1);
     };
+    let args = argv();
     // SAFETY: the interpreter is configured and started once, on this thread,
-    // before any other call into it.
+    // before any other call into it or any other thread.
     unsafe {
-        initialize(&exe);
+        let worker = worker::take_token(&exe) && worker::is_command(&args);
+        initialize(&exe, &args, worker);
+        if worker {
+            process::exit(ffi::Py_RunMain());
+        }
         let status = run(&exe);
         if ffi::Py_FinalizeEx() < 0 {
             return ExitCode::from(120);
@@ -58,8 +65,9 @@ unsafe fn check(status: ffi::PyStatus) {
 }
 
 // Configure CPython as `python <file>` does, except that imports come only
-// from the archive in this binary and never from site-packages.
-unsafe fn initialize(exe: &str) {
+// from the archive in this binary and never from site-packages. A worker's
+// arguments go to CPython, which parses them as `python` does.
+unsafe fn initialize(exe: &str, args: &[CString], worker: bool) {
     unsafe {
         for (name, init) in inittab::INITTAB {
             assert_eq!(ffi::PyImport_AppendInittab(name.as_ptr(), Some(*init)), 0);
@@ -67,10 +75,8 @@ unsafe fn initialize(exe: &str) {
         let mut config = MaybeUninit::<ffi::PyConfig>::uninit();
         ffi::PyConfig_InitPythonConfig(config.as_mut_ptr());
         let mut config = config.assume_init();
-        // Every argument belongs to the program, not to the interpreter.
-        config.parse_argv = 0;
+        config.parse_argv = c_int::from(worker);
         config.user_site_directory = 0;
-        let args: Vec<CString> = argv();
         let mut pointers: Vec<*const c_char> = args.iter().map(|arg| arg.as_ptr()).collect();
         let count = ffi::Py_ssize_t::try_from(pointers.len()).unwrap_or(0);
         check(ffi::PyConfig_SetBytesArgv(
@@ -97,7 +103,6 @@ unsafe fn initialize(exe: &str) {
                 archive.as_ptr(),
             ));
         }
-        config.site_import = 0;
         let wide = ffi::Py_DecodeLocale(archive.as_ptr(), ptr::null_mut());
         check(ffi::PyWideStringList_Append(
             &raw mut config.module_search_paths,
@@ -105,9 +110,18 @@ unsafe fn initialize(exe: &str) {
         ));
         ffi::PyMem_RawFree(wide.cast());
         config.module_search_paths_set = 1;
+        // Reading parses a worker's flags, among them `-S`.
+        check(ffi::PyConfig_Read(&raw mut config));
+        let import_site = config.site_import != 0;
+        config.site_import = 0;
         check(ffi::Py_InitializeFromConfig(&raw const config));
         ffi::PyConfig_Clear(&raw mut config);
-        site(exe);
+        // `os.environ` copied the environment during startup, so only the
+        // processes the program starts see the token.
+        env::set_var(worker::TOKEN, exe);
+        if import_site {
+            site(exe);
+        }
     }
 }
 
@@ -141,6 +155,33 @@ unsafe fn site(exe: &str) {
         ffi::Py_DecRef(result);
         ffi::Py_DecRef(module);
         set(c"executable", exe);
+        imported_site();
+    }
+}
+
+// Starting without site set `sys.flags.no_site`, which `multiprocessing`
+// would pass on to workers as `-S`.
+unsafe fn imported_site() {
+    unsafe {
+        let flags = ffi::PySys_GetObject(c"flags".as_ptr());
+        let names = ffi::PyObject_GetAttrString(flags, c"__match_args__".as_ptr());
+        let name = text("no_site");
+        let index = if names.is_null() {
+            -1
+        } else {
+            ffi::PySequence_Index(names, name)
+        };
+        ffi::Py_DecRef(name);
+        ffi::Py_DecRef(names);
+        let zero = ffi::PyLong_FromLong(0);
+        if index < 0 || zero.is_null() {
+            ffi::PyErr_Print();
+            return;
+        }
+        // SetItem steals the new value and leaves the old one referenced.
+        let old = ffi::PyStructSequence_GetItem(flags, index);
+        ffi::PyStructSequence_SetItem(flags, index, zero);
+        ffi::Py_DecRef(old);
     }
 }
 
