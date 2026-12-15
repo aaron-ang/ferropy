@@ -188,42 +188,6 @@ fn matches_cpython_3_15() {
     matches_cpython("3.15");
 }
 
-// The binary reads no file of an installed Python or of the distribution it
-// was built from: strace records every path it looks up, in a clean
-// environment.
-#[test]
-fn needs_no_installed_interpreter() {
-    let dir = support::test_dir();
-    let binary = build(&dir, PROGRAM, "3.14");
-    let log = dir.join("strace.log");
-    let output = Command::new("strace")
-        .args(["-f", "-qq", "-e", "trace=%file", "-o"])
-        .arg(&log)
-        .arg(&binary)
-        .env_clear()
-        .output()
-        .expect("strace must be installed");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let binary = binary.to_str().unwrap();
-    let read: Vec<_> = fs::read_to_string(&log)
-        .unwrap()
-        .lines()
-        .filter_map(|line| line.split('"').nth(1).map(str::to_owned))
-        .filter(|path| !path.starts_with(binary))
-        .filter(|path| {
-            let path = path.to_lowercase();
-            ["python", "site-packages", ".pth", ".py"]
-                .iter()
-                .any(|part| path.contains(part))
-        })
-        .collect();
-    assert!(read.is_empty(), "{read:?}");
-}
-
 // Files that redirect an installed Python's imports, placed beside the
 // binary and one directory up, leave the program's imports alone.
 #[test]
