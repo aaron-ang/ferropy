@@ -109,9 +109,6 @@ jobs:
         with:
           path: ~/.cache/ferropy/python/*.tar.zst
           key: cpython-${{ matrix.python }}-${{ runner.arch }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution.rs') }}
-      - name: Install strace
-        if: matrix.python == '3.14'
-        run: command -v strace || sudo apt-get install --yes strace
       - name: Run the embedded interpreter's tests
         env:
           PYTHON: ${{ matrix.python }}
