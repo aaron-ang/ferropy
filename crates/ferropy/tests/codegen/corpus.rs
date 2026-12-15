@@ -113,9 +113,9 @@ fn compare(root: &Path, program: &Path) -> Vec<String> {
         }
         let rust = fs::read_to_string(dir.join(".ferropy").join(stem).join("src/main.rs")).unwrap();
         // Compile before starting the clock, which only times the runs.
-        let binary = super::compile(&rust);
+        let mut binary = super::native(&rust, version);
         let python = run(super::cpython_command(version, dir.join(name)).current_dir(dir));
-        let native = run(Command::new(binary).current_dir(dir));
+        let native = run(binary.current_dir(dir));
         let slow = match (&python, &native) {
             (None, _) => Some("CPython"),
             (_, None) => Some("ferropy"),

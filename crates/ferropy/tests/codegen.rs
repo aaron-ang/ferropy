@@ -21,7 +21,13 @@ use std::{
 };
 
 use indoc::indoc;
+use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
+use quote::format_ident;
 use serde_json::Value;
+use syn::{
+    Expr, Item, Macro, parse_quote,
+    visit_mut::{self, VisitMut},
+};
 use tempfile::TempDir;
 
 // Every differential test runs against each supported CPython release. The
@@ -165,11 +171,19 @@ fn frozen(library: &Path) -> PathBuf {
     copy
 }
 
-// Compile generated Rust into a binary. Most programs emit the same code for
-// every release, so each distinct source compiles once per test run.
+// The compiled binary for generated Rust, set to run as `python`.
+fn native(rust: &str, python: &str) -> Command {
+    let mut command = Command::new(compile(rust));
+    command.env("FERROPY_PYTHON", python);
+    command
+}
+
+// Compile generated Rust once per distinct source in a test run.
 fn compile(rust: &str) -> PathBuf {
     type Binaries = Mutex<HashMap<String, Arc<OnceLock<PathBuf>>>>;
     static STATE: OnceLock<(TempDir, Binaries)> = OnceLock::new();
+    let rust = any_release(rust);
+    let rust = rust.as_str();
     let (dir, binaries) = STATE.get_or_init(|| (support::tempdir(), Mutex::default()));
     let (index, compiled) = {
         let mut binaries = binaries.lock().unwrap();
@@ -192,6 +206,90 @@ fn compile(rust: &str) -> PathBuf {
             output
         })
         .clone()
+}
+
+// Replace the release constant with a static read from `FERROPY_PYTHON`, so
+// programs that differ only in the release share one binary.
+fn any_release(rust: &str) -> String {
+    let mut file = syn::parse_file(rust).unwrap();
+    let Some(constant) = file
+        .items
+        .iter_mut()
+        .find(|item| matches!(item, Item::Const(constant) if constant.ident == "PYTHON"))
+    else {
+        assert!(
+            !mentions_python(rust.parse().unwrap()),
+            "the release constant moved:\n{rust}"
+        );
+        return rust.to_owned();
+    };
+    let arms = PYTHONS.iter().map(|release| {
+        let variant = format_ident!("V{}", release.replace('.', "_"));
+        quote::quote!(Ok(#release) => rt::Python::#variant,)
+    });
+    *constant = parse_quote! {
+        static PYTHON: std::sync::LazyLock<rt::Python> = std::sync::LazyLock::new(|| {
+            match std::env::var("FERROPY_PYTHON").as_deref() {
+                #(#arms)*
+                release => panic!("FERROPY_PYTHON names no release: {release:?}"),
+            }
+        });
+    };
+    Dereference.visit_file_mut(&mut file);
+    prettyplease::unparse(&file)
+}
+
+// Read the static where the constant was used.
+struct Dereference;
+
+impl VisitMut for Dereference {
+    fn visit_expr_mut(&mut self, expr: &mut Expr) {
+        if let Expr::Path(path) = expr
+            && path.qself.is_none()
+            && path.path.is_ident("PYTHON")
+        {
+            *expr = parse_quote!((*PYTHON));
+            return;
+        }
+        visit_mut::visit_expr_mut(self, expr);
+    }
+
+    fn visit_macro_mut(&mut self, mac: &mut Macro) {
+        mac.tokens = dereference(mac.tokens.clone());
+    }
+}
+
+// syn leaves macro arguments as tokens, so rewrite them there.
+fn dereference(tokens: TokenStream) -> TokenStream {
+    tokens
+        .into_iter()
+        .map(|token| match token {
+            TokenTree::Ident(ident) if ident == "PYTHON" => {
+                TokenTree::Group(Group::new(Delimiter::Parenthesis, quote::quote!(*PYTHON)))
+            }
+            TokenTree::Group(group) => {
+                let mut inner = Group::new(group.delimiter(), dereference(group.stream()));
+                inner.set_span(group.span());
+                TokenTree::Group(inner)
+            }
+            token => token,
+        })
+        .collect()
+}
+
+// Whether an identifier, not a literal or comment, names `PYTHON`.
+fn mentions_python(tokens: TokenStream) -> bool {
+    tokens.into_iter().any(|token| match token {
+        TokenTree::Ident(ident) => ident == "PYTHON",
+        TokenTree::Group(group) => mentions_python(group.stream()),
+        _ => false,
+    })
+}
+
+#[test]
+fn any_release_ignores_string_contents() {
+    let rust = "fn main() {\n    println!(\"PYTHON\");\n}\n";
+    assert_eq!(any_release(rust), rust);
 }
 
 fn execute(source: &str, python: &str) -> (String, Output, Output) {
@@ -218,11 +316,11 @@ fn execute_with(
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let python = run_python(python, &dir.join(entry));
+    let expected = run_python(python, &dir.join(entry));
 
     let rust = fs::read_to_string(package.join(".ferropy").join(name).join("src/main.rs")).unwrap();
-    let native = Command::new(compile(&rust)).output().unwrap();
-    (rust, python, native)
+    let native = native(&rust, python).output().unwrap();
+    (rust, expected, native)
 }
 
 fn binary(name: &str) -> String {
