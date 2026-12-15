@@ -108,11 +108,6 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
-      - name: Cache the CPython build
-        uses: actions/cache@v6
-        with:
-          path: ~/.cache/ferropy/python/*.tar.zst
-          key: cpython-${{ matrix.python }}-${{ runner.arch }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution.rs') }}
       - name: Run the embedded interpreter's tests
         env:
           FERROPY_TEST_PYTHON: ${{ matrix.python }}
