@@ -49,6 +49,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       INSTA_UPDATE: "no"
+      FERROPY_TEST_PYTHON: none
     steps:
       # Fixtures and snapshots compare byte for byte.
       - name: Keep line ends as committed
@@ -72,7 +73,7 @@ jobs:
         with:
           tool: nextest
       - name: Run tests and verify snapshots
-        run: cargo nextest run --workspace --locked --all-features -E 'not binary(fallback)'
+        run: cargo nextest run --workspace --locked --all-features
       - name: Run doctests
         run: cargo test --workspace --locked --all-features --doc
       - name: Verify optimized runtime
@@ -111,13 +112,8 @@ jobs:
           key: cpython-${{ matrix.python }}-${{ runner.arch }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution.rs') }}
       - name: Run the embedded interpreter's tests
         env:
-          PYTHON: ${{ matrix.python }}
-        run: |
-          filter="test(=matches_cpython_${PYTHON/./_})"
-          if [ "$PYTHON" = 3.14 ]; then
-            filter="$filter | not test(/^matches_cpython_/)"
-          fi
-          cargo nextest run -p ferropy --locked --all-features --test fallback -E "$filter"
+          FERROPY_TEST_PYTHON: ${{ matrix.python }}
+        run: cargo nextest run -p ferropy --locked --all-features --test fallback
 
   corpus:
     name: Corpus acceptance report
