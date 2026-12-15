@@ -50,6 +50,7 @@ jobs:
     env:
       INSTA_UPDATE: "no"
       FERROPY_TEST_PYTHON: none
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
     steps:
       # Fixtures and snapshots compare byte for byte.
       - name: Keep line ends as committed
