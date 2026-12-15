@@ -35,7 +35,6 @@ jobs:
         env:
           RUSTDOCFLAGS: "-D warnings -D missing_docs"
         run: cargo doc --workspace --locked --no-deps --all-features
-      # Generated programs link the runtime, so it must not pull in the compiler or libpython.
       - name: Keep the runtime independent of Python and the compiler
         run: |
           cargo tree -p ferropy-runtime --locked --edges normal --prefix none > runtime-deps.txt
@@ -51,14 +50,12 @@ jobs:
     env:
       INSTA_UPDATE: "no"
     steps:
-      # Fixtures and snapshots compare byte for byte, so keep their LF line ends.
+      # Fixtures and snapshots compare byte for byte.
       - name: Keep line ends as committed
         run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # Differential tests compare each supported release with its own interpreter:
-      # `pythonX.Y` on Linux and macOS, `py -X.Y` on Windows.
       - uses: actions/setup-python@v7
         with:
           python-version: |
@@ -74,15 +71,10 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
-      # nextest runs every test binary in parallel, but not doctests. The
-      # embedded interpreter's tests run in their own job.
       - name: Run tests and verify snapshots
         run: cargo nextest run --workspace --locked --all-features -E 'not binary(fallback)'
       - name: Run doctests
         run: cargo test --workspace --locked --all-features --doc
-      # Optimization disables overflow checks and debug assertions. Test the runtime
-      # and generated programs optimized, but keep the compiler in debug mode.
-      # Optimization does not depend on the platform, so one OS covers it.
       - name: Verify optimized runtime
         if: matrix.os == 'ubuntu-latest'
         run: cargo nextest run -p ferropy-runtime --locked --all-features --release
@@ -92,11 +84,6 @@ jobs:
           FERROPY_OPTIMIZED: "1"
         run: cargo nextest run -p ferropy --locked --all-features --test codegen
 
-  # Each release's embedded interpreter downloads and links its own pinned
-  # CPython build, about 500 MB of disk, so each release gets a runner. The
-  # 3.14 runner also runs the tests that need only one release, among them
-  # the strace proof that the binary reads no installed Python. Only Linux
-  # has the embedded interpreter so far.
   embedded:
     strategy:
       fail-fast: false
@@ -135,10 +122,6 @@ jobs:
           fi
           cargo nextest run -p ferropy --locked --all-features --test fallback -E "$filter"
 
-  # The tests compare the vendored accepted programs with CPython. This job
-  # checks the whole corpus, to rank what rejects programs and to find newly
-  # accepted programs to vendor. It only reports, so `conclusion` does not
-  # need it. `ferropy check` runs no interpreter, so it needs no Python.
   corpus:
     name: Corpus acceptance report
     runs-on: ubuntu-latest
@@ -154,8 +137,7 @@ jobs:
       - name: Show the report in the run summary
         run: cat corpus-report/report.md >> "$GITHUB_STEP_SUMMARY"
 
-  # The branch ruleset requires only this job, so its name stays stable
-  # whatever jobs or matrix entries come and go.
+  # The branch ruleset requires this job by name.
   conclusion:
     needs: [lint, tests, embedded]
     if: always()
