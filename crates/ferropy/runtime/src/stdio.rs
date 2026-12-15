@@ -123,13 +123,15 @@ fn text_mode(text: &str) -> Cow<'_, str> {
 
 #[cfg(test)]
 mod tests {
-    use std::io;
-
-    use super::{crt_errno, os_error, text_mode};
+    use super::{crt_errno, text_mode};
 
     #[cfg(unix)]
     #[test]
     fn closed_pipe_reports_broken_pipe_error() {
+        use std::io;
+
+        use super::os_error;
+
         let error = io::Error::from_raw_os_error(32);
         assert_eq!(
             os_error(&error, "stdout"),
