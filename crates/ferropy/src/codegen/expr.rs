@@ -7,7 +7,7 @@ use ruff_python_ast::{
 };
 use ruff_text_size::Ranged;
 
-use super::{Emitter, Signature, Unsupported, imports, scope::Access, stmt};
+use super::{Emitter, Signature, Undeclared, Unsupported, imports, scope::Access, stmt};
 use crate::program::Binding;
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, F64, List, Tuple};
 use crate::{analysis, syntax};
@@ -702,6 +702,7 @@ impl Emitter<'_, '_> {
                 };
                 let Some((source, mut sig)) = found else {
                     let construct = match binding {
+                        Binding::Function(..) => return Err(Undeclared.into()),
                         Binding::Block(owner) => format!(
                             "calling `{}`, which `{}` binds in a block",
                             attr.attr, self.program.modules[owner].name
@@ -750,6 +751,11 @@ impl Emitter<'_, '_> {
             found
         } else {
             let Some(sig) = self.functions.get(name.id.as_str()).cloned() else {
+                if self.module_level(name)
+                    && let Binding::Function(..) = self.program.binding(self.module, &name.id)
+                {
+                    return Err(Undeclared.into());
+                }
                 return Err(Unsupported::error(
                     call,
                     "unsupported-operation",

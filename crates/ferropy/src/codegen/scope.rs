@@ -81,6 +81,12 @@ impl Emitter<'_, '_> {
         }
     }
 
+    // Bind a name whose type is wrong because rejected code assigned it.
+    pub(super) fn poison(&mut self, name: &str) {
+        self.bound.insert(name.to_owned());
+        self.poisoned.insert(name.to_owned());
+    }
+
     pub(super) fn bind_parameter(&mut self, name: &str, ty: RustType) {
         let slot = self.locals.len();
         self.locals.insert(

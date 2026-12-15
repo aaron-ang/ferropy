@@ -11,7 +11,7 @@ use ruff_text_size::Ranged;
 use ty_python_core::definition::DefinitionKind;
 use ty_python_semantic::{HasType, types::Type};
 
-use super::{Emitter, Signature, Unsupported, expr::Typed, finals, scope::Access};
+use super::{Emitter, Signature, Undeclared, Unsupported, expr::Typed, finals, scope::Access};
 use crate::program::{Binding, bound_name};
 use crate::rust_type::RustType;
 
@@ -354,6 +354,9 @@ impl Emitter<'_, '_> {
             })
         });
         let Some(signature) = signature else {
+            if found.is_some() {
+                return Err(Undeclared.into());
+            }
             return Err(Unsupported::error(
                 call,
                 "unsupported-operation",
