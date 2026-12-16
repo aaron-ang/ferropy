@@ -115,8 +115,8 @@ python314\             extension modules such as _ssl.pyd and the DLLs they load
 
 The `python3XY` names follow the target release, such as `python311.dll` for
 3.11. Copy the files together. Programs built for the same release can share
-them. `ferropy build -o` writes these files beside the executable and
-replaces any with the same names, but never the input or the executable.
+them. The build replaces files with the same names, but never the input or
+the executable.
 
 </details>
 

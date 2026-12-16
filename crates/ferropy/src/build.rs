@@ -176,14 +176,14 @@ fn package(program: &Program, options: Options) -> Result<PathBuf> {
 /// receives the binary under the program's name, as with `cp`. A binary that
 /// loads `CPython`'s shared libraries, as on Windows, gets them beside it. A
 /// library returns its package directory, which Rust projects depend on by
-/// path.
-/// Nothing is written if the program is rejected.
+/// path. Nothing is written if the program is rejected.
 ///
 /// # Errors
 ///
 /// Returns the errors of [`emit`]. Returns an error if `output` is the input
-/// itself or is given for a library, `cargo` cannot be run, the build fails,
-/// or the binary cannot be copied to `output`.
+/// itself, is given for a library, is in a missing directory, or would have a
+/// library replace the input or itself. Returns an error if `cargo` cannot be
+/// run, the build fails, or the binary cannot be copied to `output`.
 pub fn build(program: &Program, output: Option<&Path>, options: Options) -> Result<PathBuf> {
     if program.kind == Crate::Library {
         if output.is_some() {
