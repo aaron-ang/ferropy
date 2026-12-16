@@ -12,6 +12,8 @@ use std::{
     io::{BufReader, Read as _},
     path::{Path, PathBuf},
     process::{self, Command},
+    thread,
+    time::Duration,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -62,30 +64,39 @@ fn cache_dir() -> Result<PathBuf> {
 }
 
 // curl ships with Linux, macOS and Windows, so ferropy needs no HTTP stack.
+// Only curl 7.71 and later retry DNS failures, which CI runners hit now and
+// then, so ferropy runs curl up to three times, a second apart.
 fn download(distribution: &Distribution, name: &str, archive: &Path) -> Result<()> {
+    const ATTEMPTS: u32 = 3;
     let url = format!(
         "https://github.com/astral-sh/python-build-standalone/releases/download/{TAG}/{}.tar.zst",
         name.replace('+', "%2B")
     );
     eprintln!("Downloading CPython {} from {url}", distribution.release);
     let temporary = archive.with_extension(format!("{}.tmp", process::id()));
-    let status = Command::new("curl")
-        .args([
-            "--fail",
-            "--location",
-            "--silent",
-            "--show-error",
-            "--output",
-        ])
-        .arg(&temporary)
-        .arg(&url)
-        .status()
-        .map_err(|error| anyhow!("cannot run curl to download {url}: {error}"))?;
-    if !status.success() {
-        fs::remove_file(&temporary).ok();
-        bail!("cannot download {url}");
+    for attempt in 1..=ATTEMPTS {
+        let status = Command::new("curl")
+            .args([
+                "--fail",
+                "--location",
+                "--silent",
+                "--show-error",
+                "--output",
+            ])
+            .arg(&temporary)
+            .arg(&url)
+            .status()
+            .map_err(|error| anyhow!("cannot run curl to download {url}: {error}"))?;
+        if status.success() {
+            return fs::rename(&temporary, archive)
+                .with_context(|| format!("cannot write {}", archive.display()));
+        }
+        if attempt < ATTEMPTS {
+            thread::sleep(Duration::from_secs(1));
+        }
     }
-    fs::rename(&temporary, archive).with_context(|| format!("cannot write {}", archive.display()))
+    fs::remove_file(&temporary).ok();
+    bail!("cannot download {url}");
 }
 
 fn verify(archive: &Path, expected: &str) -> Result<()> {
