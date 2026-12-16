@@ -120,8 +120,11 @@ const MIXED: &str = include_str!("fixtures/mixed.py");
 
 #[test]
 fn mixed_reports_each_error_once() {
-    let errors = report(MIXED);
-    assert_eq!(errors, report(MIXED), "reports differ between runs");
+    let files = [("input.py", MIXED)];
+    let full = concise(&files);
+    assert!(full.contains(" info[fallback] "), "{full}");
+    assert_eq!(full, concise(&files), "reports differ between runs");
+    let errors = support::errors(&full);
     assert_eq!(
         errors.lines().collect::<Vec<_>>(),
         [
