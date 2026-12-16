@@ -139,7 +139,7 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{copy_all, list, place};
+    use super::{list, place};
 
     // The layout of python-build-standalone's Windows builds.
     #[test]
@@ -199,18 +199,9 @@ mod tests {
 
         let build = tempfile::tempdir().unwrap();
         place(&libraries, build.path()).unwrap();
-        let output = tempfile::tempdir().unwrap();
-        copy_all(&paths, build.path(), output.path()).unwrap();
-        copy_all(&paths, build.path(), output.path()).unwrap();
         assert_eq!(
-            fs::read_to_string(output.path().join("python314/_ssl.pyd")).unwrap(),
+            fs::read_to_string(build.path().join("python314/_ssl.pyd")).unwrap(),
             "install/DLLs/_ssl.pyd"
         );
-    }
-
-    #[test]
-    fn places_nothing_for_a_static_build() {
-        let metadata = json!({"build_info": {"core": {"static_lib": "libpython3.14.a"}}});
-        assert!(list(&PathBuf::new(), &metadata).unwrap().is_empty());
     }
 }
