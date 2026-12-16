@@ -22,8 +22,8 @@ fn boundary(ty: RustType) -> RustType {
 
 impl Emitter<'_, '_> {
     // Declare a module's functions. In a rejected program, a function that
-    // cannot declare is skipped, its unit falls back, and statements that
-    // call it are skipped.
+    // cannot declare is skipped and its unit falls back, as do statements
+    // that call it.
     pub(super) fn declare_all(&mut self, suite: &[&Stmt]) -> Result<()> {
         for stmt in suite {
             if let Stmt::FunctionDef(def) = stmt

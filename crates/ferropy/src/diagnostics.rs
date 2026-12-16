@@ -132,7 +132,7 @@ impl Report {
         }
     }
 
-    // Sort notes after the problems they explain, then by the printed path
+    // Sort info notes after the problems they explain, then by the printed path
     // and position, independent of the order checks ran in.
     // Ranges include the end offset, so nested expressions starting at the
     // same position survive deduplication.
