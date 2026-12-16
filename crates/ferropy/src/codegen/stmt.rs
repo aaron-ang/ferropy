@@ -76,7 +76,7 @@ impl Emitter<'_, '_> {
                 // unit falls back.
                 match error.downcast::<Unsupported>() {
                     Ok(rejection) if !gated => self.rejected.push(rejection),
-                    Err(error) if self.shared.gated.iter().all(Vec::is_empty) => {
+                    Err(error) if !self.shared.rejected() => {
                         return Err(error);
                     }
                     Err(_) if !gated => self.silenced.push(stmt.range()),

@@ -25,12 +25,11 @@ impl Emitter<'_, '_> {
     // cannot declare is skipped, its unit falls back, and statements that
     // call it are skipped.
     pub(super) fn declare_all(&mut self, suite: &[&Stmt]) -> Result<()> {
-        let rejected = self.shared.gated.iter().any(|ranges| !ranges.is_empty());
         for stmt in suite {
             if let Stmt::FunctionDef(def) = stmt
                 && let Err(error) = self.declare(def)
             {
-                if !rejected {
+                if !self.shared.rejected() {
                     return Err(error);
                 }
                 self.shared.undeclared.push((self.module, def.name.range()));
