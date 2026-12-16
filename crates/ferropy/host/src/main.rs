@@ -1,10 +1,11 @@
 //! The host for programs that run in the embedded `CPython` interpreter.
 //!
 //! ferropy appends a zip archive to a copy of this binary. The archive holds
-//! the program's entry file as `__main__.py`, its other modules and the
-//! standard library. The host starts `CPython` with this binary as its only
-//! import path, and on Windows the directory of extension modules beside it.
-//! It runs `__main__.py` as `python <file>` runs a script, or runs a
+//! the program's entry file as `__main__.py`, its other modules, the
+//! installed distributions it imports and the standard library. The host
+//! starts `CPython` with this binary as its only import path, and on Windows
+//! the directory of extension modules beside it. It runs `__main__.py` as
+//! `python <file>` runs a script, or runs a
 //! `multiprocessing` worker as `python -c` does.
 
 #![allow(unsafe_code)]

@@ -6,6 +6,7 @@ mod support;
 use std::{
     env,
     ffi::OsString,
+    fmt::Write as _,
     fs,
     io::{ErrorKind, Read},
     mem,
@@ -17,6 +18,7 @@ use std::{
 };
 
 use indoc::indoc;
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 // A program's modules by path, entry file first.
 type Files<'a> = [(&'a str, &'a str)];
@@ -172,13 +174,116 @@ const FLAGS: &[(&str, &str)] = &[
     ("PYTHONDEVMODE", "1"),
 ];
 
+// Distributions installed in a virtual environment: `tinypkg` imports
+// `tinydep`, imports others only for type checkers, holds a module it never
+// imports in Python 2 syntax and imports `typing_extensions` from a module
+// its `RECORD` leaves out, `tinydep` declares its encoding and
+// records a top-level `__main__.py`, nothing imports `unused`, `tinyns_a`
+// and `tinyns_b` share a namespace package, and `mixed` ships a compiled copy
+// of `mixed.mod` beside its source, as mypyc does.
+const PACKAGE: &Files = &[(
+    "package.py",
+    indoc! {r#"
+        import importlib.metadata
+        import tinypkg
+        from tinypkg import core
+        import tinyns.a
+        from mixed import mod
+
+        def untyped(x):
+            return x
+
+        print(tinypkg.greet("world"), untyped(tinypkg.banner()))
+        print(core.lazy(), importlib.metadata.version("tinypkg"), tinyns.a.VALUE)
+        print(mod.answer(), tinypkg.extra())
+    "#},
+)];
+
+// Create a virtual environment in `dir/.venv` for `python` that holds the
+// distributions in `tests/packages/site`, and return its site-packages.
+// `mixed` gains a compiled `mixed.mod` of garbage bytes that no interpreter
+// can load.
+fn venv(dir: &Path, python: &str) -> PathBuf {
+    let venv = dir.join(".venv");
+    let site = if cfg!(windows) {
+        venv.join("Lib/site-packages")
+    } else {
+        venv.join(format!("lib/python{python}/site-packages"))
+    };
+    copy(&fixture(), &site);
+    let minor = python.trim_start_matches("3.");
+    // The first of the release's `importlib.machinery.EXTENSION_SUFFIXES`.
+    #[cfg(windows)]
+    let suffix = format!(
+        "cp3{minor}-win_{}.pyd",
+        if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "amd64"
+        }
+    );
+    #[cfg(target_os = "macos")]
+    let suffix = format!("cpython-3{minor}-darwin.so");
+    #[cfg(target_os = "linux")]
+    let suffix = {
+        use std::env::consts::ARCH;
+        format!("cpython-3{minor}-{ARCH}-linux-gnu.so")
+    };
+    let mut record = fs::read_to_string(site.join("mixed-1.0.dist-info/RECORD")).unwrap();
+    let name = format!("mixed/mod.{suffix}");
+    fs::write(site.join(&name), b"\x7fgarbage").unwrap();
+    writeln!(record, "{name},,").unwrap();
+    fs::write(site.join("mixed-1.0.dist-info/RECORD"), record).unwrap();
+    fs::write(
+        venv.join("pyvenv.cfg"),
+        format!("home = {}\nversion = {python}.0\n", dir.display()),
+    )
+    .unwrap();
+    site
+}
+
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/packages/site")
+}
+
+fn copy(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        let target = to.join(path.file_name().unwrap());
+        if path.is_dir() {
+            copy(&path, &target);
+        } else {
+            fs::copy(&path, &target).unwrap();
+        }
+    }
+}
+
+fn entries(binary: &Path) -> Vec<String> {
+    let archive = zip::ZipArchive::new(fs::File::open(binary).unwrap()).unwrap();
+    archive
+        .file_names()
+        .map(|name| name.unwrap().into_owned())
+        .collect()
+}
+
+// Build `files` in `dir` and return the binary.
 fn build(dir: &Path, files: &Files, python: &str) -> PathBuf {
+    try_build(dir, files, python).unwrap_or_else(|error| panic!("{error}"))
+}
+
+// Build `files` in `dir` and return the binary, or the build's stderr if
+// it fails. The build finds the Python environment of `dir`, not of the
+// test run.
+fn try_build(dir: &Path, files: &Files, python: &str) -> Result<PathBuf, String> {
     for (path, source) in files {
         let path = dir.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, source).unwrap();
     }
     let output = support::ferropy(dir)
+        .env_remove("VIRTUAL_ENV")
+        .env_remove("CONDA_PREFIX")
         .args([
             "build",
             "--fallback",
@@ -188,14 +293,16 @@ fn build(dir: &Path, files: &Files, python: &str) -> PathBuf {
         ])
         .output()
         .unwrap();
-    let error = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{error}");
+    let error = String::from_utf8_lossy(&output.stderr).into_owned();
+    if !output.status.success() {
+        return Err(error);
+    }
     assert!(
         error.contains("runs in the embedded CPython interpreter"),
         "{error}"
     );
     let stem = Path::new(files[0].0).file_stem().unwrap().to_str().unwrap();
-    dir.join(format!("{stem}{}", env::consts::EXE_SUFFIX))
+    Ok(dir.join(format!("{stem}{}", env::consts::EXE_SUFFIX)))
 }
 
 // CI names the interpreter for `FERROPY_TEST_PYTHON`'s release, since
@@ -351,8 +458,16 @@ per_release!(
     runs_only_its_own_workers,
     runs_worker_commands_like_python_c,
     runs_from_another_directory,
+    bundles_installed_packages,
 );
-per_release!(["3.14" python_3_14]: ignores_files_beside_the_binary, rejects_packages_left_out);
+per_release!(["3.14" python_3_14]:
+    ignores_files_beside_the_binary,
+    rejects_packages_left_out,
+    rejects_modules_without_source,
+    rejects_packages_of_another_release,
+    rejects_source_it_cannot_read,
+    rejects_installed_imports_of_program_modules,
+);
 #[cfg(unix)]
 per_release!(["3.14" python_3_14]: rebuilds_a_running_binary);
 
@@ -536,7 +651,8 @@ fn ignores_files_beside_the_binary(python: &str) {
     );
 }
 
-// A package the archive leaves out fails the build instead of the program.
+// An import of a standard library package the archive leaves out, by the
+// program or an installed module, fails the build instead of the program.
 fn rejects_packages_left_out(python: &str) {
     let dir = support::test_dir();
     fs::write(dir.join("gui.py"), "import tkinter\n").unwrap();
@@ -549,6 +665,184 @@ fn rejects_packages_left_out(python: &str) {
     assert!(
         error.contains(
             "importing `tkinter` in a program that runs in the embedded interpreter is not supported"
+        ),
+        "{error}"
+    );
+
+    let (site, build) = rejected(&dir, "installed", python, python, "import gui");
+    fs::write(site.join("gui.py"), "import tkinter\n").unwrap();
+    let error = build();
+    assert!(
+        error.contains(
+            "importing `gui`, which imports `tkinter`, in a program that runs in the embedded \
+             interpreter is not supported"
+        ),
+        "{error}"
+    );
+}
+
+// A program runs the installed distributions it imports from the archive,
+// which holds only those, as CPython runs them from site-packages.
+fn bundles_installed_packages(python: &str) {
+    let dir = support::test_dir();
+    venv(&dir, python);
+    let binary = build(&dir, PACKAGE, python);
+    let native = run(&mut Command::new(&binary));
+    // CPython would load the garbage extension module before the source it
+    // replaces, so it runs a copy of the distributions without them.
+    let oracle = dir.join("oracle");
+    copy(&fixture(), &oracle);
+    let expected = run(Command::new(interpreter(python))
+        .current_dir(&dir)
+        .env("PYTHONPATH", &oracle)
+        .arg(PACKAGE[0].0));
+    assert_same(python, &native, &expected);
+    let archived = entries(&binary);
+    for entry in [
+        "ferropy-licenses/tinypkg/LICENSE",
+        "ferropy-licenses/tinydep/LICENSE",
+    ] {
+        assert!(archived.iter().any(|name| name == entry), "{entry}");
+    }
+    for entry in ["unused.py", "tinyns/b.py"] {
+        assert!(!archived.iter().any(|name| name == entry), "{entry}");
+    }
+    #[expect(
+        clippy::case_sensitive_file_extension_comparisons,
+        reason = "CPython matches extension suffixes case-sensitively"
+    )]
+    let compiled = archived
+        .iter()
+        .any(|name| name.ends_with(".so") || name.ends_with(".pyd"));
+    assert!(!compiled);
+}
+
+// A virtual environment for `installed` in `dir/name`, its site-packages,
+// and a build there of `program` for `python` that must fail, returning its
+// error.
+fn rejected<'a>(
+    dir: &Path,
+    name: &str,
+    installed: &str,
+    python: &'a str,
+    program: &str,
+) -> (PathBuf, impl FnOnce() -> String + 'a) {
+    let dir = dir.join(name);
+    let site = venv(&dir, installed);
+    let program = format!("{program}\n\ndef f(x):\n    return x\n");
+    (site, move || {
+        try_build(&dir, &[("app.py", &program)], python).unwrap_err()
+    })
+}
+
+// An import of a module with no Python source to run, as a compiled
+// extension, bytecode or a zip archive provides, fails the build.
+fn rejects_modules_without_source(python: &str) {
+    let dir = support::test_dir();
+    let (site, build) = rejected(&dir, "compiled", python, python, "import fastpkg");
+    fs::create_dir_all(site.join("fastpkg")).unwrap();
+    fs::write(
+        site.join("fastpkg/__init__.py"),
+        "from ._speedups import run\n",
+    )
+    .unwrap();
+    fs::write(site.join("fastpkg/_speedups.abi3.so"), "").unwrap();
+    let error = build();
+    assert!(
+        error.contains(
+            "importing `fastpkg`, which needs the compiled extension module \
+             `fastpkg._speedups`, in a program that runs in the embedded interpreter is not \
+             supported"
+        ),
+        "{error}"
+    );
+
+    let (site, build) = rejected(&dir, "bytecode", python, python, "import oldbyte");
+    fs::write(site.join("oldbyte.pyc"), "").unwrap();
+    let error = build();
+    assert!(
+        error.contains(
+            "importing `oldbyte`, which needs the module `oldbyte` that is installed only as \
+             bytecode, in a program that runs in the embedded interpreter is not supported"
+        ),
+        "{error}"
+    );
+
+    let (site, build) = rejected(&dir, "archive", python, python, "import oldpkg");
+    // Archives are recognized by their content, whatever their names.
+    let mut egg = ZipWriter::new(fs::File::create(site.join("old.data")).unwrap());
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    egg.start_file("oldpkg/__init__.py", options).unwrap();
+    egg.finish().unwrap();
+    fs::write(site.join("notes.txt"), "oldpkg\n").unwrap();
+    fs::write(site.join("old.pth"), "notes.txt\nold.data\n").unwrap();
+    let error = build();
+    assert!(
+        error.contains(
+            "importing `oldpkg`, which needs the module `oldpkg` that is installed in the \
+             archive `"
+        ) && error.contains(
+            "old.data`, in a program that runs in the embedded interpreter is not supported"
+        ),
+        "{error}"
+    );
+}
+
+// Packages installed for another Python release fail the build.
+fn rejects_packages_of_another_release(python: &str) {
+    let dir = support::test_dir();
+    let other = if python == "3.13" { "3.14" } else { "3.13" };
+    let (_, build) = rejected(&dir, "release", other, python, "import tinypkg");
+    let error = build();
+    assert!(
+        error.contains("importing `tinypkg` from the Python environment at ")
+            && error.contains(&format!(
+                ", which has Python {other}, in a program that targets Python {python} is not \
+                 supported"
+            )),
+        "{error}"
+    );
+}
+
+// Installed source that CPython would read differently fails the build.
+fn rejects_source_it_cannot_read(python: &str) {
+    let dir = support::test_dir();
+    let (site, build) = rejected(&dir, "encoding", python, python, "import latin");
+    fs::write(site.join("latin.py"), b"# coding: latin-1\nNAME = '\xe9'\n").unwrap();
+    let error = build();
+    assert!(
+        error.contains(
+            "importing `latin`, which runs `latin` from source that declares the `latin-1` \
+             encoding, in a program that runs in the embedded interpreter is not supported"
+        ),
+        "{error}"
+    );
+}
+
+// An installed module that imports a module from the program's directory
+// fails the build.
+fn rejects_installed_imports_of_program_modules(python: &str) {
+    let dir = support::test_dir();
+    let (_, build) = rejected(&dir, "shadowed", python, python, "import tinypkg");
+    fs::write(dir.join("shadowed/tinydep.py"), "").unwrap();
+    let error = build();
+    assert!(
+        error.contains(
+            "importing `tinypkg`, which imports `tinydep` from the program's directory, in a \
+             program that runs in the embedded interpreter is not supported"
+        ),
+        "{error}"
+    );
+
+    // ty's runtime mode never resolves `typing_extensions` to the program's
+    // directory, which comes first on `sys.path`.
+    let (site, build) = rejected(&dir, "typing", python, python, "import lib2");
+    fs::write(site.join("lib2.py"), "import typing_extensions\n").unwrap();
+    fs::write(dir.join("typing/typing_extensions.py"), "").unwrap();
+    let error = build();
+    assert!(
+        error.contains(
+            "importing `lib2`, which imports `typing_extensions` from the program's directory"
         ),
         "{error}"
     );

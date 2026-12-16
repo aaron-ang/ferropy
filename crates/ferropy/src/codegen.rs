@@ -14,6 +14,7 @@ use std::{
     collections::{HashMap, HashSet},
     error::Error,
     fmt, mem,
+    path::PathBuf,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -33,7 +34,7 @@ use crate::db::TranspilerDb;
 use crate::diagnostics::{self, OutputFormat, Report};
 use crate::program::{self, Program};
 use crate::rust_type::{self, RustType};
-use crate::{analysis, syntax, validation};
+use crate::{analysis, syntax, third_party, validation};
 
 /// The kind of crate to generate.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -147,17 +148,22 @@ pub struct Sources {
     pub root: SystemPathBuf,
     /// The entry file, then each module under `root` that it imports.
     pub modules: Vec<SystemPathBuf>,
+    /// Files of installed distributions with their archive names. A name
+    /// ending in a slash is a directory.
+    pub files: Vec<(PathBuf, String)>,
 }
 
-/// Find the modules the program at `path` imports from its own directory,
-/// without checking them. `missing` names top-level packages the program
-/// cannot have, which its modules must not import.
+/// Find the modules the program at `path` imports from its own directory
+/// and from installed distributions, without checking them. `missing` names
+/// top-level packages the program cannot have, which its modules must not
+/// import.
 ///
 /// # Errors
 ///
 /// Returns a [`Rejection`](diagnostics::Rejection) if a module imports a
-/// package in `missing`. Returns an error if the file cannot be opened or
-/// the release cannot be resolved.
+/// package in `missing` or a distribution the archive cannot serve. Returns
+/// an error if the file cannot be opened, the release cannot be resolved or
+/// the Python environment cannot be read.
 pub fn sources(
     path: &SystemPath,
     python: Option<PythonVersion>,
@@ -177,6 +183,7 @@ pub fn sources(
         .to_path_buf();
     let mut report = Report::default();
     let mut modules = vec![entry];
+    let mut own = Vec::new();
     for (index, module) in program.modules.iter().enumerate() {
         let Some(module_path) = module.model.file().path(&db).as_system_path() else {
             continue;
@@ -187,7 +194,8 @@ pub fn sources(
         if index > 0 {
             modules.push(module_path.to_path_buf());
         }
-        for stmt in program::import_statements(module.parsed.suite(), program::Reach::All) {
+        own.push((module.model.file(), &module.parsed.suite()[..]));
+        for stmt in program::import_statements(module.parsed.suite(), program::Reach::Runtime) {
             let names: Vec<(&str, TextRange)> = match stmt {
                 Stmt::Import(import) => import
                     .names
@@ -217,13 +225,17 @@ pub fn sources(
             }
         }
     }
+    let python = db.program().python_version(&db);
+    let files = third_party::installed(&db, &root, &own, python, missing, &mut report);
     if let Err(report) = report.check() {
         return Err(report.render(&db, file, path, format).into());
     }
+    let files = files?;
     Ok(Sources {
-        python: db.program().python_version(&db),
+        python,
         root,
         modules,
+        files,
     })
 }
 

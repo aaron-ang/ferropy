@@ -11,5 +11,6 @@ mod program;
 mod python_version;
 pub mod rust_type;
 mod syntax;
+mod third_party;
 pub mod types_dump;
 mod validation;

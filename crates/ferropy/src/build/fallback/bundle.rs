@@ -1,5 +1,6 @@
 //! Write the zip archive the host appends to itself: the program's modules,
-//! the standard library and the licenses of the code linked into the binary.
+//! the installed distributions it imports, the standard library and the
+//! licenses of the code in the binary.
 
 use std::{
     collections::BTreeSet,
@@ -76,6 +77,15 @@ pub(super) fn archive(sources: &Sources, python: &Path) -> Result<Vec<u8>> {
     }
     for directory in &directories {
         zip.directory(directory)?;
+    }
+    for (path, name) in &sources.files {
+        if name.ends_with('/') {
+            zip.directory(name)?;
+        } else {
+            let contents =
+                fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+            zip.file(name, &contents)?;
+        }
     }
     zip.stdlib(&stdlib, "", tag, &shadowed)?;
     let licenses = python.join("licenses");

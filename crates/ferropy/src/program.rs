@@ -320,6 +320,9 @@ pub(crate) enum Reach {
     Eager,
     /// Those in function bodies too.
     All,
+    /// Those in function bodies too, except under `if TYPE_CHECKING:`, which
+    /// only type checkers run.
+    Runtime,
 }
 
 /// Return the import statements in `body` and the blocks nested in it, in
@@ -334,7 +337,14 @@ pub(crate) fn import_statements(body: &[Stmt], reach: Reach) -> Vec<&Stmt> {
             match stmt {
                 Stmt::Import(_) | Stmt::ImportFrom(_) => self.found.push(stmt),
                 Stmt::ClassDef(_) if self.reach == Reach::Namespace => {}
-                Stmt::FunctionDef(_) if self.reach != Reach::All => {}
+                Stmt::FunctionDef(_) if matches!(self.reach, Reach::Namespace | Reach::Eager) => {}
+                Stmt::If(block)
+                    if self.reach == Reach::Runtime && is_type_checking(&block.test) =>
+                {
+                    for clause in &block.elif_else_clauses {
+                        self.visit_elif_else_clause(clause);
+                    }
+                }
                 _ => visitor::walk_stmt(self, stmt),
             }
         }
@@ -348,6 +358,15 @@ pub(crate) fn import_statements(body: &[Stmt], reach: Reach) -> Vec<&Stmt> {
     };
     imports.visit_body(body);
     imports.found
+}
+
+// `TYPE_CHECKING` or `<module>.TYPE_CHECKING`, by name alone.
+fn is_type_checking(test: &Expr) -> bool {
+    match test {
+        Expr::Name(name) => name.id == "TYPE_CHECKING",
+        Expr::Attribute(attribute) => attribute.attr.as_str() == "TYPE_CHECKING",
+        _ => false,
+    }
 }
 
 /// Return the name an import alias binds: `import a.b` binds `a`.
@@ -488,4 +507,22 @@ fn named<'db>(model: &SemanticModel<'db>, stmt: &Stmt) -> Vec<(ResolvedModule<'d
         _ => {}
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skips_only_imports_under_type_checking_at_runtime() {
+        let code = "class C:\n    def f(self):\n        import a\n\
+                    if typing.TYPE_CHECKING:\n    import b\nelse:\n    import c\n\
+                    if TYPE_CHECKING:\n    import d\n";
+        let parsed = ruff_python_parser::parse_module(code).unwrap();
+        let names: Vec<_> = import_statements(parsed.suite(), Reach::Runtime)
+            .into_iter()
+            .filter_map(|stmt| Some(stmt.as_import_stmt()?.names[0].name.to_string()))
+            .collect();
+        assert_eq!(names, ["a", "c"]);
+    }
 }

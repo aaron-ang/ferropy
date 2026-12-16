@@ -77,6 +77,22 @@ The input can be a file or a package directory with a `__main__.py`. Ferropy
 keeps the generated Cargo package in `.ferropy/` next to the input, so you can
 read the Rust it emits. Run `ferropy --help` for every option.
 
+A fallback binary bundles the installed packages the program imports, with
+their metadata and licenses. A compiled module that ships its Python source,
+as mypyc builds do, runs from that source, which can behave differently: a
+mypyc native class can reject attribute assignments that its source accepts.
+Ferropy rejects imports of other compiled modules, of modules installed only
+as bytecode and of modules in zip archives. The binary does not run the
+packages' `.pth` files.
+
+The build does not search user site-packages (`pip install --user`) or
+`PYTHONPATH`. It follows only `import` statements, so modules that a package
+loads with `importlib.import_module`, `__import__` or entry points from
+another distribution are left out. Packages run from a zip archive, so a
+package that reads its data files through `os.path.dirname(__file__)`, as
+pytz and babel do, cannot find them. Data read through `importlib.resources`
+works.
+
 ## Getting help
 
 To ask a question or report a bug, open an
