@@ -316,16 +316,9 @@ struct Stores<'a> {
 }
 
 impl<'a> Visitor<'a> for Stores<'a> {
-    fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        if let Stmt::Delete(delete) = stmt {
-            let names = delete.targets.iter().filter_map(Expr::as_name_expr);
-            self.deleted.extend(names);
-        }
-        visitor::walk_stmt(self, stmt);
-    }
-
     fn visit_expr(&mut self, expr: &'a Expr) {
         match expr {
+            Expr::Name(name) if name.ctx == ExprContext::Del => self.deleted.push(name),
             Expr::Attribute(attribute)
                 if matches!(attribute.ctx, ExprContext::Store | ExprContext::Del) =>
             {
