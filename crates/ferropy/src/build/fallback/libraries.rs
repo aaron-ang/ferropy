@@ -5,7 +5,7 @@
 //! binaries for different releases can share a directory.
 
 use std::{
-    fs, io,
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -103,26 +103,17 @@ pub(in crate::build) fn copy_all(paths: &[PathBuf], from: &Path, to: &Path) -> R
     Ok(())
 }
 
-// Copy `source` to `path` under `dir`, which must exist. A running program
-// keeps its libraries open, and Windows refuses to replace them, so an
-// identical copy stays. Others are replaced through a rename, so no program
-// loads a partial file.
+// Copy `source` to `path` under `dir`. A running program keeps its
+// libraries open, and Windows refuses to replace them, so an identical copy
+// stays.
 fn copy(source: &Path, dir: &Path, path: &Path) -> Result<()> {
     let destination = dir.join(path);
     if same(source, &destination) {
         return Ok(());
     }
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        let parent = dir.join(parent);
-        match fs::create_dir(&parent) {
-            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
-                return Err(error).with_context(|| format!("cannot create {}", parent.display()));
-            }
-            _ => {}
-        }
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create {}", parent.display()))?;
     }
     build::replace(&destination, |temporary| {
         fs::copy(source, temporary).map(drop)
@@ -215,18 +206,6 @@ mod tests {
             fs::read_to_string(output.path().join("python314/_ssl.pyd")).unwrap(),
             "install/DLLs/_ssl.pyd"
         );
-    }
-
-    #[test]
-    fn leaves_a_missing_directory_missing() {
-        let from = tempfile::tempdir().unwrap();
-        fs::create_dir(from.path().join("python314")).unwrap();
-        fs::write(from.path().join("python314/_ssl.pyd"), "").unwrap();
-        let to = tempfile::tempdir().unwrap();
-        let missing = to.path().join("missing");
-        let paths = [PathBuf::from("python314/_ssl.pyd")];
-        assert!(copy_all(&paths, from.path(), &missing).is_err());
-        assert!(!missing.exists());
     }
 
     #[test]
