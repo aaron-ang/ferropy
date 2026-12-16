@@ -119,11 +119,11 @@ impl<'db> Program<'db> {
         });
         graph.importers.push(Vec::new());
         graph.eager.push(Vec::new());
-        let eager = import_statements(parsed.suite(), false)
+        let eager = import_statements(parsed.suite(), Reach::Eager)
             .into_iter()
             .map(Ranged::range)
             .collect::<HashSet<_>>();
-        for stmt in import_statements(parsed.suite(), true) {
+        for stmt in import_statements(parsed.suite(), Reach::All) {
             let model = &self.modules[index].model;
             if analysis::unreachable(model, stmt.range()) {
                 continue;
@@ -310,20 +310,31 @@ impl<'db> Program<'db> {
     }
 }
 
+/// Which nested import statements [`import_statements`] returns.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// Those that bind names in the module's namespace, outside functions
+    /// and classes.
+    Namespace,
+    /// Those that run when the module runs, in class bodies too.
+    Eager,
+    /// Those in function bodies too.
+    All,
+}
+
 /// Return the import statements in `body` and the blocks nested in it, in
-/// source order. With `functions`, include those in function bodies too.
-/// Classes are rejected, so their imports are not part of the program.
-pub(crate) fn import_statements(body: &[Stmt], functions: bool) -> Vec<&Stmt> {
+/// source order, as far as `reach` goes.
+pub(crate) fn import_statements(body: &[Stmt], reach: Reach) -> Vec<&Stmt> {
     struct Imports<'a> {
         found: Vec<&'a Stmt>,
-        functions: bool,
+        reach: Reach,
     }
     impl<'a> Visitor<'a> for Imports<'a> {
         fn visit_stmt(&mut self, stmt: &'a Stmt) {
             match stmt {
                 Stmt::Import(_) | Stmt::ImportFrom(_) => self.found.push(stmt),
-                Stmt::ClassDef(_) => {}
-                Stmt::FunctionDef(_) if !self.functions => {}
+                Stmt::ClassDef(_) if self.reach == Reach::Namespace => {}
+                Stmt::FunctionDef(_) if self.reach != Reach::All => {}
                 _ => visitor::walk_stmt(self, stmt),
             }
         }
@@ -333,7 +344,7 @@ pub(crate) fn import_statements(body: &[Stmt], functions: bool) -> Vec<&Stmt> {
     }
     let mut imports = Imports {
         found: Vec::new(),
-        functions,
+        reach,
     };
     imports.visit_body(body);
     imports.found
@@ -354,7 +365,7 @@ fn block_binds(model: &SemanticModel, suite: &[Stmt], name: &str) -> bool {
     suite
         .iter()
         .filter(|stmt| !matches!(stmt, Stmt::Import(_) | Stmt::ImportFrom(_)))
-        .flat_map(|stmt| import_statements(slice::from_ref(stmt), false))
+        .flat_map(|stmt| import_statements(slice::from_ref(stmt), Reach::Namespace))
         .filter(|stmt| !analysis::unreachable(model, stmt.range()))
         .any(|stmt| match stmt {
             Stmt::Import(import) => import

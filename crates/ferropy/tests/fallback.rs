@@ -52,8 +52,9 @@ const PROGRAM: &Files = &[
     ),
 ];
 
-// A module that shadows the standard library, a namespace package, and a
-// module that imports the entry file by name.
+// A module that shadows the standard library, a namespace package, a
+// module that imports the entry file by name, and a module imported only in
+// a class body.
 const LAYOUT: &Files = &[
     (
         "layout.py",
@@ -65,11 +66,16 @@ const LAYOUT: &Files = &[
             def untyped(x):
                 return x
 
+            class Config:
+                import settings
+
             VALUE = "entry"
             if __name__ == "__main__":
                 print(queue.NAME, untyped(helpers.VALUE), shared.entry())
+                print(Config.settings.NAME)
         "#},
     ),
+    ("settings.py", "NAME = 'settings'\n"),
     ("queue.py", "NAME = 'local queue'\n"),
     ("utils/helpers.py", "VALUE = 7\n"),
     (
