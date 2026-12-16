@@ -51,11 +51,7 @@ fn report(source: &str) -> String {
 
 // The concise errors, without the fallback notes.
 fn report_program(files: &Files) -> String {
-    concise(files)
-        .lines()
-        .filter(|line| !line.contains(" info[fallback] "))
-        .flat_map(|line| [line, "\n"])
-        .collect()
+    support::errors(&concise(files))
 }
 
 fn concise(files: &Files) -> String {
