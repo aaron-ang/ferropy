@@ -16,16 +16,9 @@ use crate::program::Program;
 
 /// Add a note to `report` for each part of the program that needs the
 /// interpreter, given the program's errors in `report` and the ranges where
-/// the emitter failed without reporting an error.
+/// the emitter failed without reporting an error. The program must parse:
+/// parser recovery invents statements that no unit runs.
 pub(crate) fn report(program: &Program, report: &mut Report, silenced: &[(usize, TextRange)]) {
-    // Parser recovery invents statements that no unit runs.
-    if program
-        .modules
-        .iter()
-        .any(|module| module.parsed.has_invalid_syntax())
-    {
-        return;
-    }
     let mut units = Vec::new();
     let mut layout = Layout::default();
     for (index, module) in program.modules.iter().enumerate() {
