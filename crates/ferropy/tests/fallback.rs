@@ -579,8 +579,8 @@ fn rebuilds_a_running_binary(python: &str) {
     assert!(running.wait().unwrap().success());
 }
 
-// A binary written to another directory runs from there, with the libraries
-// it loads from its directory on Windows.
+// A binary written to another directory, twice, runs from there, with the
+// libraries it loads from its directory on Windows.
 fn runs_from_another_directory(python: &str) {
     let dir = support::test_dir();
     let out = dir.join("out");
@@ -595,17 +595,20 @@ fn runs_from_another_directory(python: &str) {
         print(decimal.Decimal("0.1") + decimal.Decimal("0.2"))
     "#};
     fs::write(dir.join("moved.py"), source).unwrap();
-    let output = support::ferropy(&dir)
-        .args(["build", "--fallback", "--python-version", python, "-o"])
-        .arg(&out)
-        .arg("moved.py")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    // The second build replaces the binary and keeps the identical libraries.
+    for _ in 0..2 {
+        let output = support::ferropy(&dir)
+            .args(["build", "--fallback", "--python-version", python, "-o"])
+            .arg(&out)
+            .arg("moved.py")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
     let binary = format!("moved{}", env::consts::EXE_SUFFIX);
     // Static builds ship one file. Windows adds libpython, the C runtime and
     // the extension modules' directory.
