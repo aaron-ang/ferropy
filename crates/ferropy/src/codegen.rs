@@ -294,19 +294,6 @@ struct Shared {
     kind: Crate,
 }
 
-/// A call to a function that did not declare, so the emitter skips the
-/// statement without a report of its own.
-#[derive(Debug)]
-struct Undeclared;
-
-impl fmt::Display for Undeclared {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a call to a function that did not declare")
-    }
-}
-
-impl Error for Undeclared {}
-
 // A program's code, the emitter's rejections, and the ranges in a rejected
 // program where the emitter failed without one.
 struct Emission {
@@ -451,7 +438,11 @@ fn emit_module(program: &Program, index: usize, shared: &mut Shared, base: u32) 
     let mut items = TokenStream::new();
     for &stmt in &suite {
         if let Stmt::FunctionDef(def) = stmt {
-            if emitter.shared.undeclared.contains(&(index, def.name.range())) {
+            if emitter
+                .shared
+                .undeclared
+                .contains(&(index, def.name.range()))
+            {
                 emitter.scope(|scope| scope.check_body(def))?;
             } else {
                 items.extend(emitter.scope(|scope| scope.function(def))?);

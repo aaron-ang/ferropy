@@ -3,7 +3,7 @@
 
 use std::{collections::HashSet, ptr};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprAttribute, ExprCall, ExprName, Stmt, StmtFunctionDef};
@@ -11,7 +11,7 @@ use ruff_text_size::Ranged;
 use ty_python_core::definition::DefinitionKind;
 use ty_python_semantic::{HasType, types::Type};
 
-use super::{Emitter, Signature, Undeclared, Unsupported, expr::Typed, finals, scope::Access};
+use super::{Emitter, Signature, Unsupported, expr::Typed, finals, scope::Access};
 use crate::program::{Binding, bound_name};
 use crate::rust_type::RustType;
 
@@ -355,7 +355,7 @@ impl Emitter<'_, '_> {
         });
         let Some(signature) = signature else {
             if found.is_some() {
-                return Err(Undeclared.into());
+                bail!("{}: undeclared function", self.location(call.start()));
             }
             return Err(Unsupported::error(
                 call,
