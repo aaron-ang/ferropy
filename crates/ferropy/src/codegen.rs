@@ -187,7 +187,7 @@ pub fn sources(
         if index > 0 {
             modules.push(module_path.to_path_buf());
         }
-        for stmt in program::import_statements(module.parsed.suite(), true) {
+        for stmt in program::import_statements(module.parsed.suite(), program::Reach::All) {
             let names: Vec<(&str, TextRange)> = match stmt {
                 Stmt::Import(import) => import
                     .names

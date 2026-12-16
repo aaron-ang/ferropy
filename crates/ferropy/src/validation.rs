@@ -59,7 +59,7 @@ fn check_library(program: &Program, report: &mut Report) {
         if !module.cyclic {
             continue;
         }
-        let closing = program::import_statements(module.parsed.suite(), true)
+        let closing = program::import_statements(module.parsed.suite(), program::Reach::All)
             .into_iter()
             .filter(|stmt| !analysis::unreachable(&module.model, stmt.range()))
             .find(|stmt| {
@@ -525,7 +525,7 @@ impl<'a> Validator<'a, '_> {
 // in blocks but not in functions.
 fn imported<'a>(model: &SemanticModel, parsed: &'a ParsedModuleRef) -> HashSet<&'a str> {
     let mut names = HashSet::new();
-    for stmt in program::import_statements(parsed.suite(), false) {
+    for stmt in program::import_statements(parsed.suite(), program::Reach::Namespace) {
         if analysis::unreachable(model, stmt.range()) {
             continue;
         }
