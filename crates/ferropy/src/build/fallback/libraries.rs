@@ -115,7 +115,7 @@ fn copy(source: &Path, dir: &Path, path: &Path) -> Result<()> {
         fs::create_dir_all(parent)
             .with_context(|| format!("cannot create {}", parent.display()))?;
     }
-    build::replace(&destination, |temporary| {
+    build::replace::file(&destination, |temporary| {
         fs::copy(source, temporary).map(drop)
     })
     .with_context(|| {
