@@ -79,7 +79,7 @@ impl Emitter<'_, '_> {
                     Err(error) if self.shared.gated.iter().all(Vec::is_empty) => {
                         return Err(error);
                     }
-                    Err(_) if !gated => self.shared.silenced.push((self.module, stmt.range())),
+                    Err(_) if !gated => self.silenced.push(stmt.range()),
                     _ => {}
                 }
                 (self.loop_depth, self.folding, self.bound) = (loop_depth, folding, bound);
