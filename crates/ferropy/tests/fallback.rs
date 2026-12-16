@@ -343,6 +343,7 @@ per_release!(
     threads_like_cpython,
     processes_like_cpython,
     runs_only_its_own_workers,
+    runs_worker_commands_like_python_c,
     runs_from_another_directory,
 );
 per_release!(["3.14" python_3_14]: ignores_files_beside_the_binary, rejects_packages_left_out);
@@ -456,10 +457,18 @@ fn runs_only_its_own_workers(python: &str) {
         let native = run(&mut native);
         assert_same(python, &native, &cpython(python, &dir, echo[0].0, args));
     }
+}
 
-    // A worker runs its command as `python -c` does, from the working
-    // directory, which comes first on `sys.path`. The program passes `-s`
-    // on, where CPython's workers get no flag.
+// A worker runs its command as `python -c` does, from the working directory,
+// which comes first on `sys.path`. The program passes `-s` on, where
+// CPython's workers get no flag.
+fn runs_worker_commands_like_python_c(python: &str) {
+    let dir = support::test_dir();
+    let program: &Files = &[(
+        "program.py",
+        "def untyped(x):\n    return x\n\nprint(untyped('program'))\n",
+    )];
+    let binary = dunce::canonicalize(build(&dir, program, python)).unwrap();
     let args = [
         "-c",
         "from multiprocessing.resource_tracker import main;main(-1) if 0 else exec(\
