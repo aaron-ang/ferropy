@@ -94,7 +94,7 @@ fn emitter_failures_fall_back() {
 }
 
 #[test]
-fn class_and_method_locals_bind_no_globals() {
+fn local_scopes_bind_no_globals() {
     let source = indoc! {"
         def reset() -> None:
             global total
@@ -107,25 +107,12 @@ fn class_and_method_locals_bind_no_globals() {
             def count(self) -> int:
                 total = 3
                 return total
+
+
+        print([total for total in range(3)])
     "};
     assert_eq!(
         single(source, &[("total = 1", 9)]),
-        ["input.py:1:5: `reset` needs the interpreter: the emitter failed on a statement in it"]
-    );
-}
-
-#[test]
-fn comprehension_targets_bind_no_globals() {
-    let source = indoc! {"
-        def reset() -> None:
-            global x
-            x = 1
-
-
-        print([x for x in range(3)])
-    "};
-    assert_eq!(
-        single(source, &[("x = 1", 5)]),
         ["input.py:1:5: `reset` needs the interpreter: the emitter failed on a statement in it"]
     );
 }
@@ -497,7 +484,7 @@ fn star_imports_follow_exports() {
         "__all__ = ['x']\n__all__.append('w')\nx = 1\nw = 2\n\n\n{}",
         setter("w"),
     );
-    let reexported = format!("v = 1\n\n\n{}", setter("v"));
+    let reexported = format!("v = 1\n_q = 2\n\n\n{}{}", setter("v"), setter("_q"));
     let files = [
         (
             "input.py",
@@ -525,6 +512,10 @@ fn star_imports_follow_exports() {
 
                 def read_v() -> int:
                     return v
+
+
+                def read_q() -> int:
+                    return _q
             "},
         ),
         ("listed.py", listed.as_str()),
@@ -538,6 +529,7 @@ fn star_imports_follow_exports() {
         ("listed.py", "print('_p')", 11),
         ("changed.py", "print('w')", 10),
         ("deep.py", "print('v')", 10),
+        ("deep.py", "print('_q')", 11),
     ];
     assert_eq!(
         notes(&files, &failures),
@@ -545,7 +537,8 @@ fn star_imports_follow_exports() {
             "changed.py:4:1: the top level of `changed` needs the interpreter: it binds `w`, which code in the interpreter also binds",
             "changed.py:7:5: `set_w` needs the interpreter: the emitter failed on a statement in it",
             "deep.py:1:1: the top level of `deep` needs the interpreter: it binds `v`, which code in the interpreter also binds",
-            "deep.py:4:5: `set_v` needs the interpreter: the emitter failed on a statement in it",
+            "deep.py:5:5: `set_v` needs the interpreter: the emitter failed on a statement in it",
+            "deep.py:11:5: `set__q` needs the interpreter: the emitter failed on a statement in it",
             "input.py:6:5: `read_y` needs the interpreter: it reads `y`, which code in the interpreter binds",
             "input.py:14:5: `read_p` needs the interpreter: it reads `_p`, which code in the interpreter binds",
             "input.py:18:5: `read_w` needs the interpreter: it reads `w`, which code in the interpreter binds",
