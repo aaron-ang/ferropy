@@ -294,6 +294,13 @@ struct Shared {
     kind: Crate,
 }
 
+impl Shared {
+    // Whether ty or the strict gate rejected the program.
+    fn rejected(&self) -> bool {
+        self.gated.iter().any(|ranges| !ranges.is_empty())
+    }
+}
+
 // A program's code, the emitter's rejections, and the ranges in a rejected
 // program where the emitter failed without one.
 struct Emission {
