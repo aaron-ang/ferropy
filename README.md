@@ -89,13 +89,17 @@ get started.
 
 ## FAQ
 
-#### Why does Ferropy reject my program?
+<details>
+<summary>Why does Ferropy reject my program?</summary>
 
 Each rejection names a construct Ferropy cannot compile to Rust yet. Build
 with `--fallback` to ship the program anyway, and open an issue with a small
 example if you need that construct compiled.
 
-#### What does a `--fallback` build ship?
+</details>
+
+<details>
+<summary>What does a <code>--fallback</code> build ship?</summary>
 
 On Linux and macOS, one executable. Windows cannot link CPython statically,
 so `ferropy build` writes these files beside the executable, wherever `-o`
@@ -114,43 +118,40 @@ The `python3XY` names follow the target release, such as `python311.dll` for
 them. `ferropy build -o` writes these files beside the executable and
 replaces any with the same names, but never the input or the executable.
 
-#### Can I sign a macOS `--fallback` build?
+</details>
+
+<details>
+<summary>Can I sign a macOS <code>--fallback</code> build?</summary>
 
 Not yet. The build appends the program's archive after the code signature, so
 `codesign` cannot re-sign the executable and Apple cannot notarize it.
 On Apple silicon, `codesign --verify --strict` rejects the executable as
 failing strict validation, but macOS runs it. Intel builds are unsigned.
 
-#### How does a `--fallback` build differ from `python app.pyz`?
+</details>
 
-It runs the program as CPython runs a zip application: `sys.argv[0]` is the
-command as typed, and `__file__` lies inside the archive. The binary is its
-own interpreter and has no installation, so these differ:
+<details>
+<summary>How does a <code>--fallback</code> build differ from <code>python app.pyz</code>?</summary>
 
-- `sys.path[0]` is the binary's absolute path, with symlinks resolved on Linux
-  and macOS, since a command found through `PATH` has no path in
-  `sys.argv[0]`.
-- `sys.executable` is the binary. Running it, even with `-c` or `-m`, starts
-  the program again, except for the commands `multiprocessing` starts its
-  workers with.
-- `sys.prefix` and `sys.exec_prefix` are the binary too, so no site-packages
-  directory exists.
-- User site-packages stay off: `sys.flags.no_user_site` is 1, and workers get
-  `-s`.
-- `__main__.__spec__` is `None`, as under `python app.py`. A zip
-  application's spec stops spawn and forkserver workers from loading the main
-  module, so they could not find the functions it defines.
-- Every process the program starts inherits the `FERROPY_WORKER` environment
-  variable, which the program's own `os.environ` leaves out.
+It runs the program as CPython runs a zip application, so `sys.argv` and
+`__file__` match. The binary is its own interpreter, so a few values differ:
 
-On Windows, `sys.path` also lists the `python3XY\` directory.
+- `sys.executable`, `sys.prefix`, `sys.exec_prefix` and `sys.path[0]` are the
+  binary. Running it with `-c` or `-m` starts the program again, except for
+  the commands `multiprocessing` starts its workers with.
+- No site-packages directory exists, and `sys.flags.no_user_site` is 1.
+- `__main__.__spec__` is `None`, as under `python app.py`, so `multiprocessing`
+  workers can find the functions the main module defines.
+- Child processes inherit the `FERROPY_WORKER` environment variable.
+- On Windows, `sys.path` also lists the `python3XY\` directory.
 
-The standard library leaves out `tkinter`, `_tkinter`, `turtle`,
-`turtledemo`, `idlelib` and `test` on every platform, and a build that
-imports one fails. Modules that CPython itself offers only on some platforms,
-such as `curses` or `winreg`, stay that way.
+The standard library leaves out `tkinter`, `_tkinter`, `turtle`, `turtledemo`,
+`idlelib` and `test`, and a build that imports one fails.
 
-#### When do I build a library instead of an executable?
+</details>
+
+<details>
+<summary>When do I build a library instead of an executable?</summary>
 
 Build a library when Rust code needs to call your Python. `ferropy build --lib
 util.py` writes a Cargo crate to `.ferropy/util.lib/` that exports each
@@ -158,7 +159,10 @@ top-level function as a Rust function. Add the crate as
 a path dependency, and if your project is a Cargo workspace, list `.ferropy` in
 its `workspace.exclude`.
 
-#### How is Ferropy different from mypyc, Cython or Nuitka?
+</details>
+
+<details>
+<summary>How is Ferropy different from mypyc, Cython or Nuitka?</summary>
 
 [mypyc](https://github.com/mypyc/mypyc) compiles typed Python to C extension
 modules that run inside CPython. [Cython](https://cython.org) compiles Python
@@ -167,10 +171,15 @@ and its own typed superset to C extension modules.
 Ferropy translates Python to Rust instead of C, and aims to run without
 CPython at all.
 
-#### When shouldn't I use Ferropy?
+</details>
+
+<details>
+<summary>When shouldn't I use Ferropy?</summary>
 
 If your program depends on behavior that Ferropy rejects, or if you need a
 mature tool today, use CPython or one of the tools above.
+
+</details>
 
 ## License
 
