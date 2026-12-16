@@ -18,7 +18,7 @@ use std::{
     ffi::OsStr,
     fs::{self, File},
     path::{Path, PathBuf},
-    process::{self, Command},
+    process::Command,
     str,
     time::SystemTime,
 };
@@ -44,17 +44,17 @@ pub(super) fn build(sources: &Sources, target: &Path, output: &Path) -> Result<V
     let libraries = libraries::list(&python.dir, &metadata)?;
     libraries::place(&libraries, output.parent().unwrap_or(Path::new("")))?;
     binary.extend_from_slice(&bundle::archive(sources, &python.dir)?);
-    // Replace the output rather than rewrite it, since a running copy keeps
-    // the old file open for execution.
-    let temporary = output.with_extension(format!("{}.tmp", process::id()));
-    let written = fs::write(&temporary, binary)
-        .map_err(anyhow::Error::from)
-        .and_then(|()| executable(&temporary))
-        .and_then(|()| fs::rename(&temporary, output).map_err(super::replacing));
-    if written.is_err() {
-        fs::remove_file(&temporary).ok();
-    }
-    written.with_context(|| format!("cannot write {}", output.display()))?;
+    super::replace(output, |temporary| {
+        fs::write(temporary, &binary)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            fs::set_permissions(temporary, fs::Permissions::from_mode(0o755))?;
+        }
+        Ok(())
+    })
+    .with_context(|| format!("cannot write {}", output.display()))?;
     Ok(libraries.into_iter().map(|library| library.path).collect())
 }
 
@@ -198,20 +198,6 @@ fn major(version: &[u8]) -> Option<u32> {
         .take_while(|byte| byte.is_ascii_digit())
         .count();
     str::from_utf8(&version[..digits]).ok()?.parse().ok()
-}
-
-#[cfg(unix)]
-fn executable(path: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
-        .with_context(|| format!("cannot make {} executable", path.display()))
-}
-
-#[cfg(not(unix))]
-#[expect(clippy::unnecessary_wraps, reason = "Unix can fail to mark it")]
-fn executable(_: &Path) -> Result<()> {
-    Ok(())
 }
 
 #[cfg(test)]

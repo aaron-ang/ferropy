@@ -7,7 +7,6 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    process,
 };
 
 use anyhow::{Context, Result};
@@ -125,24 +124,16 @@ fn copy(source: &Path, dir: &Path, path: &Path) -> Result<()> {
             _ => {}
         }
     }
-    let name = destination
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy();
-    let temporary = destination.with_file_name(format!(".{name}.{}.tmp", process::id()));
-    fs::copy(source, &temporary)
-        .map_err(anyhow::Error::from)
-        .and_then(|_| fs::rename(&temporary, &destination).map_err(build::replacing))
-        .inspect_err(|_| {
-            fs::remove_file(&temporary).ok();
-        })
-        .with_context(|| {
-            format!(
-                "cannot copy {} to {}",
-                source.display(),
-                destination.display()
-            )
-        })
+    build::replace(&destination, |temporary| {
+        fs::copy(source, temporary).map(drop)
+    })
+    .with_context(|| {
+        format!(
+            "cannot copy {} to {}",
+            source.display(),
+            destination.display()
+        )
+    })
 }
 
 fn same(a: &Path, b: &Path) -> bool {

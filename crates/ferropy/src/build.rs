@@ -272,7 +272,10 @@ pub fn build(program: &Program, output: Option<&Path>, options: Options) -> Resu
         );
     }
     fallback::copy_all(&libraries, &beside(&executable), &dir)?;
-    install(&executable, &output).with_context(|| {
+    replace(&output, |temporary| {
+        fs::copy(&executable, temporary).map(drop)
+    })
+    .with_context(|| {
         format!(
             "cannot copy {} to {}",
             executable.display(),
@@ -317,15 +320,15 @@ fn collision(kept: &[&Path], dir: &Path, libraries: &[PathBuf]) -> Option<(PathB
         })
 }
 
-// Copy the binary beside `output`, then rename it into place. Overwriting the
-// old file in place would fail while it runs and, on macOS, would make the
-// kernel kill the new binary for a stale code signature.
-fn install(executable: &Path, output: &Path) -> Result<()> {
+// Write `output` as a temporary file beside it, then rename it into place.
+// Overwriting the old file in place would fail while it runs and, on macOS,
+// would make the kernel kill the new binary for a stale code signature.
+fn replace(output: &Path, write: impl FnOnce(&Path) -> io::Result<()>) -> Result<()> {
     let name = output.file_name().unwrap_or_default().to_string_lossy();
     let temporary = output.with_file_name(format!(".{name}.{}.tmp", process::id()));
-    fs::copy(executable, &temporary)
+    write(&temporary)
         .map_err(anyhow::Error::from)
-        .and_then(|_| fs::rename(&temporary, output).map_err(replacing))
+        .and_then(|()| fs::rename(&temporary, output).map_err(replacing))
         .inspect_err(|_| {
             fs::remove_file(&temporary).ok();
         })
