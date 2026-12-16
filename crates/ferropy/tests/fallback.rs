@@ -606,7 +606,27 @@ fn runs_from_another_directory(python: &str) {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let binary = out.join(format!("moved{}", env::consts::EXE_SUFFIX));
+    let binary = format!("moved{}", env::consts::EXE_SUFFIX);
+    // Static builds ship one file. Windows adds libpython, the C runtime and
+    // the extension modules' directory.
+    let mut names: Vec<String> = fs::read_dir(&out)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| *name != binary)
+        .collect();
+    names.sort();
+    if cfg!(windows) {
+        let libpython = format!("python{}", python.replace('.', ""));
+        let runtime = names.split_off(2);
+        assert_eq!(names, [libpython.clone(), format!("{libpython}.dll")]);
+        assert!(
+            !runtime.is_empty() && runtime.iter().all(|name| name.starts_with("vcruntime")),
+            "{runtime:?}"
+        );
+    } else {
+        assert!(names.is_empty(), "{names:?}");
+    }
+    let binary = out.join(binary);
     let elsewhere = support::tempdir();
     let native = run(Command::new(&binary).current_dir(elsewhere.path()));
     assert_same(python, &native, &cpython(python, &dir, "moved.py", &[]));
