@@ -140,6 +140,7 @@ struct Validator<'a, 'db> {
 
 impl<'a> Validator<'a, '_> {
     fn visit_iteration(&mut self, iter: &'a Expr, target: &'a Expr) {
+        let mut value = iter;
         if let Expr::Call(call) = iter
             && analysis::builtin(self.model, &call.func, "range")
         {
@@ -158,15 +159,15 @@ impl<'a> Validator<'a, '_> {
                 return;
             }
         } else if let Some(dict) = self.dict_view(iter) {
-            // The view itself is not checked, so the target reports its type.
+            // Nothing checks the view, so the target is checked against the
+            // dict and reports its own type.
             self.visit_expr(dict);
-            self.visit_target(target, Some(dict));
-            return;
+            value = dict;
         } else {
             self.check_union(iter);
             self.visit_expr(iter);
         }
-        self.visit_target(target, Some(iter));
+        self.visit_target(target, Some(value));
     }
 
     // Return the dict of a `keys()`, `values()` or `items()` call.
