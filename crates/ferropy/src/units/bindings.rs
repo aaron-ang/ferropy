@@ -4,15 +4,17 @@ use std::collections::HashMap;
 
 use ruff_db::source;
 use ruff_python_ast::{
-    Alias, Comprehension, ExceptHandler, Expr, ExprAttribute, ExprCall, ExprContext, Identifier,
-    Pattern, Stmt, StmtImportFrom,
+    Expr, ExprAttribute, ExprCall, ExprContext, ExprName, ExprRef, Stmt,
     visitor::{self, Visitor},
 };
-use ruff_text_size::{Ranged, TextSize};
+use ruff_text_size::{Ranged, TextRange};
+use ty_python_core::{
+    FileScopeId, SemanticIndex, definition::DefinitionKind, place::ScopedPlaceId, symbol::Symbol,
+};
 use ty_python_semantic::{HasType, types::Type};
 
-use super::exports::Exports;
-use crate::program::{self, Program};
+use super::Layout;
+use crate::program::Program;
 
 /// A unit that may bind a name, with the code through which it may, such as
 /// a `*` import from outside the program, if it is not known to.
@@ -63,7 +65,6 @@ impl Owners {
         for (unit, code) in self.stars.get(&module).into_iter().flatten() {
             units.push((None, *unit, Some(code.as_str())));
         }
-        // Program order, so reports do not depend on hashing.
         units.sort_unstable();
         units
     }
@@ -95,236 +96,240 @@ impl Owners {
     }
 }
 
-/// A function binds its name, the globals its body declares and stores or
-/// deletes, and the names its decorators, defaults and annotations store.
-/// The top level binds every other name its statements store or delete
-/// outside function, class and comprehension scopes, and the globals those
-/// scopes declare and bind. A unit that stores or deletes `m.X`, or calls
-/// `setattr` or `delattr` on `m`, for a program module `m`, binds `X` in
-/// `m`, or any name when the call computes it. `from m import X` also takes
-/// the owners of `X` in `m`, and `from m import *` those of each name `m`
-/// exports.
-pub(super) fn owners(
-    program: &Program,
-    functions: &HashMap<(usize, TextSize), usize>,
-    tops: &[usize],
-) -> Owners {
-    let mut owners = Owners::default();
-    let mut imports = Vec::new();
+/// A global that a unit binds, where the unit's code binds it.
+pub(super) struct Binding {
+    pub(super) unit: usize,
+    pub(super) module: usize,
+    pub(super) name: String,
+    /// The target as the code spells it.
+    pub(super) spelling: String,
+    pub(super) range: TextRange,
+}
+
+impl Binding {
+    fn new(unit: usize, module: usize, name: &str, spelling: &str, range: TextRange) -> Self {
+        Self {
+            unit,
+            module,
+            name: name.to_owned(),
+            spelling: spelling.to_owned(),
+            range,
+        }
+    }
+}
+
+/// Find the globals each unit binds, and the units that may bind each
+/// global. A unit binds the globals ty records a definition of in its code,
+/// in the module scope or in a scope that declares them `global`, and the
+/// globals it deletes. It binds `X` in a program module `m` when it stores
+/// or deletes `m.X` or calls `setattr` or `delattr` on `m`, or any name of
+/// `m` when the call computes it. `from m import X` also takes the owners
+/// of `X` in `m`, and `from m import *` those of each name it binds.
+pub(super) fn owners(program: &Program, layout: &Layout) -> (Owners, Vec<Binding>) {
+    let mut finder = Finder {
+        program,
+        layout,
+        owners: Owners::default(),
+        bindings: Vec::new(),
+        imports: Vec::new(),
+        stars: Vec::new(),
+    };
     for (index, module) in program.modules.iter().enumerate() {
+        finder.definitions(index);
         for stmt in module.parsed.suite() {
-            let mut names = Names::default();
-            names.visit_stmt(stmt);
-            let unit = match stmt {
-                Stmt::FunctionDef(def) => functions[&(index, def.name.start())],
-                _ => tops[index],
-            };
-            for name in names.found.into_iter().chain(names.globals) {
-                owners.add(index, name, unit, None);
-            }
-            for attribute in names.attributes {
-                if let Some(target) = program.module_of(index, &attribute.value) {
-                    owners.add(target, attribute.attr.as_str(), unit, None);
+            finder.statement(index, stmt);
+        }
+    }
+    for binding in &finder.bindings {
+        let owners = &mut finder.owners;
+        owners.add(binding.module, &binding.name, binding.unit, None);
+    }
+    finder.follow_imports();
+    (finder.owners, finder.bindings)
+}
+
+struct Finder<'p, 'db> {
+    program: &'p Program<'db>,
+    layout: &'p Layout,
+    owners: Owners,
+    bindings: Vec<Binding>,
+    /// Each name a `from` import of a program module binds: the importer,
+    /// the name, the source and the name in the source.
+    imports: Vec<(usize, String, usize, String)>,
+    /// Each `*` import of a program module: the importer and the source.
+    stars: Vec<(usize, usize)>,
+}
+
+impl Finder<'_, '_> {
+    // Record the globals ty's definitions in a module bind.
+    fn definitions(&mut self, index: usize) {
+        let (program, layout) = (self.program, self.layout);
+        let module = &program.modules[index];
+        let parsed = &module.parsed;
+        let db: &dyn ty_python_core::Db = module.model.db();
+        let semantic = ty_python_core::semantic_index(db, module.model.program_file());
+        for scope in semantic.scope_ids() {
+            let scope = scope.file_scope_id(db);
+            for (_, definition, _) in semantic.use_def_map(scope).definitions_with_usage() {
+                let ScopedPlaceId::Symbol(symbol) = definition.place(db) else {
+                    continue;
+                };
+                let name = semantic.place_table(scope).symbol(symbol).name().as_str();
+                if !binds_global(semantic, scope, name) {
+                    continue;
                 }
-            }
-            for call in names.calls {
-                let Some((target, name)) = setattr(program, index, call) else {
-                    continue;
-                };
-                match name {
-                    Some(name) => owners.add(target, name, unit, None),
-                    None => owners.add_star(target, (unit, spelling(program, index, call))),
-                };
-            }
-            for (import, alias) in names.imports.into_iter().chain(names.global_imports) {
-                let Some(source) = program.source_index(index, import) else {
-                    if alias.name.as_str() == "*" {
-                        let dots = ".".repeat(import.level as usize);
-                        let from = import.module.as_deref().unwrap_or_default();
-                        let written = format!("from {dots}{from} import *");
-                        owners.add_star(index, (tops[index], written));
+                let kind = definition.kind(db);
+                let range = kind.target_range(parsed);
+                let unit = layout.unit(program, index, range);
+                match kind {
+                    // Synthetic: the bindings they merge have their own.
+                    DefinitionKind::LoopHeader(_) | DefinitionKind::NestedBindings(_) => continue,
+                    // A top-level function owns its name for its readers,
+                    // but the top level runs its `def`.
+                    DefinitionKind::Function(_)
+                        if layout.functions.contains_key(&(index, range.start())) =>
+                    {
+                        self.owners.add(index, name, unit, None);
+                        continue;
                     }
-                    continue;
-                };
-                imports.push((
-                    index,
-                    program::bound_name(alias, true),
-                    source,
-                    alias.name.as_str(),
-                ));
+                    // ty binds each name a program module's `*` import
+                    // takes. Reads of them reference the source's owners,
+                    // so the import itself does not write them.
+                    DefinitionKind::StarImport(import) => {
+                        if let Some(source) = program.source_index(index, import.import(parsed)) {
+                            self.owners.add(index, name, unit, None);
+                            let found = (index, name.to_owned(), source, name.to_owned());
+                            self.imports.push(found);
+                        }
+                        continue;
+                    }
+                    DefinitionKind::ImportFrom(import) => {
+                        if let Some(source) = program.source_index(index, import.import(parsed)) {
+                            let original = import.alias(parsed).name.to_string();
+                            self.imports
+                                .push((index, name.to_owned(), source, original));
+                        }
+                    }
+                    _ => {}
+                }
+                self.bindings
+                    .push(Binding::new(unit, index, name, name, range));
             }
         }
     }
-    let exports: Vec<_> = program
-        .modules
-        .iter()
-        .map(|module| Exports::of(module.parsed.suite()))
-        .collect();
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for &(module, name, source, original) in &imports {
-            let found: Vec<_> = if original == "*" {
-                if let Exports::Listed(names) = &exports[source] {
-                    names
-                        .iter()
-                        .flat_map(|name| {
-                            owners
-                                .get(source, name)
-                                .into_iter()
-                                .map(|(unit, star)| (name.clone(), unit, star.map(str::to_owned)))
-                        })
-                        .collect()
-                } else {
-                    let stars = owners.stars.get(&source).cloned().unwrap_or_default();
-                    for star in stars {
-                        changed |= owners.add_star(module, star);
-                    }
-                    let names = owners.units.iter().filter(|((owner, name), _)| {
-                        *owner == source && exports[source].contains(name)
-                    });
-                    names
-                        .flat_map(|((_, name), units)| {
-                            units
-                                .iter()
-                                .map(|(unit, star)| (name.clone(), *unit, star.clone()))
-                        })
-                        .collect()
-                }
+
+    // Record the `*` imports in a top-level statement, and the bindings ty
+    // has no definition for: deletions, module attributes and `setattr`.
+    fn statement(&mut self, index: usize, stmt: &Stmt) {
+        let program = self.program;
+        let unit = self.layout.statement(index, stmt);
+        if let Stmt::ImportFrom(import) = stmt
+            && import.names.iter().any(|alias| alias.name.as_str() == "*")
+        {
+            if let Some(source) = program.source_index(index, import) {
+                self.stars.push((index, source));
             } else {
-                let units = owners.get(source, original).into_iter();
-                units
-                    .map(|(unit, star)| (name.to_owned(), unit, star.map(str::to_owned)))
-                    .collect()
-            };
-            for (name, unit, star) in found {
-                changed |= owners.add(module, &name, unit, star.as_deref());
-                if original == "*" {
-                    changed |= owners.add(module, &name, tops[module], None);
+                let star = (unit, spelling(program, index, import));
+                self.owners.add_star(index, star);
+            }
+        }
+        let model = &program.modules[index].model;
+        let db: &dyn ty_python_core::Db = model.db();
+        let semantic = ty_python_core::semantic_index(db, model.program_file());
+        let mut stores = Stores::default();
+        stores.visit_stmt(stmt);
+        for name in stores.deleted {
+            let scope = semantic
+                .try_expression_scope_id(&ExprRef::Name(name))
+                .unwrap_or(FileScopeId::global());
+            if binds_global(semantic, scope, &name.id) {
+                let binding = Binding::new(unit, index, &name.id, &name.id, name.range);
+                self.bindings.push(binding);
+            }
+        }
+        for (expr, attribute) in stores.attributes {
+            if let Some(target) = program.module_of(index, &attribute.value) {
+                let spelling = written(program, index, expr);
+                let binding = Binding::new(unit, target, &attribute.attr, &spelling, expr.range());
+                self.bindings.push(binding);
+            }
+        }
+        for call in stores.calls {
+            match setattr(program, index, call) {
+                Some((target, Some(name))) => {
+                    let object = written(program, index, &call.arguments.args[0]);
+                    let spelling = format!("{object}.{name}");
+                    let binding = Binding::new(unit, target, name, &spelling, call.range());
+                    self.bindings.push(binding);
+                }
+                Some((target, None)) => {
+                    let star = (unit, spelling(program, index, call));
+                    self.owners.add_star(target, star);
+                }
+                None => {}
+            }
+        }
+    }
+
+    // Give each name an import binds the owners of the name it imports,
+    // and each `*` import the stars of its source, until none change.
+    fn follow_imports(&mut self) {
+        let owners = &mut self.owners;
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &(module, source) in &self.stars {
+                for star in owners.stars.get(&source).cloned().unwrap_or_default() {
+                    changed |= owners.add_star(module, star);
+                }
+            }
+            for (module, name, source, original) in &self.imports {
+                let found: Vec<_> = owners
+                    .get(*source, original)
+                    .into_iter()
+                    .map(|(unit, star)| (unit, star.map(str::to_owned)))
+                    .collect();
+                for (unit, star) in found {
+                    changed |= owners.add(*module, name, unit, star.as_deref());
                 }
             }
         }
     }
-    owners
 }
 
-/// The names `global` statements declare directly in a function or class
-/// body, outside the scopes nested in it.
-pub(super) fn declared(body: &[Stmt]) -> Vec<&str> {
-    struct Globals<'a>(Vec<&'a str>);
-    impl<'a> Visitor<'a> for Globals<'a> {
-        fn visit_stmt(&mut self, stmt: &'a Stmt) {
-            match stmt {
-                Stmt::Global(global) => {
-                    self.0.extend(global.names.iter().map(Identifier::as_str));
-                }
-                Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
-                _ => visitor::walk_stmt(self, stmt),
-            }
-        }
-    }
-    let mut globals = Globals(Vec::new());
-    globals.visit_body(body);
-    globals.0
+// Whether a binding of `name` in `scope` binds a module global.
+fn binds_global(semantic: &SemanticIndex, scope: FileScopeId, name: &str) -> bool {
+    scope.is_global()
+        || semantic
+            .place_table(scope)
+            .symbol_by_name(name)
+            .is_some_and(Symbol::is_global)
 }
 
+// The names a statement deletes, the attributes it stores or deletes, and
+// the calls that may be to `setattr` or `delattr`, at any depth.
 #[derive(Default)]
-struct Names<'a> {
-    /// The names stored or deleted in the visited scope.
-    found: Vec<&'a str>,
-    /// The names its `from` imports bind, with their statements.
-    imports: Vec<Import<'a>>,
-    /// The globals that scopes nested in it store or delete.
-    globals: Vec<&'a str>,
-    /// The globals that `from` imports in scopes nested in it bind.
-    global_imports: Vec<Import<'a>>,
-    /// The attributes stored or deleted anywhere in it, which may belong to
-    /// modules.
-    attributes: Vec<&'a ExprAttribute>,
-    /// The calls anywhere in it with an object and a name, which may be to
-    /// `setattr` or `delattr`.
+struct Stores<'a> {
+    deleted: Vec<&'a ExprName>,
+    attributes: Vec<(&'a Expr, &'a ExprAttribute)>,
     calls: Vec<&'a ExprCall>,
-    /// Whether the visitor is in a comprehension's target, whose names bind
-    /// in the comprehension's own scope.
-    comprehension: bool,
 }
 
-type Import<'a> = (&'a StmtImportFrom, &'a Alias);
-
-impl<'a> Names<'a> {
-    // A function or class body binds a global only where it declares the
-    // name `global` and stores or deletes it.
-    fn visit_scope(&mut self, body: &'a [Stmt]) {
-        let mut inner = Names::default();
-        inner.visit_body(body);
-        let declared = declared(body);
-        let found = inner.found.into_iter();
-        self.globals
-            .extend(found.filter(|name| declared.contains(name)));
-        self.globals.extend(inner.globals);
-        let imports = inner.imports.into_iter();
-        self.global_imports.extend(
-            imports.filter(|(_, alias)| declared.contains(&program::bound_name(alias, true))),
-        );
-        self.global_imports.extend(inner.global_imports);
-        self.attributes.extend(inner.attributes);
-        self.calls.extend(inner.calls);
-    }
-}
-
-impl<'a> Visitor<'a> for Names<'a> {
+impl<'a> Visitor<'a> for Stores<'a> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        match stmt {
-            Stmt::FunctionDef(def) => {
-                self.found.push(def.name.as_str());
-                for decorator in &def.decorator_list {
-                    self.visit_decorator(decorator);
-                }
-                self.visit_parameters(&def.parameters);
-                if let Some(returns) = &def.returns {
-                    self.visit_annotation(returns);
-                }
-                self.visit_scope(&def.body);
-                return;
-            }
-            Stmt::ClassDef(class) => {
-                self.found.push(class.name.as_str());
-                for decorator in &class.decorator_list {
-                    self.visit_decorator(decorator);
-                }
-                if let Some(arguments) = &class.arguments {
-                    self.visit_arguments(arguments);
-                }
-                self.visit_scope(&class.body);
-                return;
-            }
-            Stmt::Import(import) => {
-                let names = import.names.iter();
-                self.found
-                    .extend(names.map(|alias| program::bound_name(alias, false)));
-            }
-            Stmt::ImportFrom(import) => {
-                let names = import
-                    .names
-                    .iter()
-                    .filter(|alias| alias.name.as_str() != "*");
-                self.found
-                    .extend(names.map(|alias| program::bound_name(alias, true)));
-                self.imports
-                    .extend(import.names.iter().map(|alias| (import, alias)));
-            }
-            _ => {}
+        if let Stmt::Delete(delete) = stmt {
+            let names = delete.targets.iter().filter_map(Expr::as_name_expr);
+            self.deleted.extend(names);
         }
         visitor::walk_stmt(self, stmt);
     }
 
     fn visit_expr(&mut self, expr: &'a Expr) {
         match expr {
-            Expr::Name(name) if binds(name.ctx) && !self.comprehension => {
-                self.found.push(name.id.as_str());
-            }
-            Expr::Attribute(attribute) if binds(attribute.ctx) => {
-                self.attributes.push(attribute);
+            Expr::Attribute(attribute)
+                if matches!(attribute.ctx, ExprContext::Store | ExprContext::Del) =>
+            {
+                self.attributes.push((expr, attribute));
             }
             // Only ty can tell which calls are to `setattr` or `delattr`.
             Expr::Call(call) if call.arguments.args.len() >= 2 => self.calls.push(call),
@@ -332,39 +337,6 @@ impl<'a> Visitor<'a> for Names<'a> {
         }
         visitor::walk_expr(self, expr);
     }
-
-    fn visit_comprehension(&mut self, comprehension: &'a Comprehension) {
-        self.visit_expr(&comprehension.iter);
-        self.comprehension = true;
-        self.visit_expr(&comprehension.target);
-        self.comprehension = false;
-        for condition in &comprehension.ifs {
-            self.visit_expr(condition);
-        }
-    }
-
-    fn visit_except_handler(&mut self, handler: &'a ExceptHandler) {
-        let ExceptHandler::ExceptHandler(inner) = handler;
-        self.found
-            .extend(inner.name.as_ref().map(Identifier::as_str));
-        visitor::walk_except_handler(self, handler);
-    }
-
-    fn visit_pattern(&mut self, pattern: &'a Pattern) {
-        let name = match pattern {
-            Pattern::MatchAs(pattern) => pattern.name.as_ref(),
-            Pattern::MatchStar(pattern) => pattern.name.as_ref(),
-            Pattern::MatchMapping(pattern) => pattern.rest.as_ref(),
-            _ => None,
-        };
-        self.found.extend(name.map(Identifier::as_str));
-        visitor::walk_pattern(self, pattern);
-    }
-}
-
-/// Whether an expression context stores or deletes a name.
-pub(super) fn binds(context: ExprContext) -> bool {
-    matches!(context, ExprContext::Store | ExprContext::Del)
 }
 
 /// The program module whose attribute a call to the builtin `setattr` or
@@ -396,6 +368,22 @@ pub(super) fn setattr<'a>(
         _ => None,
     };
     Some((target, name))
+}
+
+/// How the code spells a name or attribute, on one line even when the
+/// source splits it.
+pub(super) fn written(program: &Program, module: usize, expr: &Expr) -> String {
+    match expr {
+        Expr::Name(name) => name.id.to_string(),
+        Expr::Attribute(attribute) => {
+            format!(
+                "{}.{}",
+                written(program, module, &attribute.value),
+                attribute.attr
+            )
+        }
+        _ => spelling(program, module, expr),
+    }
 }
 
 /// An expression's source text, on one line.
