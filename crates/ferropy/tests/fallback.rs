@@ -202,21 +202,10 @@ fn interpreter(python: &str) -> OsString {
 }
 
 fn cpython(python: &str, dir: &Path, script: &str, args: &[&str]) -> Output {
-    cpython_with(python, dir, script, args, &[])
-}
-
-fn cpython_with(
-    python: &str,
-    dir: &Path,
-    script: &str,
-    args: &[&str],
-    env: &[(&str, &str)],
-) -> Output {
     run(Command::new(interpreter(python))
         .current_dir(dir)
         .arg(script)
-        .args(args)
-        .envs(env.iter().copied()))
+        .args(args))
 }
 
 // Run `command` to completion. A process pool that deadlocks is killed and
@@ -317,7 +306,50 @@ fn assert_same(python: &str, native: &Output, expected: &Output) {
     assert_eq!(last(native), last(expected), "{python}");
 }
 
-fn matches_cpython(python: &str) {
+// One test of each check per release, `<check>::python_3_XX`, which runs
+// only where FERROPY_TEST_PYTHON names that release or nothing.
+macro_rules! per_release {
+    ($($check:ident),* $(,)?) => {
+        per_release!([
+            "3.11" python_3_11,
+            "3.12" python_3_12,
+            "3.13" python_3_13,
+            "3.14" python_3_14,
+            "3.15" python_3_15,
+        ]: $($check),*);
+    };
+    ($releases:tt: $($check:ident),* $(,)?) => {$(
+        per_release!(@check $check $releases);
+    )*};
+    (@check $check:ident [$($python:literal $name:ident),* $(,)?]) => {
+        mod $check {$(
+            #[test]
+            #[cfg_attr(
+                all(test_python, not(test_python = $python)),
+                ignore = "FERROPY_TEST_PYTHON names another release"
+            )]
+            fn $name() {
+                super::$check($python);
+            }
+        )*}
+    };
+}
+
+per_release!(
+    runs_like_cpython,
+    imports_like_cpython,
+    exits_like_cpython,
+    raises_like_cpython,
+    threads_like_cpython,
+    processes_like_cpython,
+    runs_only_its_own_workers,
+    runs_from_another_directory,
+);
+per_release!(["3.14" python_3_14]: ignores_files_beside_the_binary, rejects_packages_left_out);
+#[cfg(unix)]
+per_release!(["3.14" python_3_14]: rebuilds_a_running_binary);
+
+fn runs_like_cpython(python: &str) {
     let dir = support::test_dir();
     let binary = build(&dir, PROGRAM, python);
     let args = ["one", "two words", "é", "😀"];
@@ -330,22 +362,28 @@ fn matches_cpython(python: &str) {
     binary.to_str().unwrap().clone_into(&mut invoked[0]);
     assert_eq!(decode(&mut native), invoked, "{python}");
     assert_same(python, &native, &expected);
+}
 
-    let binary = build(&dir, LAYOUT, python);
-    let native = Command::new(&binary).output().unwrap();
+fn imports_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let native = run(&mut Command::new(build(&dir, LAYOUT, python)));
     assert_same(python, &native, &cpython(python, &dir, LAYOUT[0].0, &[]));
+}
 
+fn exits_like_cpython(python: &str) {
+    let dir = support::test_dir();
     let exits: &Files = &[("exits.py", "import sys\nprint('bye')\nsys.exit(3)\n")];
-    let binary = build(&dir, exits, python);
-    let native = Command::new(&binary).output().unwrap();
+    let native = run(&mut Command::new(build(&dir, exits, python)));
     assert_same(python, &native, &cpython(python, &dir, exits[0].0, &[]));
+}
 
+fn raises_like_cpython(python: &str) {
+    let dir = support::test_dir();
     let raises: &Files = &[(
         "raises.py",
         "def f(x):\n    return {}[x]\n\nprint('start')\nf('key')\n",
     )];
-    let binary = build(&dir, raises, python);
-    let native = Command::new(&binary).output().unwrap();
+    let native = run(&mut Command::new(build(&dir, raises, python)));
     // Before 3.13, CPython prints tracebacks in C, reading source lines only
     // from files on disk, so code in the archive shows none, as in a zip
     // application. Later releases print through the traceback module, which
@@ -355,20 +393,24 @@ fn matches_cpython(python: &str) {
         assert!(traceback.contains("    return {}[x]"), "{traceback}");
     }
     assert_same(python, &native, &cpython(python, &dir, raises[0].0, &[]));
+}
 
-    // LAYOUT's `queue.py` would shadow the module `concurrent.futures`
-    // imports.
-    let dir = dir.join("concurrency");
-    fs::create_dir(&dir).unwrap();
-    let binary = build(&dir, THREADS, python);
-    let native = Command::new(&binary).output().unwrap();
+fn threads_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let native = run(&mut Command::new(build(&dir, THREADS, python)));
     assert_same(python, &native, &cpython(python, &dir, THREADS[0].0, &[]));
+}
 
+fn processes_like_cpython(python: &str) {
+    let dir = support::test_dir();
     let binary = build(&dir, PROCESSES, python);
     for env in [&[], FLAGS] {
         for method in START_METHODS {
             let mut native = run(Command::new(&binary).arg(method).envs(env.iter().copied()));
-            let mut expected = cpython_with(python, &dir, PROCESSES[0].0, &[method], env);
+            let mut expected = run(Command::new(interpreter(python))
+                .current_dir(&dir)
+                .args([PROCESSES[0].0, method])
+                .envs(env.iter().copied()));
             assert_eq!(
                 last_line(&mut native),
                 "no_user_site 1 1",
@@ -382,76 +424,6 @@ fn matches_cpython(python: &str) {
             assert_same(&format!("{python} {method} {env:?}"), &native, &expected);
         }
     }
-
-    // A worker runs its command as `python -c` does, from the working
-    // directory, which comes first on `sys.path`. The program passes `-s`
-    // on, where CPython's workers get no flag.
-    let binary = dunce::canonicalize(binary).unwrap();
-    let args = [
-        "-c",
-        "from multiprocessing.resource_tracker import main;main(-1) if 0 else exec(\
-         \"import os, sys\\nprint(repr(sys.path[0]), sys.argv, os.getcwd(), \
-         'site' in sys.modules, sys.flags.no_site)\\nprint('no_user_site', \
-         sys.flags.no_user_site)\")",
-        "extra",
-    ];
-    let mut native = run(Command::new(&binary)
-        .current_dir(&dir)
-        .arg("-s")
-        .args(args)
-        .env("FERROPY_WORKER", &binary));
-    let mut expected = run(Command::new(interpreter(python))
-        .current_dir(&dir)
-        .args(args));
-    assert_eq!(last_line(&mut native), "no_user_site 1", "{python}");
-    assert_eq!(last_line(&mut expected), "no_user_site 0", "{python}");
-    assert!(String::from_utf8_lossy(&native.stdout).starts_with("'' "));
-    assert_same(&format!("{python} worker"), &native, &expected);
-}
-
-#[test]
-#[cfg_attr(
-    all(test_python, not(test_python = "3.11")),
-    ignore = "FERROPY_TEST_PYTHON names another release"
-)]
-fn matches_cpython_3_11() {
-    matches_cpython("3.11");
-}
-
-#[test]
-#[cfg_attr(
-    all(test_python, not(test_python = "3.12")),
-    ignore = "FERROPY_TEST_PYTHON names another release"
-)]
-fn matches_cpython_3_12() {
-    matches_cpython("3.12");
-}
-
-#[test]
-#[cfg_attr(
-    all(test_python, not(test_python = "3.13")),
-    ignore = "FERROPY_TEST_PYTHON names another release"
-)]
-fn matches_cpython_3_13() {
-    matches_cpython("3.13");
-}
-
-#[test]
-#[cfg_attr(
-    all(test_python, not(test_python = "3.14")),
-    ignore = "FERROPY_TEST_PYTHON names another release"
-)]
-fn matches_cpython_3_14() {
-    matches_cpython("3.14");
-}
-
-#[test]
-#[cfg_attr(
-    all(test_python, not(test_python = "3.15")),
-    ignore = "FERROPY_TEST_PYTHON names another release"
-)]
-fn matches_cpython_3_15() {
-    matches_cpython("3.15");
 }
 
 // A worker's command line reaches the program as its arguments unless this
@@ -484,40 +456,36 @@ fn runs_only_its_own_workers(python: &str) {
         let native = run(&mut native);
         assert_same(python, &native, &cpython(python, &dir, echo[0].0, args));
     }
-}
 
-// One test of `$check` per release, which runs only where
-// FERROPY_TEST_PYTHON names that release or nothing.
-macro_rules! per_release {
-    ($check:ident: $($name:ident = $python:literal),* $(,)?) => {$(
-        #[test]
-        #[cfg_attr(
-            all(test_python, not(test_python = $python)),
-            ignore = "FERROPY_TEST_PYTHON names another release"
-        )]
-        fn $name() {
-            $check($python);
-        }
-    )*};
+    // A worker runs its command as `python -c` does, from the working
+    // directory, which comes first on `sys.path`. The program passes `-s`
+    // on, where CPython's workers get no flag.
+    let args = [
+        "-c",
+        "from multiprocessing.resource_tracker import main;main(-1) if 0 else exec(\
+         \"import os, sys\\nprint(repr(sys.path[0]), sys.argv, os.getcwd(), \
+         'site' in sys.modules, sys.flags.no_site)\\nprint('no_user_site', \
+         sys.flags.no_user_site)\")",
+        "extra",
+    ];
+    let mut native = run(Command::new(&binary)
+        .current_dir(&dir)
+        .arg("-s")
+        .args(args)
+        .env("FERROPY_WORKER", &binary));
+    let mut expected = run(Command::new(interpreter(python))
+        .current_dir(&dir)
+        .args(args));
+    assert_eq!(last_line(&mut native), "no_user_site 1", "{python}");
+    assert_eq!(last_line(&mut expected), "no_user_site 0", "{python}");
+    assert!(String::from_utf8_lossy(&native.stdout).starts_with("'' "));
+    assert_same(&format!("{python} worker"), &native, &expected);
 }
-
-per_release!(runs_only_its_own_workers:
-    runs_only_its_own_workers_3_11 = "3.11",
-    runs_only_its_own_workers_3_12 = "3.12",
-    runs_only_its_own_workers_3_13 = "3.13",
-    runs_only_its_own_workers_3_14 = "3.14",
-    runs_only_its_own_workers_3_15 = "3.15",
-);
 
 // Files that redirect an installed Python's imports, placed beside the
 // binary and one directory up, leave the program's imports alone. On
 // Windows, extension modules load from a second directory.
-#[test]
-#[cfg_attr(
-    all(test_python, not(test_python = "3.14")),
-    ignore = "FERROPY_TEST_PYTHON names another release"
-)]
-fn ignores_files_beside_the_binary() {
+fn ignores_files_beside_the_binary(python: &str) {
     let dir = support::test_dir();
     let bin = dir.join("bin");
     fs::create_dir_all(&bin).unwrap();
@@ -525,8 +493,9 @@ fn ignores_files_beside_the_binary() {
         "probe.py",
         "import sys\nprint(sys.path[0] == sys.executable, sys.prefix == sys.executable, len(sys.path))\n",
     )];
-    let binary = build(&bin, probe, "3.14");
-    for packages in ["lib/python3.14/site-packages", "Lib/site-packages"] {
+    let binary = build(&bin, probe, python);
+    let unix_packages = format!("lib/python{python}/site-packages");
+    for packages in [unix_packages.as_str(), "Lib/site-packages"] {
         let packages = dir.join(packages);
         fs::create_dir_all(&packages).unwrap();
         fs::write(
@@ -538,7 +507,8 @@ fn ignores_files_beside_the_binary() {
     for venv in [&dir, &bin] {
         fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
     }
-    for pth in ["probe._pth", "python314._pth"] {
+    let pth = format!("python{}._pth", python.replace('.', ""));
+    for pth in ["probe._pth", pth.as_str()] {
         fs::write(bin.join(pth), "/tmp\n").unwrap();
     }
     let output = Command::new(&binary).output().unwrap();
@@ -552,16 +522,11 @@ fn ignores_files_beside_the_binary() {
 }
 
 // A package the archive leaves out fails the build instead of the program.
-#[test]
-#[cfg_attr(
-    all(test_python, not(test_python = "3.14")),
-    ignore = "FERROPY_TEST_PYTHON names another release"
-)]
-fn rejects_packages_left_out() {
+fn rejects_packages_left_out(python: &str) {
     let dir = support::test_dir();
     fs::write(dir.join("gui.py"), "import tkinter\n").unwrap();
     let output = support::ferropy(&dir)
-        .args(["build", "--fallback", "--python-version", "3.14", "gui.py"])
+        .args(["build", "--fallback", "--python-version", python, "gui.py"])
         .output()
         .unwrap();
     let error = String::from_utf8_lossy(&output.stderr);
@@ -577,12 +542,7 @@ fn rejects_packages_left_out() {
 // A build replaces the binary that `ferropy run` is still running. Windows
 // cannot replace a running executable.
 #[cfg(unix)]
-#[test]
-#[cfg_attr(
-    all(test_python, not(test_python = "3.14")),
-    ignore = "FERROPY_TEST_PYTHON names another release"
-)]
-fn rebuilds_a_running_binary() {
+fn rebuilds_a_running_binary(python: &str) {
     use std::{
         io::{BufRead as _, BufReader},
         process::Stdio,
@@ -593,9 +553,9 @@ fn rebuilds_a_running_binary() {
         "waits.py",
         "import sys\nprint('ready', flush=True)\nsys.stdin.read()\nprint('first')\n",
     )];
-    build(&dir, waits, "3.14");
+    build(&dir, waits, python);
     let mut running = support::ferropy(&dir)
-        .args(["run", "--fallback", "--python-version", "3.14", "waits.py"])
+        .args(["run", "--fallback", "--python-version", python, "waits.py"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -610,7 +570,7 @@ fn rebuilds_a_running_binary() {
         "waits.py",
         "def untyped(x):\n    return x\n\nprint(untyped('second'))\n",
     )];
-    let output = Command::new(build(&dir, rebuilt, "3.14")).output().unwrap();
+    let output = Command::new(build(&dir, rebuilt, python)).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&output.stdout), "second\n");
     drop(running.stdin.take());
     line.clear();
@@ -651,11 +611,3 @@ fn runs_from_another_directory(python: &str) {
     let native = run(Command::new(&binary).current_dir(elsewhere.path()));
     assert_same(python, &native, &cpython(python, &dir, "moved.py", &[]));
 }
-
-per_release!(runs_from_another_directory:
-    runs_from_another_directory_3_11 = "3.11",
-    runs_from_another_directory_3_12 = "3.12",
-    runs_from_another_directory_3_13 = "3.13",
-    runs_from_another_directory_3_14 = "3.14",
-    runs_from_another_directory_3_15 = "3.15",
-);
