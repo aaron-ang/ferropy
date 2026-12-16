@@ -93,31 +93,21 @@ impl Emitter<'_, '_> {
     }
 
     // Check the body of a function that did not declare, for the emitter's
-    // own rejections. Parameters without a usable type read as the names of
-    // rejected statements do.
+    // own rejections. Parameters without a usable type are poisoned, like
+    // the names rejected statements assign.
     pub(super) fn check_body(&mut self, def: &StmtFunctionDef) -> Result<TokenStream> {
-        let mut parameters = 0;
-        for param in def.parameters.iter_non_variadic_params() {
-            let name = param.name().as_str();
-            match param.parameter.annotation.as_deref().map(|a| self.ty(a)) {
-                Some(Ok(ty)) => {
-                    self.bind_parameter(name, boundary(ty));
-                    parameters += 1;
-                }
-                _ => self.poison(name),
+        for param in &def.parameters {
+            let annotation = param.annotation().filter(|_| !param.is_variadic());
+            match annotation.map(|annotation| self.ty(annotation)) {
+                Some(Ok(ty)) => self.bind_parameter(param.name(), boundary(ty)),
+                _ => self.poison(param.name()),
             }
-        }
-        for param in [&def.parameters.vararg, &def.parameters.kwarg]
-            .into_iter()
-            .flatten()
-        {
-            self.poison(param.name.as_str());
         }
         let returns = def.returns.as_deref().and_then(|a| self.ty(a).ok());
         self.returns = Some(returns.map_or(RustType::Value, boundary));
         let body = self.block(&def.body);
         self.returns = None;
-        self.finish_scope(parameters);
+        self.finish_scope(0);
         body
     }
 
