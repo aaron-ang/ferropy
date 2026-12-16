@@ -21,14 +21,14 @@ mod cargo;
 mod embedded;
 mod fallback;
 mod package;
+mod replace;
 
 use std::{
-    env, fs, io,
+    env, fs,
     path::{Path, PathBuf},
-    process,
 };
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_ast::PythonVersion;
 
@@ -272,7 +272,7 @@ pub fn build(program: &Program, output: Option<&Path>, options: Options) -> Resu
         );
     }
     fallback::copy_all(&libraries, &beside(&executable), &dir)?;
-    replace(&output, |temporary| {
+    replace::file(&output, |temporary| {
         fs::copy(&executable, temporary).map(drop)
     })
     .with_context(|| {
@@ -318,29 +318,6 @@ fn collision(kept: &[&Path], dir: &Path, libraries: &[PathBuf]) -> Option<(PathB
                 .find(|(key, _)| *key == destination_key)
                 .map(|(_, path)| (destination, path.to_path_buf()))
         })
-}
-
-// Write `output` as a temporary file beside it, then rename it into place.
-// Overwriting the old file in place would fail while it runs and, on macOS,
-// would make the kernel kill the new binary for a stale code signature.
-fn replace(output: &Path, write: impl FnOnce(&Path) -> io::Result<()>) -> Result<()> {
-    let name = output.file_name().unwrap_or_default().to_string_lossy();
-    let temporary = output.with_file_name(format!(".{name}.{}.tmp", process::id()));
-    write(&temporary)
-        .map_err(anyhow::Error::from)
-        .and_then(|()| fs::rename(&temporary, output).map_err(replacing))
-        .inspect_err(|_| {
-            fs::remove_file(&temporary).ok();
-        })
-}
-
-// Windows refuses to replace a file that a running program holds open.
-fn replacing(error: io::Error) -> anyhow::Error {
-    if cfg!(windows) && error.kind() == io::ErrorKind::PermissionDenied {
-        anyhow!("{error}; close the program if it is running")
-    } else {
-        error.into()
-    }
 }
 
 #[cfg(test)]

@@ -44,7 +44,7 @@ pub(super) fn build(sources: &Sources, target: &Path, output: &Path) -> Result<V
     let libraries = libraries::list(&python.dir, &metadata)?;
     libraries::place(&libraries, output.parent().unwrap_or(Path::new("")))?;
     binary.extend_from_slice(&bundle::archive(sources, &python.dir)?);
-    super::replace(output, |temporary| {
+    super::replace::file(output, |temporary| {
         fs::write(temporary, &binary)?;
         #[cfg(unix)]
         {
