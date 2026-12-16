@@ -3,14 +3,13 @@
 //! statement, and the code that depends on them.
 
 mod bindings;
-mod exports;
 mod references;
 mod spread;
 
 use std::{collections::HashMap, fmt};
 
 use ruff_python_ast::{Stmt, StmtFunctionDef};
-use ruff_text_size::{Ranged, TextRange};
+use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use crate::diagnostics::Report;
 use crate::program::Program;
@@ -28,37 +27,29 @@ pub(crate) fn report(program: &Program, report: &mut Report, silenced: &[(usize,
         return;
     }
     let mut units = Vec::new();
-    let mut functions = HashMap::new();
-    let mut tops = Vec::new();
+    let mut layout = Layout::default();
     for (index, module) in program.modules.iter().enumerate() {
         for stmt in module.parsed.suite() {
             if let Stmt::FunctionDef(def) = stmt {
-                functions.insert((index, def.name.start()), units.len());
+                layout
+                    .functions
+                    .insert((index, def.name.start()), units.len());
                 units.push(Unit::new(index, Some(def)));
             }
         }
-        tops.push(units.len());
+        layout.tops.push(units.len());
         units.push(Unit::new(index, None));
     }
 
-    let unit_of = |index: usize, range: TextRange| {
-        let stmt = program.modules[index]
-            .parsed
-            .suite()
-            .iter()
-            .find(|stmt| stmt.range().contains_range(range));
-        match stmt {
-            Some(Stmt::FunctionDef(def)) => functions[&(index, def.name.start())],
-            _ => tops[index],
-        }
-    };
     for (index, module) in program.modules.iter().enumerate() {
         for range in report.ranges(module.model.file()) {
-            units[unit_of(index, range)].errors.push(range);
+            units[layout.unit(program, index, range)].errors.push(range);
         }
     }
     for &(index, range) in silenced {
-        units[unit_of(index, range)].failures.push(range);
+        units[layout.unit(program, index, range)]
+            .failures
+            .push(range);
     }
     for unit in &mut units {
         unit.errors
@@ -67,8 +58,8 @@ pub(crate) fn report(program: &Program, report: &mut Report, silenced: &[(usize,
             .sort_by_key(|range| (range.start(), range.end()));
     }
 
-    let owners = bindings::owners(program, &functions, &tops);
-    references::collect(program, &mut units, &functions, &owners);
+    let (owners, bindings) = bindings::owners(program, &layout);
+    references::collect(program, &mut units, &layout, &owners, &bindings);
     spread::fall_back(&mut units);
 
     for unit in &units {
@@ -92,6 +83,33 @@ pub(crate) fn report(program: &Program, report: &mut Report, silenced: &[(usize,
             ),
         };
         report.note(module.model.file(), anchor, cause, "fallback", message);
+    }
+}
+
+/// The unit of each top-level statement.
+#[derive(Default)]
+struct Layout {
+    /// Each top-level function's unit, by module and name start.
+    functions: HashMap<(usize, TextSize), usize>,
+    /// Each module's top-level unit.
+    tops: Vec<usize>,
+}
+
+impl Layout {
+    fn statement(&self, module: usize, stmt: &Stmt) -> usize {
+        match stmt {
+            Stmt::FunctionDef(def) => self.functions[&(module, def.name.start())],
+            _ => self.tops[module],
+        }
+    }
+
+    // The unit of the top-level statement holding `range`.
+    fn unit(&self, program: &Program, module: usize, range: TextRange) -> usize {
+        let suite = program.modules[module].parsed.suite();
+        suite
+            .iter()
+            .find(|stmt| stmt.range().contains_range(range))
+            .map_or(self.tops[module], |stmt| self.statement(module, stmt))
     }
 }
 

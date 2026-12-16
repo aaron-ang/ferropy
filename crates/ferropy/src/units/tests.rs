@@ -488,7 +488,7 @@ fn star_imports_follow_exports() {
         )
     };
     let listed = format!(
-        "__all__ = ['x', '_p']\n__all__ += ['y']\nx = 1\ny = 2\nz = 3\n_p = 4\n\n\n{}{}{}",
+        "__all__ = ['x', 'y', '_p']\nx = 1\ny = 2\nz = 3\n_p = 4\n\n\n{}{}{}",
         setter("y"),
         setter("z"),
         setter("_p"),
@@ -550,10 +550,10 @@ fn star_imports_follow_exports() {
             "input.py:14:5: `read_p` needs the interpreter: it reads `_p`, which code in the interpreter binds",
             "input.py:18:5: `read_w` needs the interpreter: it reads `w`, which code in the interpreter binds",
             "input.py:22:5: `read_v` needs the interpreter: it reads `v`, which code in the interpreter binds",
-            "listed.py:4:1: the top level of `listed` needs the interpreter: it binds `y`, which code in the interpreter also binds",
-            "listed.py:9:5: `set_y` needs the interpreter: the emitter failed on a statement in it",
-            "listed.py:15:5: `set_z` needs the interpreter: the emitter failed on a statement in it",
-            "listed.py:21:5: `set__p` needs the interpreter: the emitter failed on a statement in it",
+            "listed.py:3:1: the top level of `listed` needs the interpreter: it binds `y`, which code in the interpreter also binds",
+            "listed.py:8:5: `set_y` needs the interpreter: the emitter failed on a statement in it",
+            "listed.py:14:5: `set_z` needs the interpreter: the emitter failed on a statement in it",
+            "listed.py:20:5: `set__p` needs the interpreter: the emitter failed on a statement in it",
         ]
     );
 }

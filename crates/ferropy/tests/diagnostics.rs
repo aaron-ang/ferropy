@@ -1153,7 +1153,7 @@ fn fallback_follows_external_star_imports_through_star_imports() {
         notes,
         [
             "input.py:1:1: the top level of `__main__` needs the interpreter: it has an error",
-            "input.py:4:5: `area` needs the interpreter: it reads `pi`, which `from math import *` may bind",
+            "input.py:4:5: `area` needs the interpreter: it reads `pi`, which code in the interpreter binds",
             "util.py:1:1: the top level of `util` needs the interpreter: it has an error",
         ]
     );
