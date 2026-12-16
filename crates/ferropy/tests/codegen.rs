@@ -2977,6 +2977,24 @@ fn build_and_run_commands() {
     );
 }
 
+// `-o` into a missing directory fails before writing anything there.
+#[test]
+fn build_rejects_a_missing_output_directory() {
+    let dir = support::test_dir();
+    support::lock(&dir, "app");
+    fs::write(dir.join("app.py"), "print(42)\n").unwrap();
+    let output = ferropy(&dir, "build")
+        .args(["-o", "missing/app", "app.py"])
+        .output()
+        .unwrap();
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        !output.status.success() && error.contains("the directory missing does not exist"),
+        "{error}"
+    );
+    assert!(!dir.join("missing").exists());
+}
+
 // A package directory runs as its `__main__.py`, which imports the modules
 // beside it as `python app/` does, and its binary is named after the
 // directory.
