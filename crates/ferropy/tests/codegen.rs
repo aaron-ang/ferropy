@@ -869,10 +869,6 @@ fn rejects_unsupported_code_before_writing_output() {
         "default other than a literal constant is not supported yet",
     );
     reject(
-        "print(1, end='')\n",
-        "keyword argument is not supported yet",
-    );
-    reject(
         indoc! {"
             for i in range(0):
                 print(i)
@@ -889,7 +885,6 @@ fn rejects_unsupported_code_before_writing_output() {
         "},
         "`else` clause on a loop",
     );
-    reject("print('abc'[1:])\n", "slicing is not supported yet");
     // A module value is rejected even where it only receives a method call.
     reject(
         "__import__('math').floor(1.5)\n",
@@ -1661,13 +1656,11 @@ fn collection_errors() {
 
 #[test]
 fn rejects_unsupported_collections() {
-    reject("xs = [1]\nprint(xs[0:1])\n", "slicing");
     reject(
         "print([1] < [2])\n",
         "comparing `list[int]` with `list[int]` using `<`",
     );
     reject("for c in 'ab':\n    print(c)\n", "iterating over a `str`");
-    reject("s = {1}\nprint(s)\n", "set display is not supported yet");
     reject("xs = [1]\nxs.sort()\n", "method `sort` of `list[int]`");
     // `or` returns an operand, which only a `bool` can represent here.
     reject(
