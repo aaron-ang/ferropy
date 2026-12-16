@@ -215,7 +215,7 @@ fn deletions_bind() {
 
                 def forget() -> None:
                     global x
-                    del x
+                    del (x,)
                     print(1)
 
 
