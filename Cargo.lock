@@ -572,6 +572,7 @@ dependencies = [
  "ruff_db",
  "ruff_notebook",
  "ruff_python_ast",
+ "ruff_python_parser",
  "ruff_python_stdlib",
  "ruff_text_size",
  "ruzstd",
