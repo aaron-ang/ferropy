@@ -33,8 +33,7 @@ impl Emitter<'_, '_> {
                 if !rejected {
                     return Err(error);
                 }
-                self.shared.undeclared.insert((self.module, def.start()));
-                self.shared.silenced.push((self.module, def.name.range()));
+                self.shared.undeclared.push((self.module, def.name.range()));
             }
         }
         Ok(())

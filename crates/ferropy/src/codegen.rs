@@ -288,12 +288,9 @@ struct Shared {
     retry: bool,
     // Each module's ranges that ty or the strict gate rejected.
     gated: Vec<Vec<TextRange>>,
-    // Functions that did not declare in a rejected program, by module and
-    // start.
-    undeclared: HashSet<(usize, TextSize)>,
-    // Statements and signatures in a rejected program that the emitter
-    // failed on without a rejection, so their units fall back.
-    silenced: Vec<(usize, TextRange)>,
+    // The names of functions that did not declare in a rejected program,
+    // by module. Their bodies are only checked.
+    undeclared: Vec<(usize, TextRange)>,
     kind: Crate,
 }
 
@@ -322,6 +319,7 @@ struct Emission {
 struct Emitted {
     items: TokenStream,
     rejected: Vec<Unsupported>,
+    silenced: Vec<TextRange>,
 }
 
 fn pretty(code: TokenStream) -> Result<String> {
@@ -342,8 +340,7 @@ fn emit(
         slots: HashMap::new(),
         retry: false,
         gated,
-        undeclared: HashSet::new(),
-        silenced: Vec::new(),
+        undeclared: Vec::new(),
         kind,
     };
     // Constant sites must differ between modules, so each module numbers
@@ -369,10 +366,8 @@ fn emit(
     // demoting a constant to module state, so emit every module again until
     // neither happens. Each pass widens a global up a finite lattice or
     // demotes one of finitely many constants.
-    let declared = shared.silenced.len();
     let emitted = loop {
         shared.retry = false;
-        shared.silenced.truncate(declared);
         let mut emitted = Vec::new();
         for (index, &base) in sites.iter().enumerate() {
             emitted.push(emit_module(program, index, &mut shared, base)?);
@@ -382,9 +377,11 @@ fn emit(
         }
     };
     let mut rejected = Vec::new();
+    let mut silenced = shared.undeclared.clone();
     let mut bodies = Vec::new();
     for (index, module) in emitted.into_iter().enumerate() {
         rejected.extend(module.rejected.into_iter().map(|r| (index, r)));
+        silenced.extend(module.silenced.into_iter().map(|range| (index, range)));
         let constants = finals::declare_constants(&shared, index);
         let globals = declare_globals(&shared, index);
         let items = module.items;
@@ -437,7 +434,7 @@ fn emit(
     Ok(Emission {
         code,
         rejected,
-        silenced: shared.silenced,
+        silenced,
     })
 }
 
@@ -454,7 +451,7 @@ fn emit_module(program: &Program, index: usize, shared: &mut Shared, base: u32) 
     let mut items = TokenStream::new();
     for &stmt in &suite {
         if let Stmt::FunctionDef(def) = stmt {
-            if emitter.shared.undeclared.contains(&(index, def.start())) {
+            if emitter.shared.undeclared.contains(&(index, def.name.range())) {
                 emitter.scope(|scope| scope.check_body(def))?;
             } else {
                 items.extend(emitter.scope(|scope| scope.function(def))?);
@@ -531,6 +528,7 @@ fn emit_module(program: &Program, index: usize, shared: &mut Shared, base: u32) 
     Ok(Emitted {
         items,
         rejected: emitter.rejected,
+        silenced: emitter.silenced,
     })
 }
 
@@ -643,6 +641,9 @@ struct Emitter<'a, 'db> {
     folding: bool,
     // Statements rejected so far, in the order the emitter reached them.
     rejected: Vec<Unsupported>,
+    // Statements in a rejected program that the emitter failed on without a
+    // rejection, so their units fall back.
+    silenced: Vec<TextRange>,
     // Names that rejected statements assign, until another assignment
     // binds them. Reads of them take ty's type and emit a placeholder.
     poisoned: HashSet<String>,
@@ -680,6 +681,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             loop_depth: 0,
             folding: false,
             rejected: Vec::new(),
+            silenced: Vec::new(),
             poisoned: HashSet::new(),
             early: HashSet::new(),
             early_modules: HashMap::new(),
