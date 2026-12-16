@@ -78,7 +78,10 @@ fn check_rejected(files: &Files, python: &str) -> Output {
     let dir = support::tempdir();
     let output = check(dir.path(), files, python);
     let error = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "{files:?}");
+    assert!(
+        !output.status.success() && output.stdout.is_empty(),
+        "{files:?}\n{error}"
+    );
     assert!(
         !dir.path().join(".ferropy").exists(),
         "a rejected program wrote files: {error}"
@@ -459,26 +462,13 @@ fn compare_outputs(snapshot: &str, files: &Files, outputs: &[(&str, &str)]) {
 fn reject_program(files: &Files) -> String {
     let output = check_rejected(files, PYTHONS[0]);
     let error = String::from_utf8(output.stderr).unwrap();
-    assert!(
-        !output.status.success() && output.stdout.is_empty(),
-        "{files:?}\n{error}"
-    );
     assert!(!error.contains("internal error"), "{error}");
-    // Keep the errors. tests/diagnostics.rs covers the fallback notes.
-    error
-        .lines()
-        .filter(|line| !line.contains(" info[fallback] "))
-        .flat_map(|line| [line, "\n"])
-        .collect()
+    // tests/diagnostics.rs covers the fallback notes.
+    support::errors(&error)
 }
 
 fn reject(source: &str, reason: &str) {
     let output = check_rejected(&[("input.py", source)], PYTHONS[0]);
-    assert!(
-        !output.status.success() && output.stdout.is_empty(),
-        "{source}"
-    );
-
     let error = String::from_utf8(output.stderr).unwrap();
     // Every rejection fails in validation, never as an emitter failure.
     assert!(!error.contains("internal error"), "{error}");
@@ -1426,10 +1416,7 @@ fn rejects_unsupported_python_versions() {
     for version in ["3.10", "3.16"] {
         let output = check_rejected(&[("input.py", "print(1)\n")], version);
         let error = String::from_utf8(output.stderr).unwrap();
-        assert!(
-            !output.status.success() && error.contains("unsupported"),
-            "{error}"
-        );
+        assert!(error.contains("unsupported"), "{error}");
     }
 }
 

@@ -54,6 +54,15 @@ pub fn test_dir() -> PathBuf {
     dir
 }
 
+// The lines of a report other than its fallback notes.
+pub fn errors(report: &str) -> String {
+    report
+        .lines()
+        .filter(|line| !line.contains(" info[fallback] "))
+        .flat_map(|line| [line, "\n"])
+        .collect()
+}
+
 // Resolve the runtime's dependencies for the program `name` built in `dir`
 // to the versions in the workspace lockfile, as the runtime's own tests do.
 pub fn lock(dir: &Path, name: &str) {
