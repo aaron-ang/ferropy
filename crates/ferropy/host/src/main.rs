@@ -354,7 +354,5 @@ fn interrupted() -> ExitCode {
 // CPython on Windows exits with the console's Ctrl-C status.
 #[cfg(not(unix))]
 fn interrupted() -> ExitCode {
-    use std::process;
-
     process::exit(0xC000_013A_u32.cast_signed())
 }
