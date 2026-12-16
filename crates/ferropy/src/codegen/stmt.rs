@@ -88,8 +88,7 @@ impl Emitter<'_, '_> {
         let mut stores = Stores(Vec::new());
         stores.visit_stmt(stmt);
         for name in stores.0 {
-            self.bound.insert(name.to_owned());
-            self.poisoned.insert(name.to_owned());
+            self.poison(name);
         }
         Ok(())
     }
