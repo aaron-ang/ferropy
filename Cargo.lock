@@ -597,6 +597,7 @@ dependencies = [
 name = "ferropy-cpython"
 version = "0.1.0"
 dependencies = [
+ "codspeed-divan-compat",
  "ferropy-runtime",
  "pyo3",
  "pyo3-build-config",
