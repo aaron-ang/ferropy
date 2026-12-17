@@ -3,7 +3,8 @@
 //! development checkout.
 
 use std::{
-    fs, io,
+    fs::{self, File},
+    io,
     path::{Path, PathBuf},
 };
 
@@ -49,27 +50,36 @@ impl Embedded {
             env!("CARGO_PKG_VERSION"),
             self.hash()
         );
-        let dir = parent.join(&name);
+        let dir = parent.join(name);
         if self.complete(&dir) {
             return Ok(dir);
         }
-        // Tools that prune target directories, such as CI caches, can leave
-        // a copy with files missing, so an incomplete copy is replaced.
-        fs::remove_dir_all(&dir).ok();
-        let written = TempDir::new_in(parent).and_then(|temporary| {
-            self.write(temporary.path())?;
-            fs::rename(temporary.path(), &dir)?;
-            let _ = temporary.keep();
-            Ok(())
-        });
-        // Another build may have renamed its copy into place first.
-        if self.complete(&dir) {
-            return Ok(dir);
-        }
-        written.with_context(|| {
+        self.install_missing(parent, &dir).with_context(|| {
             format!("cannot write the {} crate to {}", self.name, dir.display())
         })?;
         Ok(dir)
+    }
+
+    fn install_missing(&self, parent: &Path, dir: &Path) -> io::Result<()> {
+        // The copy may have appeared since the cache miss. Check again
+        // under a lock outside the directory we might remove.
+        let lock = File::create(dir.with_added_extension("lock"))?;
+        lock.lock()?;
+        if self.complete(dir) {
+            return Ok(());
+        }
+        // Tools that prune target directories, such as CI caches, can leave
+        // a copy with files missing, so an incomplete copy is replaced.
+        if let Err(error) = fs::remove_dir_all(dir)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            return Err(error);
+        }
+        let temporary = TempDir::new_in(parent)?;
+        self.write(temporary.path())?;
+        fs::rename(temporary.path(), dir)?;
+        let _ = temporary.keep();
+        Ok(())
     }
 
     fn complete(&self, dir: &Path) -> bool {
@@ -103,11 +113,4 @@ impl Embedded {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::RUNTIME;
-
-    #[test]
-    fn the_runtime_includes_its_library_root() {
-        assert!(RUNTIME.files.iter().any(|(path, _)| *path == "src/lib.rs"));
-    }
-}
+mod tests;
