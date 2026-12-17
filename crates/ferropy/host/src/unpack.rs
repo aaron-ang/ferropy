@@ -35,7 +35,7 @@ const DELIMITER: char = if cfg!(windows) { ';' } else { ':' };
 ///
 /// Returns a message if the binary holds no archive, the cache's path holds
 /// the list separator of `CPython`'s home or the archive cannot be unpacked.
-pub(crate) fn dir() -> Result<PathBuf, String> {
+pub(crate) fn dir(cache: &Path) -> Result<PathBuf, String> {
     let section = libsui::find_section(SECTION)
         .ok()
         .flatten()
@@ -44,7 +44,6 @@ pub(crate) fn dir() -> Result<PathBuf, String> {
         .split_at_checked(HASH)
         .filter(|(hash, _)| hash.iter().all(u8::is_ascii_hexdigit))
         .ok_or("the binary's program is damaged")?;
-    let cache = cache()?;
     // CPython splits its home at the separator, as `PYTHONHOME` does, and no
     // escape keeps a path that holds one whole.
     if cache.to_string_lossy().contains(DELIMITER) {
@@ -65,7 +64,12 @@ pub(crate) fn dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn cache() -> Result<PathBuf, String> {
+/// Resolve the cache directory before the program starts.
+///
+/// # Errors
+///
+/// Returns a message if the configured path or user cache cannot be resolved.
+pub(crate) fn cache() -> Result<PathBuf, String> {
     if let Some(dir) = env::var_os("FERROPY_CACHE_DIR").filter(|dir| !dir.is_empty()) {
         return path::absolute(dir)
             .map_err(|error| format!("cannot resolve FERROPY_CACHE_DIR: {error}"));
