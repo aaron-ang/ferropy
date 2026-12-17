@@ -20,16 +20,18 @@ use std::{
     fs::{self, File},
     io,
     path::{Path, PathBuf},
+    process::Command,
     str,
     time::SystemTime,
 };
 
 use anyhow::{Context, Result, bail};
+use ruff_python_ast::PythonVersion;
 use serde_json::Value;
 
 use self::distribution::Python;
 use super::{Profile, cargo, embedded, package};
-use crate::codegen::Sources;
+use crate::{codegen::Sources, third_party::Target};
 
 /// Write the program `sources` describes to `output`, as a copy of the host
 /// for its release with its archive in a section.
@@ -57,6 +59,51 @@ pub(super) fn build(sources: &Sources, target: &Path, output: &Path) -> Result<V
     })
     .with_context(|| format!("cannot write {}", output.display()))?;
     Ok(libraries.into_iter().map(|library| library.path).collect())
+}
+
+/// Describe the interpreter that runs programs on Python `version`, as its
+/// own `importlib` and `sysconfig` report, downloading its build first if
+/// needed. Its `PYTHON.json` can list other extension suffixes than the
+/// interpreter tries.
+///
+/// # Errors
+///
+/// Returns an error if the build cannot be fetched or its interpreter
+/// cannot run.
+pub(super) fn target(version: PythonVersion) -> Result<Target> {
+    let python = distribution::fetch(version)?;
+    let metadata: Value =
+        serde_json::from_str(&fs::read_to_string(python.dir.join("PYTHON.json"))?)
+            .context("cannot read PYTHON.json")?;
+    let executable = python.dir.join(
+        metadata["python_exe"]
+            .as_str()
+            .context("PYTHON.json names no interpreter")?,
+    );
+    let output = Command::new(&executable)
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            "import importlib.machinery, json, sysconfig\n\
+             print(json.dumps([importlib.machinery.EXTENSION_SUFFIXES,\n\
+             sysconfig.get_config_var('Py_GIL_DISABLED') == 1]))",
+        ])
+        .output()
+        .with_context(|| format!("cannot run {}", executable.display()))?;
+    if !output.status.success() {
+        bail!(
+            "{} failed: {}",
+            executable.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let (suffixes, free_threaded): (Vec<String>, bool) = serde_json::from_slice(&output.stdout)
+        .with_context(|| format!("cannot read what {} reports", executable.display()))?;
+    Ok(Target {
+        suffixes,
+        free_threaded,
+    })
 }
 
 // Return the host for `python`. Each CPython build has its own target
