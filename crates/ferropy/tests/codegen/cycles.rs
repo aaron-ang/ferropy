@@ -2,8 +2,8 @@
 
 use indoc::indoc;
 
-use super::{Program, compare_program_message, execute_program, reject_program, translation};
-use crate::support::RELEASES;
+use super::differential::{compare_program_message, execute_program, reject_program, translation};
+use crate::support::{Program, RELEASES};
 
 #[test]
 fn function_import_cycles_initialize_once() {
