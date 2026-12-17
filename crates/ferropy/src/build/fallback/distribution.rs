@@ -7,7 +7,6 @@
 mod platform;
 
 use std::{
-    fmt::Write as _,
     fs::{self, File},
     io::{self, BufReader, Read as _},
     path::{Path, PathBuf},
@@ -124,13 +123,7 @@ fn verify(archive: &Path, expected: &str) -> Result<()> {
         }
         hasher.update(&buffer[..read]);
     }
-    let actual = hasher
-        .finalize()
-        .iter()
-        .fold(String::new(), |mut hex, byte| {
-            let _ = write!(hex, "{byte:02x}");
-            hex
-        });
+    let actual = hex::encode(hasher.finalize());
     if actual != expected {
         let removed = match fs::remove_file(archive) {
             Ok(()) => "it was deleted".to_owned(),
