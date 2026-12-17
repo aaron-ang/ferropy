@@ -40,15 +40,15 @@ print(first(3), first(-3), n, second(-1), third(-1))
 
 ```rust
 use ferropy_runtime::{self as rt, PyInt, PyNumber};
-fn f0(v0: PyNumber) -> rt::Result<PyNumber> {
-    if v0 > PyNumber::from(PyInt::from(0i64)) {
+fn f0(v0: PyInt) -> rt::Result<PyNumber> {
+    if v0 > PyInt::from(0i64) {
         return Ok(PyNumber::from(PyInt::from(1i64)));
     } else {
         return Ok(PyNumber::from(PyInt::from(2i64)));
     }
 }
-fn f1(v0: PyNumber) -> rt::Result<PyNumber> {
-    if v0 > PyNumber::from(PyInt::from(0i64)) {
+fn f1(v0: PyInt) -> rt::Result<PyNumber> {
+    if v0 > PyInt::from(0i64) {
         return Ok(PyNumber::from(PyInt::from(1i64)));
     } else if true {
         return Ok(PyNumber::from(PyInt::from(2i64)));
@@ -56,9 +56,9 @@ fn f1(v0: PyNumber) -> rt::Result<PyNumber> {
         unreachable!();
     }
 }
-fn f2(v0: PyNumber) -> rt::Result<PyNumber> {
+fn f2(v0: PyInt) -> rt::Result<PyNumber> {
     let mut v1: PyInt;
-    if v0 > PyNumber::from(PyInt::from(0i64)) {
+    if v0 > PyInt::from(0i64) {
         v1 = PyInt::from(1i64);
     } else if true {
         v1 = PyInt::from(2i64);
@@ -78,10 +78,10 @@ fn run() -> rt::Result<()> {
     }
     if false {}
     {
-        let p0 = f0(PyNumber::from(PyInt::from(3i64)))?;
-        let p1 = f0(PyNumber::from(PyInt::from(-3i64)))?;
-        let p3 = f1(PyNumber::from(PyInt::from(-1i64)))?;
-        let p4 = f2(PyNumber::from(PyInt::from(-1i64)))?;
+        let p0 = f0(PyInt::from(3i64))?;
+        let p1 = f0(PyInt::from(-3i64))?;
+        let p3 = f1(PyInt::from(-1i64))?;
+        let p4 = f2(PyInt::from(-1i64))?;
         rt::println!(
             "{} {} {} {} {}",
             p0.to_str()?,

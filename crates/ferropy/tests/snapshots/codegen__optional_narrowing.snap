@@ -50,11 +50,11 @@ print(n)
 ```rust
 use ferropy_runtime::{self as rt, Op, PyDict, PyInt, PyList, PyNumber, Value};
 const PYTHON: rt::Python = rt::Python::V3_12;
-fn f0(v0: PyList, v1: PyNumber) -> rt::Result<Option<PyNumber>> {
+fn f0(v0: PyList, v1: PyInt) -> rt::Result<Option<PyNumber>> {
     let mut v2: PyInt;
     for item in rt::range(PyInt::from(0), v0.length(), 1) {
         v2 = item;
-        if v0.get(&v2)?.number()? == v1 {
+        if v0.get(&v2)?.number()? == PyNumber::from(v1.clone()) {
             return Ok(Some(PyNumber::from(v2.clone())));
         }
     }
@@ -82,12 +82,12 @@ fn run() -> rt::Result<()> {
                 Value::from(PyInt::from(6i64)),
             ],
         ),
-        PyNumber::from(PyInt::from(5i64)),
+        PyInt::from(5i64),
     )?;
     {
         let p1 = f0(
             PyList::new(vec![Value::from(PyInt::from(1i64))]),
-            PyNumber::from(PyInt::from(9i64)),
+            PyInt::from(9i64),
         )?;
         let p2 = f1(PyList::new(vec![]))?;
         let p3 = f1(PyList::new(vec![Value::from(String::from("a"))]))?;
@@ -112,10 +112,7 @@ fn run() -> rt::Result<()> {
     if Value::from(v0.clone()).truth() {
         rt::println!("{} {}", String::from("truthy"), v0.clone().unwrap().to_str()?);
     }
-    v1 = f0(
-        PyList::new(vec![Value::from(PyInt::from(0i64))]),
-        PyNumber::from(PyInt::from(0i64)),
-    )?;
+    v1 = f0(PyList::new(vec![Value::from(PyInt::from(0i64))]), PyInt::from(0i64))?;
     if !Value::from(v1.clone()).truth() {
         {
             let p2 = v1.is_none();

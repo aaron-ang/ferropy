@@ -16,28 +16,18 @@ print(result)
 ```rust
 use ferropy_runtime::{self as rt, Op, PyInt, PyNumber};
 const PYTHON: rt::Python = rt::Python::V3_12;
-fn f0(v0: PyNumber) -> rt::Result<PyNumber> {
-    if (v0 == PyNumber::from(PyInt::from(0i64)))
-        || (v0 == PyNumber::from(PyInt::from(1i64)))
-    {
+fn f0(v0: PyInt) -> rt::Result<PyNumber> {
+    if (v0 == PyInt::from(0i64)) || (v0 == PyInt::from(1i64)) {
         return Ok(PyNumber::from(PyInt::from(1i64)));
     }
     return Ok(
-        f0(v0.clone().binary(Op::Sub, PyNumber::from(PyInt::from(1i64)), PYTHON)?)?
-            .binary(
-                Op::Add,
-                f0(
-                    v0
-                        .clone()
-                        .binary(Op::Sub, PyNumber::from(PyInt::from(2i64)), PYTHON)?,
-                )?,
-                PYTHON,
-            )?,
+        f0((v0.clone() - PyInt::from(1i64)))?
+            .binary(Op::Add, f0((v0.clone() - PyInt::from(2i64)))?, PYTHON)?,
     );
 }
 fn run() -> rt::Result<()> {
     let v0: PyNumber;
-    v0 = f0(PyNumber::from(PyInt::from(10i64)))?;
+    v0 = f0(PyInt::from(10i64))?;
     rt::println!("{}", v0.to_str()?);
     Ok(())
 }

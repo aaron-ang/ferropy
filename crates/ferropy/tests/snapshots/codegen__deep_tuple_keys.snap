@@ -20,9 +20,9 @@ print(nest(500, ((1,), 2)) in f, nest(500, ((1, 2),)) in f)
 
 ```rust
 use ferropy_runtime::{self as rt, PyDict, PyInt, PyNumber, PyTuple, Value};
-fn f0(v0: PyNumber, mut v1: PyTuple) -> rt::Result<PyTuple> {
+fn f0(v0: PyInt, mut v1: PyTuple) -> rt::Result<PyTuple> {
     let mut v2: PyInt;
-    for item in rt::range(PyInt::from(0), v0.clone().integer()?, 1) {
+    for item in rt::range(PyInt::from(0), v0.clone(), 1) {
         v2 = item;
         v1 = PyTuple::new(vec![Value::from(v1.clone())]);
     }
@@ -33,7 +33,7 @@ fn run() -> rt::Result<()> {
     let v1: PyDict;
     let v2: PyDict;
     let v3: PyDict;
-    v0 = f0(PyNumber::from(PyInt::from(10000i64)), PyTuple::new(vec![]))?;
+    v0 = f0(PyInt::from(10000i64), PyTuple::new(vec![]))?;
     v1 = PyDict::from_pairs(
         vec![(Value::from(v0.clone()), Value::from(PyInt::from(1i64)))],
     )?;
@@ -46,33 +46,19 @@ fn run() -> rt::Result<()> {
     v2 = PyDict::from_pairs(
         vec![
             (
-                Value::from(
-                    f0(PyNumber::from(PyInt::from(500i64)), PyTuple::new(vec![]))?,
-                ),
+                Value::from(f0(PyInt::from(500i64), PyTuple::new(vec![]))?),
                 Value::from(PyInt::from(2i64)),
             ),
         ],
     )?;
     {
         let p0 = v2
-            .contains(
-                &Value::from(
-                    f0(PyNumber::from(PyInt::from(500i64)), PyTuple::new(vec![]))?,
-                ),
-            )?;
+            .contains(&Value::from(f0(PyInt::from(500i64), PyTuple::new(vec![]))?))?;
         let p1 = v2
-            .get(
-                Value::from(
-                    f0(PyNumber::from(PyInt::from(500i64)), PyTuple::new(vec![]))?,
-                ),
-            )?
+            .get(Value::from(f0(PyInt::from(500i64), PyTuple::new(vec![]))?))?
             .number()?;
         let p2 = v2
-            .contains(
-                &Value::from(
-                    f0(PyNumber::from(PyInt::from(499i64)), PyTuple::new(vec![]))?,
-                ),
-            )?;
+            .contains(&Value::from(f0(PyInt::from(499i64), PyTuple::new(vec![]))?))?;
         rt::println!("{} {} {}", PyNumber::from(p0), p1.to_str()?, PyNumber::from(p2));
     }
     v3 = PyDict::from_pairs(
@@ -80,7 +66,7 @@ fn run() -> rt::Result<()> {
             (
                 Value::from(
                     f0(
-                        PyNumber::from(PyInt::from(500i64)),
+                        PyInt::from(500i64),
                         PyTuple::new(
                             vec![
                                 Value::from(
@@ -100,7 +86,7 @@ fn run() -> rt::Result<()> {
             .contains(
                 &Value::from(
                     f0(
-                        PyNumber::from(PyInt::from(500i64)),
+                        PyInt::from(500i64),
                         PyTuple::new(
                             vec![
                                 Value::from(
@@ -116,7 +102,7 @@ fn run() -> rt::Result<()> {
             .contains(
                 &Value::from(
                     f0(
-                        PyNumber::from(PyInt::from(500i64)),
+                        PyInt::from(500i64),
                         PyTuple::new(
                             vec![
                                 Value::from(

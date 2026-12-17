@@ -17,7 +17,7 @@ use ruff_db::source;
 use ruff_python_ast::{Stmt, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextRange};
 
-use super::Signature;
+use super::{Signature, functions};
 use crate::analysis;
 use crate::db::TranspilerDb;
 use crate::program::Program;
@@ -38,7 +38,7 @@ pub(super) fn root(
             continue;
         };
         let name = def.name.as_str();
-        if name.starts_with('_') || analysis::unreachable(&module.model, stmt.range()) {
+        if !exported(name) || analysis::unreachable(&module.model, stmt.range()) {
             continue;
         }
         let (Some(signature), Some(id)) = (signatures.get(name), rust_name(name)) else {
@@ -65,6 +65,11 @@ pub(super) fn root(
     }
 }
 
+/// Whether the root exports a function of the entry module.
+pub(super) fn exported(name: &str) -> bool {
+    !name.starts_with('_')
+}
+
 /// The definition's header, from `def` to the end of its return annotation.
 fn header(def: &StmtFunctionDef) -> Range<usize> {
     let end = def
@@ -83,9 +88,33 @@ fn wrapper(def: &StmtFunctionDef, id: &Ident, signature: &Signature, header: &st
         .iter_non_variadic_params()
         .map(|param| parameter(param.name().as_str(), &mut taken))
         .collect();
-    let types = signature.params.iter().map(qualified);
+    let wide = signature
+        .params
+        .iter()
+        .map(|&ty| functions::boundary(ty))
+        .collect::<Vec<_>>();
+    let types = wide.iter().map(qualified);
     let returns = qualified(&signature.returns);
-    let inner = &signature.id;
+    let inner = signature.id();
+    // Only `int` parameters narrow, to `PyInt`. An argument that is not an
+    // exact `int` goes to the copy that takes every number.
+    let narrowed = params
+        .iter()
+        .zip(signature.params.iter().zip(&wide))
+        .filter(|(_, (narrow, wide))| narrow != wide)
+        .map(|(param, _)| param)
+        .collect::<Vec<_>>();
+    let call = if narrowed.is_empty() {
+        quote!(m0::#inner(#(#params),*))
+    } else {
+        let outer = functions::wide_id(signature);
+        quote! {
+            match (#(#narrowed,)*) {
+                (#(rt::PyNumber::Int(#narrowed),)*) => m0::#inner(#(#params),*),
+                (#(#narrowed,)*) => m0::#outer(#(#params),*),
+            }
+        }
+    };
     quote! {
         #[doc = #doc]
         ///
@@ -98,7 +127,7 @@ fn wrapper(def: &StmtFunctionDef, id: &Ident, signature: &Signature, header: &st
         /// first call, raised.
         pub fn #id(#(#params: #types),*) -> rt::Result<#returns> {
             m0::enter()?;
-            m0::#inner(#(#params),*)
+            #call
         }
     }
 }

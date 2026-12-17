@@ -342,16 +342,9 @@ impl Emitter<'_, '_> {
             ));
         }
         let signature = found.and_then(|(source, def)| {
-            let signature = self.shared.signatures[source].get(def.name.as_str())?;
-            let id = if source == self.module {
-                signature.id.clone()
-            } else {
-                signature.path(source)
-            };
-            Some(Signature {
-                id,
-                ..signature.clone()
-            })
+            self.shared.signatures[source]
+                .get(def.name.as_str())
+                .cloned()
         });
         let Some(signature) = signature else {
             if found.is_some() {

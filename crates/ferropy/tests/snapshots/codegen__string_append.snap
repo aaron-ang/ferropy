@@ -27,16 +27,16 @@ print(greet())
 ```
 
 ```rust
-use ferropy_runtime::{self as rt, PyInt, PyNumber};
+use ferropy_runtime::{self as rt, PyInt};
 thread_local! {
     /// GREETING
     static G0: rt::Global<String> = const { rt::Global::new() };
 }
-fn f0(v0: PyNumber) -> rt::Result<String> {
+fn f0(v0: PyInt) -> rt::Result<String> {
     let mut v1: String;
     let mut v2: PyInt;
     v1 = String::from("");
-    for item in rt::range(PyInt::from(0), v0.clone().integer()?, 1) {
+    for item in rt::range(PyInt::from(0), v0.clone(), 1) {
         v2 = item;
         v1.push_str("é,");
         v1.push_str("x");
@@ -61,7 +61,7 @@ fn run() -> rt::Result<()> {
     v0.push_str("b");
     v0.push_str(&v1);
     {
-        let p0 = f0(PyNumber::from(PyInt::from(2i64)))?;
+        let p0 = f0(PyInt::from(2i64))?;
         let p1 = f1(String::from("ab"))?;
         rt::println!("{} {} {} {}", p0, p1, v0, v1);
     }

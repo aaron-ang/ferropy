@@ -29,6 +29,7 @@ use ruff_python_stdlib::identifiers;
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::{HasType, SemanticModel};
 
+use self::expr::Typed;
 use self::scope::Local;
 use crate::db::TranspilerDb;
 use crate::diagnostics::{self, OutputFormat, Report};
@@ -283,8 +284,8 @@ struct Shared {
     // Module-level names kept as module state, with their slot and storage.
     globals: HashMap<(usize, String), (usize, RustType)>,
     slots: HashMap<usize, usize>,
-    // Whether a global's storage widened, which changes code already emitted
-    // for other modules.
+    // Whether a global's storage or a parameter widened, which changes code
+    // already emitted for other modules.
     retry: bool,
     // Each module's ranges that ty or the strict gate rejected.
     gated: Vec<Vec<TextRange>>,
@@ -356,10 +357,11 @@ fn emit(
         let functions = emitter.functions;
         shared.signatures.push(functions);
     }
-    // Widening a global changes how other modules read it, and so does
-    // demoting a constant to module state, so emit every module again until
-    // neither happens. Each pass widens a global up a finite lattice or
-    // demotes one of finitely many constants.
+    // Widening a global or a parameter, or demoting a constant to module
+    // state, changes code emitted for other modules, so emit every module
+    // again until none happens. Each pass widens a global up a finite
+    // lattice, widens one of finitely many parameters once, or demotes one of
+    // finitely many constants.
     let emitted = loop {
         shared.retry = false;
         let mut emitted = Vec::new();
@@ -453,6 +455,9 @@ fn emit_module(program: &Program, index: usize, shared: &mut Shared, base: u32) 
                 emitter.scope(|scope| scope.check_body(def))?;
             } else {
                 items.extend(emitter.scope(|scope| scope.function(def))?);
+                if library && library::exported(def.name.as_str()) {
+                    items.extend(emitter.scope(|scope| scope.wide_function(def))?);
+                }
             }
         }
     }
@@ -601,19 +606,30 @@ fn identifiers(code: &TokenStream) -> HashSet<String> {
 
 #[derive(Clone)]
 struct Signature {
-    // The function's path from the module that calls it.
-    id: TokenStream,
+    // The defining module, and the function's Python name there.
+    module: usize,
+    name: String,
+    // The function's Rust name is `f{index}`.
+    index: usize,
     params: Vec<RustType>,
-    defaults: Vec<Option<TokenStream>>,
+    defaults: Vec<Option<Typed>>,
     returns: RustType,
 }
 
 impl Signature {
-    // The function's path from another module, given the module defining it.
-    fn path(&self, source: usize) -> TokenStream {
-        let module = format_ident!("m{source}");
-        let id = &self.id;
-        quote!(crate::#module::#id)
+    fn id(&self) -> Ident {
+        format_ident!("f{}", self.index)
+    }
+
+    // The function's path from module `from`.
+    fn path(&self, from: usize) -> TokenStream {
+        let id = self.id();
+        if from == self.module {
+            quote!(#id)
+        } else {
+            let module = format_ident!("m{}", self.module);
+            quote!(crate::#module::#id)
+        }
     }
 }
 
@@ -627,6 +643,9 @@ struct Emitter<'a, 'db> {
     site: u32,
     functions: HashMap<String, Signature>,
     returns: Option<RustType>,
+    // The function whose signature the scope's parameters follow, while
+    // they can still widen.
+    function: Option<String>,
     locals: HashMap<String, Local>,
     widened: HashMap<String, RustType>,
     retry: bool,
@@ -671,6 +690,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             site,
             functions,
             returns: None,
+            function: None,
             locals: HashMap::new(),
             widened: HashMap::new(),
             retry: false,
