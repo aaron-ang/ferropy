@@ -249,6 +249,7 @@ per_release!(
     runs_like_cpython,
     imports_like_cpython,
     imports_an_entry_by_any_name,
+    exports_the_c_api,
     exits_like_cpython,
     raises_like_cpython,
     threads_like_cpython,
@@ -309,6 +310,28 @@ fn imports_like_cpython(python: &str) {
         &native,
         &cpython(python, &dir, program.entry(), &[]),
     );
+}
+
+// A call into the C API through `ctypes.pythonapi`, which looks the function
+// up among the symbols that the executable exports, as extension modules do.
+fn exports_the_c_api(python: &str) {
+    let dir = support::test_dir();
+    let c_api: &[(&str, &str)] = &[(
+        "c_api.py",
+        indoc! {"
+            import ctypes
+
+            def untyped(x):
+                return x
+
+            new = ctypes.pythonapi.PyLong_FromLong
+            new.argtypes = [ctypes.c_long]
+            new.restype = ctypes.py_object
+            print(untyped(new(41)) + 1)
+        "},
+    )];
+    let native = run(&mut native(&build(&dir, c_api, python)));
+    assert_same(python, &native, &cpython(python, &dir, c_api[0].0, &[]));
 }
 
 // No import statement can name `my-app`, but `importlib` still finds it.
