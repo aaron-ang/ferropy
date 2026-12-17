@@ -12,7 +12,7 @@ print(f"{items!r:{grow(items)}}|{items!s:{grow(items)}>12}|")
 
 ```rust
 use ferropy_runtime::{self as rt, PyInt, PyList, Value};
-const PYTHON: rt::Python = rt::Python::V3_11;
+const PYTHON: rt::Python = rt::Python::V3_12;
 fn f0(v0: PyList) -> rt::Result<String> {
     v0.append(Value::from(v0.length()));
     return Ok(String::from(""));

@@ -2,9 +2,8 @@
 
 use indoc::indoc;
 
-use super::{
-    PYTHONS, Program, compare_program, compare_program_message, execute_program, reject_program,
-};
+use super::{Program, compare_program, compare_program_message, execute_program, reject_program};
+use crate::support::RELEASES;
 
 #[test]
 fn function_import_cycles_initialize_once() {
@@ -122,7 +121,7 @@ fn function_import_cycles_in_packages() {
 
 fn compare_partial_error(program: impl Into<Program>) {
     let files = program.into();
-    for version in PYTHONS {
+    for version in RELEASES {
         let (_, python, native) = execute_program(&files, version);
         assert!(
             !python.status.success() && !native.status.success(),
@@ -202,7 +201,7 @@ fn callback_sees_only_the_names_bound_so_far() {
         callback,
     ];
     let files = Program::from(files);
-    for version in PYTHONS {
+    for version in RELEASES {
         let (_, python, native) = execute_program(&files, version);
         assert!(python.status.success(), "{python:?}");
         assert!(native.status.success(), "{native:?}");

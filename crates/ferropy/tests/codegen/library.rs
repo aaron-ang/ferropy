@@ -4,7 +4,8 @@ use std::{fs, path::Path, process::Command};
 
 use indoc::indoc;
 
-use super::{PYTHONS, cpython, runtime_args, support};
+use super::{cpython, runtime_args, support};
+use crate::support::{RELEASES, SNAPSHOT_RELEASE};
 
 // The module's code raises on its first import, so the next import runs it
 // again, and `state`, which imported cleanly, keeps its list.
@@ -147,7 +148,7 @@ fn call_library(dir: &Path, rust: &str) -> String {
 #[test]
 fn library_calls_match_importing_the_module() {
     let mut snapshot = None;
-    for version in PYTHONS {
+    for version in RELEASES {
         let dir = support::test_dir();
         let rust = emit_library(&dir, version);
         fs::write(dir.join("caller.py"), PYTHON_CALLER).unwrap();
@@ -155,7 +156,9 @@ fn library_calls_match_importing_the_module() {
         assert!(python.status.success(), "{python:?}");
         let python = String::from_utf8(python.stdout).unwrap();
         assert_eq!(call_library(&dir, &rust), python, "{version}");
-        snapshot.get_or_insert(rust);
+        if version == SNAPSHOT_RELEASE {
+            snapshot = Some(rust);
+        }
     }
     insta::assert_snapshot!("library", snapshot.unwrap());
 }

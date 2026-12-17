@@ -19,7 +19,8 @@ use std::{
     time::Duration,
 };
 
-use super::{PYTHONS, Program, support};
+use super::{Program, support};
+use crate::support::RELEASES;
 
 // How long a program may run, under CPython or natively, once compiled. The
 // limit is a hang guard, not a performance threshold: it only stops a
@@ -102,7 +103,7 @@ fn compare(root: &Path, program: &Path) -> Vec<String> {
     let dir = support::tempdir();
     let dir = dir.path();
     let mut failures = Vec::new();
-    for version in PYTHONS {
+    for version in RELEASES {
         let label = format!("{} on {version}", program.display());
         let checked = super::check(dir, &files, version);
         if !checked.status.success() {
