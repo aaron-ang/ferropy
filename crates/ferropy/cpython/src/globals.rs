@@ -163,39 +163,7 @@ mod watcher {
 
     use pyo3::{Bound, PyErr, ffi, sync::PyOnceLock, types::PyDict};
 
-    type Callback = unsafe extern "C" fn(
-        event: c_int,
-        dict: *mut ffi::PyObject,
-        key: *mut ffi::PyObject,
-        value: *mut ffi::PyObject,
-    ) -> c_int;
-
-    // pyo3-ffi does not bind the dict watcher API. On Windows, link the
-    // DLL that `python_dll` names through `raw-dylib`, as `pyo3-ffi` does.
-    macro_rules! libpython {
-        ($($dll:literal),*; $block:item) => {
-            $(
-                #[cfg_attr(
-                    all(python_dll = $dll, target_arch = "x86"),
-                    link(name = $dll, kind = "raw-dylib", import_name_type = "undecorated")
-                )]
-                #[cfg_attr(
-                    all(python_dll = $dll, not(target_arch = "x86")),
-                    link(name = $dll, kind = "raw-dylib")
-                )]
-            )*
-            $block
-        };
-    }
-
-    libpython! {
-        "python311", "python311_d", "python312", "python312_d", "python313", "python313_d",
-        "python314", "python314_d", "python315", "python315_d";
-        unsafe extern "C" {
-            fn PyDict_AddWatcher(callback: Callback) -> c_int;
-            fn PyDict_Watch(watcher: c_int, dict: *mut ffi::PyObject) -> c_int;
-        }
-    }
+    use crate::capi;
 
     static CHANGES: AtomicU64 = AtomicU64::new(0);
     static WATCHER: PyOnceLock<Option<c_int>> = PyOnceLock::new();
@@ -222,7 +190,7 @@ mod watcher {
         let py = dict.py();
         let watcher = *WATCHER.get_or_init(py, || {
             // SAFETY: the GIL is held and the callback never fails.
-            let watcher = unsafe { PyDict_AddWatcher(changed) };
+            let watcher = unsafe { capi::PyDict_AddWatcher(changed) };
             (watcher >= 0).then_some(watcher).or_else(|| {
                 PyErr::take(py);
                 None
@@ -232,7 +200,7 @@ mod watcher {
             return false;
         };
         // SAFETY: the GIL is held and `dict` is a live dict.
-        if unsafe { PyDict_Watch(watcher, dict.as_ptr()) } < 0 {
+        if unsafe { capi::PyDict_Watch(watcher, dict.as_ptr()) } < 0 {
             PyErr::take(py);
             return false;
         }
