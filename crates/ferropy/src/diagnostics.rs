@@ -100,6 +100,15 @@ impl Report {
         self.0.push(diagnostic);
     }
 
+    // Add an error without a source range, such as one in the command line.
+    pub(crate) fn error(&mut self, code: &'static str, message: String) {
+        self.0.push(Diagnostic::new(
+            DiagnosticId::lint(code),
+            Severity::Error,
+            message,
+        ));
+    }
+
     // Add a note, which explains the errors without rejecting anything. The
     // full format also marks the `cause` range.
     pub(crate) fn note(

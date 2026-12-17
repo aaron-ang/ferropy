@@ -159,13 +159,18 @@ fn unpacked(cache: &Path) -> Vec<(PathBuf, Vec<String>)> {
 
 // Build `program` in `dir` and return the binary.
 fn build(dir: &Path, program: impl Into<Program>, python: &str) -> PathBuf {
-    try_build(dir, program, python).unwrap_or_else(|error| panic!("{error}"))
+    try_build(dir, program, python, &[]).unwrap_or_else(|error| panic!("{error}"))
 }
 
-// Build `program` in `dir` and return the binary, or the build's stderr if
-// it fails. The build finds the Python environment of `dir`, not of the
-// test run.
-fn try_build(dir: &Path, program: impl Into<Program>, python: &str) -> Result<PathBuf, String> {
+// Build `program` in `dir` with the options `args` and return the binary,
+// or the build's stderr if it fails. The build finds the Python environment
+// of `dir`, not of the test run.
+fn try_build(
+    dir: &Path,
+    program: impl Into<Program>,
+    python: &str,
+    args: &[&str],
+) -> Result<PathBuf, String> {
     let program = program.into();
     program.write(dir);
     let output = support::ferropy(dir)
@@ -178,6 +183,7 @@ fn try_build(dir: &Path, program: impl Into<Program>, python: &str) -> Result<Pa
             python,
             program.entry(),
         ])
+        .args(args)
         .output()
         .unwrap();
     let error = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -251,12 +257,14 @@ per_release!(
     runs_from_another_directory,
     bundles_installed_packages,
     imports_only_what_runs,
+    includes_named_modules,
     unpacks_once,
 );
 per_release!(["3.14" python_3_14]:
     ignores_files_beside_the_binary,
     reports_only_why_a_build_falls_back,
     unpacks_once_when_runs_race,
+    rejects_unknown_includes,
     reports_a_cache_it_cannot_write,
     rejects_a_cache_that_splits_its_home,
     rejects_packages_left_out,
@@ -817,6 +825,86 @@ fn imports_only_what_runs(python: &str) {
     assert!(archived.iter().any(|name| name == "program/heavy.py"));
 }
 
+// Modules the program imports by computed names run only when `--include`
+// names them: an installed module and a module of the program's own, with
+// its package, which it never imports, and the module it imports.
+fn includes_named_modules(python: &str) {
+    let dir = support::test_dir();
+    venv(&dir, python);
+    let program: &[(&str, &str)] = &[
+        (
+            "dynamic.py",
+            indoc! {r#"
+                import importlib
+
+                def untyped(x):
+                    return x
+
+                for name in ["unused", "plugins." + "first"]:
+                    print(untyped(importlib.import_module(name).__name__))
+            "#},
+        ),
+        ("plugins/__init__.py", "print('plugins')\n"),
+        ("plugins/first.py", "import helper\n"),
+        ("helper.py", "print('helper')\n"),
+    ];
+    let without = run(&mut native(&build(&dir, program, python)));
+    // The traceback holds paths in the cache, so check its last line.
+    let error = String::from_utf8_lossy(&without.stderr);
+    assert!(
+        error.contains("ModuleNotFoundError: No module named 'unused'"),
+        "{error}"
+    );
+    let args = ["--include", "unused", "--include", "plugins.first"];
+    let binary = try_build(&dir, program, python, &args).unwrap_or_else(|error| panic!("{error}"));
+    let native = run(&mut native(&binary));
+    // The fixture stays free of bytecode.
+    let expected = run(support::cpython(python)
+        .current_dir(&dir)
+        .env("PYTHONPATH", support::fixture("packages/site"))
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .arg(program[0].0));
+    assert_same(python, &native, &expected);
+}
+
+// An `--include` that names no module, even one the program imports where
+// it handles the failure, or a standard library package the archive leaves
+// out, fails the build. The report is checked for a fragment because its
+// fallback warning names the release.
+fn rejects_unknown_includes(python: &str) {
+    let dir = support::test_dir();
+    let program = indoc! {"
+        try:
+            import nosuch
+        except ImportError:
+            nosuch = None
+
+        def f(x):
+            return x
+    "};
+    for (name, message) in [
+        (
+            "nosuch",
+            "`--include nosuch` without such a module in the program, its Python environment \
+             or the standard library is not supported",
+        ),
+        (
+            "nosuch.module",
+            "`--include nosuch.module` without such a module in the program, its Python \
+             environment or the standard library is not supported",
+        ),
+        (
+            "tkinter",
+            "`--include tkinter` in a program that runs in the embedded interpreter is not \
+             supported",
+        ),
+    ] {
+        let error =
+            try_build(&dir, [("app.py", program)], python, &["--include", name]).unwrap_err();
+        assert!(error.contains(message), "{error}");
+    }
+}
+
 // A virtual environment for `installed` in `dir/name`, its site-packages,
 // and a build there of `program` for `python` that must fail, returning its
 // error. Callers check the error for a fragment instead of pinning it,
@@ -837,7 +925,7 @@ fn rejected<'a>(
             return x
     "};
     (site, move || {
-        try_build(&dir, [("app.py", program.as_str())], python).unwrap_err()
+        try_build(&dir, [("app.py", program.as_str())], python, &[]).unwrap_err()
     })
 }
 
