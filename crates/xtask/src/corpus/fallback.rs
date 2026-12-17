@@ -43,10 +43,15 @@ impl Environment {
             .and_then(toml::Value::as_table)
             .map_or_default(|groups| groups.keys().cloned().collect());
         eprintln!("Installing the corpus's dependencies for Python {python}");
+        // CI's cache restores `target/` directories without their files, and
+        // `uv venv --clear` refuses a directory that is not an environment.
+        if dir.exists() {
+            fs::remove_dir_all(dir).with_context(|| format!("cannot remove {}", dir.display()))?;
+        }
         uv(
             checkout,
             Command::new("uv")
-                .args(["venv", "--quiet", "--clear", "--python", python])
+                .args(["venv", "--quiet", "--python", python])
                 .arg(dir),
         )?;
         uv(
