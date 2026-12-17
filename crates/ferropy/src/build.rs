@@ -242,10 +242,11 @@ pub fn build(program: &Program, output: Option<&Path>, options: Options) -> Resu
             let release = options
                 .python
                 .map_or_default(|python| format!(" --python-version {python}"));
+            let input = program.input.as_str();
+            let argument = shlex::try_quote(input).unwrap_or(input.into());
             eprintln!(
                 "warning: the strict gate rejected {input}, so it runs in the embedded CPython \
-                 interpreter; run `ferropy check{release} {input}` for the reasons",
-                input = program.input
+                 interpreter; run `ferropy check{release} {argument}` for the reasons"
             );
             (executable, libraries)
         }

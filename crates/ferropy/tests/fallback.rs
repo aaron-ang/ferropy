@@ -664,14 +664,21 @@ fn ignores_files_beside_the_binary(python: &str) {
     );
 }
 
-// A fallback build points to `ferropy check` instead of printing the strict
-// report, and a failed one prints only its own error.
+// A fallback build points to `ferropy check`, with the input quoted for the
+// shell, instead of printing the strict report. A failed one prints only its
+// own error.
 fn reports_only_why_a_build_falls_back(python: &str) {
     let dir = support::test_dir();
     let build = |source: &str| {
-        fs::write(dir.join("app.py"), source).unwrap();
+        fs::write(dir.join("my app.py"), source).unwrap();
         let output = support::ferropy(&dir)
-            .args(["build", "--fallback", "--python-version", python, "app.py"])
+            .args([
+                "build",
+                "--fallback",
+                "--python-version",
+                python,
+                "my app.py",
+            ])
             .output()
             .unwrap();
         let error = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -682,8 +689,8 @@ fn reports_only_why_a_build_falls_back(python: &str) {
     assert!(!error.contains("error"), "{error}");
     assert!(
         error.contains(&format!(
-            "warning: the strict gate rejected app.py, so it runs in the embedded CPython \
-                 interpreter; run `ferropy check --python-version {python} app.py` for the \
+            "warning: the strict gate rejected my app.py, so it runs in the embedded CPython \
+                 interpreter; run `ferropy check --python-version {python} 'my app.py'` for the \
                  reasons"
         )),
         "{error}"
