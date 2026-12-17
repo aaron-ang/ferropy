@@ -260,6 +260,7 @@ per_release!(
     bundles_installed_packages,
     imports_only_what_runs,
     runs_extension_modules,
+    runs_stable_abi_extension_modules,
     includes_named_modules,
     bundles_local_typing_extensions,
     unpacks_once,
@@ -984,16 +985,35 @@ fn install_extension(dir: &Path, site: &Path, python: &str, features: &[&str]) {
 // An imported extension module runs in the binary as in CPython, with the
 // library it links and the files of its distribution.
 fn runs_extension_modules(python: &str) {
+    runs_extension(python, &[]);
+}
+
+// An extension module for the stable ABI runs as in CPython. On Windows it
+// imports python3.dll, which the build places beside the binary only then.
+fn runs_stable_abi_extension_modules(python: &str) {
+    let binary = runs_extension(python, &["abi3"]);
+    assert_eq!(
+        binary.with_file_name("python3.dll").exists(),
+        cfg!(windows),
+        "{python}"
+    );
+}
+
+// Build `EXTENSION` with the extension module built with `features`, run
+// it as CPython does, and return the binary.
+fn runs_extension(python: &str, features: &[&str]) -> PathBuf {
     let dir = support::test_dir();
     let site = venv(&dir, python);
-    install_extension(&dir, &site, python, &[]);
-    let native = run(&mut native(&build(&dir, EXTENSION, python)));
+    install_extension(&dir, &site, python, features);
+    let binary = build(&dir, EXTENSION, python);
+    let native = run(&mut native(&binary));
     let expected = run(support::cpython(python)
         .current_dir(&dir)
         .env("PYTHONPATH", &site)
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .arg(EXTENSION[0].0));
     assert_same(python, &native, &expected);
+    binary
 }
 
 // An extension module that cannot load in the embedded interpreter fails
