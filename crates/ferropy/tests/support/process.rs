@@ -1,7 +1,7 @@
 use std::{
     env,
     io::{ErrorKind, Read},
-    mem,
+    mem, panic,
     process::{Child, Command, Output, Stdio},
     sync::{Arc, Mutex},
     thread::{self, JoinHandle},
@@ -59,8 +59,14 @@ pub fn run_within(command: &mut Command, limit: Duration) -> Result<Output, Stri
             return Err(stderr);
         }
     }
-    let take =
-        |pipe: (Arc<Mutex<Vec<u8>>>, JoinHandle<()>)| mem::take(&mut *pipe.0.lock().unwrap());
+    // A reader that failed has panicked; fail the test with its panic
+    // rather than return the output it read so far.
+    let take = |(bytes, reader): (Arc<Mutex<Vec<u8>>>, JoinHandle<()>)| {
+        if let Err(panic) = reader.join() {
+            panic::resume_unwind(panic);
+        }
+        mem::take(&mut *bytes.lock().unwrap())
+    };
     Ok(Output {
         status,
         stdout: take(stdout),
