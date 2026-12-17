@@ -15,6 +15,7 @@ mod cpython;
 mod dirs;
 mod process;
 mod program;
+mod release;
 
 // The index. A binary that uses none of a module's helpers would otherwise
 // warn about its re-export.
@@ -25,4 +26,7 @@ pub use self::{
     dirs::{target, tempdir, test_dir},
     process::{Outcome, exe, run_within, stdout, text_mode},
     program::{Program, fixture},
+    release::{RELEASES, SNAPSHOT_RELEASE},
 };
+#[allow(unused_imports)]
+pub(crate) use release::per_release;

@@ -30,11 +30,7 @@ use syn::{
 };
 use tempfile::TempDir;
 
-use support::Program;
-
-// Every differential test runs against each supported CPython release. The
-// first one also provides the source snapshot.
-const PYTHONS: [&str; 5] = ["3.12", "3.11", "3.13", "3.14", "3.15"];
+use support::{Program, RELEASES, SNAPSHOT_RELEASE};
 
 // FERROPY_OPTIMIZED=1 builds generated programs and the runtime with
 // optimizations, without rebuilding the compiler in release mode.
@@ -197,7 +193,7 @@ fn any_release(rust: &str) -> String {
         );
         return rust.to_owned();
     };
-    let arms = PYTHONS.iter().map(|release| {
+    let arms = RELEASES.iter().map(|release| {
         let variant = format_ident!("V{}", release.replace('.', "_"));
         quote::quote!(Ok(#release) => rt::Python::#variant,)
     });
@@ -314,7 +310,7 @@ fn compare_error(source: &str, class: &str) {
 
 fn compare_program_error(program: impl Into<Program>, class: &str) {
     let program = program.into();
-    for version in PYTHONS {
+    for version in RELEASES {
         let (_, python, native) = execute_program(&program, version);
         assert_eq!(native.stdout, python.stdout, "{program:?} on {version}");
         for output in [python, native] {
@@ -338,7 +334,7 @@ fn compare_program_error(program: impl Into<Program>, class: &str) {
 // Compare stdout, the exit status and the final stderr line, which holds
 // any exception and its message, on every release.
 fn compare_messages(source: &str) {
-    for version in PYTHONS {
+    for version in RELEASES {
         let (_, python, native) = execute(source, version);
         assert_eq!(
             support::Outcome::of(&native),
@@ -349,12 +345,12 @@ fn compare_messages(source: &str) {
 }
 
 fn compare(snapshot: &str, source: &str, expected: &str) {
-    let outputs = PYTHONS.map(|version| (version, expected));
+    let outputs = RELEASES.map(|version| (version, expected));
     compare_versions(snapshot, source, &outputs);
 }
 
-// Compare each release's stdout with its own expectation. The first entry's
-// source becomes the snapshot.
+// Compare each release's stdout with its own expectation. The snapshot
+// shows the Rust for `SNAPSHOT_RELEASE`.
 fn compare_versions(snapshot: &str, source: &str, outputs: &[(&str, &str)]) {
     compare_outputs(snapshot, &Program::from(source), outputs);
 }
@@ -362,7 +358,7 @@ fn compare_versions(snapshot: &str, source: &str, outputs: &[(&str, &str)]) {
 // Compare a program of several modules on every release. The snapshot
 // labels each module with its path.
 fn compare_program(snapshot: &str, program: impl Into<Program>, expected: &str) {
-    let outputs = PYTHONS.map(|version| (version, expected));
+    let outputs = RELEASES.map(|version| (version, expected));
     compare_outputs(snapshot, &program.into(), &outputs);
 }
 
@@ -382,7 +378,9 @@ fn compare_outputs(snapshot: &str, program: &Program, outputs: &[(&str, &str)]) 
                 "{program:?} on {version}"
             );
         }
-        rust.get_or_insert(code);
+        if version == SNAPSHOT_RELEASE {
+            rust = Some(code);
+        }
     }
     let rust = rust.unwrap();
 
@@ -406,7 +404,12 @@ fn compare_outputs(snapshot: &str, program: &Program, outputs: &[(&str, &str)]) 
 fn reject_program(program: impl Into<Program>) -> String {
     support::errors(&support::rejection(
         program,
-        &["--output-format", "concise", "--python-version", PYTHONS[0]],
+        &[
+            "--output-format",
+            "concise",
+            "--python-version",
+            SNAPSHOT_RELEASE,
+        ],
     ))
 }
 
@@ -1386,7 +1389,7 @@ fn numeric_evaluation_order() {
     let huge = format!("1{}", "0".repeat(400));
     let source =
         format!("x = {huge}\nprint(x / x)\nprint(-1 / x)\nprint(x % -3)\nprint(x > 1e308)\n");
-    for version in PYTHONS {
+    for version in RELEASES {
         let (_, python, native) = execute(&source, version);
         assert!(python.status.success() && native.status.success());
         assert_eq!(python.stdout, native.stdout, "{version}");
@@ -2448,7 +2451,7 @@ fn imported_functions_take_bools_as_ints() {
 fn compare_program_message(program: impl Into<Program>, message: &str) {
     let program = program.into();
     let suggestion = format!("{message}. Did you mean");
-    for version in PYTHONS {
+    for version in RELEASES {
         let (_, python, native) = execute_program(&program, version);
         assert_eq!(native.stdout, python.stdout, "{program:?} on {version}");
         for output in [python, native] {
@@ -3148,7 +3151,7 @@ fn package_directory_builds_its_main_module() {
     }
 
     let binary = dir.join("bin").join(support::exe("app"));
-    for version in PYTHONS {
+    for version in RELEASES {
         let output = ferropy(&dir.join("bin"), "build")
             .args(["--python-version", version, "../app/"])
             .output()

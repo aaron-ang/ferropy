@@ -15,7 +15,7 @@ use std::{
 use indoc::indoc;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
-use support::Program;
+use support::{Program, per_release};
 
 // Untyped code, the standard library, C extension modules and a module of
 // the program's own. JSON keeps the arguments ASCII on every console.
@@ -340,35 +340,6 @@ fn assert_same(python: &str, native: &Output, expected: &Output) {
         support::Outcome::of(expected),
         "{python}"
     );
-}
-
-// One test of each check per release, `<check>::python_3_XX`, which runs
-// only where FERROPY_TEST_PYTHON names that release or nothing.
-macro_rules! per_release {
-    ($($check:ident),* $(,)?) => {
-        per_release!([
-            "3.11" python_3_11,
-            "3.12" python_3_12,
-            "3.13" python_3_13,
-            "3.14" python_3_14,
-            "3.15" python_3_15,
-        ]: $($check),*);
-    };
-    ($releases:tt: $($check:ident),* $(,)?) => {$(
-        per_release!(@check $check $releases);
-    )*};
-    (@check $check:ident [$($python:literal $name:ident),* $(,)?]) => {
-        mod $check {$(
-            #[test]
-            #[cfg_attr(
-                all(test_python, not(test_python = $python)),
-                ignore = "FERROPY_TEST_PYTHON names another release"
-            )]
-            fn $name() {
-                super::$check($python);
-            }
-        )*}
-    };
 }
 
 per_release!(
