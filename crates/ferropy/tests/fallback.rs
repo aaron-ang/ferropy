@@ -260,6 +260,7 @@ per_release!(
     bundles_installed_packages,
     imports_only_what_runs,
     includes_named_modules,
+    bundles_local_typing_extensions,
     unpacks_once,
 );
 per_release!(["3.14" python_3_14]:
@@ -906,6 +907,20 @@ fn includes_named_modules(python: &str) {
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .arg(program[0].0));
     assert_same(python, &native, &expected);
+}
+
+fn bundles_local_typing_extensions(python: &str) {
+    let dir = support::test_dir();
+    for (entry, args) in [
+        ("app.py", &[][..]),
+        ("dynamic.py", &["--include", "typing_extensions"][..]),
+    ] {
+        let program = Program::fixture("local_typing_extensions", entry);
+        let binary =
+            try_build(&dir, program, python, args).unwrap_or_else(|error| panic!("{error}"));
+        let expected = cpython(python, &dir, entry, &[]);
+        assert_same(python, &run(&mut native(&binary)), &expected);
+    }
 }
 
 // An `--include` that names no module, even one the program imports where
