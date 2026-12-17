@@ -11,6 +11,8 @@ mod program;
 mod python_version;
 pub mod rust_type;
 mod syntax;
+#[cfg(test)]
+mod testing;
 mod third_party;
 pub mod types_dump;
 mod units;

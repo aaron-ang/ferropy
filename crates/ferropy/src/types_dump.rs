@@ -78,3 +78,6 @@ impl<'ast> Visitor<'ast> for ExpressionCollector<'_, '_> {
         visitor::walk_expr(self, expr);
     }
 }
+
+#[cfg(test)]
+mod tests;

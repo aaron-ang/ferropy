@@ -3,8 +3,6 @@
 //! statements many cases need, so these tests isolate each rule from the
 //! gate's errors.
 
-use std::fs;
-
 use indoc::indoc;
 use ruff_db::system::SystemPath;
 use ruff_python_ast::PythonVersion;
@@ -13,6 +11,7 @@ use ruff_text_size::{TextRange, TextSize};
 use crate::analysis::{self, Purpose};
 use crate::diagnostics::{OutputFormat, Report};
 use crate::program::Program;
+use crate::testing;
 
 // The fallback notes for a program whose entry is the first file, when the
 // emitter fails without an error on each `(file, text, len)` span, at the
@@ -23,9 +22,7 @@ fn notes(files: &[(&str, &str)], failures: &[(&str, &str, usize)]) -> Vec<String
     // their canonical paths, which differ under a temporary directory's
     // short name on Windows.
     let root = dunce::canonicalize(directory.path()).unwrap();
-    for (name, source) in files {
-        fs::write(root.join(name), source).unwrap();
-    }
+    testing::write(&root, files);
     let path = root.join(files[0].0);
     let path = SystemPath::from_std_path(&path).unwrap();
     let (db, file) = analysis::open(path, Some(PythonVersion::PY312), Purpose::Inspect).unwrap();

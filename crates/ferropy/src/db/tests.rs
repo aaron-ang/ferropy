@@ -1,11 +1,10 @@
-mod common;
-
 use ruff_db::files;
 use ruff_db::system::SystemPathBuf;
 use ruff_python_ast::PythonVersion;
 use ty_python_semantic::{Db as _, PythonVersionSource, PythonVersionWithSource};
 
-use ferropy::db::TranspilerDb;
+use super::TranspilerDb;
+use crate::testing;
 
 fn py312() -> PythonVersionWithSource {
     PythonVersionWithSource {
@@ -15,7 +14,7 @@ fn py312() -> PythonVersionWithSource {
 }
 
 fn diagnostics_for(name: &str) -> Vec<String> {
-    let path = common::fixture(name);
+    let path = testing::fixture(name);
     let src_root = path.parent().unwrap().to_path_buf();
     let db = TranspilerDb::new(src_root, py312()).unwrap();
     let file = files::system_path_to_file(&db, &path).unwrap();

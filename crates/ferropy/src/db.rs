@@ -157,3 +157,6 @@ impl ty_python_semantic::Db for TranspilerDb {
         Box::new(self.clone())
     }
 }
+
+#[cfg(test)]
+mod tests;

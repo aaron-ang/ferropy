@@ -1,9 +1,8 @@
-mod common;
-
 use ruff_db::system::SystemPathBuf;
 use ruff_python_ast::PythonVersion;
 
-use ferropy::types_dump::{self, ExpressionType};
+use crate::testing;
+use crate::types_dump::{self, ExpressionType};
 
 fn find<'a>(found: &'a [ExpressionType], source: &str) -> &'a ExpressionType {
     found
@@ -15,7 +14,7 @@ fn find<'a>(found: &'a [ExpressionType], source: &str) -> &'a ExpressionType {
 #[test]
 fn recursive_call_maps_to_pyint() {
     let found =
-        types_dump::dump_types(&common::fixture("fib.py"), Some(PythonVersion::PY312)).unwrap();
+        types_dump::dump_types(&testing::fixture("fib.py"), Some(PythonVersion::PY312)).unwrap();
 
     assert_eq!(find(&found, "fib(i - 1) + fib(i - 2)").rust_type, "PyInt");
     assert_eq!(find(&found, "i == 0 or i == 1").rust_type, "bool");
@@ -24,7 +23,7 @@ fn recursive_call_maps_to_pyint() {
 #[test]
 fn annotated_float_preserves_numeric_kind() {
     let found =
-        types_dump::dump_types(&common::fixture("mixed.py"), Some(PythonVersion::PY312)).unwrap();
+        types_dump::dump_types(&testing::fixture("mixed.py"), Some(PythonVersion::PY312)).unwrap();
 
     assert_eq!(
         find(&found, "subtotal * (1 + tax_rate)").inferred_type,
@@ -39,7 +38,7 @@ fn annotated_float_preserves_numeric_kind() {
 #[test]
 fn untyped_and_any_values_are_rejected() {
     let found =
-        types_dump::dump_types(&common::fixture("mixed.py"), Some(PythonVersion::PY312)).unwrap();
+        types_dump::dump_types(&testing::fixture("mixed.py"), Some(PythonVersion::PY312)).unwrap();
 
     assert_eq!(find(&found, "x + 1").rust_type, "Err(Dynamic)");
     assert_eq!(find(&found, "json.loads(\"{}\")").rust_type, "Err(Dynamic)");
@@ -50,14 +49,14 @@ fn relative_path_matches_absolute_path() {
     let relative = SystemPathBuf::from("tests/fixtures/fib.py");
     assert_eq!(
         types_dump::dump_types(&relative, Some(PythonVersion::PY312)).unwrap(),
-        types_dump::dump_types(&common::fixture("fib.py"), Some(PythonVersion::PY312)).unwrap()
+        types_dump::dump_types(&testing::fixture("fib.py"), Some(PythonVersion::PY312)).unwrap()
     );
 }
 
 #[test]
 fn dynamic_union_is_rejected() {
     let found = types_dump::dump_types(
-        &common::fixture("dynamic_union.py"),
+        &testing::fixture("dynamic_union.py"),
         Some(PythonVersion::PY312),
     )
     .unwrap();
@@ -66,8 +65,8 @@ fn dynamic_union_is_rejected() {
 
 #[test]
 fn concrete_and_annotated_numbers() {
-    let found =
-        types_dump::dump_types(&common::fixture("numbers.py"), Some(PythonVersion::PY312)).unwrap();
+    let found = types_dump::dump_types(&testing::fixture("numbers.py"), Some(PythonVersion::PY312))
+        .unwrap();
     for (expr, ty) in [
         ("2j", "Complex64"),
         ("3.5", "f64"),
@@ -81,7 +80,7 @@ fn concrete_and_annotated_numbers() {
 #[test]
 fn containers_map_by_kind() {
     let found = types_dump::dump_types(
-        &common::fixture("containers.py"),
+        &testing::fixture("containers.py"),
         Some(PythonVersion::PY312),
     )
     .unwrap();
@@ -99,7 +98,7 @@ fn containers_map_by_kind() {
 #[test]
 fn unreachable_code_is_never_bool() {
     let found = types_dump::dump_types(
-        &common::fixture("unreachable.py"),
+        &testing::fixture("unreachable.py"),
         Some(PythonVersion::PY312),
     )
     .unwrap();
@@ -109,7 +108,7 @@ fn unreachable_code_is_never_bool() {
 #[test]
 fn unions_join_their_members() {
     let found =
-        types_dump::dump_types(&common::fixture("unions.py"), Some(PythonVersion::PY312)).unwrap();
+        types_dump::dump_types(&testing::fixture("unions.py"), Some(PythonVersion::PY312)).unwrap();
     for (expr, ty) in [
         ("find([1, 2], 2)", "Option<PyInt>"),
         ("r + 1", "PyInt"),
