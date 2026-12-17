@@ -42,7 +42,7 @@ ty_module_resolver = "=0.0.24"
 ty_python_core = "=0.0.24"
 ty_python_semantic = "=0.0.24"
 ty_vendored = "=0.0.24"
-ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+ureq = { version = "3.5", default-features = false, features = ["rustls", "platform-verifier"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
