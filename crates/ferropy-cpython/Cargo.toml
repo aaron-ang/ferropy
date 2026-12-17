@@ -1,0 +1,24 @@
+[package]
+name = "ferropy-cpython"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+build = "../ferropy/cpython/build.rs"
+
+# The tests live in `tests/`, which `FERROPY_TEST_PYTHON=none` compiles out
+# so that no test binary needs libpython.
+[lib]
+path = "../ferropy/cpython/src/lib.rs"
+test = false
+doctest = false
+
+[dependencies]
+pyo3 = { version = "=0.30.1", default-features = false }
+
+[build-dependencies]
+pyo3-build-config = "=0.30.1"
+
+[lints]
+workspace = true

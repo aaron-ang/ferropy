@@ -622,6 +622,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferropy-cpython"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
 name = "ferropy-host"
 version = "0.1.0"
 dependencies = [
