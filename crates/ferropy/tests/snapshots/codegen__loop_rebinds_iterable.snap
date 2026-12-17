@@ -19,8 +19,9 @@ fn run() -> rt::Result<()> {
     v0 = PyList::new(
         vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))],
     );
-    for item in v0.clone() {
-        v1 = item.number()?;
+    for item in v0.clone().iter_with(Value::to_number) {
+        let item = item?;
+        v1 = item;
         v0 = PyList::new(vec![Value::from(PyInt::from(9i64))]);
         rt::println!("{}", v1.to_str()?);
     }

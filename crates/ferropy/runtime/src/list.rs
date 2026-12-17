@@ -101,6 +101,21 @@ impl PyList {
         compare::equal(&self.clone().into(), &other.clone().into())
     }
 
+    /// Iterate over the list, reading each element in place with `read`.
+    /// `read` sees each element only while it runs, so the loop body can
+    /// still change the list.
+    ///
+    /// # Panics
+    /// Panics if `read` borrows the list mutably.
+    #[must_use]
+    pub fn iter_with<T, F: FnMut(&Value) -> T>(self, read: F) -> ListIter<F> {
+        ListIter {
+            list: Some(self),
+            index: 0,
+            read,
+        }
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.0.borrow().len()
     }
@@ -151,10 +166,7 @@ impl IntoIterator for PyList {
     type IntoIter = ListIter;
 
     fn into_iter(self) -> ListIter {
-        ListIter {
-            list: Some(self),
-            index: 0,
-        }
+        self.iter_with(Value::clone)
     }
 }
 
@@ -162,16 +174,24 @@ impl IntoIterator for PyList {
 /// loop body observes its own mutations, as `CPython`'s list iterator does.
 /// Once exhausted, it stays exhausted.
 #[derive(Debug, Clone)]
-pub struct ListIter {
+pub struct ListIter<F = fn(&Value) -> Value> {
     list: Option<PyList>,
     index: usize,
+    read: F,
 }
 
-impl Iterator for ListIter {
-    type Item = Value;
+impl<T, F: FnMut(&Value) -> T> Iterator for ListIter<F> {
+    type Item = T;
 
-    fn next(&mut self) -> Option<Value> {
-        let item = self.list.as_ref()?.0.borrow().get(self.index).cloned();
+    #[inline]
+    fn next(&mut self) -> Option<T> {
+        let item = self
+            .list
+            .as_ref()?
+            .0
+            .borrow()
+            .get(self.index)
+            .map(&mut self.read);
         if item.is_some() {
             self.index += 1;
         } else {
@@ -181,4 +201,4 @@ impl Iterator for ListIter {
     }
 }
 
-impl FusedIterator for ListIter {}
+impl<T, F: FnMut(&Value) -> T> FusedIterator for ListIter<F> {}

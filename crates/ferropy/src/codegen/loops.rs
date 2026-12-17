@@ -64,6 +64,19 @@ impl Emitter<'_, '_> {
                 ty
             ),
         }
+        // A number is copied out of the list in place, without boxing a
+        // copy of the element first.
+        if ty == List
+            && let Expr::Name(_) = stmt.target.as_ref()
+            && self.ty(stmt.target.as_ref())?.is_numeric()
+        {
+            let body = self.loop_body(&stmt.body, |scope| {
+                scope.push(quote!(let item = item?;));
+                scope.assign_target(&stmt.target, quote!(item), Source::Typed(RustType::Number))
+            })?;
+            self.push(quote!(for item in #iterable.iter_with(Value::to_number) { #body }));
+            return Ok(());
+        }
         let body = self.loop_body(&stmt.body, |scope| scope.bind_item(&stmt.target))?;
         self.push(quote!(for item in #iterable { #body }));
         Ok(())
