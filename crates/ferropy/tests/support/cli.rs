@@ -7,15 +7,13 @@ use std::{
 use super::{Program, dirs};
 
 // The CLI in `dir`, writing the runtime to and building into the shared
-// target directory, and unpacking the programs it runs into the shared
-// cache. Builds stay offline, with the versions pinned by `lock`.
+// target directory. Builds stay offline, with the versions pinned by `lock`.
 pub fn ferropy(dir: &Path) -> Command {
     let mut ferropy = Command::new(env!("CARGO_BIN_EXE_ferropy"));
     ferropy
         .current_dir(dir)
         .env("CARGO_TARGET_DIR", dirs::target())
-        .env("CARGO_NET_OFFLINE", "true")
-        .env("FERROPY_CACHE_DIR", dirs::cache());
+        .env("CARGO_NET_OFFLINE", "true");
     ferropy
 }
 

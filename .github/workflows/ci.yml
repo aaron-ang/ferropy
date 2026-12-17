@@ -112,6 +112,10 @@ jobs:
           - os: ${{ (github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'CI-build-full')) && 'macos-15-intel' || 'ubuntu-latest' }}
             python: *macos-python
     runs-on: ${{ matrix.os }}
+    # One cache directory on every OS, outside `target`, which rust-cache
+    # saves with its files stripped.
+    env:
+      FERROPY_CACHE_DIR: ${{ github.workspace }}/.ferropy-cache
     steps:
       - uses: actions/checkout@v7
         with:
@@ -128,9 +132,7 @@ jobs:
           key: python-${{ matrix.python }}-${{ runner.os }}
       - uses: actions/cache@v6
         with:
-          path: |
-            ~/.cache/ferropy/python
-            ~/AppData/Local/ferropy/python
+          path: ${{ env.FERROPY_CACHE_DIR }}/python
           key: cpython-${{ matrix.os }}-${{ matrix.python }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution.rs', 'crates/ferropy/src/build/fallback/distribution/**') }}
       - uses: actions/cache@v6
         with:
