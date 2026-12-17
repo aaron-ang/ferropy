@@ -130,18 +130,43 @@ the executable.
 <summary>Which packages does a <code>--fallback</code> build bundle?</summary>
 
 A fallback binary bundles the installed packages the program imports, with
-their metadata and licenses. A compiled module that ships its Python source,
-as mypyc builds do, runs from that source, which can behave differently: a
-mypyc native class can reject attribute assignments that its source accepts.
-Ferropy rejects imports of other compiled modules, of modules installed only
-as bytecode and of modules in zip archives. The binary does not run the
-packages' `.pth` files.
+their metadata, licenses, package data and shared libraries. Compiled
+extension modules run as in CPython, and win over Python source of the same
+name, as mypyc builds ship. Since compiled code can import modules that no
+source names, a package with extension modules comes with every module it
+has and the packages those import.
+
+Ferropy rejects an extension module that an import reaches and that cannot
+load in the binary: one for another Python release or platform, one that
+defines no function to initialize it, one that calls C API the release
+lacks, or one that loads a shared library its package does not ship and not
+every system has. It does not check an extension module that only imports
+inside functions of installed packages reach, nor one that comes only with
+its package, as each fails only if it runs. Ferropy also rejects modules
+installed only as bytecode and modules in zip archives. The binary does not
+run the packages' `.pth` files.
 
 The build does not search user site-packages (`pip install --user`) or
 `PYTHONPATH`. It follows only `import` statements, so modules that a package
 loads with `importlib.import_module`, `__import__` or entry points from
 another distribution are left out. Name such modules with `--include`, as in
 `ferropy build --fallback --include plugins.csv app.py`.
+
+</details>
+
+<details>
+<summary>Where does a <code>--fallback</code> build with extension modules run?</summary>
+
+Where its wheels run. On Linux, a wheel's manylinux tag names the oldest
+glibc it needs, such as 2.28 for `manylinux_2_28`. On macOS, the version in
+a wheel's tag, such as 14.0 for `macosx_14_0_arm64`, is the oldest macOS it
+runs on. The binary needs the newest of these and CPython's own. On
+Windows, a wheel that needs the Visual C++ runtime without shipping it
+needs it installed, as under CPython.
+
+The binary loads extension modules from its cache, so the cache must be on
+a file system that allows running code. If the user cache directory is
+mounted `noexec`, point the binary to another with `FERROPY_CACHE_DIR`.
 
 </details>
 
@@ -163,10 +188,23 @@ Builds download each CPython once into `python/`; put an archive at
 
 Like any executable: the program lives in a section that the signature
 covers. macOS builds are signed ad hoc. To distribute, sign with a Developer ID
-and notarize:
+and notarize. The hardened runtime loads only libraries that the same team
+signed, so a program with extension modules, which wheels ship signed by
+others or ad hoc, needs the `com.apple.security.cs.disable-library-validation`
+entitlement:
 
 ```bash
-codesign --force --options runtime --timestamp \
+cat > entitlements.plist <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.cs.disable-library-validation</key>
+  <true/>
+</dict>
+</plist>
+EOF
+codesign --force --options runtime --timestamp --entitlements entitlements.plist \
   --sign "Developer ID Application: Your Name (TEAMID)" app
 ditto -c -k --keepParent app app.zip
 xcrun notarytool submit app.zip --keychain-profile "notary" --wait
