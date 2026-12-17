@@ -36,6 +36,7 @@ use self::scope::Local;
 use crate::db::TranspilerDb;
 use crate::diagnostics::{self, OutputFormat, Report};
 use crate::program::{self, Program};
+use crate::python_version::Environment;
 use crate::rust_type::{self, RustType};
 use crate::{Release, analysis, syntax, third_party, units, validation};
 
@@ -170,8 +171,10 @@ fn check(program: &Program, db: &TranspilerDb, kind: Crate) -> Result<Checked> {
 /// program the strict gate rejects.
 #[derive(Debug)]
 pub struct Sources {
-    /// The release the program follows, resolved as [`emit_rust`] does,
-    /// and whether it runs on the free-threaded build.
+    /// The release the program follows, resolved as [`emit_rust`] does. It
+    /// runs on the free-threaded build if the release given asks for it or,
+    /// without one, if the program's Python environment is the
+    /// free-threaded build of that release.
     pub python: Release,
     /// The directory imports resolve from: the entry file's directory.
     pub root: SystemPathBuf,
@@ -195,8 +198,8 @@ pub struct Sources {
 /// package in `missing` or a distribution the archive cannot serve, or if
 /// `include` names such a module or none. Returns an error if the file
 /// cannot be opened, the release cannot be resolved, a name in `include` is
-/// not a module name or the Python environment cannot be read, and the
-/// errors of `target`.
+/// not a module name, the Python environment cannot be read or uses a
+/// free-threaded build that ferropy cannot run, and the errors of `target`.
 pub(crate) fn sources(
     path: &SystemPath,
     python: Option<Release>,
@@ -269,7 +272,7 @@ pub(crate) fn sources(
     }
     let release = Release {
         version,
-        free_threaded: python.is_some_and(|release| release.free_threaded),
+        free_threaded: free_threaded(python, &modules[0], version)?,
     };
     let files = third_party::installed(
         &db,
@@ -327,6 +330,38 @@ fn programs<'db>(
         }
     }
     Ok(programs)
+}
+
+// Whether the program runs on the free-threaded build of `version`. A release
+// given without a `t` asks for the default build. Without one, the Python
+// environment of the `entry` file decides, but an environment of another
+// release says nothing about this one's build. An environment on a
+// free-threaded build ferropy cannot run is an error, since its packages'
+// extensions would not load on the default build.
+fn free_threaded(
+    python: Option<Release>,
+    entry: &SystemPath,
+    version: PythonVersion,
+) -> Result<bool> {
+    if let Some(release) = python {
+        return Ok(release.free_threaded);
+    }
+    let Some(environment) = Environment::discover(entry)?.filter(|environment| {
+        environment.free_threaded()
+            && environment
+                .release()
+                .is_some_and(|release| release.version == version)
+    }) else {
+        return Ok(false);
+    };
+    Release::free_threaded(version).map_err(|error| {
+        anyhow!(
+            "{error}, and {} uses its free-threaded build. Pass `--python-version {version}` \
+             to run the default build",
+            environment.origin()
+        )
+    })?;
+    Ok(true)
 }
 
 // A statement the emitter cannot translate, for a reason the strict gate
