@@ -463,6 +463,7 @@ per_release!(
 );
 per_release!(["3.14" python_3_14]:
     ignores_files_beside_the_binary,
+    reports_only_why_a_build_falls_back,
     rejects_packages_left_out,
     rejects_modules_without_source,
     rejects_packages_of_another_release,
@@ -661,6 +662,35 @@ fn ignores_files_beside_the_binary(python: &str) {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+// A fallback build points to `ferropy check` instead of printing the strict
+// report, and a failed one prints only its own error.
+fn reports_only_why_a_build_falls_back(python: &str) {
+    let dir = support::test_dir();
+    let build = |source: &str| {
+        fs::write(dir.join("app.py"), source).unwrap();
+        let output = support::ferropy(&dir)
+            .args(["build", "--fallback", "--python-version", python, "app.py"])
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.success(), error)
+    };
+    let (succeeded, error) = build("def f(x):\n    return x\n");
+    assert!(succeeded, "{error}");
+    assert!(!error.contains("error"), "{error}");
+    assert!(
+        error.contains(&format!(
+            "warning: the strict gate rejected app.py, so it runs in the embedded CPython \
+                 interpreter; run `ferropy check --python-version {python} app.py` for the \
+                 reasons"
+        )),
+        "{error}"
+    );
+    let (succeeded, error) = build("def f(x):\n    return x\nimport tkinter\n");
+    assert!(!succeeded, "{error}");
+    assert_eq!(error.matches("error[").count(), 1, "{error}");
 }
 
 // An import of a standard library package the archive leaves out, by the
