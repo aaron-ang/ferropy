@@ -263,7 +263,7 @@ impl Finder<'_, '_> {
             match setattr(program, index, call) {
                 Some((target, Some(name))) => {
                     let object = written(program, index, &call.arguments.args[0]);
-                    let spelling = format!("{object}.{name}");
+                    let spelling = attribute(&object, name);
                     let binding = Binding::new(unit, target, name, &spelling, call.range());
                     self.bindings.push(binding);
                 }
@@ -393,6 +393,12 @@ pub(super) fn written(program: &Program, module: usize, expr: &Expr) -> String {
         }
         _ => spelling(program, module, expr),
     }
+}
+
+/// How a note spells attribute `name` of `object`, escaping a name that
+/// `setattr` spells with characters such as line feeds.
+pub(super) fn attribute(object: &str, name: &str) -> String {
+    format!("{object}.{}", name.escape_debug())
 }
 
 /// An expression's source text, on one line.
