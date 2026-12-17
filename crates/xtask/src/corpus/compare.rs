@@ -80,11 +80,11 @@ pub(super) fn compare(
     let cpython = || run(Command::new(&environment.python).arg(path));
     let native = run(Command::new(binary).env("FERROPY_CACHE_DIR", cache))?;
     let expected = cpython()?;
-    if native == expected {
-        return Ok(Behavior::Identical);
-    }
-    if native.is_none() && expected.is_none() {
-        return Ok(Behavior::TimedOut);
+    // Two runs that time out have no output to compare.
+    match (&native, &expected) {
+        (None, None) => return Ok(Behavior::TimedOut),
+        (Some(native), Some(expected)) if native == expected => return Ok(Behavior::Identical),
+        _ => {}
     }
     if cpython()? != expected {
         return Ok(Behavior::Nondeterministic);
