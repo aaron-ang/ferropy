@@ -19,8 +19,8 @@ use std::{
     time::Duration,
 };
 
-use super::{Program, support};
-use crate::support::RELEASES;
+use super::{differential, native};
+use crate::support::{self, Program, RELEASES};
 
 // How long a program may run, under CPython or natively, once compiled. The
 // limit is a hang guard, not a performance threshold: it only stops a
@@ -105,7 +105,7 @@ fn compare(root: &Path, program: &Path) -> Vec<String> {
     let mut failures = Vec::new();
     for version in RELEASES {
         let label = format!("{} on {version}", program.display());
-        let checked = super::check(dir, &files, version);
+        let checked = differential::check(dir, &files, version);
         if !checked.status.success() {
             let error = String::from_utf8_lossy(&checked.stderr);
             failures.push(format!("{label}: ferropy rejects it\n{error}"));
@@ -113,9 +113,9 @@ fn compare(root: &Path, program: &Path) -> Vec<String> {
         }
         let rust = support::generated_rust(dir, name);
         // Compile before starting the clock, which only times the runs.
-        let mut binary = super::native(&rust, version);
+        let mut binary = native::native(&rust, version);
         let python = support::run_within(
-            super::cpython_command(version, dir.join(name)).current_dir(dir),
+            differential::cpython_command(version, dir.join(name)).current_dir(dir),
             TIME_LIMIT,
         );
         let native = support::run_within(binary.current_dir(dir), TIME_LIMIT);

@@ -4,8 +4,10 @@ use std::{path::Path, process::Output};
 
 use indoc::{formatdoc, indoc};
 
-use super::{Program, compare_error, compare_messages, cpython, cpython_command, execute_with};
-use crate::support::RELEASES;
+use super::differential::{
+    compare_error, compare_messages, cpython, cpython_command, execute_with,
+};
+use crate::support::{Program, RELEASES};
 
 // Python 3.14 and later include the amount of stack used, which varies by
 // platform and build. Check the count and compare all the surrounding text.

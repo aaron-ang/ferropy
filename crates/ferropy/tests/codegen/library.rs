@@ -4,7 +4,8 @@ use std::{fs, path::Path, process::Command};
 
 use indoc::indoc;
 
-use super::{cpython, runtime_args, support};
+use super::{differential::cpython, native::runtime_args};
+use crate::support;
 use crate::support::{RELEASES, SNAPSHOT_RELEASE};
 
 // The module's code raises on its first import, so the next import runs it
@@ -105,7 +106,7 @@ const RUST_CALLER: &str = indoc! {r#"
 fn emit_library(dir: &Path, python: &str) -> String {
     fs::write(dir.join("state.py"), STATE).unwrap();
     fs::write(dir.join("libt.py"), MODULE).unwrap();
-    support::stdout(super::ferropy(dir, "check").args([
+    support::stdout(super::differential::ferropy(dir, "check").args([
         "--lib",
         "--output-format",
         "concise",
@@ -170,7 +171,7 @@ fn library_rejections() {
         let path = dir.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, source).unwrap();
-        let output = super::ferropy(&dir, "check")
+        let output = super::differential::ferropy(&dir, "check")
             .args(["--lib", "--output-format", "concise", input])
             .output()
             .unwrap();
@@ -217,7 +218,8 @@ fn build_library_command() {
     support::lock(&dir, "libt.lib");
     fs::write(dir.join("state.py"), STATE).unwrap();
     fs::write(dir.join("libt.py"), MODULE).unwrap();
-    let output = support::stdout(super::ferropy(&dir, "build").args(["--lib", "libt.py"]));
+    let output =
+        support::stdout(super::differential::ferropy(&dir, "build").args(["--lib", "libt.py"]));
     assert_eq!(
         Path::new(output.trim()),
         Path::new(".ferropy").join("libt.lib")
