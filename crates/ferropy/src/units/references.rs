@@ -11,6 +11,7 @@ use super::{
     Kind, Layout, Reference, Unit,
     bindings::{self, Binding, Owners},
 };
+use crate::analysis;
 use crate::program::{self, Program};
 
 /// Fill in each unit's references, in source order: the program functions
@@ -168,6 +169,11 @@ impl Collector<'_, '_> {
 
 impl<'a> Visitor<'a> for Collector<'_, '_> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        // Code that never runs depends on nothing, as the emitter skips it.
+        let model = &self.program.modules[self.module].model;
+        if analysis::unreachable(model, stmt.range()) {
+            return;
+        }
         // A named import reads its name from the source's owners.
         if let Stmt::ImportFrom(import) = stmt
             && let Some(source) = self.program.source_index(self.module, import)
