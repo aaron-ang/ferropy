@@ -93,7 +93,7 @@ pub fn emit_rust(
             name
         }
     };
-    let program = Program::load(&db, file, path, name);
+    let program = Program::load(&db, file, path, name, None);
     let gate = validation::validate(&program, kind);
     let add = |report: &mut Report, rejected: Vec<(usize, Unsupported)>| {
         for (module, rejection) in rejected {
@@ -195,18 +195,26 @@ pub fn sources(
     // The program, then each module of its own that `include` names and the
     // packages above it, which an import initializes first, loaded with the
     // modules they import in turn.
-    let mut programs = vec![Program::load(&db, file, path, "__main__")];
+    let mut programs = vec![Program::load(&db, file, path, "__main__", Some(&root))];
     for name in &include {
         let mut names: Vec<ModuleName> = name.ancestors().collect();
         names.reverse();
         for name in names {
-            if let Some(included) = third_party::local(&db, &root, python, &name)? {
+            if let Some(included) =
+                third_party::local(&db, &root, file, &name).and_then(|module| module.file(&db))
+            {
                 let included_path = included
                     .path(&db)
                     .as_system_path()
                     .context("an included module is not on disk")?
                     .to_path_buf();
-                programs.push(Program::load(&db, included, &included_path, name.as_str()));
+                programs.push(Program::load(
+                    &db,
+                    included,
+                    &included_path,
+                    name.as_str(),
+                    Some(&root),
+                ));
             }
         }
     }

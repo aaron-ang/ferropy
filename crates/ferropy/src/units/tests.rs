@@ -26,7 +26,7 @@ fn notes(files: &[(&str, &str)], failures: &[(&str, &str, usize)]) -> Vec<String
     let path = root.join(files[0].0);
     let path = SystemPath::from_std_path(&path).unwrap();
     let (db, file) = analysis::open(path, Some(PythonVersion::PY312), Purpose::Inspect).unwrap();
-    let program = Program::load(&db, file, path, "__main__");
+    let program = Program::load(&db, file, path, "__main__", None);
     let silenced: Vec<_> = failures
         .iter()
         .map(|&(name, text, len)| {
