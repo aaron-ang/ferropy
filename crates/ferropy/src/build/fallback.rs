@@ -241,7 +241,7 @@ fn pyo3_config(metadata: &Value) -> Result<String> {
 // that wrote them can read. Rust links them with its own lld. A shared
 // CPython links no objects.
 fn llvm(python: &Path, metadata: &Value) -> Result<()> {
-    let Some(library) = metadata["build_info"]["core"]["static_lib"].as_str() else {
+    let Some(library) = static_lib(metadata)? else {
         return Ok(());
     };
     let library = python.join(library);
@@ -265,6 +265,23 @@ fn llvm(python: &Path, metadata: &Value) -> Result<()> {
         ),
         _ => Ok(()),
     }
+}
+
+// The static libpython, if the build has one. PYTHON.json's `build_info`
+// names the default build's library even in a free-threaded build, so take
+// the configuration directory and library name that sysconfig reports, as
+// the host's build script does.
+fn static_lib(metadata: &Value) -> Result<Option<PathBuf>> {
+    if !metadata["build_info"]["core"]["static_lib"].is_string() {
+        return Ok(None);
+    }
+    let config = metadata["python_stdlib_platform_config"]
+        .as_str()
+        .context("PYTHON.json names no configuration directory")?;
+    let library = metadata["python_config_vars"]["LIBRARY"]
+        .as_str()
+        .context("PYTHON.json names no static libpython")?;
+    Ok(Some(Path::new(config).join(library)))
 }
 
 fn major(version: &[u8]) -> Option<u64> {
