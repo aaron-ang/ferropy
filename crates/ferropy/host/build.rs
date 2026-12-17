@@ -36,12 +36,8 @@ fn main() {
     let metadata: Value =
         serde_json::from_str(&fs::read_to_string(dist.join("PYTHON.json")).unwrap()).unwrap();
     let info = &metadata["build_info"];
-    // Extension modules load from a directory named after the shared
-    // libpython, which registers its own built-in modules.
+    // A shared libpython registers its own built-in modules.
     let Some(static_lib) = info["core"]["static_lib"].as_str() else {
-        let shared = Path::new(info["core"]["shared_lib"].as_str().unwrap());
-        let name = shared.file_stem().unwrap().to_str().unwrap();
-        println!("cargo::rustc-env=FERROPY_EXTENSIONS={name}");
         fs::write(out.join("inittab.rs"), inittab(&[])).unwrap();
         return;
     };

@@ -1,8 +1,7 @@
-//! Place the shared libraries a binary loads from its own directory, for
-//! `CPython` builds without a static libpython, such as Windows'.
-//!
-//! Extension modules and their libraries go in a `python3XY` directory, so
-//! binaries for different releases can share a directory.
+//! Find the shared libraries of `CPython` builds without a static libpython,
+//! such as Windows'. libpython and the C runtime go beside the binary, which
+//! loads them before any code runs. Extension modules and the libraries they
+//! load unpack with the archive into `DLLs`, where `CPython` looks for them.
 
 use std::{
     fs,
@@ -26,28 +25,12 @@ pub(super) struct Library {
 /// `python`, described by its `metadata`, load from their directory: none
 /// for a static build.
 pub(super) fn list(python: &Path, metadata: &Value) -> Result<Vec<Library>> {
-    let core = &metadata["build_info"]["core"];
-    if core["static_lib"].is_string() {
+    let Some(shared) = shared(python, metadata)? else {
         return Ok(Vec::new());
-    }
-    let shared = python.join(
-        core["shared_lib"]
-            .as_str()
-            .context("PYTHON.json names no libpython")?,
-    );
-    let directory = PathBuf::from(shared.file_stem().context("libpython has no name")?);
-    let mut libraries = Vec::new();
-    let mut add = |source: PathBuf, directory: &Path| {
-        let path = directory.join(source.file_name().unwrap_or_default());
-        if !libraries
-            .iter()
-            .any(|library: &Library| library.path == path)
-        {
-            libraries.push(Library { source, path });
-        }
     };
     // PYTHON.json names the C runtime only by its version.
     let install = shared.parent().context("libpython has no directory")?;
+    let mut sources = Vec::new();
     for entry in
         fs::read_dir(install).with_context(|| format!("cannot read {}", install.display()))?
     {
@@ -58,10 +41,38 @@ pub(super) fn list(python: &Path, metadata: &Value) -> Result<Vec<Library>> {
                 .extension()
                 .is_some_and(|extension| extension.eq_ignore_ascii_case("dll"))
         {
-            add(path, Path::new(""));
+            sources.push(path);
         }
     }
-    add(shared.clone(), Path::new(""));
+    sources.push(shared);
+    let mut libraries: Vec<_> = sources
+        .into_iter()
+        .map(|source| Library {
+            path: PathBuf::from(source.file_name().unwrap_or_default()),
+            source,
+        })
+        .collect();
+    libraries.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(libraries)
+}
+
+/// Return the extension modules of the `CPython` build in `python`, and the
+/// libraries they load, with their names in the archive: none for a static
+/// build.
+pub(super) fn extensions(python: &Path, metadata: &Value) -> Result<Vec<(PathBuf, String)>> {
+    if shared(python, metadata)?.is_none() {
+        return Ok(Vec::new());
+    }
+    let mut files = Vec::new();
+    let mut add = |source: PathBuf| {
+        let name = format!(
+            "DLLs/{}",
+            source.file_name().unwrap_or_default().to_string_lossy()
+        );
+        if !files.iter().any(|(_, known)| *known == name) {
+            files.push((source, name));
+        }
+    };
     let mut extensions: Vec<_> = metadata["build_info"]["extensions"]
         .as_object()
         .context("PYTHON.json lists no extension modules")?
@@ -74,16 +85,27 @@ pub(super) fn list(python: &Path, metadata: &Value) -> Result<Vec<Library>> {
             continue;
         }
         if let Some(module) = extension["shared_lib"].as_str() {
-            add(python.join(module), &directory);
+            add(python.join(module));
         }
         for link in extension["links"].as_array().into_iter().flatten() {
             if let Some(library) = link["path_dynamic"].as_str() {
-                add(python.join(library), &directory);
+                add(python.join(library));
             }
         }
     }
-    libraries.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(libraries)
+    files.sort_by(|a, b| a.1.cmp(&b.1));
+    Ok(files)
+}
+
+fn shared(python: &Path, metadata: &Value) -> Result<Option<PathBuf>> {
+    let core = &metadata["build_info"]["core"];
+    if core["static_lib"].is_string() {
+        return Ok(None);
+    }
+    let library = core["shared_lib"]
+        .as_str()
+        .context("PYTHON.json names no libpython")?;
+    Ok(Some(python.join(library)))
 }
 
 /// Copy each library into `dir`.
@@ -138,7 +160,7 @@ mod tests {
 
     // The layout of python-build-standalone's Windows builds.
     #[test]
-    fn places_a_shared_build_beside_the_binary() {
+    fn splits_a_shared_build_between_the_binary_and_the_archive() {
         let python = tempfile::tempdir().unwrap();
         for file in [
             "install/python314.dll",
@@ -178,25 +200,31 @@ mod tests {
             .iter()
             .map(|library| library.path.clone())
             .collect();
-        let expected: Vec<PathBuf> = [
-            "python314/_hashlib.pyd",
-            "python314/_ssl.pyd",
-            "python314/libcrypto-3-x64.dll",
-            "python314/libssl-3-x64.dll",
-            "python314.dll",
-            "vcruntime140.dll",
-            "vcruntime140_1.dll",
-        ]
-        .into_iter()
-        .map(PathBuf::from)
-        .collect();
+        let expected: Vec<PathBuf> = ["python314.dll", "vcruntime140.dll", "vcruntime140_1.dll"]
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
         assert_eq!(paths, expected);
+        let archived: Vec<_> = super::extensions(python.path(), &metadata)
+            .unwrap()
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect();
+        assert_eq!(
+            archived,
+            [
+                "DLLs/_hashlib.pyd",
+                "DLLs/_ssl.pyd",
+                "DLLs/libcrypto-3-x64.dll",
+                "DLLs/libssl-3-x64.dll",
+            ]
+        );
 
         let build = tempfile::tempdir().unwrap();
         super::place(&libraries, build.path()).unwrap();
         assert_eq!(
-            fs::read_to_string(build.path().join("python314/_ssl.pyd")).unwrap(),
-            "install/DLLs/_ssl.pyd"
+            fs::read_to_string(build.path().join("python314.dll")).unwrap(),
+            "install/python314.dll"
         );
     }
 }

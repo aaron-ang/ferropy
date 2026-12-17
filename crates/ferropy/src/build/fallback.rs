@@ -2,21 +2,23 @@
 //! an embedded `CPython` interpreter.
 //!
 //! The host, a small Rust binary that links `CPython`, is built once per
-//! `CPython` build and cached. Each program then copies the host and appends
-//! a zip archive of its modules and the standard library, so no program
-//! compiles any Rust. Where `CPython` cannot link statically, its shared
-//! libraries go beside the binary.
+//! `CPython` build and cached. Each program then copies the host with a zip
+//! archive of its modules and the standard library in a section, which the
+//! binary unpacks into a cache on its first run, so no program compiles any
+//! Rust. Where `CPython` cannot link statically, libpython and the C runtime
+//! go beside the binary, and extension modules go in the archive.
 
 mod bundle;
 mod distribution;
 mod libraries;
+mod section;
 
 pub(super) use self::{bundle::MISSING, libraries::copy_all};
 
 use std::{
     ffi::OsStr,
     fs::{self, File},
-    io::Write as _,
+    io,
     path::{Path, PathBuf},
     str,
     time::SystemTime,
@@ -30,7 +32,7 @@ use super::{Profile, cargo, embedded, package};
 use crate::codegen::Sources;
 
 /// Write the program `sources` describes to `output`, as a copy of the host
-/// for its release with its archive appended.
+/// for its release with its archive in a section.
 ///
 /// Returns the libraries the binary loads from its directory, relative to
 /// it, which this places there first.
@@ -39,12 +41,12 @@ pub(super) fn build(sources: &Sources, target: &Path, output: &Path) -> Result<V
     let metadata: Value =
         serde_json::from_str(&fs::read_to_string(python.dir.join("PYTHON.json"))?)
             .context("cannot read PYTHON.json")?;
-    let mut binary = host(&python, &metadata, target)?;
+    let host = host(&python, &metadata, target)?;
     let libraries = libraries::list(&python.dir, &metadata)?;
     libraries::place(&libraries, output.parent().unwrap_or(Path::new("")))?;
-    binary.extend_from_slice(&bundle::archive(sources, &python.dir)?);
+    let archive = bundle::archive(sources, &python.dir, &metadata)?;
     super::replace::file(output, |temporary| {
-        temporary.write_all(&binary)?;
+        section::write(&host, &archive, temporary).map_err(io::Error::other)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;

@@ -88,10 +88,12 @@ packages' `.pth` files.
 The build does not search user site-packages (`pip install --user`) or
 `PYTHONPATH`. It follows only `import` statements, so modules that a package
 loads with `importlib.import_module`, `__import__` or entry points from
-another distribution are left out. Packages run from a zip archive, so a
-package that reads its data files through `os.path.dirname(__file__)`, as
-pytz and babel do, cannot find them. Data read through `importlib.resources`
-works.
+another distribution are left out.
+
+Ferropy caches files in `ferropy/` under the user cache directory (`~/.cache`
+on Linux and macOS, `%LOCALAPPDATA%` on Windows), or in `FERROPY_CACHE_DIR`.
+A binary's first run unpacks into `run/<hash>/`. Deleting the cache is safe
+while no build or binary runs.
 
 ## Getting help
 
@@ -126,40 +128,48 @@ app.exe
 python314.dll          CPython, for the release the program targets
 vcruntime140.dll       the C runtime CPython needs
 vcruntime140_1.dll
-python314\             extension modules such as _ssl.pyd and the DLLs they load
 ```
 
-The `python3XY` names follow the target release, such as `python311.dll` for
-3.11. Copy the files together. Programs built for the same release can share
+Copy the files together. Programs built for the same release can share
 them. The build replaces files with the same names, but never the input or
 the executable.
 
 </details>
 
 <details>
-<summary>Can I sign a macOS <code>--fallback</code> build?</summary>
+<summary>How do I sign a <code>--fallback</code> build?</summary>
 
-Not yet. The build appends the program's archive after the code signature, so
-`codesign` cannot re-sign the executable and Apple cannot notarize it.
-On Apple silicon, `codesign --verify --strict` rejects the executable as
-failing strict validation, but macOS runs it. Intel builds are unsigned.
+Like any executable: the program lives in a section that the signature
+covers. macOS builds are signed ad hoc. To distribute, sign with a Developer ID
+and notarize:
+
+```bash
+codesign --force --options runtime --timestamp \
+  --sign "Developer ID Application: Your Name (TEAMID)" app
+ditto -c -k --keepParent app app.zip
+xcrun notarytool submit app.zip --keychain-profile "notary" --wait
+```
+
+On Windows, sign the executable and its DLLs:
+
+```powershell
+signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /a app.exe python314.dll
+```
 
 </details>
 
 <details>
-<summary>How does a <code>--fallback</code> build differ from <code>python app.pyz</code>?</summary>
+<summary>How does a <code>--fallback</code> build differ from <code>python app.py</code>?</summary>
 
-It runs the program as CPython runs a zip application, so `sys.argv` and
-`__file__` match. The binary is its own interpreter, so a few values differ:
+It runs like `python app.py` from the unpacked directory, except:
 
-- `sys.executable`, `sys.prefix`, `sys.exec_prefix` and `sys.path[0]` are the
-  binary. Running it with `-c` or `-m` starts the program again, except for
-  the commands `multiprocessing` starts its workers with.
-- No site-packages directory exists, and `sys.flags.no_user_site` is 1.
-- `__main__.__spec__` is `None`, as under `python app.py`, so `multiprocessing`
-  workers can find the functions the main module defines.
-- Child processes inherit the `FERROPY_WORKER` environment variable.
-- On Windows, `sys.path` also lists the `python3XY\` directory.
+- `__file__` names its copy of the entry file, `program/__main__.py`,
+  `sys.path[0]` the `program/` directory, and `sys.prefix` the unpacked
+  directory.
+- `sys.argv[0]` and `sys.executable` are the binary. Running it with `-c` or
+  `-m` starts the program again, except for `multiprocessing` workers.
+- No site-packages, user site or `PYTHONPATH`.
+- Child processes inherit `FERROPY_WORKER`.
 
 The standard library leaves out `tkinter`, `_tkinter`, `turtle`, `turtledemo`,
 `idlelib` and `test`, and a build that imports one fails.

@@ -1,6 +1,8 @@
-//! Write the zip archive the host appends to itself: the program's modules,
-//! the installed distributions it imports, the standard library and the
-//! licenses of the code in the binary.
+//! Write the zip archive that the host unpacks and runs: the program's
+//! modules and the installed distributions it imports in `program/`, the
+//! standard library where a `CPython` installation keeps it and the licenses
+//! of the code in the binary. `program/` comes first on `sys.path`, so no
+//! module of the program shares a directory with the standard library.
 
 use std::{
     collections::BTreeSet,
@@ -13,6 +15,7 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
+use super::libraries;
 use crate::codegen::Sources;
 
 /// Standard library packages the archive leaves out: Tk needs its Tcl
@@ -26,32 +29,34 @@ pub(in crate::build) const MISSING: &[&str] = &[
     "turtledemo",
 ];
 
+// The directory of the program's modules and installed distributions.
+const PROGRAM: &str = "program/";
+
+// The directory of the licenses of the code in the binary.
+const LICENSES: &str = "ferropy-licenses/";
+
 // Directories that hold no importable standard library code.
 const SKIPPED: &[&str] = &["lib-dynload", "site-packages"];
 
 /// Return the archive for `sources`, with the standard library of the
-/// `CPython` build in `python`.
-pub(super) fn archive(sources: &Sources, python: &Path) -> Result<Vec<u8>> {
-    let metadata: Value = serde_json::from_str(
-        &fs::read_to_string(python.join("PYTHON.json")).context("cannot read PYTHON.json")?,
-    )
-    .context("cannot read PYTHON.json")?;
-    let stdlib = python.join(
-        metadata["python_paths"]["stdlib"]
+/// `CPython` build in `python`, described by its `metadata`.
+pub(super) fn archive(sources: &Sources, python: &Path, metadata: &Value) -> Result<Vec<u8>> {
+    let path = |key: &str| {
+        metadata["python_paths"][key]
             .as_str()
-            .context("PYTHON.json names no standard library")?,
-    );
+            .map(|path| python.join(path))
+            .with_context(|| format!("PYTHON.json names no `{key}` directory"))
+    };
+    let (install, stdlib) = (path("data")?, path("stdlib")?);
     let tag = metadata["python_implementation_cache_tag"]
         .as_str()
         .context("PYTHON.json names no cache tag")?;
 
     let mut zip = Archive::new();
-    // The entry file runs as `__main__.py`, as in a zip application, and is
-    // also importable by its name. Other modules keep their paths, so
-    // imports resolve as from the directory, and shadow the standard library
-    // as they do there.
-    let mut shadowed = BTreeSet::new();
-    let mut directories = BTreeSet::new();
+    // The entry file runs as `__main__.py` and is also importable by its
+    // name. Other modules keep their paths, so imports resolve as from the
+    // directory.
+    let mut directories = BTreeSet::from([PROGRAM.to_owned()]);
     for (index, module) in sources.modules.iter().enumerate() {
         let contents = fs::read(module).with_context(|| format!("cannot read {module}"))?;
         let relative = module
@@ -62,35 +67,57 @@ pub(super) fn archive(sources: &Sources, python: &Path) -> Result<Vec<u8>> {
         let mut parts: Vec<&str> = relative.split('/').collect();
         parts.pop();
         for depth in 1..=parts.len() {
-            directories.insert(format!("{}/", parts[..depth].join("/")));
+            directories.insert(format!("{PROGRAM}{}/", parts[..depth].join("/")));
         }
-        let top = relative.split('/').next().unwrap_or_default();
-        shadowed.insert(top.trim_end_matches(".py").to_owned());
         if index == 0 {
-            zip.file("__main__.py", &contents)?;
-            if top == "__main__.py" {
+            zip.file(&format!("{PROGRAM}__main__.py"), &contents)?;
+            if relative == "__main__.py" {
                 continue;
             }
         }
-        zip.file(&relative, &contents)?;
+        zip.file(&format!("{PROGRAM}{relative}"), &contents)?;
     }
     for directory in &directories {
         zip.directory(directory)?;
     }
     for (path, name) in &sources.files {
+        let name = if name.starts_with(LICENSES) {
+            name.clone()
+        } else {
+            format!("{PROGRAM}{name}")
+        };
         if name.ends_with('/') {
-            zip.directory(name)?;
+            zip.directory(&name)?;
         } else {
             let contents =
                 fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
-            zip.file(name, &contents)?;
+            zip.file(&name, &contents)?;
         }
     }
-    zip.stdlib(&stdlib, "", tag, &shadowed)?;
+    let prefix = stdlib
+        .strip_prefix(&install)
+        .context("the standard library lies outside the installation")?
+        .to_string_lossy()
+        .replace('\\', "/");
+    zip.stdlib(&stdlib, &format!("{prefix}/"), true, tag)?;
+    // CPython warns unless it finds the directory of extension modules
+    // that load from files: `DLLs` on Windows, which holds them, and
+    // `lib-dynload` in the standard library elsewhere, which a static build
+    // leaves empty.
+    let extensions = libraries::extensions(python, metadata)?;
+    if extensions.is_empty() {
+        zip.directory(&format!("{prefix}/lib-dynload/"))?;
+    }
+    for (path, name) in extensions {
+        zip.file(
+            &name,
+            &fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?,
+        )?;
+    }
     let licenses = python.join("licenses");
     for entry in sorted(&licenses)? {
         let name = entry.file_name().unwrap_or_default().to_string_lossy();
-        zip.file(&format!("ferropy-licenses/{name}"), &fs::read(&entry)?)?;
+        zip.file(&format!("{LICENSES}{name}"), &fs::read(&entry)?)?;
     }
     zip.finish()
 }
@@ -115,19 +142,11 @@ impl Archive {
     }
 
     // Add each module's source, for tracebacks, and its compiled form from
-    // the build's `__pycache__`. zipimport reads `name.pyc` beside
-    // `name.py`, not from `__pycache__`. Top-level names in `shadowed`
-    // belong to the program.
-    fn stdlib(
-        &mut self,
-        dir: &Path,
-        prefix: &str,
-        tag: &str,
-        shadowed: &BTreeSet<String>,
-    ) -> Result<()> {
+    // the build's `__pycache__`. `top` is the standard library's own
+    // directory.
+    fn stdlib(&mut self, dir: &Path, prefix: &str, top: bool, tag: &str) -> Result<()> {
         let suffix = format!(".{tag}.pyc");
-        let top = prefix.is_empty();
-        let left_out = |name: &str| top && (MISSING.contains(&name) || shadowed.contains(name));
+        let left_out = |name: &str| top && MISSING.contains(&name);
         for path in sorted(dir)? {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             if path.is_dir() {
@@ -139,13 +158,13 @@ impl Archive {
                         {
                             let mut bytes = fs::read(&compiled)?;
                             unchecked(&mut bytes);
-                            self.file(&format!("{prefix}{module}.pyc"), &bytes)?;
+                            self.file(&format!("{prefix}__pycache__/{file}"), &bytes)?;
                         }
                     }
                 } else if !(left_out(&name)
                     || top && (SKIPPED.contains(&name.as_ref()) || name.starts_with("config-")))
                 {
-                    self.stdlib(&path, &format!("{prefix}{name}/"), tag, shadowed)?;
+                    self.stdlib(&path, &format!("{prefix}{name}/"), false, tag)?;
                 }
             } else if let Some(module) = name.strip_suffix(".py")
                 && !left_out(module)
@@ -161,9 +180,9 @@ impl Archive {
     }
 }
 
-// Mark a compiled module as hash-based and unchecked (PEP 552), so zipimport
-// uses it without comparing it with the source's timestamp, which the archive
-// does not keep.
+// Mark a compiled module as hash-based and unchecked (PEP 552), so CPython
+// uses it without comparing it with the source's timestamp, which
+// unpacking does not keep.
 fn unchecked(pyc: &mut [u8]) {
     if let Some(flags) = pyc.get_mut(4..8) {
         flags.copy_from_slice(&1_u32.to_le_bytes());
