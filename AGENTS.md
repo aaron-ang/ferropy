@@ -1,17 +1,17 @@
 # Agent guidelines
 
-- Keep temporary planning documents in `/tmp` and never commit them.
-- Work in the main checkout. If an agent needs a worktree, branch from the current HEAD.
-- Review decisions inline and resolve disagreements before proceeding.
-- Review the code and fix findings before every push.
+- Never commit planning documents or scratch files.
+- Review the change and fix findings before every push.
 - Split work into commits that each make one logical change. Review the branch diff instead of squashing commits for review.
 
 ## Design principles
 
-- Rely on ty and ruff for correctness instead of reimplementing what they prove. When ty cannot prove a construct safe, reject it rather than emulate CPython at runtime.
+- Rely on ty and ruff for correctness instead of reimplementing what they prove, and prefer an established, maintained crate or our own crates over hand-written code. When ty cannot prove a construct safe, reject it rather than emulate CPython at runtime.
 - Match CPython exactly. Give every supported construct a differential test on every supported Python release.
 - Report every rejection from the strict gate. Name the construct, build the message with the shared helper, and keep issue numbers out of messages. Treat any other emitter failure as an internal error.
 - Keep the runtime crate independent of the transpiler: it never depends on ty, ruff, salsa or PyO3. The transpiler embeds the runtime, and generated code depends on that embedded copy.
+- Target production code that leans on third-party packages and the standard library. Prefer reusable primitives, such as dunders and protocols, over per-function special cases.
+- Grow the native Rust runtime; the CPython fallback is a bridge. Prefer designs whose CPython-side parts the Rust runtime can later replace.
 - Measure before adding complexity. Derive thresholds or use algorithms without tuning constants instead of hardcoding them.
 - Before the first release, break public APIs freely when it makes the code cleaner.
 
