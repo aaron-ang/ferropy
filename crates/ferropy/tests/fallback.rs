@@ -259,6 +259,7 @@ per_release!(
     runs_from_another_directory,
     bundles_installed_packages,
     imports_only_what_runs,
+    runs_extension_modules,
     includes_named_modules,
     bundles_local_typing_extensions,
     unpacks_once,
@@ -881,6 +882,113 @@ fn imports_only_what_runs(python: &str) {
         panic!("{python}: the binary unpacks into more than one directory");
     };
     assert!(archived.iter().any(|name| name == "program/heavy.py"));
+}
+
+// A program that imports an extension module, which links a library its
+// distribution vendors, reads its package data and lists its entry points.
+// The extension module has a source file of the same name beside it, which
+// the interpreter skips.
+const EXTENSION: &[(&str, &str)] = &[(
+    "extension.py",
+    indoc! {r#"
+        import importlib.metadata, importlib.resources, os
+        import fixture
+        from fixture import _native
+
+        def untyped(x):
+            return x
+
+        print(untyped(fixture.add(2, 40)), _native.add(1, 2))
+        print(importlib.resources.files("fixture").joinpath("data.txt").read_text().strip())
+        print([entry.name for entry in importlib.metadata.entry_points(group="fixture.plugins")])
+        print(os.path.basename(_native.__file__))
+    "#},
+)];
+
+// Where the platform's wheel repair tool puts the helper library that the
+// extension module links.
+const HELPER: &str = if cfg!(windows) {
+    "fixture.libs/fixture_helper.dll"
+} else if cfg!(target_os = "macos") {
+    "fixture/.dylibs/libfixture_helper.dylib"
+} else {
+    "fixture.libs/libfixture_helper.so"
+};
+
+// Build the extension module in `tests/fixtures/extensions` against
+// `python`, for its stable ABI if `abi3`, and install it in `site` as the
+// distribution in `tests/fixtures/extensions/site`, with the helper library
+// where the platform's wheel repair tool puts it. Each release and ABI keeps
+// its own target directory across runs.
+fn install_extension(dir: &Path, site: &Path, python: &str, abi3: bool) {
+    let sources = dir.join("extensions");
+    copy(&support::fixture("extensions"), &sources);
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
+    fs::copy(workspace, sources.join("Cargo.lock")).unwrap();
+    let abi = if abi3 { "abi3" } else { "versioned" };
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("extensions/{python}-{abi}"));
+    let interpreter =
+        support::stdout(support::cpython(python).args(["-c", "import sys; print(sys.executable)"]));
+    let cargo = |package: &str, args: &[&str]| {
+        support::stdout(
+            Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+                .current_dir(&sources)
+                .env("CARGO_TARGET_DIR", &target)
+                .env("CARGO_NET_OFFLINE", "true")
+                .env("PYO3_PYTHON", interpreter.trim_end())
+                .env("FIXTURE_HELPER_DIR", target.join("debug"))
+                .args(["build", "--quiet", "--package", package])
+                .args(args),
+        );
+    };
+    cargo("fixture-helper", &[]);
+    cargo(
+        "fixture-native",
+        if abi3 { &["--features", "abi3"] } else { &[] },
+    );
+    let library = |name: &str| {
+        target.join("debug").join(format!(
+            "{}{name}{}",
+            env::consts::DLL_PREFIX,
+            env::consts::DLL_SUFFIX
+        ))
+    };
+    let extension = match (abi3, cfg!(windows)) {
+        (false, _) => suffix(python),
+        (true, true) => ".pyd".to_owned(),
+        (true, false) => ".abi3.so".to_owned(),
+    };
+    let native = format!("fixture/_native{extension}");
+    copy(&support::fixture("extensions/site"), site);
+    for (from, to) in [
+        (library("fixture_native"), native.as_str()),
+        (library("fixture_helper"), HELPER),
+    ] {
+        let to = site.join(to);
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::copy(from, to).unwrap();
+    }
+    let record = site.join("fixture-1.0.dist-info/RECORD");
+    let mut lines = fs::read_to_string(&record).unwrap();
+    for path in [native.as_str(), HELPER] {
+        writeln!(lines, "{path},,").unwrap();
+    }
+    fs::write(record, lines).unwrap();
+}
+
+// An imported extension module runs in the binary as in CPython, with the
+// library it links and the files of its distribution.
+fn runs_extension_modules(python: &str) {
+    let dir = support::test_dir();
+    let site = venv(&dir, python);
+    install_extension(&dir, &site, python, false);
+    let native = run(&mut native(&build(&dir, EXTENSION, python)));
+    let expected = run(support::cpython(python)
+        .current_dir(&dir)
+        .env("PYTHONPATH", &site)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .arg(EXTENSION[0].0));
+    assert_same(python, &native, &expected);
 }
 
 // Modules the program imports by computed names run only when `--include`

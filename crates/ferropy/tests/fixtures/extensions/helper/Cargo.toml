@@ -1,0 +1,7 @@
+[package]
+name = "fixture-helper"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
