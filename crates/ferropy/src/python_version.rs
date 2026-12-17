@@ -197,6 +197,23 @@ impl Environment {
             .or_else(|| self.site_packages().ok()?.python_version_from_layout())
     }
 
+    /// Whether the environment's interpreter is the free-threaded build,
+    /// whose `site-packages` lies in `lib/python3.14t`. ty reads the release
+    /// from the same directory, where Windows shows neither.
+    pub(crate) fn free_threaded(&self) -> bool {
+        let layout = self
+            .site_packages()
+            .ok()
+            .and_then(|sites| sites.python_version_from_layout());
+        matches!(
+            layout.map(|release| release.source),
+            Some(PythonVersionSource::InstallationDirectoryLayout {
+                site_packages_parent_dir,
+                ..
+            }) if site_packages_parent_dir.ends_with('t')
+        )
+    }
+
     /// The environment's `site-packages` directories.
     ///
     /// # Errors

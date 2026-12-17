@@ -212,3 +212,48 @@ fn type_inspection_accepts_any_release_ty_does() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+// A free-threaded environment of a release whose free-threaded build ferropy
+// cannot run stops a fallback build, since its packages' extensions would not
+// load on the default build. Only the layout of a Unix environment shows the
+// build.
+#[cfg(unix)]
+#[test]
+fn rejects_a_free_threaded_environment_too_old_to_follow() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let root = dir.display();
+    Program::from(
+        &[
+            (
+                "main.py",
+                "def untyped(x):\n    return x\n\nprint(untyped(1))\n",
+            ),
+            ("pyproject.toml", "[project]\nname = \"demo\"\n"),
+            ("python/bin/.keep", ""),
+            (".venv/lib/python3.13t/site-packages/.keep", ""),
+            (
+                ".venv/pyvenv.cfg",
+                &format!("home = {root}/python/bin\nversion_info = 3.13.1\n"),
+            ),
+        ][..],
+    )
+    .write(dir);
+    let output = support::ferropy(dir)
+        .env_remove("VIRTUAL_ENV")
+        .env_remove("CONDA_PREFIX")
+        .args(["build", "--fallback", "main.py"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    // The environment's path is temporary.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("ferropy supports free-threaded builds from Python 3.14, not 3.13, and")
+            && stderr.contains(
+                "uses its free-threaded build. Pass `--python-version 3.13` to run the default \
+                 build"
+            ),
+        "{stderr}"
+    );
+}
