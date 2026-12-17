@@ -1,5 +1,5 @@
-//! Aggregate the programs' verdicts and imports, ranked by how many programs
-//! each entry affects, and render them as Markdown.
+//! Aggregate the programs' verdicts, builds and imports, ranked by how many
+//! programs each entry affects, and render them as Markdown.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -9,7 +9,9 @@ use std::{
 
 use anyhow::Result;
 
-use super::{Program, RELEASES, check::Verdict, manifest::Manifest, profile::Module};
+use super::{
+    Program, RELEASES, check::Verdict, fallback::Build, manifest::Manifest, profile::Module,
+};
 
 /// Rows each table shows.
 const ROWS: usize = 40;
@@ -31,6 +33,11 @@ pub(super) struct Report {
     /// Vendored programs `--sync` no longer vendors.
     stale: Vec<String>,
     failures: BTreeMap<String, String>,
+    /// Programs `ferropy build --fallback` builds.
+    built: usize,
+    /// Each construct with the fallback builds it stops first.
+    build_rejections: Vec<((String, String), usize)>,
+    build_failures: BTreeMap<String, String>,
 }
 
 impl Report {
@@ -53,7 +60,21 @@ impl Report {
         let mut imports = HashMap::<Module, usize>::new();
         let mut accepted = 0;
         let mut failures = BTreeMap::new();
+        let mut built = 0;
+        let mut build_rejections = HashMap::<(String, String), usize>::new();
+        let mut build_failures = BTreeMap::new();
         for program in programs {
+            match &program.build {
+                Build::Built => built += 1,
+                Build::Rejected(rejection) => {
+                    *build_rejections
+                        .entry((rejection.code.clone(), rejection.construct.clone()))
+                        .or_default() += 1;
+                }
+                Build::Failed(message) => {
+                    build_failures.insert(program.path.clone(), message.clone());
+                }
+            }
             for module in &program.profile.imports {
                 *imports.entry(module.clone()).or_default() += 1;
             }
@@ -86,19 +107,25 @@ impl Report {
             missing: vendorable.difference(&vendored).cloned().collect(),
             stale: vendored.difference(vendorable).cloned().collect(),
             failures,
+            built,
+            build_rejections: ranked(build_rejections),
+            build_failures,
         })
     }
 
-    /// One line with the acceptance rates.
+    /// One line with the acceptance and build rates.
     pub(super) fn summary(&self) -> String {
         format!(
-            "Accepted {} of {} programs ({}) for Python {}, {} ({}) for every supported release",
+            "Accepted {} of {} programs ({}) for Python {}, {} ({}) for every supported \
+             release; built {} ({}) with --fallback",
             self.accepted,
             self.programs,
             percent(self.accepted, self.programs),
             self.python,
             self.everywhere,
             percent(self.everywhere, self.programs),
+            self.built,
+            percent(self.built, self.programs),
         )
     }
 
@@ -138,6 +165,32 @@ impl Report {
                 vec![construct.clone(), format!("`{code}`"), programs.to_string()]
             }),
         );
+        let _ = write!(
+            md,
+            "\n## Fallback builds\n\n\
+             `ferropy build --fallback` built the programs in a virtual environment with the \
+             corpus's dependencies.\n\n\
+             | Python | Built | Rejected | Failed | Build rate |\n\
+             | --- | ---: | ---: | ---: | ---: |\n\
+             | {} | {} | {} | {} | {} |\n",
+            self.python,
+            self.built,
+            self.programs - self.built - self.build_failures.len(),
+            self.build_failures.len(),
+            percent(self.built, self.programs),
+        );
+        table(
+            &mut md,
+            "Build rejections",
+            "Constructs ranked by the fallback builds they stop, counting each build's first \
+             error.",
+            &["Construct", "Code", "Programs"],
+            self.build_rejections
+                .iter()
+                .map(|((code, construct), programs)| {
+                    vec![construct.clone(), format!("`{code}`"), programs.to_string()]
+                }),
+        );
         table(
             &mut md,
             "Imports",
@@ -162,6 +215,14 @@ impl Report {
             &mut md,
             "Programs ferropy failed on",
             self.failures.iter().map(|(path, message)| {
+                let first = message.lines().next().unwrap_or_default();
+                format!("`{path}`: {first}")
+            }),
+        );
+        list(
+            &mut md,
+            "Programs the fallback build failed on",
+            self.build_failures.iter().map(|(path, message)| {
                 let first = message.lines().next().unwrap_or_default();
                 format!("`{path}`: {first}")
             }),

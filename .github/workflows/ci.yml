@@ -167,7 +167,10 @@ jobs:
       - name: Install stable Rust
         run: rustup toolchain install stable --profile minimal
       - uses: Swatinem/rust-cache@v2
-      - name: Check every corpus program
+      # uv installs the corpus's dependencies, and the Python release they
+      # need, for the fallback builds.
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: Check and build every corpus program
         run: cargo xtask corpus --out corpus-report
       - name: Show the report in the run summary
         run: cat corpus-report/report.md >> "$GITHUB_STEP_SUMMARY"
