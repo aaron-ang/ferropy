@@ -219,8 +219,13 @@ jobs:
         with:
           save-if: ${{ env.SAVE_CACHE }}
       # uv installs the corpus's dependencies, and the Python release they
-      # need, for the fallback builds.
+      # need, for the fallback builds, without a cache: uv installs them in
+      # seconds, a cache would take 200 MB of the repository's 10 GB, and
+      # no file here names them to key one on, as the corpus is the head of
+      # its repository.
       - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: false
       # The fallback builds keep the CPython archive they download, and the
       # host built on it, in ferropy's cache directory. Only the archive is
       # cached, less than half the size of the unpacked directory, and
