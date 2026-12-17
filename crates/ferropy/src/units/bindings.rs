@@ -9,7 +9,8 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::{
-    FileScopeId, SemanticIndex, definition::DefinitionKind, place::ScopedPlaceId, symbol::Symbol,
+    FileScopeId, SemanticIndex, definition::DefinitionKind, place::ScopedPlaceId,
+    static_dunder_all, symbol::Symbol,
 };
 use ty_python_semantic::{HasType, types::Type};
 
@@ -156,7 +157,8 @@ struct Finder<'p, 'db> {
     /// Each name a `from` import of a program module binds: the importer,
     /// the name, the source and the name in the source.
     imports: Vec<(usize, String, usize, String)>,
-    /// Each `*` import of a program module: the importer and the source.
+    /// Each `*` import of a program module without a literal `__all__`:
+    /// the importer and the source.
     stars: Vec<(usize, usize)>,
 }
 
@@ -230,7 +232,12 @@ impl Finder<'_, '_> {
         stores.visit_stmt(stmt);
         for import in stores.stars {
             if let Some(source) = program.source_index(index, import) {
-                self.stars.push((index, source));
+                // With a literal `__all__`, the import takes only the listed
+                // names, which ty records definitions of.
+                let file = program.modules[source].model.program_file();
+                if static_dunder_all::static_dunder_all(db, file).is_none() {
+                    self.stars.push((index, source));
+                }
             } else {
                 let star = (unit, spelling(program, index, import));
                 self.owners.add_star(index, star);

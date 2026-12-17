@@ -657,3 +657,31 @@ fn nested_star_imports_may_bind_any_name() {
         ]
     );
 }
+
+#[test]
+fn star_imports_take_only_listed_names_from_external_stars() {
+    let files = [
+        (
+            "input.py",
+            indoc! {"
+                from middle import *
+
+
+                def area() -> float:
+                    return pi
+
+
+                def show() -> None:
+                    print(1)
+            "},
+        ),
+        ("middle.py", "from math import *\n__all__ = ['pi']\n"),
+    ];
+    assert_eq!(
+        notes(&files, &[("middle.py", "from math import *", 18)]),
+        [
+            "input.py:4:5: `area` needs the interpreter: it reads `pi`, which `from math import *` may bind",
+            "middle.py:1:1: the top level of `middle` needs the interpreter: the emitter failed on a statement in it",
+        ]
+    );
+}
