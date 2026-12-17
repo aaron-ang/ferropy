@@ -139,8 +139,6 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{list, place};
-
     // The layout of python-build-standalone's Windows builds.
     #[test]
     fn places_a_shared_build_beside_the_binary() {
@@ -178,7 +176,7 @@ mod tests {
                 "_json": [{"in_core": true, "links": []}],
             },
         }});
-        let libraries = list(python.path(), &metadata).unwrap();
+        let libraries = super::list(python.path(), &metadata).unwrap();
         let paths: Vec<_> = libraries
             .iter()
             .map(|library| library.path.clone())
@@ -198,7 +196,7 @@ mod tests {
         assert_eq!(paths, expected);
 
         let build = tempfile::tempdir().unwrap();
-        place(&libraries, build.path()).unwrap();
+        super::place(&libraries, build.path()).unwrap();
         assert_eq!(
             fs::read_to_string(build.path().join("python314/_ssl.pyd")).unwrap(),
             "install/DLLs/_ssl.pyd"
