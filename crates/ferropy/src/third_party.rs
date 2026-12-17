@@ -6,7 +6,8 @@
 //! unless the interpreter finds a compiled extension module of that name
 //! first. The archive holds each reached file and the distribution that
 //! records it: its other files, such as package data, shared libraries, its
-//! `.dist-info` and its licenses.
+//! `.dist-info` and its licenses. Each reached extension module must load
+//! in the embedded interpreter with the libraries the archive holds.
 //!
 //! An import in a function of an installed module, or in a module only such
 //! imports reach, may need a module the archive cannot serve. The binary
@@ -129,6 +130,7 @@ pub(crate) fn installed(
         queue: VecDeque::new(),
         seen: HashMap::new(),
         reached: Vec::new(),
+        extensions: Vec::new(),
         namespaces: BTreeSet::new(),
         rejected: Vec::new(),
         unknown: Vec::new(),
@@ -150,14 +152,25 @@ pub(crate) fn installed(
             ),
         ));
     }
-    if search.report(report) || search.reached.is_empty() && search.namespaces.is_empty() {
-        return Ok(Vec::new());
-    }
     let roots = sites
         .iter()
         .filter_map(|site| dunce::canonicalize(site).ok())
         .collect::<Vec<_>>();
-    let files = search.files(&Index::read(&roots)?)?;
+    let mut files = if search.reached.is_empty() {
+        BTreeMap::new()
+    } else {
+        search.files(&Index::read(&roots)?)?
+    };
+    // The program's own modules and the standard library win over installed
+    // files of the same top-level name, so extension modules load without
+    // those.
+    files.retain(|name, _| {
+        name.starts_with("ferropy-licenses/") || name != "__main__.py" && outside(top(name))
+    });
+    search.check(&files)?;
+    if search.report(report) || files.is_empty() && search.namespaces.is_empty() {
+        return Ok(Vec::new());
+    }
     Ok(archived(files, &search.namespaces, outside))
 }
 
@@ -197,17 +210,13 @@ fn resolve<'db>(
     })
 }
 
-// The files with their archive names, sorted, without those the archive
-// holds from elsewhere, and the directories above them and the namespace
-// packages.
+// The files with their archive names, sorted, and the directories above
+// them and the namespace packages that the archive holds from nowhere else.
 fn archived(
     mut files: BTreeMap<String, PathBuf>,
     namespaces: &BTreeSet<String>,
     outside: impl Fn(&str) -> bool,
 ) -> Vec<(PathBuf, String)> {
-    files.retain(|name, _| {
-        name.starts_with("ferropy-licenses/") || name != "__main__.py" && outside(top(name))
-    });
     let mut directories = BTreeSet::new();
     for name in files.keys().chain(namespaces) {
         let mut parent = name.as_str();
@@ -245,6 +254,10 @@ struct Search<'db> {
     seen: HashMap<ModuleName, bool>,
     // Each reached installed file, with its archive name and origin.
     reached: Vec<(SystemPathBuf, String, usize)>,
+    // Each reached extension module, with its archive name, the search path
+    // that holds it, its origin and whether only imports in functions lead
+    // to it.
+    extensions: Vec<(SystemPathBuf, String, SystemPathBuf, usize, bool)>,
     namespaces: BTreeSet<String>,
     rejected: Vec<(usize, String)>,
     // Each `--include` that names no module.
@@ -651,7 +664,11 @@ impl Search<'_> {
     // unless only imports in functions lead to it.
     fn provide(&mut self, absent: Absent, origin: usize, what: &str, deferred: bool) {
         match absent {
-            Absent::Extension(path, archived) => self.reached.push((path, archived, origin)),
+            Absent::Extension(path, archived, root) => {
+                self.reached.push((path.clone(), archived.clone(), origin));
+                self.extensions
+                    .push((path, archived, root, origin, deferred));
+            }
             Absent::Needs(_) if deferred => {}
             Absent::Needs(needed) => self
                 .rejected
@@ -682,6 +699,33 @@ impl Search<'_> {
         target.find(directory, stem)
     }
 
+    // Reject each reached extension module that cannot load from the
+    // archive's `files`, as the interpreter's platform, its C API and the
+    // libraries the archive holds tell, unless only imports in functions
+    // lead to it.
+    fn check(&mut self, files: &BTreeMap<String, PathBuf>) -> Result<()> {
+        let Some(target) = self.described.get() else {
+            return Ok(());
+        };
+        let bundled: HashSet<PathBuf> = files
+            .values()
+            .filter_map(|path| dunce::canonicalize(path).ok())
+            .collect();
+        for (path, name, root, origin, deferred) in &self.extensions {
+            if *deferred {
+                continue;
+            }
+            if let Some(needed) =
+                target.check(path.as_std_path(), name, root.as_std_path(), &bundled)?
+            {
+                let what = self.origins[*origin].what();
+                self.rejected
+                    .push((*origin, format!("{what}, which needs {needed}, {EMBEDDED}")));
+            }
+        }
+        Ok(())
+    }
+
     // Each reached file and the files of the distributions that record
     // them, by archive name. The file ty resolved wins over another
     // distribution's file of the same name.
@@ -707,8 +751,9 @@ impl Search<'_> {
 
 // What provides a module that ty finds no source for.
 enum Absent {
-    // An extension module the interpreter loads, with its archive name.
-    Extension(SystemPathBuf, String),
+    // An extension module the interpreter loads, with its archive name and
+    // the search path that holds it.
+    Extension(SystemPathBuf, String, SystemPathBuf),
     // What the interpreter cannot run, as a rejection names it.
     Needs(String),
 }
@@ -728,7 +773,7 @@ impl Absent {
                 let path = SystemPathBuf::from_path_buf(path)
                     .map_err(|path| anyhow!("{} is not valid UTF-8", path.display()))?;
                 let name = archive_name(&path, root)?;
-                Self::Extension(path, name)
+                Self::Extension(path, name, root.to_path_buf())
             }
             Extension::Refused(reason) => Self::Needs(reason),
         })

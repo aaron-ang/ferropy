@@ -13,6 +13,11 @@ unsafe extern "C" {
     fn fixture_helper_add(a: i64, b: i64) -> i64;
 }
 
+#[cfg(feature = "unexported")]
+unsafe extern "C" {
+    fn PyFixture_Unexported() -> *mut PyObject;
+}
+
 // `add(a, b)`, which the helper library computes.
 unsafe extern "C" fn add(
     _: *mut PyObject,
@@ -65,6 +70,10 @@ static mut MODULE: PyModuleDef = PyModuleDef {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyInit__native() -> *mut PyObject {
     unsafe {
+        #[cfg(feature = "unexported")]
+        if std::hint::black_box(false) {
+            return PyFixture_Unexported();
+        }
         MODULE.m_methods = (&raw mut METHODS).cast();
         PyModule_Create(&raw mut MODULE)
     }
