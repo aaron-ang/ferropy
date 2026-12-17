@@ -1,8 +1,14 @@
 //! Run a test in the interpreter that the crate links.
 
-use std::env;
+// Each binary uses only some of the helpers.
+#![allow(dead_code)]
 
-use pyo3::{Python, types::PyAnyMethods as _};
+use std::{env, ffi::CString};
+
+use pyo3::{
+    Bound, PyAny, Python,
+    types::{PyAnyMethods as _, PyDict, PyDictMethods as _},
+};
 
 /// Run `test` with the GIL held, after checking that the interpreter is
 /// the release that `FERROPY_TEST_PYTHON` names, if any.
@@ -23,4 +29,12 @@ pub fn python<R>(test: impl for<'py> FnOnce(Python<'py>) -> R) -> R {
         }
         test(py)
     })
+}
+
+/// Run `code` in the namespace `globals` and return what it binds to
+/// `result`.
+pub fn run<'py>(py: Python<'py>, globals: &Bound<'py, PyDict>, code: &str) -> Bound<'py, PyAny> {
+    py.run(&CString::new(code).unwrap(), Some(globals), None)
+        .unwrap();
+    globals.get_item("result").unwrap().unwrap()
 }
