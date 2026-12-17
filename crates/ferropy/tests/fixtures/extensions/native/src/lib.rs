@@ -4,9 +4,9 @@
 use std::ptr;
 
 use pyo3_ffi::{
-    METH_FASTCALL, Py_ssize_t, PyErr_Occurred, PyErr_SetString, PyExc_TypeError, PyLong_AsLongLong,
-    PyLong_FromLongLong, PyMethodDef, PyMethodDefPointer, PyModule_Create, PyModuleDef,
-    PyModuleDef_HEAD_INIT, PyObject,
+    METH_FASTCALL, Py_DecRef, Py_ssize_t, PyErr_Occurred, PyErr_SetString, PyExc_TypeError,
+    PyImport_ImportModule, PyLong_AsLongLong, PyLong_FromLongLong, PyMethodDef, PyMethodDefPointer,
+    PyModule_Create, PyModuleDef, PyModuleDef_HEAD_INIT, PyObject,
 };
 
 unsafe extern "C" {
@@ -62,7 +62,7 @@ static mut MODULE: PyModuleDef = PyModuleDef {
     m_free: None,
 };
 
-/// Create the module.
+/// Create the module, once it imports `fixture._hooks`.
 ///
 /// # Safety
 ///
@@ -74,6 +74,11 @@ pub unsafe extern "C" fn PyInit__native() -> *mut PyObject {
         if std::hint::black_box(false) {
             return PyFixture_Unexported();
         }
+        let hooks = PyImport_ImportModule(c"fixture._hooks".as_ptr());
+        if hooks.is_null() {
+            return ptr::null_mut();
+        }
+        Py_DecRef(hooks);
         MODULE.m_methods = (&raw mut METHODS).cast();
         PyModule_Create(&raw mut MODULE)
     }
