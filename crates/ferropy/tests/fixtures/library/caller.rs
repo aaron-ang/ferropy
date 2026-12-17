@@ -32,6 +32,13 @@ fn main() {
         libt::r#type(truth(), int(5)).unwrap().to_str().unwrap(),
         libt::r#type(int(4), truth()).unwrap().to_str().unwrap()
     );
+    rt::println!(
+        "{} {} {} {}",
+        libt::describe_pair(int(1), None).unwrap(),
+        libt::describe_pair(int(2), Some(int(3))).unwrap(),
+        libt::describe_pair(int(4), Some(truth())).unwrap(),
+        libt::describe_pair(truth(), Some(int(5))).unwrap()
+    );
     // Module state belongs to the thread that called first.
     let error = std::thread::spawn(|| libt::tally("y".into()).map(drop))
         .join()

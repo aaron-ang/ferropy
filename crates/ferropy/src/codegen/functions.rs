@@ -25,10 +25,10 @@ pub(super) fn boundary(ty: RustType) -> RustType {
 // An `int` parameter starts as `PyInt`, and widens to its boundary type once
 // a caller or its own body may give it anything but an exact `int`.
 fn narrow(ty: RustType) -> RustType {
-    if ty == RustType::Int {
-        ty
-    } else {
-        boundary(ty)
+    match ty {
+        RustType::Int => ty,
+        RustType::Optional(inner) => narrow(*inner).optional(),
+        _ => boundary(ty),
     }
 }
 
@@ -74,7 +74,7 @@ impl Emitter<'_, '_> {
             let default = match param.default.as_deref() {
                 Some(default) if syntax::constant(default) => {
                     let value = self.expr(default)?;
-                    if value.1 != ty {
+                    if ty.join(value.1) != ty {
                         ty = boundary(ty);
                     }
                     self.converted(value.clone(), ty, default.start())?;
@@ -236,7 +236,7 @@ impl Emitter<'_, '_> {
         let value = self.expr(arg)?;
         let mut ty = sig.params[index];
         let wide = boundary(ty);
-        if value.1 != ty && wide != ty {
+        if wide != ty && ty.join(value.1) != ty {
             self.set_parameter(sig.module, &sig.name, index, wide);
             ty = wide;
         }

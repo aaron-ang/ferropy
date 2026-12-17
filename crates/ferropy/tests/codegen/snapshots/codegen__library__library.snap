@@ -64,6 +64,31 @@ pub fn describe(x: rt::PyNumber) -> rt::Result<::std::string::String> {
         (x,) => m0::f3_wide(x),
     }
 }
+/// `def describe_pair(x: int, y: int | None) -> str`
+///
+/// Every argument must satisfy its Python annotation. Arguments with
+/// a default in Python are required here.
+///
+/// # Errors
+///
+/// Returns the exception the function, or the module's code on the
+/// first call, raised.
+pub fn describe_pair(
+    x: rt::PyNumber,
+    y: ::std::option::Option<rt::PyNumber>,
+) -> rt::Result<::std::string::String> {
+    m0::enter()?;
+    match (x, y) {
+        (
+            rt::PyNumber::Int(x),
+            y @ (None | ::std::option::Option::Some(rt::PyNumber::Int(_))),
+        ) => {
+            let y = y.map(rt::PyNumber::integer).transpose()?;
+            m0::f5(x, y)
+        }
+        (x, y) => m0::f5_wide(x, y),
+    }
+}
 /// Run the module's code, as `import libt` does the first time. Each function runs it first if it has not run.
 ///
 /// # Errors
@@ -133,6 +158,12 @@ mod m0 {
     }
     pub(crate) fn f4() -> rt::Result<PyNumber> {
         return Ok(PyNumber::from(PyInt::from(0i64)));
+    }
+    pub(crate) fn f5(v0: PyInt, v1: Option<PyInt>) -> rt::Result<String> {
+        return Ok(format!("{} {}", v0.to_str()?, Value::from(v1.clone()).repr(PYTHON)?));
+    }
+    pub(crate) fn f5_wide(v0: PyNumber, v1: Option<PyNumber>) -> rt::Result<String> {
+        return Ok(format!("{} {}", v0.to_str()?, Value::from(v1.clone()).repr(PYTHON)?));
     }
     thread_local! {
         pub(crate) static MODULE: rt::Module = const { rt::Module::new() };
