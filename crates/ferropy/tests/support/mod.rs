@@ -54,11 +54,16 @@ pub fn test_dir() -> PathBuf {
     dir
 }
 
-// The lines of a report other than its fallback notes.
+// The lines of a concise report other than its fallback notes, which
+// follow each position with `info[fallback]`.
 pub fn errors(report: &str) -> String {
     report
         .lines()
-        .filter(|line| !line.contains(" info[fallback] "))
+        .filter(|line| {
+            !line
+                .split_once(": ")
+                .is_some_and(|(_, rest)| rest.starts_with("info[fallback] "))
+        })
         .flat_map(|line| [line, "\n"])
         .collect()
 }

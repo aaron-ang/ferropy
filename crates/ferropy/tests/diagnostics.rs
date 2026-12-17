@@ -116,6 +116,15 @@ fn full_format_shows_code_frames() {
     insta::assert_snapshot!("full", errors);
 }
 
+// The filter drops notes by their severity and code, not by their text.
+#[test]
+fn errors_keep_messages_that_quote_fallback_notes() {
+    assert_eq!(
+        report("print(eval(' info[fallback] '))\n"),
+        "input.py:1:7: error[dynamic-type] `eval(' info[fallback] ')` has type Any\n"
+    );
+}
+
 const MIXED: &str = include_str!("fixtures/mixed.py");
 
 #[test]
