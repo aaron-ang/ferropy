@@ -9,8 +9,8 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
+use cargo_metadata::{Artifact, Message};
 use etcetera::BaseStrategy;
-use serde_json::Value;
 
 use super::Profile;
 
@@ -37,14 +37,14 @@ pub(super) fn build(
         bail!("cargo failed to build {}", dir.display());
     }
 
-    let messages =
-        String::from_utf8(output.stdout).context("cannot read Cargo's build messages")?;
     let mut executable = None;
-    for line in messages.lines() {
-        let message: Value =
-            serde_json::from_str(line).context("cannot read Cargo's build messages")?;
-        if let Some(path) = message["executable"].as_str() {
-            executable = Some(PathBuf::from(path));
+    for message in Message::parse_stream(output.stdout.as_slice()) {
+        if let Message::CompilerArtifact(Artifact {
+            executable: Some(path),
+            ..
+        }) = message.context("cannot read Cargo's build messages")?
+        {
+            executable = Some(path.into_std_path_buf());
         }
     }
     Ok(executable)

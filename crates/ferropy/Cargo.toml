@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 anyhow = "1"
+cargo_metadata = "0.23"
 clap = { version = "4", features = ["derive"] }
 dunce = "1"
 etcetera = "0.11"
