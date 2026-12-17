@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, anyhow};
 use ruff_db::files::{self, File};
 use ruff_db::system::{SystemPath, SystemPathBuf};
-use ruff_python_ast::{Expr, ExprName, ExprRef, PythonVersion};
+use ruff_python_ast::{Expr, ExprName, ExprRef, PythonVersion, helpers};
 use ruff_text_size::TextRange;
 use ty_python_semantic::{SemanticModel, TypeQualifiers, types::ide_support};
 
@@ -61,12 +61,7 @@ fn unbound(model: &SemanticModel, name: &ExprName) -> bool {
 // Report whether `name` reads a module attribute that Python sets before
 // the module's code runs, such as `__name__`.
 pub(crate) fn implicit(model: &SemanticModel, name: &ExprName) -> bool {
-    let dunder = name
-        .id
-        .strip_prefix("__")
-        .and_then(|id| id.strip_suffix("__"))
-        .is_some_and(|id| !id.is_empty());
-    dunder && unbound(model, name)
+    helpers::is_dunder(&name.id) && unbound(model, name)
 }
 
 // Builtin classes that `isinstance` accepts, with their runtime names.
