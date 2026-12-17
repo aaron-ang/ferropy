@@ -1,17 +1,13 @@
 mod support;
 
-use std::{fs, path::Path};
+use std::{fmt::Write as _, fs, path::Path};
 
 use indoc::indoc;
 
 use support::Program;
 
-fn report(source: &str) -> String {
-    report_program(source)
-}
-
 // The concise errors, without the fallback notes.
-fn report_program(program: impl Into<Program>) -> String {
+fn report(program: impl Into<Program>) -> String {
     support::errors(&concise(program))
 }
 
@@ -20,20 +16,14 @@ fn concise(program: impl Into<Program>) -> String {
 }
 
 // The fallback notes, without the errors.
-fn fallback(program: impl Into<Program>) -> Vec<String> {
+fn fallback_notes(program: impl Into<Program>) -> String {
     concise(program)
         .lines()
         .filter_map(|line| line.split_once(" info[fallback] "))
-        .map(|(position, message)| format!("{position} {message}"))
-        .collect()
-}
-
-// Reported positions and codes, without the messages.
-fn positions(errors: &str) -> Vec<&str> {
-    errors
-        .lines()
-        .filter_map(|line| line.split_once(" error[").map(|(position, _)| position))
-        .collect()
+        .fold(String::new(), |mut notes, (position, message)| {
+            writeln!(notes, "{position} {message}").unwrap();
+            notes
+        })
 }
 
 fn full_report(source: &str) -> String {
@@ -50,19 +40,11 @@ fn all_ty_errors() {
         x = double('a')
         y = double('b')
     "});
-    assert_eq!(
-        positions(&errors),
-        ["input.py:5:12:", "input.py:6:12:"],
-        "{errors}"
-    );
-    assert!(
-        errors.contains("error[invalid-argument-type] Argument to function `double` is incorrect: Expected `int`, found `Literal[\"a\"]`"),
-        "{errors}"
-    );
-    assert!(
-        report(include_str!("fixtures/type_error.py"))
-            .contains("input.py:5:17: error[invalid-argument-type]")
-    );
+    insta::assert_snapshot!(errors, @r#"
+    input.py:5:12: error[invalid-argument-type] Argument to function `double` is incorrect: Expected `int`, found `Literal["a"]`
+    input.py:6:12: error[invalid-argument-type] Argument to function `double` is incorrect: Expected `int`, found `Literal["b"]`
+    "#);
+    insta::assert_snapshot!(report(include_str!("fixtures/type_error.py")), @r#"input.py:5:17: error[invalid-argument-type] Argument to function `double` is incorrect: Expected `int`, found `Literal["three"]`"#);
 }
 
 #[test]
@@ -74,16 +56,32 @@ fn full_format_shows_code_frames() {
 
         print(double("a"))
     "#});
-    insta::assert_snapshot!("full", errors);
+    insta::assert_snapshot!(errors, @r#"
+    error[invalid-argument-type]: Argument to function `double` is incorrect
+     --> input.py:5:14
+      |
+    5 | print(double("a"))
+      |              ^^^ Expected `int`, found `Literal["a"]`
+    info: Function defined here
+     --> input.py:1:5
+      |
+    1 | def double(n: int) -> int:
+      |     ^^^^^^ ------ Parameter declared here
+    2 |     return n * 2
+      |
+
+    info[fallback]: the top level of `__main__` needs the interpreter: it has an error
+     --> input.py:5:14
+      |
+    5 | print(double("a"))
+      |              ^^^
+    "#);
 }
 
 // The filter drops notes by their severity and code, not by their text.
 #[test]
 fn errors_keep_messages_that_quote_fallback_notes() {
-    assert_eq!(
-        report("print(eval(' info[fallback] '))\n"),
-        "input.py:1:7: error[dynamic-type] `eval(' info[fallback] ')` has type Any\n"
-    );
+    insta::assert_snapshot!(report("print(eval(' info[fallback] '))\n"), @"input.py:1:7: error[dynamic-type] `eval(' info[fallback] ')` has type Any");
 }
 
 const MIXED: &str = include_str!("fixtures/mixed.py");
@@ -94,18 +92,13 @@ fn mixed_reports_each_error_once() {
     let full = concise(files);
     assert!(full.contains(" info[fallback] "), "{full}");
     assert_eq!(full, concise(files), "reports differ between runs");
-    let errors = support::errors(&full);
-    assert_eq!(
-        errors.lines().collect::<Vec<_>>(),
-        [
-            "input.py:1:8: error[unsupported-syntax] importing `json` from outside the source root is not supported yet",
-            "input.py:4:25: error[unsupported-type] `set[float]` has type set[float]",
-            "input.py:11:5: error[missing-annotation] unannotated return for `untyped`",
-            "input.py:11:13: error[missing-annotation] unannotated parameter `x`",
-            "input.py:15:10: error[dynamic-type] `json.loads(\"{}\")` has type Any",
-        ],
-        "{errors}"
-    );
+    insta::assert_snapshot!(support::errors(&full), @r#"
+    input.py:1:8: error[unsupported-syntax] importing `json` from outside the source root is not supported yet
+    input.py:4:25: error[unsupported-type] `set[float]` has type set[float]
+    input.py:11:5: error[missing-annotation] unannotated return for `untyped`
+    input.py:11:13: error[missing-annotation] unannotated parameter `x`
+    input.py:15:10: error[dynamic-type] `json.loads("{}")` has type Any
+    "#);
 }
 
 #[test]
@@ -121,24 +114,16 @@ fn unsupported_constructs_in_source_order() {
         print('abc'[1:])
         t = 1 if ys else 2
     "#});
-    let messages = errors
-        .lines()
-        .map(|line| line.split_once("] ").unwrap().1)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        messages,
-        [
-            "list comprehension is not supported yet",
-            "lambda is not supported yet",
-            "keyword argument is not supported yet",
-            "set display is not supported yet",
-            "class definition is not supported yet",
-            "`**` operator is not supported",
-            "slicing is not supported yet",
-            "conditional expression is not supported yet",
-        ],
-        "{errors}"
-    );
+    insta::assert_snapshot!(errors, @"
+    input.py:1:6: error[unsupported-syntax] list comprehension is not supported yet
+    input.py:2:5: error[unsupported-syntax] lambda is not supported yet
+    input.py:3:18: error[unsupported-syntax] keyword argument is not supported yet
+    input.py:4:5: error[unsupported-syntax] set display is not supported yet
+    input.py:5:7: error[unsupported-syntax] class definition is not supported yet
+    input.py:7:5: error[unsupported-syntax] `**` operator is not supported
+    input.py:8:7: error[unsupported-syntax] slicing is not supported yet
+    input.py:9:5: error[unsupported-syntax] conditional expression is not supported yet
+    ");
 }
 
 #[test]
@@ -160,21 +145,14 @@ fn emitter_rejections_report_in_one_run() {
             break
         print(m)
     "#});
-    assert_eq!(
-        positions(&errors),
-        [
-            "input.py:5:10:",
-            "input.py:8:7:",
-            "input.py:9:8:",
-            "input.py:10:1:",
-            "input.py:11:5:",
-            "input.py:15:7:",
-        ],
-        "{errors}"
-    );
-    for code in ["unsupported-operation", "possibly-unbound"] {
-        assert!(errors.contains(&format!("error[{code}]")), "{errors}");
-    }
+    insta::assert_snapshot!(errors, @r#"
+    input.py:5:10: error[unsupported-operation] iterating over a `str` is not supported yet
+    input.py:8:7: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
+    input.py:9:8: error[unsupported-operation] unpacking a value of type `Literal["ab"]` is not supported
+    input.py:10:1: error[unsupported-operation] method `sort` of `list[int]` is not supported
+    input.py:11:5: error[unsupported-operation] `print` as a value is not supported
+    input.py:15:7: error[possibly-unbound] reading `m` before every path assigns it is not supported
+    "#);
 }
 
 #[test]
@@ -184,7 +162,7 @@ fn rejected_statements_poison_their_names() {
         print(a)
         print(b)
     "});
-    assert_eq!(positions(&errors), ["input.py:1:8:"], "{errors}");
+    insta::assert_snapshot!(errors, @r#"input.py:1:8: error[unsupported-operation] unpacking a value of type `Literal["ab"]` is not supported"#);
 }
 
 #[test]
@@ -195,21 +173,19 @@ fn unused_function_reports_annotations_not_reads() {
             print(x)
             return x
     "});
-    assert_eq!(
-        positions(&errors),
-        ["input.py:2:5:", "input.py:2:12:"],
-        "{errors}"
-    );
+    insta::assert_snapshot!(errors, @"
+    input.py:2:5: error[missing-annotation] unannotated return for `unused`
+    input.py:2:12: error[missing-annotation] unannotated parameter `x`
+    ");
 }
 
 #[test]
 fn dynamic_union() {
     let errors = report(include_str!("fixtures/dynamic_union.py"));
-    assert!(
-        errors.contains("4:21: error[dynamic-type] `int | Any` has type int | Any"),
-        "{errors}"
-    );
-    assert!(!errors.contains("`value`"), "{errors}");
+    insta::assert_snapshot!(errors, @"
+    input.py:4:21: error[dynamic-type] `int | Any` has type int | Any
+    input.py:4:35: error[dynamic-type] `int | Any` has type int | Any
+    ");
 }
 
 #[test]
@@ -220,42 +196,34 @@ fn combines_ty_and_mapping_errors() {
             return x
         values: frozenset[int] = frozenset()
     "});
-    for code in [
-        "unresolved-reference",
-        "missing-annotation",
-        "unsupported-type",
-    ] {
-        assert!(errors.contains(code), "{errors}");
-    }
     // ty's unresolved name is not also reported as dynamic.
-    assert!(!errors.contains("dynamic-type"), "{errors}");
+    insta::assert_snapshot!(errors, @"
+    input.py:1:7: error[unresolved-reference] Name `missing` used when not defined
+    input.py:2:5: error[missing-annotation] unannotated return for `f`
+    input.py:2:7: error[missing-annotation] unannotated parameter `x`
+    input.py:4:9: error[unsupported-type] `frozenset[int]` has type frozenset[int]
+    input.py:4:26: error[unsupported-type] `frozenset()` has type frozenset[int]
+    ");
 }
 
 #[test]
 fn unicode_columns_and_multiline_expressions() {
     let errors = report("é = 1; print(missing)\n");
-    assert_eq!(positions(&errors), ["input.py:1:14:"], "{errors}");
+    insta::assert_snapshot!(errors, @"input.py:1:14: error[unresolved-reference] Name `missing` used when not defined");
     let errors = report("x = frozenset(\n [1, 2]\n)\n");
-    assert_eq!(errors.lines().count(), 1, "{errors}");
-    assert!(errors.contains(r"`frozenset(\n [1, 2]\n)`"), "{errors}");
+    insta::assert_snapshot!(errors, @r"input.py:1:5: error[unsupported-type] `frozenset(\n [1, 2]\n)` has type frozenset[int]");
 }
 
 #[test]
 fn syntax_errors_skip_type_inference() {
     // Nor do the fallback notes show: parser recovery invents statements.
     let errors = concise([("input.py", "def f(x):\n    return x\ny = )\nz = )\n")]);
-    for line in [3, 4] {
-        assert!(
-            errors.contains(&format!("input.py:{line}:5: error[invalid-syntax]")),
-            "{errors}"
-        );
-    }
-    assert!(
-        errors
-            .lines()
-            .all(|line| line.contains("error[invalid-syntax]")),
-        "{errors}"
-    );
+    insta::assert_snapshot!(errors, @"
+    input.py:3:5: error[invalid-syntax] Expected an expression
+    input.py:3:6: error[invalid-syntax] Expected a statement
+    input.py:4:5: error[invalid-syntax] Expected an expression
+    input.py:4:6: error[invalid-syntax] Expected a statement
+    ");
 }
 
 #[test]
@@ -280,13 +248,13 @@ fn checks_builtin_value_contexts() {
         z = range(2)
     "});
     // Reads of the unannotated parameter repeat its missing annotation.
-    assert!(!errors.contains("dynamic-type"), "{errors}");
     // Only `for` headers consume a range without a value type.
-    assert_eq!(
-        errors.matches("error[unsupported-type] `range(2)`").count(),
-        2,
-        "{errors}"
-    );
+    insta::assert_snapshot!(errors, @"
+    input.py:1:5: error[missing-annotation] unannotated return for `f`
+    input.py:1:7: error[missing-annotation] unannotated parameter `x`
+    input.py:4:13: error[unsupported-type] `range(2)` has type range
+    input.py:5:5: error[unsupported-type] `range(2)` has type range
+    ");
 }
 
 #[test]
@@ -296,11 +264,10 @@ fn unpacking_target_inherits_value_error() {
             a, b = x
             return a
     "});
-    assert_eq!(
-        positions(&errors),
-        ["input.py:1:5:", "input.py:1:7:"],
-        "{errors}"
-    );
+    insta::assert_snapshot!(errors, @"
+    input.py:1:5: error[missing-annotation] unannotated return for `f`
+    input.py:1:7: error[missing-annotation] unannotated parameter `x`
+    ");
 }
 
 #[test]
@@ -316,11 +283,10 @@ fn dynamic_annotations_report_once() {
                 print(y)
             return 2
     "});
-    assert_eq!(
-        positions(&errors),
-        ["input.py:2:10:", "input.py:6:7:"],
-        "{errors}"
-    );
+    insta::assert_snapshot!(errors, @"
+    input.py:2:10: error[dynamic-type] `Any | int` has type Any | int
+    input.py:6:7: error[missing-annotation] unannotated parameter `y`
+    ");
 }
 
 #[test]
@@ -329,11 +295,10 @@ fn comprehension_reported_as_construct() {
         def f(n: int) -> set[int]:
             return {i for i in range(n) if n}
     "});
-    assert!(
-        errors.contains("2:12: error[unsupported-syntax] set comprehension is not supported yet"),
-        "{errors}"
-    );
-    assert!(!errors.contains("range(n)"), "{errors}");
+    insta::assert_snapshot!(errors, @"
+    input.py:1:18: error[unsupported-type] `set[int]` has type set[int]
+    input.py:2:12: error[unsupported-syntax] set comprehension is not supported yet
+    ");
 }
 
 #[test]
@@ -351,42 +316,32 @@ fn union_operands_need_narrowing() {
         print(size('ab'), has('a'), isinstance(1, type(None)))
         show('a')
     "});
-    for expected in [
-        "2:16: error[unsupported-union] `x` has union type str | list[int] where it needs one type",
-        "5:11: error[unsupported-union] `x` has union type str | list[str] where it needs one type",
-        "8:19: error[unsupported-union] `xs` has union type list[str] | str where it needs one type",
-        "10:43: error[unsupported-class] `type(None)` is not a builtin class that isinstance supports",
-    ] {
-        assert!(errors.contains(expected), "{errors}");
-    }
+    insta::assert_snapshot!(errors, @"
+    input.py:2:16: error[unsupported-union] `x` has union type str | list[int] where it needs one type
+    input.py:5:11: error[unsupported-union] `x` has union type str | list[str] where it needs one type
+    input.py:8:19: error[unsupported-union] `xs` has union type list[str] | str where it needs one type
+    input.py:10:43: error[unsupported-class] `type(None)` is not a builtin class that isinstance supports
+    ");
 }
 
 #[test]
 fn cascades_report_their_cause_once() {
-    for (source, expected) in [
-        // An unsupported annotation covers reads of its target.
-        (
-            "from typing import Any\nx: Any = 1\nprint(x)\n",
-            &["input.py:2:4:"][..],
-        ),
-        // One report covers an attribute chain.
-        (
-            "import os.path\nprint(os.path.sep)\n",
-            &["input.py:1:8:", "input.py:2:7:"],
-        ),
-        // ty's error at an iterable covers the loop targets.
-        (
-            "xs = [1, 2]\nfor i, (a, b) in xs:\n    print(i)\n",
-            &["input.py:2:5:", "input.py:2:18:"],
-        ),
-        (
-            "for [a] in range(3):\n    print(a)\n",
-            &["input.py:1:5:", "input.py:1:12:"],
-        ),
-    ] {
-        let errors = report(source);
-        assert_eq!(positions(&errors), expected, "{errors}");
-    }
+    // An unsupported annotation covers reads of its target.
+    insta::assert_snapshot!(report("from typing import Any\nx: Any = 1\nprint(x)\n"), @"input.py:2:4: error[dynamic-type] `Any` has type Any");
+    // One report covers an attribute chain.
+    insta::assert_snapshot!(report("import os.path\nprint(os.path.sep)\n"), @"
+    input.py:1:8: error[unsupported-syntax] importing `os.path` from outside the source root is not supported yet
+    input.py:2:7: error[unsupported-syntax] attribute access is not supported yet
+    ");
+    // ty's error at an iterable covers the loop targets.
+    insta::assert_snapshot!(report("xs = [1, 2]\nfor i, (a, b) in xs:\n    print(i)\n"), @"
+    input.py:2:5: error[unsupported-syntax] nested unpacking is not supported
+    input.py:2:18: error[not-iterable] Object of type `int` is not iterable
+    ");
+    insta::assert_snapshot!(report("for [a] in range(3):\n    print(a)\n"), @"
+    input.py:1:5: error[unsupported-syntax] `for` loop over `range` with a target other than a name is not supported
+    input.py:1:12: error[not-iterable] Object of type `int` is not iterable
+    ");
 }
 
 #[test]
@@ -397,12 +352,10 @@ fn rejected_branch_assignments_stay_possibly_unbound() {
             y = [1] < [2]
         print(y)
     "});
-    assert_eq!(
-        positions(&errors),
-        ["input.py:3:9:", "input.py:4:7:"],
-        "{errors}"
-    );
-    assert!(errors.contains("error[possibly-unbound]"), "{errors}");
+    insta::assert_snapshot!(errors, @"
+    input.py:3:9: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
+    input.py:4:7: error[possibly-unbound] reading `y` before every path assigns it is not supported
+    ");
 }
 
 #[test]
@@ -435,12 +388,11 @@ fn rejected_names_do_not_hide_other_rejections() {
 
         print(f(True, 1))
     "#});
-    assert_eq!(
-        positions(&errors),
-        ["input.py:4:13:", "input.py:6:15:"],
-        "{errors}"
-    );
     // A read of a rejected name goes on to the statement's other rejections.
+    insta::assert_snapshot!(errors, @r#"
+    input.py:4:13: error[unsupported-operation] `*` between `Literal["a"]` and `int` is not supported
+    input.py:6:15: error[unsupported-operation] `*` between `Literal["b"]` and `Literal[1]` is not supported
+    "#);
     let errors = report(indoc! {r#"
         def f(n: int) -> int:
             x = "a" * n
@@ -449,11 +401,10 @@ fn rejected_names_do_not_hide_other_rejections() {
 
         print(f(1))
     "#});
-    assert_eq!(
-        positions(&errors),
-        ["input.py:2:9:", "input.py:3:22:"],
-        "{errors}"
-    );
+    insta::assert_snapshot!(errors, @r#"
+    input.py:2:9: error[unsupported-operation] `*` between `Literal["a"]` and `int` is not supported
+    input.py:3:22: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
+    "#);
 }
 
 #[test]
@@ -470,17 +421,17 @@ fn statement_reports_cover_their_headers() {
         class A(metaclass=type):
             pass
     "});
-    assert_eq!(
-        positions(&errors),
-        ["input.py:1:8:", "input.py:5:5:", "input.py:9:7:"],
-        "{errors}"
-    );
+    insta::assert_snapshot!(errors, @"
+    input.py:1:8: error[unsupported-syntax] importing `functools` from outside the source root is not supported yet
+    input.py:5:5: error[unsupported-syntax] decorator is not supported yet
+    input.py:9:7: error[unsupported-syntax] class definition is not supported yet
+    ");
 }
 
 #[test]
 fn list_repetition_is_planned_on_either_side() {
     let errors = report("xs = 3 * [0]\nprint(xs)\n");
-    assert!(errors.contains("is not supported yet"), "{errors}");
+    insta::assert_snapshot!(errors, @"input.py:1:6: error[unsupported-operation] `*` between `Literal[3]` and `list[int]` is not supported yet");
 }
 
 #[test]
@@ -497,16 +448,12 @@ fn emitter_rejections_report_with_type_errors() {
         values = frozenset([1])
         print("a" * len([1]))
     "#});
-    assert_eq!(
-        errors.lines().collect::<Vec<_>>(),
-        [
-            "input.py:2:12: error[invalid-explicit-return] Return type does not match returned value: expected `int`, found `Literal[\"a\"]`",
-            "input.py:6:12: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet",
-            "input.py:9:10: error[unsupported-type] `frozenset([1])` has type frozenset[int]",
-            "input.py:10:7: error[unsupported-operation] `*` between `Literal[\"a\"]` and `int` is not supported",
-        ],
-        "{errors}"
-    );
+    insta::assert_snapshot!(errors, @r#"
+    input.py:2:12: error[invalid-explicit-return] Return type does not match returned value: expected `int`, found `Literal["a"]`
+    input.py:6:12: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
+    input.py:9:10: error[unsupported-type] `frozenset([1])` has type frozenset[int]
+    input.py:10:7: error[unsupported-operation] `*` between `Literal["a"]` and `int` is not supported
+    "#);
 }
 
 #[test]
@@ -516,16 +463,15 @@ fn rejected_statements_report_once() {
         a, b = pair
         print(a, b, [1] < [2])
     "});
-    assert_eq!(
-        positions(&errors),
-        ["input.py:1:8:", "input.py:3:13:"],
-        "{errors}"
-    );
+    insta::assert_snapshot!(errors, @"
+    input.py:1:8: error[unsupported-type] `frozenset([1, 2])` has type frozenset[int]
+    input.py:3:13: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
+    ");
 }
 
 #[test]
 fn emitter_rejections_report_across_modules() {
-    let errors = report_program([
+    let errors = report([
         (
             "input.py",
             indoc! {"
@@ -543,11 +489,11 @@ fn emitter_rejections_report_across_modules() {
             "},
         ),
     ]);
-    assert_eq!(
-        positions(&errors),
-        ["input.py:4:7:", "util.py:1:9:", "util.py:2:7:"],
-        "{errors}"
-    );
+    insta::assert_snapshot!(errors, @r#"
+    input.py:4:7: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
+    util.py:1:9: error[unsupported-type] `frozenset([1])` has type frozenset[int]
+    util.py:2:7: error[unsupported-operation] `*` between `Literal["a"]` and `int` is not supported
+    "#);
 }
 
 #[test]
@@ -560,11 +506,10 @@ fn rejected_signatures_keep_emitter_rejections() {
             print(f())
             print([1] < [2])
         "});
-    assert_eq!(
-        positions(&errors),
-        ["input.py:1:16:", "input.py:6:7:"],
-        "{errors}"
-    );
+    insta::assert_snapshot!(errors, @"
+    input.py:1:16: error[unsupported-syntax] default other than a literal constant is not supported yet
+    input.py:6:7: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
+    ");
 }
 
 #[test]
@@ -581,11 +526,10 @@ fn duplicate_functions_keep_the_first_signature() {
 
             print(f(1))
         "});
-    assert_eq!(
-        positions(&errors),
-        ["input.py:5:5:", "input.py:6:11:"],
-        "{errors}"
-    );
+    insta::assert_snapshot!(errors, @"
+    input.py:5:5: error[unsupported-syntax] redefinition of function `f` is not supported
+    input.py:6:11: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
+    ");
 }
 
 #[test]
@@ -595,11 +539,11 @@ fn rejected_signatures_keep_rejections_in_their_bodies() {
                 print([1] < [2])
                 return x
         "});
-    assert_eq!(
-        positions(&errors),
-        ["input.py:1:5:", "input.py:1:7:", "input.py:2:11:"],
-        "{errors}"
-    );
+    insta::assert_snapshot!(errors, @"
+    input.py:1:5: error[missing-annotation] unannotated return for `f`
+    input.py:1:7: error[missing-annotation] unannotated parameter `x`
+    input.py:2:11: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
+    ");
 }
 
 #[test]
@@ -608,16 +552,15 @@ fn compound_headers_report_with_their_bodies() {
         if [1] < [2]:
             items = frozenset([1])
     "});
-    assert_eq!(
-        positions(&errors),
-        ["input.py:1:4:", "input.py:2:13:"],
-        "{errors}"
-    );
+    insta::assert_snapshot!(errors, @"
+    input.py:1:4: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
+    input.py:2:13: error[unsupported-type] `frozenset([1])` has type frozenset[int]
+    ");
 }
 
 #[test]
 fn fallback_spreads_to_callers_and_uses() {
-    let notes = fallback([(
+    let notes = fallback_notes([(
         "input.py",
         indoc! {"
             def rejected(x):
@@ -644,21 +587,18 @@ fn fallback_spreads_to_callers_and_uses() {
             chained()
         "},
     )]);
-    assert_eq!(
-        notes,
-        [
-            "input.py:1:5: `rejected` needs the interpreter: it has an error",
-            "input.py:5:5: `caller` needs the interpreter: it calls `rejected`, which needs the interpreter",
-            "input.py:9:5: `user` needs the interpreter: it uses `rejected`, which needs the interpreter",
-            "input.py:17:5: `chained` needs the interpreter: it calls `caller`, which needs the interpreter",
-            "input.py:22:1: the top level of `__main__` needs the interpreter: it calls `chained`, which needs the interpreter",
-        ]
-    );
+    insta::assert_snapshot!(notes, @"
+    input.py:1:5: `rejected` needs the interpreter: it has an error
+    input.py:5:5: `caller` needs the interpreter: it calls `rejected`, which needs the interpreter
+    input.py:9:5: `user` needs the interpreter: it uses `rejected`, which needs the interpreter
+    input.py:17:5: `chained` needs the interpreter: it calls `caller`, which needs the interpreter
+    input.py:22:1: the top level of `__main__` needs the interpreter: it calls `chained`, which needs the interpreter
+    ");
 }
 
 #[test]
 fn fallback_spreads_across_modules() {
-    let notes = fallback([
+    let notes = fallback_notes([
         (
             "input.py",
             indoc! {"
@@ -686,20 +626,17 @@ fn fallback_spreads_across_modules() {
             "},
         ),
     ]);
-    assert_eq!(
-        notes,
-        [
-            "input.py:2:18: the top level of `__main__` needs the interpreter: it uses `wrapper`, which needs the interpreter",
-            "input.py:5:5: `main` needs the interpreter: it calls `util.helper`, which needs the interpreter",
-            "util.py:1:5: `helper` needs the interpreter: it has an error",
-            "util.py:6:5: `wrapper` needs the interpreter: it calls `helper`, which needs the interpreter",
-        ]
-    );
+    insta::assert_snapshot!(notes, @"
+    input.py:2:18: the top level of `__main__` needs the interpreter: it uses `wrapper`, which needs the interpreter
+    input.py:5:5: `main` needs the interpreter: it calls `util.helper`, which needs the interpreter
+    util.py:1:5: `helper` needs the interpreter: it has an error
+    util.py:6:5: `wrapper` needs the interpreter: it calls `helper`, which needs the interpreter
+    ");
 }
 
 #[test]
 fn fallback_covers_emitter_rejections() {
-    let notes = fallback([(
+    let notes = fallback_notes([(
         "input.py",
         indoc! {"
             def compare() -> bool:
@@ -709,13 +646,10 @@ fn fallback_covers_emitter_rejections() {
             print(compare())
         "},
     )]);
-    assert_eq!(
-        notes,
-        [
-            "input.py:1:5: `compare` needs the interpreter: it has an error",
-            "input.py:5:7: the top level of `__main__` needs the interpreter: it calls `compare`, which needs the interpreter",
-        ]
-    );
+    insta::assert_snapshot!(notes, @"
+    input.py:1:5: `compare` needs the interpreter: it has an error
+    input.py:5:7: the top level of `__main__` needs the interpreter: it calls `compare`, which needs the interpreter
+    ");
 }
 
 #[test]
@@ -731,12 +665,57 @@ fn full_format_marks_fallback_causes() {
 
         caller()
     "});
-    insta::assert_snapshot!("fallback", errors);
+    insta::assert_snapshot!(errors, @"
+    error[missing-annotation]: unannotated return for `rejected`
+     --> input.py:1:5
+      |
+    1 | def rejected(x):
+      |     ^^^^^^^^
+    2 |     return x
+      |
+
+    error[missing-annotation]: unannotated parameter `x`
+     --> input.py:1:14
+      |
+    1 | def rejected(x):
+      |              ^
+    2 |     return x
+      |
+
+    error[dynamic-type]: `rejected(1)` has type Unknown
+     --> input.py:6:5
+      |
+    5 | def caller() -> None:
+    6 |     rejected(1)
+      |     ^^^^^^^^^^^
+
+    info[fallback]: `rejected` needs the interpreter: it has an error
+     --> input.py:1:5
+      |
+    1 | def rejected(x):
+      |     ^^^^^^^^
+    2 |     return x
+      |
+
+    info[fallback]: `caller` needs the interpreter: it calls `rejected`, which needs the interpreter
+     --> input.py:5:5
+      |
+    5 | def caller() -> None:
+      |     ^^^^^^
+    6 |     rejected(1)
+      |     --------
+
+    info[fallback]: the top level of `__main__` needs the interpreter: it calls `caller`, which needs the interpreter
+     --> input.py:9:1
+      |
+    9 | caller()
+      | ^^^^^^
+    ");
 }
 
 #[test]
 fn fallback_keeps_errors_on_native_calls() {
-    let notes = fallback([(
+    let notes = fallback_notes([(
         "input.py",
         indoc! {"
             def items() -> list[int]:
@@ -750,18 +729,15 @@ fn fallback_keeps_errors_on_native_calls() {
             user()
         "},
     )]);
-    assert_eq!(
-        notes,
-        [
-            "input.py:5:5: `user` needs the interpreter: it has an error",
-            "input.py:9:1: the top level of `__main__` needs the interpreter: it calls `user`, which needs the interpreter",
-        ]
-    );
+    insta::assert_snapshot!(notes, @"
+    input.py:5:5: `user` needs the interpreter: it has an error
+    input.py:9:1: the top level of `__main__` needs the interpreter: it calls `user`, which needs the interpreter
+    ");
 }
 
 #[test]
 fn fallback_spreads_to_readers_of_fallen_top_levels() {
-    let notes = fallback([(
+    let notes = fallback_notes([(
         "input.py",
         indoc! {"
             def rejected() -> int:
@@ -776,19 +752,16 @@ fn fallback_spreads_to_readers_of_fallen_top_levels() {
                 return X
         "},
     )]);
-    assert_eq!(
-        notes,
-        [
-            "input.py:1:5: `rejected` needs the interpreter: it has an error",
-            "input.py:6:5: the top level of `__main__` needs the interpreter: it calls `rejected`, which needs the interpreter",
-            "input.py:9:5: `reader` needs the interpreter: it reads `X`, which code in the interpreter binds",
-        ]
-    );
+    insta::assert_snapshot!(notes, @"
+    input.py:1:5: `rejected` needs the interpreter: it has an error
+    input.py:6:5: the top level of `__main__` needs the interpreter: it calls `rejected`, which needs the interpreter
+    input.py:9:5: `reader` needs the interpreter: it reads `X`, which code in the interpreter binds
+    ");
 }
 
 #[test]
 fn fallback_spreads_to_readers_of_global_rebindings() {
-    let notes = fallback([(
+    let notes = fallback_notes([(
         "input.py",
         indoc! {"
             x = 1
@@ -803,19 +776,16 @@ fn fallback_spreads_to_readers_of_global_rebindings() {
                 return x
         "},
     )]);
-    assert_eq!(
-        notes,
-        [
-            "input.py:1:1: the top level of `__main__` needs the interpreter: it binds `x`, which code in the interpreter also binds",
-            "input.py:4:5: `setter` needs the interpreter: it has an error",
-            "input.py:9:5: `reader` needs the interpreter: it reads `x`, which code in the interpreter binds",
-        ]
-    );
+    insta::assert_snapshot!(notes, @"
+    input.py:1:1: the top level of `__main__` needs the interpreter: it binds `x`, which code in the interpreter also binds
+    input.py:4:5: `setter` needs the interpreter: it has an error
+    input.py:9:5: `reader` needs the interpreter: it reads `x`, which code in the interpreter binds
+    ");
 }
 
 #[test]
 fn fallback_follows_globals_across_modules() {
-    let notes = fallback([
+    let notes = fallback_notes([
         (
             "input.py",
             indoc! {"
@@ -833,20 +803,17 @@ fn fallback_follows_globals_across_modules() {
         ),
         ("util.py", "X, Y = 'ab'\n"),
     ]);
-    assert_eq!(
-        notes,
-        [
-            "input.py:2:18: the top level of `__main__` needs the interpreter: it reads `X`, which code in the interpreter binds",
-            "input.py:5:5: `imported` needs the interpreter: it reads `X`, which code in the interpreter binds",
-            "input.py:9:5: `attribute` needs the interpreter: it reads `util.Y`, which code in the interpreter binds",
-            "util.py:1:8: the top level of `util` needs the interpreter: it has an error",
-        ]
-    );
+    insta::assert_snapshot!(notes, @"
+    input.py:2:18: the top level of `__main__` needs the interpreter: it reads `X`, which code in the interpreter binds
+    input.py:5:5: `imported` needs the interpreter: it reads `X`, which code in the interpreter binds
+    input.py:9:5: `attribute` needs the interpreter: it reads `util.Y`, which code in the interpreter binds
+    util.py:1:8: the top level of `util` needs the interpreter: it has an error
+    ");
 }
 
 #[test]
 fn fallback_ignores_scopes_that_shadow_rejected_globals() {
-    let notes = fallback([(
+    let notes = fallback_notes([(
         "input.py",
         indoc! {"
             a, b = 'ab'
@@ -865,18 +832,15 @@ fn fallback_ignores_scopes_that_shadow_rejected_globals() {
                 return a
         "},
     )]);
-    assert_eq!(
-        notes,
-        [
-            "input.py:1:8: the top level of `__main__` needs the interpreter: it has an error",
-            "input.py:13:5: `reader` needs the interpreter: it reads `a`, which code in the interpreter binds",
-        ]
-    );
+    insta::assert_snapshot!(notes, @"
+    input.py:1:8: the top level of `__main__` needs the interpreter: it has an error
+    input.py:13:5: `reader` needs the interpreter: it reads `a`, which code in the interpreter binds
+    ");
 }
 
 #[test]
 fn fallback_spreads_through_classes_and_decorators() {
-    let notes = fallback([(
+    let notes = fallback_notes([(
         "input.py",
         indoc! {"
             class C:
@@ -901,21 +865,18 @@ fn fallback_spreads_through_classes_and_decorators() {
                 return decorated()
         "},
     )]);
-    assert_eq!(
-        notes,
-        [
-            "input.py:1:7: the top level of `__main__` needs the interpreter: it has an error",
-            "input.py:6:5: `deco` needs the interpreter: it has an error",
-            "input.py:11:5: `decorated` needs the interpreter: it has an error",
-            "input.py:15:5: `method` needs the interpreter: it calls `C`, which needs the interpreter",
-            "input.py:19:5: `caller` needs the interpreter: it calls `decorated`, which needs the interpreter",
-        ]
-    );
+    insta::assert_snapshot!(notes, @"
+    input.py:1:7: the top level of `__main__` needs the interpreter: it has an error
+    input.py:6:5: `deco` needs the interpreter: it has an error
+    input.py:11:5: `decorated` needs the interpreter: it has an error
+    input.py:15:5: `method` needs the interpreter: it calls `C`, which needs the interpreter
+    input.py:19:5: `caller` needs the interpreter: it calls `decorated`, which needs the interpreter
+    ");
 }
 
 #[test]
 fn fallback_records_names_that_decorators_bind() {
-    let notes = fallback([(
+    let notes = fallback_notes([(
         "input.py",
         indoc! {"
             class C:
@@ -931,19 +892,16 @@ fn fallback_records_names_that_decorators_bind() {
                 print(d)
         "},
     )]);
-    assert_eq!(
-        notes,
-        [
-            "input.py:1:7: the top level of `__main__` needs the interpreter: it has an error",
-            "input.py:6:5: `f` needs the interpreter: it has an error",
-            "input.py:10:5: `reader` needs the interpreter: it reads `d`, which code in the interpreter binds",
-        ]
-    );
+    insta::assert_snapshot!(notes, @"
+    input.py:1:7: the top level of `__main__` needs the interpreter: it has an error
+    input.py:6:5: `f` needs the interpreter: it has an error
+    input.py:10:5: `reader` needs the interpreter: it reads `d`, which code in the interpreter binds
+    ");
 }
 
 #[test]
 fn fallback_spreads_through_star_imports() {
-    let notes = fallback([
+    let notes = fallback_notes([
         (
             "input.py",
             indoc! {"
@@ -956,19 +914,16 @@ fn fallback_spreads_through_star_imports() {
         ),
         ("util.py", "X, Y = 'ab'\n"),
     ]);
-    assert_eq!(
-        notes,
-        [
-            "input.py:1:1: the top level of `__main__` needs the interpreter: it has an error",
-            "input.py:4:5: `reader` needs the interpreter: it reads `X`, which code in the interpreter binds",
-            "util.py:1:8: the top level of `util` needs the interpreter: it has an error",
-        ]
-    );
+    insta::assert_snapshot!(notes, @"
+    input.py:1:1: the top level of `__main__` needs the interpreter: it has an error
+    input.py:4:5: `reader` needs the interpreter: it reads `X`, which code in the interpreter binds
+    util.py:1:8: the top level of `util` needs the interpreter: it has an error
+    ");
 }
 
 #[test]
 fn fallback_assumes_external_star_imports_bind_every_global() {
-    let notes = fallback([(
+    let notes = fallback_notes([(
         "input.py",
         indoc! {"
             from math import *
@@ -986,20 +941,17 @@ fn fallback_assumes_external_star_imports_bind_every_global() {
                 return n * 2
         "},
     )]);
-    assert_eq!(
-        notes,
-        [
-            "input.py:1:1: the top level of `__main__` needs the interpreter: it has an error",
-            "input.py:4:5: `area` needs the interpreter: it reads `float`, which `from math import *` may bind",
-            "input.py:8:5: `show` needs the interpreter: it calls `print`, which `from math import *` may bind",
-            "input.py:12:5: `double` needs the interpreter: it reads `int`, which `from math import *` may bind",
-        ]
-    );
+    insta::assert_snapshot!(notes, @"
+    input.py:1:1: the top level of `__main__` needs the interpreter: it has an error
+    input.py:4:5: `area` needs the interpreter: it reads `float`, which `from math import *` may bind
+    input.py:8:5: `show` needs the interpreter: it calls `print`, which `from math import *` may bind
+    input.py:12:5: `double` needs the interpreter: it reads `int`, which `from math import *` may bind
+    ");
 }
 
 #[test]
 fn fallback_follows_external_star_imports_through_star_imports() {
-    let notes = fallback([
+    let notes = fallback_notes([
         (
             "input.py",
             indoc! {"
@@ -1013,19 +965,16 @@ fn fallback_follows_external_star_imports_through_star_imports() {
         ),
         ("util.py", "from math import *\n"),
     ]);
-    assert_eq!(
-        notes,
-        [
-            "input.py:1:1: the top level of `__main__` needs the interpreter: it has an error",
-            "input.py:4:5: `area` needs the interpreter: it reads `pi`, which code in the interpreter binds",
-            "util.py:1:1: the top level of `util` needs the interpreter: it has an error",
-        ]
-    );
+    insta::assert_snapshot!(notes, @"
+    input.py:1:1: the top level of `__main__` needs the interpreter: it has an error
+    input.py:4:5: `area` needs the interpreter: it reads `pi`, which code in the interpreter binds
+    util.py:1:1: the top level of `util` needs the interpreter: it has an error
+    ");
 }
 
 #[test]
 fn fallback_follows_external_star_imports_through_named_imports() {
-    let notes = fallback([
+    let notes = fallback_notes([
         (
             "input.py",
             indoc! {"
@@ -1039,19 +988,16 @@ fn fallback_follows_external_star_imports_through_named_imports() {
         ),
         ("util.py", "from math import *\n"),
     ]);
-    assert_eq!(
-        notes,
-        [
-            "input.py:1:18: the top level of `__main__` needs the interpreter: it reads `pi`, which `from math import *` may bind",
-            "input.py:4:5: `area` needs the interpreter: it reads `pi`, which `from math import *` may bind",
-            "util.py:1:1: the top level of `util` needs the interpreter: it has an error",
-        ]
-    );
+    insta::assert_snapshot!(notes, @"
+    input.py:1:18: the top level of `__main__` needs the interpreter: it reads `pi`, which `from math import *` may bind
+    input.py:4:5: `area` needs the interpreter: it reads `pi`, which `from math import *` may bind
+    util.py:1:1: the top level of `util` needs the interpreter: it has an error
+    ");
 }
 
 #[test]
 fn fallback_records_module_attribute_stores() {
-    let notes = fallback([
+    let notes = fallback_notes([
         (
             "input.py",
             indoc! {"
@@ -1068,19 +1014,16 @@ fn fallback_records_module_attribute_stores() {
         ),
         ("util.py", "X: int = 1\n"),
     ]);
-    assert_eq!(
-        notes,
-        [
-            "input.py:4:5: `reset` needs the interpreter: it has an error",
-            "input.py:8:5: `reader` needs the interpreter: it reads `util.X`, which code in the interpreter binds",
-            "util.py:1:1: the top level of `util` needs the interpreter: it binds `X`, which code in the interpreter also binds",
-        ]
-    );
+    insta::assert_snapshot!(notes, @"
+    input.py:4:5: `reset` needs the interpreter: it has an error
+    input.py:8:5: `reader` needs the interpreter: it reads `util.X`, which code in the interpreter binds
+    util.py:1:1: the top level of `util` needs the interpreter: it binds `X`, which code in the interpreter also binds
+    ");
 }
 
 #[test]
 fn fallback_spells_names_as_written_on_one_line() {
-    let notes = fallback([
+    let notes = fallback_notes([
         (
             "input.py",
             indoc! {"
@@ -1102,12 +1045,9 @@ fn fallback_spells_names_as_written_on_one_line() {
             "def h() -> int:\n    items = frozenset([1])\n    return 1\n",
         ),
     ]);
-    assert_eq!(
-        notes,
-        [
-            "input.py:5:5: `aliased` needs the interpreter: it calls `u.h`, which needs the interpreter",
-            "input.py:9:5: `split` needs the interpreter: it calls `util.h`, which needs the interpreter",
-            "util.py:1:5: `h` needs the interpreter: it has an error",
-        ]
-    );
+    insta::assert_snapshot!(notes, @"
+    input.py:5:5: `aliased` needs the interpreter: it calls `u.h`, which needs the interpreter
+    input.py:9:5: `split` needs the interpreter: it calls `util.h`, which needs the interpreter
+    util.py:1:5: `h` needs the interpreter: it has an error
+    ");
 }

@@ -183,9 +183,10 @@ pub fn translation(program: impl Into<Program>) -> String {
     translation
 }
 
-// The concise errors on a rejected program, without the fallback notes,
-// which tests/diagnostics.rs covers.
-pub fn reject_program(program: impl Into<Program>) -> String {
+// The concise errors that `check` and `build` both report for a program the
+// strict gate rejects, without the fallback notes, which
+// tests/diagnostics.rs covers.
+pub fn rejected(program: impl Into<Program>) -> String {
     support::errors(&support::rejection(
         program,
         &[
@@ -195,23 +196,6 @@ pub fn reject_program(program: impl Into<Program>) -> String {
             SNAPSHOT_RELEASE,
         ],
     ))
-}
-
-pub fn reject(source: &str, reason: &str) {
-    let error = reject_program(source);
-    let mut position = error
-        .split_once("input.py:")
-        .unwrap_or_else(|| panic!("{error}"))
-        .1
-        .split(':');
-
-    for _ in 0..2 {
-        assert!(
-            position.next().unwrap().parse::<usize>().unwrap() > 0,
-            "{error}"
-        );
-    }
-    assert!(error.contains(reason), "{error}");
 }
 
 // Run a program that fails on every release and check that the native
