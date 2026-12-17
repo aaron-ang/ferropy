@@ -582,6 +582,32 @@ fn exact_int_parameters() {
 }
 
 #[test]
+fn exact_int_returns() {
+    assert_translation!(indoc! {"
+        def twice(x: int) -> int:
+            return x * 2
+
+
+        def maybe(x: int | None) -> int | None:
+            return x
+
+
+        def relay(x: int) -> int:
+            return choose(x)
+
+
+        def choose(x: int) -> int:
+            if x:
+                return x
+            return False
+
+
+        print(twice(twice(3)), maybe(maybe(4)), maybe(None))
+        print(relay(0), relay(1))
+    "});
+}
+
+#[test]
 fn exact_optional_int_parameters() {
     assert_translation!(include_str!("fixtures/optional_int_parameters.py"));
 }

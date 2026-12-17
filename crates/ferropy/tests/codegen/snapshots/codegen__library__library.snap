@@ -28,7 +28,9 @@ pub fn tally(word: ::std::string::String) -> rt::Result<rt::PyNumber> {
 pub fn r#type(x: rt::PyNumber, step: rt::PyNumber) -> rt::Result<rt::PyNumber> {
     m0::enter()?;
     match (x, step) {
-        (rt::PyNumber::Int(x), rt::PyNumber::Int(step)) => m0::f1(x, step),
+        (rt::PyNumber::Int(x), rt::PyNumber::Int(step)) => {
+            m0::f1(x, step).map(rt::PyNumber::from)
+        }
         (x, step) => m0::f1_wide(x, step),
     }
 }
@@ -44,7 +46,9 @@ pub fn r#type(x: rt::PyNumber, step: rt::PyNumber) -> rt::Result<rt::PyNumber> {
 pub fn r#gen(__: rt::PyNumber, ___: rt::PyNumber) -> rt::Result<rt::PyNumber> {
     m0::enter()?;
     match (__, ___) {
-        (rt::PyNumber::Int(__), rt::PyNumber::Int(___)) => m0::f2(__, ___),
+        (rt::PyNumber::Int(__), rt::PyNumber::Int(___)) => {
+            m0::f2(__, ___).map(rt::PyNumber::from)
+        }
         (__, ___) => m0::f2_wide(__, ___),
     }
 }
@@ -127,14 +131,14 @@ mod m0 {
                 .binary(Op::Mul, PyNumber::from(PyInt::from(K0)), PYTHON)?,
         );
     }
-    pub(crate) fn f1(v0: PyInt, v1: PyInt) -> rt::Result<PyNumber> {
-        return Ok(PyNumber::from(v0.clone() + v1.clone()));
+    pub(crate) fn f1(v0: PyInt, v1: PyInt) -> rt::Result<PyInt> {
+        return Ok((v0.clone() + v1.clone()));
     }
     pub(crate) fn f1_wide(v0: PyNumber, v1: PyNumber) -> rt::Result<PyNumber> {
         return Ok(v0.clone().binary(Op::Add, v1.clone(), PYTHON)?);
     }
-    pub(crate) fn f2(v0: PyInt, v1: PyInt) -> rt::Result<PyNumber> {
-        return Ok(PyNumber::from(v0.clone() - v1.clone()));
+    pub(crate) fn f2(v0: PyInt, v1: PyInt) -> rt::Result<PyInt> {
+        return Ok((v0.clone() - v1.clone()));
     }
     pub(crate) fn f2_wide(v0: PyNumber, v1: PyNumber) -> rt::Result<PyNumber> {
         return Ok(v0.clone().binary(Op::Sub, v1.clone(), PYTHON)?);
@@ -156,8 +160,8 @@ mod m0 {
             ),
         );
     }
-    pub(crate) fn f4() -> rt::Result<PyNumber> {
-        return Ok(PyNumber::from(PyInt::from(0i64)));
+    pub(crate) fn f4() -> rt::Result<PyInt> {
+        return Ok(PyInt::from(0i64));
     }
     pub(crate) fn f5(v0: PyInt, v1: Option<PyInt>) -> rt::Result<String> {
         return Ok(format!("{} {}", v0.to_str()?, Value::from(v1.clone()).repr(PYTHON)?));

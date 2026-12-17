@@ -55,7 +55,7 @@ fn main() {
 }
 /// `a`
 mod m1 {
-    use ferropy_runtime::{self as rt, PyNumber};
+    use ferropy_runtime::{self as rt, PyInt};
     use crate::PYTHON;
     thread_local! {
         /// f
@@ -64,19 +64,17 @@ mod m1 {
     fn reset() {
         rt::Global::clear(&G0);
     }
-    pub(crate) fn f0() -> rt::Result<PyNumber> {
+    pub(crate) fn f0() -> rt::Result<PyInt> {
         crate::m2::run()?;
         return Ok(
-            PyNumber::from(
-                rt::Module::attribute(
-                    &crate::m2::MODULE,
-                    &crate::m2::G0,
-                    "b",
-                    "X",
-                    "",
-                    PYTHON,
-                )?,
-            ),
+            rt::Module::attribute(
+                &crate::m2::MODULE,
+                &crate::m2::G0,
+                "b",
+                "X",
+                "",
+                PYTHON,
+            )?,
         );
     }
     thread_local! {

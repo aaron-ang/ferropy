@@ -30,7 +30,7 @@ print(ITEMS)
 ```
 
 ```rust
-use ferropy_runtime::{self as rt, PyInt, PyList, PyNumber, Value};
+use ferropy_runtime::{self as rt, PyInt, PyList, Value};
 const PYTHON: rt::Python = rt::Python::V3_12;
 thread_local! {
     /// LIMIT
@@ -38,13 +38,13 @@ thread_local! {
     /// ITEMS
     static G1: rt::Global<PyList> = const { rt::Global::new() };
 }
-fn f0() -> rt::Result<PyNumber> {
+fn f0() -> rt::Result<PyInt> {
     if rt::Global::name(&G0, "LIMIT")?.is_none() {
-        return Ok(PyNumber::from(PyInt::from(-1i64)));
+        return Ok(PyInt::from(-1i64));
     }
-    return Ok(PyNumber::from(rt::Global::name(&G0, "LIMIT")?.unwrap()));
+    return Ok(rt::Global::name(&G0, "LIMIT")?.unwrap());
 }
-fn f1(v0: PyNumber) -> rt::Result<()> {
+fn f1(v0: PyInt) -> rt::Result<()> {
     rt::Global::name(&G1, "ITEMS")?.append(Value::from(v0.clone()));
     Ok(())
 }
@@ -54,7 +54,7 @@ fn run() -> rt::Result<()> {
     rt::println!("{}", f0()?.to_str()?);
     rt::Global::store(&G0, Some(PyInt::from(5i64)));
     f1(f0()?)?;
-    f1(PyNumber::from(PyInt::from(2i64)))?;
+    f1(PyInt::from(2i64))?;
     rt::println!("{}", rt::Global::name(&G1, "ITEMS")?.to_str(PYTHON)?);
     Ok(())
 }

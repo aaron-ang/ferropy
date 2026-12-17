@@ -113,20 +113,20 @@ fn f4(mut v0: PyNumber) -> rt::Result<()> {
     rt::println!("{}", v0.to_str()?);
     Ok(())
 }
-fn f5(v0: PyNumber) -> rt::Result<PyNumber> {
+fn f5(v0: PyNumber) -> rt::Result<PyInt> {
     rt::println!("{}", v0.to_str()?);
     if v0 <= PyNumber::from(PyInt::from(0i64)) {
-        return Ok(PyNumber::from(PyInt::from(0i64)));
+        return Ok(PyInt::from(0i64));
     }
     return Ok(
         f6(v0.clone().binary(Op::Sub, PyNumber::from(PyInt::from(1i64)), PYTHON)?)?,
     );
 }
-fn f6(v0: PyNumber) -> rt::Result<PyNumber> {
+fn f6(v0: PyNumber) -> rt::Result<PyInt> {
     return Ok(f5(v0.clone())?);
 }
-fn f7(v0: PyInt) -> rt::Result<PyNumber> {
-    return Ok(PyNumber::from(v0.clone() * PyInt::from(2i64)));
+fn f7(v0: PyInt) -> rt::Result<PyInt> {
+    return Ok((v0.clone() * PyInt::from(2i64)));
 }
 fn f8(v0: PyNumber) -> rt::Result<PyNumber> {
     return Ok(v0.clone());

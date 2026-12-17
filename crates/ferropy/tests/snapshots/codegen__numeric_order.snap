@@ -27,19 +27,18 @@ True
 ```
 
 ```rust
-use ferropy_runtime::{self as rt, Op, PyInt, PyNumber};
-const PYTHON: rt::Python = rt::Python::V3_12;
-fn f0() -> rt::Result<PyNumber> {
+use ferropy_runtime::{self as rt, PyInt, PyNumber};
+fn f0() -> rt::Result<PyInt> {
     rt::println!("{}", PyInt::from(1i64).to_str()?);
-    return Ok(PyNumber::from(PyInt::from(9223372036854775807i64)));
+    return Ok(PyInt::from(9223372036854775807i64));
 }
-fn f1() -> rt::Result<PyNumber> {
+fn f1() -> rt::Result<PyInt> {
     rt::println!("{}", PyInt::from(2i64).to_str()?);
-    return Ok(PyNumber::from(PyInt::from(1i64)));
+    return Ok(PyInt::from(1i64));
 }
 fn run() -> rt::Result<()> {
-    rt::println!("{}", f0()?.binary(Op::Add, f1()?, PYTHON)?.to_str()?);
-    rt::println!("{}", f0()?.binary(Op::Div, f1()?, PYTHON)?.to_str()?);
+    rt::println!("{}", (f0()? + f1()?).to_str()?);
+    rt::println!("{}", PyNumber::from(f0()?.true_div(f1()?)?));
     rt::println!("{}", PyNumber::from(f0()? > f1()?));
     Ok(())
 }

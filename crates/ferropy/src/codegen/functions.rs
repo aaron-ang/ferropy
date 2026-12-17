@@ -96,7 +96,7 @@ impl Emitter<'_, '_> {
             index: self.functions.len(),
             params,
             defaults,
-            returns: boundary(self.ty(annotation)?),
+            returns: self.ty(annotation)?,
         };
         self.functions.insert(def.name.to_string(), signature);
         Ok(())
@@ -154,7 +154,7 @@ impl Emitter<'_, '_> {
         if params == sig.params {
             return Ok(TokenStream::new());
         }
-        self.emit_function(def, &wide_id(&sig), &params, sig.returns)
+        self.emit_function(def, &wide_id(&sig), &params, boundary(sig.returns))
     }
 
     fn emit_function(
@@ -201,6 +201,26 @@ impl Emitter<'_, '_> {
         })
     }
 
+    // A return can widen the signature after callers have already used it.
+    // Keep the runtime kind of a bool even when ty accepts it as an int.
+    pub(super) fn return_value(&mut self, expr: &Expr, target: RustType) -> Result<TokenStream> {
+        if analysis::unreachable(&self.model, expr.range()) {
+            return Ok(quote!(unreachable!()));
+        }
+        let value = self.expr(expr)?;
+        let wide = boundary(target);
+        if wide != target && target.join(value.1) != target {
+            let name = self
+                .function
+                .clone()
+                .expect("only declared functions narrow");
+            self.update_signature(self.module, &name, |sig| sig.returns = wide);
+            self.returns = Some(wide);
+            return self.converted(value, wide, expr.start());
+        }
+        self.converted(value, target, expr.start())
+    }
+
     // Widen parameter `index` of the function being emitted to hold `ty`, and
     // return its new storage. Return `None` if its boundary type cannot.
     pub(super) fn widen_parameter(&mut self, index: usize, ty: RustType) -> Option<RustType> {
@@ -210,7 +230,7 @@ impl Emitter<'_, '_> {
         if wide == declared || wide.join(ty) != wide {
             return None;
         }
-        self.set_parameter(self.module, &name, index, wide);
+        self.update_signature(self.module, &name, |sig| sig.params[index] = wide);
         self.retry = true;
         Some(wide)
     }
@@ -230,23 +250,22 @@ impl Emitter<'_, '_> {
         let mut ty = sig.params[index];
         let wide = boundary(ty);
         if wide != ty && ty.join(value.1) != ty {
-            self.set_parameter(sig.module, &sig.name, index, wide);
+            self.update_signature(sig.module, &sig.name, |sig| sig.params[index] = wide);
             ty = wide;
         }
         self.converted(value, ty, arg.start())
     }
 
-    fn set_parameter(&mut self, module: usize, name: &str, index: usize, ty: RustType) {
+    // Keep local calls and calls from other modules on the same signature.
+    fn update_signature(&mut self, module: usize, name: &str, update: impl Fn(&mut Signature)) {
         if module == self.module {
-            self.functions
-                .get_mut(name)
-                .expect("the function is declared")
-                .params[index] = ty;
+            update(self.functions.get_mut(name).expect("declared function"));
         }
-        self.shared.signatures[module]
-            .get_mut(name)
-            .expect("the function is declared")
-            .params[index] = ty;
+        update(
+            self.shared.signatures[module]
+                .get_mut(name)
+                .expect("declared function"),
+        );
         self.shared.retry = true;
     }
 }
