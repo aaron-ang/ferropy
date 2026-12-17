@@ -41,16 +41,16 @@ VALUE = 1
 ```
 
 ```rust
-use ferropy_runtime::{self as rt, PyInt, PyNumber};
+use ferropy_runtime::{self as rt, PyInt};
 thread_local! {
     /// TYPE_CHECKING
     static G0: rt::Global<bool> = const { rt::Global::new() };
 }
-fn f0() -> rt::Result<PyNumber> {
+fn f0() -> rt::Result<PyInt> {
     if rt::Global::name(&G0, "TYPE_CHECKING")? {
         crate::m2::run()?;
     }
-    return Ok(PyNumber::from(PyInt::from(1i64)));
+    return Ok(PyInt::from(1i64));
 }
 fn run() -> rt::Result<()> {
     let v0: PyInt;

@@ -25,18 +25,18 @@ print(abs(4))
 ```
 
 ```rust
-use ferropy_runtime::{self as rt, PyInt, PyNumber};
-fn f0(v0: String) -> rt::Result<PyNumber> {
-    return Ok(PyNumber::from(PyInt::from(7i64)));
+use ferropy_runtime::{self as rt, PyInt};
+fn f0(v0: String) -> rt::Result<PyInt> {
+    return Ok(PyInt::from(7i64));
 }
-fn f1(v0: PyInt) -> rt::Result<PyNumber> {
-    return Ok(PyNumber::from(v0.clone()));
+fn f1(v0: PyInt) -> rt::Result<PyInt> {
+    return Ok(v0.clone());
 }
-fn f2(v0: PyInt) -> rt::Result<PyNumber> {
-    return Ok(PyNumber::from(v0.clone() + PyInt::from(1i64)));
+fn f2(v0: PyInt) -> rt::Result<PyInt> {
+    return Ok((v0.clone() + PyInt::from(1i64)));
 }
-fn f3(v0: PyInt) -> rt::Result<PyNumber> {
-    return Ok(PyNumber::from(v0.clone() - PyInt::from(1i64)));
+fn f3(v0: PyInt) -> rt::Result<PyInt> {
+    return Ok((v0.clone() - PyInt::from(1i64)));
 }
 fn run() -> rt::Result<()> {
     rt::println!("{}", f0(String::from("abc"))?.to_str()?);

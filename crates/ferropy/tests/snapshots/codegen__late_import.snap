@@ -38,39 +38,28 @@ def double(n: int) -> int:
 ```
 
 ```rust
-use ferropy_runtime::{self as rt, Op, PyInt, PyNumber};
-const PYTHON: rt::Python = rt::Python::V3_12;
+use ferropy_runtime::{self as rt, PyInt};
 thread_local! {
     /// late
     static G0: rt::Global<()> = const { rt::Global::new() };
     /// double
     static G1: rt::Global<()> = const { rt::Global::new() };
 }
-fn f0() -> rt::Result<PyNumber> {
+fn f0() -> rt::Result<PyInt> {
     return Ok(
-        PyNumber::from(
-                rt::Global::attribute(&crate::m1::G0, "early", "BASE")?
-                    + {
-                        rt::Global::name(&G0, "late")?;
-                        rt::Global::attribute(&crate::m2::G0, "late", "VALUE")?
-                    },
-            )
-            .binary(
-                Op::Add,
-                {
-                    rt::Global::name(&G0, "late")?;
-                    crate::m2::f0(PyInt::from(2i64))?
-                },
-                PYTHON,
-            )?
-            .binary(
-                Op::Add,
-                {
-                    rt::Global::name(&G1, "double")?;
-                    crate::m2::f0(PyInt::from(1i64))?
-                },
-                PYTHON,
-            )?,
+        (((rt::Global::attribute(&crate::m1::G0, "early", "BASE")?
+            + {
+                rt::Global::name(&G0, "late")?;
+                rt::Global::attribute(&crate::m2::G0, "late", "VALUE")?
+            })
+            + {
+                rt::Global::name(&G0, "late")?;
+                crate::m2::f0(PyInt::from(2i64))?
+            })
+            + {
+                rt::Global::name(&G1, "double")?;
+                crate::m2::f0(PyInt::from(1i64))?
+            }),
     );
 }
 fn run() -> rt::Result<()> {
@@ -124,7 +113,7 @@ mod m1 {
 }
 /// `late`
 mod m2 {
-    use ferropy_runtime::{self as rt, PyInt, PyNumber};
+    use ferropy_runtime::{self as rt, PyInt};
     thread_local! {
         /// VALUE
         pub(crate) static G0: rt::Global<PyInt> = const { rt::Global::new() };
@@ -132,8 +121,8 @@ mod m2 {
     fn reset() {
         rt::Global::clear(&G0);
     }
-    pub(crate) fn f0(v0: PyInt) -> rt::Result<PyNumber> {
-        return Ok(PyNumber::from(v0.clone() * PyInt::from(2i64)));
+    pub(crate) fn f0(v0: PyInt) -> rt::Result<PyInt> {
+        return Ok((v0.clone() * PyInt::from(2i64)));
     }
     thread_local! {
         pub(crate) static MODULE: rt::Module = const { rt::Module::new() };
