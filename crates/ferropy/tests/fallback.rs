@@ -253,6 +253,7 @@ per_release!(
     raises_like_cpython,
     threads_like_cpython,
     processes_like_cpython,
+    keeps_worker_cache_after_chdir,
     runs_only_its_own_workers,
     runs_worker_commands_like_python_c,
     runs_from_another_directory,
@@ -399,6 +400,40 @@ fn processes_like_cpython(python: &str) {
     }
 }
 
+// A spawned worker inherits the parent's cache even if the same relative
+// path names a regular file in its new working directory.
+fn keeps_worker_cache_after_chdir(python: &str) {
+    let dir = support::test_dir();
+    let program: &[(&str, &str)] = &[(
+        "worker.py",
+        indoc! {"
+            import multiprocessing, os
+
+            def report():
+                print(os.environ['FERROPY_CACHE_DIR'], 'FERROPY_WORKER_CACHE' in os.environ)
+
+            if __name__ == '__main__':
+                report()
+                os.chdir('elsewhere')
+                worker = multiprocessing.get_context('spawn').Process(target=report)
+                worker.start()
+                worker.join()
+                raise SystemExit(worker.exitcode)
+        "},
+    )];
+    let binary = build(&dir, program, python);
+    fs::create_dir(dir.join("elsewhere")).unwrap();
+    fs::write(dir.join("elsewhere/cache"), b"").unwrap();
+    let native = run(native(&binary)
+        .current_dir(&dir)
+        .env("FERROPY_CACHE_DIR", "cache"));
+    let expected = run(support::cpython(python)
+        .current_dir(&dir)
+        .arg(program[0].0)
+        .env("FERROPY_CACHE_DIR", "cache"));
+    assert_same(python, &native, &expected);
+}
+
 // A worker's command line reaches the program as its arguments unless this
 // binary set the token, and only `multiprocessing`'s commands run as `-c`.
 fn runs_only_its_own_workers(python: &str) {
@@ -425,7 +460,12 @@ fn runs_only_its_own_workers(python: &str) {
         (&command[..], Some(binary.as_path())),
     ] {
         let mut native = native(&binary);
-        native.args(args).env_remove("FERROPY_WORKER");
+        // Using a worker's cache for these invocations would try to
+        // unpack the archive under a regular file.
+        native
+            .args(args)
+            .env_remove("FERROPY_WORKER")
+            .env("FERROPY_WORKER_CACHE", &binary);
         if let Some(token) = token {
             native.env("FERROPY_WORKER", token);
         }

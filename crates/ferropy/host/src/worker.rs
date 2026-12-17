@@ -6,12 +6,16 @@
 //! program's own arguments always reach the program. Any other `-c` or `-m`
 //! through `sys.executable` still runs the program, until mixed binaries.
 
-use std::{env, ffi::CString};
+use std::{env, ffi::CString, path::PathBuf};
 
 /// The environment variable a binary sets to its own path for the processes
 /// it starts. It stays out of the program's `os.environ`, but every process
 /// the program starts inherits it, unlike under `CPython`.
 pub(crate) const TOKEN: &str = "FERROPY_WORKER";
+
+/// The absolute cache path a worker inherits alongside the token. The
+/// program can change directory before it starts a worker.
+pub(crate) const CACHE: &str = "FERROPY_WORKER_CACHE";
 
 // The start of each command `multiprocessing` runs with `-c`: spawn, the
 // forkserver before and since 3.13, and the resource tracker.
@@ -22,23 +26,28 @@ const COMMANDS: &[&str] = &[
     "from multiprocessing.resource_tracker import main;main(",
 ];
 
-/// Remove the token from the environment and return whether the binary at
-/// `exe` set it.
+/// Remove the worker settings before Python snapshots the environment.
+/// Only a worker started by this binary uses the inherited cache.
 ///
 /// # Safety
 ///
 /// No other thread may read or write the environment meanwhile.
-pub(crate) unsafe fn take_token(exe: &str) -> bool {
+pub(crate) unsafe fn take(exe: &str, args: &[CString]) -> (bool, Option<PathBuf>) {
     let token = env::var_os(TOKEN);
+    let cache = env::var_os(CACHE).map(PathBuf::from);
     // SAFETY: the caller guarantees that no other thread uses the environment.
-    unsafe { env::remove_var(TOKEN) };
-    token.is_some_and(|token| token == exe)
+    unsafe {
+        env::remove_var(TOKEN);
+        env::remove_var(CACHE);
+    }
+    let worker = token.is_some_and(|token| token == exe) && is_command(args);
+    (worker, cache.filter(|dir| worker && dir.is_absolute()))
 }
 
 /// Return whether `args` is a worker's command line: the flags that
 /// `subprocess._args_from_interpreter_flags` writes, then `-c` with one of
 /// the commands, then any arguments.
-pub(crate) fn is_command(args: &[CString]) -> bool {
+fn is_command(args: &[CString]) -> bool {
     let mut args = args.iter().skip(1).map(|arg| arg.to_str().ok());
     loop {
         match args.next().flatten() {

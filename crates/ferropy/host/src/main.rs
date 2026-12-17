@@ -38,19 +38,28 @@ fn main() -> ExitCode {
     let Some(exe) = exe.to_str().map(str::to_owned) else {
         return fatal("the executable's path is not UTF-8");
     };
-    let dir = match unpack::dir() {
+    let args = argv();
+    // SAFETY: the host has not started any other thread.
+    let (worker, inherited) = unsafe { worker::take(&exe, &args) };
+    let cache = match inherited.map_or_else(unpack::cache, Ok) {
+        Ok(cache) => cache,
+        Err(error) => return fatal(&error),
+    };
+    let dir = match unpack::dir(&cache) {
         Ok(dir) => dir,
         Err(error) => return fatal(&error),
     };
     let Some(dir) = dir.to_str() else {
         return fatal("the cache directory's path is not UTF-8");
     };
-    let args = argv();
     // SAFETY: the interpreter is configured and started once, on this thread,
     // before any other call into it or any other thread.
     unsafe {
-        let worker = worker::take_token(&exe) && worker::is_command(&args);
         initialize(&exe, dir, &args, worker);
+        // `os.environ` copied the environment during startup, so only the
+        // processes the program starts see the token and cache path.
+        env::set_var(worker::TOKEN, exe);
+        env::set_var(worker::CACHE, cache);
         process::exit(ffi::Py_RunMain());
     }
 }
@@ -144,9 +153,6 @@ unsafe fn initialize(exe: &str, dir: &str, args: &[CString], worker: bool) {
         }
         check(ffi::Py_InitializeFromConfig(&raw const config));
         ffi::PyConfig_Clear(config_ptr);
-        // `os.environ` copied the environment during startup, so only the
-        // processes the program starts see the token.
-        env::set_var(worker::TOKEN, exe);
         if !worker {
             let arguments = ffi::PySys_GetObject(c"argv".as_ptr());
             if ffi::PyList_SetItem(arguments, 0, first_arg()) < 0 {
