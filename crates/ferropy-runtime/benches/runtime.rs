@@ -10,7 +10,8 @@
 #![allow(
     clippy::absolute_paths,
     clippy::manual_string_new,
-    clippy::needless_late_init
+    clippy::needless_late_init,
+    clippy::needless_pass_by_value
 )]
 
 use ferropy_runtime::{self as rt, Op, PyDict, PyInt, PyList, PyNumber, Python, Value};
@@ -40,6 +41,17 @@ fn strings() -> PyInt {
 fn containers() {
     let counts = histogram(divan::black_box(PyInt::from(10_000i64))).unwrap();
     drop(divan::black_box(counts));
+}
+
+/// `total` in `lists.py`: iterating a list of ints, multiplying and summing.
+#[divan::bench]
+fn lists(bencher: divan::Bencher) {
+    let xs = PyList::new(
+        (0..10_000i64)
+            .map(|i| Value::from(PyInt::from(i % 1000)))
+            .collect(),
+    );
+    bencher.bench_local(|| total(divan::black_box(xs.clone()), PyInt::from(3i64)).unwrap());
 }
 
 /// The product of `1..n`: big-int multiplication.
@@ -92,6 +104,23 @@ fn build(rows: PyInt) -> rt::Result<PyInt> {
         v1 = v1.clone() + (rt::strings::length(&v3) + v5.length());
     }
     Ok(v1)
+}
+
+fn total(xs: PyList, k: PyInt) -> rt::Result<PyNumber> {
+    let mut v2: PyNumber;
+    let mut v3: PyNumber;
+    v2 = PyNumber::from(PyInt::from(0i64));
+    for item in xs.clone().iter_with(Value::to_number) {
+        let item = item?;
+        v3 = item;
+        v2 = v2.clone().binary(
+            Op::Add,
+            v3.clone()
+                .binary(Op::Mul, PyNumber::from(k.clone()), PYTHON)?,
+            PYTHON,
+        )?;
+    }
+    Ok(v2)
 }
 
 fn histogram(n: PyInt) -> rt::Result<PyDict> {
