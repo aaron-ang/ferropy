@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation(include_str!(\"fixtures/bubble_sort.py\"))"
+expression: translation
 ---
 ```python
 def bubble_sort(items: list[int]) -> None:

@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation(indoc!\n{\"\n        def left() -> int:\n            print(1)\n            return 9223372036854775807\n        def right() -> int:\n            print(2)\n            return 1\n        print(left() + right())\n        print(left() / right())\n        print(left() > right())\n    \"})"
+expression: translation
 ---
 ```python
 def left() -> int:

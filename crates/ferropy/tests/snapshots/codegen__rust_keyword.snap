@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation(indoc!\n{\"\n            if True:\n                match = 1\n            print(match)\n        \"})"
+expression: translation
 ---
 ```python
 if True:

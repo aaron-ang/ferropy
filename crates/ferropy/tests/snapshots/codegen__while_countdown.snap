@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation(indoc!\n{\"\n            n = 3\n            while n > 0:\n                n = n - 1\n            print(n)\n        \"})"
+expression: translation
 ---
 ```python
 n = 3

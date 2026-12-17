@@ -1,5 +1,5 @@
 ---
-source: tests/codegen/library.rs
+source: crates/ferropy/tests/codegen/library.rs
 expression: snapshot.unwrap()
 ---
 pub use ferropy_runtime as rt;

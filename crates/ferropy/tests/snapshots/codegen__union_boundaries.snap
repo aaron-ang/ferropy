@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation(indoc!\n{\"\n            def f(x: bool | None) -> bool | None:\n                return x\n\n\n            def g() -> int | str:\n                while True:\n                    return 1\n\n\n            def h(flag: bool) -> int | str | None:\n                if flag:\n                    return 1\n\n\n            d: dict[str, bool] = {'k': True}\n            flags: list[bool | None] = [None, False]\n            print(f(d.get('k')), f(d.get('z')), f(flags[1]), g(), h(False))\n            ys: list[int] | str = [1, 2]\n            ys = 'ab'\n            print('a' in ys)\n        \"})"
+expression: translation
 ---
 ```python
 def f(x: bool | None) -> bool | None:

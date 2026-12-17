@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation(indoc!\n{\"\n            xs = [1, 2]\n            for x in xs:\n                xs = [9]\n                print(x)\n            print(xs)\n        \"})"
+expression: translation
 ---
 ```python
 xs = [1, 2]

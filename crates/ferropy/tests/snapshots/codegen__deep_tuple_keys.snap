@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation(indoc!\n{\"\n            def nest(depth: int, k: tuple[object, ...]) -> tuple[object, ...]:\n                for _ in range(depth):\n                    k = (k,)\n                return k\n\n\n            k = nest(10000, ())\n            d = {k: 1}\n            print(k in d, d[k], len(d))\n            e = {nest(500, ()): 2}\n            print(nest(500, ()) in e, e[nest(500, ())], nest(499, ()) in e)\n            f = {nest(500, ((1,), 2)): 3}\n            print(nest(500, ((1,), 2)) in f, nest(500, ((1, 2),)) in f)\n        \"})"
+expression: translation
 ---
 ```python
 def nest(depth: int, k: tuple[object, ...]) -> tuple[object, ...]:

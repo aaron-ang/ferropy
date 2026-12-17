@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: translation(source)
+expression: translation
 ---
 ```python
 def scale(z: complex, x: float) -> complex:

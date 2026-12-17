@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation(indoc!\n{\"\n            items: list[object] = [1]\n            items.append(items)\n            print(items)\n        \"})"
+expression: translation
 ---
 ```python
 items: list[object] = [1]

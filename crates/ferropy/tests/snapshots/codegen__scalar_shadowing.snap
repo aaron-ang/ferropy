@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation(indoc!\n{\"\n            def len(x: str) -> int:\n                return 7\n            def complex(x: int) -> int:\n                return x\n            def round(x: int) -> int:\n                return x + 1\n            def abs(x: int) -> int:\n                return x - 1\n            print(len('abc'))\n            print(complex(2))\n            print(round(4))\n            print(abs(4))\n        \"})"
+expression: translation
 ---
 ```python
 def len(x: str) -> int:

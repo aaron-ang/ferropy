@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation(indoc! {\"\n            n = 7\n            print(n)\n        \"})"
+expression: translation
 ---
 ```python
 n = 7

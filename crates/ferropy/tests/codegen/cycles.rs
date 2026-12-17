@@ -2,12 +2,12 @@
 
 use indoc::{formatdoc, indoc};
 
-use super::differential::{compare_program_message, execute, rejected, translation};
+use super::differential::{assert_translation, compare_program_message, execute, rejected};
 use crate::support::{Program, RELEASES};
 
 #[test]
 fn function_import_cycle() {
-    insta::assert_snapshot!(translation([
+    assert_translation!([
         (
             "input.py",
             indoc! {"
@@ -35,13 +35,13 @@ fn function_import_cycle() {
                     return a.X
             "},
         ),
-    ]));
+    ]);
 }
 
 #[test]
 fn deferred_first_import() {
     // The deferred edge may be the first one the loader sees.
-    insta::assert_snapshot!(translation([
+    assert_translation!([
         (
             "input.py",
             indoc! {"
@@ -64,7 +64,7 @@ fn deferred_first_import() {
                 X = 1
             "}
         ),
-    ]));
+    ]);
 }
 
 #[test]

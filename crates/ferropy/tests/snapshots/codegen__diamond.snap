@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: translation(DIAMOND)
+expression: translation
 ---
 ```python
 # input.py

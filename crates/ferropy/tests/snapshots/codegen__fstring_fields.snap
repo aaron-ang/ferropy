@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation(indoc!\n{r#\"\n            def show(n: int, x: float, s: str) -> str:\n                return f\"n={n} x={x} s={s!r} {s!a} {{braces}} {n=} {x = } {s=!s} {s=:}\"\n            def grow(items: list[int]) -> str:\n                items.append(len(items))\n                return \"+\"\n            items = [1]\n            o: int | None = None\n            u: int | str = 'é'\n            print(show(7, 1e16, 'café'))\n            print(show(-3, -0.0, \"it's\"))\n            print(f\"{items}{grow(items)}{items!r} {[1, 'é', None]!a} {(True, 0.5)!s}\")\n            print(f\"{ {'k': 2.5} } {o} {o!r} {o=} {u} {u!r} {u!a} {None} {True}\")\n            print(f\"plain\" f\" {1 + 2j} \" \"lit\" f'{1000000000000000000000:}')\n            print(f\"{'nested ' + f'{3}{u!r}'}\")\n            print(f\"\")\n        \"#})"
+expression: translation
 ---
 ```python
 def show(n: int, x: float, s: str) -> str:

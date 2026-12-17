@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation([(\"input.py\", indoc!\n{\"\n                    import shapes\n                    from shapes import show as display\n                    from shapes import twice\n\n                    print(display(True), shapes.twice(False), twice(4))\n                \"},),\n(\"shapes.py\", indoc!\n{r#\"\n                    def show(x: int) -> str:\n                        return f\"{x!r} {x + 1}\"\n\n\n                    def twice(n: int) -> str:\n                        return f\"{n!r} {n * 2}\"\n                \"#},),])"
+expression: translation
 ---
 ```python
 # input.py

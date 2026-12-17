@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation(indoc!\n{\"\n            from typing import Union\n\n\n            def label(x: Union[int, str]) -> str:\n                if isinstance(x, int):\n                    return 'int ' + repr(x + 1)\n                return 'str ' + x\n\n\n            def pick(flag: bool) -> int | str | None:\n                if flag:\n                    return 'yes'\n\n\n            x = 1\n            print(x, isinstance(x, (int, float)), isinstance(x, bool))\n            x = 'a'\n            print(x, isinstance(x, str), isinstance(x, (int, float)))\n            print(label(3), label('b'), label(True), pick(True), pick(False))\n            y: int | str | None = None\n            print(y is None, y == None, repr(y))\n            y = 0\n            print(y is None, y == 0, not y, repr(y))\n            y = '0'\n            print(y == '0', repr(y), [y] == ['0'])\n            print(isinstance(pick(True), str), isinstance(pick(False), str))\n        \"})"
+expression: translation
 ---
 ```python
 from typing import Union

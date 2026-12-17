@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation(include_str!(\"fixtures/fib.py\"))"
+expression: translation
 ---
 ```python
 def fib(i: int) -> int:
