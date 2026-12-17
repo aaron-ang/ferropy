@@ -338,16 +338,11 @@ unsafe fn failed() -> Status {
 // the shell sees the signal.
 #[cfg(unix)]
 fn interrupted() -> ExitCode {
-    unsafe extern "C" {
-        fn signal(signum: c_int, handler: usize) -> usize;
-        fn raise(signum: c_int) -> c_int;
-    }
-    const SIGINT: c_int = 2;
     // SAFETY: restoring the default handler and raising the signal ends the
     // process without touching any Rust state.
     unsafe {
-        signal(SIGINT, 0);
-        raise(SIGINT);
+        libc::signal(libc::SIGINT, libc::SIG_DFL);
+        libc::raise(libc::SIGINT);
     }
     ExitCode::from(130)
 }
