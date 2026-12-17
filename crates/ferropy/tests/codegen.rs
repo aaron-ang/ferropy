@@ -24,14 +24,15 @@ use native::optimized;
 use support::RELEASES;
 
 #[test]
-fn smoke() {
-    insta::assert_snapshot!(
-        "assignment",
-        translation(indoc! {"
-            n = 7
-            print(n)
-        "})
-    );
+fn assignment() {
+    insta::assert_snapshot!(translation(indoc! {"
+        n = 7
+        print(n)
+    "}));
+}
+
+#[test]
+fn rejects_unresolved_references() {
     reject(
         indoc! {"
             print(1)
@@ -42,58 +43,62 @@ fn smoke() {
 }
 
 #[test]
-fn scalars() {
-    insta::assert_snapshot!(
-        "string_reuse",
-        translation(indoc! {"
-            def echo(s: str) -> str:
-                return s
-            s = 'café'
-            print(echo(s) + s)
-        "})
-    );
-    insta::assert_snapshot!(
-        "string_append",
-        translation(indoc! {"
-            def build(n: int) -> str:
-                s = ''
-                for i in range(n):
-                    s = s + 'é,'
-                    s += 'x'
-                return s
-            def double(s: str) -> str:
-                t = s
-                s = s + s
-                s += s[0]
-                return t + '|' + s
-            prefix = 'a'
-            alias = prefix
-            prefix += 'b'
-            prefix = prefix + alias
-            print(build(2), double('ab'), prefix, alias)
-            GREETING = 'hi'
-            def greet() -> str:
-                return GREETING
-            GREETING = GREETING + '!'
-            print(greet())
-        "})
-    );
-    insta::assert_snapshot!(
-        "float_widening",
-        translation(indoc! {"
-            def half(x: float) -> float:
-                return x / 2
-            print(half(5))
-            print(3 / 2)
-        "})
-    );
-    insta::assert_snapshot!(
-        "arithmetic_precedence",
-        translation(indoc! {"
-            print(2 + 3 * 4 == 14)
-            print(not False)
-        "})
-    );
+fn string_reuse() {
+    insta::assert_snapshot!(translation(indoc! {"
+        def echo(s: str) -> str:
+            return s
+        s = 'café'
+        print(echo(s) + s)
+    "}));
+}
+
+#[test]
+fn string_append() {
+    insta::assert_snapshot!(translation(indoc! {"
+        def build(n: int) -> str:
+            s = ''
+            for i in range(n):
+                s = s + 'é,'
+                s += 'x'
+            return s
+        def double(s: str) -> str:
+            t = s
+            s = s + s
+            s += s[0]
+            return t + '|' + s
+        prefix = 'a'
+        alias = prefix
+        prefix += 'b'
+        prefix = prefix + alias
+        print(build(2), double('ab'), prefix, alias)
+        GREETING = 'hi'
+        def greet() -> str:
+            return GREETING
+        GREETING = GREETING + '!'
+        print(greet())
+    "}));
+}
+
+#[test]
+fn float_widening() {
+    insta::assert_snapshot!(translation(indoc! {"
+        def half(x: float) -> float:
+            return x / 2
+        print(half(5))
+        print(3 / 2)
+    "}));
+}
+
+#[test]
+fn arithmetic_precedence() {
+    insta::assert_snapshot!(translation(indoc! {"
+        print(2 + 3 * 4 == 14)
+        print(not False)
+    "}));
+}
+
+#[test]
+fn rejects_unannotated_parameters() {
     reject(
         indoc! {"
             def f(x):
@@ -104,69 +109,75 @@ fn scalars() {
 }
 
 #[test]
-fn branches() {
-    insta::assert_snapshot!("fibonacci", translation(include_str!("fixtures/fib.py")));
-    insta::assert_snapshot!(
-        "short_circuit_and",
-        translation(indoc! {"
-            def noisy() -> bool:
-                print(1)
-                return True
-            print(False and noisy())
-        "})
-    );
-    insta::assert_snapshot!(
-        "elif",
-        translation(indoc! {"
-            if False:
-                print(1)
-            elif True:
-                print(2)
-            else:
-                print(3)
-        "})
-    );
+fn fibonacci() {
+    insta::assert_snapshot!(translation(include_str!("fixtures/fib.py")));
 }
 
 #[test]
-fn loops() {
-    insta::assert_snapshot!(
-        "while_countdown",
-        translation(indoc! {"
-            n = 3
-            while n > 0:
-                n = n - 1
-            print(n)
-        "})
-    );
-    insta::assert_snapshot!(
-        "range_bound_once",
-        translation(indoc! {"
-            def end() -> int:
-                print(9)
-                return 3
-            for i in range(end()):
-                print(i)
-        "})
-    );
-    insta::assert_snapshot!(
-        "descending_range",
-        translation(indoc! {"
-            for i in range(3, 1):
-                print(i)
-            for i in range(4, 0, -2):
-                print(i)
-        "})
-    );
-    insta::assert_snapshot!(
-        "wide_range",
-        translation(indoc! {"
-            for i in range(9223372036854775806, 9223372036854775809):
-                print(i)
-            for i in range(-9223372036854775808, -9223372036854775811, -2):
-                print(i)
-        "})
-    );
+fn short_circuit_and() {
+    insta::assert_snapshot!(translation(indoc! {"
+        def noisy() -> bool:
+            print(1)
+            return True
+        print(False and noisy())
+    "}));
+}
+
+#[test]
+fn elif() {
+    insta::assert_snapshot!(translation(indoc! {"
+        if False:
+            print(1)
+        elif True:
+            print(2)
+        else:
+            print(3)
+    "}));
+}
+
+#[test]
+fn while_countdown() {
+    insta::assert_snapshot!(translation(indoc! {"
+        n = 3
+        while n > 0:
+            n = n - 1
+        print(n)
+    "}));
+}
+
+#[test]
+fn range_bound_once() {
+    insta::assert_snapshot!(translation(indoc! {"
+        def end() -> int:
+            print(9)
+            return 3
+        for i in range(end()):
+            print(i)
+    "}));
+}
+
+#[test]
+fn descending_range() {
+    insta::assert_snapshot!(translation(indoc! {"
+        for i in range(3, 1):
+            print(i)
+        for i in range(4, 0, -2):
+            print(i)
+    "}));
+}
+
+#[test]
+fn wide_range() {
+    insta::assert_snapshot!(translation(indoc! {"
+        for i in range(9223372036854775806, 9223372036854775809):
+            print(i)
+        for i in range(-9223372036854775808, -9223372036854775811, -2):
+            print(i)
+    "}));
+}
+
+#[test]
+fn rejects_a_zero_range_step() {
     reject(
         indoc! {"
             for i in range(0, 3, 0):
@@ -208,113 +219,97 @@ fn dict_views_reject_targets_without_types() {
 }
 
 #[test]
-fn dict_views_keep_typed_targets() {
-    insta::assert_snapshot!(
-        "dict_view_targets",
-        translation(indoc! {"
-            def show(d: dict[str, int], pairs: dict[str, tuple[int, int]]) -> None:
-                for k, v in d.items():
-                    print(k, v)
-                for item in d.items():
-                    print(item)
-                for k, pair in pairs.items():
-                    a, b = pair
-                    print(k, a + b)
+fn dict_view_targets() {
+    insta::assert_snapshot!(translation(indoc! {"
+        def show(d: dict[str, int], pairs: dict[str, tuple[int, int]]) -> None:
+            for k, v in d.items():
+                print(k, v)
+            for item in d.items():
+                print(item)
+            for k, pair in pairs.items():
+                a, b = pair
+                print(k, a + b)
 
 
-            show({'x': 1, 'y': 2}, {'p': (3, 4)})
-        "})
-    );
+        show({'x': 1, 'y': 2}, {'p': (3, 4)})
+    "}));
 }
 
 #[test]
 fn numeric_edges() {
-    insta::assert_snapshot!(
-        "numeric_edges",
-        translation(indoc! {"
-            print(1e-5)
-            print(1e20)
-            print(9007199254740993 == 9007199254740992.0)
-            print(9007199254740992.0 < 9007199254740993)
-            print(9007199254740993 / 3)
-            print(0 / -1)
-        "})
-    );
+    insta::assert_snapshot!(translation(indoc! {"
+        print(1e-5)
+        print(1e20)
+        print(9007199254740993 == 9007199254740992.0)
+        print(9007199254740992.0 < 9007199254740993)
+        print(9007199254740993 / 3)
+        print(0 / -1)
+    "}));
 }
 
 #[test]
 fn signed_bounds() {
-    insta::assert_snapshot!(
-        "signed_bounds",
-        translation(indoc! {"
-            print(-9223372036854775808)
-            for i in range(9223372036854775806, 9223372036854775807, 2):
-                print(i)
-        "})
-    );
+    insta::assert_snapshot!(translation(indoc! {"
+        print(-9223372036854775808)
+        for i in range(9223372036854775806, 9223372036854775807, 2):
+            print(i)
+    "}));
 }
 
 #[test]
 fn constant_returns() {
-    insta::assert_snapshot!(
-        "constant_returns",
-        translation(indoc! {"
-            def f() -> int:
-                if True:
-                    return g()
-            def g() -> int:
-                while True:
-                    return 3
-            print(f())
-        "})
-    );
-}
-
-#[test]
-fn local_bindings() {
-    insta::assert_snapshot!(
-        "loop_accumulator",
-        translation(indoc! {"
-            def total(n: int) -> int:
-                s = 0
-                for i in range(n):
-                    s += i
-                return s
-            print(total(5))
-        "})
-    );
-    insta::assert_snapshot!(
-        "rust_keyword",
-        translation(indoc! {"
+    insta::assert_snapshot!(translation(indoc! {"
+        def f() -> int:
             if True:
-                match = 1
-            print(match)
-        "})
-    );
-    insta::assert_snapshot!(
-        "branch_local",
-        translation(indoc! {"
-            def pick(b: bool) -> str:
-                if b:
-                    return 'a'
-                else:
-                    x = 'b'
-                return x
-            print(pick(False))
-        "})
-    );
+                return g()
+        def g() -> int:
+            while True:
+                return 3
+        print(f())
+    "}));
 }
 
 #[test]
-fn annotated_initializer_keeps_its_value_type() {
-    insta::assert_snapshot!(
-        "annotated_initializer",
-        translation(indoc! {"
-            x: float = 3
-            print(x)
-            print(-x + 1)
-        "})
-    );
+fn loop_accumulator() {
+    insta::assert_snapshot!(translation(indoc! {"
+        def total(n: int) -> int:
+            s = 0
+            for i in range(n):
+                s += i
+            return s
+        print(total(5))
+    "}));
+}
+
+#[test]
+fn rust_keyword() {
+    insta::assert_snapshot!(translation(indoc! {"
+        if True:
+            match = 1
+        print(match)
+    "}));
+}
+
+#[test]
+fn branch_local() {
+    insta::assert_snapshot!(translation(indoc! {"
+        def pick(b: bool) -> str:
+            if b:
+                return 'a'
+            else:
+                x = 'b'
+            return x
+        print(pick(False))
+    "}));
+}
+
+#[test]
+fn annotated_initializer() {
+    insta::assert_snapshot!(translation(indoc! {"
+        x: float = 3
+        print(x)
+        print(-x + 1)
+    "}));
 }
 
 #[test]
@@ -358,30 +353,28 @@ fn rejects_unsupported_code_before_writing_output() {
 }
 
 #[test]
-fn assignment_after_partial_branch() {
-    insta::assert_snapshot!(
-        "partial_branch_assignment",
-        translation(indoc! {"
-            def f(b: bool) -> int:
-                if b:
-                    n = 1
-                n = 2
-                return n
-            print(f(False))
-        "})
-    );
+fn partial_branch_assignment() {
+    insta::assert_snapshot!(translation(indoc! {"
+        def f(b: bool) -> int:
+            if b:
+                n = 1
+            n = 2
+            return n
+        print(f(False))
+    "}));
 }
 
 #[test]
-fn shadowed_builtins_and_loop_scope() {
-    insta::assert_snapshot!(
-        "shadowed_print",
-        translation(indoc! {"
-            def print(x: int) -> int:
-                return x
-            print(1)
-        "})
-    );
+fn shadowed_print() {
+    insta::assert_snapshot!(translation(indoc! {"
+        def print(x: int) -> int:
+            return x
+        print(1)
+    "}));
+}
+
+#[test]
+fn rejects_a_shadowed_range_that_returns_a_str() {
     reject(
         indoc! {"
             def range(n: int) -> str:
@@ -391,6 +384,10 @@ fn shadowed_builtins_and_loop_scope() {
         "},
         "iterating over a `str` is not supported yet",
     );
+}
+
+#[test]
+fn rejects_reading_a_loop_variable_after_the_loop() {
     reject(
         indoc! {"
             for i in range(2):
@@ -399,29 +396,27 @@ fn shadowed_builtins_and_loop_scope() {
         "},
         "unbound",
     );
-    insta::assert_snapshot!(
-        "minimum_range_step",
-        translation(indoc! {"
-            for i in range(2, -2, -9223372036854775808):
-                print(i)
-        "})
-    );
 }
 
 #[test]
-fn short_circuit_and_nested_loops() {
-    insta::assert_snapshot!(
-        "nested_loops",
-        translation(indoc! {"
-            def noisy() -> bool:
-                print(42)
-                return True
-            print(True or noisy())
-            for i in range(2):
-                for j in range(1, 3):
-                    print(i * 10 + j)
-        "})
-    );
+fn minimum_range_step() {
+    insta::assert_snapshot!(translation(indoc! {"
+        for i in range(2, -2, -9223372036854775808):
+            print(i)
+    "}));
+}
+
+#[test]
+fn nested_loops() {
+    insta::assert_snapshot!(translation(indoc! {"
+        def noisy() -> bool:
+            print(42)
+            return True
+        print(True or noisy())
+        for i in range(2):
+            for j in range(1, 3):
+                print(i * 10 + j)
+    "}));
 }
 
 #[test]
@@ -479,184 +474,178 @@ fn zero_division_messages() {
 }
 
 #[test]
-fn promoted_integers() {
-    insta::assert_snapshot!(
-        "promotion",
-        translation(indoc! {"
-            def inc(n: int) -> int:
-                return n + 1
-            x = 9223372036854775807
-            x += 1
-            print(x)
-            print(-(-9223372036854775808))
-            print(inc(x) * 2 - 1)
-            print(0x1_0000_0000_0000_0000)
-            print(18446744073709551617 > 18446744073709551616.0)
-            for i in range(x, x + 2):
-                print(i)
-            x = inc(x)
-            x += inc(x)
-            print(x)
-        "})
-    );
+fn promotion() {
+    insta::assert_snapshot!(translation(indoc! {"
+        def inc(n: int) -> int:
+            return n + 1
+        x = 9223372036854775807
+        x += 1
+        print(x)
+        print(-(-9223372036854775808))
+        print(inc(x) * 2 - 1)
+        print(0x1_0000_0000_0000_0000)
+        print(18446744073709551617 > 18446744073709551616.0)
+        for i in range(x, x + 2):
+            print(i)
+        x = inc(x)
+        x += inc(x)
+        print(x)
+    "}));
 }
 
 #[test]
 fn floor_and_round() {
-    insta::assert_snapshot!(
-        "floor_and_round",
-        translation(indoc! {"
-            print(-7 // 3)
-            print(-7 % 3)
-            print(7 // -3)
-            print(7 % -3)
-            print(-7 // -3)
-            print(-9223372036854775808 // -1)
-            print(-9223372036854775808 % -1)
-            print(-9223372036854775808 % 3)
-            print(9223372036854775807 % -2)
-            print(1.0 // 0.1)
-            print(4.0 % -2)
-            print(-1 % 2.5)
-            print(round(2.5))
-            print(round(-3.5))
-            print(round(2.675, 2))
-            print(round(25, -1))
-            print(round(-35.0, -1))
-        "})
-    );
+    insta::assert_snapshot!(translation(indoc! {"
+        print(-7 // 3)
+        print(-7 % 3)
+        print(7 // -3)
+        print(7 % -3)
+        print(-7 // -3)
+        print(-9223372036854775808 // -1)
+        print(-9223372036854775808 % -1)
+        print(-9223372036854775808 % 3)
+        print(9223372036854775807 % -2)
+        print(1.0 // 0.1)
+        print(4.0 % -2)
+        print(-1 % 2.5)
+        print(round(2.5))
+        print(round(-3.5))
+        print(round(2.675, 2))
+        print(round(25, -1))
+        print(round(-35.0, -1))
+    "}));
 }
 
 #[test]
 fn numeric_annotations() {
-    insta::assert_snapshot!(
-        "numeric_annotations",
-        translation(indoc! {"
-            def integer(x: int) -> int:
-                return x
-            def real(x: float) -> float:
-                return x
-            def identity(z: complex) -> complex:
-                return z
-            print(identity(real(integer(True))))
-            print(identity(1))
-            print(identity(1.5))
-            print(identity(1 + 2j))
-            print(real(2) + 1)
-            print(identity(2j) * 3)
-        "})
-    );
+    insta::assert_snapshot!(translation(indoc! {"
+        def integer(x: int) -> int:
+            return x
+        def real(x: float) -> float:
+            return x
+        def identity(z: complex) -> complex:
+            return z
+        print(identity(real(integer(True))))
+        print(identity(1))
+        print(identity(1.5))
+        print(identity(1 + 2j))
+        print(real(2) + 1)
+        print(identity(2j) * 3)
+    "}));
 }
 
 // An `int` parameter takes `PyInt` until a caller, a default or its own body
 // can give it a `bool`, including through another parameter. A `float`
 // parameter keeps an `int` argument's kind.
 #[test]
-fn int_parameters_stay_exact_until_a_bool_reaches_them() {
-    insta::assert_snapshot!(
-        "exact_int_parameters",
-        translation(indoc! {r#"
-            def show(x: int) -> str:
-                return f"{x} {x + 1}"
+fn exact_int_parameters() {
+    insta::assert_snapshot!(translation(indoc! {r#"
+        def show(x: int) -> str:
+            return f"{x} {x + 1}"
 
 
-            def inner(x: int) -> int:
-                print(x)
-                return x
+        def inner(x: int) -> int:
+            print(x)
+            return x
 
 
-            def outer(y: int) -> int:
-                return inner(y)
+        def outer(y: int) -> int:
+            return inner(y)
 
 
-            def default(x: int = True) -> int:
-                return inner(x)
+        def default(x: int = True) -> int:
+            return inner(x)
 
 
-            def rebind(x: int) -> None:
-                if x > 0:
-                    x = True
-                print(x)
+        def rebind(x: int) -> None:
+            if x > 0:
+                x = True
+            print(x)
 
 
-            def countdown(n: int) -> int:
-                print(n)
-                if n <= 0:
-                    return 0
-                return down(n - 1)
+        def countdown(n: int) -> int:
+            print(n)
+            if n <= 0:
+                return 0
+            return down(n - 1)
 
 
-            def down(n: int) -> int:
-                return countdown(n)
+        def down(n: int) -> int:
+            return countdown(n)
 
 
-            def twice(x: int) -> int:
-                return x * 2
+        def twice(x: int) -> int:
+            return x * 2
 
 
-            def same(x: float) -> float:
-                return x
+        def same(x: float) -> float:
+            return x
 
 
-            def half(x: float) -> float:
-                return x / 2
+        def half(x: float) -> float:
+            return x / 2
 
 
-            print(show(True), show(2))
-            outer(True)
-            default()
-            default(5)
-            rebind(5)
-            rebind(-1)
-            countdown(True)
-            print(twice(21))
-            b: int = False
-            print(show(b))
-            xs: list[int] = [True, 2]
-            for v in xs:
-                print(show(v))
-            print(same(3), same(3.0), half(5), half(True))
-        "#})
-    );
+        print(show(True), show(2))
+        outer(True)
+        default()
+        default(5)
+        rebind(5)
+        rebind(-1)
+        countdown(True)
+        print(twice(21))
+        b: int = False
+        print(show(b))
+        xs: list[int] = [True, 2]
+        for v in xs:
+            print(show(v))
+        print(same(3), same(3.0), half(5), half(True))
+    "#}));
 }
 
 #[test]
-fn complex_numbers() {
+fn rejects_complex_ordering_operators() {
     for expr in ["1j < 2", "1j % 2", "1j // 2"] {
         reject(&format!("print({expr})\n"), "unsupported-operator");
     }
-    insta::assert_snapshot!(
-        "complex",
-        translation(indoc! {"
-            z = complex(3, 4)
-            print(z.real)
-            print(z.imag)
-            print(z.conjugate())
-            print(abs(z))
-            print((1 + 2j) * (3 - 4j))
-            print((1 + 2j) / (3 - 4j))
-            print(2j == complex(0, 2))
-            print(-0j)
-            print(complex(-0.0, -0.0))
-            print(complex(1e300, 1e-6))
-            print(complex(1e999, 1e999 - 1e999))
-        "})
-    );
 }
 
 #[test]
-fn unicode_strings() {
-    insta::assert_snapshot!(
-        "unicode",
-        translation(indoc! {"
-            s = 'aé🦀'
-            print(len(s))
-            print(s[1])
-            print(s[-1])
-            print(len('e\\u0301'))
-        "})
-    );
+fn complex() {
+    insta::assert_snapshot!(translation(indoc! {"
+        z = complex(3, 4)
+        print(z.real)
+        print(z.imag)
+        print(z.conjugate())
+        print(abs(z))
+        print((1 + 2j) * (3 - 4j))
+        print((1 + 2j) / (3 - 4j))
+        print(2j == complex(0, 2))
+        print(-0j)
+        print(complex(-0.0, -0.0))
+        print(complex(1e300, 1e-6))
+        print(complex(1e999, 1e999 - 1e999))
+    "}));
+}
+
+#[test]
+fn unicode() {
+    insta::assert_snapshot!(translation(indoc! {"
+        s = 'aé🦀'
+        print(len(s))
+        print(s[1])
+        print(s[-1])
+        print(len('e\\u0301'))
+    "}));
+}
+
+#[test]
+fn rejects_a_constant_index_past_the_end() {
     reject("print(''[0])\n", "index-out-of-bounds");
+}
+
+#[test]
+fn string_index_errors() {
     for args in [
         "'', 0",
         "'abc', 3",
@@ -671,87 +660,78 @@ fn unicode_strings() {
 }
 
 #[test]
-fn fstrings() {
-    insta::assert_snapshot!(
-        "fstring_fields",
-        translation(indoc! {r#"
-            def show(n: int, x: float, s: str) -> str:
-                return f"n={n} x={x} s={s!r} {s!a} {{braces}} {n=} {x = } {s=!s} {s=:}"
-            def grow(items: list[int]) -> str:
-                items.append(len(items))
-                return "+"
-            items = [1]
-            o: int | None = None
-            u: int | str = 'é'
-            print(show(7, 1e16, 'café'))
-            print(show(-3, -0.0, "it's"))
-            print(f"{items}{grow(items)}{items!r} {[1, 'é', None]!a} {(True, 0.5)!s}")
-            print(f"{ {'k': 2.5} } {o} {o!r} {o=} {u} {u!r} {u!a} {None} {True}")
-            print(f"plain" f" {1 + 2j} " "lit" f'{1000000000000000000000:}')
-            print(f"{'nested ' + f'{3}{u!r}'}")
-            print(f"")
-        "#})
-    );
+fn fstring_fields() {
+    insta::assert_snapshot!(translation(indoc! {r#"
+        def show(n: int, x: float, s: str) -> str:
+            return f"n={n} x={x} s={s!r} {s!a} {{braces}} {n=} {x = } {s=!s} {s=:}"
+        def grow(items: list[int]) -> str:
+            items.append(len(items))
+            return "+"
+        items = [1]
+        o: int | None = None
+        u: int | str = 'é'
+        print(show(7, 1e16, 'café'))
+        print(show(-3, -0.0, "it's"))
+        print(f"{items}{grow(items)}{items!r} {[1, 'é', None]!a} {(True, 0.5)!s}")
+        print(f"{ {'k': 2.5} } {o} {o!r} {o=} {u} {u!r} {u!a} {None} {True}")
+        print(f"plain" f" {1 + 2j} " "lit" f'{1000000000000000000000:}')
+        print(f"{'nested ' + f'{3}{u!r}'}")
+        print(f"")
+    "#}));
 }
 
 #[test]
-fn fstring_format_specs() {
-    insta::assert_snapshot!(
-        "fstring_specs",
-        translation(indoc! {r#"
-            def ints(n: int) -> str:
-                return f"{n:,}|{n:_}|{n:_x}|{n:#_b}|{n:#o}|{n:X}|{n:+08}|{n: }|{n:=+12,}|{n:*^9}|{n:e}|{n:.2%}|{n:n}|{n:d}"
-            def floats(x: float) -> str:
-                return f"{x:.2f}|{x:>10.3e}|{x:+,.1f}|{x:.3%}|{x:g}|{x:.12G}|{x:010}|{x:z.1f}|{x:#.0f}|{x:_}|{x:E}|{x:<9.2}|{x:n}"
-            def strs(s: str) -> str:
-                return f"{s:*^9}|{s:.2}|{s:>6.3s}|{s:<5}|{s:=<4}|{s!r:>8}|{s!a:^10.4}|"
-            def mixed(v: int | str | float, o: int | None) -> str:
-                return f"{v:>6}|{v!r:^7}|{o!r:<6}|{o!s:>5}|"
-            def cplx(z: complex) -> str:
-                return f"{z:>12}|{z:+}|{z: }|{z:.3}|{z:g}|{z:e}|{z:*^20.2f}|{z:n}|{z:z.1f}|{z:#}|{z:,}|{z:<10.0f}|{z:E}|{z:z}|"
-            def either(v: int | complex) -> str:
-                return f"{v:^10}|{v:.2f}|"
-            w = 12
-            p = 3
-            b = True
-            big = 12345678901234567890123
-            num: int | float = 2.5
-            val: int | str = 7
-            print(ints(1234567), ints(-255), ints(0))
-            print(f"{big:,} {big:_x} {big:.3e} {65:c} {0x1F600:c} {big:>{w}}")
-            print(floats(3.14159), floats(-0.0), floats(2.5), floats(1e22), floats(-1e-7))
-            inf = 1e999
-            print(floats(inf), floats(inf - inf), floats(123456789.0))
-            print(strs("héllo"), strs(""))
-            print(f"{b:>5} {b:d} {b:x} {b:.1f} {b!r:>6} {b!s:^7}|")
-            print(f"{num:08.3f} {num:+} {val:>4} {val:#x} {val!r:5}|")
-            n = 5
-            print(f"{n:{'>'}{w}}")
-            print(mixed(7, 3), mixed('é', None), mixed(-0.5, 0))
-            z = 1 + 2j
-            print(f"{z!r:>8}|{z!s:^10}|{z!a:.3}|{2j!r:>5}|{z:^9.1f}|{z:<8}|")
-            print(f"{3.14159:{'.'}{p}{'f'}} {'x':{w}} {w=:>5} {p=!r:^5}|")
-            print(cplx(1 + 2j), cplx(2.5j), cplx(-1e20 - 1e-5j))
-            print(cplx(complex(-0.0, -0.0)), cplx(complex(inf, inf - inf)), cplx(1234567.5 + 0j))
-            print(either(3), either(-1.5j), f"{2j:+}")
-        "#})
-    );
+fn fstring_specs() {
+    insta::assert_snapshot!(translation(indoc! {r#"
+        def ints(n: int) -> str:
+            return f"{n:,}|{n:_}|{n:_x}|{n:#_b}|{n:#o}|{n:X}|{n:+08}|{n: }|{n:=+12,}|{n:*^9}|{n:e}|{n:.2%}|{n:n}|{n:d}"
+        def floats(x: float) -> str:
+            return f"{x:.2f}|{x:>10.3e}|{x:+,.1f}|{x:.3%}|{x:g}|{x:.12G}|{x:010}|{x:z.1f}|{x:#.0f}|{x:_}|{x:E}|{x:<9.2}|{x:n}"
+        def strs(s: str) -> str:
+            return f"{s:*^9}|{s:.2}|{s:>6.3s}|{s:<5}|{s:=<4}|{s!r:>8}|{s!a:^10.4}|"
+        def mixed(v: int | str | float, o: int | None) -> str:
+            return f"{v:>6}|{v!r:^7}|{o!r:<6}|{o!s:>5}|"
+        def cplx(z: complex) -> str:
+            return f"{z:>12}|{z:+}|{z: }|{z:.3}|{z:g}|{z:e}|{z:*^20.2f}|{z:n}|{z:z.1f}|{z:#}|{z:,}|{z:<10.0f}|{z:E}|{z:z}|"
+        def either(v: int | complex) -> str:
+            return f"{v:^10}|{v:.2f}|"
+        w = 12
+        p = 3
+        b = True
+        big = 12345678901234567890123
+        num: int | float = 2.5
+        val: int | str = 7
+        print(ints(1234567), ints(-255), ints(0))
+        print(f"{big:,} {big:_x} {big:.3e} {65:c} {0x1F600:c} {big:>{w}}")
+        print(floats(3.14159), floats(-0.0), floats(2.5), floats(1e22), floats(-1e-7))
+        inf = 1e999
+        print(floats(inf), floats(inf - inf), floats(123456789.0))
+        print(strs("héllo"), strs(""))
+        print(f"{b:>5} {b:d} {b:x} {b:.1f} {b!r:>6} {b!s:^7}|")
+        print(f"{num:08.3f} {num:+} {val:>4} {val:#x} {val!r:5}|")
+        n = 5
+        print(f"{n:{'>'}{w}}")
+        print(mixed(7, 3), mixed('é', None), mixed(-0.5, 0))
+        z = 1 + 2j
+        print(f"{z!r:>8}|{z!s:^10}|{z!a:.3}|{2j!r:>5}|{z:^9.1f}|{z:<8}|")
+        print(f"{3.14159:{'.'}{p}{'f'}} {'x':{w}} {w=:>5} {p=!r:^5}|")
+        print(cplx(1 + 2j), cplx(2.5j), cplx(-1e20 - 1e-5j))
+        print(cplx(complex(-0.0, -0.0)), cplx(complex(inf, inf - inf)), cplx(1234567.5 + 0j))
+        print(either(3), either(-1.5j), f"{2j:+}")
+    "#}));
 }
 
 // Python 3.11 and 3.12 convert a value after evaluating the fields of its
 // spec, and later releases before them.
 #[test]
 fn fstring_conversion_order() {
-    insta::assert_snapshot!(
-        "fstring_conversion_order",
-        translation(indoc! {r#"
-            def grow(items: list[int]) -> str:
-                items.append(len(items))
-                return ""
-            items = [1]
-            print(f"{items!r:{grow(items)}}|{items!s:{grow(items)}>12}|")
-        "#})
-    );
+    insta::assert_snapshot!(translation(indoc! {r#"
+        def grow(items: list[int]) -> str:
+            items.append(len(items))
+            return ""
+        items = [1]
+        print(f"{items!r:{grow(items)}}|{items!s:{grow(items)}>12}|")
+    "#}));
 }
 
 #[test]
@@ -809,31 +789,26 @@ fn fstring_format_errors() {
 }
 
 #[test]
-fn scalar_builtin_shadowing() {
-    insta::assert_snapshot!(
-        "scalar_shadowing",
-        translation(indoc! {"
-            def len(x: str) -> int:
-                return 7
-            def complex(x: int) -> int:
-                return x
-            def round(x: int) -> int:
-                return x + 1
-            def abs(x: int) -> int:
-                return x - 1
-            print(len('abc'))
-            print(complex(2))
-            print(round(4))
-            print(abs(4))
-        "})
-    );
+fn scalar_shadowing() {
+    insta::assert_snapshot!(translation(indoc! {"
+        def len(x: str) -> int:
+            return 7
+        def complex(x: int) -> int:
+            return x
+        def round(x: int) -> int:
+            return x + 1
+        def abs(x: int) -> int:
+            return x - 1
+        print(len('abc'))
+        print(complex(2))
+        print(round(4))
+        print(abs(4))
+    "}));
 }
 
 #[test]
-fn numeric_evaluation_order() {
-    insta::assert_snapshot!(
-        "numeric_order",
-        translation(indoc! {"
+fn numeric_order() {
+    insta::assert_snapshot!(translation(indoc! {"
         def left() -> int:
             print(1)
             return 9223372036854775807
@@ -843,8 +818,7 @@ fn numeric_evaluation_order() {
         print(left() + right())
         print(left() / right())
         print(left() > right())
-    "})
-    );
+    "}));
     let huge = format!("1{}", "0".repeat(400));
     let source =
         format!("x = {huge}\nprint(x / x)\nprint(-1 / x)\nprint(x % -3)\nprint(x > 1e308)\n");
@@ -856,21 +830,18 @@ fn numeric_evaluation_order() {
 }
 
 #[test]
-fn bool_local_widens_to_number() {
-    insta::assert_snapshot!(
-        "bool_widening",
-        translation(indoc! {"
-            x: int = True
-            print(x)
-            x = 2
-            print(x + 1)
-            print('PyInt Op Complex64')
-        "})
-    );
+fn bool_widening() {
+    insta::assert_snapshot!(translation(indoc! {"
+        x: int = True
+        print(x)
+        x = 2
+        print(x + 1)
+        print('PyInt Op Complex64')
+    "}));
 }
 
 #[test]
-fn mixed_complex_arithmetic_follows_the_target_release() {
+fn mixed_complex() {
     let source = indoc! {"
         def scale(z: complex, x: float) -> complex:
             return z * x
@@ -883,7 +854,11 @@ fn mixed_complex_arithmetic_follows_the_target_release() {
         print(1 / complex(inf, 0))
         print(complex(inf, inf) * complex(1, 0))
     "};
-    insta::assert_snapshot!("mixed_complex", translation(source));
+    insta::assert_snapshot!(translation(source));
+}
+
+#[test]
+fn complex_division_by_zero_raises() {
     compare_error("print(1j / 0)\n", "ZeroDivisionError");
 }
 
@@ -896,179 +871,160 @@ fn rejects_unsupported_python_versions() {
 }
 
 #[test]
-fn control_flow_and_print() {
-    insta::assert_snapshot!(
-        "control_flow",
-        translation(indoc! {"
-            def first_even() -> int:
-                n = 0
-                while True:
-                    n += 1
-                    if n % 2 == 0:
-                        break
-                return n
+fn control_flow() {
+    insta::assert_snapshot!(translation(indoc! {"
+        def first_even() -> int:
+            n = 0
+            while True:
+                n += 1
+                if n % 2 == 0:
+                    break
+            return n
 
-            def report(n: int) -> None:
-                if n < 0:
-                    return
-                print('n', n)
+        def report(n: int) -> None:
+            if n < 0:
+                return
+            print('n', n)
 
-            for i in range(5):
-                if i == 2:
-                    continue
-                print(i)
-            report(-1)
-            report(first_even())
-            print(1, 2.5, True, 'x', 1j, None)
-            print()
-        "})
-    );
+        for i in range(5):
+            if i == 2:
+                continue
+            print(i)
+        report(-1)
+        report(first_even())
+        print(1, 2.5, True, 'x', 1j, None)
+        print()
+    "}));
 }
 
 #[test]
-fn collection_fixtures() {
-    insta::assert_snapshot!(
-        "bubble_sort",
-        translation(include_str!("fixtures/bubble_sort.py"))
-    );
-    insta::assert_snapshot!(
-        "word_count",
-        translation(include_str!("fixtures/word_count.py"))
-    );
+fn bubble_sort() {
+    insta::assert_snapshot!(translation(include_str!("fixtures/bubble_sort.py")));
 }
 
 #[test]
-fn lists_alias_like_python() {
-    insta::assert_snapshot!(
-        "list_aliasing",
-        translation(indoc! {"
-            def push(items: list[int], value: int) -> None:
-                items.append(value)
+fn word_count() {
+    insta::assert_snapshot!(translation(include_str!("fixtures/word_count.py")));
+}
 
-            xs = [1, 2]
-            ys = xs
-            push(ys, 3)
-            grid = [xs, [4]]
-            grid[0].append(len(xs))
-            print(xs, ys, grid)
-            ys = [9]
-            print(xs, ys)
-            flags: list[int] = [True, 2]
-            print(flags, flags[0], flags[-1])
-            print(xs == [1, 2, 3, 3], [1] == [1.0], (1, 'a') == (1, 'a'))
-            print(3 in xs, 7 not in xs, 'b' in 'abc', [4] in grid)
-        "})
-    );
-    insta::assert_snapshot!(
-        "loop_rebinds_iterable",
-        translation(indoc! {"
-            xs = [1, 2]
-            for x in xs:
-                xs = [9]
-                print(x)
-            print(xs)
-        "})
-    );
+#[test]
+fn list_aliasing() {
+    insta::assert_snapshot!(translation(indoc! {"
+        def push(items: list[int], value: int) -> None:
+            items.append(value)
+
+        xs = [1, 2]
+        ys = xs
+        push(ys, 3)
+        grid = [xs, [4]]
+        grid[0].append(len(xs))
+        print(xs, ys, grid)
+        ys = [9]
+        print(xs, ys)
+        flags: list[int] = [True, 2]
+        print(flags, flags[0], flags[-1])
+        print(xs == [1, 2, 3, 3], [1] == [1.0], (1, 'a') == (1, 'a'))
+        print(3 in xs, 7 not in xs, 'b' in 'abc', [4] in grid)
+    "}));
+}
+
+#[test]
+fn loop_rebinds_iterable() {
+    insta::assert_snapshot!(translation(indoc! {"
+        xs = [1, 2]
+        for x in xs:
+            xs = [9]
+            print(x)
+        print(xs)
+    "}));
 }
 
 // A loop reads each number out of the list in place, while the body can
 // still change the list.
 #[test]
-fn list_loops_read_numbers_in_place() {
-    insta::assert_snapshot!(
-        "list_number_loops",
-        translation(indoc! {"
-            xs: list[float] = [1, 2.5, True]
-            for x in xs:
-                print(x)
-            ys = [1, 2, 3, 4]
-            for y in ys:
-                print(y, ys.pop())
-            zs: list[int] = []
-            for z in zs:
-                print(z)
-            for w in [100000000000000000000, -1]:
-                print(w + 1)
-        "})
-    );
+fn list_number_loops() {
+    insta::assert_snapshot!(translation(indoc! {"
+        xs: list[float] = [1, 2.5, True]
+        for x in xs:
+            print(x)
+        ys = [1, 2, 3, 4]
+        for y in ys:
+            print(y, ys.pop())
+        zs: list[int] = []
+        for z in zs:
+            print(z)
+        for w in [100000000000000000000, -1]:
+            print(w + 1)
+    "}));
 }
 
 #[test]
-fn evaluation_order_with_mutation() {
-    insta::assert_snapshot!(
-        "collection_evaluation_order",
-        translation(indoc! {"
-            def grow(items: list[int]) -> int:
-                items.append(0)
-                return len(items) - 1
+fn collection_evaluation_order() {
+    insta::assert_snapshot!(translation(indoc! {"
+        def grow(items: list[int]) -> int:
+            items.append(0)
+            return len(items) - 1
 
-            def shrink(items: list[int]) -> int:
-                items.pop()
-                return 7
+        def shrink(items: list[int]) -> int:
+            items.pop()
+            return 7
 
-            xs: list[int] = [1, 2, 3]
-            xs.append(len(xs))
-            xs[0] = xs[3]
-            xs[grow(xs)] = shrink(xs)
-            print(xs)
-            counts = {'a': 1}
-            counts['a'] += 2
-            nested = [[1, 2], [3]]
-            nested[0][1] += 10
-            print(counts, nested, nested[0].pop(0), nested)
-            for x in xs:
-                if len(xs) < 6:
-                    xs.append(x)
-            print(xs)
-        "})
-    );
+        xs: list[int] = [1, 2, 3]
+        xs.append(len(xs))
+        xs[0] = xs[3]
+        xs[grow(xs)] = shrink(xs)
+        print(xs)
+        counts = {'a': 1}
+        counts['a'] += 2
+        nested = [[1, 2], [3]]
+        nested[0][1] += 10
+        print(counts, nested, nested[0].pop(0), nested)
+        for x in xs:
+            if len(xs) < 6:
+                xs.append(x)
+        print(xs)
+    "}));
 }
 
 #[test]
-fn tuples_and_unpacking() {
-    insta::assert_snapshot!(
-        "tuples",
-        translation(indoc! {"
-            def swap(p: tuple[int, str]) -> tuple[str, int]:
-                a, b = p
-                return (b, a)
+fn tuples() {
+    insta::assert_snapshot!(translation(indoc! {"
+        def swap(p: tuple[int, str]) -> tuple[str, int]:
+            a, b = p
+            return (b, a)
 
-            t = swap((1, 'one'))
-            print(t, t[0], t[-1], len(t), (1,), ())
-            x, y = 1, 2
-            x, y = y, x
-            print(x, y)
-            for a, b in [(1, 'p'), (2, 'q')]:
-                print(a, b)
-            for c, d in [[3, 4]]:
-                print(c + d)
-            for e, f in ['ab', 'cd']:
-                print(e, f)
-        "})
-    );
+        t = swap((1, 'one'))
+        print(t, t[0], t[-1], len(t), (1,), ())
+        x, y = 1, 2
+        x, y = y, x
+        print(x, y)
+        for a, b in [(1, 'p'), (2, 'q')]:
+            print(a, b)
+        for c, d in [[3, 4]]:
+            print(c + d)
+        for e, f in ['ab', 'cd']:
+            print(e, f)
+    "}));
 }
 
 #[test]
-fn dicts_and_split() {
-    insta::assert_snapshot!(
-        "dicts",
-        translation(indoc! {r"
-            d = {1: 'a', True: 'b', 1.0: 'c'}
-            print(d)
-            ages: dict[str, int] = {}
-            ages['x'] = 1
-            ages['y'] = 2
-            print('x' in ages, 'z' in ages, len(ages), ages.get('z', 0))
-            for k in ages:
-                print(k)
-            for v in ages.values():
-                print(v)
-            for k in ages.keys():
-                print(k)
-            print(ages == {'y': 2, 'x': 1})
-            print('a b\x1cc'.split(), 'a,b,,c'.split(','))
-        "})
-    );
+fn dicts() {
+    insta::assert_snapshot!(translation(indoc! {r"
+        d = {1: 'a', True: 'b', 1.0: 'c'}
+        print(d)
+        ages: dict[str, int] = {}
+        ages['x'] = 1
+        ages['y'] = 2
+        print('x' in ages, 'z' in ages, len(ages), ages.get('z', 0))
+        for k in ages:
+            print(k)
+        for v in ages.values():
+            print(v)
+        for k in ages.keys():
+            print(k)
+        print(ages == {'y': 2, 'x': 1})
+        print('a b\x1cc'.split(), 'a,b,,c'.split(','))
+    "}));
 }
 
 #[test]
@@ -1104,105 +1060,100 @@ fn rejects_unsupported_collections() {
 }
 
 #[test]
-fn item_reads_survive_stale_narrowing() {
+fn stale_item_narrowing() {
     // ty keeps a narrowed item type after a call or an alias changes the item.
-    insta::assert_snapshot!(
-        "stale_item_narrowing",
-        translation(indoc! {"
-            def f(items: list[int]) -> None:
-                items[0] = 5
+    insta::assert_snapshot!(translation(indoc! {"
+        def f(items: list[int]) -> None:
+            items[0] = 5
 
-            xs: list[int] = [1, 2]
-            xs[0] = True
-            f(xs)
-            print(xs[0])
-            ys = xs
-            xs[1] = True
-            ys[1] = 7
-            print(xs[1], not xs[1])
-            if xs[0]:
-                print('truthy')
-        "})
-    );
+        xs: list[int] = [1, 2]
+        xs[0] = True
+        f(xs)
+        print(xs[0])
+        ys = xs
+        xs[1] = True
+        ys[1] = 7
+        print(xs[1], not xs[1])
+        if xs[0]:
+            print('truthy')
+    "}));
 }
 
 #[test]
-fn unreachable_code_is_skipped() {
-    insta::assert_snapshot!(
-        "unreachable_code",
-        translation(indoc! {"
-            def first(x: int) -> int:
-                if x > 0:
-                    return 1
-                else:
-                    return 2
-                after = 'text' + x
-                return after
+fn unreachable_code() {
+    insta::assert_snapshot!(translation(indoc! {"
+        def first(x: int) -> int:
+            if x > 0:
+                return 1
+            else:
+                return 2
+            after = 'text' + x
+            return after
 
-            def second(x: int) -> int:
-                if x > 0:
-                    return 1
-                elif True:
-                    return 2
-                else:
-                    return 3
+        def second(x: int) -> int:
+            if x > 0:
+                return 1
+            elif True:
+                return 2
+            else:
+                return 3
 
-            def third(x: int) -> int:
-                if x > 0:
-                    y = 1
-                elif True:
-                    y = 2
-                else:
-                    return 0
-                return y
+        def third(x: int) -> int:
+            if x > 0:
+                y = 1
+            elif True:
+                y = 2
+            else:
+                return 0
+            return y
 
-            n = 0
-            while True:
-                n = n + 1
-                if n > 2:
-                    break
-            if False:
-                print('dead', n + 'text')
-            print(first(3), first(-3), n, second(-1), third(-1))
-        "})
-    );
+        n = 0
+        while True:
+            n = n + 1
+            if n > 2:
+                break
+        if False:
+            print('dead', n + 'text')
+        print(first(3), first(-3), n, second(-1), third(-1))
+    "}));
 }
 
 // A docstring or any other string literal statement emits nothing, and a
 // module docstring before `Final` literals keeps them constants.
 #[test]
-fn docstrings_emit_nothing() {
-    insta::assert_snapshot!(
-        "docstrings",
-        translation(indoc! {r#"
-            """Count things.
+fn docstrings() {
+    insta::assert_snapshot!(translation(indoc! {r#"
+        """Count things.
 
-            >>> count(3)
-            3
-            """
-            from typing import Final
+        >>> count(3)
+        3
+        """
+        from typing import Final
 
-            STEP: Final = 1
+        STEP: Final = 1
 
 
-            def count(n: int) -> int:
-                """Return `n`, one step at a time."""
-                total = 0
-                for _ in range(n):
-                    "a string statement in a loop"
-                    total += STEP
-                return total
+        def count(n: int) -> int:
+            """Return `n`, one step at a time."""
+            total = 0
+            for _ in range(n):
+                "a string statement in a loop"
+                total += STEP
+            return total
 
 
-            def nothing() -> None:
-                '''Only a docstring.'''
+        def nothing() -> None:
+            '''Only a docstring.'''
 
 
-            "a string statement" " implicitly concatenated"
-            nothing()
-            print(count(3))
-        "#})
-    );
+        "a string statement" " implicitly concatenated"
+        nothing()
+        print(count(3))
+    "#}));
+}
+
+#[test]
+fn rejects_reading_docstrings() {
     reject(
         indoc! {r#"
             """Doc."""
@@ -1221,47 +1172,41 @@ fn docstrings_emit_nothing() {
 }
 
 #[test]
-fn self_containing_list_prints_once() {
-    insta::assert_snapshot!(
-        "self_containing_list",
-        translation(indoc! {"
-            items: list[object] = [1]
-            items.append(items)
-            print(items)
-        "})
-    );
+fn self_containing_list() {
+    insta::assert_snapshot!(translation(indoc! {"
+        items: list[object] = [1]
+        items.append(items)
+        print(items)
+    "}));
 }
 
 #[test]
-fn nan_matches_only_itself_in_containers() {
-    insta::assert_snapshot!(
-        "nan_identity",
-        translation(indoc! {"
-            def folded() -> float:
-                return 1e308 * 10 - 1e308 * 10
+fn nan_identity() {
+    insta::assert_snapshot!(translation(indoc! {"
+        def folded() -> float:
+            return 1e308 * 10 - 1e308 * 10
 
-            big = 1e308 * 10
-            x = big - big
-            y = big - big
-            print([x] == [x], [x] == [y], x == x, (x, 1) == (x, 1))
-            print(x in [x], x in [y], x in (y, x), x in {x: 1}, y in {x: 1})
-            print({x: 'a'}[x], {x: 1} == {x: 1}, {1: x} == {1: x}, {1: x} == {1: y})
-            print([abs(x)] == [x], [+x] == [x], [-(-x)] == [x])
-            print([folded()] == [folded()], folded() in [1e308 * 10 - 1e308 * 10])
-            items: list[float] = []
-            for _ in range(2):
-                items.append(1e308 * 10 - 1e308 * 10)
-            print(items[0] in [items[1]])
-            z = complex(x, 1.0)
-            print([z] == [z], [z] == [complex(x, 1.0)])
-            inf = 1e308 * 10.0
-            u = inf - inf
-            w = -u
-            print([u] == [u], [u] == [inf - inf], [w] == [w], [-w] == [u])
-            c = complex(inf, inf) * 0j
-            print([c] == [c], [c] == [c + 0j], c in [c], [-c] == [-c])
-        "})
-    );
+        big = 1e308 * 10
+        x = big - big
+        y = big - big
+        print([x] == [x], [x] == [y], x == x, (x, 1) == (x, 1))
+        print(x in [x], x in [y], x in (y, x), x in {x: 1}, y in {x: 1})
+        print({x: 'a'}[x], {x: 1} == {x: 1}, {1: x} == {1: x}, {1: x} == {1: y})
+        print([abs(x)] == [x], [+x] == [x], [-(-x)] == [x])
+        print([folded()] == [folded()], folded() in [1e308 * 10 - 1e308 * 10])
+        items: list[float] = []
+        for _ in range(2):
+            items.append(1e308 * 10 - 1e308 * 10)
+        print(items[0] in [items[1]])
+        z = complex(x, 1.0)
+        print([z] == [z], [z] == [complex(x, 1.0)])
+        inf = 1e308 * 10.0
+        u = inf - inf
+        w = -u
+        print([u] == [u], [u] == [inf - inf], [w] == [w], [-w] == [u])
+        c = complex(inf, inf) * 0j
+        print([c] == [c], [c] == [c + 0j], c in [c], [-c] == [-c])
+    "}));
 }
 
 #[test]
@@ -1282,191 +1227,177 @@ fn self_containing_comparison_raises_recursion_error() {
 // CPython hashes deep keys without a limit, but comparing distinct keys hits
 // the recursion limit near depth 1000 on 3.11.
 #[test]
-fn deeply_nested_tuple_keys() {
-    insta::assert_snapshot!(
-        "deep_tuple_keys",
-        translation(indoc! {"
-            def nest(depth: int, k: tuple[object, ...]) -> tuple[object, ...]:
-                for _ in range(depth):
-                    k = (k,)
-                return k
+fn deep_tuple_keys() {
+    insta::assert_snapshot!(translation(indoc! {"
+        def nest(depth: int, k: tuple[object, ...]) -> tuple[object, ...]:
+            for _ in range(depth):
+                k = (k,)
+            return k
 
 
-            k = nest(10000, ())
-            d = {k: 1}
-            print(k in d, d[k], len(d))
-            e = {nest(500, ()): 2}
-            print(nest(500, ()) in e, e[nest(500, ())], nest(499, ()) in e)
-            f = {nest(500, ((1,), 2)): 3}
-            print(nest(500, ((1,), 2)) in f, nest(500, ((1, 2),)) in f)
-        "})
-    );
+        k = nest(10000, ())
+        d = {k: 1}
+        print(k in d, d[k], len(d))
+        e = {nest(500, ()): 2}
+        print(nest(500, ()) in e, e[nest(500, ())], nest(499, ()) in e)
+        f = {nest(500, ((1,), 2)): 3}
+        print(nest(500, ((1,), 2)) in f, nest(500, ((1, 2),)) in f)
+    "}));
 }
 
 #[test]
-fn optional_reads_narrow_to_the_checked_type() {
-    insta::assert_snapshot!(
-        "optional_narrowing",
-        translation(indoc! {"
-            from typing import Optional
+fn optional_narrowing() {
+    insta::assert_snapshot!(translation(indoc! {"
+        from typing import Optional
 
 
-            def find(xs: list[int], target: int) -> int | None:
-                for i in range(len(xs)):
-                    if xs[i] == target:
-                        return i
-                return None
+        def find(xs: list[int], target: int) -> int | None:
+            for i in range(len(xs)):
+                if xs[i] == target:
+                    return i
+            return None
 
 
-            def first(xs: list[str]) -> Optional[str]:
-                if len(xs) > 0:
-                    return xs[0]
+        def first(xs: list[str]) -> Optional[str]:
+            if len(xs) > 0:
+                return xs[0]
 
 
-            r = find([4, 5, 6], 5)
-            print(r, find([1], 9), first([]), first(['a']))
-            if r is not None:
-                print(r + 1)
-            if r:
-                print('truthy', r)
-            z = find([0], 0)
-            if not z:
-                print('falsy', z, z is None, z == 0, z != None)
-            d = {'a': 1}
-            v = d.get('a')
-            print(v, d.get('b'), v == 1, d.get('b') is None)
-            items: list[int | None] = [1, None, True]
-            for item in items:
-                if item is not None:
-                    print(item, repr(item))
-                else:
-                    print('none', repr(item))
-            if items[0] is not None:
-                print(items[0] + 1)
-            n: int | None = None
-            while n is None or n < 3:
-                if n is None:
-                    n = 0
-                else:
-                    n = n + 1
-            print(n)
-        "})
-    );
+        r = find([4, 5, 6], 5)
+        print(r, find([1], 9), first([]), first(['a']))
+        if r is not None:
+            print(r + 1)
+        if r:
+            print('truthy', r)
+        z = find([0], 0)
+        if not z:
+            print('falsy', z, z is None, z == 0, z != None)
+        d = {'a': 1}
+        v = d.get('a')
+        print(v, d.get('b'), v == 1, d.get('b') is None)
+        items: list[int | None] = [1, None, True]
+        for item in items:
+            if item is not None:
+                print(item, repr(item))
+            else:
+                print('none', repr(item))
+        if items[0] is not None:
+            print(items[0] + 1)
+        n: int | None = None
+        while n is None or n < 3:
+            if n is None:
+                n = 0
+            else:
+                n = n + 1
+        print(n)
+    "}));
 }
 
 #[test]
-fn unions_test_and_print_their_runtime_value() {
-    insta::assert_snapshot!(
-        "union_values",
-        translation(indoc! {"
-            from typing import Union
+fn union_values() {
+    insta::assert_snapshot!(translation(indoc! {"
+        from typing import Union
 
 
-            def label(x: Union[int, str]) -> str:
-                if isinstance(x, int):
-                    return 'int ' + repr(x + 1)
-                return 'str ' + x
+        def label(x: Union[int, str]) -> str:
+            if isinstance(x, int):
+                return 'int ' + repr(x + 1)
+            return 'str ' + x
 
 
-            def pick(flag: bool) -> int | str | None:
-                if flag:
-                    return 'yes'
+        def pick(flag: bool) -> int | str | None:
+            if flag:
+                return 'yes'
 
 
-            x = 1
-            print(x, isinstance(x, (int, float)), isinstance(x, bool))
-            x = 'a'
-            print(x, isinstance(x, str), isinstance(x, (int, float)))
-            print(label(3), label('b'), label(True), pick(True), pick(False))
-            y: int | str | None = None
-            print(y is None, y == None, repr(y))
-            y = 0
-            print(y is None, y == 0, not y, repr(y))
-            y = '0'
-            print(y == '0', repr(y), [y] == ['0'])
-            print(isinstance(pick(True), str), isinstance(pick(False), str))
-        "})
-    );
+        x = 1
+        print(x, isinstance(x, (int, float)), isinstance(x, bool))
+        x = 'a'
+        print(x, isinstance(x, str), isinstance(x, (int, float)))
+        print(label(3), label('b'), label(True), pick(True), pick(False))
+        y: int | str | None = None
+        print(y is None, y == None, repr(y))
+        y = 0
+        print(y is None, y == 0, not y, repr(y))
+        y = '0'
+        print(y == '0', repr(y), [y] == ['0'])
+        print(isinstance(pick(True), str), isinstance(pick(False), str))
+    "}));
 }
 
 #[test]
-fn calls_fill_in_literal_defaults() {
-    insta::assert_snapshot!(
-        "literal_defaults",
-        translation(indoc! {"
-            def greet(name: str | None = None, times: int = 2, loud: bool = False) -> str:
-                if name is None:
-                    name = 'world'
-                if loud or times > 2:
-                    return name + '!'
-                return name
+fn literal_defaults() {
+    insta::assert_snapshot!(translation(indoc! {"
+        def greet(name: str | None = None, times: int = 2, loud: bool = False) -> str:
+            if name is None:
+                name = 'world'
+            if loud or times > 2:
+                return name + '!'
+            return name
 
 
-            def scale(x: float = -1.5, y: complex = 2j) -> complex:
-                return x * y
+        def scale(x: float = -1.5, y: complex = 2j) -> complex:
+            return x * y
 
 
-            print(greet(), greet('ann'), greet('bo', 3), greet(None, 1, True))
-            print(scale(), scale(2), scale(1, 1j))
-        "})
-    );
+        print(greet(), greet('ann'), greet('bo', 3), greet(None, 1, True))
+        print(scale(), scale(2), scale(1, 1j))
+    "}));
 }
 
 #[test]
-fn unions_cross_function_boundaries() {
-    insta::assert_snapshot!(
-        "union_boundaries",
-        translation(indoc! {"
-            def f(x: bool | None) -> bool | None:
-                return x
+fn union_boundaries() {
+    insta::assert_snapshot!(translation(indoc! {"
+        def f(x: bool | None) -> bool | None:
+            return x
 
 
-            def g() -> int | str:
-                while True:
-                    return 1
+        def g() -> int | str:
+            while True:
+                return 1
 
 
-            def h(flag: bool) -> int | str | None:
-                if flag:
-                    return 1
+        def h(flag: bool) -> int | str | None:
+            if flag:
+                return 1
 
 
-            d: dict[str, bool] = {'k': True}
-            flags: list[bool | None] = [None, False]
-            print(f(d.get('k')), f(d.get('z')), f(flags[1]), g(), h(False))
-            ys: list[int] | str = [1, 2]
-            ys = 'ab'
-            print('a' in ys)
-        "})
-    );
+        d: dict[str, bool] = {'k': True}
+        flags: list[bool | None] = [None, False]
+        print(f(d.get('k')), f(d.get('z')), f(flags[1]), g(), h(False))
+        ys: list[int] | str = [1, 2]
+        ys = 'ab'
+        print('a' in ys)
+    "}));
 }
 
 #[test]
-fn module_globals_are_module_state() {
-    insta::assert_snapshot!(
-        "module_global",
-        translation(indoc! {"
-            LIMIT: int | None = None
-            ITEMS: list[int] = []
+fn module_global() {
+    insta::assert_snapshot!(translation(indoc! {"
+        LIMIT: int | None = None
+        ITEMS: list[int] = []
 
 
-            def limit() -> int:
-                if LIMIT is None:
-                    return -1
-                return LIMIT
+        def limit() -> int:
+            if LIMIT is None:
+                return -1
+            return LIMIT
 
 
-            def add(n: int) -> None:
-                ITEMS.append(n)
+        def add(n: int) -> None:
+            ITEMS.append(n)
 
 
-            print(limit())
-            LIMIT = 5
-            add(limit())
-            add(2)
-            print(ITEMS)
-        "})
-    );
+        print(limit())
+        LIMIT = 5
+        add(limit())
+        add(2)
+        print(ITEMS)
+    "}));
+}
+
+#[test]
+fn global_reads_before_assignment_raise() {
     // A function that reads a global before the module assigns it raises.
     compare_error(
         indoc! {"
@@ -1587,71 +1518,72 @@ const DIAMOND: [(&str, &str); 4] = [
 ];
 
 #[test]
-fn final_literals_are_constants() {
-    insta::assert_snapshot!(
-        "final_constant",
-        translation([
-            (
-                "input.py",
-                indoc! {"
-                    from typing import Final
+fn final_constant() {
+    insta::assert_snapshot!(translation([
+        (
+            "input.py",
+            indoc! {"
+                from typing import Final
 
-                    import limits
-                    from limits import TAG
+                import limits
+                from limits import TAG
 
-                    STEP: Final = 3
-                    LOW: Final[int] = -9223372036854775808
-                    RATE: Final = 2.5
-                    HUGE: Final = 1e400
-                    ON: Final = True
-                    NAME: Final[str] = 'é'
-                    WIDE: Final[float] = 1
-                    BIG: Final = 99999999999999999999
-                    EITHER: Final[int | str] = 5
-                    LOOSE: Final[object] = 's'
+                STEP: Final = 3
+                LOW: Final[int] = -9223372036854775808
+                RATE: Final = 2.5
+                HUGE: Final = 1e400
+                ON: Final = True
+                NAME: Final[str] = 'é'
+                WIDE: Final[float] = 1
+                BIG: Final = 99999999999999999999
+                EITHER: Final[int | str] = 5
+                LOOSE: Final[object] = 's'
 
 
-                    def either() -> bool:
-                        return isinstance(EITHER, int) and EITHER == 5
+                def either() -> bool:
+                    return isinstance(EITHER, int) and EITHER == 5
 
 
-                    def total(n: int) -> int:
-                        t = 0
-                        for i in range(n):
-                            t += STEP
-                        return t
+                def total(n: int) -> int:
+                    t = 0
+                    for i in range(n):
+                        t += STEP
+                    return t
 
 
-                    def scaled() -> float:
-                        k: Final = 2
-                        return RATE * k
+                def scaled() -> float:
+                    k: Final = 2
+                    return RATE * k
 
 
-                    LATE: Final = 7
-                    print(total(4), LOW, RATE, HUGE, ON, NAME, WIDE, BIG, LATE)
-                    print(scaled(), WIDE / 2, NAME + TAG, limits.LIMIT, limits.label())
-                    DERIVED: Final = STEP * 2
-                    AFTER: Final = 'after'
-                    print(DERIVED, AFTER)
-                    print(either(), isinstance(EITHER, str), LOOSE, isinstance(limits.CHOICE, str))
-                "},
-            ),
-            (
-                "limits.py",
-                indoc! {"
-                    from typing import Final
+                LATE: Final = 7
+                print(total(4), LOW, RATE, HUGE, ON, NAME, WIDE, BIG, LATE)
+                print(scaled(), WIDE / 2, NAME + TAG, limits.LIMIT, limits.label())
+                DERIVED: Final = STEP * 2
+                AFTER: Final = 'after'
+                print(DERIVED, AFTER)
+                print(either(), isinstance(EITHER, str), LOOSE, isinstance(limits.CHOICE, str))
+            "},
+        ),
+        (
+            "limits.py",
+            indoc! {"
+                from typing import Final
 
-                    LIMIT: Final = 10
-                    TAG: Final = '!'
-                    CHOICE: Final[int | str] = 'c'
+                LIMIT: Final = 10
+                TAG: Final = '!'
+                CHOICE: Final[int | str] = 'c'
 
 
-                    def label() -> str:
-                        return TAG + TAG
-                "},
-            ),
-        ])
-    );
+                def label() -> str:
+                    return TAG + TAG
+            "},
+        ),
+    ]));
+}
+
+#[test]
+fn final_names_bound_after_their_readers_stay_module_state() {
     // A `Final` name bound after code that reads it stays module state.
     compare_error(
         indoc! {"
@@ -1670,129 +1602,125 @@ fn final_literals_are_constants() {
 }
 
 #[test]
-fn modules_initialize_once_in_import_order() {
-    insta::assert_snapshot!("diamond", translation(DIAMOND));
+fn diamond() {
+    insta::assert_snapshot!(translation(DIAMOND));
 }
 
 #[test]
-fn packages_resolve_relative_imports_and_reexports() {
-    insta::assert_snapshot!(
-        "package",
-        translation([
-            (
-                "input.py",
-                indoc! {"
-                    import pkg.core
-                    from pkg import twice
+fn package() {
+    insta::assert_snapshot!(translation([
+        (
+            "input.py",
+            indoc! {"
+                import pkg.core
+                from pkg import twice
 
-                    print(twice(4), pkg.twice(3), pkg.core.twice(5))
-                    print(pkg.core.STEP)
-                "},
-            ),
-            (
-                "pkg/__init__.py",
-                indoc! {r#"
-                    from __future__ import annotations
+                print(twice(4), pkg.twice(3), pkg.core.twice(5))
+                print(pkg.core.STEP)
+            "},
+        ),
+        (
+            "pkg/__init__.py",
+            indoc! {r#"
+                from __future__ import annotations
 
-                    from .core import twice
+                from .core import twice
 
-                    print("pkg", __name__)
-                "#},
-            ),
-            (
-                "pkg/core.py",
-                indoc! {r#"
-                    from . import helpers
+                print("pkg", __name__)
+            "#},
+        ),
+        (
+            "pkg/core.py",
+            indoc! {r#"
+                from . import helpers
 
-                    STEP = helpers.add(1, 1)
-                    print("core", __name__)
+                STEP = helpers.add(1, 1)
+                print("core", __name__)
 
 
-                    def twice(n: int) -> int:
-                        return helpers.add(n, n)
-                "#},
-            ),
-            (
-                "pkg/helpers.py",
-                indoc! {"
-                    def add(a: int, b: int) -> int:
-                        return a + b
-                "},
-            ),
-        ])
-    );
+                def twice(n: int) -> int:
+                    return helpers.add(n, n)
+            "#},
+        ),
+        (
+            "pkg/helpers.py",
+            indoc! {"
+                def add(a: int, b: int) -> int:
+                    return a + b
+            "},
+        ),
+    ]));
 }
 
 // A `bool` that reaches an `int` parameter from another module, by an
 // alias or through the module, keeps its kind.
 #[test]
-fn imported_functions_take_bools_as_ints() {
-    insta::assert_snapshot!(
-        "imported_bool_arguments",
-        translation([
-            (
-                "input.py",
-                indoc! {"
-                    import shapes
-                    from shapes import show as display
-                    from shapes import twice
+fn imported_bool_arguments() {
+    insta::assert_snapshot!(translation([
+        (
+            "input.py",
+            indoc! {"
+                import shapes
+                from shapes import show as display
+                from shapes import twice
 
-                    print(display(True), shapes.twice(False), twice(4))
-                "},
-            ),
-            (
-                "shapes.py",
-                indoc! {r#"
-                    def show(x: int) -> str:
-                        return f"{x!r} {x + 1}"
+                print(display(True), shapes.twice(False), twice(4))
+            "},
+        ),
+        (
+            "shapes.py",
+            indoc! {r#"
+                def show(x: int) -> str:
+                    return f"{x!r} {x + 1}"
 
 
-                    def twice(n: int) -> str:
-                        return f"{n!r} {n * 2}"
-                "#},
-            ),
-        ])
-    );
+                def twice(n: int) -> str:
+                    return f"{n!r} {n * 2}"
+            "#},
+        ),
+    ]));
 }
+
+const LATE: (&str, &str) = (
+    "late.py",
+    indoc! {"
+        VALUE = 1
+
+
+        def double(n: int) -> int:
+            return n * 2
+    "},
+);
 
 // A module that a function reads must be imported when the read runs. An
 // import before any code that can call the module's functions needs no check.
 #[test]
-fn module_reads_check_that_the_import_ran() {
-    const LATE: (&str, &str) = (
-        "late.py",
-        indoc! {"
-            VALUE = 1
+fn late_import() {
+    insta::assert_snapshot!(translation([
+        (
+            "input.py",
+            indoc! {"
+                import early
 
 
-            def double(n: int) -> int:
-                return n * 2
-        "},
-    );
-    insta::assert_snapshot!(
-        "late_import",
-        translation([
-            (
-                "input.py",
-                indoc! {"
-                    import early
+                def total() -> int:
+                    return early.BASE + late.VALUE + late.double(2) + double(1)
 
 
-                    def total() -> int:
-                        return early.BASE + late.VALUE + late.double(2) + double(1)
+                print(early.BASE)
+                import late
+                from late import double
 
+                print(total())
+            "},
+        ),
+        ("early.py", "BASE = 100\n"),
+        LATE,
+    ]));
+}
 
-                    print(early.BASE)
-                    import late
-                    from late import double
-
-                    print(total())
-                "},
-            ),
-            ("early.py", "BASE = 100\n"),
-            LATE,
-        ])
-    );
+#[test]
+fn reads_before_the_import_raise() {
     for (entry, name) in [
         ("def f() -> int:\n    return late.VALUE\n", "late"),
         ("def f() -> int:\n    return late.double(1)\n", "late"),
@@ -1840,58 +1768,59 @@ const HELPER: (&str, &str) = (
 // An import in a block or function runs the module's code on the first
 // import that executes, and binds its names in the scope that runs it.
 #[test]
-fn imports_inside_blocks_and_functions() {
-    insta::assert_snapshot!(
-        "block_imports",
-        translation([
-            (
-                "input.py",
-                indoc! {r#"
-                    def local(n: int) -> int:
-                        import helper
-                        from helper import VALUE, double
-                        return helper.double(n) + double(VALUE)
+fn block_imports() {
+    insta::assert_snapshot!(translation([
+        (
+            "input.py",
+            indoc! {r#"
+                def local(n: int) -> int:
+                    import helper
+                    from helper import VALUE, double
+                    return helper.double(n) + double(VALUE)
 
 
-                    def later() -> int:
-                        return helper.VALUE
+                def later() -> int:
+                    return helper.VALUE
 
 
-                    def maybe(flag: bool) -> int:
-                        if flag:
-                            from helper import double as twice
-                            return twice(1)
-                        return 0
+                def maybe(flag: bool) -> int:
+                    if flag:
+                        from helper import double as twice
+                        return twice(1)
+                    return 0
 
 
-                    def tool() -> int:
-                        from pkg.tools import triple
-                        return triple(2)
+                def tool() -> int:
+                    from pkg.tools import triple
+                    return triple(2)
 
 
-                    print("start", maybe(False))
-                    for i in range(3):
-                        import helper
-                        print(i, helper.VALUE)
-                    print(local(1), later(), maybe(True))
+                print("start", maybe(False))
+                for i in range(3):
+                    import helper
+                    print(i, helper.VALUE)
+                print(local(1), later(), maybe(True))
 
-                    if __name__ == "__main__":
-                        import pkg.tools
-                        print(pkg.tools.triple(1), tool())
-                "#},
-            ),
-            HELPER,
-            ("pkg/__init__.py", "print('pkg runs')\n"),
-            (
-                "pkg/tools.py",
-                indoc! {"
-                    def triple(n: int) -> int:
-                        import helper
-                        return n * 3 + helper.VALUE - 10
-                "},
-            ),
-        ])
-    );
+                if __name__ == "__main__":
+                    import pkg.tools
+                    print(pkg.tools.triple(1), tool())
+            "#},
+        ),
+        HELPER,
+        ("pkg/__init__.py", "print('pkg runs')\n"),
+        (
+            "pkg/tools.py",
+            indoc! {"
+                def triple(n: int) -> int:
+                    import helper
+                    return n * 3 + helper.VALUE - 10
+            "},
+        ),
+    ]));
+}
+
+#[test]
+fn skipped_block_imports_leave_the_module_unbound() {
     // A function reads a module that only a branch the program skips imports.
     compare_program_message(
         [

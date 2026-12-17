@@ -6,41 +6,39 @@ use super::differential::{compare_program_message, execute_program, reject_progr
 use crate::support::{Program, RELEASES};
 
 #[test]
-fn function_import_cycles_initialize_once() {
-    insta::assert_snapshot!(
-        "function_import_cycle",
-        translation([
-            ("input.py", "import a\nimport b\nprint(b.read(), a.X)\n"),
-            (
-                "a.py",
-                indoc! {"
-                    from typing import Final
+fn function_import_cycle() {
+    insta::assert_snapshot!(translation([
+        ("input.py", "import a\nimport b\nprint(b.read(), a.X)\n"),
+        (
+            "a.py",
+            indoc! {"
+                from typing import Final
 
-                    import b
+                import b
 
-                    X: Final = 42
-                    print(b.read())
-                "},
-            ),
-            (
-                "b.py",
-                indoc! {"
-                    def read() -> int:
-                        import a
-                        return a.X
-                "},
-            ),
-        ])
-    );
+                X: Final = 42
+                print(b.read())
+            "},
+        ),
+        (
+            "b.py",
+            indoc! {"
+                def read() -> int:
+                    import a
+                    return a.X
+            "},
+        ),
+    ]));
+}
+
+#[test]
+fn deferred_first_import() {
     // The deferred edge may be the first one the loader sees.
-    insta::assert_snapshot!(
-        "deferred_first_import",
-        translation([
-            ("input.py", "import a\nprint(a.f())\n"),
-            ("a.py", "def f() -> int:\n    import b\n    return b.X\n"),
-            ("b.py", "import a\nX = 1\n"),
-        ])
-    );
+    insta::assert_snapshot!(translation([
+        ("input.py", "import a\nprint(a.f())\n"),
+        ("a.py", "def f() -> int:\n    import b\n    return b.X\n"),
+        ("b.py", "import a\nX = 1\n"),
+    ]));
 }
 
 #[test]
