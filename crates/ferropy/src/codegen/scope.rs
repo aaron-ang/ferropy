@@ -124,7 +124,7 @@ impl Emitter<'_, '_> {
             return self.module_attribute(name);
         }
         let function = self.returns.is_some();
-        if function && !self.bound.contains(key) && self.module_level(name) {
+        if function && !self.bound.contains(key) && analysis::module_level(&self.model, name) {
             self.check_builtin_fallback(name)?;
             let narrowed = self.ty(name)?;
             return Ok(self.read_global(self.module, key, narrowed, Access::Name));
@@ -180,21 +180,6 @@ impl Emitter<'_, '_> {
             // A tagged number stays tagged when ty narrows it.
             _ => (place, storage),
         })
-    }
-
-    // Report whether every binding that can supply a name read in a function
-    // is at the module level.
-    pub(super) fn module_level(&self, name: &ExprName) -> bool {
-        let db: &dyn ty_python_core::Db = self.model.db();
-        self.model
-            .reaching_definitions(name)
-            .is_some_and(|reaching| {
-                let definitions = reaching.definitions();
-                !definitions.is_empty()
-                    && definitions
-                        .iter()
-                        .all(|definition| definition.file_scope(db).is_global())
-            })
     }
 
     // Python looks a global up in the module and then in `builtins`. A

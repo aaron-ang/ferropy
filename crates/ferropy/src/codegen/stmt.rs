@@ -9,7 +9,7 @@ use ruff_python_ast::{
 use ruff_text_size::{Ranged, TextRange};
 
 use super::{Emitter, Unsupported, expr};
-use crate::analysis;
+use crate::analysis::{self, flow};
 use crate::rust_type::RustType;
 
 // How a value reaches an assignment target.
@@ -25,10 +25,10 @@ impl Emitter<'_, '_> {
     // Emit the statements of a block and return them.
     pub(super) fn block(&mut self, body: &[Stmt]) -> Result<TokenStream> {
         self.capture(|scope| {
-            let reachable = scope.reachable(body);
+            let reachable = analysis::reachable(&scope.model, body);
             // A clause that ty proves never runs still counts as diverging when
             // deciding returns and bound names, so it must diverge in Rust too.
-            if reachable.is_empty() && diverges(body) {
+            if reachable.is_empty() && flow::diverges(body) {
                 scope.push(quote!(unreachable!();));
             }
             for stmt in reachable {
@@ -113,13 +113,6 @@ impl Emitter<'_, '_> {
         })
     }
 
-    // Skip statements that ty proves never run, which it types as `Never`.
-    pub(super) fn reachable<'s>(&self, body: &'s [Stmt]) -> Vec<&'s Stmt> {
-        body.iter()
-            .filter(|stmt| !analysis::unreachable(&self.model, stmt.range()))
-            .collect()
-    }
-
     fn condition(&mut self, expr: &Expr) -> Result<TokenStream> {
         Ok(ungroup(self.truth(expr)?))
     }
@@ -140,7 +133,7 @@ impl Emitter<'_, '_> {
         let poisoned = self.poisoned.clone();
         let body = self.block(&branch.body)?;
         let mut code = quote!(if #test { #body });
-        let mut after = (!diverges(&branch.body)).then(|| self.bound.clone());
+        let mut after = (!flow::diverges(&branch.body)).then(|| self.bound.clone());
         let mut poisoned_after = self.poisoned.clone();
         let mut exhaustive = false;
         for clause in &branch.elif_else_clauses {
@@ -156,7 +149,7 @@ impl Emitter<'_, '_> {
                 code.extend(quote!(else { #body }));
             }
             poisoned_after.extend(self.poisoned.drain());
-            if !diverges(&clause.body) {
+            if !flow::diverges(&clause.body) {
                 after
                     .get_or_insert_with(|| self.bound.clone())
                     .retain(|name| self.bound.contains(name));
@@ -481,39 +474,6 @@ impl Emitter<'_, '_> {
     }
 }
 
-// Report whether every path through `body` returns from the function.
-pub(super) fn always_returns(body: &[Stmt]) -> bool {
-    terminates(body, false)
-}
-
-// Report whether no path through `body` reaches the next statement.
-fn diverges(body: &[Stmt]) -> bool {
-    terminates(body, true)
-}
-
-fn terminates(body: &[Stmt], loop_exits: bool) -> bool {
-    body.iter().any(|stmt| match stmt {
-        Stmt::Return(_) => true,
-        Stmt::Break(_) | Stmt::Continue(_) => loop_exits,
-        Stmt::While(w) => is_true(&w.test) && !breaks(&w.body),
-        Stmt::If(branch) => {
-            if branch.elif_else_clauses.is_empty() && is_true(&branch.test) {
-                return terminates(&branch.body, loop_exits);
-            }
-            terminates(&branch.body, loop_exits)
-                && branch
-                    .elif_else_clauses
-                    .last()
-                    .is_some_and(|clause| clause.test.is_none())
-                && branch
-                    .elif_else_clauses
-                    .iter()
-                    .all(|clause| terminates(&clause.body, loop_exits))
-        }
-        _ => false,
-    })
-}
-
 fn is_literal(expr: &Expr) -> bool {
     matches!(
         expr,
@@ -522,25 +482,6 @@ fn is_literal(expr: &Expr) -> bool {
             | Expr::BooleanLiteral(_)
             | Expr::NoneLiteral(_)
     )
-}
-
-fn is_true(test: &Expr) -> bool {
-    matches!(test, Expr::BooleanLiteral(b) if b.value)
-}
-
-// Find a `break` that exits the enclosing loop, not a nested one.
-fn breaks(body: &[Stmt]) -> bool {
-    body.iter().any(|stmt| match stmt {
-        Stmt::Break(_) => true,
-        Stmt::If(branch) => {
-            breaks(&branch.body)
-                || branch
-                    .elif_else_clauses
-                    .iter()
-                    .any(|clause| breaks(&clause.body))
-        }
-        _ => false,
-    })
 }
 
 // Generated binary, comparison and unary expressions have an outer grouping

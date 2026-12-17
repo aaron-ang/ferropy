@@ -382,7 +382,7 @@ fn emit(
     }
     for index in 0..program.modules.len() {
         let mut emitter = Emitter::new(program, index, &mut shared, HashMap::new(), 0);
-        let suite = emitter.reachable(program.modules[index].parsed.suite());
+        let suite = analysis::reachable(&emitter.model, program.modules[index].parsed.suite());
         if !program.modules[index].cyclic {
             emitter.find_constants(&suite);
         }
@@ -472,7 +472,7 @@ fn emit_module(program: &Program, index: usize, shared: &mut Shared, base: u32) 
     let root = index == 0 && shared.kind == Crate::Binary;
     let library = index == 0 && !root;
     let mut emitter = Emitter::new(program, index, shared, functions, base);
-    let suite = emitter.reachable(program.modules[index].parsed.suite());
+    let suite = analysis::reachable(&emitter.model, program.modules[index].parsed.suite());
     let cyclic = program.modules[index].cyclic;
     if !cyclic {
         emitter.find_early_bindings(&suite);
