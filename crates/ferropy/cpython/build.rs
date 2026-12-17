@@ -10,7 +10,7 @@
 use std::env;
 
 // The DLLs that the crate's declarations can link, which must match the
-// list in `globals.rs`.
+// list in `capi.rs`.
 const DLLS: &[&str] = &[
     "python311",
     "python311_d",
