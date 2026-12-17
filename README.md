@@ -73,29 +73,7 @@ ferropy build --lib util.py      # build a Rust library crate from a module
 ferropy build --fallback app.py  # embed CPython for code Ferropy rejects
 ```
 
-The input can be a file or a package directory with a `__main__.py`. Ferropy
-keeps the generated Cargo package in `.ferropy/` next to the input, so you can
-read the Rust it emits. Run `ferropy --help` for every option.
-
-A fallback binary bundles the installed packages the program imports, with
-their metadata and licenses. A compiled module that ships its Python source,
-as mypyc builds do, runs from that source, which can behave differently: a
-mypyc native class can reject attribute assignments that its source accepts.
-Ferropy rejects imports of other compiled modules, of modules installed only
-as bytecode and of modules in zip archives. The binary does not run the
-packages' `.pth` files.
-
-The build does not search user site-packages (`pip install --user`) or
-`PYTHONPATH`. It follows only `import` statements, so modules that a package
-loads with `importlib.import_module`, `__import__` or entry points from
-another distribution are left out. Name such modules with `--include`, as in
-`ferropy build --fallback --include plugins.csv app.py`.
-
-Ferropy caches files in `ferropy/` under the user cache directory (`~/.cache`
-on Linux and macOS, `%LOCALAPPDATA%` on Windows), or in `FERROPY_CACHE_DIR`.
-Builds download each CPython once into `python/`; put an archive at
-`python/<name>.tar.zst` to build offline. A binary's first run unpacks into
-`run/<hash>/`. Deleting the cache is safe while no build or binary runs.
+Run `ferropy --help` for every option.
 
 ## Getting help
 
@@ -108,6 +86,15 @@ Contributions are welcome. See the [contributing guide](CONTRIBUTING.md) to
 get started.
 
 ## FAQ
+
+<details>
+<summary>Where does Ferropy write the generated Rust?</summary>
+
+The input can be a file or a package directory with a `__main__.py`. Ferropy
+keeps the generated Cargo package in `.ferropy/` next to the input, so you can
+read the Rust it emits.
+
+</details>
 
 <details>
 <summary>Why does Ferropy reject my program?</summary>
@@ -135,6 +122,36 @@ vcruntime140_1.dll
 Copy the files together. Programs built for the same release can share
 them. The build replaces files with the same names, but never the input or
 the executable.
+
+</details>
+
+<details>
+<summary>Which packages does a <code>--fallback</code> build bundle?</summary>
+
+A fallback binary bundles the installed packages the program imports, with
+their metadata and licenses. A compiled module that ships its Python source,
+as mypyc builds do, runs from that source, which can behave differently: a
+mypyc native class can reject attribute assignments that its source accepts.
+Ferropy rejects imports of other compiled modules, of modules installed only
+as bytecode and of modules in zip archives. The binary does not run the
+packages' `.pth` files.
+
+The build does not search user site-packages (`pip install --user`) or
+`PYTHONPATH`. It follows only `import` statements, so modules that a package
+loads with `importlib.import_module`, `__import__` or entry points from
+another distribution are left out. Name such modules with `--include`, as in
+`ferropy build --fallback --include plugins.csv app.py`.
+
+</details>
+
+<details>
+<summary>Where does Ferropy cache files?</summary>
+
+Ferropy caches files in `ferropy/` under the user cache directory (`~/.cache`
+on Linux and macOS, `%LOCALAPPDATA%` on Windows), or in `FERROPY_CACHE_DIR`.
+Builds download each CPython once into `python/`; put an archive at
+`python/<name>.tar.zst` to build offline. A binary's first run unpacks into
+`run/<hash>/`. Deleting the cache is safe while no build or binary runs.
 
 </details>
 
