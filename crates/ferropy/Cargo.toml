@@ -16,27 +16,27 @@ prettyplease = { version = "0.3", features = ["verbatim"] }
 proc-macro2 = "1"
 quote = "1"
 # ty and ruff crates are internal APIs with no stability promise; keep every version pinned exactly.
-ruff_db = { version = "=0.0.23", features = ["os"] }
-ruff_notebook = "=0.0.23"
-ruff_python_ast = "=0.0.23"
-ruff_python_parser = "=0.0.23"
-ruff_python_stdlib = "=0.0.23"
-ruff_text_size = "=0.0.23"
+ruff_db = { version = "=0.0.24", features = ["os"] }
+ruff_notebook = "=0.0.24"
+ruff_python_ast = "=0.0.24"
+ruff_python_parser = "=0.0.24"
+ruff_python_stdlib = "=0.0.24"
+ruff_text_size = "=0.0.24"
 rustc_version = "0.4"
 ruzstd = "0.9"
-salsa = "=0.28.5"
-# salsa 0.28.5 accepts newer macro-rules releases that renamed the `lru` option; keep them matched.
-salsa-macro-rules = "=0.28.5"
-salsa-macros = "=0.28.5"
+salsa = "=0.28.7"
+# salsa 0.28.7 accepts newer macro-rules releases that renamed the `lru` option; keep them matched.
+salsa-macro-rules = "=0.28.7"
+salsa-macros = "=0.28.7"
 serde_json = "1"
 sha2 = "0.11"
 syn = { version = "3", default-features = false, features = ["full", "parsing", "printing"] }
 tar = { version = "0.4", default-features = false }
 toml = "1"
-ty_module_resolver = "=0.0.23"
-ty_python_core = "=0.0.23"
-ty_python_semantic = "=0.0.23"
-ty_vendored = "=0.0.23"
+ty_module_resolver = "=0.0.24"
+ty_python_core = "=0.0.24"
+ty_python_semantic = "=0.0.24"
+ty_vendored = "=0.0.24"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]

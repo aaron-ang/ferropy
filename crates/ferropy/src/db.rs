@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow};
 use ruff_db::Db as SourceDb;
 use ruff_db::diagnostic::Diagnostic;
 use ruff_db::files::{File, Files};
-use ruff_db::system::{OsSystem, System, SystemPathBuf};
+use ruff_db::system::{OsSystem, System, SystemPath, SystemPathBuf};
 use ruff_db::vendored::VendoredFileSystem;
 use salsa::Storage;
 use ty_module_resolver::{Db as ModuleResolverDb, FallibleStrategy, SearchPathSettings};
@@ -119,6 +119,10 @@ impl ty_python_semantic::Db for TranspilerDb {
 
     fn program_file(&self, file: File) -> ProgramFile<'_> {
         self.program().program_file(self, file)
+    }
+
+    fn project_root(&self, _file: File) -> &SystemPath {
+        self.system.current_directory()
     }
 
     fn python_version_with_source(&self, _file: File) -> &PythonVersionWithSource {

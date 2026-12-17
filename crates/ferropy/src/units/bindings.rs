@@ -172,7 +172,7 @@ impl Finder<'_, '_> {
         let semantic = ty_python_core::semantic_index(db, module.model.program_file());
         for scope in semantic.scope_ids() {
             let scope = scope.file_scope_id(db);
-            for (_, definition, _) in semantic.use_def_map(scope).definitions_with_usage() {
+            for (_, definition, _) in semantic.use_def_map(db, scope).definitions_with_usage() {
                 let ScopedPlaceId::Symbol(symbol) = definition.place(db) else {
                     continue;
                 };

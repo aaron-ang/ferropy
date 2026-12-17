@@ -89,7 +89,7 @@ fn validate_module(program: &Program, module: usize) -> Report {
     let Module { model, parsed, .. } = &program.modules[module];
     let report = Report::from_ty(model);
     // Inference on parser recovery nodes can produce misleading secondary errors.
-    if parsed.has_invalid_syntax() {
+    if !parsed.has_valid_syntax() {
         return report;
     }
     let source = source::source_text(model.db(), model.file());
