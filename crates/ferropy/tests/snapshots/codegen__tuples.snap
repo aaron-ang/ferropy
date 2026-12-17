@@ -1,6 +1,6 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n            def swap(p: tuple[int, str]) -> tuple[str, int]:\n                a, b = p\n                return (b, a)\n\n            t = swap((1, 'one'))\n            print(t, t[0], t[-1], len(t), (1,), ())\n            x, y = 1, 2\n            x, y = y, x\n            print(x, y)\n            for a, b in [(1, 'p'), (2, 'q')]:\n                print(a, b)\n            for c, d in [[3, 4]]:\n                print(c + d)\n            for e, f in ['ab', 'cd']:\n                print(e, f)\n        \"})"
 ---
 ```python
 def swap(p: tuple[int, str]) -> tuple[str, int]:
@@ -18,6 +18,16 @@ for c, d in [[3, 4]]:
     print(c + d)
 for e, f in ['ab', 'cd']:
     print(e, f)
+```
+
+```output
+('one', 1) one 1 2 (1,) ()
+2 1
+1 p
+2 q
+7
+a b
+c d
 ```
 
 ```rust

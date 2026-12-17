@@ -1,6 +1,6 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n            if False:\n                print(1)\n            elif True:\n                print(2)\n            else:\n                print(3)\n        \"})"
 ---
 ```python
 if False:
@@ -9,6 +9,10 @@ elif True:
     print(2)
 else:
     print(3)
+```
+
+```output
+2
 ```
 
 ```rust

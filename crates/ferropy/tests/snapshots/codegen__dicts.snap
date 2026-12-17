@@ -1,6 +1,6 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{r\"\n            d = {1: 'a', True: 'b', 1.0: 'c'}\n            print(d)\n            ages: dict[str, int] = {}\n            ages['x'] = 1\n            ages['y'] = 2\n            print('x' in ages, 'z' in ages, len(ages), ages.get('z', 0))\n            for k in ages:\n                print(k)\n            for v in ages.values():\n                print(v)\n            for k in ages.keys():\n                print(k)\n            print(ages == {'y': 2, 'x': 1})\n            print('a b\\x1cc'.split(), 'a,b,,c'.split(','))\n        \"})"
 ---
 ```python
 d = {1: 'a', True: 'b', 1.0: 'c'}
@@ -17,6 +17,19 @@ for k in ages.keys():
     print(k)
 print(ages == {'y': 2, 'x': 1})
 print('a b\x1cc'.split(), 'a,b,,c'.split(','))
+```
+
+```output
+{1: 'c'}
+True False 2 0
+x
+y
+1
+2
+x
+y
+True
+['a', 'b', 'c'] ['a', 'b', '', 'c']
 ```
 
 ```rust

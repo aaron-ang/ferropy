@@ -1,6 +1,6 @@
 ---
-source: crates/ferropy/tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen/cycles.rs
+expression: "translation([(\"input.py\", \"import a\\nimport b\\nprint(b.read(), a.X)\\n\"),\n(\"a.py\", indoc!\n{\"\n                    from typing import Final\n\n                    import b\n\n                    X: Final = 42\n                    print(b.read())\n                \"},),\n(\"b.py\", indoc!\n{\"\n                    def read() -> int:\n                        import a\n                        return a.X\n                \"},),])"
 ---
 ```python
 # input.py
@@ -24,6 +24,11 @@ print(b.read())
 def read() -> int:
     import a
     return a.X
+```
+
+```output
+42
+42 42
 ```
 
 ```rust

@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: translation
+expression: "translation(indoc!\n{r#\"\n            def show(n: int, x: float, s: str) -> str:\n                return f\"n={n} x={x} s={s!r} {s!a} {{braces}} {n=} {x = } {s=!s} {s=:}\"\n            def grow(items: list[int]) -> str:\n                items.append(len(items))\n                return \"+\"\n            items = [1]\n            o: int | None = None\n            u: int | str = 'é'\n            print(show(7, 1e16, 'café'))\n            print(show(-3, -0.0, \"it's\"))\n            print(f\"{items}{grow(items)}{items!r} {[1, 'é', None]!a} {(True, 0.5)!s}\")\n            print(f\"{ {'k': 2.5} } {o} {o!r} {o=} {u} {u!r} {u!a} {None} {True}\")\n            print(f\"plain\" f\" {1 + 2j} \" \"lit\" f'{1000000000000000000000:}')\n            print(f\"{'nested ' + f'{3}{u!r}'}\")\n            print(f\"\")\n        \"#})"
 ---
 ```python
 def show(n: int, x: float, s: str) -> str:
@@ -18,6 +18,16 @@ print(f"{ {'k': 2.5} } {o} {o!r} {o=} {u} {u!r} {u!a} {None} {True}")
 print(f"plain" f" {1 + 2j} " "lit" f'{1000000000000000000000:}')
 print(f"{'nested ' + f'{3}{u!r}'}")
 print(f"")
+```
+
+```output
+n=7 x=1e+16 s='café' 'caf\xe9' {braces} n=7 x = 1e+16 s=café s=café
+n=-3 x=-0.0 s="it's" "it's" {braces} n=-3 x = -0.0 s=it's s=it's
+[1]+[1, 1] [1, '\xe9', None] (True, 0.5)
+{'k': 2.5} None None o=None é 'é' '\xe9' None True
+plain (1+2j) lit1000000000000000000000
+nested 3'é'
+
 ```
 
 ```rust

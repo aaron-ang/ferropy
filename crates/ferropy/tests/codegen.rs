@@ -344,39 +344,33 @@ fn compare_messages(source: &str) {
     }
 }
 
-fn compare(snapshot: &str, source: &str, expected: &str) {
-    let outputs = RELEASES.map(|version| (version, expected));
-    compare_versions(snapshot, source, &outputs);
-}
-
-// Compare each release's stdout with its own expectation. The snapshot
-// shows the Rust for `SNAPSHOT_RELEASE`.
-fn compare_versions(snapshot: &str, source: &str, outputs: &[(&str, &str)]) {
-    compare_outputs(snapshot, &Program::from(source), outputs);
-}
-
-// Compare a program of several modules on every release. The snapshot
-// labels each module with its path.
-fn compare_program(snapshot: &str, program: impl Into<Program>, expected: &str) {
-    let outputs = RELEASES.map(|version| (version, expected));
-    compare_outputs(snapshot, &program.into(), &outputs);
-}
-
-fn compare_outputs(snapshot: &str, program: &Program, outputs: &[(&str, &str)]) {
+// Run `program` natively and under CPython on every release, require both
+// to succeed with the same stdout, and render the snapshot: the modules,
+// the stdout, once per group of releases that print the same, and the Rust
+// for `SNAPSHOT_RELEASE`.
+fn translation(program: impl Into<Program>) -> String {
+    let program = program.into();
     let mut rust = None;
-    for &(version, expected) in outputs {
-        let (code, python, native) = execute_program(program, version);
-        for output in [python, native] {
+    let mut outputs: Vec<(Vec<&str>, String)> = Vec::new();
+    for version in RELEASES {
+        let (code, python, native) = execute_program(&program, version);
+        for output in [&python, &native] {
             assert!(
                 output.status.success(),
                 "{program:?} on {version}\n{}",
                 String::from_utf8_lossy(&output.stderr)
             );
-            assert_eq!(
-                String::from_utf8(output.stdout).unwrap(),
-                support::text_mode(expected),
-                "{program:?} on {version}"
-            );
+        }
+        let stdout = String::from_utf8(native.stdout).unwrap();
+        assert_eq!(
+            stdout,
+            String::from_utf8(python.stdout).unwrap(),
+            "{program:?} on {version}"
+        );
+        let stdout = stdout.replace("\r\n", "\n");
+        match outputs.iter_mut().find(|(_, output)| *output == stdout) {
+            Some((versions, _)) => versions.push(version),
+            None => outputs.push((vec![version], stdout)),
         }
         if version == SNAPSHOT_RELEASE {
             rust = Some(code);
@@ -394,9 +388,25 @@ fn compare_outputs(snapshot: &str, program: &Program, outputs: &[(&str, &str)]) 
             write!(translation, "```python\n# {path}\n{source}\n```\n\n").unwrap();
         }
     }
+    let label = |versions: &[&str]| {
+        if outputs.len() == 1 {
+            String::new()
+        } else {
+            format!(" {}", versions.join(" "))
+        }
+    };
+    for (versions, stdout) in &outputs {
+        let newline = if stdout.is_empty() || stdout.ends_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
+        let label = label(versions);
+        write!(translation, "```output{label}\n{stdout}{newline}```\n\n").unwrap();
+    }
     let rust_source = rust.strip_suffix('\n').unwrap_or(&rust);
     write!(translation, "```rust\n{rust_source}\n```").unwrap();
-    insta::assert_snapshot!(snapshot, translation);
+    translation
 }
 
 // The concise errors on a rejected program, without the fallback notes,
@@ -432,13 +442,12 @@ fn reject(source: &str, reason: &str) {
 
 #[test]
 fn smoke() {
-    compare(
+    insta::assert_snapshot!(
         "assignment",
-        indoc! {"
+        translation(indoc! {"
             n = 7
             print(n)
-        "},
-        "7\n",
+        "})
     );
     reject(
         indoc! {"
@@ -451,19 +460,18 @@ fn smoke() {
 
 #[test]
 fn scalars() {
-    compare(
+    insta::assert_snapshot!(
         "string_reuse",
-        indoc! {"
+        translation(indoc! {"
             def echo(s: str) -> str:
                 return s
             s = 'café'
             print(echo(s) + s)
-        "},
-        "cafécafé\n",
+        "})
     );
-    compare(
+    insta::assert_snapshot!(
         "string_append",
-        indoc! {"
+        translation(indoc! {"
             def build(n: int) -> str:
                 s = ''
                 for i in range(n):
@@ -485,35 +493,23 @@ fn scalars() {
                 return GREETING
             GREETING = GREETING + '!'
             print(greet())
-        "},
-        indoc! {"
-            é,xé,x ab|ababa aba a
-            hi!
-        "},
+        "})
     );
-    compare(
+    insta::assert_snapshot!(
         "float_widening",
-        indoc! {"
+        translation(indoc! {"
             def half(x: float) -> float:
                 return x / 2
             print(half(5))
             print(3 / 2)
-        "},
-        indoc! {"
-            2.5
-            1.5
-        "},
+        "})
     );
-    compare(
+    insta::assert_snapshot!(
         "arithmetic_precedence",
-        indoc! {"
+        translation(indoc! {"
             print(2 + 3 * 4 == 14)
             print(not False)
-        "},
-        indoc! {"
-            True
-            True
-        "},
+        "})
     );
     reject(
         indoc! {"
@@ -526,87 +522,67 @@ fn scalars() {
 
 #[test]
 fn branches() {
-    compare("fibonacci", include_str!("fixtures/fib.py"), "89\n");
-    compare(
+    insta::assert_snapshot!("fibonacci", translation(include_str!("fixtures/fib.py")));
+    insta::assert_snapshot!(
         "short_circuit_and",
-        indoc! {"
+        translation(indoc! {"
             def noisy() -> bool:
                 print(1)
                 return True
             print(False and noisy())
-        "},
-        "False\n",
+        "})
     );
-    compare(
+    insta::assert_snapshot!(
         "elif",
-        indoc! {"
+        translation(indoc! {"
             if False:
                 print(1)
             elif True:
                 print(2)
             else:
                 print(3)
-        "},
-        "2\n",
+        "})
     );
 }
 
 #[test]
 fn loops() {
-    compare(
+    insta::assert_snapshot!(
         "while_countdown",
-        indoc! {"
+        translation(indoc! {"
             n = 3
             while n > 0:
                 n = n - 1
             print(n)
-        "},
-        "0\n",
+        "})
     );
-    compare(
+    insta::assert_snapshot!(
         "range_bound_once",
-        indoc! {"
+        translation(indoc! {"
             def end() -> int:
                 print(9)
                 return 3
             for i in range(end()):
                 print(i)
-        "},
-        indoc! {"
-            9
-            0
-            1
-            2
-        "},
+        "})
     );
-    compare(
+    insta::assert_snapshot!(
         "descending_range",
-        indoc! {"
+        translation(indoc! {"
             for i in range(3, 1):
                 print(i)
             for i in range(4, 0, -2):
                 print(i)
-        "},
-        indoc! {"
-            4
-            2
-        "},
+        "})
     );
-    compare(
+    insta::assert_snapshot!(
         "wide_range",
-        indoc! {"
+        translation(indoc! {"
             for i in range(9223372036854775806, 9223372036854775809):
                 print(i)
             for i in range(-9223372036854775808, -9223372036854775811, -2):
                 print(i)
-        "},
-        indoc! {"
-            9223372036854775806
-            9223372036854775807
-            9223372036854775808
-            -9223372036854775808
-            -9223372036854775810
-        "},
+        "})
     );
     reject(
         indoc! {"
@@ -650,9 +626,9 @@ fn dict_views_reject_targets_without_types() {
 
 #[test]
 fn dict_views_keep_typed_targets() {
-    compare(
+    insta::assert_snapshot!(
         "dict_view_targets",
-        indoc! {"
+        translation(indoc! {"
             def show(d: dict[str, int], pairs: dict[str, tuple[int, int]]) -> None:
                 for k, v in d.items():
                     print(k, v)
@@ -664,61 +640,42 @@ fn dict_views_keep_typed_targets() {
 
 
             show({'x': 1, 'y': 2}, {'p': (3, 4)})
-        "},
-        indoc! {"
-            x 1
-            y 2
-            ('x', 1)
-            ('y', 2)
-            p 7
-        "},
+        "})
     );
 }
 
 #[test]
 fn numeric_edges() {
-    compare(
+    insta::assert_snapshot!(
         "numeric_edges",
-        indoc! {"
+        translation(indoc! {"
             print(1e-5)
             print(1e20)
             print(9007199254740993 == 9007199254740992.0)
             print(9007199254740992.0 < 9007199254740993)
             print(9007199254740993 / 3)
             print(0 / -1)
-        "},
-        indoc! {"
-            1e-05
-            1e+20
-            False
-            True
-            3002399751580331.0
-            -0.0
-        "},
+        "})
     );
 }
 
 #[test]
 fn signed_bounds() {
-    compare(
+    insta::assert_snapshot!(
         "signed_bounds",
-        indoc! {"
+        translation(indoc! {"
             print(-9223372036854775808)
             for i in range(9223372036854775806, 9223372036854775807, 2):
                 print(i)
-        "},
-        indoc! {"
-            -9223372036854775808
-            9223372036854775806
-        "},
+        "})
     );
 }
 
 #[test]
 fn constant_returns() {
-    compare(
+    insta::assert_snapshot!(
         "constant_returns",
-        indoc! {"
+        translation(indoc! {"
             def f() -> int:
                 if True:
                     return g()
@@ -726,37 +683,34 @@ fn constant_returns() {
                 while True:
                     return 3
             print(f())
-        "},
-        "3\n",
+        "})
     );
 }
 
 #[test]
 fn local_bindings() {
-    compare(
+    insta::assert_snapshot!(
         "loop_accumulator",
-        indoc! {"
+        translation(indoc! {"
             def total(n: int) -> int:
                 s = 0
                 for i in range(n):
                     s += i
                 return s
             print(total(5))
-        "},
-        "10\n",
+        "})
     );
-    compare(
+    insta::assert_snapshot!(
         "rust_keyword",
-        indoc! {"
+        translation(indoc! {"
             if True:
                 match = 1
             print(match)
-        "},
-        "1\n",
+        "})
     );
-    compare(
+    insta::assert_snapshot!(
         "branch_local",
-        indoc! {"
+        translation(indoc! {"
             def pick(b: bool) -> str:
                 if b:
                     return 'a'
@@ -764,24 +718,19 @@ fn local_bindings() {
                     x = 'b'
                 return x
             print(pick(False))
-        "},
-        "b\n",
+        "})
     );
 }
 
 #[test]
 fn annotated_initializer_keeps_its_value_type() {
-    compare(
+    insta::assert_snapshot!(
         "annotated_initializer",
-        indoc! {"
+        translation(indoc! {"
             x: float = 3
             print(x)
             print(-x + 1)
-        "},
-        indoc! {"
-            3
-            -2
-        "},
+        "})
     );
 }
 
@@ -827,30 +776,28 @@ fn rejects_unsupported_code_before_writing_output() {
 
 #[test]
 fn assignment_after_partial_branch() {
-    compare(
+    insta::assert_snapshot!(
         "partial_branch_assignment",
-        indoc! {"
+        translation(indoc! {"
             def f(b: bool) -> int:
                 if b:
                     n = 1
                 n = 2
                 return n
             print(f(False))
-        "},
-        "2\n",
+        "})
     );
 }
 
 #[test]
 fn shadowed_builtins_and_loop_scope() {
-    compare(
+    insta::assert_snapshot!(
         "shadowed_print",
-        indoc! {"
+        translation(indoc! {"
             def print(x: int) -> int:
                 return x
             print(1)
-        "},
-        "",
+        "})
     );
     reject(
         indoc! {"
@@ -869,21 +816,20 @@ fn shadowed_builtins_and_loop_scope() {
         "},
         "unbound",
     );
-    compare(
+    insta::assert_snapshot!(
         "minimum_range_step",
-        indoc! {"
+        translation(indoc! {"
             for i in range(2, -2, -9223372036854775808):
                 print(i)
-        "},
-        "2\n",
+        "})
     );
 }
 
 #[test]
 fn short_circuit_and_nested_loops() {
-    compare(
+    insta::assert_snapshot!(
         "nested_loops",
-        indoc! {"
+        translation(indoc! {"
             def noisy() -> bool:
                 print(42)
                 return True
@@ -891,14 +837,7 @@ fn short_circuit_and_nested_loops() {
             for i in range(2):
                 for j in range(1, 3):
                     print(i * 10 + j)
-        "},
-        indoc! {"
-            True
-            1
-            2
-            11
-            12
-        "},
+        "})
     );
 }
 
@@ -958,9 +897,9 @@ fn zero_division_messages() {
 
 #[test]
 fn promoted_integers() {
-    compare(
+    insta::assert_snapshot!(
         "promotion",
-        indoc! {"
+        translation(indoc! {"
             def inc(n: int) -> int:
                 return n + 1
             x = 9223372036854775807
@@ -975,25 +914,15 @@ fn promoted_integers() {
             x = inc(x)
             x += inc(x)
             print(x)
-        "},
-        indoc! {"
-            9223372036854775808
-            9223372036854775808
-            18446744073709551617
-            18446744073709551616
-            True
-            9223372036854775808
-            9223372036854775809
-            18446744073709551619
-        "},
+        "})
     );
 }
 
 #[test]
 fn floor_and_round() {
-    compare(
+    insta::assert_snapshot!(
         "floor_and_round",
-        indoc! {"
+        translation(indoc! {"
             print(-7 // 3)
             print(-7 % 3)
             print(7 // -3)
@@ -1011,16 +940,15 @@ fn floor_and_round() {
             print(round(2.675, 2))
             print(round(25, -1))
             print(round(-35.0, -1))
-        "},
-        "-3\n2\n-3\n-2\n2\n9223372036854775808\n0\n1\n-1\n9.0\n-0.0\n1.5\n2\n-4\n2.67\n20\n-40.0\n",
+        "})
     );
 }
 
 #[test]
 fn numeric_annotations() {
-    compare(
+    insta::assert_snapshot!(
         "numeric_annotations",
-        indoc! {"
+        translation(indoc! {"
             def integer(x: int) -> int:
                 return x
             def real(x: float) -> float:
@@ -1033,8 +961,7 @@ fn numeric_annotations() {
             print(identity(1 + 2j))
             print(real(2) + 1)
             print(identity(2j) * 3)
-        "},
-        "True\n1\n1.5\n(1+2j)\n3\n6j\n",
+        "})
     );
 }
 
@@ -1043,9 +970,9 @@ fn numeric_annotations() {
 // parameter keeps an `int` argument's kind.
 #[test]
 fn int_parameters_stay_exact_until_a_bool_reaches_them() {
-    compare(
+    insta::assert_snapshot!(
         "exact_int_parameters",
-        indoc! {r#"
+        translation(indoc! {r#"
             def show(x: int) -> str:
                 return f"{x} {x + 1}"
 
@@ -1106,22 +1033,7 @@ fn int_parameters_stay_exact_until_a_bool_reaches_them() {
             for v in xs:
                 print(show(v))
             print(same(3), same(3.0), half(5), half(True))
-        "#},
-        indoc! {"
-            True 2 2 3
-            True
-            True
-            5
-            True
-            -1
-            True
-            0
-            42
-            False 1
-            True 2
-            2 3
-            3 3.0 2.5 0.5
-        "},
+        "#})
     );
 }
 
@@ -1130,9 +1042,9 @@ fn complex_numbers() {
     for expr in ["1j < 2", "1j % 2", "1j // 2"] {
         reject(&format!("print({expr})\n"), "unsupported-operator");
     }
-    compare(
+    insta::assert_snapshot!(
         "complex",
-        indoc! {"
+        translation(indoc! {"
             z = complex(3, 4)
             print(z.real)
             print(z.imag)
@@ -1145,23 +1057,21 @@ fn complex_numbers() {
             print(complex(-0.0, -0.0))
             print(complex(1e300, 1e-6))
             print(complex(1e999, 1e999 - 1e999))
-        "},
-        "3.0\n4.0\n(3-4j)\n5.0\n(11+2j)\n(-0.2+0.4j)\nTrue\n(-0-0j)\n(-0-0j)\n(1e+300+1e-06j)\n(inf+nanj)\n",
+        "})
     );
 }
 
 #[test]
 fn unicode_strings() {
-    compare(
+    insta::assert_snapshot!(
         "unicode",
-        indoc! {"
+        translation(indoc! {"
             s = 'aé🦀'
             print(len(s))
             print(s[1])
             print(s[-1])
             print(len('e\\u0301'))
-        "},
-        "3\né\n🦀\n2\n",
+        "})
     );
     reject("print(''[0])\n", "index-out-of-bounds");
     for args in [
@@ -1179,9 +1089,9 @@ fn unicode_strings() {
 
 #[test]
 fn fstrings() {
-    compare(
+    insta::assert_snapshot!(
         "fstring_fields",
-        indoc! {r#"
+        translation(indoc! {r#"
             def show(n: int, x: float, s: str) -> str:
                 return f"n={n} x={x} s={s!r} {s!a} {{braces}} {n=} {x = } {s=!s} {s=:}"
             def grow(items: list[int]) -> str:
@@ -1197,24 +1107,15 @@ fn fstrings() {
             print(f"plain" f" {1 + 2j} " "lit" f'{1000000000000000000000:}')
             print(f"{'nested ' + f'{3}{u!r}'}")
             print(f"")
-        "#},
-        indoc! {r#"
-            n=7 x=1e+16 s='café' 'caf\xe9' {braces} n=7 x = 1e+16 s=café s=café
-            n=-3 x=-0.0 s="it's" "it's" {braces} n=-3 x = -0.0 s=it's s=it's
-            [1]+[1, 1] [1, '\xe9', None] (True, 0.5)
-            {'k': 2.5} None None o=None é 'é' '\xe9' None True
-            plain (1+2j) lit1000000000000000000000
-            nested 3'é'
-
-        "#},
+        "#})
     );
 }
 
 #[test]
 fn fstring_format_specs() {
-    compare(
+    insta::assert_snapshot!(
         "fstring_specs",
-        indoc! {r#"
+        translation(indoc! {r#"
             def ints(n: int) -> str:
                 return f"{n:,}|{n:_}|{n:_x}|{n:#_b}|{n:#o}|{n:X}|{n:+08}|{n: }|{n:=+12,}|{n:*^9}|{n:e}|{n:.2%}|{n:n}|{n:d}"
             def floats(x: float) -> str:
@@ -1250,23 +1151,7 @@ fn fstring_format_specs() {
             print(cplx(1 + 2j), cplx(2.5j), cplx(-1e20 - 1e-5j))
             print(cplx(complex(-0.0, -0.0)), cplx(complex(inf, inf - inf)), cplx(1234567.5 + 0j))
             print(either(3), either(-1.5j), f"{2j:+}")
-        "#},
-        indoc! {r"
-            1,234,567|1_234_567|12_d687|0b1_0010_1101_0110_1000_0111|0o4553207|12D687|+1234567| 1234567|+  1,234,567|*1234567*|1.234567e+06|123456700.00%|1234567|1234567 -255|-255|-ff|-0b1111_1111|-0o377|-FF|-0000255|-255|-        255|**-255***|-2.550000e+02|-25500.00%|-255|-255 0|0|0|0b0|0o0|0|+0000000| 0|+          0|****0****|0.000000e+00|0.00%|0|0
-            12,345,678,901,234,567,890,123 29d_42b6_4e76_7142_44cb 1.235e+22 A 😀 12345678901234567890123
-            3.14| 3.142e+00|+3.1|314.159%|3.14159|3.14159|0003.14159|3.1|3.|3.14159|3.141590E+00|3.1      |3.14159 -0.00|-0.000e+00|-0.0|-0.000%|-0|-0|-0000000.0|0.0|-0.|-0.0|-0.000000E+00|-0.0     |-0 2.50| 2.500e+00|+2.5|250.000%|2.5|2.5|00000002.5|2.5|2.|2.5|2.500000E+00|2.5      |2.5 10000000000000000000000.00| 1.000e+22|+10,000,000,000,000,000,000,000.0|999999999999999983222784.000%|1e+22|1E+22|000001e+22|10000000000000000000000.0|10000000000000000000000.|1e+22|1.000000E+22|1e+22    |1e+22 -0.00|-1.000e-07|-0.0|-0.000%|-1e-07|-1E-07|-00001e-07|0.0|-0.|-1e-07|-1.000000E-07|-1e-07   |-1e-07
-            inf|       inf|+inf|inf%|inf|INF|0000000inf|inf|inf|inf|INF|inf      |inf nan|       nan|+nan|nan%|nan|NAN|0000000nan|nan|nan|nan|NAN|nan      |nan 123456789.00| 1.235e+08|+123,456,789.0|12345678900.000%|1.23457e+08|123456789|123456789.0|123456789.0|123456789.|123_456_789.0|1.234568E+08|1.2e+08  |1.23457e+08
-            **héllo**|hé|   hél|héllo|héllo| 'héllo'|   'h\x   | *********||      |     |====|      ''|    ''    |
-                1 1 1 1.0   True  True  |
-            0002.500 +2.5    7 0x7 7    |
-                       5
-                 7|   7   |3     |    3|      é|  'é'  |None  | None|   -0.5| -0.5  |0     |    0|
-              (1+2j)|  (1+2j)  |(1+|   2j|1.0+2.0j |(1+2j)  |
-            3.142 x            w=   12 p=  3  |
-                  (1+2j)|(+1+2j)|( 1+2j)|(1+2j)|1+2j|1.000000e+00+2.000000e+00j|*****1.00+2.00j*****|1+2j|1.0+2.0j|(1.+2.j)|(1+2j)|1+2j      |1.000000E+00+2.000000E+00j|(1+2j)|         2.5j|+2.5j| 2.5j|2.5j|0+2.5j|0.000000e+00+2.500000e+00j|*****0.00+2.50j*****|0+2.5j|0.0+2.5j|2.5j|2.5j|0+2j      |0.000000E+00+2.500000E+00j|2.5j| (-1e+20-1e-05j)|(-1e+20-1e-05j)|(-1e+20-1e-05j)|(-1e+20-1e-05j)|-1e+20-1e-05j|-1.000000e+20-1.000000e-05j|-100000000000000000000.00-0.00j|-1e+20-1e-05j|-100000000000000000000.0+0.0j|(-1.e+20-1.e-05j)|(-1e+20-1e-05j)|-100000000000000000000-0j|-1.000000E+20-1.000000E-05j|(-1e+20-1e-05j)|
-                 (-0-0j)|(-0-0j)|(-0-0j)|(-0-0j)|-0-0j|-0.000000e+00-0.000000e+00j|****-0.00-0.00j*****|-0-0j|0.0+0.0j|(-0.-0.j)|(-0-0j)|-0-0j     |-0.000000E+00-0.000000E+00j|(0+0j)|   (inf+nanj)|(+inf+nanj)|( inf+nanj)|(inf+nanj)|inf+nanj|inf+nanj|******inf+nanj******|inf+nanj|inf+nanj|(inf+nanj)|(inf+nanj)|inf+nanj  |INF+NANj|(inf+nanj)| (1234567.5+0j)|(+1234567.5+0j)|( 1234567.5+0j)|(1.23e+06+0j)|1.23457e+06+0j|1.234568e+06+0.000000e+00j|**1234567.50+0.00j**|1.23457e+06+0j|1234567.5+0.0j|(1234567.5+0.j)|(1,234,567.5+0j)|1234568+0j|1.234568E+06+0.000000E+00j|(1234567.5+0j)|
-                3     |3.00| (-0-1.5j) |-0.00-1.50j| +2j
-        "},
+        "#})
     );
 }
 
@@ -1274,22 +1159,15 @@ fn fstring_format_specs() {
 // spec, and later releases before them.
 #[test]
 fn fstring_conversion_order() {
-    compare_versions(
+    insta::assert_snapshot!(
         "fstring_conversion_order",
-        indoc! {r#"
+        translation(indoc! {r#"
             def grow(items: list[int]) -> str:
                 items.append(len(items))
                 return ""
             items = [1]
             print(f"{items!r:{grow(items)}}|{items!s:{grow(items)}>12}|")
-        "#},
-        &[
-            ("3.11", "[1, 1]|   [1, 1, 2]|\n"),
-            ("3.12", "[1, 1]|   [1, 1, 2]|\n"),
-            ("3.13", "[1]|      [1, 1]|\n"),
-            ("3.14", "[1]|      [1, 1]|\n"),
-            ("3.15", "[1]|      [1, 1]|\n"),
-        ],
+        "#})
     );
 }
 
@@ -1349,9 +1227,9 @@ fn fstring_format_errors() {
 
 #[test]
 fn scalar_builtin_shadowing() {
-    compare(
+    insta::assert_snapshot!(
         "scalar_shadowing",
-        indoc! {"
+        translation(indoc! {"
             def len(x: str) -> int:
                 return 7
             def complex(x: int) -> int:
@@ -1364,16 +1242,15 @@ fn scalar_builtin_shadowing() {
             print(complex(2))
             print(round(4))
             print(abs(4))
-        "},
-        "7\n2\n5\n3\n",
+        "})
     );
 }
 
 #[test]
 fn numeric_evaluation_order() {
-    compare(
+    insta::assert_snapshot!(
         "numeric_order",
-        indoc! {"
+        translation(indoc! {"
         def left() -> int:
             print(1)
             return 9223372036854775807
@@ -1383,8 +1260,7 @@ fn numeric_evaluation_order() {
         print(left() + right())
         print(left() / right())
         print(left() > right())
-    "},
-        "1\n2\n9223372036854775808\n1\n2\n9.223372036854776e+18\n1\n2\nTrue\n",
+    "})
     );
     let huge = format!("1{}", "0".repeat(400));
     let source =
@@ -1398,16 +1274,15 @@ fn numeric_evaluation_order() {
 
 #[test]
 fn bool_local_widens_to_number() {
-    compare(
+    insta::assert_snapshot!(
         "bool_widening",
-        indoc! {"
+        translation(indoc! {"
             x: int = True
             print(x)
             x = 2
             print(x + 1)
             print('PyInt Op Complex64')
-        "},
-        "True\n3\nPyInt Op Complex64\n",
+        "})
     );
 }
 
@@ -1425,19 +1300,7 @@ fn mixed_complex_arithmetic_follows_the_target_release() {
         print(1 / complex(inf, 0))
         print(complex(inf, inf) * complex(1, 0))
     "};
-    let before = "(inf+nanj)\n(-0+0j)\n(1+0j)\n(1+0j)\n(nan+nanj)\n0j\n(nan+nanj)\n";
-    let after = "(inf+0j)\n(-0-0j)\n(1-0j)\n(1-0j)\n(inf+infj)\n-0j\n(inf+infj)\n";
-    compare_versions(
-        "mixed_complex",
-        source,
-        &[
-            ("3.14", after),
-            ("3.11", before),
-            ("3.12", before),
-            ("3.13", before),
-            ("3.15", after),
-        ],
-    );
+    insta::assert_snapshot!("mixed_complex", translation(source));
     compare_error("print(1j / 0)\n", "ZeroDivisionError");
 }
 
@@ -1451,9 +1314,9 @@ fn rejects_unsupported_python_versions() {
 
 #[test]
 fn control_flow_and_print() {
-    compare(
+    insta::assert_snapshot!(
         "control_flow",
-        indoc! {"
+        translation(indoc! {"
             def first_even() -> int:
                 n = 0
                 while True:
@@ -1475,42 +1338,27 @@ fn control_flow_and_print() {
             report(first_even())
             print(1, 2.5, True, 'x', 1j, None)
             print()
-        "},
-        "0\n1\n3\n4\nn 2\n1 2.5 True x 1j None\n\n",
+        "})
     );
 }
 
 #[test]
 fn collection_fixtures() {
-    compare(
+    insta::assert_snapshot!(
         "bubble_sort",
-        include_str!("fixtures/bubble_sort.py"),
-        "[-3, 1, 2, 4, 5, 8, 9223372036854775808]\n",
+        translation(include_str!("fixtures/bubble_sort.py"))
     );
-    compare(
+    insta::assert_snapshot!(
         "word_count",
-        include_str!("fixtures/word_count.py"),
-        indoc! {"
-            the 3
-            quick 1
-            brown 1
-            fox 1
-            jumps 1
-            over 1
-            lazy 1
-            dog 1
-            end 1
-            {'the': 3, 'quick': 1, 'brown': 1, 'fox': 1, 'jumps': 1, 'over': 1, 'lazy': 1, 'dog': 1, 'end': 1}
-            9
-        "},
+        translation(include_str!("fixtures/word_count.py"))
     );
 }
 
 #[test]
 fn lists_alias_like_python() {
-    compare(
+    insta::assert_snapshot!(
         "list_aliasing",
-        indoc! {"
+        translation(indoc! {"
             def push(items: list[int], value: int) -> None:
                 items.append(value)
 
@@ -1526,29 +1374,17 @@ fn lists_alias_like_python() {
             print(flags, flags[0], flags[-1])
             print(xs == [1, 2, 3, 3], [1] == [1.0], (1, 'a') == (1, 'a'))
             print(3 in xs, 7 not in xs, 'b' in 'abc', [4] in grid)
-        "},
-        indoc! {"
-            [1, 2, 3, 3] [1, 2, 3, 3] [[1, 2, 3, 3], [4]]
-            [1, 2, 3, 3] [9]
-            [True, 2] True 2
-            True True True
-            True True True True
-        "},
+        "})
     );
-    compare(
+    insta::assert_snapshot!(
         "loop_rebinds_iterable",
-        indoc! {"
+        translation(indoc! {"
             xs = [1, 2]
             for x in xs:
                 xs = [9]
                 print(x)
             print(xs)
-        "},
-        indoc! {"
-            1
-            2
-            [9]
-        "},
+        "})
     );
 }
 
@@ -1556,9 +1392,9 @@ fn lists_alias_like_python() {
 // still change the list.
 #[test]
 fn list_loops_read_numbers_in_place() {
-    compare(
+    insta::assert_snapshot!(
         "list_number_loops",
-        indoc! {"
+        translation(indoc! {"
             xs: list[float] = [1, 2.5, True]
             for x in xs:
                 print(x)
@@ -1570,24 +1406,15 @@ fn list_loops_read_numbers_in_place() {
                 print(z)
             for w in [100000000000000000000, -1]:
                 print(w + 1)
-        "},
-        indoc! {"
-            1
-            2.5
-            True
-            1 4
-            2 3
-            100000000000000000001
-            0
-        "},
+        "})
     );
 }
 
 #[test]
 fn evaluation_order_with_mutation() {
-    compare(
+    insta::assert_snapshot!(
         "collection_evaluation_order",
-        indoc! {"
+        translation(indoc! {"
             def grow(items: list[int]) -> int:
                 items.append(0)
                 return len(items) - 1
@@ -1610,20 +1437,15 @@ fn evaluation_order_with_mutation() {
                 if len(xs) < 6:
                     xs.append(x)
             print(xs)
-        "},
-        indoc! {"
-            [3, 2, 3, 7]
-            {'a': 3} [[12], [3]] 1 [[12], [3]]
-            [3, 2, 3, 7, 3, 2]
-        "},
+        "})
     );
 }
 
 #[test]
 fn tuples_and_unpacking() {
-    compare(
+    insta::assert_snapshot!(
         "tuples",
-        indoc! {"
+        translation(indoc! {"
             def swap(p: tuple[int, str]) -> tuple[str, int]:
                 a, b = p
                 return (b, a)
@@ -1639,24 +1461,15 @@ fn tuples_and_unpacking() {
                 print(c + d)
             for e, f in ['ab', 'cd']:
                 print(e, f)
-        "},
-        indoc! {"
-            ('one', 1) one 1 2 (1,) ()
-            2 1
-            1 p
-            2 q
-            7
-            a b
-            c d
-        "},
+        "})
     );
 }
 
 #[test]
 fn dicts_and_split() {
-    compare(
+    insta::assert_snapshot!(
         "dicts",
-        indoc! {r"
+        translation(indoc! {r"
             d = {1: 'a', True: 'b', 1.0: 'c'}
             print(d)
             ages: dict[str, int] = {}
@@ -1671,19 +1484,7 @@ fn dicts_and_split() {
                 print(k)
             print(ages == {'y': 2, 'x': 1})
             print('a b\x1cc'.split(), 'a,b,,c'.split(','))
-        "},
-        indoc! {"
-            {1: 'c'}
-            True False 2 0
-            x
-            y
-            1
-            2
-            x
-            y
-            True
-            ['a', 'b', 'c'] ['a', 'b', '', 'c']
-        "},
+        "})
     );
 }
 
@@ -1722,9 +1523,9 @@ fn rejects_unsupported_collections() {
 #[test]
 fn item_reads_survive_stale_narrowing() {
     // ty keeps a narrowed item type after a call or an alias changes the item.
-    compare(
+    insta::assert_snapshot!(
         "stale_item_narrowing",
-        indoc! {"
+        translation(indoc! {"
             def f(items: list[int]) -> None:
                 items[0] = 5
 
@@ -1738,16 +1539,15 @@ fn item_reads_survive_stale_narrowing() {
             print(xs[1], not xs[1])
             if xs[0]:
                 print('truthy')
-        "},
-        "5\n7 False\ntruthy\n",
+        "})
     );
 }
 
 #[test]
 fn unreachable_code_is_skipped() {
-    compare(
+    insta::assert_snapshot!(
         "unreachable_code",
-        indoc! {"
+        translation(indoc! {"
             def first(x: int) -> int:
                 if x > 0:
                     return 1
@@ -1781,8 +1581,7 @@ fn unreachable_code_is_skipped() {
             if False:
                 print('dead', n + 'text')
             print(first(3), first(-3), n, second(-1), third(-1))
-        "},
-        "1 2 3 2 2\n",
+        "})
     );
 }
 
@@ -1790,9 +1589,9 @@ fn unreachable_code_is_skipped() {
 // module docstring before `Final` literals keeps them constants.
 #[test]
 fn docstrings_emit_nothing() {
-    compare(
+    insta::assert_snapshot!(
         "docstrings",
-        indoc! {r#"
+        translation(indoc! {r#"
             """Count things.
 
             >>> count(3)
@@ -1819,8 +1618,7 @@ fn docstrings_emit_nothing() {
             "a string statement" " implicitly concatenated"
             nothing()
             print(count(3))
-        "#},
-        "3\n",
+        "#})
     );
     reject(
         indoc! {r#"
@@ -1841,22 +1639,21 @@ fn docstrings_emit_nothing() {
 
 #[test]
 fn self_containing_list_prints_once() {
-    compare(
+    insta::assert_snapshot!(
         "self_containing_list",
-        indoc! {"
+        translation(indoc! {"
             items: list[object] = [1]
             items.append(items)
             print(items)
-        "},
-        "[1, [...]]\n",
+        "})
     );
 }
 
 #[test]
 fn nan_matches_only_itself_in_containers() {
-    compare(
+    insta::assert_snapshot!(
         "nan_identity",
-        indoc! {"
+        translation(indoc! {"
             def folded() -> float:
                 return 1e308 * 10 - 1e308 * 10
 
@@ -1880,18 +1677,7 @@ fn nan_matches_only_itself_in_containers() {
             print([u] == [u], [u] == [inf - inf], [w] == [w], [-w] == [u])
             c = complex(inf, inf) * 0j
             print([c] == [c], [c] == [c + 0j], c in [c], [-c] == [-c])
-        "},
-        indoc! {"
-            True False False True
-            True False True True False
-            a True True False
-            False True False
-            True False
-            True
-            True False
-            True False True False
-            True False True False
-        "},
+        "})
     );
 }
 
@@ -1914,9 +1700,9 @@ fn self_containing_comparison_raises_recursion_error() {
 // the recursion limit near depth 1000 on 3.11.
 #[test]
 fn deeply_nested_tuple_keys() {
-    compare(
+    insta::assert_snapshot!(
         "deep_tuple_keys",
-        indoc! {"
+        translation(indoc! {"
             def nest(depth: int, k: tuple[object, ...]) -> tuple[object, ...]:
                 for _ in range(depth):
                     k = (k,)
@@ -1930,16 +1716,15 @@ fn deeply_nested_tuple_keys() {
             print(nest(500, ()) in e, e[nest(500, ())], nest(499, ()) in e)
             f = {nest(500, ((1,), 2)): 3}
             print(nest(500, ((1,), 2)) in f, nest(500, ((1, 2),)) in f)
-        "},
-        "True 1 1\nTrue 2 False\nTrue False\n",
+        "})
     );
 }
 
 #[test]
 fn optional_reads_narrow_to_the_checked_type() {
-    compare(
+    insta::assert_snapshot!(
         "optional_narrowing",
-        indoc! {"
+        translation(indoc! {"
             from typing import Optional
 
 
@@ -1982,27 +1767,15 @@ fn optional_reads_narrow_to_the_checked_type() {
                 else:
                     n = n + 1
             print(n)
-        "},
-        indoc! {"
-            1 None None a
-            2
-            truthy 1
-            falsy 0 False True True
-            1 None True True
-            1 1
-            none None
-            True True
-            2
-            3
-        "},
+        "})
     );
 }
 
 #[test]
 fn unions_test_and_print_their_runtime_value() {
-    compare(
+    insta::assert_snapshot!(
         "union_values",
-        indoc! {"
+        translation(indoc! {"
             from typing import Union
 
 
@@ -2029,24 +1802,15 @@ fn unions_test_and_print_their_runtime_value() {
             y = '0'
             print(y == '0', repr(y), [y] == ['0'])
             print(isinstance(pick(True), str), isinstance(pick(False), str))
-        "},
-        indoc! {"
-            1 True False
-            a True False
-            int 4 str b int 2 yes None
-            True True None
-            False True True 0
-            True '0' True
-            True False
-        "},
+        "})
     );
 }
 
 #[test]
 fn calls_fill_in_literal_defaults() {
-    compare(
+    insta::assert_snapshot!(
         "literal_defaults",
-        indoc! {"
+        translation(indoc! {"
             def greet(name: str | None = None, times: int = 2, loud: bool = False) -> str:
                 if name is None:
                     name = 'world'
@@ -2061,19 +1825,15 @@ fn calls_fill_in_literal_defaults() {
 
             print(greet(), greet('ann'), greet('bo', 3), greet(None, 1, True))
             print(scale(), scale(2), scale(1, 1j))
-        "},
-        indoc! {"
-            world ann bo! world!
-            (-0-3j) 4j 1j
-        "},
+        "})
     );
 }
 
 #[test]
 fn unions_cross_function_boundaries() {
-    compare(
+    insta::assert_snapshot!(
         "union_boundaries",
-        indoc! {"
+        translation(indoc! {"
             def f(x: bool | None) -> bool | None:
                 return x
 
@@ -2094,19 +1854,15 @@ fn unions_cross_function_boundaries() {
             ys: list[int] | str = [1, 2]
             ys = 'ab'
             print('a' in ys)
-        "},
-        indoc! {"
-            True None False 1 None
-            True
-        "},
+        "})
     );
 }
 
 #[test]
 fn module_globals_are_module_state() {
-    compare(
+    insta::assert_snapshot!(
         "module_global",
-        indoc! {"
+        translation(indoc! {"
             LIMIT: int | None = None
             ITEMS: list[int] = []
 
@@ -2126,11 +1882,7 @@ fn module_globals_are_module_state() {
             add(limit())
             add(2)
             print(ITEMS)
-        "},
-        indoc! {"
-            -1
-            [5, 2]
-        "},
+        "})
     );
     // A function that reads a global before the module assigns it raises.
     compare_error(
@@ -2253,9 +2005,9 @@ const DIAMOND: [(&str, &str); 4] = [
 
 #[test]
 fn final_literals_are_constants() {
-    compare_program(
+    insta::assert_snapshot!(
         "final_constant",
-        [
+        translation([
             (
                 "input.py",
                 indoc! {"
@@ -2315,13 +2067,7 @@ fn final_literals_are_constants() {
                         return TAG + TAG
                 "},
             ),
-        ],
-        indoc! {"
-            12 -9223372036854775808 2.5 inf True é 1 99999999999999999999 7
-            5.0 0.5 é! 10 !!
-            6 after
-            True False s True
-        "},
+        ])
     );
     // A `Final` name bound after code that reads it stays module state.
     compare_error(
@@ -2342,24 +2088,14 @@ fn final_literals_are_constants() {
 
 #[test]
 fn modules_initialize_once_in_import_order() {
-    compare_program(
-        "diamond",
-        DIAMOND,
-        indoc! {"
-            config starts
-            config
-            left config
-            62
-            410
-        "},
-    );
+    insta::assert_snapshot!("diamond", translation(DIAMOND));
 }
 
 #[test]
 fn packages_resolve_relative_imports_and_reexports() {
-    compare_program(
+    insta::assert_snapshot!(
         "package",
-        [
+        translation([
             (
                 "input.py",
                 indoc! {"
@@ -2400,13 +2136,7 @@ fn packages_resolve_relative_imports_and_reexports() {
                         return a + b
                 "},
             ),
-        ],
-        indoc! {"
-            core pkg.core
-            pkg pkg
-            8 6 10
-            2
-        "},
+        ])
     );
 }
 
@@ -2414,9 +2144,9 @@ fn packages_resolve_relative_imports_and_reexports() {
 // alias or through the module, keeps its kind.
 #[test]
 fn imported_functions_take_bools_as_ints() {
-    compare_program(
+    insta::assert_snapshot!(
         "imported_bool_arguments",
-        [
+        translation([
             (
                 "input.py",
                 indoc! {"
@@ -2438,10 +2168,7 @@ fn imported_functions_take_bools_as_ints() {
                         return f"{n!r} {n * 2}"
                 "#},
             ),
-        ],
-        indoc! {"
-            True 2 False 0 4 8
-        "},
+        ])
     );
 }
 
@@ -2480,9 +2207,9 @@ fn module_reads_check_that_the_import_ran() {
                 return n * 2
         "},
     );
-    compare_program(
+    insta::assert_snapshot!(
         "late_import",
-        [
+        translation([
             (
                 "input.py",
                 indoc! {"
@@ -2502,8 +2229,7 @@ fn module_reads_check_that_the_import_ran() {
             ),
             ("early.py", "BASE = 100\n"),
             LATE,
-        ],
-        "100\n107\n",
+        ])
     );
     for (entry, name) in [
         ("def f() -> int:\n    return late.VALUE\n", "late"),
@@ -2553,9 +2279,9 @@ const HELPER: (&str, &str) = (
 // import that executes, and binds its names in the scope that runs it.
 #[test]
 fn imports_inside_blocks_and_functions() {
-    compare_program(
+    insta::assert_snapshot!(
         "block_imports",
-        [
+        translation([
             (
                 "input.py",
                 indoc! {r#"
@@ -2602,17 +2328,7 @@ fn imports_inside_blocks_and_functions() {
                         return n * 3 + helper.VALUE - 10
                 "},
             ),
-        ],
-        indoc! {"
-            start 0
-            helper runs
-            0 10
-            1 10
-            2 10
-            22 10 2
-            pkg runs
-            3 6
-        "},
+        ])
     );
     // A function reads a module that only a branch the program skips imports.
     compare_program_message(

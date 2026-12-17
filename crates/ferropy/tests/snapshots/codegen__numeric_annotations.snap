@@ -1,6 +1,6 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n            def integer(x: int) -> int:\n                return x\n            def real(x: float) -> float:\n                return x\n            def identity(z: complex) -> complex:\n                return z\n            print(identity(real(integer(True))))\n            print(identity(1))\n            print(identity(1.5))\n            print(identity(1 + 2j))\n            print(real(2) + 1)\n            print(identity(2j) * 3)\n        \"})"
 ---
 ```python
 def integer(x: int) -> int:
@@ -15,6 +15,15 @@ print(identity(1.5))
 print(identity(1 + 2j))
 print(real(2) + 1)
 print(identity(2j) * 3)
+```
+
+```output
+True
+1
+1.5
+(1+2j)
+3
+6j
 ```
 
 ```rust

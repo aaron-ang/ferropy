@@ -1,11 +1,15 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n            items: list[object] = [1]\n            items.append(items)\n            print(items)\n        \"})"
 ---
 ```python
 items: list[object] = [1]
 items.append(items)
 print(items)
+```
+
+```output
+[1, [...]]
 ```
 
 ```rust

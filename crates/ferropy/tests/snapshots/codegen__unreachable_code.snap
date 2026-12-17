@@ -1,6 +1,6 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n            def first(x: int) -> int:\n                if x > 0:\n                    return 1\n                else:\n                    return 2\n                after = 'text' + x\n                return after\n\n            def second(x: int) -> int:\n                if x > 0:\n                    return 1\n                elif True:\n                    return 2\n                else:\n                    return 3\n\n            def third(x: int) -> int:\n                if x > 0:\n                    y = 1\n                elif True:\n                    y = 2\n                else:\n                    return 0\n                return y\n\n            n = 0\n            while True:\n                n = n + 1\n                if n > 2:\n                    break\n            if False:\n                print('dead', n + 'text')\n            print(first(3), first(-3), n, second(-1), third(-1))\n        \"})"
 ---
 ```python
 def first(x: int) -> int:
@@ -36,6 +36,10 @@ while True:
 if False:
     print('dead', n + 'text')
 print(first(3), first(-3), n, second(-1), third(-1))
+```
+
+```output
+1 2 3 2 2
 ```
 
 ```rust

@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: translation
+expression: "translation(indoc!\n{r#\"\n            def grow(items: list[int]) -> str:\n                items.append(len(items))\n                return \"\"\n            items = [1]\n            print(f\"{items!r:{grow(items)}}|{items!s:{grow(items)}>12}|\")\n        \"#})"
 ---
 ```python
 def grow(items: list[int]) -> str:
@@ -8,6 +8,14 @@ def grow(items: list[int]) -> str:
     return ""
 items = [1]
 print(f"{items!r:{grow(items)}}|{items!s:{grow(items)}>12}|")
+```
+
+```output 3.11 3.12
+[1, 1]|   [1, 1, 2]|
+```
+
+```output 3.13 3.14 3.15
+[1]|      [1, 1]|
 ```
 
 ```rust

@@ -1,6 +1,6 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n            from typing import Optional\n\n\n            def find(xs: list[int], target: int) -> int | None:\n                for i in range(len(xs)):\n                    if xs[i] == target:\n                        return i\n                return None\n\n\n            def first(xs: list[str]) -> Optional[str]:\n                if len(xs) > 0:\n                    return xs[0]\n\n\n            r = find([4, 5, 6], 5)\n            print(r, find([1], 9), first([]), first(['a']))\n            if r is not None:\n                print(r + 1)\n            if r:\n                print('truthy', r)\n            z = find([0], 0)\n            if not z:\n                print('falsy', z, z is None, z == 0, z != None)\n            d = {'a': 1}\n            v = d.get('a')\n            print(v, d.get('b'), v == 1, d.get('b') is None)\n            items: list[int | None] = [1, None, True]\n            for item in items:\n                if item is not None:\n                    print(item, repr(item))\n                else:\n                    print('none', repr(item))\n            if items[0] is not None:\n                print(items[0] + 1)\n            n: int | None = None\n            while n is None or n < 3:\n                if n is None:\n                    n = 0\n                else:\n                    n = n + 1\n            print(n)\n        \"})"
 ---
 ```python
 from typing import Optional
@@ -45,6 +45,19 @@ while n is None or n < 3:
     else:
         n = n + 1
 print(n)
+```
+
+```output
+1 None None a
+2
+truthy 1
+falsy 0 False True True
+1 None True True
+1 1
+none None
+True True
+2
+3
 ```
 
 ```rust

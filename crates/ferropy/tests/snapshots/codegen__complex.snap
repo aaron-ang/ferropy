@@ -1,6 +1,6 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n            z = complex(3, 4)\n            print(z.real)\n            print(z.imag)\n            print(z.conjugate())\n            print(abs(z))\n            print((1 + 2j) * (3 - 4j))\n            print((1 + 2j) / (3 - 4j))\n            print(2j == complex(0, 2))\n            print(-0j)\n            print(complex(-0.0, -0.0))\n            print(complex(1e300, 1e-6))\n            print(complex(1e999, 1e999 - 1e999))\n        \"})"
 ---
 ```python
 z = complex(3, 4)
@@ -15,6 +15,20 @@ print(-0j)
 print(complex(-0.0, -0.0))
 print(complex(1e300, 1e-6))
 print(complex(1e999, 1e999 - 1e999))
+```
+
+```output
+3.0
+4.0
+(3-4j)
+5.0
+(11+2j)
+(-0.2+0.4j)
+True
+(-0-0j)
+(-0-0j)
+(1e+300+1e-06j)
+(inf+nanj)
 ```
 
 ```rust

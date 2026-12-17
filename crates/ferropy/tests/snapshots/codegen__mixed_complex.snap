@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: translation
+expression: translation(source)
 ---
 ```python
 def scale(z: complex, x: float) -> complex:
@@ -13,6 +13,26 @@ print(1.0 - 0j)
 print(complex(inf, inf) / 2.0)
 print(1 / complex(inf, 0))
 print(complex(inf, inf) * complex(1, 0))
+```
+
+```output 3.11 3.12 3.13
+(inf+nanj)
+(-0+0j)
+(1+0j)
+(1+0j)
+(nan+nanj)
+0j
+(nan+nanj)
+```
+
+```output 3.14 3.15
+(inf+0j)
+(-0-0j)
+(1-0j)
+(1-0j)
+(inf+infj)
+-0j
+(inf+infj)
 ```
 
 ```rust

@@ -1,6 +1,6 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n            def end() -> int:\n                print(9)\n                return 3\n            for i in range(end()):\n                print(i)\n        \"})"
 ---
 ```python
 def end() -> int:
@@ -8,6 +8,13 @@ def end() -> int:
     return 3
 for i in range(end()):
     print(i)
+```
+
+```output
+9
+0
+1
+2
 ```
 
 ```rust

@@ -1,6 +1,6 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n            xs: list[float] = [1, 2.5, True]\n            for x in xs:\n                print(x)\n            ys = [1, 2, 3, 4]\n            for y in ys:\n                print(y, ys.pop())\n            zs: list[int] = []\n            for z in zs:\n                print(z)\n            for w in [100000000000000000000, -1]:\n                print(w + 1)\n        \"})"
 ---
 ```python
 xs: list[float] = [1, 2.5, True]
@@ -14,6 +14,16 @@ for z in zs:
     print(z)
 for w in [100000000000000000000, -1]:
     print(w + 1)
+```
+
+```output
+1
+2.5
+True
+1 4
+2 3
+100000000000000000001
+0
 ```
 
 ```rust

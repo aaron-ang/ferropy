@@ -1,6 +1,6 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n            def noisy() -> bool:\n                print(42)\n                return True\n            print(True or noisy())\n            for i in range(2):\n                for j in range(1, 3):\n                    print(i * 10 + j)\n        \"})"
 ---
 ```python
 def noisy() -> bool:
@@ -10,6 +10,14 @@ print(True or noisy())
 for i in range(2):
     for j in range(1, 3):
         print(i * 10 + j)
+```
+
+```output
+True
+1
+2
+11
+12
 ```
 
 ```rust

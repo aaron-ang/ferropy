@@ -2,14 +2,14 @@
 
 use indoc::indoc;
 
-use super::{Program, compare_program, compare_program_message, execute_program, reject_program};
+use super::{Program, compare_program_message, execute_program, reject_program, translation};
 use crate::support::RELEASES;
 
 #[test]
 fn function_import_cycles_initialize_once() {
-    compare_program(
+    insta::assert_snapshot!(
         "function_import_cycle",
-        [
+        translation([
             ("input.py", "import a\nimport b\nprint(b.read(), a.X)\n"),
             (
                 "a.py",
@@ -30,18 +30,16 @@ fn function_import_cycles_initialize_once() {
                         return a.X
                 "},
             ),
-        ],
-        "42\n42 42\n",
+        ])
     );
     // The deferred edge may be the first one the loader sees.
-    compare_program(
+    insta::assert_snapshot!(
         "deferred_first_import",
-        [
+        translation([
             ("input.py", "import a\nprint(a.f())\n"),
             ("a.py", "def f() -> int:\n    import b\n    return b.X\n"),
             ("b.py", "import a\nX = 1\n"),
-        ],
-        "1\n",
+        ])
     );
 }
 

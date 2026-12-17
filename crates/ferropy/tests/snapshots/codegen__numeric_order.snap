@@ -1,6 +1,6 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n        def left() -> int:\n            print(1)\n            return 9223372036854775807\n        def right() -> int:\n            print(2)\n            return 1\n        print(left() + right())\n        print(left() / right())\n        print(left() > right())\n    \"})"
 ---
 ```python
 def left() -> int:
@@ -12,6 +12,18 @@ def right() -> int:
 print(left() + right())
 print(left() / right())
 print(left() > right())
+```
+
+```output
+1
+2
+9223372036854775808
+1
+2
+9.223372036854776e+18
+1
+2
+True
 ```
 
 ```rust

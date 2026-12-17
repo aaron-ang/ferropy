@@ -1,10 +1,15 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n            print(2 + 3 * 4 == 14)\n            print(not False)\n        \"})"
 ---
 ```python
 print(2 + 3 * 4 == 14)
 print(not False)
+```
+
+```output
+True
+True
 ```
 
 ```rust

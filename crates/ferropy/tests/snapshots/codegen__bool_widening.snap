@@ -1,6 +1,6 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n            x: int = True\n            print(x)\n            x = 2\n            print(x + 1)\n            print('PyInt Op Complex64')\n        \"})"
 ---
 ```python
 x: int = True
@@ -8,6 +8,12 @@ print(x)
 x = 2
 print(x + 1)
 print('PyInt Op Complex64')
+```
+
+```output
+True
+3
+PyInt Op Complex64
 ```
 
 ```rust
