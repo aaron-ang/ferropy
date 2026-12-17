@@ -197,19 +197,22 @@ fn eager_cycle_remains_rejected_when_first_seen_through_a_function() {
     ]), @"b.py:1:8: error[import-cycle] import cycle (`a` -> `b` -> `a`) is not supported");
 }
 
+// A module that `a.py` imports midway, which calls back into `a` and so
+// sees only the names `a` bound before the import.
+const CALLBACK: (&str, &str) = (
+    "b.py",
+    indoc! {"
+        def callback() -> int:
+            import a
+            return a.read()
+
+
+        print(callback())
+    "},
+);
+
 #[test]
 fn callback_sees_only_the_names_bound_so_far() {
-    let callback = (
-        "b.py",
-        indoc! {"
-            def callback() -> int:
-                import a
-                return a.read()
-
-
-            print(callback())
-        "},
-    );
     compare_program_message(
         [
             ("input.py", "import a\n"),
@@ -227,11 +230,15 @@ fn callback_sees_only_the_names_bound_so_far() {
                         return 1
                 "},
             ),
-            callback,
+            CALLBACK,
         ],
         "NameError: name 'later' is not defined",
     );
-    let files = [
+}
+
+#[test]
+fn callback_reads_a_module_imported_before_it() {
+    assert_translation!([
         ("input.py", "import a\n"),
         (
             "a.py",
@@ -244,13 +251,6 @@ fn callback_sees_only_the_names_bound_so_far() {
             "},
         ),
         ("first.py", "X = 7\n"),
-        callback,
-    ];
-    let files = Program::from(files);
-    for version in RELEASES {
-        let (_, python, native) = execute(&files, version);
-        assert!(python.status.success(), "{python:?}");
-        assert!(native.status.success(), "{native:?}");
-        assert_eq!(native.stdout, python.stdout);
-    }
+        CALLBACK,
+    ]);
 }
