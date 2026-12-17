@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use ruff_db::source;
 use ruff_python_ast::{
-    Expr, ExprAttribute, ExprCall, ExprContext, ExprName, ExprRef, Stmt,
+    Expr, ExprAttribute, ExprCall, ExprContext, ExprName, ExprRef, Stmt, StmtImportFrom,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
@@ -218,14 +218,17 @@ impl Finder<'_, '_> {
         }
     }
 
-    // Record the `*` imports in a top-level statement, and the bindings ty
-    // has no definition for: deletions, module attributes and `setattr`.
+    // Record the `*` imports in a top-level statement at any depth, and the
+    // bindings ty has no definition for: deletions, module attributes and `setattr`.
     fn statement(&mut self, index: usize, stmt: &Stmt) {
         let program = self.program;
         let unit = self.layout.statement(index, stmt);
-        if let Stmt::ImportFrom(import) = stmt
-            && import.names.iter().any(|alias| alias.name.as_str() == "*")
-        {
+        let model = &program.modules[index].model;
+        let db: &dyn ty_python_core::Db = model.db();
+        let semantic = ty_python_core::semantic_index(db, model.program_file());
+        let mut stores = Stores::default();
+        stores.visit_stmt(stmt);
+        for import in stores.stars {
             if let Some(source) = program.source_index(index, import) {
                 self.stars.push((index, source));
             } else {
@@ -233,11 +236,6 @@ impl Finder<'_, '_> {
                 self.owners.add_star(index, star);
             }
         }
-        let model = &program.modules[index].model;
-        let db: &dyn ty_python_core::Db = model.db();
-        let semantic = ty_python_core::semantic_index(db, model.program_file());
-        let mut stores = Stores::default();
-        stores.visit_stmt(stmt);
         for name in stores.deleted {
             let scope = semantic
                 .try_expression_scope_id(&ExprRef::Name(name))
@@ -306,16 +304,27 @@ fn binds_global(semantic: &SemanticIndex, scope: FileScopeId, name: &str) -> boo
             .is_some_and(Symbol::is_global)
 }
 
-// The names a statement deletes, the attributes it stores or deletes, and
-// the calls that may be to `setattr` or `delattr`, at any depth.
+// The `*` imports in a statement, the names it deletes, the attributes it
+// stores or deletes, and the calls that may be to `setattr` or `delattr`, at
+// any depth. Python allows `*` imports only at module level.
 #[derive(Default)]
 struct Stores<'a> {
+    stars: Vec<&'a StmtImportFrom>,
     deleted: Vec<&'a ExprName>,
     attributes: Vec<(&'a Expr, &'a ExprAttribute)>,
     calls: Vec<&'a ExprCall>,
 }
 
 impl<'a> Visitor<'a> for Stores<'a> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        if let Stmt::ImportFrom(import) = stmt
+            && import.names.iter().any(|alias| alias.name.as_str() == "*")
+        {
+            self.stars.push(import);
+        }
+        visitor::walk_stmt(self, stmt);
+    }
+
     fn visit_expr(&mut self, expr: &'a Expr) {
         match expr {
             Expr::Name(name) if name.ctx == ExprContext::Del => self.deleted.push(name),

@@ -637,3 +637,23 @@ fn setattr_is_the_builtin_ty_resolves() {
         ]
     );
 }
+
+#[test]
+fn nested_star_imports_may_bind_any_name() {
+    let source = indoc! {"
+        if True:
+            from math import *
+        print(0)
+
+
+        def show() -> None:
+            print(1)
+    "};
+    assert_eq!(
+        single(source, &[("print(0)", 8)]),
+        [
+            "input.py:3:1: the top level of `__main__` needs the interpreter: the emitter failed on a statement in it",
+            "input.py:6:5: `show` needs the interpreter: it calls `print`, which `from math import *` may bind",
+        ]
+    );
+}
