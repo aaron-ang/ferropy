@@ -1,0 +1,34 @@
+from typing import Final
+
+from state import attempts
+
+SCALE: Final = 3
+counts: dict[str, int] = {}
+print("loading", __name__)
+attempts.append(0)
+print(SCALE // (len(attempts) - 1))
+
+
+def tally(word: str) -> int:
+    counts[word] = counts.get(word, 0) + 1
+    return counts[word] * SCALE
+
+
+def type(x: int, step: int = 1) -> int:
+    return x + step
+
+
+def gen(_: int, __: int) -> int:
+    return _ - __
+
+
+def describe(x: int) -> str:
+    return f"{x!r} {x + 1}"
+
+
+def _hidden() -> int:
+    return 0
+
+
+if __name__ == "__main__":
+    print("main block")

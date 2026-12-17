@@ -1,0 +1,41 @@
+use libt::rt;
+
+fn main() {
+    rt::println!("start");
+    if let Err(error) = libt::__import__() {
+        rt::println!("{error}");
+    }
+    let int = |n: i64| rt::PyNumber::from(rt::PyInt::from(n));
+    let first = libt::tally("x".into()).unwrap();
+    let second = libt::tally("x".into()).unwrap();
+    let next = libt::r#type(int(41), int(1)).unwrap();
+    let difference = libt::r#gen(int(5), int(2)).unwrap();
+    rt::println!(
+        "{} {} {} {}",
+        first.to_str().unwrap(),
+        second.to_str().unwrap(),
+        next.to_str().unwrap(),
+        difference.to_str().unwrap()
+    );
+    // A `bool` argument reaches the copy that keeps its kind.
+    let truth = || rt::PyNumber::from(true);
+    rt::println!(
+        "{} {} {}",
+        libt::describe(truth()).unwrap(),
+        libt::describe(int(7)).unwrap(),
+        libt::r#type(truth(), truth()).unwrap().to_str().unwrap()
+    );
+    // So do a `float`, and a `bool` beside an exact `int`.
+    rt::println!(
+        "{} {} {}",
+        libt::describe(rt::PyNumber::from(2.5)).unwrap(),
+        libt::r#type(truth(), int(5)).unwrap().to_str().unwrap(),
+        libt::r#type(int(4), truth()).unwrap().to_str().unwrap()
+    );
+    // Module state belongs to the thread that called first.
+    let error = std::thread::spawn(|| libt::tally("y".into()).map(drop))
+        .join()
+        .unwrap()
+        .unwrap_err();
+    assert!(error.to_string().starts_with("RuntimeError: "), "{error}");
+}
