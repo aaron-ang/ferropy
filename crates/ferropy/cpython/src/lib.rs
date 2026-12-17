@@ -5,14 +5,17 @@
 //! are `PyErr`s in a `PyResult`, and every call takes the GIL token. It adds
 //! only what `PyO3` lacks: ints and floats with native fast arms, cached global
 //! lookups, `raise` and `except` as `CPython` runs them, the object layouts the
-//! fast arms read, and boxing of runtime values. It also stops the process when
-//! native code panics. Raw `pyo3::ffi` calls, layout reads and the
-//! dict-watcher cache stay inside this crate, never in generated code.
+//! fast arms read, and boxing of runtime values. It also imports modules whose top
+//! level runs natively and stops the process when native code panics. Raw
+//! `pyo3::ffi` calls, layout reads and the dict-watcher cache stay inside this
+//! crate, never in generated code.
 
 mod boxing;
 #[cfg(Py_3_12)]
 mod capi;
+mod define;
 pub mod errors;
+pub mod finder;
 mod float;
 mod globals;
 mod guard;
@@ -21,6 +24,7 @@ mod layout;
 mod number;
 
 pub use boxing::int as box_int;
+pub use define::define;
 pub use float::Float;
 pub use globals::{Global, builtins};
 pub use guard::guard;
