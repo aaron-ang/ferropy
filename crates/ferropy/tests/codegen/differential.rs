@@ -175,6 +175,15 @@ pub fn translation(program: impl Into<Program>) -> String {
     translation
 }
 
+// Snapshot the translation of `program`, named after the calling test.
+macro_rules! assert_translation {
+    ($program:expr) => {{
+        let translation = $crate::differential::translation($program);
+        insta::assert_snapshot!(translation);
+    }};
+}
+pub(crate) use assert_translation;
+
 // The concise errors that `check` and `build` both report for a program the
 // strict gate rejects, without the fallback notes, which
 // tests/diagnostics.rs covers.

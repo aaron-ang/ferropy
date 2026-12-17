@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation(include_str!(\"fixtures/word_count.py\"))"
+expression: translation
 ---
 ```python
 def word_count(text: str) -> dict[str, int]:

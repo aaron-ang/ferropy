@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation(indoc!\n{\"\n            def end() -> int:\n                print(9)\n                return 3\n            for i in range(end()):\n                print(i)\n        \"})"
+expression: translation
 ---
 ```python
 def end() -> int:

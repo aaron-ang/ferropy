@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation([(\"input.py\", indoc!\n{\"\n                    import pkg.core\n                    from pkg import twice\n\n                    print(twice(4), pkg.twice(3), pkg.core.twice(5))\n                    print(pkg.core.STEP)\n                \"},),\n(\"pkg/__init__.py\", indoc!\n{r#\"\n                    from __future__ import annotations\n\n                    from .core import twice\n\n                    print(\"pkg\", __name__)\n                \"#},),\n(\"pkg/core.py\", indoc!\n{r#\"\n                    from . import helpers\n\n                    STEP = helpers.add(1, 1)\n                    print(\"core\", __name__)\n\n\n                    def twice(n: int) -> int:\n                        return helpers.add(n, n)\n                \"#},),\n(\"pkg/helpers.py\", indoc!\n{\"\n                    def add(a: int, b: int) -> int:\n                        return a + b\n                \"},),])"
+expression: translation
 ---
 ```python
 # input.py

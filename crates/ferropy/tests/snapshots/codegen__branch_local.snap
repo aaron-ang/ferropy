@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation(indoc!\n{\"\n            def pick(b: bool) -> str:\n                if b:\n                    return 'a'\n                else:\n                    x = 'b'\n                return x\n            print(pick(False))\n        \"})"
+expression: translation
 ---
 ```python
 def pick(b: bool) -> str:

@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation(indoc!\n{\"\n            print(2 + 3 * 4 == 14)\n            print(not False)\n        \"})"
+expression: translation
 ---
 ```python
 print(2 + 3 * 4 == 14)

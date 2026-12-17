@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation(indoc!\n{\"\n            def inc(n: int) -> int:\n                return n + 1\n            x = 9223372036854775807\n            x += 1\n            print(x)\n            print(-(-9223372036854775808))\n            print(inc(x) * 2 - 1)\n            print(0x1_0000_0000_0000_0000)\n            print(18446744073709551617 > 18446744073709551616.0)\n            for i in range(x, x + 2):\n                print(i)\n            x = inc(x)\n            x += inc(x)\n            print(x)\n        \"})"
+expression: translation
 ---
 ```python
 def inc(n: int) -> int:

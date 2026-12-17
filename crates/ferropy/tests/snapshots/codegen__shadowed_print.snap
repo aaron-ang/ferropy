@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation(indoc!\n{\"\n            def print(x: int) -> int:\n                return x\n            print(1)\n        \"})"
+expression: translation
 ---
 ```python
 def print(x: int) -> int:

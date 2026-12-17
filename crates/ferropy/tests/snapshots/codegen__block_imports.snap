@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation([(\"input.py\", indoc!\n{r#\"\n                    def local(n: int) -> int:\n                        import helper\n                        from helper import VALUE, double\n                        return helper.double(n) + double(VALUE)\n\n\n                    def later() -> int:\n                        return helper.VALUE\n\n\n                    def maybe(flag: bool) -> int:\n                        if flag:\n                            from helper import double as twice\n                            return twice(1)\n                        return 0\n\n\n                    def tool() -> int:\n                        from pkg.tools import triple\n                        return triple(2)\n\n\n                    print(\"start\", maybe(False))\n                    for i in range(3):\n                        import helper\n                        print(i, helper.VALUE)\n                    print(local(1), later(), maybe(True))\n\n                    if __name__ == \"__main__\":\n                        import pkg.tools\n                        print(pkg.tools.triple(1), tool())\n                \"#},),\nHELPER, (\"pkg/__init__.py\", \"print('pkg runs')\\n\"),\n(\"pkg/tools.py\", indoc!\n{\"\n                    def triple(n: int) -> int:\n                        import helper\n                        return n * 3 + helper.VALUE - 10\n                \"},),])"
+expression: translation
 ---
 ```python
 # input.py

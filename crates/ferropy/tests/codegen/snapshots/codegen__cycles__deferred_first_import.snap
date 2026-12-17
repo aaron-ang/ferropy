@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen/cycles.rs
-expression: "translation([(\"input.py\", \"import a\\nprint(a.f())\\n\"),\n(\"a.py\", \"def f() -> int:\\n    import b\\n    return b.X\\n\"),\n(\"b.py\", \"import a\\nX = 1\\n\"),])"
+expression: translation
 ---
 ```python
 # input.py

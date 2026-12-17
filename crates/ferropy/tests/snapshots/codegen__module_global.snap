@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation(indoc!\n{\"\n            LIMIT: int | None = None\n            ITEMS: list[int] = []\n\n\n            def limit() -> int:\n                if LIMIT is None:\n                    return -1\n                return LIMIT\n\n\n            def add(n: int) -> None:\n                ITEMS.append(n)\n\n\n            print(limit())\n            LIMIT = 5\n            add(limit())\n            add(2)\n            print(ITEMS)\n        \"})"
+expression: translation
 ---
 ```python
 LIMIT: int | None = None

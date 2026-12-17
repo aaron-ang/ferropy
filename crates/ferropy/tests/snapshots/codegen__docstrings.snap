@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation(indoc!\n{r#\"\n            \"\"\"Count things.\n\n            >>> count(3)\n            3\n            \"\"\"\n            from typing import Final\n\n            STEP: Final = 1\n\n\n            def count(n: int) -> int:\n                \"\"\"Return `n`, one step at a time.\"\"\"\n                total = 0\n                for _ in range(n):\n                    \"a string statement in a loop\"\n                    total += STEP\n                return total\n\n\n            def nothing() -> None:\n                '''Only a docstring.'''\n\n\n            \"a string statement\" \" implicitly concatenated\"\n            nothing()\n            print(count(3))\n        \"#})"
+expression: translation
 ---
 ```python
 """Count things.

@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation(indoc!\n{\"\n            def integer(x: int) -> int:\n                return x\n            def real(x: float) -> float:\n                return x\n            def identity(z: complex) -> complex:\n                return z\n            print(identity(real(integer(True))))\n            print(identity(1))\n            print(identity(1.5))\n            print(identity(1 + 2j))\n            print(real(2) + 1)\n            print(identity(2j) * 3)\n        \"})"
+expression: translation
 ---
 ```python
 def integer(x: int) -> int:

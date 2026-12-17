@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation(indoc!\n{\"\n            def f(items: list[int]) -> None:\n                items[0] = 5\n\n            xs: list[int] = [1, 2]\n            xs[0] = True\n            f(xs)\n            print(xs[0])\n            ys = xs\n            xs[1] = True\n            ys[1] = 7\n            print(xs[1], not xs[1])\n            if xs[0]:\n                print('truthy')\n        \"})"
+expression: translation
 ---
 ```python
 def f(items: list[int]) -> None:

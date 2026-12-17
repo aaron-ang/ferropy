@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation(indoc!\n{\"\n            def half(x: float) -> float:\n                return x / 2\n            print(half(5))\n            print(3 / 2)\n        \"})"
+expression: translation
 ---
 ```python
 def half(x: float) -> float:

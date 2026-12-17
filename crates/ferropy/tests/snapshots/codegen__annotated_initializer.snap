@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation(indoc!\n{\"\n            x: float = 3\n            print(x)\n            print(-x + 1)\n        \"})"
+expression: translation
 ---
 ```python
 x: float = 3

@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: "translation(indoc!\n{\"\n            for i in range(9223372036854775806, 9223372036854775809):\n                print(i)\n            for i in range(-9223372036854775808, -9223372036854775811, -2):\n                print(i)\n        \"})"
+expression: translation
 ---
 ```python
 for i in range(9223372036854775806, 9223372036854775809):
