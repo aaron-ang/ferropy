@@ -1,15 +1,18 @@
 //! Download, verify and unpack the `CPython` builds that the embedded
 //! interpreter links, from python-build-standalone.
 //!
-//! A build is cached under `<cache>/ferropy/python/<name>/`. Placing the
-//! archive at `<cache>/ferropy/python/<name>.tar.zst` builds offline.
+//! A build is cached under `python/<name>/` in `FERROPY_CACHE_DIR`, or in
+//! `ferropy` in the user's cache directory. Placing the archive at
+//! `python/<name>.tar.zst` there builds offline.
 
 mod platform;
 
 use std::{
+    env,
+    ffi::OsString,
     fs::{self, File},
     io::{self, BufReader, Read as _},
-    path::{Path, PathBuf},
+    path::{self, Path, PathBuf},
     time::Duration,
 };
 
@@ -40,7 +43,7 @@ pub(super) struct Python {
 pub(super) fn fetch(version: PythonVersion) -> Result<Python> {
     let distribution = platform::find(version)?;
     let name = distribution.name();
-    let cache = cache_dir()?;
+    let cache = cache_dir(env::var_os("FERROPY_CACHE_DIR"))?;
     let dir = cache.join(&name);
     let python = Python {
         dir: dir.join("python"),
@@ -69,10 +72,17 @@ pub(super) fn fetch(version: PythonVersion) -> Result<Python> {
     Ok(python)
 }
 
-fn cache_dir() -> Result<PathBuf> {
-    let strategy = etcetera::choose_base_strategy()
-        .map_err(|error| anyhow!("cannot find the cache directory: {error}"))?;
-    Ok(strategy.cache_dir().join("ferropy").join("python"))
+// `variable` is `FERROPY_CACHE_DIR`, which replaces `ferropy` in the user's
+// cache directory, as it does for the binaries' `run` directory.
+fn cache_dir(variable: Option<OsString>) -> Result<PathBuf> {
+    let root = match variable.filter(|dir| !dir.is_empty()) {
+        Some(dir) => path::absolute(dir).context("cannot resolve FERROPY_CACHE_DIR")?,
+        None => etcetera::choose_base_strategy()
+            .map_err(|error| anyhow!("cannot find the cache directory: {error}"))?
+            .cache_dir()
+            .join("ferropy"),
+    };
+    Ok(root.join("python"))
 }
 
 // Retry, as CI runners now and then fail to resolve GitHub's name.
@@ -156,9 +166,9 @@ fn unpack(archive: &Path, dir: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{env, ffi::OsString, fs};
 
-    use super::verify;
+    use super::{cache_dir, verify};
 
     #[test]
     fn deletes_an_archive_with_another_hash() {
@@ -168,5 +178,21 @@ mod tests {
         let error = verify(&archive, "0").unwrap_err().to_string();
         assert!(error.ends_with("; it was deleted"), "{error}");
         assert!(!archive.exists());
+    }
+
+    #[test]
+    fn caches_builds_in_ferropy_cache_dir() {
+        let cache = cache_dir(Some(OsString::from("cache"))).unwrap();
+        assert_eq!(
+            cache,
+            env::current_dir().unwrap().join("cache").join("python")
+        );
+    }
+
+    #[test]
+    fn caches_builds_in_the_user_cache_without_ferropy_cache_dir() {
+        let unset = cache_dir(None).unwrap();
+        assert!(unset.ends_with("ferropy/python"), "{}", unset.display());
+        assert_eq!(cache_dir(Some(OsString::new())).unwrap(), unset);
     }
 }

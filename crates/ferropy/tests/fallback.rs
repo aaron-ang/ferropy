@@ -1115,6 +1115,7 @@ fn rebuilds_a_running_binary(python: &str) {
     build(&dir, waits, python);
     let mut running = support::ferropy(&dir)
         .args(["run", "--fallback", "--python-version", python, "waits.py"])
+        .env("FERROPY_CACHE_DIR", support::cache())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
