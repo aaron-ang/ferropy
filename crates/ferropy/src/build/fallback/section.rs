@@ -6,7 +6,6 @@
 //! binary signable.
 
 use std::{
-    fmt::Write as _,
     io,
     sync::{Mutex, PoisonError},
 };
@@ -27,13 +26,7 @@ static MACHO: Mutex<()> = Mutex::new(());
 /// unpacks it into. A Mach-O binary is signed ad hoc again, as Apple silicon
 /// runs only signed code.
 pub(super) fn write(host: &[u8], archive: &[u8], output: &mut impl io::Write) -> Result<()> {
-    let mut data = Sha256::digest(archive)
-        .iter()
-        .fold(String::new(), |mut hex, byte| {
-            let _ = write!(hex, "{byte:02x}");
-            hex
-        })
-        .into_bytes();
+    let mut data = hex::encode(Sha256::digest(archive)).into_bytes();
     data.extend_from_slice(archive);
     if utils::is_elf(host) {
         check_note(data.len())?;
