@@ -2,7 +2,7 @@ mod support;
 
 use std::fs;
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 
 use support::Program;
 
@@ -59,7 +59,10 @@ fn inline_script_metadata_comes_first() {
         # ///
         print(1.5 * 2)
     "#};
-    let pyproject = "[tool.ty.environment]\npython-version = \"3.14\"\n";
+    let pyproject = indoc! {r#"
+        [tool.ty.environment]
+        python-version = "3.14"
+    "#};
     assert_eq!(
         target(
             &[("main.py", script), ("pyproject.toml", pyproject)],
@@ -93,10 +96,19 @@ fn ty_settings_precede_requires_python() {
 fn ty_toml_replaces_pyproject_settings() {
     let files = [
         ("main.py", PROGRAM),
-        ("ty.toml", "[environment]\npython-version = \"3.15\"\n"),
+        (
+            "ty.toml",
+            indoc! {r#"
+                [environment]
+                python-version = "3.15"
+            "#},
+        ),
         (
             "pyproject.toml",
-            "[tool.ty.environment]\npython-version = \"3.12\"\n",
+            indoc! {r#"
+                [tool.ty.environment]
+                python-version = "3.12"
+            "#},
         ),
     ];
     assert_eq!(target(&files, "main.py", &[]), Ok("V3_15".into()));
@@ -108,7 +120,10 @@ fn requires_python_lower_bound_from_an_ancestor() {
         ("src/app/main.py", PROGRAM),
         (
             "pyproject.toml",
-            "[project]\nrequires-python = \">=3.11.2, <4\"\n",
+            indoc! {r#"
+                [project]
+                requires-python = ">=3.11.2, <4"
+            "#},
         ),
     ];
     assert_eq!(target(&files, "src/app/main.py", &[]), Ok("V3_11".into()));
@@ -118,11 +133,20 @@ fn requires_python_lower_bound_from_an_ancestor() {
 fn project_virtual_environment() {
     let files = [
         ("main.py", PROGRAM),
-        ("pyproject.toml", "[project]\nname = \"demo\"\n"),
+        (
+            "pyproject.toml",
+            indoc! {r#"
+                [project]
+                name = "demo"
+            "#},
+        ),
         ("python/bin/.keep", ""),
         (
             ".venv/pyvenv.cfg",
-            "home = {root}/python/bin\nversion_info = 3.13.1\n",
+            indoc! {"
+                home = {root}/python/bin
+                version_info = 3.13.1
+            "},
         ),
     ];
     assert_eq!(target(&files, "main.py", &[]), Ok("V3_13".into()));
@@ -134,7 +158,10 @@ fn flag_overrides_project_settings() {
         ("main.py", PROGRAM),
         (
             "pyproject.toml",
-            "[tool.ty.environment]\npython-version = \"3.14\"\n",
+            indoc! {r#"
+                [tool.ty.environment]
+                python-version = "3.14"
+            "#},
         ),
     ];
     assert_eq!(
@@ -146,7 +173,10 @@ fn flag_overrides_project_settings() {
 #[test]
 fn rejects_unsupported_or_unbounded_requirements() {
     for (requirement, reason) in [(">=3.9", "--python-version"), ("<3.14", "no lower bound")] {
-        let pyproject = format!("[project]\nrequires-python = \"{requirement}\"\n");
+        let pyproject = formatdoc! {r#"
+            [project]
+            requires-python = "{requirement}"
+        "#};
         let error = target(
             &[("main.py", PROGRAM), ("pyproject.toml", &pyproject)],
             "main.py",
@@ -166,7 +196,10 @@ fn type_inspection_accepts_any_release_ty_does() {
     fs::write(dir.path().join("main.py"), PROGRAM).unwrap();
     fs::write(
         dir.path().join("pyproject.toml"),
-        "[project]\nrequires-python = \">=3.9\"\n",
+        indoc! {r#"
+            [project]
+            requires-python = ">=3.9"
+        "#},
     )
     .unwrap();
     let output = support::ferropy(dir.path())

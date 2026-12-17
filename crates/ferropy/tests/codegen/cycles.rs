@@ -1,6 +1,6 @@
 //! Compare circular imports that pass through function bodies with `CPython`.
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 
 use super::differential::{compare_program_message, execute_program, rejected, translation};
 use crate::support::{Program, RELEASES};
@@ -8,7 +8,14 @@ use crate::support::{Program, RELEASES};
 #[test]
 fn function_import_cycle() {
     insta::assert_snapshot!(translation([
-        ("input.py", "import a\nimport b\nprint(b.read(), a.X)\n"),
+        (
+            "input.py",
+            indoc! {"
+                import a
+                import b
+                print(b.read(), a.X)
+            "}
+        ),
         (
             "a.py",
             indoc! {"
@@ -35,9 +42,28 @@ fn function_import_cycle() {
 fn deferred_first_import() {
     // The deferred edge may be the first one the loader sees.
     insta::assert_snapshot!(translation([
-        ("input.py", "import a\nprint(a.f())\n"),
-        ("a.py", "def f() -> int:\n    import b\n    return b.X\n"),
-        ("b.py", "import a\nX = 1\n"),
+        (
+            "input.py",
+            indoc! {"
+                import a
+                print(a.f())
+            "}
+        ),
+        (
+            "a.py",
+            indoc! {"
+                def f() -> int:
+                    import b
+                    return b.X
+            "}
+        ),
+        (
+            "b.py",
+            indoc! {"
+                import a
+                X = 1
+            "}
+        ),
     ]));
 }
 
@@ -49,7 +75,12 @@ fn function_import_cycles_check_partial_names() {
         "import a\n    return a.late()",
         "from a import late\n    return late()",
     ] {
-        let b = format!("def read() -> int:\n    {read}\n\nprint(read())\n");
+        let b = formatdoc! {"
+            def read() -> int:
+                {read}
+
+            print(read())
+        "};
         let files = [
             ("input.py", "import a\n"),
             (
@@ -90,7 +121,12 @@ fn reentrant_reads_check_leading_imports() {
             ),
             (
                 "b.py",
-                "def f() -> int:\n    import a\n    return a.read()\nprint(f())\n",
+                indoc! {"
+                    def f() -> int:
+                        import a
+                        return a.read()
+                    print(f())
+                "},
             ),
             ("later.py", "X = 2\n"),
         ],
@@ -105,11 +141,21 @@ fn function_import_cycles_in_packages() {
         "from pkg.a import X\n    return X",
         "import pkg.a\n    return pkg.a.X",
     ] {
-        let b = format!("def read() -> int:\n    {read}\nprint(read())\n");
+        let b = formatdoc! {"
+            def read() -> int:
+                {read}
+            print(read())
+        "};
         compare_partial_error([
             ("input.py", "import pkg.a\n"),
             ("pkg/__init__.py", ""),
-            ("pkg/a.py", "import b\nX = 1\n"),
+            (
+                "pkg/a.py",
+                indoc! {"
+                    import b
+                    X = 1
+                "},
+            ),
             ("b.py", b.as_str()),
         ]);
     }
@@ -140,7 +186,12 @@ fn eager_cycle_remains_rejected_when_first_seen_through_a_function() {
         ("input.py", "import a\n"),
         (
             "a.py",
-            "def f() -> int:\n    import b\n    return 1\nimport b\n",
+            indoc! {"
+                def f() -> int:
+                    import b
+                    return 1
+                import b
+            "},
         ),
         ("b.py", "import a\n"),
     ]), @"b.py:1:8: error[import-cycle] import cycle (`a` -> `b` -> `a`) is not supported");

@@ -210,14 +210,26 @@ fn combines_ty_and_mapping_errors() {
 fn unicode_columns_and_multiline_expressions() {
     let errors = report("é = 1; print(missing)\n");
     insta::assert_snapshot!(errors, @"input.py:1:14: error[unresolved-reference] Name `missing` used when not defined");
-    let errors = report("x = frozenset(\n [1, 2]\n)\n");
+    let errors = report(indoc! {"
+        x = frozenset(
+         [1, 2]
+        )
+    "});
     insta::assert_snapshot!(errors, @r"input.py:1:5: error[unsupported-type] `frozenset(\n [1, 2]\n)` has type frozenset[int]");
 }
 
 #[test]
 fn syntax_errors_skip_type_inference() {
     // Nor do the fallback notes show: parser recovery invents statements.
-    let errors = concise([("input.py", "def f(x):\n    return x\ny = )\nz = )\n")]);
+    let errors = concise([(
+        "input.py",
+        indoc! {"
+            def f(x):
+                return x
+            y = )
+            z = )
+        "},
+    )]);
     insta::assert_snapshot!(errors, @"
     input.py:3:5: error[invalid-syntax] Expected an expression
     input.py:3:6: error[invalid-syntax] Expected a statement
@@ -327,18 +339,32 @@ fn union_operands_need_narrowing() {
 #[test]
 fn cascades_report_their_cause_once() {
     // An unsupported annotation covers reads of its target.
-    insta::assert_snapshot!(report("from typing import Any\nx: Any = 1\nprint(x)\n"), @"input.py:2:4: error[dynamic-type] `Any` has type Any");
+    insta::assert_snapshot!(report(indoc! {"
+        from typing import Any
+        x: Any = 1
+        print(x)
+    "}), @"input.py:2:4: error[dynamic-type] `Any` has type Any");
     // One report covers an attribute chain.
-    insta::assert_snapshot!(report("import os.path\nprint(os.path.sep)\n"), @"
+    insta::assert_snapshot!(report(indoc! {"
+        import os.path
+        print(os.path.sep)
+    "}), @"
     input.py:1:8: error[unsupported-syntax] importing `os.path` from outside the source root is not supported yet
     input.py:2:7: error[unsupported-syntax] attribute access is not supported yet
     ");
     // ty's error at an iterable covers the loop targets.
-    insta::assert_snapshot!(report("xs = [1, 2]\nfor i, (a, b) in xs:\n    print(i)\n"), @"
+    insta::assert_snapshot!(report(indoc! {"
+        xs = [1, 2]
+        for i, (a, b) in xs:
+            print(i)
+    "}), @"
     input.py:2:5: error[unsupported-syntax] nested unpacking is not supported
     input.py:2:18: error[not-iterable] Object of type `int` is not iterable
     ");
-    insta::assert_snapshot!(report("for [a] in range(3):\n    print(a)\n"), @"
+    insta::assert_snapshot!(report(indoc! {"
+        for [a] in range(3):
+            print(a)
+    "}), @"
     input.py:1:5: error[unsupported-syntax] `for` loop over `range` with a target other than a name is not supported
     input.py:1:12: error[not-iterable] Object of type `int` is not iterable
     ");
@@ -363,7 +389,10 @@ fn warnings_do_not_reject() {
     let dir = support::tempdir();
     fs::write(
         dir.path().join("input.py"),
-        "x = 1  # ty: ignore[invalid-assignment]\nprint(x)\n",
+        indoc! {"
+            x = 1  # ty: ignore[invalid-assignment]
+            print(x)
+        "},
     )
     .unwrap();
     let output = support::ferropy(dir.path())
@@ -430,7 +459,10 @@ fn statement_reports_cover_their_headers() {
 
 #[test]
 fn list_repetition_is_planned_on_either_side() {
-    let errors = report("xs = 3 * [0]\nprint(xs)\n");
+    let errors = report(indoc! {"
+        xs = 3 * [0]
+        print(xs)
+    "});
     insta::assert_snapshot!(errors, @"input.py:1:6: error[unsupported-operation] `*` between `Literal[3]` and `list[int]` is not supported yet");
 }
 
@@ -499,13 +531,13 @@ fn emitter_rejections_report_across_modules() {
 #[test]
 fn rejected_signatures_keep_emitter_rejections() {
     let errors = report(indoc! {"
-            def f(x: int = len('a')) -> int:
-                return x
+        def f(x: int = len('a')) -> int:
+            return x
 
 
-            print(f())
-            print([1] < [2])
-        "});
+        print(f())
+        print([1] < [2])
+    "});
     insta::assert_snapshot!(errors, @"
     input.py:1:16: error[unsupported-syntax] default other than a literal constant is not supported yet
     input.py:6:7: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
@@ -515,17 +547,17 @@ fn rejected_signatures_keep_emitter_rejections() {
 #[test]
 fn duplicate_functions_keep_the_first_signature() {
     let errors = report(indoc! {"
-            def f(a: int, b: int) -> int:
-                return a
+        def f(a: int, b: int) -> int:
+            return a
 
 
-            def f(a: int) -> int:
-                print([1] < [2])
-                return a
+        def f(a: int) -> int:
+            print([1] < [2])
+            return a
 
 
-            print(f(1))
-        "});
+        print(f(1))
+    "});
     insta::assert_snapshot!(errors, @"
     input.py:5:5: error[unsupported-syntax] redefinition of function `f` is not supported
     input.py:6:11: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
@@ -535,10 +567,10 @@ fn duplicate_functions_keep_the_first_signature() {
 #[test]
 fn rejected_signatures_keep_rejections_in_their_bodies() {
     let errors = report(indoc! {"
-            def f(x):
-                print([1] < [2])
-                return x
-        "});
+        def f(x):
+            print([1] < [2])
+            return x
+    "});
     insta::assert_snapshot!(errors, @"
     input.py:1:5: error[missing-annotation] unannotated return for `f`
     input.py:1:7: error[missing-annotation] unannotated parameter `x`
@@ -1042,7 +1074,11 @@ fn fallback_spells_names_as_written_on_one_line() {
         ),
         (
             "util.py",
-            "def h() -> int:\n    items = frozenset([1])\n    return 1\n",
+            indoc! {"
+                def h() -> int:
+                    items = frozenset([1])
+                    return 1
+            "},
         ),
     ]);
     insta::assert_snapshot!(notes, @"

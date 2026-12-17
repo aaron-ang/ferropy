@@ -14,7 +14,7 @@ mod support;
 
 use std::{fs, process::Command};
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 
 use differential::{
     compare_error, compare_messages, compare_program_message, cpython, execute, ferropy, rejected,
@@ -399,7 +399,13 @@ fn runtime_errors() {
     );
     compare_error("print(round(1e999))\n", "OverflowError");
     compare_error(
-        "x = 1\nfor i in range(4300):\n    x = x * 10\nprint(len('ok'))\nprint(x)\n",
+        indoc! {"
+            x = 1
+            for i in range(4300):
+                x = x * 10
+            print(len('ok'))
+            print(x)
+        "},
         "ValueError",
     );
     compare_error("print(round(1e999 - 1e999))\n", "ValueError");
@@ -436,7 +442,11 @@ fn zero_division_messages() {
         "2j / zero",
         "1 / 0j",
     ] {
-        compare_messages(&format!("zero = 0\nfzero = 0.0\nprint({expr})\n"));
+        compare_messages(&formatdoc! {"
+            zero = 0
+            fzero = 0.0
+            print({expr})
+        "});
     }
 }
 
@@ -628,7 +638,11 @@ fn string_index_errors() {
         "'a', 123456789012345678901234",
     ] {
         compare_error(
-            &format!("def at(s: str, i: int) -> str:\n    return s[i]\nprint(at({args}))\n"),
+            &formatdoc! {"
+                def at(s: str, i: int) -> str:
+                    return s[i]
+                print(at({args}))
+            "},
             "IndexError",
         );
     }
@@ -712,8 +726,14 @@ fn fstring_conversion_order() {
 #[test]
 fn fstring_format_errors() {
     // Python 3.14 added grouping for the fraction.
-    compare_messages("x = 1234.5678912\nprint(f'{x:,.6_f} {x:_.3,f} {x:.7_e}')\n");
-    compare_messages("z = 1234.5678912 + 2j\nprint(f'{z:,.6_f} {z:._g}')\n");
+    compare_messages(indoc! {"
+        x = 1234.5678912
+        print(f'{x:,.6_f} {x:_.3,f} {x:.7_e}')
+    "});
+    compare_messages(indoc! {"
+        z = 1234.5678912 + 2j
+        print(f'{z:,.6_f} {z:._g}')
+    "});
     // Precisions past a float's exact expansion only add zeros.
     compare_messages(indoc! {r#"
         x = 1.5
@@ -759,7 +779,10 @@ fn fstring_format_errors() {
         "1.5:4611686018427387904",
         "1j:4611686018427387904",
     ] {
-        compare_messages(&format!("print('ok')\nprint(f\"{{{field}}}\")\n"));
+        compare_messages(&formatdoc! {r#"
+            print('ok')
+            print(f"{{{field}}}")
+        "#});
     }
 }
 
@@ -795,8 +818,13 @@ fn numeric_order() {
         print(left() > right())
     "}));
     let huge = format!("1{}", "0".repeat(400));
-    let source =
-        format!("x = {huge}\nprint(x / x)\nprint(-1 / x)\nprint(x % -3)\nprint(x > 1e308)\n");
+    let source = formatdoc! {"
+        x = {huge}
+        print(x / x)
+        print(-1 / x)
+        print(x % -3)
+        print(x > 1e308)
+    "};
     for version in RELEASES {
         let (_, python, native) = execute(&source, version);
         assert!(python.status.success() && native.status.success());
@@ -1003,28 +1031,76 @@ fn dicts() {
 
 #[test]
 fn collection_errors() {
-    compare_error("xs = [1]\nprint(xs[5])\n", "IndexError");
-    compare_error("xs = [1]\nxs[-2] = 0\n", "IndexError");
-    compare_error("xs: list[int] = []\nxs.pop()\n", "IndexError");
-    compare_error("d = {'a': 1}\nprint(d['b'])\n", "KeyError");
     compare_error(
-        "d: dict[str, int] = {'a': 1}\nfor k in d:\n    d[k + 'x'] = 2\n",
+        indoc! {"
+            xs = [1]
+            print(xs[5])
+        "},
+        "IndexError",
+    );
+    compare_error(
+        indoc! {"
+            xs = [1]
+            xs[-2] = 0
+        "},
+        "IndexError",
+    );
+    compare_error(
+        indoc! {"
+            xs: list[int] = []
+            xs.pop()
+        "},
+        "IndexError",
+    );
+    compare_error(
+        indoc! {"
+            d = {'a': 1}
+            print(d['b'])
+        "},
+        "KeyError",
+    );
+    compare_error(
+        indoc! {"
+            d: dict[str, int] = {'a': 1}
+            for k in d:
+                d[k + 'x'] = 2
+        "},
         "RuntimeError",
     );
-    compare_error("xs = [1, 2, 3]\na, b = xs\nprint(a, b)\n", "ValueError");
+    compare_error(
+        indoc! {"
+            xs = [1, 2, 3]
+            a, b = xs
+            print(a, b)
+        "},
+        "ValueError",
+    );
     compare_error("print('a'.split(''))\n", "ValueError");
 }
 
 #[test]
 fn rejects_unsupported_collections() {
     insta::assert_snapshot!(rejected("print([1] < [2])\n"), @"input.py:1:7: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet");
-    insta::assert_snapshot!(rejected("for c in 'ab':\n    print(c)\n"), @"input.py:1:10: error[unsupported-operation] iterating over a `str` is not supported yet");
-    insta::assert_snapshot!(rejected("xs = [1]\nxs.sort()\n"), @"input.py:2:1: error[unsupported-operation] method `sort` of `list[int]` is not supported");
+    insta::assert_snapshot!(rejected(indoc! {"
+        for c in 'ab':
+            print(c)
+    "}), @"input.py:1:10: error[unsupported-operation] iterating over a `str` is not supported yet");
+    insta::assert_snapshot!(rejected(indoc! {"
+        xs = [1]
+        xs.sort()
+    "}), @"input.py:2:1: error[unsupported-operation] method `sort` of `list[int]` is not supported");
     // `or` returns an operand, which only a `bool` can represent here.
-    insta::assert_snapshot!(rejected("xs = [0, 5]\nx = xs[0] or xs[1]\nprint(x)\n"), @"input.py:2:5: error[unsupported-operation] `or` with a result of type `int` instead of `bool` is not supported");
+    insta::assert_snapshot!(rejected(indoc! {"
+        xs = [0, 5]
+        x = xs[0] or xs[1]
+        print(x)
+    "}), @"input.py:2:5: error[unsupported-operation] `or` with a result of type `int` instead of `bool` is not supported");
     // ty 0.0.24 cannot finish inferring an unannotated list that is updated
     // from its own items, and reports a divergent type.
-    insta::assert_snapshot!(rejected("xs = [1, 2]\nxs[0] = xs[1]\n"), @"
+    insta::assert_snapshot!(rejected(indoc! {"
+        xs = [1, 2]
+        xs[0] = xs[1]
+    "}), @"
     input.py:2:1: error[dynamic-type] `xs[0]` has type Divergent
     input.py:2:9: error[dynamic-type] `xs[1]` has type Divergent
     ");
@@ -1582,11 +1658,35 @@ fn late_import() {
 #[test]
 fn reads_before_the_import_raise() {
     for (entry, name) in [
-        ("def f() -> int:\n    return late.VALUE\n", "late"),
-        ("def f() -> int:\n    return late.double(1)\n", "late"),
-        ("def f() -> int:\n    return double(1)\n", "double"),
+        (
+            indoc! {"
+                def f() -> int:
+                    return late.VALUE
+            "},
+            "late",
+        ),
+        (
+            indoc! {"
+                def f() -> int:
+                    return late.double(1)
+            "},
+            "late",
+        ),
+        (
+            indoc! {"
+                def f() -> int:
+                    return double(1)
+            "},
+            "double",
+        ),
     ] {
-        let entry = format!("{entry}\n\nprint(f())\nimport late\nfrom late import double\n");
+        let entry = formatdoc! {"
+            {entry}
+
+            print(f())
+            import late
+            from late import double
+        "};
         compare_program_message(
             [("input.py", entry.as_str()), LATE],
             &format!("NameError: name '{name}' is not defined"),
@@ -1758,7 +1858,10 @@ fn rejects_unbound_reads_and_unsupported_block_imports() {
             "},
         ),
         HELPER,
-        ("other.py", "def g(n: int) -> int:\n    return n\n"),
+        ("other.py", indoc! {"
+            def g(n: int) -> int:
+                return n
+        "}),
     ]), @"input.py:9:7: error[unsupported-operation] calling `g`, which imports bind to different functions is not supported");
     // The gate rejects a module the program cannot include, but accepts an
     // import cycle that an import in a function closes.
@@ -1782,7 +1885,11 @@ fn rejects_unbound_reads_and_unsupported_block_imports() {
                     return b.X
             "},
         ),
-        ("b.py", "import a\n\nX = 1\n"),
+        ("b.py", indoc! {"
+            import a
+
+            X = 1
+        "}),
     ]), @"input.py:5:12: error[unsupported-syntax] importing `doctest` from outside the source root is not supported yet");
 }
 
@@ -1893,7 +2000,10 @@ fn rejects_names_whose_target_depends_on_the_path() {
             "},
         ),
         HELPER,
-        ("other.py", "def double(n: int) -> int:\n    return n\n"),
+        ("other.py", indoc! {"
+            def double(n: int) -> int:
+                return n
+        "}),
     ]), @"
     input.py:2:20: error[unsupported-type] `double` has type (def double(n: int) -> int) | (def double(n: int) -> int)
     input.py:4:7: error[unsupported-operation] calling `double`, which `rebind` binds in a block is not supported
@@ -1944,7 +2054,11 @@ fn rejects_names_whose_target_depends_on_the_path() {
     // A function imported from outside the source root has no path to call.
     insta::assert_snapshot!(rejected([(
         "input.py",
-        "from typing import is_typeddict\n\nprint(is_typeddict(1))\n",
+        indoc! {"
+            from typing import is_typeddict
+
+            print(is_typeddict(1))
+        "},
     )]), @"input.py:3:7: error[unsupported-operation] calling `is_typeddict`, which this module does not define is not supported");
 }
 
@@ -1959,7 +2073,11 @@ fn rejects_cycles_and_imports_across_files_in_one_report() {
                 import helper
             "},
         ),
-        ("a.py", "import b\n\nX = 1\n"),
+        ("a.py", indoc! {"
+            import b
+
+            X = 1
+        "}),
         // The second import of `a` closes the same cycle.
         (
             "b.py",
@@ -2056,7 +2174,11 @@ fn rejects_first_party_stubs() {
         ("typed/__init__.py", ""),
         ("typed/__init__.pyi", ""),
         // The package's stub hides its submodules, so ferropy does not load them.
-        ("typed/mod.py", "from . import missing\n\nSTEP = 2\n"),
+        ("typed/mod.py", indoc! {"
+            from . import missing
+
+            STEP = 2
+        "}),
     ]), @"
     input.py:1:8: error[unsupported-syntax] importing `util` from a stub file is not supported
     input.py:2:17: error[unsupported-syntax] importing `pkg.core` from a stub file is not supported
@@ -2131,14 +2253,21 @@ fn build_rejects_a_missing_output_directory() {
 // directory.
 #[test]
 fn package_directory_builds_its_main_module() {
-    const MAIN: &str = "import helper\n\nprint(helper.double(21), __name__)\n";
+    const MAIN: &str = indoc! {"
+        import helper
+
+        print(helper.double(21), __name__)
+    "};
     let dir = support::test_dir();
     fs::create_dir_all(dir.join("app")).unwrap();
     fs::create_dir(dir.join("bin")).unwrap();
     fs::write(dir.join("app/__main__.py"), MAIN).unwrap();
     fs::write(
         dir.join("app/helper.py"),
-        "def double(n: int) -> int:\n    return n * 2\n",
+        indoc! {"
+            def double(n: int) -> int:
+                return n * 2
+        "},
     )
     .unwrap();
     support::lock(&dir.join("app"), "app");
