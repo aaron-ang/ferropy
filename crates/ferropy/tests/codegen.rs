@@ -498,6 +498,11 @@ fn numeric_annotations() {
             return x
         def identity(z: complex) -> complex:
             return z
+        def optional(x: float | None, z: complex | None) -> complex | None:
+            if x is not None:
+                return x
+            return z
+        print(optional(1, None), optional(None, 2.5), optional(None, 3j), optional(None, None))
         print(identity(real(integer(True))))
         print(identity(1))
         print(identity(1.5))

@@ -16,19 +16,10 @@ use crate::syntax;
 // for `int`. An annotation never coerces the argument.
 pub(super) fn boundary(ty: RustType) -> RustType {
     match ty {
-        RustType::Int | RustType::F64 | RustType::Complex => RustType::Number,
+        // ty already expands float and complex annotations to numeric unions.
+        RustType::Int => RustType::Number,
         RustType::Optional(inner) => boundary(*inner).optional(),
         other => other,
-    }
-}
-
-// An `int` parameter starts as `PyInt`, and widens to its boundary type once
-// a caller or its own body may give it anything but an exact `int`.
-fn narrow(ty: RustType) -> RustType {
-    match ty {
-        RustType::Int => ty,
-        RustType::Optional(inner) => narrow(*inner).optional(),
-        _ => boundary(ty),
     }
 }
 
@@ -70,7 +61,9 @@ impl Emitter<'_, '_> {
             let annotation = param.parameter.annotation.as_deref().ok_or_else(|| {
                 anyhow!("{}: unannotated parameter", self.location(param.start()))
             })?;
-            let mut ty = narrow(self.ty(annotation)?);
+            // Start with the annotation's representation. Only an `int`
+            // (possibly optional) can widen when a caller supplies a `bool`.
+            let mut ty = self.ty(annotation)?;
             let default = match param.default.as_deref() {
                 Some(default) if syntax::constant(default) => {
                     let value = self.expr(default)?;
