@@ -5,7 +5,7 @@ use ruff_python_ast::{
     BoolOp, CmpOp, Expr, ExprAttribute, ExprCall, ExprCompare, ExprDict, ExprSubscript,
     ExprUnaryOp, Int, Number, Operator, UnaryOp,
 };
-use ruff_text_size::Ranged;
+use ruff_text_size::{Ranged, TextSize};
 
 use super::{Emitter, Signature, Unsupported, imports, scope::Access, stmt};
 use crate::program::Binding;
@@ -250,13 +250,21 @@ impl Emitter<'_, '_> {
         if analysis::unreachable(&self.model, expr.range()) {
             return Ok(quote!(unreachable!()));
         }
-        let (value, ty) = self.expr(expr)?;
-        convert((value, ty), target).ok_or_else(|| {
-            anyhow!(
-                "{}: expected {target}, got {ty}",
-                self.location(expr.start())
-            )
-        })
+        let value = self.expr(expr)?;
+        self.converted(value, target, expr.start())
+    }
+
+    // Convert a value that ty proves fits `target`, reporting a mismatch at
+    // `at`.
+    pub(super) fn converted(
+        &self,
+        value: Typed,
+        target: RustType,
+        at: TextSize,
+    ) -> Result<TokenStream> {
+        let found = value.1;
+        convert(value, target)
+            .ok_or_else(|| anyhow!("{}: expected {target}, got {found}", self.location(at)))
     }
 
     // Test a value with Python truthiness.
@@ -697,10 +705,10 @@ impl Emitter<'_, '_> {
                 let found = match binding {
                     Binding::Function(source, def) => self.shared.signatures[source]
                         .get(def.name.as_str())
-                        .map(|sig| (source, sig.clone())),
+                        .cloned(),
                     _ => None,
                 };
-                let Some((source, mut sig)) = found else {
+                let Some(sig) = found else {
                     let construct = match binding {
                         Binding::Function(..) => {
                             bail!("{}: undeclared function", self.location(call.start()))
@@ -718,9 +726,6 @@ impl Emitter<'_, '_> {
                         false,
                     ));
                 };
-                if source != self.module {
-                    sig.id = sig.path(source);
-                }
                 let mut guard = self.guard_module(&attr.value)?;
                 if self.program.modules[module].cyclic {
                     let (check, _) = self.read_global(
@@ -791,14 +796,18 @@ impl Emitter<'_, '_> {
         if given > sig.params.len() || sig.defaults[given..].iter().any(Option::is_none) {
             bail!("{}: invalid call to {name}", self.location(call.start()));
         }
-        let mut args = args
-            .iter()
-            .zip(&sig.params)
-            .map(|(arg, ty)| self.expected(arg, *ty))
-            .collect::<Result<Vec<_>>>()?;
-        args.extend(sig.defaults[given..].iter().flatten().cloned());
-        let id = &sig.id;
-        Ok((quote!(#id(#(#args),*)?), sig.returns))
+        let mut values = Vec::new();
+        for (index, arg) in args.iter().enumerate() {
+            values.push(self.argument(sig, index, arg)?);
+        }
+        for (default, &ty) in sig.defaults[given..].iter().zip(&sig.params[given..]) {
+            let default = default
+                .clone()
+                .expect("every missing argument has a default");
+            values.push(convert(default, ty).expect("a default converts to its parameter's type"));
+        }
+        let id = sig.path(self.module);
+        Ok((quote!(#id(#(#values),*)?), sig.returns))
     }
 
     fn method(&mut self, attr: &ExprAttribute, args: &[Expr], inferred: RustType) -> Result<Typed> {

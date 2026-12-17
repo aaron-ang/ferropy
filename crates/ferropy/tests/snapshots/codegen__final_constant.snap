@@ -88,11 +88,11 @@ fn f0() -> rt::Result<bool> {
             && (PyInt::from(K7) == PyInt::from(5i64))),
     );
 }
-fn f1(v0: PyNumber) -> rt::Result<PyNumber> {
+fn f1(v0: PyInt) -> rt::Result<PyNumber> {
     let mut v1: PyInt;
     let mut v2: PyInt;
     v1 = PyInt::from(0i64);
-    for item in rt::range(PyInt::from(0), v0.clone().integer()?, 1) {
+    for item in rt::range(PyInt::from(0), v0.clone(), 1) {
         v2 = item;
         v1 = v1.clone() + PyInt::from(K0);
     }
@@ -113,7 +113,7 @@ fn run() -> rt::Result<()> {
     v0 = String::from(crate::m1::K1);
     v1 = "99999999999999999999".parse::<PyInt>()?;
     {
-        let p0 = f1(PyNumber::from(PyInt::from(4i64)))?;
+        let p0 = f1(PyInt::from(4i64))?;
         let p1 = PyInt::from(K1);
         let p2 = K2;
         let p3 = K3;

@@ -27,7 +27,10 @@ pub fn tally(word: ::std::string::String) -> rt::Result<rt::PyNumber> {
 /// first call, raised.
 pub fn r#type(x: rt::PyNumber, step: rt::PyNumber) -> rt::Result<rt::PyNumber> {
     m0::enter()?;
-    m0::f1(x, step)
+    match (x, step) {
+        (rt::PyNumber::Int(x), rt::PyNumber::Int(step)) => m0::f1(x, step),
+        (x, step) => m0::f1_wide(x, step),
+    }
 }
 /// `def gen(_: int, __: int) -> int`
 ///
@@ -40,7 +43,26 @@ pub fn r#type(x: rt::PyNumber, step: rt::PyNumber) -> rt::Result<rt::PyNumber> {
 /// first call, raised.
 pub fn r#gen(__: rt::PyNumber, ___: rt::PyNumber) -> rt::Result<rt::PyNumber> {
     m0::enter()?;
-    m0::f2(__, ___)
+    match (__, ___) {
+        (rt::PyNumber::Int(__), rt::PyNumber::Int(___)) => m0::f2(__, ___),
+        (__, ___) => m0::f2_wide(__, ___),
+    }
+}
+/// `def describe(x: int) -> str`
+///
+/// Every argument must satisfy its Python annotation. Arguments with
+/// a default in Python are required here.
+///
+/// # Errors
+///
+/// Returns the exception the function, or the module's code on the
+/// first call, raised.
+pub fn describe(x: rt::PyNumber) -> rt::Result<::std::string::String> {
+    m0::enter()?;
+    match (x,) {
+        (rt::PyNumber::Int(x),) => m0::f3(x),
+        (x,) => m0::f3_wide(x),
+    }
 }
 /// Run the module's code, as `import libt` does the first time. Each function runs it first if it has not run.
 ///
@@ -80,13 +102,36 @@ mod m0 {
                 .binary(Op::Mul, PyNumber::from(PyInt::from(K0)), PYTHON)?,
         );
     }
-    pub(crate) fn f1(v0: PyNumber, v1: PyNumber) -> rt::Result<PyNumber> {
+    pub(crate) fn f1(v0: PyInt, v1: PyInt) -> rt::Result<PyNumber> {
+        return Ok(PyNumber::from(v0.clone() + v1.clone()));
+    }
+    pub(crate) fn f1_wide(v0: PyNumber, v1: PyNumber) -> rt::Result<PyNumber> {
         return Ok(v0.clone().binary(Op::Add, v1.clone(), PYTHON)?);
     }
-    pub(crate) fn f2(v0: PyNumber, v1: PyNumber) -> rt::Result<PyNumber> {
+    pub(crate) fn f2(v0: PyInt, v1: PyInt) -> rt::Result<PyNumber> {
+        return Ok(PyNumber::from(v0.clone() - v1.clone()));
+    }
+    pub(crate) fn f2_wide(v0: PyNumber, v1: PyNumber) -> rt::Result<PyNumber> {
         return Ok(v0.clone().binary(Op::Sub, v1.clone(), PYTHON)?);
     }
-    pub(crate) fn f3() -> rt::Result<PyNumber> {
+    pub(crate) fn f3(v0: PyInt) -> rt::Result<String> {
+        return Ok(
+            format!("{} {}", v0.to_str()?, (v0.clone() + PyInt::from(1i64)).to_str()?),
+        );
+    }
+    pub(crate) fn f3_wide(v0: PyNumber) -> rt::Result<String> {
+        return Ok(
+            format!(
+                "{} {}",
+                v0.to_str()?,
+                v0
+                    .clone()
+                    .binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?
+                    .to_str()?,
+            ),
+        );
+    }
+    pub(crate) fn f4() -> rt::Result<PyNumber> {
         return Ok(PyNumber::from(PyInt::from(0i64)));
     }
     thread_local! {

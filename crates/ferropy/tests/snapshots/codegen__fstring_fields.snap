@@ -25,7 +25,7 @@ use ferropy_runtime::{
     self as rt, Complex64, Op, PyDict, PyInt, PyList, PyNumber, PyTuple, Value,
 };
 const PYTHON: rt::Python = rt::Python::V3_12;
-fn f0(v0: PyNumber, v1: PyNumber, v2: String) -> rt::Result<String> {
+fn f0(v0: PyInt, v1: PyNumber, v2: String) -> rt::Result<String> {
     return Ok(
         format!(
             "n={} x={} s={} {} {{braces}} n={} x = {} s={} s={}",
@@ -53,19 +53,11 @@ fn run() -> rt::Result<()> {
     v2 = String::from("é");
     rt::println!(
         "{}",
-        f0(
-            PyNumber::from(PyInt::from(7i64)),
-            PyNumber::from(1e16f64),
-            String::from("café"),
-        )?,
+        f0(PyInt::from(7i64), PyNumber::from(1e16f64), String::from("café"))?,
     );
     rt::println!(
         "{}",
-        f0(
-            PyNumber::from(PyInt::from(-3i64)),
-            PyNumber::from(-0.0f64),
-            String::from("it's"),
-        )?,
+        f0(PyInt::from(-3i64), PyNumber::from(-0.0f64), String::from("it's"))?,
     );
     rt::println!(
         "{}",

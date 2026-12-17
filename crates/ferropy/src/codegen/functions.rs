@@ -1,22 +1,33 @@
 //! Collect signatures before emitting bodies so recursive calls can resolve.
 
 use anyhow::{Result, anyhow, bail};
-use proc_macro2::TokenStream;
+use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Stmt, StmtFunctionDef};
+use ruff_python_ast::{Expr, Stmt, StmtFunctionDef};
 use ruff_text_size::Ranged;
 use ty_python_semantic::{HasType, types::Type};
 
 use super::{Crate, Emitter, Signature, expr, stmt};
 use crate::rust_type::RustType;
-use crate::syntax;
+use crate::{analysis, syntax};
 
-// An int parameter can receive a bool. An annotation never coerces the argument.
-fn boundary(ty: RustType) -> RustType {
+// The type that holds any argument an annotation admits, such as a `bool`
+// for `int`. An annotation never coerces the argument.
+pub(super) fn boundary(ty: RustType) -> RustType {
     match ty {
         RustType::Int | RustType::F64 | RustType::Complex => RustType::Number,
         RustType::Optional(inner) => boundary(*inner).optional(),
         other => other,
+    }
+}
+
+// An `int` parameter starts as `PyInt`, and widens to its boundary type once
+// a caller or its own body may give it anything but an exact `int`.
+fn narrow(ty: RustType) -> RustType {
+    if ty == RustType::Int {
+        ty
+    } else {
+        boundary(ty)
     }
 }
 
@@ -58,9 +69,16 @@ impl Emitter<'_, '_> {
             let annotation = param.parameter.annotation.as_deref().ok_or_else(|| {
                 anyhow!("{}: unannotated parameter", self.location(param.start()))
             })?;
-            let ty = boundary(self.ty(annotation)?);
+            let mut ty = narrow(self.ty(annotation)?);
             let default = match param.default.as_deref() {
-                Some(default) if syntax::constant(default) => Some(self.expected(default, ty)?),
+                Some(default) if syntax::constant(default) => {
+                    let value = self.expr(default)?;
+                    if value.1 != ty {
+                        ty = boundary(ty);
+                    }
+                    self.converted(value.clone(), ty, default.start())?;
+                    Some(value)
+                }
                 Some(default) => bail!(
                     "{}: only literal constant defaults are supported",
                     self.location(default.start())
@@ -79,10 +97,9 @@ impl Emitter<'_, '_> {
             bail!("{}: duplicate function", self.location(def.start()));
         }
         let signature = Signature {
-            id: {
-                let id = format_ident!("f{}", self.functions.len());
-                quote!(#id)
-            },
+            module: self.module,
+            name: def.name.to_string(),
+            index: self.functions.len(),
             params,
             defaults,
             returns: boundary(self.ty(annotation)?),
@@ -128,15 +145,40 @@ impl Emitter<'_, '_> {
 
     pub(super) fn function(&mut self, def: &StmtFunctionDef) -> Result<TokenStream> {
         let sig = self.functions[def.name.as_str()].clone();
-        for (param, &ty) in def.parameters.iter_non_variadic_params().zip(&sig.params) {
+        self.function = Some(sig.name.clone());
+        let item = self.emit_function(def, &sig.id(), &sig.params, sig.returns);
+        self.function = None;
+        item
+    }
+
+    // The copy of a library function that takes each parameter at its
+    // boundary type, for the wrapper to call with an argument that is not
+    // exact. It emits nothing when no parameter is narrower.
+    pub(super) fn wide_function(&mut self, def: &StmtFunctionDef) -> Result<TokenStream> {
+        let sig = self.functions[def.name.as_str()].clone();
+        let params = sig.params.iter().copied().map(boundary).collect::<Vec<_>>();
+        if params == sig.params {
+            return Ok(TokenStream::new());
+        }
+        self.emit_function(def, &wide_id(&sig), &params, sig.returns)
+    }
+
+    fn emit_function(
+        &mut self,
+        def: &StmtFunctionDef,
+        id: &Ident,
+        params: &[RustType],
+        returns: RustType,
+    ) -> Result<TokenStream> {
+        for (param, &ty) in def.parameters.iter_non_variadic_params().zip(params) {
             self.bind_parameter(param.name().as_str(), ty);
         }
-        self.returns = Some(sig.returns);
+        self.returns = Some(returns);
         let mut body = self.block(&def.body)?;
         if !stmt::always_returns(&def.body) {
             // Falling off the end returns `None`, when the annotation allows it.
             body.extend(
-                if let Some(none) = expr::convert((quote!(()), RustType::None), sig.returns)
+                if let Some(none) = expr::convert((quote!(()), RustType::None), returns)
                     .filter(|_| self.returns_none(def))
                 {
                     quote!(Ok(#none))
@@ -155,9 +197,8 @@ impl Emitter<'_, '_> {
         // its entry module's.
         let visibility =
             (self.module != 0 || self.shared.kind == Crate::Library).then(|| quote!(pub(crate)));
-        let locals = self.finish_scope(sig.params.len());
+        let locals = self.finish_scope(params.len());
         self.returns = None;
-        let (id, returns) = (&sig.id, sig.returns);
         Ok(quote! {
             #visibility fn #id(#(#args),*) -> rt::Result<#returns> {
                 #locals
@@ -165,4 +206,58 @@ impl Emitter<'_, '_> {
             }
         })
     }
+
+    // Widen parameter `index` of the function being emitted to hold `ty`, and
+    // return its new storage. Return `None` if its boundary type cannot.
+    pub(super) fn widen_parameter(&mut self, index: usize, ty: RustType) -> Option<RustType> {
+        let name = self.function.clone()?;
+        let declared = self.functions[&name].params[index];
+        let wide = boundary(declared);
+        if wide == declared || wide.join(ty) != wide {
+            return None;
+        }
+        self.set_parameter(self.module, &name, index, wide);
+        self.retry = true;
+        Some(wide)
+    }
+
+    // Convert argument `index` of a call to `sig`, which ty proves fits its
+    // annotation. A narrowed parameter widens unless the argument is exact.
+    pub(super) fn argument(
+        &mut self,
+        sig: &Signature,
+        index: usize,
+        arg: &Expr,
+    ) -> Result<TokenStream> {
+        if analysis::unreachable(&self.model, arg.range()) {
+            return Ok(quote!(unreachable!()));
+        }
+        let value = self.expr(arg)?;
+        let mut ty = sig.params[index];
+        let wide = boundary(ty);
+        if value.1 != ty && wide != ty {
+            self.set_parameter(sig.module, &sig.name, index, wide);
+            ty = wide;
+        }
+        self.converted(value, ty, arg.start())
+    }
+
+    fn set_parameter(&mut self, module: usize, name: &str, index: usize, ty: RustType) {
+        if module == self.module {
+            self.functions
+                .get_mut(name)
+                .expect("the function is declared")
+                .params[index] = ty;
+        }
+        self.shared.signatures[module]
+            .get_mut(name)
+            .expect("the function is declared")
+            .params[index] = ty;
+        self.shared.retry = true;
+    }
+}
+
+// The name of a function's copy with wide parameters.
+pub(super) fn wide_id(sig: &Signature) -> Ident {
+    format_ident!("f{}_wide", sig.index)
 }

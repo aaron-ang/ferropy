@@ -1095,6 +1095,93 @@ fn numeric_annotations() {
     );
 }
 
+// An `int` parameter takes `PyInt` until a caller, a default or its own body
+// can give it a `bool`, including through another parameter. A `float`
+// parameter keeps an `int` argument's kind.
+#[test]
+fn int_parameters_stay_exact_until_a_bool_reaches_them() {
+    compare(
+        "exact_int_parameters",
+        indoc! {r#"
+            def show(x: int) -> str:
+                return f"{x} {x + 1}"
+
+
+            def inner(x: int) -> int:
+                print(x)
+                return x
+
+
+            def outer(y: int) -> int:
+                return inner(y)
+
+
+            def default(x: int = True) -> int:
+                return inner(x)
+
+
+            def rebind(x: int) -> None:
+                if x > 0:
+                    x = True
+                print(x)
+
+
+            def countdown(n: int) -> int:
+                print(n)
+                if n <= 0:
+                    return 0
+                return down(n - 1)
+
+
+            def down(n: int) -> int:
+                return countdown(n)
+
+
+            def twice(x: int) -> int:
+                return x * 2
+
+
+            def same(x: float) -> float:
+                return x
+
+
+            def half(x: float) -> float:
+                return x / 2
+
+
+            print(show(True), show(2))
+            outer(True)
+            default()
+            default(5)
+            rebind(5)
+            rebind(-1)
+            countdown(True)
+            print(twice(21))
+            b: int = False
+            print(show(b))
+            xs: list[int] = [True, 2]
+            for v in xs:
+                print(show(v))
+            print(same(3), same(3.0), half(5), half(True))
+        "#},
+        indoc! {"
+            True 2 2 3
+            True
+            True
+            5
+            True
+            -1
+            True
+            0
+            42
+            False 1
+            True 2
+            2 3
+            3 3.0 2.5 0.5
+        "},
+    );
+}
+
 #[test]
 fn complex_numbers() {
     for expr in ["1j < 2", "1j % 2", "1j // 2"] {
@@ -2346,6 +2433,41 @@ fn packages_resolve_relative_imports_and_reexports() {
             pkg pkg
             8 6 10
             2
+        "},
+    );
+}
+
+// A `bool` that reaches an `int` parameter from another module, by an
+// alias or through the module, keeps its kind.
+#[test]
+fn imported_functions_take_bools_as_ints() {
+    compare_program(
+        "imported_bool_arguments",
+        &[
+            (
+                "input.py",
+                indoc! {"
+                    import shapes
+                    from shapes import show as display
+                    from shapes import twice
+
+                    print(display(True), shapes.twice(False), twice(4))
+                "},
+            ),
+            (
+                "shapes.py",
+                indoc! {r#"
+                    def show(x: int) -> str:
+                        return f"{x!r} {x + 1}"
+
+
+                    def twice(n: int) -> str:
+                        return f"{n!r} {n * 2}"
+                "#},
+            ),
+        ],
+        indoc! {"
+            True 2 False 0 4 8
         "},
     );
 }

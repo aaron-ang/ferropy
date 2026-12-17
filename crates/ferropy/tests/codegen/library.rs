@@ -34,6 +34,10 @@ const MODULE: &str = indoc! {r#"
         return _ - __
 
 
+    def describe(x: int) -> str:
+        return f"{x!r} {x + 1}"
+
+
     def _hidden() -> int:
         return 0
 
@@ -50,6 +54,8 @@ const PYTHON_CALLER: &str = indoc! {r#"
     import libt
 
     print(libt.tally("x"), libt.tally("x"), libt.type(41, 1), libt.gen(5, 2))
+    print(libt.describe(True), libt.describe(7), libt.type(True, True))
+    print(libt.describe(2.5), libt.type(True, 5), libt.type(4, True))
 "#};
 const RUST_CALLER: &str = indoc! {r#"
     use libt::rt;
@@ -70,6 +76,21 @@ const RUST_CALLER: &str = indoc! {r#"
             second.to_str().unwrap(),
             next.to_str().unwrap(),
             difference.to_str().unwrap()
+        );
+        // A `bool` argument reaches the copy that keeps its kind.
+        let truth = || rt::PyNumber::from(true);
+        rt::println!(
+            "{} {} {}",
+            libt::describe(truth()).unwrap(),
+            libt::describe(int(7)).unwrap(),
+            libt::r#type(truth(), truth()).unwrap().to_str().unwrap()
+        );
+        // So do a `float`, and a `bool` beside an exact `int`.
+        rt::println!(
+            "{} {} {}",
+            libt::describe(rt::PyNumber::from(2.5)).unwrap(),
+            libt::r#type(truth(), int(5)).unwrap().to_str().unwrap(),
+            libt::r#type(int(4), truth()).unwrap().to_str().unwrap()
         );
         // Module state belongs to the thread that called first.
         let error = std::thread::spawn(|| libt::tally("y".into()).map(drop))
@@ -118,7 +139,7 @@ fn call_library(dir: &Path, rust: &str) -> String {
 
 // The module's code runs once under its own name, and again after it raised.
 // Keywords become raw identifiers, clashing parameters gain `_`, and `_` names
-// stay private.
+// stay private. An `int` parameter takes any number, as in Python.
 #[test]
 fn library_calls_match_importing_the_module() {
     let mut snapshot = None;

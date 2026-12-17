@@ -23,7 +23,7 @@ print(3 in xs, 7 not in xs, 'b' in 'abc', [4] in grid)
 ```rust
 use ferropy_runtime::{self as rt, PyInt, PyList, PyNumber, PyTuple, Value};
 const PYTHON: rt::Python = rt::Python::V3_12;
-fn f0(v0: PyList, v1: PyNumber) -> rt::Result<()> {
+fn f0(v0: PyList, v1: PyInt) -> rt::Result<()> {
     v0.append(Value::from(v1.clone()));
     Ok(())
 }
@@ -36,7 +36,7 @@ fn run() -> rt::Result<()> {
         vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))],
     );
     v1 = v0.clone();
-    f0(v1.clone(), PyNumber::from(PyInt::from(3i64)))?;
+    f0(v1.clone(), PyInt::from(3i64))?;
     v2 = PyList::new(
         vec![
             Value::from(v0.clone()),

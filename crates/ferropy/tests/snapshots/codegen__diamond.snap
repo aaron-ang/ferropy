@@ -66,10 +66,10 @@ thread_local! {
     /// TOTAL
     static G0: rt::Global<PyNumber> = const { rt::Global::new() };
 }
-fn f0(v0: PyNumber) -> rt::Result<PyNumber> {
+fn f0(v0: PyInt) -> rt::Result<PyNumber> {
     return Ok(
         rt::Global::name(&G0, "TOTAL")?
-            .binary(Op::Add, v0.clone(), PYTHON)?
+            .binary(Op::Add, PyNumber::from(v0.clone()), PYTHON)?
             .binary(
                 Op::Add,
                 rt::Global::attribute(&crate::m3::G0, "right", "OFFSET")?,
@@ -83,7 +83,7 @@ fn run() -> rt::Result<()> {
     crate::m2::run()?;
     rt::Global::store(&G0, crate::m1::f0()?.binary(Op::Add, crate::m3::f0()?, PYTHON)?);
     if String::from("__main__") == String::from("__main__") {
-        rt::println!("{}", f0(PyNumber::from(PyInt::from(1i64)))?.to_str()?);
+        rt::println!("{}", f0(PyInt::from(1i64))?.to_str()?);
         rt::println!("{}", crate::m2::f0(rt::Global::name(&G0, "TOTAL")?)?.to_str()?);
     }
     Ok(())

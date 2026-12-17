@@ -330,6 +330,11 @@ impl Emitter<'_, '_> {
             return Ok(joined);
         }
         if local.parameter {
+            // Parameters take the first slots, in order.
+            if let Some(storage) = self.widen_parameter(local.slot, ty) {
+                self.locals.get_mut(key).expect("local exists").ty = storage;
+                return Ok(storage);
+            }
             return Err(Unsupported::error(
                 &node,
                 "unsupported-operation",

@@ -43,24 +43,24 @@ print(either(3), either(-1.5j), f"{2j:+}")
 ```rust
 use ferropy_runtime::{self as rt, Complex64, Op, PyInt, PyNumber, Value};
 const PYTHON: rt::Python = rt::Python::V3_12;
-fn f0(v0: PyNumber) -> rt::Result<String> {
+fn f0(v0: PyInt) -> rt::Result<String> {
     return Ok(
         format!(
             "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
-            v0.format(",", PYTHON)?,
-            v0.format("_", PYTHON)?,
-            v0.format("_x", PYTHON)?,
-            v0.format("#_b", PYTHON)?,
-            v0.format("#o", PYTHON)?,
-            v0.format("X", PYTHON)?,
-            v0.format("+08", PYTHON)?,
-            v0.format(" ", PYTHON)?,
-            v0.format("=+12,", PYTHON)?,
-            v0.format("*^9", PYTHON)?,
-            v0.format("e", PYTHON)?,
-            v0.format(".2%", PYTHON)?,
-            v0.format("n", PYTHON)?,
-            v0.format("d", PYTHON)?,
+            rt::format::int(&v0, ",", PYTHON)?,
+            rt::format::int(&v0, "_", PYTHON)?,
+            rt::format::int(&v0, "_x", PYTHON)?,
+            rt::format::int(&v0, "#_b", PYTHON)?,
+            rt::format::int(&v0, "#o", PYTHON)?,
+            rt::format::int(&v0, "X", PYTHON)?,
+            rt::format::int(&v0, "+08", PYTHON)?,
+            rt::format::int(&v0, " ", PYTHON)?,
+            rt::format::int(&v0, "=+12,", PYTHON)?,
+            rt::format::int(&v0, "*^9", PYTHON)?,
+            rt::format::int(&v0, "e", PYTHON)?,
+            rt::format::int(&v0, ".2%", PYTHON)?,
+            rt::format::int(&v0, "n", PYTHON)?,
+            rt::format::int(&v0, "d", PYTHON)?,
         ),
     );
 }
@@ -154,9 +154,9 @@ fn run() -> rt::Result<()> {
     v4 = 2.5f64;
     v5 = PyInt::from(7i64);
     {
-        let p0 = f0(PyNumber::from(PyInt::from(1234567i64)))?;
-        let p1 = f0(PyNumber::from(PyInt::from(-255i64)))?;
-        let p2 = f0(PyNumber::from(PyInt::from(0i64)))?;
+        let p0 = f0(PyInt::from(1234567i64))?;
+        let p1 = f0(PyInt::from(-255i64))?;
+        let p2 = f0(PyInt::from(0i64))?;
         rt::println!("{} {} {}", p0, p1, p2);
     }
     rt::println!(

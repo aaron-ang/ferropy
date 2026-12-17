@@ -18,25 +18,24 @@ print(abs(4))
 ```
 
 ```rust
-use ferropy_runtime::{self as rt, Op, PyInt, PyNumber};
-const PYTHON: rt::Python = rt::Python::V3_12;
+use ferropy_runtime::{self as rt, PyInt, PyNumber};
 fn f0(v0: String) -> rt::Result<PyNumber> {
     return Ok(PyNumber::from(PyInt::from(7i64)));
 }
-fn f1(v0: PyNumber) -> rt::Result<PyNumber> {
-    return Ok(v0.clone());
+fn f1(v0: PyInt) -> rt::Result<PyNumber> {
+    return Ok(PyNumber::from(v0.clone()));
 }
-fn f2(v0: PyNumber) -> rt::Result<PyNumber> {
-    return Ok(v0.clone().binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?);
+fn f2(v0: PyInt) -> rt::Result<PyNumber> {
+    return Ok(PyNumber::from(v0.clone() + PyInt::from(1i64)));
 }
-fn f3(v0: PyNumber) -> rt::Result<PyNumber> {
-    return Ok(v0.clone().binary(Op::Sub, PyNumber::from(PyInt::from(1i64)), PYTHON)?);
+fn f3(v0: PyInt) -> rt::Result<PyNumber> {
+    return Ok(PyNumber::from(v0.clone() - PyInt::from(1i64)));
 }
 fn run() -> rt::Result<()> {
     rt::println!("{}", f0(String::from("abc"))?.to_str()?);
-    rt::println!("{}", f1(PyNumber::from(PyInt::from(2i64)))?.to_str()?);
-    rt::println!("{}", f2(PyNumber::from(PyInt::from(4i64)))?.to_str()?);
-    rt::println!("{}", f3(PyNumber::from(PyInt::from(4i64)))?.to_str()?);
+    rt::println!("{}", f1(PyInt::from(2i64))?.to_str()?);
+    rt::println!("{}", f2(PyInt::from(4i64))?.to_str()?);
+    rt::println!("{}", f3(PyInt::from(4i64))?.to_str()?);
     Ok(())
 }
 fn main() {
