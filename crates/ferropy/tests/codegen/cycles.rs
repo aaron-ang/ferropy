@@ -2,7 +2,7 @@
 
 use indoc::indoc;
 
-use super::differential::{compare_program_message, execute_program, reject_program, translation};
+use super::differential::{compare_program_message, execute_program, rejected, translation};
 use crate::support::{Program, RELEASES};
 
 #[test]
@@ -136,15 +136,14 @@ fn compare_partial_error(program: impl Into<Program>) {
 
 #[test]
 fn eager_cycle_remains_rejected_when_first_seen_through_a_function() {
-    let errors = reject_program([
+    insta::assert_snapshot!(rejected([
         ("input.py", "import a\n"),
         (
             "a.py",
             "def f() -> int:\n    import b\n    return 1\nimport b\n",
         ),
         ("b.py", "import a\n"),
-    ]);
-    assert!(errors.contains("error[import-cycle]"), "{errors}");
+    ]), @"b.py:1:8: error[import-cycle] import cycle (`a` -> `b` -> `a`) is not supported");
 }
 
 #[test]

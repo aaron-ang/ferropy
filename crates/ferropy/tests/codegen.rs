@@ -17,8 +17,8 @@ use std::{fs, process::Command};
 use indoc::indoc;
 
 use differential::{
-    compare_error, compare_messages, compare_program_message, cpython, execute, ferropy, reject,
-    reject_program, translation,
+    compare_error, compare_messages, compare_program_message, cpython, execute, ferropy, rejected,
+    translation,
 };
 use native::optimized;
 use support::RELEASES;
@@ -33,13 +33,10 @@ fn assignment() {
 
 #[test]
 fn rejects_unresolved_references() {
-    reject(
-        indoc! {"
-            print(1)
-            print(missing)
-        "},
-        "unresolved-reference",
-    );
+    insta::assert_snapshot!(rejected(indoc! {"
+        print(1)
+        print(missing)
+    "}), @"input.py:2:7: error[unresolved-reference] Name `missing` used when not defined");
 }
 
 #[test]
@@ -99,13 +96,13 @@ fn arithmetic_precedence() {
 
 #[test]
 fn rejects_unannotated_parameters() {
-    reject(
-        indoc! {"
-            def f(x):
-                return x
-        "},
-        "unannotated",
-    );
+    insta::assert_snapshot!(rejected(indoc! {"
+        def f(x):
+            return x
+    "}), @"
+    input.py:1:5: error[missing-annotation] unannotated return for `f`
+    input.py:1:7: error[missing-annotation] unannotated parameter `x`
+    ");
 }
 
 #[test]
@@ -178,44 +175,35 @@ fn wide_range() {
 
 #[test]
 fn rejects_a_zero_range_step() {
-    reject(
-        indoc! {"
-            for i in range(0, 3, 0):
-                print(i)
-        "},
-        "zero",
-    );
+    insta::assert_snapshot!(rejected(indoc! {"
+        for i in range(0, 3, 0):
+            print(i)
+    "}), @"input.py:1:22: error[unsupported-operation] `range` step of zero is not supported");
 }
 
 #[test]
 fn dict_views_reject_targets_without_types() {
-    reject(
-        indoc! {"
-            def f() -> None:
-                d = {}
-                for k in d.keys():
-                    pass
-        "},
-        "`k` has type Unknown",
-    );
-    reject(
-        indoc! {"
-            def f() -> None:
-                d = {}
-                for v in d.values():
-                    pass
-        "},
-        "`v` has type Unknown",
-    );
-    reject(
-        indoc! {"
-            def f() -> None:
-                d = {}
-                for k, v in d.items():
-                    pass
-        "},
-        "`k` has type Unknown",
-    );
+    insta::assert_snapshot!(rejected(indoc! {"
+        def f() -> None:
+            d = {}
+            for k in d.keys():
+                pass
+    "}), @"input.py:3:9: error[dynamic-type] `k` has type Unknown");
+    insta::assert_snapshot!(rejected(indoc! {"
+        def f() -> None:
+            d = {}
+            for v in d.values():
+                pass
+    "}), @"input.py:3:9: error[dynamic-type] `v` has type Unknown");
+    insta::assert_snapshot!(rejected(indoc! {"
+        def f() -> None:
+            d = {}
+            for k, v in d.items():
+                pass
+    "}), @"
+    input.py:3:9: error[dynamic-type] `k` has type Unknown
+    input.py:3:12: error[dynamic-type] `v` has type Unknown
+    ");
 }
 
 #[test]
@@ -314,42 +302,27 @@ fn annotated_initializer() {
 
 #[test]
 fn rejects_unsupported_code_before_writing_output() {
-    reject(
-        indoc! {"
-            print(1)
-            import json
-        "},
-        "importing `json` from outside the source root is not supported yet",
-    );
-    reject(
-        indoc! {"
-            def f(x: list[int] = []) -> int:
-                return len(x)
-        "},
-        "default other than a literal constant is not supported yet",
-    );
-    reject(
-        indoc! {"
-            for i in range(0):
-                print(i)
+    insta::assert_snapshot!(rejected(indoc! {"
+        print(1)
+        import json
+    "}), @"input.py:2:8: error[unsupported-syntax] importing `json` from outside the source root is not supported yet");
+    insta::assert_snapshot!(rejected(indoc! {"
+        def f(x: list[int] = []) -> int:
+            return len(x)
+    "}), @"input.py:1:22: error[unsupported-syntax] default other than a literal constant is not supported yet");
+    insta::assert_snapshot!(rejected(indoc! {"
+        for i in range(0):
             print(i)
-        "},
-        "unresolved-reference",
-    );
-    reject(
-        indoc! {"
-            while False:
-                print(1)
-            else:
-                print(2)
-        "},
-        "`else` clause on a loop",
-    );
+        print(i)
+    "}), @"input.py:3:7: error[unresolved-reference] Name `i` used when not defined");
+    insta::assert_snapshot!(rejected(indoc! {"
+        while False:
+            print(1)
+        else:
+            print(2)
+    "}), @"input.py:1:1: error[unsupported-syntax] `else` clause on a loop is not supported");
     // A module value is rejected even where it only receives a method call.
-    reject(
-        "__import__('math').floor(1.5)\n",
-        "`__import__('math')` has type <module 'math'>",
-    );
+    insta::assert_snapshot!(rejected("__import__('math').floor(1.5)\n"), @"input.py:1:1: error[unsupported-type] `__import__('math')` has type <module 'math'>");
 }
 
 #[test]
@@ -375,27 +348,21 @@ fn shadowed_print() {
 
 #[test]
 fn rejects_a_shadowed_range_that_returns_a_str() {
-    reject(
-        indoc! {"
-            def range(n: int) -> str:
-                return 'a'
-            for i in range(2):
-                print(i)
-        "},
-        "iterating over a `str` is not supported yet",
-    );
+    insta::assert_snapshot!(rejected(indoc! {"
+        def range(n: int) -> str:
+            return 'a'
+        for i in range(2):
+            print(i)
+    "}), @"input.py:3:10: error[unsupported-operation] iterating over a `str` is not supported yet");
 }
 
 #[test]
 fn rejects_reading_a_loop_variable_after_the_loop() {
-    reject(
-        indoc! {"
-            for i in range(2):
-                print(i)
+    insta::assert_snapshot!(rejected(indoc! {"
+        for i in range(2):
             print(i)
-        "},
-        "unbound",
-    );
+        print(i)
+    "}), @"input.py:3:7: error[possibly-unbound] reading `i` before every path assigns it is not supported");
 }
 
 #[test]
@@ -605,9 +572,14 @@ fn exact_int_parameters() {
 
 #[test]
 fn rejects_complex_ordering_operators() {
-    for expr in ["1j < 2", "1j % 2", "1j // 2"] {
-        reject(&format!("print({expr})\n"), "unsupported-operator");
-    }
+    let reports = ["1j < 2", "1j % 2", "1j // 2"]
+        .map(|expr| rejected(&format!("print({expr})\n")))
+        .concat();
+    insta::assert_snapshot!(reports, @"
+    input.py:1:7: error[unsupported-operator] Operator `<` is not supported between objects of type `complex*` and `Literal[2]`
+    input.py:1:7: error[unsupported-operator] Operator `%` is not supported between objects of type `complex*` and `Literal[2]`
+    input.py:1:7: error[unsupported-operator] Operator `//` is not supported between objects of type `complex*` and `Literal[2]`
+    ");
 }
 
 #[test]
@@ -641,7 +613,10 @@ fn unicode() {
 
 #[test]
 fn rejects_a_constant_index_past_the_end() {
-    reject("print(''[0])\n", "index-out-of-bounds");
+    insta::assert_snapshot!(rejected("print(''[0])\n"), @r#"
+    input.py:1:7: error[index-out-of-bounds] Index 0 is out of bounds for string `Literal[""]` with length 0
+    input.py:1:7: error[dynamic-type] `''[0]` has type Unknown
+    "#);
 }
 
 #[test]
@@ -864,10 +839,9 @@ fn complex_division_by_zero_raises() {
 
 #[test]
 fn rejects_unsupported_python_versions() {
-    for version in ["3.10", "3.16"] {
-        let error = support::rejection("print(1)\n", &["--python-version", version]);
-        assert!(error.contains("unsupported"), "{error}");
-    }
+    let rejection = |version| support::rejection("print(1)\n", &["--python-version", version]);
+    insta::assert_snapshot!(rejection("3.10"), @"Error: Python 3.10 from --python-version is unsupported; ferropy supports 3.11 to 3.15. Pass --python-version to choose a supported release.");
+    insta::assert_snapshot!(rejection("3.16"), @"Error: Python 3.16 from --python-version is unsupported; ferropy supports 3.11 to 3.15. Pass --python-version to choose a supported release.");
 }
 
 #[test]
@@ -1043,20 +1017,17 @@ fn collection_errors() {
 
 #[test]
 fn rejects_unsupported_collections() {
-    reject(
-        "print([1] < [2])\n",
-        "comparing `list[int]` with `list[int]` using `<`",
-    );
-    reject("for c in 'ab':\n    print(c)\n", "iterating over a `str`");
-    reject("xs = [1]\nxs.sort()\n", "method `sort` of `list[int]`");
+    insta::assert_snapshot!(rejected("print([1] < [2])\n"), @"input.py:1:7: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet");
+    insta::assert_snapshot!(rejected("for c in 'ab':\n    print(c)\n"), @"input.py:1:10: error[unsupported-operation] iterating over a `str` is not supported yet");
+    insta::assert_snapshot!(rejected("xs = [1]\nxs.sort()\n"), @"input.py:2:1: error[unsupported-operation] method `sort` of `list[int]` is not supported");
     // `or` returns an operand, which only a `bool` can represent here.
-    reject(
-        "xs = [0, 5]\nx = xs[0] or xs[1]\nprint(x)\n",
-        "`or` with a result of type `int`",
-    );
+    insta::assert_snapshot!(rejected("xs = [0, 5]\nx = xs[0] or xs[1]\nprint(x)\n"), @"input.py:2:5: error[unsupported-operation] `or` with a result of type `int` instead of `bool` is not supported");
     // ty 0.0.24 cannot finish inferring an unannotated list that is updated
     // from its own items, and reports a divergent type.
-    reject("xs = [1, 2]\nxs[0] = xs[1]\n", "dynamic-type");
+    insta::assert_snapshot!(rejected("xs = [1, 2]\nxs[0] = xs[1]\n"), @"
+    input.py:2:1: error[dynamic-type] `xs[0]` has type Divergent
+    input.py:2:9: error[dynamic-type] `xs[1]` has type Divergent
+    ");
 }
 
 #[test]
@@ -1154,21 +1125,15 @@ fn docstrings() {
 
 #[test]
 fn rejects_reading_docstrings() {
-    reject(
-        indoc! {r#"
+    insta::assert_snapshot!(rejected(indoc! {r#"
+        """Doc."""
+        print(__doc__)
+    "#}), @"input.py:2:7: error[unsupported-operation] reading `__doc__` is not supported");
+    insta::assert_snapshot!(rejected(indoc! {r#"
+        def f() -> None:
             """Doc."""
             print(__doc__)
-        "#},
-        "reading `__doc__` is not supported",
-    );
-    reject(
-        indoc! {r#"
-            def f() -> None:
-                """Doc."""
-                print(__doc__)
-        "#},
-        "reading `__doc__` is not supported",
-    );
+    "#}), @"input.py:3:11: error[unsupported-operation] reading `__doc__` is not supported");
 }
 
 #[test]
@@ -1850,7 +1815,7 @@ fn skipped_block_imports_leave_the_module_unbound() {
 fn rejects_unbound_reads_and_unsupported_block_imports() {
     // A module-level read needs an import on every path before it, and so
     // does a read in the function that imports.
-    let errors = reject_program([
+    insta::assert_snapshot!(rejected([
         (
             "input.py",
             indoc! {"
@@ -1876,18 +1841,13 @@ fn rejects_unbound_reads_and_unsupported_block_imports() {
             "},
         ),
         HELPER,
-    ]);
-    assert_eq!(
-        errors.lines().collect::<Vec<_>>(),
-        [
-            "input.py:8:12: error[possibly-unbound] reading `helper` before every path assigns it is not supported",
-            "input.py:14:12: error[possibly-unbound] reading `double` before every path assigns it is not supported",
-            "input.py:19:7: error[possibly-unbound] reading `helper` before every path assigns it is not supported",
-        ],
-        "{errors}"
-    );
+    ]), @"
+    input.py:8:12: error[possibly-unbound] reading `helper` before every path assigns it is not supported
+    input.py:14:12: error[possibly-unbound] reading `double` before every path assigns it is not supported
+    input.py:19:7: error[possibly-unbound] reading `helper` before every path assigns it is not supported
+    ");
     // A call needs one function, whichever import ran.
-    let errors = reject_program([
+    insta::assert_snapshot!(rejected([
         (
             "input.py",
             indoc! {"
@@ -1904,14 +1864,10 @@ fn rejects_unbound_reads_and_unsupported_block_imports() {
         ),
         HELPER,
         ("other.py", "def g(n: int) -> int:\n    return n\n"),
-    ]);
-    assert_eq!(
-        errors.trim_end(),
-        "input.py:9:7: error[unsupported-operation] calling `g`, which imports bind to different functions is not supported",
-    );
+    ]), @"input.py:9:7: error[unsupported-operation] calling `g`, which imports bind to different functions is not supported");
     // The gate rejects a module the program cannot include, but accepts an
     // import cycle that an import in a function closes.
-    let errors = reject_program([
+    insta::assert_snapshot!(rejected([
         (
             "input.py",
             indoc! {r#"
@@ -1932,14 +1888,7 @@ fn rejects_unbound_reads_and_unsupported_block_imports() {
             "},
         ),
         ("b.py", "import a\n\nX = 1\n"),
-    ]);
-    assert_eq!(
-        errors.lines().collect::<Vec<_>>(),
-        [
-            "input.py:5:12: error[unsupported-syntax] importing `doctest` from outside the source root is not supported yet",
-        ],
-        "{errors}"
-    );
+    ]), @"input.py:5:12: error[unsupported-syntax] importing `doctest` from outside the source root is not supported yet");
 }
 
 // A module binds a name in a block only on some paths, and a package has a
@@ -1957,7 +1906,7 @@ fn rejects_reads_of_names_a_module_may_not_bind() {
                 from helper import double
         "},
     );
-    let errors = reject_program([
+    insta::assert_snapshot!(rejected([
         (
             "input.py",
             indoc! {"
@@ -1977,16 +1926,11 @@ fn rejects_reads_of_names_a_module_may_not_bind() {
         HELPER,
         ("pkg/__init__.py", ""),
         ("pkg/sub.py", "X = 1\n"),
-    ]);
-    assert_eq!(
-        errors.lines().collect::<Vec<_>>(),
-        [
-            "input.py:3:19: error[unsupported-operation] importing `double`, which `block` binds in a block is not supported",
-            "input.py:10:7: error[unsupported-operation] calling `double`, which `block` binds in a block is not supported",
-        ],
-        "{errors}"
-    );
-    let errors = reject_program([
+    ]), @"
+    input.py:3:19: error[unsupported-operation] importing `double`, which `block` binds in a block is not supported
+    input.py:10:7: error[unsupported-operation] calling `double`, which `block` binds in a block is not supported
+    ");
+    insta::assert_snapshot!(rejected([
         (
             "input.py",
             indoc! {"
@@ -2002,13 +1946,9 @@ fn rejects_reads_of_names_a_module_may_not_bind() {
         ),
         ("pkg/__init__.py", ""),
         ("pkg/sub.py", "X = 1\n"),
-    ]);
-    assert_eq!(
-        errors.trim_end(),
-        "input.py:8:7: error[possibly-unbound] reading submodule `pkg.sub` before every path imports it is not supported",
-    );
+    ]), @"input.py:8:7: error[possibly-unbound] reading submodule `pkg.sub` before every path imports it is not supported");
     // A call of a name that a rejected statement imports is not reported again.
-    let errors = reject_program([
+    insta::assert_snapshot!(rejected([
         (
             "input.py",
             indoc! {"
@@ -2025,11 +1965,7 @@ fn rejects_reads_of_names_a_module_may_not_bind() {
             "},
         ),
         HELPER,
-    ]);
-    assert_eq!(
-        errors.trim_end(),
-        "input.py:7:4: error[possibly-unbound] reading `x` before every path assigns it is not supported",
-    );
+    ]), @"input.py:7:4: error[possibly-unbound] reading `x` before every path assigns it is not supported");
 }
 
 // What a module path or an imported name refers to can depend on which
@@ -2037,7 +1973,7 @@ fn rejects_reads_of_names_a_module_may_not_bind() {
 #[test]
 fn rejects_names_whose_target_depends_on_the_path() {
     // A module that rebinds a function in a block may call either one.
-    let errors = reject_program([
+    insta::assert_snapshot!(rejected([
         (
             "input.py",
             indoc! {"
@@ -2063,19 +1999,14 @@ fn rejects_names_whose_target_depends_on_the_path() {
         ),
         HELPER,
         ("other.py", "def double(n: int) -> int:\n    return n\n"),
-    ]);
-    assert_eq!(
-        errors.lines().collect::<Vec<_>>(),
-        [
-            "input.py:2:20: error[unsupported-type] `double` has type (def double(n: int) -> int) | (def double(n: int) -> int)",
-            "input.py:4:7: error[unsupported-operation] calling `double`, which `rebind` binds in a block is not supported",
-        ],
-        "{errors}"
-    );
+    ]), @"
+    input.py:2:20: error[unsupported-type] `double` has type (def double(n: int) -> int) | (def double(n: int) -> int)
+    input.py:4:7: error[unsupported-operation] calling `double`, which `rebind` binds in a block is not supported
+    ");
     // An import of `pkg.core` sets the attribute on the package, not on the
     // module that an aliased import binds to `pkg`. A module that another
     // imports in a block is not its submodule.
-    let errors = reject_program([
+    insta::assert_snapshot!(rejected([
         (
             "input.py",
             indoc! {"
@@ -2111,29 +2042,20 @@ fn rejects_names_whose_target_depends_on_the_path() {
         ("util/core.py", "X = 2\n"),
         ("pkg/__init__.py", ""),
         ("pkg/core.py", "X = 1\n"),
-    ]);
-    assert_eq!(
-        errors.lines().collect::<Vec<_>>(),
-        [
-            "input.py:7:12: error[possibly-unbound] reading submodule `pkg.core` before every path imports it is not supported",
-            "input.py:14:20: error[possibly-unbound] reading `lazy.helper` before every path of `lazy` binds it is not supported",
-        ],
-        "{errors}"
-    );
+    ]), @"
+    input.py:7:12: error[possibly-unbound] reading submodule `pkg.core` before every path imports it is not supported
+    input.py:14:20: error[possibly-unbound] reading `lazy.helper` before every path of `lazy` binds it is not supported
+    ");
     // A function imported from outside the source root has no path to call.
-    let errors = reject_program([(
+    insta::assert_snapshot!(rejected([(
         "input.py",
         "from typing import is_typeddict\n\nprint(is_typeddict(1))\n",
-    )]);
-    assert_eq!(
-        errors.trim_end(),
-        "input.py:3:7: error[unsupported-operation] calling `is_typeddict`, which this module does not define is not supported",
-    );
+    )]), @"input.py:3:7: error[unsupported-operation] calling `is_typeddict`, which this module does not define is not supported");
 }
 
 #[test]
 fn rejects_cycles_and_imports_across_files_in_one_report() {
-    let errors = reject_program([
+    insta::assert_snapshot!(rejected([
         (
             "input.py",
             indoc! {"
@@ -2165,25 +2087,19 @@ fn rejects_cycles_and_imports_across_files_in_one_report() {
                     return 1
             "},
         ),
-    ]);
-    let lines = errors.lines().collect::<Vec<_>>();
-    assert_eq!(
-        lines,
-        [
-            "b.py:1:15: error[import-cycle] import cycle (`a` -> `b` -> `a`) is not supported",
-            "helper.py:1:8: error[unsupported-syntax] importing `os` from outside the source root is not supported yet",
-            "helper.py:2:8: error[unsupported-syntax] importing the entry module is not supported",
-            "input.py:1:8: error[unsupported-syntax] importing `json` from outside the source root is not supported yet",
-        ],
-        "{errors}"
-    );
+    ]), @"
+    b.py:1:15: error[import-cycle] import cycle (`a` -> `b` -> `a`) is not supported
+    helper.py:1:8: error[unsupported-syntax] importing `os` from outside the source root is not supported yet
+    helper.py:2:8: error[unsupported-syntax] importing the entry module is not supported
+    input.py:1:8: error[unsupported-syntax] importing `json` from outside the source root is not supported yet
+    ");
 }
 
 // ty reports an import that rebinds a function as an invalid assignment, but
 // accepts a function that rebinds an imported name.
 #[test]
 fn rejects_functions_that_share_a_name_with_an_import() {
-    let errors = reject_program([
+    insta::assert_snapshot!(rejected([
         (
             "input.py",
             indoc! {"
@@ -2209,23 +2125,17 @@ fn rejects_functions_that_share_a_name_with_an_import() {
                     return n * 2
             "},
         ),
-    ]);
-    let lines = errors.lines().collect::<Vec<_>>();
-    assert_eq!(
-        lines,
-        [
-            "input.py:5:5: error[unsupported-syntax] function `double` with the name of an import is not supported",
-            "input.py:9:5: error[unsupported-syntax] function `tools` with the name of an import is not supported",
-        ],
-        "{errors}"
-    );
+    ]), @"
+    input.py:5:5: error[unsupported-syntax] function `double` with the name of an import is not supported
+    input.py:9:5: error[unsupported-syntax] function `tools` with the name of an import is not supported
+    ");
 }
 
 // ty types a module's importers against its stub, so a stub in the source
 // root is rejected wherever an import reaches it.
 #[test]
 fn rejects_first_party_stubs() {
-    let errors = reject_program([
+    insta::assert_snapshot!(rejected([
         (
             "input.py",
             indoc! {"
@@ -2252,17 +2162,11 @@ fn rejects_first_party_stubs() {
         ("typed/__init__.pyi", ""),
         // The package's stub hides its submodules, so ferropy does not load them.
         ("typed/mod.py", "from . import missing\n\nSTEP = 2\n"),
-    ]);
-    let lines = errors.lines().collect::<Vec<_>>();
-    assert_eq!(
-        lines,
-        [
-            "input.py:1:8: error[unsupported-syntax] importing `util` from a stub file is not supported",
-            "input.py:2:17: error[unsupported-syntax] importing `pkg.core` from a stub file is not supported",
-            "input.py:3:8: error[unsupported-syntax] importing `typed` from a stub file is not supported",
-        ],
-        "{errors}"
-    );
+    ]), @"
+    input.py:1:8: error[unsupported-syntax] importing `util` from a stub file is not supported
+    input.py:2:17: error[unsupported-syntax] importing `pkg.core` from a stub file is not supported
+    input.py:3:8: error[unsupported-syntax] importing `typed` from a stub file is not supported
+    ");
 }
 
 // `build` names the binary after the input in the working directory, and

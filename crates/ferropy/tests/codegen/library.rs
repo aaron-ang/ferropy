@@ -180,20 +180,19 @@ fn library_rejections() {
     };
 
     let error = check("named.py", "def self() -> int:\n    return 1\n", "named.py");
-    assert!(
-        error.contains("a library function named `self` is not supported"),
-        "{error}"
-    );
-    assert!(!error.contains("internal error"), "{error}");
+    insta::assert_snapshot!(error, @"
+    named.py:1:5: error[unsupported-syntax] a library function named `self` is not supported
+    named.py:1:5: info[fallback] `self` needs the interpreter: it has an error
+    ");
     assert!(!dir.join(".ferropy").exists());
 
     // Python cannot import a module whose file name is not an identifier.
     let error = check("my-lib.py", "print(1)\n", "my-lib.py");
-    assert!(error.contains("`my-lib` is not a module name"), "{error}");
+    insta::assert_snapshot!(error, @"Error: a library is named after its module, and `my-lib` is not a module name");
     let error = check("pkg/__main__.py", "print(1)\n", "pkg");
-    assert!(error.contains("a library is one module"), "{error}");
+    insta::assert_snapshot!(error, @"Error: a library is one module: pass a Python file instead of the directory pkg");
     let error = check("pkg/__init__.py", "print(1)\n", "pkg/__init__.py");
-    assert!(error.contains("`__init__` is not a module name"), "{error}");
+    insta::assert_snapshot!(error, @"Error: a library is named after its module, and `__init__` is not a module name");
 
     // A failed import leaves the partial module alive for its cycle, so the
     // library cannot reset it.
@@ -204,10 +203,12 @@ fn library_rejections() {
     )
     .unwrap();
     let error = check("cyclic.py", "import x\n", "cyclic.py");
-    assert!(
-        error.contains("an import cycle in a library is not supported"),
-        "{error}"
-    );
+    insta::assert_snapshot!(error, @"
+    x.py:1:1: error[import-cycle] an import cycle in a library is not supported
+    y.py:2:5: error[import-cycle] an import cycle in a library is not supported
+    x.py:1:1: info[fallback] the top level of `x` needs the interpreter: it has an error
+    y.py:1:5: info[fallback] `f` needs the interpreter: it has an error
+    ");
 }
 
 // A Rust project depends on the printed directory by path. A library has no
