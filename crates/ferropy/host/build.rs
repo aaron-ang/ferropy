@@ -3,8 +3,11 @@
 //! `FERROPY_PYTHON_DIST` names the distribution's extracted `python`
 //! directory. The build links its static libpython and the extension modules
 //! that libpython does not already contain, and registers those modules with
-//! `CPython`'s table of built-in modules. A distribution without a static
-//! libpython, as on Windows, links the shared one through `PyO3` instead.
+//! `CPython`'s table of built-in modules. It exports the C API that the
+//! distribution's own `python` exports, so extension modules that the
+//! program loads from files bind to the interpreter in the host. A
+//! distribution without a static libpython, as on Windows, links the shared
+//! one through `PyO3` instead.
 //! Without `FERROPY_PYTHON_DIST`, the host only type-checks, as in ferropy's
 //! own workspace.
 
@@ -17,6 +20,7 @@ use std::{
     process::Command,
 };
 
+use object::{NameOrOrdinal, Object as _};
 use serde_json::Value;
 
 // Extensions that need libraries the static build cannot provide alone.
@@ -84,8 +88,49 @@ fn main() {
         assert!(compiler_rt.is_file(), "missing {}", compiler_rt.display());
         link.archives.push(compiler_rt);
     }
-    link.emit(&static_lib);
+    let exports = exports(&dist, &metadata, &out);
+    link.emit(&static_lib, &exports);
     fs::write(out.join("inittab.rs"), inittab(&modules)).unwrap();
+}
+
+// Write the symbols that the distribution's `python` executable exports to
+// a file in `OUT_DIR`, one per line as Mach-O linkers read them and as an
+// ELF dynamic list, and return its path. Extension modules link no
+// libpython and look these symbols up in the executable that loads them.
+// Exporting this set, rather than every symbol, leaves the static copies of
+// OpenSSL, libffi and the rest hidden, as in the distribution, so they
+// cannot replace libraries that the modules bring.
+fn exports(dist: &Path, metadata: &Value, out: &Path) -> PathBuf {
+    let executable = dist.join(metadata["python_exe"].as_str().unwrap());
+    println!("cargo::rerun-if-changed={}", executable.display());
+    let data = fs::read(&executable).unwrap();
+    let file = object::File::parse(&*data).unwrap();
+    let mut names: Vec<String> = file
+        .exports()
+        .unwrap()
+        .filter_map(|export| match export.unwrap().name() {
+            NameOrOrdinal::Name(name) => Some(String::from_utf8(name.to_vec()).unwrap()),
+            NameOrOrdinal::Ordinal(_) => None,
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    let list = if env::var("CARGO_CFG_TARGET_OS").unwrap() == "macos" {
+        names.iter().fold(String::new(), |mut list, name| {
+            writeln!(list, "{name}").unwrap();
+            list
+        })
+    } else {
+        let mut list = String::from("{\n");
+        for name in &names {
+            writeln!(list, "  {name};").unwrap();
+        }
+        list.push_str("};\n");
+        list
+    };
+    let path = out.join("python.exports");
+    fs::write(&path, list).unwrap();
+    path
 }
 
 // The modules libpython's own table already registers.
@@ -136,7 +181,7 @@ impl Link {
     // CPython's objects are LLVM bitcode, which only an LLVM as new as the
     // one that wrote them links: Rust's lld, behind its `gcc-ld` wrappers.
     // Apple's linker reads bitcode through Xcode's older LLVM.
-    fn emit(&self, libpython: &Path) {
+    fn emit(&self, libpython: &Path, exports: &Path) {
         let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
         assert!(
             ["linux", "macos"].contains(&os.as_str()),
@@ -156,10 +201,18 @@ impl Link {
         if elf {
             println!("cargo::rustc-link-arg=-B{}", gcc_ld.display());
             println!("cargo::rustc-link-arg=-fuse-ld=lld");
+            println!(
+                "cargo::rustc-link-arg=-Wl,--dynamic-list={}",
+                exports.display()
+            );
         } else {
             println!(
                 "cargo::rustc-link-arg=--ld-path={}",
                 gcc_ld.join("ld64.lld").display()
+            );
+            println!(
+                "cargo::rustc-link-arg=-Wl,-exported_symbols_list,{}",
+                exports.display()
             );
         }
         for object in &self.objects {

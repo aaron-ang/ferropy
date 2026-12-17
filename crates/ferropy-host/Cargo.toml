@@ -26,6 +26,7 @@ tempfile = "3"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [build-dependencies]
+object = { version = "0.41", default-features = false, features = ["read_core", "elf", "macho", "std"] }
 serde_json = "1"
 
 [lints]
