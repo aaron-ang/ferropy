@@ -181,11 +181,13 @@ impl Finder<'_, '_> {
                     continue;
                 }
                 let kind = definition.kind(db);
+                // Loop headers and nested bindings merge bindings that have their own.
+                if !kind.is_user_visible() {
+                    continue;
+                }
                 let range = kind.target_range(parsed);
                 let unit = layout.unit(program, index, range);
                 match kind {
-                    // Synthetic: the bindings they merge have their own.
-                    DefinitionKind::LoopHeader(_) | DefinitionKind::NestedBindings(_) => continue,
                     // A top-level function owns its name for its readers,
                     // but the top level runs its `def`.
                     DefinitionKind::Function(_)
