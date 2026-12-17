@@ -14,6 +14,11 @@ pub(super) fn is_dir(path: &Path) -> Result<bool> {
     Ok(metadata.is_some_and(|metadata| metadata.is_dir()))
 }
 
+pub(super) fn is_file(path: &Path) -> Result<bool> {
+    let metadata = absent(fs::metadata(path), path)?;
+    Ok(metadata.is_some_and(|metadata| metadata.is_file()))
+}
+
 /// The sorted names in the directory `path` that are UTF-8, as module
 /// names are.
 pub(super) fn names(path: &Path) -> Result<Vec<String>> {

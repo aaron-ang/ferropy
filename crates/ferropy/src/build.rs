@@ -232,6 +232,7 @@ pub fn build(program: &Program, output: Option<&Path>, options: &Options) -> Res
                 options.format,
                 fallback::MISSING,
                 &options.include,
+                &fallback::target,
             )?;
             fs::create_dir_all(&program.build_dir).with_context(|| {
                 format!(

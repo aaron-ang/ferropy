@@ -4,6 +4,7 @@
 mod support;
 
 use std::{
+    env,
     fmt::Write as _,
     fs, mem,
     path::{Path, PathBuf},
@@ -43,8 +44,8 @@ const FLAGS: &[(&str, &str)] = &[
 // `RECORD` leaves out and reads data beside its `__file__`, `tinydep`
 // declares its encoding and records a top-level `__main__.py`, nothing
 // imports `unused`, `tinyns_a` and `tinyns_b` share a namespace package, and
-// `mixed` ships a compiled copy of `mixed.mod` beside its source, as mypyc
-// does.
+// `mixed` ships a compiled copy of `mixed.mod` for another release beside
+// its source, which the interpreter skips.
 const PACKAGE: &[(&str, &str)] = &[(
     "package.py",
     indoc! {r#"
@@ -65,8 +66,7 @@ const PACKAGE: &[(&str, &str)] = &[(
 
 // Create a virtual environment in `dir/.venv` for `python` that holds the
 // distributions in `tests/fixtures/packages/site`, and return its site-packages.
-// `mixed` gains a compiled `mixed.mod` of garbage bytes that no interpreter
-// can load.
+// `mixed` gains a compiled `mixed.mod` for Python 3.10 of garbage bytes.
 fn venv(dir: &Path, python: &str) -> PathBuf {
     let venv = dir.join(".venv");
     let site = if cfg!(windows) {
@@ -75,26 +75,8 @@ fn venv(dir: &Path, python: &str) -> PathBuf {
         venv.join(format!("lib/python{python}/site-packages"))
     };
     copy(&support::fixture("packages/site"), &site);
-    let minor = python.trim_start_matches("3.");
-    // The first of the release's `importlib.machinery.EXTENSION_SUFFIXES`.
-    #[cfg(windows)]
-    let suffix = format!(
-        "cp3{minor}-win_{}.pyd",
-        if cfg!(target_arch = "aarch64") {
-            "arm64"
-        } else {
-            "amd64"
-        }
-    );
-    #[cfg(target_os = "macos")]
-    let suffix = format!("cpython-3{minor}-darwin.so");
-    #[cfg(target_os = "linux")]
-    let suffix = {
-        use std::env::consts::ARCH;
-        format!("cpython-3{minor}-{ARCH}-linux-gnu.so")
-    };
     let mut record = fs::read_to_string(site.join("mixed-1.0.dist-info/RECORD")).unwrap();
-    let name = format!("mixed/mod.{suffix}");
+    let name = format!("mixed/mod{}", suffix("3.10"));
     fs::write(site.join(&name), b"\x7fgarbage").unwrap();
     writeln!(record, "{name},,").unwrap();
     fs::write(site.join("mixed-1.0.dist-info/RECORD"), record).unwrap();
@@ -107,6 +89,23 @@ fn venv(dir: &Path, python: &str) -> PathBuf {
     )
     .unwrap();
     site
+}
+
+// The first of the release's `importlib.machinery.EXTENSION_SUFFIXES`.
+fn suffix(python: &str) -> String {
+    let minor = python.trim_start_matches("3.");
+    if cfg!(windows) {
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "amd64"
+        };
+        format!(".cp3{minor}-win_{arch}.pyd")
+    } else if cfg!(target_os = "macos") {
+        format!(".cpython-3{minor}-darwin.so")
+    } else {
+        format!(".cpython-3{minor}-{}-linux-gnu.so", env::consts::ARCH)
+    }
 }
 
 fn copy(from: &Path, to: &Path) {
@@ -797,13 +796,10 @@ fn bundles_installed_packages(python: &str) {
     let binary = build(&dir, PACKAGE, python);
     let cache = dir.join("cache");
     let native = run(native(&binary).env("FERROPY_CACHE_DIR", &cache));
-    // CPython would load the garbage extension module before the source it
-    // replaces, so it runs a copy of the distributions without them.
-    let oracle = dir.join("oracle");
-    copy(&support::fixture("packages/site"), &oracle);
     let expected = run(support::cpython(python)
         .current_dir(&dir)
-        .env("PYTHONPATH", &oracle)
+        .env("PYTHONPATH", support::fixture("packages/site"))
+        .env("PYTHONDONTWRITEBYTECODE", "1")
         .arg(PACKAGE[0].0));
     assert_same(python, &native, &expected);
     let [(_, archived)] = &unpacked(&cache)[..] else {
@@ -812,31 +808,28 @@ fn bundles_installed_packages(python: &str) {
     for entry in [
         "ferropy-licenses/tinypkg/LICENSE",
         "ferropy-licenses/tinydep/LICENSE",
+        &format!("program/mixed/mod{}", suffix("3.10")),
     ] {
         assert!(archived.iter().any(|name| name == entry), "{entry}");
     }
     for entry in ["program/unused.py", "program/tinyns/b.py"] {
         assert!(!archived.iter().any(|name| name == entry), "{entry}");
     }
-    #[expect(
-        clippy::case_sensitive_file_extension_comparisons,
-        reason = "CPython matches extension suffixes case-sensitively"
-    )]
-    let compiled = archived.iter().any(|name| {
-        name.starts_with("program/") && (name.ends_with(".so") || name.ends_with(".pyd"))
-    });
-    assert!(!compiled);
 }
 
 // An import that runs only for type checkers, or only when a function of an
 // installed module is called, needs no module the archive can serve until
-// it runs: here a compiled extension module and a standard library package
-// the archive leaves out. Installed source that such an import reaches is
-// bundled.
+// it runs: here a compiled extension module for another release and a
+// standard library package the archive leaves out. Installed source that
+// such an import reaches is bundled.
 fn imports_only_what_runs(python: &str) {
     let dir = support::test_dir();
     let site = venv(&dir, python);
-    fs::write(site.join("fastext.abi3.so"), b"\x7fgarbage").unwrap();
+    fs::write(
+        site.join(format!("fastext{}", suffix("3.10"))),
+        b"\x7fgarbage",
+    )
+    .unwrap();
     fs::write(site.join("heavy.py"), "import fastext\n").unwrap();
     fs::write(
         site.join("lazylib.py"),
@@ -1019,14 +1012,15 @@ fn rejects_modules_without_source(python: &str) {
         "from ._speedups import run\n",
     )
     .unwrap();
-    fs::write(site.join("fastpkg/_speedups.abi3.so"), "").unwrap();
+    let other = format!("_speedups{}", suffix("3.10"));
+    fs::write(site.join("fastpkg").join(&other), "").unwrap();
     let error = build();
     assert!(
-        error.contains(
-            "importing `fastpkg`, which needs the compiled extension module \
-             `fastpkg._speedups`, in a program that runs in the embedded interpreter is not \
-             supported"
-        ),
+        error.contains(&format!(
+            "importing `fastpkg`, which needs `{other}`, a compiled extension module for \
+             another Python release or platform, in a program that runs in the embedded \
+             interpreter is not supported"
+        )),
         "{error}"
     );
 
@@ -1044,14 +1038,14 @@ fn rejects_modules_without_source(python: &str) {
         "from ._speedups import run\n",
     )
     .unwrap();
-    fs::write(site.join("fastpkg/_speedups.abi3.so"), "").unwrap();
+    fs::write(site.join("fastpkg").join(&other), "").unwrap();
     let error = build();
     assert!(
-        error.contains(
-            "importing `fastpkg`, which needs the compiled extension module \
-             `fastpkg._speedups`, in a program that runs in the embedded interpreter is not \
-             supported"
-        ),
+        error.contains(&format!(
+            "importing `fastpkg`, which needs `{other}`, a compiled extension module for \
+             another Python release or platform, in a program that runs in the embedded \
+             interpreter is not supported"
+        )),
         "{error}"
     );
 
@@ -1060,13 +1054,15 @@ fn rejects_modules_without_source(python: &str) {
     let (site, build) = rejected(&dir, "eager", python, python, "import wrap, eager");
     fs::write(site.join("wrap.py"), "def f():\n    import fastext\n").unwrap();
     fs::write(site.join("eager.py"), "import fastext\n").unwrap();
-    fs::write(site.join("fastext.abi3.so"), "").unwrap();
+    let other = format!("fastext{}", suffix("3.10"));
+    fs::write(site.join(&other), "").unwrap();
     let error = build();
     assert!(
-        error.contains(
-            "importing `eager`, which needs the compiled extension module `fastext`, in a \
-             program that runs in the embedded interpreter is not supported"
-        ),
+        error.contains(&format!(
+            "importing `eager`, which needs `{other}`, a compiled extension module for another \
+             Python release or platform, in a program that runs in the embedded interpreter is \
+             not supported"
+        )),
         "{error}"
     );
 

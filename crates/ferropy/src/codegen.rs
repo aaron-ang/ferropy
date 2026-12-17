@@ -21,6 +21,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use proc_macro2::{Ident, Span, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use ruff_db::{
+    files::File,
     source,
     system::{SystemPath, SystemPathBuf},
 };
@@ -184,6 +185,8 @@ pub struct Sources {
 /// and from installed distributions, with the modules `include` names and
 /// those they import, without checking them. `missing` names top-level
 /// packages the program cannot have, which its modules must not import.
+/// `target` describes the interpreter that runs the program on the release
+/// it follows, which only extension modules need.
 ///
 /// # Errors
 ///
@@ -191,13 +194,15 @@ pub struct Sources {
 /// package in `missing` or a distribution the archive cannot serve, or if
 /// `include` names such a module or none. Returns an error if the file
 /// cannot be opened, the release cannot be resolved, a name in `include` is
-/// not a module name or the Python environment cannot be read.
-pub fn sources(
+/// not a module name or the Python environment cannot be read, and the
+/// errors of `target`.
+pub(crate) fn sources(
     path: &SystemPath,
     python: Option<PythonVersion>,
     format: OutputFormat,
     missing: &[&str],
     include: &[String],
+    target: &dyn Fn(PythonVersion) -> Result<third_party::Target>,
 ) -> Result<Sources> {
     let (db, file) = analysis::open(path, python, analysis::Purpose::Emit)?;
     let python = db.program().python_version(&db);
@@ -214,32 +219,7 @@ pub fn sources(
         .iter()
         .map(|name| ModuleName::new(name).with_context(|| format!("`{name}` is not a module name")))
         .collect::<Result<Vec<_>>>()?;
-    // The program, then each module of its own that `include` names and the
-    // packages above it, which an import initializes first, loaded with the
-    // modules they import in turn.
-    let mut programs = vec![Program::load(&db, file, path, "__main__", Some(&root))];
-    for name in &include {
-        let mut names: Vec<ModuleName> = name.ancestors().collect();
-        names.reverse();
-        for name in names {
-            if let Some(included) =
-                third_party::local(&db, &root, file, &name).and_then(|module| module.file(&db))
-            {
-                let included_path = included
-                    .path(&db)
-                    .as_system_path()
-                    .context("an included module is not on disk")?
-                    .to_path_buf();
-                programs.push(Program::load(
-                    &db,
-                    included,
-                    &included_path,
-                    name.as_str(),
-                    Some(&root),
-                ));
-            }
-        }
-    }
+    let programs = programs(&db, file, path, &root, &include)?;
     let mut report = Report::default();
     let mut modules = vec![entry];
     let mut own = Vec::new();
@@ -285,7 +265,16 @@ pub fn sources(
             }
         }
     }
-    let files = third_party::installed(&db, &root, &own, python, missing, &include, &mut report);
+    let files = third_party::installed(
+        &db,
+        &root,
+        &own,
+        python,
+        missing,
+        &include,
+        &|| target(python),
+        &mut report,
+    );
     if let Err(report) = report.check() {
         return Err(report.render(&db, file, path, format).into());
     }
@@ -296,6 +285,42 @@ pub fn sources(
         modules,
         files,
     })
+}
+
+// The program, then each module of its own that `include` names and the
+// packages above it, which an import initializes first, loaded with the
+// modules they import in turn.
+fn programs<'db>(
+    db: &'db TranspilerDb,
+    file: File,
+    path: &SystemPath,
+    root: &SystemPath,
+    include: &[ModuleName],
+) -> Result<Vec<Program<'db>>> {
+    let mut programs = vec![Program::load(db, file, path, "__main__", Some(root))];
+    for name in include {
+        let mut names: Vec<ModuleName> = name.ancestors().collect();
+        names.reverse();
+        for name in names {
+            if let Some(included) =
+                third_party::local(db, root, file, &name).and_then(|module| module.file(db))
+            {
+                let included_path = included
+                    .path(db)
+                    .as_system_path()
+                    .context("an included module is not on disk")?
+                    .to_path_buf();
+                programs.push(Program::load(
+                    db,
+                    included,
+                    &included_path,
+                    name.as_str(),
+                    Some(root),
+                ));
+            }
+        }
+    }
+    Ok(programs)
 }
 
 // A statement the emitter cannot translate, for a reason the strict gate

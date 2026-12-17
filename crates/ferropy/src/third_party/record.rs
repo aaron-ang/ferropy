@@ -64,22 +64,19 @@ impl Index {
         self.owners.get(path).copied()
     }
 
-    /// The files of distribution `number` that the interpreter can read
-    /// from an archive, by archive name, with copies of its license files
-    /// under `ferropy-licenses/<project>/`.
+    /// The files of distribution `number` that the interpreter can use, by
+    /// archive name, with copies of its license files under
+    /// `ferropy-licenses/<project>/`. Bytecode stays out, as the interpreter
+    /// compiles the source again. Extension modules and the shared libraries
+    /// they or `ctypes` load stay in, in the layout that their search paths
+    /// expect.
     pub(super) fn files(&self, number: usize) -> Result<Vec<(PathBuf, String)>> {
         let distribution = &self.distributions[number];
         let info = distribution.info.as_str();
         let project = info.split('-').next().unwrap_or_default();
         let mut files = Vec::new();
         for entry in &distribution.entries {
-            let compiled = [".pyc", ".so", ".pyd"]
-                .iter()
-                .any(|suffix| entry.ends_with(suffix));
-            if compiled
-                || entry.contains("__pycache__/")
-                || !disk::is_plain(&distribution.root, Path::new(entry))?
-            {
+            if is_bytecode(entry) || !disk::is_plain(&distribution.root, Path::new(entry))? {
                 continue;
             }
             let path = distribution.root.join(entry);
@@ -109,6 +106,15 @@ impl Index {
     }
 }
 
+// Report whether a recorded path names compiled Python, which the
+// interpreter writes again where it needs it.
+fn is_bytecode(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .is_some_and(|extension| extension == "pyc")
+        || path.contains("__pycache__/")
+}
+
 // Report whether a recorded path names a file inside the distribution's
 // directory, unlike its scripts and data files.
 fn is_inside(path: &str) -> bool {
@@ -132,11 +138,13 @@ mod tests {
         let info = root.join("pkg-1.0.dist-info");
         fs::create_dir_all(&info).unwrap();
         fs::create_dir_all(root.join("pkg/__pycache__")).unwrap();
+        fs::create_dir_all(root.join("pkg.libs")).unwrap();
         fs::create_dir_all(dir.path().join("outside")).unwrap();
         for file in [
             "pkg/__init__.py",
             "pkg/data.txt",
             "pkg/fast.cpython-314-x86_64-linux-gnu.so",
+            "pkg.libs/libhelper-1a2b3c4d.so.1.0",
             "pkg/old.pyc",
             "pkg/__pycache__/x.pyc",
             "../outside/secret.py",
@@ -148,6 +156,7 @@ mod tests {
         fs::write(
             info.join("RECORD"),
             "pkg/__init__.py,,\npkg/data.txt,,\npkg/fast.cpython-314-x86_64-linux-gnu.so,,\n\
+             pkg.libs/libhelper-1a2b3c4d.so.1.0,,\n\
              pkg/old.pyc,,\npkg/__pycache__/x.pyc,,\n../outside/secret.py,,\n\
              pkg/linked/secret.py,,\npkg/gone.py,,\npkg-1.0.dist-info/LICENSE,,\n\"pkg-1.0.dist-info/RECORD\",,\n",
         )
@@ -164,6 +173,8 @@ mod tests {
             [
                 "pkg/__init__.py",
                 "pkg/data.txt",
+                "pkg/fast.cpython-314-x86_64-linux-gnu.so",
+                "pkg.libs/libhelper-1a2b3c4d.so.1.0",
                 "ferropy-licenses/pkg/LICENSE",
                 "pkg-1.0.dist-info/LICENSE",
                 "pkg-1.0.dist-info/RECORD",
