@@ -1438,6 +1438,62 @@ fn module_global() {
 }
 
 #[test]
+fn rejects_call_before_definition() {
+    insta::assert_snapshot!(rejected(indoc! {"
+        def f() -> int:
+            return g()
+
+
+        print(f())
+
+
+        def g() -> int:
+            return 99
+    "}), @"input.py:2:12: error[possibly-unbound] calling `g` where its `def` may not have run is not supported");
+    insta::assert_snapshot!(rejected(indoc! {"
+        items = [0]
+
+
+        def index() -> int:
+            return later()
+
+
+        items[index()] = 1
+
+
+        def later() -> int:
+            return 0
+    "}), @"input.py:5:12: error[possibly-unbound] calling `later` where its `def` may not have run is not supported");
+}
+
+#[test]
+fn call_after_definition() {
+    assert_translation!(indoc! {"
+        print('starting')
+
+
+        def f() -> int:
+            return g()
+
+
+        def g() -> int:
+            return 99
+
+
+        print(f())
+
+
+        def countdown(n: int) -> int:
+            if n:
+                return countdown(n - 1)
+            return f()
+
+
+        print(countdown(2))
+    "});
+}
+
+#[test]
 fn global_reads_before_assignment_raise() {
     // A function that reads a global before the module assigns it raises.
     compare_error(

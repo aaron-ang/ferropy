@@ -4,10 +4,10 @@ use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, Stmt, StmtFunctionDef};
-use ruff_text_size::Ranged;
+use ruff_text_size::{Ranged, TextSize};
 use ty_python_semantic::{HasType, types::Type};
 
-use super::{Crate, Emitter, Signature, expr, stmt};
+use super::{Crate, Emitter, Signature, expr, finals, stmt};
 use crate::rust_type::RustType;
 use crate::{analysis, syntax};
 
@@ -36,9 +36,13 @@ impl Emitter<'_, '_> {
     // cannot declare is skipped and its unit falls back, as do statements
     // that call it.
     pub(super) fn declare_all(&mut self, suite: &[&Stmt]) -> Result<()> {
+        let mut last_effect = TextSize::default();
         for stmt in suite {
+            if !finals::inert(stmt) {
+                last_effect = stmt.end();
+            }
             if let Stmt::FunctionDef(def) = stmt
-                && let Err(error) = self.declare(def)
+                && let Err(error) = self.declare(def, last_effect)
             {
                 if !self.shared.rejected() {
                     return Err(error);
@@ -49,7 +53,7 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    fn declare(&mut self, def: &StmtFunctionDef) -> Result<()> {
+    fn declare(&mut self, def: &StmtFunctionDef, last_effect: TextSize) -> Result<()> {
         let args = &def.parameters;
         if def.is_async
             || !def.decorator_list.is_empty()
@@ -99,6 +103,7 @@ impl Emitter<'_, '_> {
         let signature = Signature {
             module: self.module,
             name: def.name.to_string(),
+            last_effect,
             index: self.functions.len(),
             params,
             defaults,

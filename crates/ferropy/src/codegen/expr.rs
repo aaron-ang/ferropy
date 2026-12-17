@@ -776,6 +776,17 @@ impl Emitter<'_, '_> {
             } else {
                 if self.returns.is_some() && self.module_level(name) {
                     self.check_builtin_fallback(name)?;
+                    // A caller cannot run before its own def. A forward
+                    // call is safe too if nothing between the two defs can
+                    // invoke the caller, even indirectly.
+                    if name.start() < sig.last_effect {
+                        return Err(Unsupported::error(
+                            name,
+                            "possibly-unbound",
+                            format!("calling `{}` where its `def` may not have run", name.id),
+                            false,
+                        ));
+                    }
                 }
                 None
             };

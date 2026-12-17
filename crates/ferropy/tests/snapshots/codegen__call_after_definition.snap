@@ -1,0 +1,61 @@
+---
+source: crates/ferropy/tests/codegen.rs
+expression: translation
+---
+```python
+print('starting')
+
+
+def f() -> int:
+    return g()
+
+
+def g() -> int:
+    return 99
+
+
+print(f())
+
+
+def countdown(n: int) -> int:
+    if n:
+        return countdown(n - 1)
+    return f()
+
+
+print(countdown(2))
+```
+
+```output
+starting
+99
+99
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyInt, PyNumber};
+fn f0() -> rt::Result<PyNumber> {
+    return Ok(f1()?);
+}
+fn f1() -> rt::Result<PyNumber> {
+    return Ok(PyNumber::from(PyInt::from(99i64)));
+}
+fn f2(v0: PyInt) -> rt::Result<PyNumber> {
+    if PyNumber::from(v0.clone()).truth() {
+        return Ok(f2((v0.clone() - PyInt::from(1i64)))?);
+    }
+    return Ok(f0()?);
+}
+fn run() -> rt::Result<()> {
+    rt::println!("{}", String::from("starting"));
+    rt::println!("{}", f0()?.to_str()?);
+    rt::println!("{}", f2(PyInt::from(2i64))?.to_str()?);
+    Ok(())
+}
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

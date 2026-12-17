@@ -609,6 +609,8 @@ struct Signature {
     // The defining module, and the function's Python name there.
     module: usize,
     name: String,
+    // End of the last statement before this def that could call a function.
+    last_effect: TextSize,
     // The function's Rust name is `f{index}`.
     index: usize,
     params: Vec<RustType>,
