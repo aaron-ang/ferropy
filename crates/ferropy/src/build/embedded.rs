@@ -5,10 +5,10 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    process,
 };
 
 use anyhow::{Context, Result};
+use tempfile::TempDir;
 
 use super::package;
 
@@ -56,13 +56,12 @@ impl Embedded {
         // Tools that prune target directories, such as CI caches, can leave
         // a copy with files missing, so an incomplete copy is replaced.
         fs::remove_dir_all(&dir).ok();
-        let temporary = parent.join(format!(".{name}.{}.tmp", process::id()));
-        let written = self
-            .write(&temporary)
-            .and_then(|()| fs::rename(&temporary, &dir));
-        if written.is_err() {
-            fs::remove_dir_all(&temporary).ok();
-        }
+        let written = TempDir::new_in(parent).and_then(|temporary| {
+            self.write(temporary.path())?;
+            fs::rename(temporary.path(), &dir)?;
+            let _ = temporary.keep();
+            Ok(())
+        });
         // Another build may have renamed its copy into place first.
         if self.complete(&dir) {
             return Ok(dir);
@@ -79,8 +78,6 @@ impl Embedded {
     }
 
     fn write(&self, dir: &Path) -> io::Result<()> {
-        fs::remove_dir_all(dir).ok();
-        fs::create_dir_all(dir)?;
         fs::write(dir.join("Cargo.toml"), self.manifest)?;
         for (path, contents) in self.files {
             let path = dir.join(path);

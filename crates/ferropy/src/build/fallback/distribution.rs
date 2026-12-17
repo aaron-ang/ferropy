@@ -21,6 +21,7 @@ use etcetera::BaseStrategy;
 use ruff_python_ast::PythonVersion;
 use ruzstd::decoding::StreamingDecoder;
 use sha2::{Digest, Sha256};
+use tempfile::TempDir;
 
 use self::platform::{Distribution, TAG};
 
@@ -47,6 +48,15 @@ pub(super) fn fetch(version: PythonVersion) -> Result<Python> {
         return Ok(python);
     }
     fs::create_dir_all(&cache).with_context(|| format!("cannot create {}", cache.display()))?;
+    // Concurrent builds wait for the first to install the build, so none
+    // replaces a file or directory that another reads.
+    let lock = cache.join(format!("{name}.lock"));
+    let _lock = File::create(&lock)
+        .and_then(|file| file.lock().map(|()| file))
+        .with_context(|| format!("cannot lock {}", lock.display()))?;
+    if dir.join(".complete").is_file() {
+        return Ok(python);
+    }
     let archive = cache.join(format!("{name}.tar.zst"));
     if !archive.is_file() {
         download(distribution, &name, &archive)?;
@@ -131,28 +141,18 @@ fn verify(archive: &Path, expected: &str) -> Result<()> {
 }
 
 // Unpack beside the final directory, then rename it into place, so an
-// interrupted build never leaves a partial one.
+// interrupted build never leaves a partial one. A directory without the
+// marker, which an older or emptied cache leaves, is replaced.
 fn unpack(archive: &Path, dir: &Path) -> Result<()> {
-    let temporary = dir.with_extension(format!("{}.tmp", process::id()));
-    fs::remove_dir_all(&temporary).ok();
+    let temporary = TempDir::new_in(dir.parent().unwrap_or(Path::new(".")))?;
     let file = BufReader::new(File::open(archive)?);
     let decoder = StreamingDecoder::new(file).map_err(|error| anyhow!("{error}"))?;
-    let unpacked = tar::Archive::new(decoder)
-        .unpack(&temporary)
-        .and_then(|()| fs::write(temporary.join(".complete"), ""));
-    if let Err(error) = unpacked {
-        fs::remove_dir_all(&temporary).ok();
-        return Err(error.into());
+    tar::Archive::new(decoder).unpack(temporary.path())?;
+    fs::write(temporary.path().join(".complete"), "")?;
+    if dir.exists() {
+        fs::remove_dir_all(dir)?;
     }
-    if !dir.join(".complete").is_file() {
-        fs::remove_dir_all(dir).ok();
-    }
-    if let Err(error) = fs::rename(&temporary, dir) {
-        fs::remove_dir_all(&temporary).ok();
-        // Another build may have unpacked the same archive first.
-        if !dir.join(".complete").is_file() {
-            return Err(error.into());
-        }
-    }
+    fs::rename(temporary.path(), dir)?;
+    let _ = temporary.keep();
     Ok(())
 }

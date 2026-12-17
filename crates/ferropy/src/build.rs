@@ -277,10 +277,7 @@ pub fn build(program: &Program, output: Option<&Path>, options: Options) -> Resu
         );
     }
     fallback::copy_all(&libraries, &beside(&executable), &dir)?;
-    replace::file(&output, |temporary| {
-        fs::copy(&executable, temporary).map(drop)
-    })
-    .with_context(|| {
+    replace::copy(&executable, &output).with_context(|| {
         format!(
             "cannot copy {} to {}",
             executable.display(),
