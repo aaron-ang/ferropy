@@ -14,11 +14,9 @@ mod libraries;
 pub(super) use self::{bundle::MISSING, libraries::copy_all};
 
 use std::{
-    env,
     ffi::OsStr,
     fs::{self, File},
     path::{Path, PathBuf},
-    process::Command,
     str,
     time::SystemTime,
 };
@@ -174,15 +172,10 @@ fn llvm(python: &Path, metadata: &Value) -> Result<()> {
         return Ok(());
     };
     let built = major(&bytes[start + marker.len()..]);
-    let rustc = env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-    let output = Command::new(&rustc)
-        .arg("-vV")
-        .output()
-        .context("cannot run rustc")?;
-    let rust = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .find_map(|line| line.strip_prefix("LLVM version: "))
-        .and_then(|version| major(version.as_bytes()));
+    let rust = rustc_version::version_meta()
+        .ok()
+        .and_then(|meta| meta.llvm_version)
+        .map(|version| version.major);
     match (built, rust) {
         (Some(built), Some(rust)) if rust < built => bail!(
             "the embedded interpreter's CPython was compiled with LLVM {built}, but this Rust \
@@ -192,7 +185,7 @@ fn llvm(python: &Path, metadata: &Value) -> Result<()> {
     }
 }
 
-fn major(version: &[u8]) -> Option<u32> {
+fn major(version: &[u8]) -> Option<u64> {
     let digits = version
         .iter()
         .take_while(|byte| byte.is_ascii_digit())
