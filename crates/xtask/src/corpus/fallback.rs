@@ -154,8 +154,15 @@ pub(super) fn build(
         .output()
         .with_context(|| format!("cannot run {}", ferropy.display()))?;
     let build = if output.status.success() {
-        compare::compare(&binary, &package.join("cache"), checkout, path, environment)
-            .map(Build::Built)
+        compare::compare(
+            &binary,
+            &package.join("cache"),
+            checkout,
+            path,
+            python,
+            environment,
+        )
+        .map(Build::Built)
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let errors = errors(&stderr);
