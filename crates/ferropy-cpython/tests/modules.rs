@@ -5,11 +5,11 @@
 
 mod support;
 
-use std::ffi::{CString, c_int};
+use std::ffi::c_int;
 
 use indoc::indoc;
 use pyo3::{
-    Bound, PyResult, Python,
+    Bound, PyResult,
     exceptions::PyValueError,
     types::{PyAnyMethods as _, PyDict, PyDictMethods as _, PyModule, PyModuleMethods as _},
 };
@@ -58,19 +58,13 @@ static MODULES: [finder::Module; 3] = [
     },
 ];
 
-fn run(py: Python<'_>, globals: &Bound<'_, PyDict>, code: &str) -> String {
-    py.run(&CString::new(code).unwrap(), Some(globals), None)
-        .unwrap();
-    globals.get_item("result").unwrap().unwrap().to_string()
-}
-
 #[test]
 fn native_modules_import_as_their_source_would() {
     support::python(|py| {
         let globals = PyDict::new(py);
         globals.set_item("native_source", NATIVE).unwrap();
         // The program's modules come from a zip archive, as in a binary.
-        run(
+        support::run(
             py,
             &globals,
             indoc! {r"
@@ -91,7 +85,7 @@ fn native_modules_import_as_their_source_would() {
         );
         finder::install(py, &MODULES).unwrap();
 
-        let result = run(
+        let result = support::run(
             py,
             &globals,
             indoc! {r"
@@ -107,12 +101,12 @@ fn native_modules_import_as_their_source_would() {
             "},
         );
         assert_eq!(
-            result,
+            result.to_string(),
             "('native', 'source', 'native', 'zipimporter', True, True, True, 3)"
         );
 
         // Tracebacks find the source of what the native top level defined.
-        let result = run(
+        let result = support::run(
             py,
             &globals,
             indoc! {r"
@@ -124,11 +118,11 @@ fn native_modules_import_as_their_source_would() {
                     result = any(line.strip() == 'return 1 / 0' for line in lines)
             "},
         );
-        assert_eq!(result, "True");
+        assert_eq!(result.to_string(), "True");
 
         // A module whose top level raised is gone, its traceback holds no
         // frames of importlib, and a reload runs the native top level again.
-        let result = run(
+        let result = support::run(
             py,
             &globals,
             indoc! {r"
@@ -144,10 +138,10 @@ fn native_modules_import_as_their_source_would() {
                 result = (raised, len(frames), 'broken' in sys.modules, native.x)
             "},
         );
-        assert_eq!(result, "('broken', 1, False, 'native')");
+        assert_eq!(result.to_string(), "('broken', 1, False, 'native')");
 
         // A spec's loader answers as the source's loader does.
-        let result = run(
+        let result = support::run(
             py,
             &globals,
             indoc! {"
@@ -156,7 +150,7 @@ fn native_modules_import_as_their_source_would() {
                 result = (loader.get_source('native') == native_source, loader.is_package('native'))
             "},
         );
-        assert_eq!(result, "(True, False)");
+        assert_eq!(result.to_string(), "(True, False)");
     });
 }
 
@@ -178,11 +172,14 @@ fn definitions_compile_with_their_module_future_flags() {
             .extract()
             .unwrap();
         define(&globals, "module.py", 7, source, annotations).unwrap();
-        let result = run(
+        let result = support::run(
             py,
             &globals,
             "result = (g.__annotations__, g.__code__.co_firstlineno, g.__module__)",
         );
-        assert_eq!(result, "({'x': 'undefined', 'return': 'int'}, 7, None)");
+        assert_eq!(
+            result.to_string(),
+            "({'x': 'undefined', 'return': 'int'}, 7, None)"
+        );
     });
 }
