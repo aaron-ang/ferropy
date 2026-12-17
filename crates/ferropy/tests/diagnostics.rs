@@ -1,66 +1,27 @@
 mod support;
 
-use std::{fs, process::Command};
+use std::{fs, path::Path};
 
 use indoc::indoc;
 
-// A program's modules by path. The first one is the entry file.
-type Files<'a> = [(&'a str, &'a str)];
-
-// Report the diagnostics of a rejected program. `check` and a rejected build
-// print the same report and write no files. Should a build get past the gate,
-// it stays offline and builds into the tests' target directory.
-fn rejection(files: &Files, args: &[&str]) -> String {
-    let dir = support::tempdir();
-    for (path, source) in files {
-        let path = dir.path().join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, source).unwrap();
-    }
-    let entries = || {
-        let mut entries: Vec<_> = fs::read_dir(dir.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        entries.sort();
-        entries
-    };
-    let written = entries();
-    let [check, build] = ["check", "build"].map(|command| {
-        let output = support::ferropy(dir.path())
-            .arg(command)
-            .args(args)
-            .arg(files[0].0)
-            .output()
-            .unwrap();
-        let error = String::from_utf8(output.stderr).unwrap();
-        assert_eq!(output.status.code(), Some(1), "{command}: {error}");
-        // An internal error also exits with status 1, but reports no rejection.
-        assert!(!error.contains("internal error"), "{command}: {error}");
-        assert!(output.stdout.is_empty(), "{command}: {files:?}");
-        assert_eq!(entries(), written, "{command} wrote files");
-        error
-    });
-    assert_eq!(check, build);
-    check
-}
+use support::Program;
 
 fn report(source: &str) -> String {
-    report_program(&[("input.py", source)])
+    report_program(source)
 }
 
 // The concise errors, without the fallback notes.
-fn report_program(files: &Files) -> String {
-    support::errors(&concise(files))
+fn report_program(program: impl Into<Program>) -> String {
+    support::errors(&concise(program))
 }
 
-fn concise(files: &Files) -> String {
-    rejection(files, &["--output-format", "concise"])
+fn concise(program: impl Into<Program>) -> String {
+    support::rejection(program, &["--output-format", "concise"])
 }
 
 // The fallback notes, without the errors.
-fn fallback(files: &Files) -> Vec<String> {
-    concise(files)
+fn fallback(program: impl Into<Program>) -> Vec<String> {
+    concise(program)
         .lines()
         .filter_map(|line| line.split_once(" info[fallback] "))
         .map(|(position, message)| format!("{position} {message}"))
@@ -76,7 +37,7 @@ fn positions(errors: &str) -> Vec<&str> {
 }
 
 fn full_report(source: &str) -> String {
-    rejection(&[("input.py", source)], &[])
+    support::rejection(source, &[])
 }
 
 #[test]
@@ -130,9 +91,9 @@ const MIXED: &str = include_str!("fixtures/mixed.py");
 #[test]
 fn mixed_reports_each_error_once() {
     let files = [("input.py", MIXED)];
-    let full = concise(&files);
+    let full = concise(files);
     assert!(full.contains(" info[fallback] "), "{full}");
-    assert_eq!(full, concise(&files), "reports differ between runs");
+    assert_eq!(full, concise(files), "reports differ between runs");
     let errors = support::errors(&full);
     assert_eq!(
         errors.lines().collect::<Vec<_>>(),
@@ -282,7 +243,7 @@ fn unicode_columns_and_multiline_expressions() {
 #[test]
 fn syntax_errors_skip_type_inference() {
     // Nor do the fallback notes show: parser recovery invents statements.
-    let errors = concise(&[("input.py", "def f(x):\n    return x\ny = )\nz = )\n")]);
+    let errors = concise([("input.py", "def f(x):\n    return x\ny = )\nz = )\n")]);
     for line in [3, 4] {
         assert!(
             errors.contains(&format!("input.py:{line}:5: error[invalid-syntax]")),
@@ -299,7 +260,7 @@ fn syntax_errors_skip_type_inference() {
 
 #[test]
 fn inspection_still_accepts_mixed_types() {
-    let output = Command::new(env!("CARGO_BIN_EXE_ferropy"))
+    let output = support::ferropy(Path::new(env!("CARGO_MANIFEST_DIR")))
         .args(["check", "--dump-types", "tests/fixtures/mixed.py"])
         .output()
         .unwrap();
@@ -564,7 +525,7 @@ fn rejected_statements_report_once() {
 
 #[test]
 fn emitter_rejections_report_across_modules() {
-    let errors = report_program(&[
+    let errors = report_program([
         (
             "input.py",
             indoc! {"
@@ -656,7 +617,7 @@ fn compound_headers_report_with_their_bodies() {
 
 #[test]
 fn fallback_spreads_to_callers_and_uses() {
-    let notes = fallback(&[(
+    let notes = fallback([(
         "input.py",
         indoc! {"
             def rejected(x):
@@ -697,7 +658,7 @@ fn fallback_spreads_to_callers_and_uses() {
 
 #[test]
 fn fallback_spreads_across_modules() {
-    let notes = fallback(&[
+    let notes = fallback([
         (
             "input.py",
             indoc! {"
@@ -738,7 +699,7 @@ fn fallback_spreads_across_modules() {
 
 #[test]
 fn fallback_covers_emitter_rejections() {
-    let notes = fallback(&[(
+    let notes = fallback([(
         "input.py",
         indoc! {"
             def compare() -> bool:
@@ -775,7 +736,7 @@ fn full_format_marks_fallback_causes() {
 
 #[test]
 fn fallback_keeps_errors_on_native_calls() {
-    let notes = fallback(&[(
+    let notes = fallback([(
         "input.py",
         indoc! {"
             def items() -> list[int]:
@@ -800,7 +761,7 @@ fn fallback_keeps_errors_on_native_calls() {
 
 #[test]
 fn fallback_spreads_to_readers_of_fallen_top_levels() {
-    let notes = fallback(&[(
+    let notes = fallback([(
         "input.py",
         indoc! {"
             def rejected() -> int:
@@ -827,7 +788,7 @@ fn fallback_spreads_to_readers_of_fallen_top_levels() {
 
 #[test]
 fn fallback_spreads_to_readers_of_global_rebindings() {
-    let notes = fallback(&[(
+    let notes = fallback([(
         "input.py",
         indoc! {"
             x = 1
@@ -854,7 +815,7 @@ fn fallback_spreads_to_readers_of_global_rebindings() {
 
 #[test]
 fn fallback_follows_globals_across_modules() {
-    let notes = fallback(&[
+    let notes = fallback([
         (
             "input.py",
             indoc! {"
@@ -885,7 +846,7 @@ fn fallback_follows_globals_across_modules() {
 
 #[test]
 fn fallback_ignores_scopes_that_shadow_rejected_globals() {
-    let notes = fallback(&[(
+    let notes = fallback([(
         "input.py",
         indoc! {"
             a, b = 'ab'
@@ -915,7 +876,7 @@ fn fallback_ignores_scopes_that_shadow_rejected_globals() {
 
 #[test]
 fn fallback_spreads_through_classes_and_decorators() {
-    let notes = fallback(&[(
+    let notes = fallback([(
         "input.py",
         indoc! {"
             class C:
@@ -954,7 +915,7 @@ fn fallback_spreads_through_classes_and_decorators() {
 
 #[test]
 fn fallback_records_names_that_decorators_bind() {
-    let notes = fallback(&[(
+    let notes = fallback([(
         "input.py",
         indoc! {"
             class C:
@@ -982,7 +943,7 @@ fn fallback_records_names_that_decorators_bind() {
 
 #[test]
 fn fallback_spreads_through_star_imports() {
-    let notes = fallback(&[
+    let notes = fallback([
         (
             "input.py",
             indoc! {"
@@ -1007,7 +968,7 @@ fn fallback_spreads_through_star_imports() {
 
 #[test]
 fn fallback_assumes_external_star_imports_bind_every_global() {
-    let notes = fallback(&[(
+    let notes = fallback([(
         "input.py",
         indoc! {"
             from math import *
@@ -1038,7 +999,7 @@ fn fallback_assumes_external_star_imports_bind_every_global() {
 
 #[test]
 fn fallback_follows_external_star_imports_through_star_imports() {
-    let notes = fallback(&[
+    let notes = fallback([
         (
             "input.py",
             indoc! {"
@@ -1064,7 +1025,7 @@ fn fallback_follows_external_star_imports_through_star_imports() {
 
 #[test]
 fn fallback_follows_external_star_imports_through_named_imports() {
-    let notes = fallback(&[
+    let notes = fallback([
         (
             "input.py",
             indoc! {"
@@ -1090,7 +1051,7 @@ fn fallback_follows_external_star_imports_through_named_imports() {
 
 #[test]
 fn fallback_records_module_attribute_stores() {
-    let notes = fallback(&[
+    let notes = fallback([
         (
             "input.py",
             indoc! {"
@@ -1119,7 +1080,7 @@ fn fallback_records_module_attribute_stores() {
 
 #[test]
 fn fallback_spells_names_as_written_on_one_line() {
-    let notes = fallback(&[
+    let notes = fallback([
         (
             "input.py",
             indoc! {"

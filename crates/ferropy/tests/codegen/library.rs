@@ -4,7 +4,7 @@ use std::{fs, path::Path, process::Command};
 
 use indoc::indoc;
 
-use super::{PYTHONS, cpython, optimized, runtime_args, support};
+use super::{PYTHONS, cpython, runtime_args, support};
 
 // The module's code raises on its first import, so the next import runs it
 // again, and `state`, which imported cleanly, keeps its list.
@@ -214,12 +214,7 @@ fn build_library_command() {
     support::lock(&dir, "libt.lib");
     fs::write(dir.join("state.py"), STATE).unwrap();
     fs::write(dir.join("libt.py"), MODULE).unwrap();
-    let mut build = support::ferropy(&dir);
-    build.args(["build", "--lib", "libt.py"]);
-    if !optimized() {
-        build.arg("--debug");
-    }
-    let output = support::stdout(&mut build);
+    let output = support::stdout(super::ferropy(&dir, "build").args(["--lib", "libt.py"]));
     assert_eq!(
         Path::new(output.trim()),
         Path::new(".ferropy").join("libt.lib")

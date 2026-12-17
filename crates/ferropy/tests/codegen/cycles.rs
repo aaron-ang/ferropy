@@ -3,14 +3,14 @@
 use indoc::indoc;
 
 use super::{
-    Files, PYTHONS, compare_program, compare_program_message, execute_program, reject_program,
+    PYTHONS, Program, compare_program, compare_program_message, execute_program, reject_program,
 };
 
 #[test]
 fn function_import_cycles_initialize_once() {
     compare_program(
         "function_import_cycle",
-        &[
+        [
             ("input.py", "import a\nimport b\nprint(b.read(), a.X)\n"),
             (
                 "a.py",
@@ -37,7 +37,7 @@ fn function_import_cycles_initialize_once() {
     // The deferred edge may be the first one the loader sees.
     compare_program(
         "deferred_first_import",
-        &[
+        [
             ("input.py", "import a\nprint(a.f())\n"),
             ("a.py", "def f() -> int:\n    import b\n    return b.X\n"),
             ("b.py", "import a\nX = 1\n"),
@@ -73,14 +73,14 @@ fn function_import_cycles_check_partial_names() {
             ),
             ("b.py", b.as_str()),
         ];
-        compare_partial_error(&files);
+        compare_partial_error(files);
     }
 }
 
 #[test]
 fn reentrant_reads_check_leading_imports() {
     compare_program_message(
-        &[
+        [
             ("input.py", "import a\n"),
             (
                 "a.py",
@@ -111,7 +111,7 @@ fn function_import_cycles_in_packages() {
         "import pkg.a\n    return pkg.a.X",
     ] {
         let b = format!("def read() -> int:\n    {read}\nprint(read())\n");
-        compare_partial_error(&[
+        compare_partial_error([
             ("input.py", "import pkg.a\n"),
             ("pkg/__init__.py", ""),
             ("pkg/a.py", "import b\nX = 1\n"),
@@ -120,9 +120,10 @@ fn function_import_cycles_in_packages() {
     }
 }
 
-fn compare_partial_error(files: &Files) {
+fn compare_partial_error(program: impl Into<Program>) {
+    let files = program.into();
     for version in PYTHONS {
-        let (_, python, native) = execute_program(files, version);
+        let (_, python, native) = execute_program(&files, version);
         assert!(
             !python.status.success() && !native.status.success(),
             "{files:?} on {version}"
@@ -140,7 +141,7 @@ fn compare_partial_error(files: &Files) {
 
 #[test]
 fn eager_cycle_remains_rejected_when_first_seen_through_a_function() {
-    let errors = reject_program(&[
+    let errors = reject_program([
         ("input.py", "import a\n"),
         (
             "a.py",
@@ -165,7 +166,7 @@ fn callback_sees_only_the_names_bound_so_far() {
         "},
     );
     compare_program_message(
-        &[
+        [
             ("input.py", "import a\n"),
             (
                 "a.py",
@@ -200,6 +201,7 @@ fn callback_sees_only_the_names_bound_so_far() {
         ("first.py", "X = 7\n"),
         callback,
     ];
+    let files = Program::from(files);
     for version in PYTHONS {
         let (_, python, native) = execute_program(&files, version);
         assert!(python.status.success(), "{python:?}");

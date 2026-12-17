@@ -30,12 +30,11 @@ use syn::{
 };
 use tempfile::TempDir;
 
+use support::Program;
+
 // Every differential test runs against each supported CPython release. The
 // first one also provides the source snapshot.
 const PYTHONS: [&str; 5] = ["3.12", "3.11", "3.13", "3.14", "3.15"];
-
-// A program's modules by path, entry file first.
-type Files<'a> = [(&'a str, &'a str)];
 
 // FERROPY_OPTIMIZED=1 builds generated programs and the runtime with
 // optimizations, without rebuilding the compiler in release mode.
@@ -53,40 +52,20 @@ fn ferropy(dir: &Path, command: &str) -> Command {
     ferropy
 }
 
-// Write `files` to `dir` and check the entry file, which writes its Cargo
+// Write `program` to `dir` and check its entry file, which writes its Cargo
 // package without compiling it.
-fn check(dir: &Path, files: &Files, python: &str) -> Output {
-    for (path, source) in files {
-        let path = dir.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, source).unwrap();
-    }
+fn check(dir: &Path, program: &Program, python: &str) -> Output {
+    program.write(dir);
     ferropy(dir, "check")
         .args([
             "--output-format",
             "concise",
             "--python-version",
             python,
-            files[0].0,
+            program.entry(),
         ])
         .output()
         .unwrap()
-}
-
-// A rejected program writes nothing.
-fn check_rejected(files: &Files, python: &str) -> Output {
-    let dir = support::tempdir();
-    let output = check(dir.path(), files, python);
-    let error = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        !output.status.success() && output.stdout.is_empty(),
-        "{files:?}\n{error}"
-    );
-    assert!(
-        !dir.path().join(".ferropy").exists(),
-        "a rejected program wrote files: {error}"
-    );
-    output
 }
 
 // The `rustc` arguments that link the runtime, built once per test run.
@@ -288,32 +267,29 @@ fn any_release_ignores_string_contents() {
 }
 
 fn execute(source: &str, python: &str) -> (String, Output, Output) {
-    execute_program(&[("input.py", source)], python)
+    execute_program(&Program::from(source), python)
 }
 
-fn execute_program(files: &Files, python: &str) -> (String, Output, Output) {
-    execute_with(files, python, cpython)
+fn execute_program(program: &Program, python: &str) -> (String, Output, Output) {
+    execute_with(program, python, cpython)
 }
 
 fn execute_with(
-    files: &Files,
+    program: &Program,
     python: &str,
     run_python: impl FnOnce(&str, &Path) -> Output,
 ) -> (String, Output, Output) {
     let dir = support::test_dir();
-    let entry = Path::new(files[0].0);
-    let package = dir.join(entry.parent().unwrap());
-    let name = entry.file_stem().unwrap().to_str().unwrap();
-    let output = check(&dir, files, python);
+    let output = check(&dir, program, python);
     assert!(
         output.status.success(),
-        "{files:?}\n{}",
+        "{program:?}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let expected = run_python(python, &dir.join(entry));
+    let expected = run_python(python, &dir.join(program.entry()));
 
-    let rust = fs::read_to_string(package.join(".ferropy").join(name).join("src/main.rs")).unwrap();
+    let rust = support::generated_rust(&dir, program.entry());
     let native = native(&rust, python).output().unwrap();
     (rust, expected, native)
 }
@@ -333,13 +309,14 @@ fn cpython_command(version: &str, script: impl AsRef<OsStr>) -> Command {
 }
 
 fn compare_error(source: &str, class: &str) {
-    compare_program_error(&[("input.py", source)], class);
+    compare_program_error(source, class);
 }
 
-fn compare_program_error(files: &Files, class: &str) {
+fn compare_program_error(program: impl Into<Program>, class: &str) {
+    let program = program.into();
     for version in PYTHONS {
-        let (_, python, native) = execute_program(files, version);
-        assert_eq!(native.stdout, python.stdout, "{files:?} on {version}");
+        let (_, python, native) = execute_program(&program, version);
+        assert_eq!(native.stdout, python.stdout, "{program:?} on {version}");
         for output in [python, native] {
             let message = String::from_utf8(output.stderr).unwrap();
             assert!(
@@ -379,30 +356,30 @@ fn compare(snapshot: &str, source: &str, expected: &str) {
 // Compare each release's stdout with its own expectation. The first entry's
 // source becomes the snapshot.
 fn compare_versions(snapshot: &str, source: &str, outputs: &[(&str, &str)]) {
-    compare_outputs(snapshot, &[("input.py", source)], outputs);
+    compare_outputs(snapshot, &Program::from(source), outputs);
 }
 
 // Compare a program of several modules on every release. The snapshot
 // labels each module with its path.
-fn compare_program(snapshot: &str, files: &Files, expected: &str) {
+fn compare_program(snapshot: &str, program: impl Into<Program>, expected: &str) {
     let outputs = PYTHONS.map(|version| (version, expected));
-    compare_outputs(snapshot, files, &outputs);
+    compare_outputs(snapshot, &program.into(), &outputs);
 }
 
-fn compare_outputs(snapshot: &str, files: &Files, outputs: &[(&str, &str)]) {
+fn compare_outputs(snapshot: &str, program: &Program, outputs: &[(&str, &str)]) {
     let mut rust = None;
     for &(version, expected) in outputs {
-        let (code, python, native) = execute_program(files, version);
+        let (code, python, native) = execute_program(program, version);
         for output in [python, native] {
             assert!(
                 output.status.success(),
-                "{files:?} on {version}\n{}",
+                "{program:?} on {version}\n{}",
                 String::from_utf8_lossy(&output.stderr)
             );
             assert_eq!(
                 String::from_utf8(output.stdout).unwrap(),
                 support::text_mode(expected),
-                "{files:?} on {version}"
+                "{program:?} on {version}"
             );
         }
         rust.get_or_insert(code);
@@ -410,9 +387,10 @@ fn compare_outputs(snapshot: &str, files: &Files, outputs: &[(&str, &str)]) {
     let rust = rust.unwrap();
 
     let mut translation = String::new();
-    for (path, source) in files {
+    let single = program.modules().count() == 1;
+    for (path, source) in program.modules() {
         let source = source.strip_suffix('\n').unwrap_or(source);
-        if files.len() == 1 {
+        if single {
             write!(translation, "```python\n{source}\n```\n\n").unwrap();
         } else {
             write!(translation, "```python\n# {path}\n{source}\n```\n\n").unwrap();
@@ -423,19 +401,17 @@ fn compare_outputs(snapshot: &str, files: &Files, outputs: &[(&str, &str)]) {
     insta::assert_snapshot!(snapshot, translation);
 }
 
-fn reject_program(files: &Files) -> String {
-    let output = check_rejected(files, PYTHONS[0]);
-    let error = String::from_utf8(output.stderr).unwrap();
-    assert!(!error.contains("internal error"), "{error}");
-    // tests/diagnostics.rs covers the fallback notes.
-    support::errors(&error)
+// The concise errors on a rejected program, without the fallback notes,
+// which tests/diagnostics.rs covers.
+fn reject_program(program: impl Into<Program>) -> String {
+    support::errors(&support::rejection(
+        program,
+        &["--output-format", "concise", "--python-version", PYTHONS[0]],
+    ))
 }
 
 fn reject(source: &str, reason: &str) {
-    let output = check_rejected(&[("input.py", source)], PYTHONS[0]);
-    let error = String::from_utf8(output.stderr).unwrap();
-    // Every rejection fails in validation, never as an emitter failure.
-    assert!(!error.contains("internal error"), "{error}");
+    let error = reject_program(source);
     let mut position = error
         .split_once("input.py:")
         .unwrap_or_else(|| panic!("{error}"))
@@ -1465,8 +1441,7 @@ fn mixed_complex_arithmetic_follows_the_target_release() {
 #[test]
 fn rejects_unsupported_python_versions() {
     for version in ["3.10", "3.16"] {
-        let output = check_rejected(&[("input.py", "print(1)\n")], version);
-        let error = String::from_utf8(output.stderr).unwrap();
+        let error = support::rejection("print(1)\n", &["--python-version", version]);
         assert!(error.contains("unsupported"), "{error}");
     }
 }
@@ -2277,7 +2252,7 @@ const DIAMOND: [(&str, &str); 4] = [
 fn final_literals_are_constants() {
     compare_program(
         "final_constant",
-        &[
+        [
             (
                 "input.py",
                 indoc! {"
@@ -2366,7 +2341,7 @@ fn final_literals_are_constants() {
 fn modules_initialize_once_in_import_order() {
     compare_program(
         "diamond",
-        &DIAMOND,
+        DIAMOND,
         indoc! {"
             config starts
             config
@@ -2381,7 +2356,7 @@ fn modules_initialize_once_in_import_order() {
 fn packages_resolve_relative_imports_and_reexports() {
     compare_program(
         "package",
-        &[
+        [
             (
                 "input.py",
                 indoc! {"
@@ -2438,7 +2413,7 @@ fn packages_resolve_relative_imports_and_reexports() {
 fn imported_functions_take_bools_as_ints() {
     compare_program(
         "imported_bool_arguments",
-        &[
+        [
             (
                 "input.py",
                 indoc! {"
@@ -2470,15 +2445,16 @@ fn imported_functions_take_bools_as_ints() {
 // Run a program that fails on every release and check that the native
 // program ends with CPython's error message. CPython's traceback may add a
 // suggestion for a misspelled name, which is not part of the message.
-fn compare_program_message(files: &Files, message: &str) {
+fn compare_program_message(program: impl Into<Program>, message: &str) {
+    let program = program.into();
     let suggestion = format!("{message}. Did you mean");
     for version in PYTHONS {
-        let (_, python, native) = execute_program(files, version);
-        assert_eq!(native.stdout, python.stdout, "{files:?} on {version}");
+        let (_, python, native) = execute_program(&program, version);
+        assert_eq!(native.stdout, python.stdout, "{program:?} on {version}");
         for output in [python, native] {
             let error = String::from_utf8(output.stderr).unwrap();
             let last = error.lines().last().unwrap_or_default();
-            assert!(!output.status.success(), "{files:?} on {version}");
+            assert!(!output.status.success(), "{program:?} on {version}");
             assert!(
                 last == message || last.starts_with(&suggestion),
                 "{version}: {error}"
@@ -2503,7 +2479,7 @@ fn module_reads_check_that_the_import_ran() {
     );
     compare_program(
         "late_import",
-        &[
+        [
             (
                 "input.py",
                 indoc! {"
@@ -2533,13 +2509,13 @@ fn module_reads_check_that_the_import_ran() {
     ] {
         let entry = format!("{entry}\n\nprint(f())\nimport late\nfrom late import double\n");
         compare_program_message(
-            &[("input.py", &entry), LATE],
+            [("input.py", entry.as_str()), LATE],
             &format!("NameError: name '{name}' is not defined"),
         );
     }
     // A module that another module imports checks its own imports too.
     compare_program_message(
-        &[
+        [
             ("input.py", "import reader\n"),
             (
                 "reader.py",
@@ -2576,7 +2552,7 @@ const HELPER: (&str, &str) = (
 fn imports_inside_blocks_and_functions() {
     compare_program(
         "block_imports",
-        &[
+        [
             (
                 "input.py",
                 indoc! {r#"
@@ -2637,7 +2613,7 @@ fn imports_inside_blocks_and_functions() {
     );
     // A function reads a module that only a branch the program skips imports.
     compare_program_message(
-        &[
+        [
             (
                 "input.py",
                 indoc! {"
@@ -2664,7 +2640,7 @@ fn imports_inside_blocks_and_functions() {
 fn rejects_unbound_reads_and_unsupported_block_imports() {
     // A module-level read needs an import on every path before it, and so
     // does a read in the function that imports.
-    let errors = reject_program(&[
+    let errors = reject_program([
         (
             "input.py",
             indoc! {"
@@ -2701,7 +2677,7 @@ fn rejects_unbound_reads_and_unsupported_block_imports() {
         "{errors}"
     );
     // A call needs one function, whichever import ran.
-    let errors = reject_program(&[
+    let errors = reject_program([
         (
             "input.py",
             indoc! {"
@@ -2725,7 +2701,7 @@ fn rejects_unbound_reads_and_unsupported_block_imports() {
     );
     // The gate rejects a module the program cannot include, but accepts an
     // import cycle that an import in a function closes.
-    let errors = reject_program(&[
+    let errors = reject_program([
         (
             "input.py",
             indoc! {r#"
@@ -2771,7 +2747,7 @@ fn rejects_reads_of_names_a_module_may_not_bind() {
                 from helper import double
         "},
     );
-    let errors = reject_program(&[
+    let errors = reject_program([
         (
             "input.py",
             indoc! {"
@@ -2800,7 +2776,7 @@ fn rejects_reads_of_names_a_module_may_not_bind() {
         ],
         "{errors}"
     );
-    let errors = reject_program(&[
+    let errors = reject_program([
         (
             "input.py",
             indoc! {"
@@ -2822,7 +2798,7 @@ fn rejects_reads_of_names_a_module_may_not_bind() {
         "input.py:8:7: error[possibly-unbound] reading submodule `pkg.sub` before every path imports it is not supported",
     );
     // A call of a name that a rejected statement imports is not reported again.
-    let errors = reject_program(&[
+    let errors = reject_program([
         (
             "input.py",
             indoc! {"
@@ -2851,7 +2827,7 @@ fn rejects_reads_of_names_a_module_may_not_bind() {
 #[test]
 fn rejects_names_whose_target_depends_on_the_path() {
     // A module that rebinds a function in a block may call either one.
-    let errors = reject_program(&[
+    let errors = reject_program([
         (
             "input.py",
             indoc! {"
@@ -2889,7 +2865,7 @@ fn rejects_names_whose_target_depends_on_the_path() {
     // An import of `pkg.core` sets the attribute on the package, not on the
     // module that an aliased import binds to `pkg`. A module that another
     // imports in a block is not its submodule.
-    let errors = reject_program(&[
+    let errors = reject_program([
         (
             "input.py",
             indoc! {"
@@ -2935,7 +2911,7 @@ fn rejects_names_whose_target_depends_on_the_path() {
         "{errors}"
     );
     // A function imported from outside the source root has no path to call.
-    let errors = reject_program(&[(
+    let errors = reject_program([(
         "input.py",
         "from typing import is_typeddict\n\nprint(is_typeddict(1))\n",
     )]);
@@ -3074,7 +3050,7 @@ fn rejects_reading_type_checking() {
 
 #[test]
 fn rejects_cycles_and_imports_across_files_in_one_report() {
-    let errors = reject_program(&[
+    let errors = reject_program([
         (
             "input.py",
             indoc! {"
@@ -3124,7 +3100,7 @@ fn rejects_cycles_and_imports_across_files_in_one_report() {
 // accepts a function that rebinds an imported name.
 #[test]
 fn rejects_functions_that_share_a_name_with_an_import() {
-    let errors = reject_program(&[
+    let errors = reject_program([
         (
             "input.py",
             indoc! {"
@@ -3166,7 +3142,7 @@ fn rejects_functions_that_share_a_name_with_an_import() {
 // root is rejected wherever an import reaches it.
 #[test]
 fn rejects_first_party_stubs() {
-    let errors = reject_program(&[
+    let errors = reject_program([
         (
             "input.py",
             indoc! {"

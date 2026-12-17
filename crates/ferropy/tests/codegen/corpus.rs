@@ -19,7 +19,7 @@ use std::{
     time::Duration,
 };
 
-use super::{PYTHONS, support};
+use super::{PYTHONS, Program, support};
 
 // How long a program may run, under CPython or natively, once compiled. The
 // limit is a hang guard, not a performance threshold: it only stops a
@@ -82,7 +82,6 @@ fn programs(root: &Path) -> Vec<PathBuf> {
 fn compare(root: &Path, program: &Path) -> Vec<String> {
     let package = root.join(program.parent().unwrap());
     let name = program.file_name().unwrap().to_str().unwrap();
-    let stem = program.file_stem().unwrap().to_str().unwrap();
     let mut modules: Vec<_> = programs(&package)
         .into_iter()
         .map(|module| module.to_str().unwrap().replace('\\', "/"))
@@ -98,6 +97,7 @@ fn compare(root: &Path, program: &Path) -> Vec<String> {
         .map(String::as_str)
         .zip(sources.iter().map(String::as_str))
         .collect();
+    let files = Program::from(&files[..]);
 
     let dir = support::tempdir();
     let dir = dir.path();
@@ -110,7 +110,7 @@ fn compare(root: &Path, program: &Path) -> Vec<String> {
             failures.push(format!("{label}: ferropy rejects it\n{error}"));
             continue;
         }
-        let rust = fs::read_to_string(dir.join(".ferropy").join(stem).join("src/main.rs")).unwrap();
+        let rust = support::generated_rust(dir, name);
         // Compile before starting the clock, which only times the runs.
         let mut binary = super::native(&rust, version);
         let python = support::run_within(
