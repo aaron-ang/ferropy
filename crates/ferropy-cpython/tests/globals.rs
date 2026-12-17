@@ -2,7 +2,7 @@
 
 #![cfg(not(no_python))]
 
-mod common;
+mod support;
 
 use pyo3::{
     Bound, PyErr, Python,
@@ -23,7 +23,7 @@ fn module(py: Python<'_>) -> Bound<'_, PyDict> {
 
 #[test]
 fn reads_see_rebinding() {
-    common::python(|py| {
+    support::python(|py| {
         let globals = module(py);
         let builtins = builtins(&globals).unwrap();
         let read = |global: &Global, globals| global.load(globals, &builtins).unwrap().to_string();
@@ -52,7 +52,7 @@ fn reads_see_rebinding() {
 
 #[test]
 fn missing_names_raise_cpythons_name_error() {
-    common::python(|py| {
+    support::python(|py| {
         let globals = module(py);
         let actual = MISSING
             .load(&globals, &builtins(&globals).unwrap())
@@ -73,7 +73,7 @@ fn missing_names_raise_cpythons_name_error() {
 
 #[test]
 fn builtins_come_from_the_globals() {
-    common::python(|py| {
+    support::python(|py| {
         let globals = module(py);
         let custom = PyDict::new(py);
         custom.set_item("len", "custom").unwrap();

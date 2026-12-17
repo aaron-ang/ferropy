@@ -3,7 +3,7 @@
 
 #![cfg(not(no_python))]
 
-mod common;
+mod support;
 
 use std::ffi::CString;
 
@@ -17,7 +17,7 @@ use ferropy_cpython::Int;
 // The reads assume 30-bit digits, as every supported build uses.
 #[test]
 fn ints_have_30_bit_digits() {
-    common::python(|py| {
+    support::python(|py| {
         let bits: u32 = py
             .eval(c"__import__('sys').int_info.bits_per_digit", None, None)
             .unwrap()
@@ -31,7 +31,7 @@ fn ints_have_30_bit_digits() {
 // leaves every other int to the C API.
 #[test]
 fn compact_ints_read_as_the_c_api_reads_them() {
-    common::python(|py| {
+    support::python(|py| {
         let globals = PyDict::new(py);
         let code = "class Sub(int): pass\nvalues = [0, 1, -1, 2**30 - 1, -(2**30 - 1), 2**30, -2**30, 2**62, -2**62, 2**100, -2**100, True, False, Sub(5)]";
         py.run(&CString::new(code).unwrap(), Some(&globals), None)

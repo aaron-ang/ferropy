@@ -4,7 +4,7 @@
 
 #![cfg(not(no_python))]
 
-mod common;
+mod support;
 
 use std::ffi::CString;
 
@@ -162,7 +162,7 @@ fn int_cases(py: Python<'_>) -> Vec<(String, Int<'_>, Int<'_>)> {
 
 #[test]
 fn int_operations_match_cpython() {
-    common::python(|py| {
+    support::python(|py| {
         let operator = py.import("operator").unwrap();
         for (label, x, y) in int_cases(py) {
             let (bx, by) = (x.to_object(py), y.to_object(py));
@@ -219,7 +219,7 @@ values = [True, False, 2**64, -2**64, 2**63, Sub(3), Color.RED, 5]
 
 #[test]
 fn generic_int_operations_match_cpython() {
-    common::python(|py| {
+    support::python(|py| {
         let operator = py.import("operator").unwrap();
         let module = PyModule::from_code(
             py,
@@ -260,7 +260,7 @@ fn generic_int_operations_match_cpython() {
 // A value read from Python stays the same object.
 #[test]
 fn unchanged_ints_keep_their_identity() {
-    common::python(|py| {
+    support::python(|py| {
         let big = Int::Small(1 << 40).into_object(py);
         let int = Int::Obj(big.clone());
         assert!(int.to_object(py).is(&big));
@@ -325,7 +325,7 @@ const FLOATS: &[f64] = &[
 
 #[test]
 fn float_operations_match_cpython() {
-    common::python(|py| {
+    support::python(|py| {
         let operator = py.import("operator").unwrap();
         // ty's `float` admits ints, which take the generic arm.
         let mut values: Vec<Float<'_>> = FLOATS.iter().map(|&f| Float::F(f)).collect();

@@ -2,7 +2,7 @@
 
 #![cfg(not(no_python))]
 
-mod common;
+mod support;
 
 use pyo3::types::{PyAnyMethods as _, PyInt};
 
@@ -10,7 +10,7 @@ use ferropy_cpython::box_int;
 
 #[test]
 fn runtime_ints_box_to_equal_python_ints() {
-    common::python(|py| {
+    support::python(|py| {
         for text in [
             "0",
             "-1",
