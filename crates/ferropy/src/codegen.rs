@@ -94,7 +94,32 @@ pub fn emit_rust(
         }
     };
     let program = Program::load(&db, file, path, name, None);
-    let gate = validation::validate(&program, kind);
+    match check(&program, &db, kind)? {
+        Checked::Accepted(code) => {
+            pretty(code).context("internal error: the emitter produced invalid Rust")
+        }
+        Checked::Rejected(mut report, silenced) => {
+            if let Some(silenced) = silenced {
+                units::report(&program, &mut report, &silenced);
+            }
+            Err(report.render(&db, file, path, format).into())
+        }
+    }
+}
+
+/// What the strict gate and the emitter make of a program.
+enum Checked {
+    /// The code of a program both accept.
+    Accepted(TokenStream),
+    /// A rejected program's errors, with the ranges where the emitter failed
+    /// without one. The ranges are `None` when a module does not parse,
+    /// because parser recovery nodes have no meaning to emit.
+    Rejected(Report, Option<Vec<(usize, TextRange)>>),
+}
+
+// Check a program with the strict gate, then emit it, so one run reports
+// the emitter's rejections with the gate's.
+fn check(program: &Program, db: &TranspilerDb, kind: Crate) -> Result<Checked> {
     let add = |report: &mut Report, rejected: Vec<(usize, Unsupported)>| {
         for (module, rejection) in rejected {
             report.add(
@@ -105,42 +130,39 @@ pub fn emit_rust(
             );
         }
     };
-    let Err(mut report) = gate else {
+    let Err(mut report) = validation::validate(program, kind) else {
         // Emitter rejections report like the gate's. Any other emitter error
         // means the gate missed a construct. ty's warnings show with them.
         let mut report = Report::from_ty_all(program.modules.iter().map(|module| &module.model));
         let gated = vec![Vec::new(); program.modules.len()];
-        let Emission { code, rejected, .. } = emit(&program, &db, gated, kind).context(
+        let Emission { code, rejected, .. } = emit(program, db, gated, kind).context(
             "internal error: the strict gate accepted a program that the emitter rejects",
         )?;
         if rejected.is_empty() {
-            return pretty(code).context("internal error: the emitter produced invalid Rust");
+            return Ok(Checked::Accepted(code));
         }
         add(&mut report, rejected);
-        units::report(&program, &mut report, &[]);
-        return Err(report.render(&db, file, path, format).into());
+        return Ok(Checked::Rejected(report, Some(Vec::new())));
     };
-    // Emit a rejected program too, so one run reports the emitter's
-    // rejections with the gate's, skipping statements ty or the gate already
-    // rejected. Parser recovery nodes have no meaning to emit.
-    if !program
+    // Emission skips the statements ty or the gate already rejected.
+    if program
         .modules
         .iter()
         .any(|module| !module.parsed.has_valid_syntax())
     {
-        let gated = program
-            .modules
-            .iter()
-            .map(|module| report.ranges(module.model.file()).collect())
-            .collect();
-        let Emission {
-            rejected, silenced, ..
-        } = emit(&program, &db, gated, kind)
-            .context("internal error: the emitter failed outside the code the gate rejected")?;
-        add(&mut report, rejected);
-        units::report(&program, &mut report, &silenced);
+        return Ok(Checked::Rejected(report, None));
     }
-    Err(report.render(&db, file, path, format).into())
+    let gated = program
+        .modules
+        .iter()
+        .map(|module| report.ranges(module.model.file()).collect())
+        .collect();
+    let Emission {
+        rejected, silenced, ..
+    } = emit(program, db, gated, kind)
+        .context("internal error: the emitter failed outside the code the gate rejected")?;
+    add(&mut report, rejected);
+    Ok(Checked::Rejected(report, Some(silenced)))
 }
 
 /// The Python files a program runs and the release it targets, for a
