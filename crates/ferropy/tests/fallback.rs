@@ -15,12 +15,11 @@ use std::{
 use indoc::indoc;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
-// A program's modules by path, entry file first.
-type Files<'a> = [(&'a str, &'a str)];
+use support::Program;
 
 // Untyped code, the standard library, C extension modules and a module of
 // the program's own. JSON keeps the arguments ASCII on every console.
-const PROGRAM: &Files = &[
+const PROGRAM: &[(&str, &str)] = &[
     (
         "program.py",
         indoc! {r#"
@@ -52,7 +51,7 @@ const PROGRAM: &Files = &[
 // A module that shadows the standard library, a namespace package, a
 // module that imports the entry file by name, and a module imported only in
 // a class body.
-const LAYOUT: &Files = &[
+const LAYOUT: &[(&str, &str)] = &[
     (
         "layout.py",
         indoc! {r#"
@@ -86,7 +85,7 @@ const LAYOUT: &Files = &[
 ];
 
 // Threads that share a list and a dict under a lock, and a thread pool.
-const THREADS: &Files = &[(
+const THREADS: &[(&str, &str)] = &[(
     "threads.py",
     indoc! {"
         import threading
@@ -119,7 +118,7 @@ const THREADS: &Files = &[(
 // differs between fork and the methods that start the binary again, and
 // whether it imported site. The last line shows that the program and its
 // workers leave out user site-packages.
-const PROCESSES: &Files = &[(
+const PROCESSES: &[(&str, &str)] = &[(
     "processes.py",
     indoc! {r#"
         import multiprocessing, os, sys
@@ -176,7 +175,7 @@ const FLAGS: &[(&str, &str)] = &[
 // records a top-level `__main__.py`, nothing imports `unused`, `tinyns_a`
 // and `tinyns_b` share a namespace package, and `mixed` ships a compiled copy
 // of `mixed.mod` beside its source, as mypyc does.
-const PACKAGE: &Files = &[(
+const PACKAGE: &[(&str, &str)] = &[(
     "package.py",
     indoc! {r#"
         import importlib.metadata
@@ -262,20 +261,17 @@ fn entries(binary: &Path) -> Vec<String> {
         .collect()
 }
 
-// Build `files` in `dir` and return the binary.
-fn build(dir: &Path, files: &Files, python: &str) -> PathBuf {
-    try_build(dir, files, python).unwrap_or_else(|error| panic!("{error}"))
+// Build `program` in `dir` and return the binary.
+fn build(dir: &Path, program: impl Into<Program>, python: &str) -> PathBuf {
+    try_build(dir, program, python).unwrap_or_else(|error| panic!("{error}"))
 }
 
-// Build `files` in `dir` and return the binary, or the build's stderr if
+// Build `program` in `dir` and return the binary, or the build's stderr if
 // it fails. The build finds the Python environment of `dir`, not of the
 // test run.
-fn try_build(dir: &Path, files: &Files, python: &str) -> Result<PathBuf, String> {
-    for (path, source) in files {
-        let path = dir.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, source).unwrap();
-    }
+fn try_build(dir: &Path, program: impl Into<Program>, python: &str) -> Result<PathBuf, String> {
+    let program = program.into();
+    program.write(dir);
     let output = support::ferropy(dir)
         .env_remove("VIRTUAL_ENV")
         .env_remove("CONDA_PREFIX")
@@ -284,7 +280,7 @@ fn try_build(dir: &Path, files: &Files, python: &str) -> Result<PathBuf, String>
             "--fallback",
             "--python-version",
             python,
-            files[0].0,
+            program.entry(),
         ])
         .output()
         .unwrap();
@@ -296,7 +292,11 @@ fn try_build(dir: &Path, files: &Files, python: &str) -> Result<PathBuf, String>
         error.contains("runs in the embedded CPython interpreter"),
         "{error}"
     );
-    let stem = Path::new(files[0].0).file_stem().unwrap().to_str().unwrap();
+    let stem = Path::new(program.entry())
+        .file_stem()
+        .unwrap()
+        .to_str()
+        .unwrap();
     Ok(dir.join(support::exe(stem)))
 }
 
@@ -420,7 +420,7 @@ fn imports_like_cpython(python: &str) {
 // No import statement can name `my-app`, but `importlib` still finds it.
 fn imports_an_entry_by_any_name(python: &str) {
     let dir = support::test_dir();
-    let entry: &Files = &[(
+    let entry: &[(&str, &str)] = &[(
         "my-app.py",
         "import importlib\nif __name__ == '__main__':\n    print(importlib.import_module('my-app').__name__)\n",
     )];
@@ -430,14 +430,14 @@ fn imports_an_entry_by_any_name(python: &str) {
 
 fn exits_like_cpython(python: &str) {
     let dir = support::test_dir();
-    let exits: &Files = &[("exits.py", "import sys\nprint('bye')\nsys.exit(3)\n")];
+    let exits: &[(&str, &str)] = &[("exits.py", "import sys\nprint('bye')\nsys.exit(3)\n")];
     let native = run(&mut Command::new(build(&dir, exits, python)));
     assert_same(python, &native, &cpython(python, &dir, exits[0].0, &[]));
 }
 
 fn raises_like_cpython(python: &str) {
     let dir = support::test_dir();
-    let raises: &Files = &[(
+    let raises: &[(&str, &str)] = &[(
         "raises.py",
         "def f(x):\n    return {}[x]\n\nprint('start')\nf('key')\n",
     )];
@@ -488,7 +488,7 @@ fn processes_like_cpython(python: &str) {
 // binary set the token, and only `multiprocessing`'s commands run as `-c`.
 fn runs_only_its_own_workers(python: &str) {
     let dir = support::test_dir();
-    let echo: &Files = &[(
+    let echo: &[(&str, &str)] = &[(
         "echo.py",
         "import sys\nprint(sys.argv[1:], 'site' in sys.modules, sys.flags.no_site)\n",
     )];
@@ -521,7 +521,7 @@ fn runs_only_its_own_workers(python: &str) {
 // CPython's workers get no flag.
 fn runs_worker_commands_like_python_c(python: &str) {
     let dir = support::test_dir();
-    let program: &Files = &[(
+    let program: &[(&str, &str)] = &[(
         "program.py",
         "def untyped(x):\n    return x\n\nprint(untyped('program'))\n",
     )];
@@ -553,7 +553,7 @@ fn ignores_files_beside_the_binary(python: &str) {
     let dir = support::test_dir();
     let bin = dir.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    let probe: &Files = &[(
+    let probe: &[(&str, &str)] = &[(
         "probe.py",
         "import sys\nprint(sys.path[0] == sys.executable, sys.prefix == sys.executable, len(sys.path))\n",
     )];
@@ -701,7 +701,7 @@ fn rejected<'a>(
     let site = venv(&dir, installed);
     let program = format!("{program}\n\ndef f(x):\n    return x\n");
     (site, move || {
-        try_build(&dir, &[("app.py", &program)], python).unwrap_err()
+        try_build(&dir, [("app.py", program.as_str())], python).unwrap_err()
     })
 }
 
@@ -828,7 +828,7 @@ fn rebuilds_a_running_binary(python: &str) {
     };
 
     let dir = support::test_dir();
-    let waits: &Files = &[(
+    let waits: &[(&str, &str)] = &[(
         "waits.py",
         "import sys\nprint('ready', flush=True)\nsys.stdin.read()\nprint('first')\n",
     )];
@@ -845,7 +845,7 @@ fn rebuilds_a_running_binary(python: &str) {
     stdout.read_line(&mut line).unwrap();
     assert_eq!(line, "ready\n");
 
-    let rebuilt: &Files = &[(
+    let rebuilt: &[(&str, &str)] = &[(
         "waits.py",
         "def untyped(x):\n    return x\n\nprint(untyped('second'))\n",
     )];
