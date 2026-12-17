@@ -19,7 +19,6 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use backon::{BlockingRetryable as _, ExponentialBuilder};
 use etcetera::BaseStrategy;
-use ruff_python_ast::PythonVersion;
 use ruzstd::decoding::StreamingDecoder;
 use sha2::{Digest, Sha256};
 use tempfile::{NamedTempFile, TempDir};
@@ -29,6 +28,7 @@ use ureq::{
 };
 
 use self::platform::{Distribution, TAG};
+use crate::Release;
 
 /// An unpacked `CPython` build.
 pub(super) struct Python {
@@ -38,10 +38,10 @@ pub(super) struct Python {
     pub(super) dir: PathBuf,
 }
 
-/// Return the `CPython` build for `version` on this platform, downloading and
+/// Return the `CPython` build of `release` on this platform, downloading and
 /// unpacking it on first use.
-pub(super) fn fetch(version: PythonVersion) -> Result<Python> {
-    let distribution = platform::find(version)?;
+pub(super) fn fetch(release: Release) -> Result<Python> {
+    let distribution = platform::find(release)?;
     let name = distribution.name();
     let cache = cache_dir(env::var_os("FERROPY_CACHE_DIR"))?;
     let dir = cache.join(&name);

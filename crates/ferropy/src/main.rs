@@ -12,6 +12,7 @@ use ruff_python_ast::PythonVersion;
 use ruff_python_stdlib::identifiers;
 
 use ferropy::{
+    Release,
     build::{self, Options, Profile, Program},
     codegen::Crate,
     diagnostics::{OutputFormat, Rejection},
@@ -53,8 +54,11 @@ struct Input {
     #[arg(required = true)]
     file: Option<PathBuf>,
     /// Target this Python release, such as 3.13
-    #[arg(long, value_name = "X.Y", value_parser = parse_python_version)]
-    python_version: Option<PythonVersion>,
+    ///
+    /// A `t` suffix, as in 3.14t, runs a program that falls back on the
+    /// free-threaded build of `CPython`.
+    #[arg(long, value_name = "X.Y[t]")]
+    python_version: Option<Release>,
     /// How diagnostics are printed
     #[arg(long, value_enum, default_value_t = OutputFormat::Full)]
     output_format: OutputFormat,
@@ -132,10 +136,6 @@ fn kind(lib: bool) -> Crate {
     if lib { Crate::Library } else { Crate::Binary }
 }
 
-fn parse_python_version(value: &str) -> Result<PythonVersion, String> {
-    value.parse().map_err(|error| format!("{error}"))
-}
-
 fn parse_module(value: &str) -> Result<String, String> {
     if value.split('.').all(identifiers::is_identifier) {
         Ok(value.to_owned())
@@ -173,7 +173,10 @@ fn main() -> Result<ExitCode> {
             let program = Program::resolve(&args.input.path()?, kind(args.lib))?;
             let options = args.input.options(false, false, Vec::new());
             if args.dump_types {
-                dump_types(program.entry(), options.python)?;
+                dump_types(
+                    program.entry(),
+                    options.python.map(|release| release.version),
+                )?;
                 return Ok(ExitCode::SUCCESS);
             }
             build::emit(&program, &options).map(|()| None)

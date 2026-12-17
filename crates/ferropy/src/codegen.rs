@@ -37,7 +37,7 @@ use crate::db::TranspilerDb;
 use crate::diagnostics::{self, OutputFormat, Report};
 use crate::program::{self, Program};
 use crate::rust_type::{self, RustType};
-use crate::{analysis, syntax, third_party, units, validation};
+use crate::{Release, analysis, syntax, third_party, units, validation};
 
 /// The kind of crate to generate.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -170,8 +170,9 @@ fn check(program: &Program, db: &TranspilerDb, kind: Crate) -> Result<Checked> {
 /// program the strict gate rejects.
 #[derive(Debug)]
 pub struct Sources {
-    /// The release the program follows, resolved as [`emit_rust`] does.
-    pub python: PythonVersion,
+    /// The release the program follows, resolved as [`emit_rust`] does,
+    /// and whether it runs on the free-threaded build.
+    pub python: Release,
     /// The directory imports resolve from: the entry file's directory.
     pub root: SystemPathBuf,
     /// The entry file, then each module under `root` that it imports.
@@ -198,14 +199,15 @@ pub struct Sources {
 /// errors of `target`.
 pub(crate) fn sources(
     path: &SystemPath,
-    python: Option<PythonVersion>,
+    python: Option<Release>,
     format: OutputFormat,
     missing: &[&str],
     include: &[String],
-    target: &dyn Fn(PythonVersion) -> Result<third_party::Target>,
+    target: &dyn Fn(Release) -> Result<third_party::Target>,
 ) -> Result<Sources> {
-    let (db, file) = analysis::open(path, python, analysis::Purpose::Emit)?;
-    let python = db.program().python_version(&db);
+    let requested = python.map(|release| release.version);
+    let (db, file) = analysis::open(path, requested, analysis::Purpose::Emit)?;
+    let version = db.program().python_version(&db);
     let entry = file
         .path(&db)
         .as_system_path()
@@ -265,14 +267,18 @@ pub(crate) fn sources(
             }
         }
     }
+    let release = Release {
+        version,
+        free_threaded: python.is_some_and(|release| release.free_threaded),
+    };
     let files = third_party::installed(
         &db,
         &root,
         &own,
-        python,
+        version,
         missing,
         &include,
-        &|| target(python),
+        &|| target(release),
         &mut report,
     );
     if let Err(report) = report.check() {
@@ -280,7 +286,7 @@ pub(crate) fn sources(
     }
     let files = files?;
     Ok(Sources {
-        python,
+        python: release,
         root,
         modules,
         files,

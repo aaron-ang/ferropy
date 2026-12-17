@@ -26,12 +26,11 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use ruff_python_ast::PythonVersion;
 use serde_json::Value;
 
 use self::distribution::Python;
 use super::{Profile, cargo, embedded, package};
-use crate::{codegen::Sources, third_party::Target};
+use crate::{codegen::Sources, python_version::Release, third_party::Target};
 
 /// Write the program `sources` describes to `output`, as a copy of the host
 /// for its release with its archive in a section.
@@ -61,7 +60,7 @@ pub(super) fn build(sources: &Sources, target: &Path, output: &Path) -> Result<V
     Ok(libraries.into_iter().map(|library| library.path).collect())
 }
 
-/// Describe the interpreter that runs programs on Python `version`, as its
+/// Describe the interpreter that runs programs on `release`, as its
 /// own `importlib` and `sysconfig` report, downloading its build first if
 /// needed. Its `PYTHON.json` can list other extension suffixes than the
 /// interpreter tries.
@@ -70,8 +69,8 @@ pub(super) fn build(sources: &Sources, target: &Path, output: &Path) -> Result<V
 ///
 /// Returns an error if the build cannot be fetched or its interpreter
 /// cannot run.
-pub(super) fn target(version: PythonVersion) -> Result<Target> {
-    let python = distribution::fetch(version)?;
+pub(super) fn target(release: Release) -> Result<Target> {
+    let python = distribution::fetch(release)?;
     let metadata: Value =
         serde_json::from_str(&fs::read_to_string(python.dir.join("PYTHON.json"))?)
             .context("cannot read PYTHON.json")?;
@@ -101,7 +100,7 @@ pub(super) fn target(version: PythonVersion) -> Result<Target> {
     let (suffixes, free_threaded): (Vec<String>, bool) = serde_json::from_slice(&output.stdout)
         .with_context(|| format!("cannot read what {} reports", executable.display()))?;
     Target::new(
-        version,
+        release.version,
         &executable,
         &libraries::beside(&python.dir, &metadata)?,
         suffixes,
@@ -211,27 +210,33 @@ fn touch(dir: &Path) -> Result<()> {
 
 // PyO3 reads the interpreter's configuration from this file instead of
 // running an interpreter. The host's build script links a static CPython
-// itself; PyO3 links a shared one.
+// itself; PyO3 links a shared one. A free-threaded build sets
+// `Py_GIL_DISABLED`, which changes the ABI PyO3 compiles for.
 fn pyo3_config(metadata: &Value) -> Result<String> {
     let version = metadata["python_major_minor_version"]
         .as_str()
         .context("PYTHON.json names no version")?;
-    let core = &metadata["build_info"]["core"];
-    let (shared, name) = if core["static_lib"].is_string() {
-        (false, format!("python{version}"))
+    let (shared, library) = if let Some(library) = static_lib(metadata)? {
+        (false, library)
     } else {
-        let library = core["shared_lib"]
+        let library = metadata["build_info"]["core"]["shared_lib"]
             .as_str()
             .context("PYTHON.json names no libpython")?;
-        let name = Path::new(library)
-            .file_stem()
-            .and_then(OsStr::to_str)
-            .context("libpython has no name")?;
-        (true, name.to_owned())
+        (true, PathBuf::from(library))
+    };
+    let stem = library
+        .file_stem()
+        .and_then(OsStr::to_str)
+        .context("libpython has no name")?;
+    let name = stem.strip_prefix("lib").unwrap_or(stem);
+    let flags = if metadata["python_config_vars"]["Py_GIL_DISABLED"] == "1" {
+        "Py_GIL_DISABLED"
+    } else {
+        ""
     };
     Ok(format!(
         "implementation=CPython\nversion={version}\nshared={shared}\nabi3=false\n\
-         lib_name={name}\npointer_width=64\nbuild_flags=\n\
+         lib_name={name}\npointer_width=64\nbuild_flags={flags}\n\
          suppress_build_script_link_lines={}\n",
         !shared
     ))
