@@ -6,6 +6,13 @@
 //! archive holds each reached file and the distribution that records it:
 //! its other files, such as package data, its `.dist-info` and its
 //! licenses.
+//!
+//! An import in a function of an installed module, or in a module only such
+//! imports reach, may need a module the archive cannot serve. The binary
+//! then raises `ImportError` if the function runs, even where `CPython`
+//! would find the module, since the walk cannot tell whether the program
+//! calls it. Libraries import optional dependencies this way. The program's
+//! own imports must all be served.
 
 mod archive;
 mod disk;
@@ -13,7 +20,7 @@ mod record;
 mod source;
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     ffi::OsStr,
     path::{Path, PathBuf},
 };
@@ -41,8 +48,9 @@ const EMBEDDED: &str = "in a program that runs in the embedded interpreter";
 
 /// Find the installed modules that the program in the directory `root`,
 /// given as each of its modules with its statements, imports when it runs
-/// on Python `python`, and report each import the archive cannot serve,
-/// such as one of a standard library package in `missing`.
+/// on Python `python`, and report each import the archive cannot serve
+/// that runs as the program starts, such as one of a standard library
+/// package in `missing`.
 /// Return the files the archive needs, with their archive names; a name
 /// ending in a slash is a directory.
 ///
@@ -98,7 +106,7 @@ pub(crate) fn installed(
         archives,
         origins: Vec::new(),
         queue: VecDeque::new(),
-        seen: HashSet::new(),
+        seen: HashMap::new(),
         reached: Vec::new(),
         namespaces: BTreeSet::new(),
         rejected: Vec::new(),
@@ -172,14 +180,27 @@ struct Search<'db> {
     // Each import in the program: its file, its range and the name it
     // imports.
     origins: Vec<(File, TextRange, String)>,
-    // Each module to find, with the file that imports it, the import in the
-    // program that leads to it and whether an installed module imports it.
-    queue: VecDeque<(ModuleName, File, usize, bool)>,
-    seen: HashSet<ModuleName>,
+    queue: VecDeque<Import>,
+    // Each module queued so far, and whether only imports that run in
+    // functions lead to it.
+    seen: HashMap<ModuleName, bool>,
     // Each reached installed file, with its archive name and origin.
     reached: Vec<(SystemPathBuf, String, usize)>,
     namespaces: BTreeSet<String>,
     rejected: Vec<(usize, String)>,
+}
+
+// A module to find.
+struct Import {
+    name: ModuleName,
+    // The file that imports it.
+    file: File,
+    // The import in the program that leads to it.
+    origin: usize,
+    // Whether an installed module imports it.
+    installed: bool,
+    // Whether only imports in functions of installed modules lead to it.
+    deferred: bool,
 }
 
 impl Search<'_> {
@@ -188,18 +209,38 @@ impl Search<'_> {
         for &(file, body) in program {
             for stmt in program::import_statements(body, Reach::Runtime) {
                 for (name, range) in self.candidates(file, stmt) {
-                    if self.seen.insert(name.clone()) {
+                    if self.queues(&name, false) {
                         self.origins.push((file, range, name.to_string()));
-                        let origin = self.origins.len() - 1;
-                        self.queue.push_back((name, file, origin, false));
+                        self.queue.push_back(Import {
+                            name,
+                            file,
+                            origin: self.origins.len() - 1,
+                            installed: false,
+                            deferred: false,
+                        });
                     }
                 }
             }
         }
-        while let Some((name, file, origin, installed)) = self.queue.pop_front() {
-            self.visit(&name, file, origin, installed)?;
+        while let Some(import) = self.queue.pop_front() {
+            self.visit(&import)?;
         }
         Ok(())
+    }
+
+    // Record an import of `name`, and tell whether to find the module: the
+    // first time, or again when an import outside functions reaches a
+    // module that only imports in functions reached before.
+    fn queues(&mut self, name: &ModuleName, deferred: bool) -> bool {
+        if self
+            .seen
+            .get(name)
+            .is_some_and(|&only_deferred| deferred || !only_deferred)
+        {
+            return false;
+        }
+        self.seen.insert(name.clone(), deferred);
+        true
     }
 
     // Report the first rejection of each import in the program, and tell
@@ -274,19 +315,23 @@ impl Search<'_> {
         )
     }
 
-    // Find the module `name`, which `file` imports and the import `origin`
-    // leads to, and queue the modules an installed source file imports.
-    fn visit(
-        &mut self,
-        name: &ModuleName,
-        file: File,
-        origin: usize,
-        installed: bool,
-    ) -> Result<()> {
+    // Find the module `import` names and queue the modules an installed
+    // source file imports.
+    fn visit(&mut self, import: &Import) -> Result<()> {
+        let &Import {
+            ref name,
+            file,
+            origin,
+            installed,
+            deferred,
+        } = import;
         let db = self.db;
         let seed = &self.origins[origin].2;
         let top = name.first_component();
         if installed && self.missing.contains(&top) {
+            if deferred {
+                return Ok(());
+            }
             self.rejected.push((
                 origin,
                 format!("importing `{seed}`, which imports `{top}`, {EMBEDDED}"),
@@ -318,7 +363,7 @@ impl Search<'_> {
             return Ok(());
         }
         let Some(module) = module else {
-            if let Some(needed) = self.absent(file, name)? {
+            if !deferred && let Some(needed) = self.absent(file, name)? {
                 self.rejected.push((
                     origin,
                     format!("importing `{seed}`, which needs {needed}, {EMBEDDED}"),
@@ -346,10 +391,17 @@ impl Search<'_> {
         match source::parse(&bytes) {
             Ok(parsed) => {
                 let body = parsed.as_ref().map_or(&[][..], |parsed| parsed.suite());
-                for stmt in program::import_statements(body, Reach::Runtime) {
+                for (stmt, in_function) in program::runtime_imports(body) {
+                    let deferred = deferred || in_function;
                     for (imported, _) in self.candidates(source, stmt) {
-                        if self.seen.insert(imported.clone()) {
-                            self.queue.push_back((imported, source, origin, true));
+                        if self.queues(&imported, deferred) {
+                            self.queue.push_back(Import {
+                                name: imported,
+                                file: source,
+                                origin,
+                                installed: true,
+                                deferred,
+                            });
                         }
                     }
                 }

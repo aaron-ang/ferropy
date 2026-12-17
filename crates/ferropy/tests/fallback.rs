@@ -460,6 +460,7 @@ per_release!(
     runs_worker_commands_like_python_c,
     runs_from_another_directory,
     bundles_installed_packages,
+    imports_only_what_runs,
 );
 per_release!(["3.14" python_3_14]:
     ignores_files_beside_the_binary,
@@ -718,6 +719,21 @@ fn rejects_packages_left_out(python: &str) {
         "{error}"
     );
 
+    let (_, build) = rejected(
+        &dir,
+        "function",
+        python,
+        python,
+        "def g():\n    import tkinter",
+    );
+    let error = build();
+    assert!(
+        error.contains(
+            "importing `tkinter` in a program that runs in the embedded interpreter is not supported"
+        ),
+        "{error}"
+    );
+
     let (site, build) = rejected(&dir, "installed", python, python, "import gui");
     fs::write(site.join("gui.py"), "import tkinter\n").unwrap();
     let error = build();
@@ -766,6 +782,65 @@ fn bundles_installed_packages(python: &str) {
     assert!(!compiled);
 }
 
+// An import that runs only for type checkers, or only when a function of an
+// installed module is called, needs no module the archive can serve until
+// it runs: here a compiled extension module and a standard library package
+// the archive leaves out. Installed source that such an import reaches is
+// bundled.
+fn imports_only_what_runs(python: &str) {
+    let dir = support::test_dir();
+    let site = venv(&dir, python);
+    fs::write(site.join("fastext.abi3.so"), b"\x7fgarbage").unwrap();
+    fs::write(site.join("heavy.py"), "import fastext\n").unwrap();
+    fs::write(
+        site.join("lazylib.py"),
+        indoc! {"
+            import typing
+
+            if typing.TYPE_CHECKING:
+                import fastext
+
+            def speed():
+                import heavy, tkinter
+                return heavy.fastext.run()
+
+            def answer():
+                return 42
+        "},
+    )
+    .unwrap();
+    let program: &Files = &[(
+        "lazy.py",
+        indoc! {"
+            import typing
+
+            import lazylib
+
+            if typing.TYPE_CHECKING:
+                import fastext
+
+            class Tool:
+                def speed(self):
+                    import lazylib
+                    return lazylib.speed()
+
+            def untyped(x):
+                return x
+
+            print(untyped(lazylib.answer()))
+        "},
+    )];
+    let binary = build(&dir, program, python);
+    let native = run(&mut Command::new(&binary));
+    let expected = run(Command::new(interpreter(python))
+        .current_dir(&dir)
+        .env("PYTHONPATH", &site)
+        .arg(program[0].0));
+    assert_same(python, &native, &expected);
+    let archived = entries(&binary);
+    assert!(archived.iter().any(|name| name == "heavy.py"));
+}
+
 // A virtual environment for `installed` in `dir/name`, its site-packages,
 // and a build there of `program` for `python` that must fail, returning its
 // error.
@@ -802,6 +877,46 @@ fn rejects_modules_without_source(python: &str) {
             "importing `fastpkg`, which needs the compiled extension module \
              `fastpkg._speedups`, in a program that runs in the embedded interpreter is not \
              supported"
+        ),
+        "{error}"
+    );
+
+    // The program's own imports in functions must be served too.
+    let (site, build) = rejected(
+        &dir,
+        "function",
+        python,
+        python,
+        "def g():\n    import fastpkg",
+    );
+    fs::create_dir_all(site.join("fastpkg")).unwrap();
+    fs::write(
+        site.join("fastpkg/__init__.py"),
+        "from ._speedups import run\n",
+    )
+    .unwrap();
+    fs::write(site.join("fastpkg/_speedups.abi3.so"), "").unwrap();
+    let error = build();
+    assert!(
+        error.contains(
+            "importing `fastpkg`, which needs the compiled extension module \
+             `fastpkg._speedups`, in a program that runs in the embedded interpreter is not \
+             supported"
+        ),
+        "{error}"
+    );
+
+    // A module that one installed module imports in a function and another
+    // imports as it runs is needed.
+    let (site, build) = rejected(&dir, "eager", python, python, "import wrap, eager");
+    fs::write(site.join("wrap.py"), "def f():\n    import fastext\n").unwrap();
+    fs::write(site.join("eager.py"), "import fastext\n").unwrap();
+    fs::write(site.join("fastext.abi3.so"), "").unwrap();
+    let error = build();
+    assert!(
+        error.contains(
+            "importing `eager`, which needs the compiled extension module `fastext`, in a \
+             program that runs in the embedded interpreter is not supported"
         ),
         "{error}"
     );

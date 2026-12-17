@@ -5,7 +5,7 @@ mod cycles;
 
 use std::{
     collections::{HashMap, HashSet},
-    slice,
+    mem, slice,
 };
 
 use ruff_db::{
@@ -332,16 +332,35 @@ pub(crate) enum Reach {
 /// Return the import statements in `body` and the blocks nested in it, in
 /// source order, as far as `reach` goes.
 pub(crate) fn import_statements(body: &[Stmt], reach: Reach) -> Vec<&Stmt> {
+    walk_imports(body, reach)
+        .into_iter()
+        .map(|(stmt, _)| stmt)
+        .collect()
+}
+
+/// Return the import statements in `body` that [`Reach::Runtime`] reaches,
+/// each with whether it runs only when a function is called.
+pub(crate) fn runtime_imports(body: &[Stmt]) -> Vec<(&Stmt, bool)> {
+    walk_imports(body, Reach::Runtime)
+}
+
+fn walk_imports(body: &[Stmt], reach: Reach) -> Vec<(&Stmt, bool)> {
     struct Imports<'a> {
-        found: Vec<&'a Stmt>,
+        found: Vec<(&'a Stmt, bool)>,
         reach: Reach,
+        deferred: bool,
     }
     impl<'a> Visitor<'a> for Imports<'a> {
         fn visit_stmt(&mut self, stmt: &'a Stmt) {
             match stmt {
-                Stmt::Import(_) | Stmt::ImportFrom(_) => self.found.push(stmt),
+                Stmt::Import(_) | Stmt::ImportFrom(_) => self.found.push((stmt, self.deferred)),
                 Stmt::ClassDef(_) if self.reach == Reach::Namespace => {}
                 Stmt::FunctionDef(_) if matches!(self.reach, Reach::Namespace | Reach::Eager) => {}
+                Stmt::FunctionDef(_) => {
+                    let deferred = mem::replace(&mut self.deferred, true);
+                    visitor::walk_stmt(self, stmt);
+                    self.deferred = deferred;
+                }
                 Stmt::If(block)
                     if self.reach == Reach::Runtime && is_type_checking(&block.test) =>
                 {
@@ -359,6 +378,7 @@ pub(crate) fn import_statements(body: &[Stmt], reach: Reach) -> Vec<&Stmt> {
     let mut imports = Imports {
         found: Vec::new(),
         reach,
+        deferred: false,
     };
     imports.visit_body(body);
     imports.found
@@ -518,15 +538,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn skips_only_imports_under_type_checking_at_runtime() {
+    fn skips_type_checking_and_marks_imports_in_functions() {
         let code = "class C:\n    def f(self):\n        import a\n\
                     if typing.TYPE_CHECKING:\n    import b\nelse:\n    import c\n\
                     if TYPE_CHECKING:\n    import d\n";
         let parsed = ruff_python_parser::parse_module(code).unwrap();
-        let names: Vec<_> = import_statements(parsed.suite(), Reach::Runtime)
+        let names: Vec<_> = runtime_imports(parsed.suite())
             .into_iter()
-            .filter_map(|stmt| Some(stmt.as_import_stmt()?.names[0].name.to_string()))
+            .filter_map(|(stmt, deferred)| {
+                Some((stmt.as_import_stmt()?.names[0].name.to_string(), deferred))
+            })
             .collect();
-        assert_eq!(names, ["a", "c"]);
+        assert_eq!(names, [("a".to_owned(), true), ("c".to_owned(), false)]);
     }
 }
