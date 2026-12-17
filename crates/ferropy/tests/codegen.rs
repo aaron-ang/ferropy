@@ -17,8 +17,8 @@ use std::{fs, process::Command};
 use indoc::{formatdoc, indoc};
 
 use differential::{
-    assert_translation, compare_error, compare_messages, compare_program_message, cpython, execute,
-    ferropy, rejected,
+    assert_translation, compare_error, compare_messages, compare_program_message, cpython, ferropy,
+    rejected,
 };
 use native::optimized;
 use support::{Program, RELEASES};
@@ -817,19 +817,18 @@ fn numeric_order() {
         print(left() / right())
         print(left() > right())
     "});
+}
+
+#[test]
+fn huge_int_arithmetic() {
     let huge = format!("1{}", "0".repeat(400));
-    let source = formatdoc! {"
+    assert_translation!(&formatdoc! {"
         x = {huge}
         print(x / x)
         print(-1 / x)
         print(x % -3)
         print(x > 1e308)
-    "};
-    for version in RELEASES {
-        let (_, python, native) = execute(&source, version);
-        assert!(python.status.success() && native.status.success());
-        assert_eq!(python.stdout, native.stdout, "{version}");
-    }
+    "});
 }
 
 #[test]
