@@ -91,8 +91,8 @@ Before you write code, read the design principles and Rust conventions in
 
 When you send a pull request:
 
-1. Split the work into commits that each make one logical change and build
-   and pass the tests on their own.
+1. Split the work into commits that each make one logical change. Reviewers
+   read the branch diff, so commits are not squashed for review.
 2. Write commit messages in the
    [Conventional Commits](https://www.conventionalcommits.org) style, such as
    `feat: support set literals` or `fix(runtime): ...`.
