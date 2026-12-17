@@ -2,6 +2,8 @@ name: CI
 
 on:
   pull_request:
+    # Adding the `CI-build-full` label reruns CI on the full matrix.
+    types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
 
@@ -13,6 +15,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # The release that macOS tests when runners are scarce.
+  MACOS_PYTHON: &macos-python "3.14"
   RUSTUP_TOOLCHAIN: stable
   CARGO_PROFILE_DEV_DEBUG: "0"
 
@@ -97,15 +101,16 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
         # macOS runners are scarce. Pull requests test one release on Apple
-        # silicon; main tests every release there, plus one on Intel.
+        # silicon. Main, and pull requests labelled `CI-build-full`, test
+        # every release there, plus one on Intel.
         exclude:
-          - os: ${{ github.event_name != 'push' && 'macos-latest' || '' }}
+          - os: ${{ !(github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'CI-build-full')) && 'macos-latest' || '' }}
         include:
           - os: macos-latest
-            python: "3.14"
-          # On pull requests this matches an existing leg and adds nothing.
-          - os: ${{ github.event_name == 'push' && 'macos-15-intel' || 'ubuntu-latest' }}
-            python: "3.14"
+            python: *macos-python
+          # Without the full matrix this matches an existing leg and adds nothing.
+          - os: ${{ (github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'CI-build-full')) && 'macos-15-intel' || 'ubuntu-latest' }}
+            python: *macos-python
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -142,14 +147,14 @@ jobs:
       # The archive follows the signature, so verification is expected to
       # fail. The step reports the result without failing the job.
       - name: Verify the macOS signature
-        if: runner.os == 'macOS' && matrix.python == '3.14'
+        if: runner.os == 'macOS' && matrix.python == env.MACOS_PYTHON
         continue-on-error: true
         working-directory: ${{ runner.temp }}
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/tmp/ferropy/target
         run: |
           printf 'def untyped(x):\n    return x\n\nprint(untyped(1))\n' > signed.py
-          "$GITHUB_WORKSPACE/target/debug/ferropy" build --fallback --python-version 3.14 signed.py
+          "$GITHUB_WORKSPACE/target/debug/ferropy" build --fallback --python-version "$MACOS_PYTHON" signed.py
           codesign --verify --strict --verbose=2 signed
 
   corpus:
