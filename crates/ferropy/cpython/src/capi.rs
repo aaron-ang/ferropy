@@ -13,6 +13,19 @@ pub(crate) type DictCallback = unsafe extern "C" fn(
     value: *mut ffi::PyObject,
 ) -> c_int;
 
+/// `PyFunction_WatchCallback`.
+pub(crate) type FunctionCallback = unsafe extern "C" fn(
+    event: c_int,
+    func: *mut ffi::PyObject,
+    value: *mut ffi::PyObject,
+) -> c_int;
+
+// `PyFunction_WatchEvent`'s values.
+pub(crate) const FUNCTION_CREATE: c_int = 0;
+pub(crate) const FUNCTION_MODIFY_CODE: c_int = 2;
+pub(crate) const FUNCTION_MODIFY_DEFAULTS: c_int = 3;
+pub(crate) const FUNCTION_MODIFY_KWDEFAULTS: c_int = 4;
+
 macro_rules! libpython {
     ($($dll:literal),*; $block:item) => {
         $(
@@ -36,5 +49,7 @@ libpython! {
     unsafe extern "C" {
         pub(crate) fn PyDict_AddWatcher(callback: DictCallback) -> c_int;
         pub(crate) fn PyDict_Watch(watcher: c_int, dict: *mut ffi::PyObject) -> c_int;
+        pub(crate) fn PyFunction_AddWatcher(callback: FunctionCallback) -> c_int;
+        pub(crate) fn PyFunction_SetVectorcall(func: *mut ffi::PyObject, vectorcall: ffi::vectorcallfunc);
     }
 }
