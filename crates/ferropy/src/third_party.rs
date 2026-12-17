@@ -39,6 +39,7 @@ use ty_module_resolver::{
 };
 
 use self::{archive::Archive, record::Index};
+use crate::db::TranspilerDb;
 use crate::diagnostics::Report;
 use crate::program::{self, Reach};
 use crate::python_version::Environment;
@@ -147,32 +148,40 @@ pub(crate) fn installed(
     Ok(archived(files, &search.namespaces, outside))
 }
 
-/// Return the source file of the module `name` in the program's directory
-/// `root`, as an import in the program on Python `python` finds it, or
-/// `None` if the program has no such module.
-///
-/// # Errors
-///
-/// Returns an error if `root` cannot be read.
-pub(crate) fn local(
-    db: &dyn Db,
+/// Resolve a runtime import from the program's own directory.
+pub(crate) fn local<'db>(
+    db: &'db TranspilerDb,
     root: &SystemPath,
-    python: PythonVersion,
+    file: File,
     name: &ModuleName,
-) -> Result<Option<File>> {
-    let search_paths = SearchPathSettings::new(vec![root.to_path_buf()])
-        .to_search_paths(db.system(), db.vendored(), &FallibleStrategy)
-        .with_context(|| format!("cannot read {root}"))?;
-    let resolver = ResolverEnvironment::new(db, python, search_paths);
-    Ok(
-        ty_module_resolver::resolve_real_module_confident(db, resolver, name)
-            .filter(|module| {
-                module
-                    .search_path(db)
-                    .is_some_and(SearchPath::is_first_party)
-            })
-            .and_then(|module| module.file(db)),
-    )
+) -> Option<Module<'db>> {
+    resolve(db, db.program().resolver_environment(db), root, file, name).filter(|module| {
+        module
+            .search_path(db)
+            .is_some_and(SearchPath::is_first_party)
+    })
+}
+
+// Resolve `name` as an import in `file` runs. ty's runtime mode keeps
+// `typing_extensions` for its own stubs, so a miss falls back to the
+// mode that finds another copy. That mode also guesses from the
+// directories below the program's, which the interpreter does not
+// search, so only the program's directory itself counts among them.
+fn resolve<'db>(
+    db: &'db dyn Db,
+    resolver: ResolverEnvironment<'db>,
+    root: &SystemPath,
+    file: File,
+    name: &ModuleName,
+) -> Option<Module<'db>> {
+    ty_module_resolver::resolve_real_module_confident(db, resolver, name).or_else(|| {
+        let importing = ImportingFile::File(file, resolver);
+        ty_module_resolver::resolve_real_shadowable_module(db, importing, name).filter(|module| {
+            module
+                .search_path(db)
+                .is_some_and(|path| !path.is_first_party() || path.as_system_path() == Some(root))
+        })
+    })
 }
 
 // The files with their archive names, sorted, without those the archive
@@ -387,26 +396,6 @@ impl Search<'_> {
         found
     }
 
-    // Resolve `name` as an import in `file` runs. ty's runtime mode keeps
-    // `typing_extensions` for its own stubs, so a miss falls back to the
-    // mode that finds another copy. That mode also guesses from the
-    // directories below the program's, which the interpreter does not
-    // search, so only the program's directory itself counts among them.
-    fn resolve(&self, file: File, name: &ModuleName) -> Option<Module<'_>> {
-        ty_module_resolver::resolve_real_module_confident(self.db, self.resolver, name).or_else(
-            || {
-                let importing = ImportingFile::File(file, self.resolver);
-                ty_module_resolver::resolve_real_shadowable_module(self.db, importing, name).filter(
-                    |module| {
-                        module.search_path(self.db).is_some_and(|path| {
-                            !path.is_first_party() || path.as_system_path() == Some(self.root)
-                        })
-                    },
-                )
-            },
-        )
-    }
-
     // Find the module `import` names and queue the modules an installed
     // source file imports.
     fn visit(&mut self, import: &Import) -> Result<()> {
@@ -435,7 +424,7 @@ impl Search<'_> {
             self.rejected.push((origin, format!("{what} {EMBEDDED}")));
             return Ok(());
         }
-        let module = self.resolve(file, name);
+        let module = resolve(self.db, self.resolver, self.root, file, name);
         if let Some(module) = module
             && module
                 .search_path(db)
@@ -519,7 +508,7 @@ impl Search<'_> {
     fn absent(&self, file: File, name: &ModuleName) -> Result<Option<String>> {
         let stem = name.last_component();
         let directories = if let Some(parent) = name.parent() {
-            let Some(package) = self.resolve(file, &parent) else {
+            let Some(package) = resolve(self.db, self.resolver, self.root, file, &parent) else {
                 return Ok(None);
             };
             package

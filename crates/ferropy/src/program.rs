@@ -21,10 +21,10 @@ use ruff_text_size::{Ranged, TextRange};
 use ty_module_resolver::{Module as ResolvedModule, ModuleName, SearchPath};
 use ty_python_semantic::{Db as _, HasType, SemanticModel, types::Type};
 
-use crate::analysis;
 use crate::db::TranspilerDb;
 use crate::diagnostics::Report;
 use crate::syntax::Unsupported;
+use crate::{analysis, third_party};
 
 pub(crate) struct Module<'db> {
     pub(crate) model: SemanticModel<'db>,
@@ -79,15 +79,29 @@ pub(crate) enum Binding<'a> {
 
 impl<'db> Program<'db> {
     /// Load the entry file, named `name`, and the modules it imports, depth
-    /// first, as Python initializes them.
-    pub(crate) fn load(db: &'db TranspilerDb, entry: File, path: &SystemPath, name: &str) -> Self {
+    /// first, as Python initializes them. For fallback, `runtime_root` points to
+    /// the program directory where a local file can shadow a vendored stub.
+    pub(crate) fn load(
+        db: &'db TranspilerDb,
+        entry: File,
+        path: &SystemPath,
+        name: &str,
+        runtime_root: Option<&SystemPath>,
+    ) -> Self {
         let mut program = Self {
             modules: Vec::new(),
             index: HashMap::new(),
             cycles: Vec::new(),
         };
         let mut graph = cycles::Graph::default();
-        program.visit(db, entry, name.to_owned(), path.to_path_buf(), &mut graph);
+        program.visit(
+            db,
+            entry,
+            name.to_owned(),
+            path.to_path_buf(),
+            runtime_root,
+            &mut graph,
+        );
         graph.analyze(&mut program);
         program
     }
@@ -104,6 +118,7 @@ impl<'db> Program<'db> {
         file: File,
         name: String,
         path: SystemPathBuf,
+        runtime_root: Option<&SystemPath>,
         graph: &mut cycles::Graph,
     ) {
         let model = SemanticModel::new(db, db.program_file(file));
@@ -129,7 +144,20 @@ impl<'db> Program<'db> {
                 continue;
             }
             let named = named(model, stmt);
-            for module in initialized(model, stmt) {
+            let mut modules = initialized(model, stmt);
+            if let Some(root) = runtime_root {
+                // ty reserves names such as `typing_extensions` for its own
+                // stubs. CPython can still load a local file under that name.
+                for (module, _) in &named {
+                    if module
+                        .file(db)
+                        .is_some_and(|source| source.path(db).is_vendored_path())
+                    {
+                        modules.extend(third_party::local(db, root, file, module.name(db)));
+                    }
+                }
+            }
+            for module in modules {
                 // The import that reaches a stub is rejected.
                 let Some(file) = module.file(db).filter(|file| !file.is_stub(db)) else {
                     continue;
@@ -139,7 +167,14 @@ impl<'db> Program<'db> {
                         || SystemPathBuf::from(file.path(db).as_str()),
                         SystemPath::to_path_buf,
                     );
-                    self.visit(db, file, module.name(db).to_string(), path, graph);
+                    self.visit(
+                        db,
+                        file,
+                        module.name(db).to_string(),
+                        path,
+                        runtime_root,
+                        graph,
+                    );
                 }
                 let target = self.index[&file];
                 // A submodule's package is already loaded or running. The
