@@ -7,14 +7,14 @@ use std::{
     process::{Command, Output},
 };
 
-use super::native::{native, optimized};
+use super::native;
 use crate::support::{self, Program, RELEASES, SNAPSHOT_RELEASE};
 
 // The CLI in `dir` with the tests' profile.
 pub fn ferropy(dir: &Path, command: &str) -> Command {
     let mut ferropy = support::ferropy(dir);
     ferropy.arg(command);
-    if !optimized() && command != "check" {
+    if !native::optimized() && command != "check" {
         ferropy.arg("--debug");
     }
     ferropy
@@ -56,7 +56,7 @@ pub fn execute_with(
     let expected = run_python(python, &dir.join(program.entry()));
 
     let rust = support::generated_rust(&dir, program.entry());
-    let native = native(&rust, python).output().unwrap();
+    let native = native::native(&rust, python).output().unwrap();
     (rust, expected, native)
 }
 

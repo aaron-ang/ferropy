@@ -16,11 +16,7 @@ use std::{fs, process::Command};
 
 use indoc::{formatdoc, indoc};
 
-use differential::{
-    assert_translation, compare_error, compare_messages, compare_program_message, cpython, ferropy,
-    rejected,
-};
-use native::optimized;
+use differential::assert_translation;
 use support::{Program, RELEASES};
 
 #[test]
@@ -33,7 +29,7 @@ fn assignment() {
 
 #[test]
 fn rejects_unresolved_references() {
-    insta::assert_snapshot!(rejected(indoc! {"
+    insta::assert_snapshot!(differential::rejected(indoc! {"
         print(1)
         print(missing)
     "}), @"input.py:2:7: error[unresolved-reference] Name `missing` used when not defined");
@@ -96,7 +92,7 @@ fn arithmetic_precedence() {
 
 #[test]
 fn rejects_unannotated_parameters() {
-    insta::assert_snapshot!(rejected(indoc! {"
+    insta::assert_snapshot!(differential::rejected(indoc! {"
         def f(x):
             return x
     "}), @"
@@ -175,7 +171,7 @@ fn wide_range() {
 
 #[test]
 fn rejects_a_zero_range_step() {
-    insta::assert_snapshot!(rejected(indoc! {"
+    insta::assert_snapshot!(differential::rejected(indoc! {"
         for i in range(0, 3, 0):
             print(i)
     "}), @"input.py:1:22: error[unsupported-operation] `range` step of zero is not supported");
@@ -183,19 +179,19 @@ fn rejects_a_zero_range_step() {
 
 #[test]
 fn dict_views_reject_targets_without_types() {
-    insta::assert_snapshot!(rejected(indoc! {"
+    insta::assert_snapshot!(differential::rejected(indoc! {"
         def f() -> None:
             d = {}
             for k in d.keys():
                 pass
     "}), @"input.py:3:9: error[dynamic-type] `k` has type Unknown");
-    insta::assert_snapshot!(rejected(indoc! {"
+    insta::assert_snapshot!(differential::rejected(indoc! {"
         def f() -> None:
             d = {}
             for v in d.values():
                 pass
     "}), @"input.py:3:9: error[dynamic-type] `v` has type Unknown");
-    insta::assert_snapshot!(rejected(indoc! {"
+    insta::assert_snapshot!(differential::rejected(indoc! {"
         def f() -> None:
             d = {}
             for k, v in d.items():
@@ -302,27 +298,27 @@ fn annotated_initializer() {
 
 #[test]
 fn rejects_unsupported_code_before_writing_output() {
-    insta::assert_snapshot!(rejected(indoc! {"
+    insta::assert_snapshot!(differential::rejected(indoc! {"
         print(1)
         import json
     "}), @"input.py:2:8: error[unsupported-syntax] importing `json` from outside the source root is not supported yet");
-    insta::assert_snapshot!(rejected(indoc! {"
+    insta::assert_snapshot!(differential::rejected(indoc! {"
         def f(x: list[int] = []) -> int:
             return len(x)
     "}), @"input.py:1:22: error[unsupported-syntax] default other than a literal constant is not supported yet");
-    insta::assert_snapshot!(rejected(indoc! {"
+    insta::assert_snapshot!(differential::rejected(indoc! {"
         for i in range(0):
             print(i)
         print(i)
     "}), @"input.py:3:7: error[unresolved-reference] Name `i` used when not defined");
-    insta::assert_snapshot!(rejected(indoc! {"
+    insta::assert_snapshot!(differential::rejected(indoc! {"
         while False:
             print(1)
         else:
             print(2)
     "}), @"input.py:1:1: error[unsupported-syntax] `else` clause on a loop is not supported");
     // A module value is rejected even where it only receives a method call.
-    insta::assert_snapshot!(rejected("__import__('math').floor(1.5)\n"), @"input.py:1:1: error[unsupported-type] `__import__('math')` has type <module 'math'>");
+    insta::assert_snapshot!(differential::rejected("__import__('math').floor(1.5)\n"), @"input.py:1:1: error[unsupported-type] `__import__('math')` has type <module 'math'>");
 }
 
 #[test]
@@ -348,7 +344,7 @@ fn shadowed_print() {
 
 #[test]
 fn rejects_a_shadowed_range_that_returns_a_str() {
-    insta::assert_snapshot!(rejected(indoc! {"
+    insta::assert_snapshot!(differential::rejected(indoc! {"
         def range(n: int) -> str:
             return 'a'
         for i in range(2):
@@ -358,7 +354,7 @@ fn rejects_a_shadowed_range_that_returns_a_str() {
 
 #[test]
 fn rejects_reading_a_loop_variable_after_the_loop() {
-    insta::assert_snapshot!(rejected(indoc! {"
+    insta::assert_snapshot!(differential::rejected(indoc! {"
         for i in range(2):
             print(i)
         print(i)
@@ -388,7 +384,7 @@ fn nested_loops() {
 
 #[test]
 fn runtime_errors() {
-    compare_error(
+    differential::compare_error(
         indoc! {"
             def divide(x: int) -> float:
                 print(x)
@@ -397,8 +393,8 @@ fn runtime_errors() {
         "},
         "ZeroDivisionError",
     );
-    compare_error("print(round(1e999))\n", "OverflowError");
-    compare_error(
+    differential::compare_error("print(round(1e999))\n", "OverflowError");
+    differential::compare_error(
         indoc! {"
             x = 1
             for i in range(4300):
@@ -408,8 +404,8 @@ fn runtime_errors() {
         "},
         "ValueError",
     );
-    compare_error("print(round(1e999 - 1e999))\n", "ValueError");
-    compare_error(
+    differential::compare_error("print(round(1e999 - 1e999))\n", "ValueError");
+    differential::compare_error(
         &format!("print(1{} / 1)\n", "0".repeat(400)),
         "OverflowError",
     );
@@ -442,7 +438,7 @@ fn zero_division_messages() {
         "2j / zero",
         "1 / 0j",
     ] {
-        compare_messages(&formatdoc! {"
+        differential::compare_messages(&formatdoc! {"
             zero = 0
             fzero = 0.0
             print({expr})
@@ -583,7 +579,7 @@ fn exact_int_parameters() {
 #[test]
 fn rejects_complex_ordering_operators() {
     let reports = ["1j < 2", "1j % 2", "1j // 2"]
-        .map(|expr| rejected(&format!("print({expr})\n")))
+        .map(|expr| differential::rejected(&format!("print({expr})\n")))
         .concat();
     insta::assert_snapshot!(reports, @"
     input.py:1:7: error[unsupported-operator] Operator `<` is not supported between objects of type `complex*` and `Literal[2]`
@@ -623,7 +619,7 @@ fn unicode() {
 
 #[test]
 fn rejects_a_constant_index_past_the_end() {
-    insta::assert_snapshot!(rejected("print(''[0])\n"), @r#"
+    insta::assert_snapshot!(differential::rejected("print(''[0])\n"), @r#"
     input.py:1:7: error[index-out-of-bounds] Index 0 is out of bounds for string `Literal[""]` with length 0
     input.py:1:7: error[dynamic-type] `''[0]` has type Unknown
     "#);
@@ -637,7 +633,7 @@ fn string_index_errors() {
         "'abc', -4",
         "'a', 123456789012345678901234",
     ] {
-        compare_error(
+        differential::compare_error(
             &formatdoc! {"
                 def at(s: str, i: int) -> str:
                     return s[i]
@@ -726,16 +722,16 @@ fn fstring_conversion_order() {
 #[test]
 fn fstring_format_errors() {
     // Python 3.14 added grouping for the fraction.
-    compare_messages(indoc! {"
+    differential::compare_messages(indoc! {"
         x = 1234.5678912
         print(f'{x:,.6_f} {x:_.3,f} {x:.7_e}')
     "});
-    compare_messages(indoc! {"
+    differential::compare_messages(indoc! {"
         z = 1234.5678912 + 2j
         print(f'{z:,.6_f} {z:._g}')
     "});
     // Precisions past a float's exact expansion only add zeros.
-    compare_messages(indoc! {r#"
+    differential::compare_messages(indoc! {r#"
         x = 1.5
         tiny = 5e-324
         n = 5
@@ -779,7 +775,7 @@ fn fstring_format_errors() {
         "1.5:4611686018427387904",
         "1j:4611686018427387904",
     ] {
-        compare_messages(&formatdoc! {r#"
+        differential::compare_messages(&formatdoc! {r#"
             print('ok')
             print(f"{{{field}}}")
         "#});
@@ -861,7 +857,7 @@ fn mixed_complex() {
 
 #[test]
 fn complex_division_by_zero_raises() {
-    compare_error("print(1j / 0)\n", "ZeroDivisionError");
+    differential::compare_error("print(1j / 0)\n", "ZeroDivisionError");
 }
 
 #[test]
@@ -1030,35 +1026,35 @@ fn dicts() {
 
 #[test]
 fn collection_errors() {
-    compare_error(
+    differential::compare_error(
         indoc! {"
             xs = [1]
             print(xs[5])
         "},
         "IndexError",
     );
-    compare_error(
+    differential::compare_error(
         indoc! {"
             xs = [1]
             xs[-2] = 0
         "},
         "IndexError",
     );
-    compare_error(
+    differential::compare_error(
         indoc! {"
             xs: list[int] = []
             xs.pop()
         "},
         "IndexError",
     );
-    compare_error(
+    differential::compare_error(
         indoc! {"
             d = {'a': 1}
             print(d['b'])
         "},
         "KeyError",
     );
-    compare_error(
+    differential::compare_error(
         indoc! {"
             d: dict[str, int] = {'a': 1}
             for k in d:
@@ -1066,7 +1062,7 @@ fn collection_errors() {
         "},
         "RuntimeError",
     );
-    compare_error(
+    differential::compare_error(
         indoc! {"
             xs = [1, 2, 3]
             a, b = xs
@@ -1074,29 +1070,29 @@ fn collection_errors() {
         "},
         "ValueError",
     );
-    compare_error("print('a'.split(''))\n", "ValueError");
+    differential::compare_error("print('a'.split(''))\n", "ValueError");
 }
 
 #[test]
 fn rejects_unsupported_collections() {
-    insta::assert_snapshot!(rejected("print([1] < [2])\n"), @"input.py:1:7: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet");
-    insta::assert_snapshot!(rejected(indoc! {"
+    insta::assert_snapshot!(differential::rejected("print([1] < [2])\n"), @"input.py:1:7: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
         for c in 'ab':
             print(c)
     "}), @"input.py:1:10: error[unsupported-operation] iterating over a `str` is not supported yet");
-    insta::assert_snapshot!(rejected(indoc! {"
+    insta::assert_snapshot!(differential::rejected(indoc! {"
         xs = [1]
         xs.sort()
     "}), @"input.py:2:1: error[unsupported-operation] method `sort` of `list[int]` is not supported");
     // `or` returns an operand, which only a `bool` can represent here.
-    insta::assert_snapshot!(rejected(indoc! {"
+    insta::assert_snapshot!(differential::rejected(indoc! {"
         xs = [0, 5]
         x = xs[0] or xs[1]
         print(x)
     "}), @"input.py:2:5: error[unsupported-operation] `or` with a result of type `int` instead of `bool` is not supported");
     // ty 0.0.24 cannot finish inferring an unannotated list that is updated
     // from its own items, and reports a divergent type.
-    insta::assert_snapshot!(rejected(indoc! {"
+    insta::assert_snapshot!(differential::rejected(indoc! {"
         xs = [1, 2]
         xs[0] = xs[1]
     "}), @"
@@ -1200,11 +1196,11 @@ fn docstrings() {
 
 #[test]
 fn rejects_reading_docstrings() {
-    insta::assert_snapshot!(rejected(indoc! {r#"
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
         """Doc."""
         print(__doc__)
     "#}), @"input.py:2:7: error[unsupported-operation] reading `__doc__` is not supported");
-    insta::assert_snapshot!(rejected(indoc! {r#"
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
         def f() -> None:
             """Doc."""
             print(__doc__)
@@ -1251,7 +1247,7 @@ fn nan_identity() {
 
 #[test]
 fn self_containing_comparison_raises_recursion_error() {
-    compare_error(
+    differential::compare_error(
         indoc! {"
             a: list[object] = [1]
             a.append(a)
@@ -1439,7 +1435,7 @@ fn module_global() {
 #[test]
 fn global_reads_before_assignment_raise() {
     // A function that reads a global before the module assigns it raises.
-    compare_error(
+    differential::compare_error(
         indoc! {"
             def later() -> int:
                 return LATER
@@ -1452,7 +1448,7 @@ fn global_reads_before_assignment_raise() {
         "NameError",
     );
     // Reading a global can raise, so it runs in Python's order.
-    compare_error(
+    differential::compare_error(
         indoc! {"
             def unset() -> bool:
                 return LATER is None
@@ -1473,7 +1469,7 @@ fn global_reads_before_assignment_raise() {
         "},
         "NameError",
     );
-    compare_error(
+    differential::compare_error(
         indoc! {"
             def side() -> int:
                 print('side')
@@ -1559,7 +1555,7 @@ fn final_constant() {
 #[test]
 fn final_names_bound_after_their_readers_stay_module_state() {
     // A `Final` name bound after code that reads it stays module state.
-    compare_error(
+    differential::compare_error(
         indoc! {"
             from typing import Final
 
@@ -1686,13 +1682,13 @@ fn reads_before_the_import_raise() {
             import late
             from late import double
         "};
-        compare_program_message(
+        differential::compare_program_message(
             [("input.py", entry.as_str()), LATE],
             &format!("NameError: name '{name}' is not defined"),
         );
     }
     // A module that another module imports checks its own imports too.
-    compare_program_message(
+    differential::compare_program_message(
         [
             ("input.py", "import reader\n"),
             (
@@ -1781,7 +1777,7 @@ fn block_imports() {
 #[test]
 fn skipped_block_imports_leave_the_module_unbound() {
     // A function reads a module that only a branch the program skips imports.
-    compare_program_message(
+    differential::compare_program_message(
         [
             (
                 "input.py",
@@ -1809,7 +1805,7 @@ fn skipped_block_imports_leave_the_module_unbound() {
 fn rejects_unbound_reads_and_unsupported_block_imports() {
     // A module-level read needs an import on every path before it, and so
     // does a read in the function that imports.
-    insta::assert_snapshot!(rejected([
+    insta::assert_snapshot!(differential::rejected([
         (
             "input.py",
             indoc! {"
@@ -1841,7 +1837,7 @@ fn rejects_unbound_reads_and_unsupported_block_imports() {
     input.py:19:7: error[possibly-unbound] reading `helper` before every path assigns it is not supported
     ");
     // A call needs one function, whichever import ran.
-    insta::assert_snapshot!(rejected([
+    insta::assert_snapshot!(differential::rejected([
         (
             "input.py",
             indoc! {"
@@ -1864,7 +1860,7 @@ fn rejects_unbound_reads_and_unsupported_block_imports() {
     ]), @"input.py:9:7: error[unsupported-operation] calling `g`, which imports bind to different functions is not supported");
     // The gate rejects a module the program cannot include, but accepts an
     // import cycle that an import in a function closes.
-    insta::assert_snapshot!(rejected([
+    insta::assert_snapshot!(differential::rejected([
         (
             "input.py",
             indoc! {r#"
@@ -1907,7 +1903,7 @@ fn rejects_reads_of_names_a_module_may_not_bind() {
                 from helper import double
         "},
     );
-    insta::assert_snapshot!(rejected([
+    insta::assert_snapshot!(differential::rejected([
         (
             "input.py",
             indoc! {"
@@ -1931,7 +1927,7 @@ fn rejects_reads_of_names_a_module_may_not_bind() {
     input.py:3:19: error[unsupported-operation] importing `double`, which `block` binds in a block is not supported
     input.py:10:7: error[unsupported-operation] calling `double`, which `block` binds in a block is not supported
     ");
-    insta::assert_snapshot!(rejected([
+    insta::assert_snapshot!(differential::rejected([
         (
             "input.py",
             indoc! {"
@@ -1949,7 +1945,7 @@ fn rejects_reads_of_names_a_module_may_not_bind() {
         ("pkg/sub.py", "X = 1\n"),
     ]), @"input.py:8:7: error[possibly-unbound] reading submodule `pkg.sub` before every path imports it is not supported");
     // A call of a name that a rejected statement imports is not reported again.
-    insta::assert_snapshot!(rejected([
+    insta::assert_snapshot!(differential::rejected([
         (
             "input.py",
             indoc! {"
@@ -1974,7 +1970,7 @@ fn rejects_reads_of_names_a_module_may_not_bind() {
 #[test]
 fn rejects_names_whose_target_depends_on_the_path() {
     // A module that rebinds a function in a block may call either one.
-    insta::assert_snapshot!(rejected([
+    insta::assert_snapshot!(differential::rejected([
         (
             "input.py",
             indoc! {"
@@ -2010,7 +2006,7 @@ fn rejects_names_whose_target_depends_on_the_path() {
     // An import of `pkg.core` sets the attribute on the package, not on the
     // module that an aliased import binds to `pkg`. A module that another
     // imports in a block is not its submodule.
-    insta::assert_snapshot!(rejected([
+    insta::assert_snapshot!(differential::rejected([
         (
             "input.py",
             indoc! {"
@@ -2051,7 +2047,7 @@ fn rejects_names_whose_target_depends_on_the_path() {
     input.py:14:20: error[possibly-unbound] reading `lazy.helper` before every path of `lazy` binds it is not supported
     ");
     // A function imported from outside the source root has no path to call.
-    insta::assert_snapshot!(rejected([(
+    insta::assert_snapshot!(differential::rejected([(
         "input.py",
         indoc! {"
             from typing import is_typeddict
@@ -2101,7 +2097,7 @@ fn imports_under_type_checking_like_cpython() {
 // imports names bound nowhere else may read it.
 #[test]
 fn rejects_reading_type_checking() {
-    let errors = rejected([
+    let errors = differential::rejected([
         (
             "input.py",
             indoc! {"
@@ -2143,14 +2139,14 @@ fn rejects_reading_type_checking() {
         "{errors}"
     );
     // ty takes any name `TYPE_CHECKING` as `True`, whatever binds it.
-    let errors = rejected([(
+    let errors = differential::rejected([(
         "input.py",
         "TYPE_CHECKING = False\nx = 1\nwhile TYPE_CHECKING:\n    x = 2\nprint(x)\n",
     )]);
     assert_eq!(errors.trim_end(), format!("input.py:3:7: {reading}"));
     // A builtin or a second block binds the name when the block does not
     // run.
-    let errors = rejected([
+    let errors = differential::rejected([
         (
             "input.py",
             indoc! {"
@@ -2186,7 +2182,7 @@ fn rejects_reading_type_checking() {
 
 #[test]
 fn rejects_cycles_and_imports_across_files_in_one_report() {
-    insta::assert_snapshot!(rejected([
+    insta::assert_snapshot!(differential::rejected([
         (
             "input.py",
             indoc! {"
@@ -2234,7 +2230,7 @@ fn rejects_cycles_and_imports_across_files_in_one_report() {
 // accepts a function that rebinds an imported name.
 #[test]
 fn rejects_functions_that_share_a_name_with_an_import() {
-    insta::assert_snapshot!(rejected([
+    insta::assert_snapshot!(differential::rejected([
         (
             "input.py",
             indoc! {"
@@ -2270,7 +2266,7 @@ fn rejects_functions_that_share_a_name_with_an_import() {
 // root is rejected wherever an import reaches it.
 #[test]
 fn rejects_first_party_stubs() {
-    insta::assert_snapshot!(rejected([
+    insta::assert_snapshot!(differential::rejected([
         (
             "input.py",
             indoc! {"
@@ -2316,7 +2312,7 @@ fn build_and_run_commands() {
     support::lock(&dir, "app");
     let ferropy = |command: &str, source: &str| {
         fs::write(dir.join("app.py"), source).unwrap();
-        let mut ferropy = ferropy(&dir, command);
+        let mut ferropy = differential::ferropy(&dir, command);
         ferropy.args(["app.py", "--", "extra"]).output().unwrap()
     };
 
@@ -2334,7 +2330,7 @@ fn build_and_run_commands() {
     );
     let mut build = support::ferropy(&dir);
     build.arg("app.py");
-    if !optimized() {
+    if !native::optimized() {
         build.arg("--debug");
     }
     let output = build.output().unwrap();
@@ -2358,7 +2354,7 @@ fn build_rejects_a_missing_output_directory() {
     let dir = support::test_dir();
     support::lock(&dir, "app");
     fs::write(dir.join("app.py"), "print(42)\n").unwrap();
-    let output = ferropy(&dir, "build")
+    let output = differential::ferropy(&dir, "build")
         .args(["-o", "missing/app", "app.py"])
         .output()
         .unwrap();
@@ -2396,7 +2392,10 @@ fn package_directory_builds_its_main_module() {
 
     // The default output `./app` is the package itself, except on Windows,
     // where the binary is `app.exe`.
-    let output = ferropy(&dir, "build").arg("app").output().unwrap();
+    let output = differential::ferropy(&dir, "build")
+        .arg("app")
+        .output()
+        .unwrap();
     let error = String::from_utf8(output.stderr).unwrap();
     if cfg!(windows) {
         assert!(output.status.success(), "{error}");
@@ -2409,12 +2408,12 @@ fn package_directory_builds_its_main_module() {
 
     let binary = dir.join("bin").join(support::exe("app"));
     for version in RELEASES {
-        let output = ferropy(&dir.join("bin"), "build")
+        let output = differential::ferropy(&dir.join("bin"), "build")
             .args(["--python-version", version, "../app/"])
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
-        let python = cpython(version, &dir.join("app"));
+        let python = differential::cpython(version, &dir.join("app"));
         let native = Command::new(&binary).output().unwrap();
         assert!(python.status.success() && native.status.success());
         assert_eq!(
@@ -2427,7 +2426,7 @@ fn package_directory_builds_its_main_module() {
     assert!(dir.join("app/.ferropy/app/src/main.rs").exists());
 
     // The entry is the input too.
-    let output = ferropy(&dir, "build")
+    let output = differential::ferropy(&dir, "build")
         .args(["app", "-o", "app/__main__.py"])
         .output()
         .unwrap();
