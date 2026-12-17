@@ -164,11 +164,22 @@ impl PyInt {
         }
     }
 
+    /// The value if it fits in an `i64`.
     #[inline]
-    pub(crate) fn small(&self) -> Option<i64> {
+    #[must_use]
+    pub fn small(&self) -> Option<i64> {
         match self.0 {
             Repr::Small(n) => Some(n),
             Repr::Big(_) => None,
+        }
+    }
+
+    /// The value if it does not fit in an `i64`.
+    #[must_use]
+    pub fn big(&self) -> Option<&BigInt> {
+        match &self.0 {
+            Repr::Small(_) => None,
+            Repr::Big(n) => Some(n),
         }
     }
 

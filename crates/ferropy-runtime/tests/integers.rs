@@ -89,3 +89,16 @@ fn ranges_match_python() {
         "9223372036854775810 9223372036854775808"
     );
 }
+
+#[test]
+fn small_and_big_values() {
+    let max = PyInt::from(i64::MAX);
+    assert_eq!(max.small(), Some(i64::MAX));
+    assert_eq!(max.big(), None);
+    let large = max + 1.into();
+    assert_eq!(large.small(), None);
+    assert_eq!(
+        large.big().map(ToString::to_string).as_deref(),
+        Some("9223372036854775808")
+    );
+}
