@@ -36,6 +36,10 @@ print("loud ran")
 VALUE = 1
 ```
 
+```output
+1 42
+```
+
 ```rust
 use ferropy_runtime::{self as rt, PyInt, PyNumber};
 thread_local! {
