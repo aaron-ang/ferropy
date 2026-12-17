@@ -2981,6 +2981,133 @@ fn rejects_names_whose_target_depends_on_the_path() {
     );
 }
 
+// `TYPE_CHECKING` is `False` at runtime, so a module that only imports
+// under it never runs, and an unused import of it changes nothing.
+#[test]
+fn imports_under_type_checking_like_cpython() {
+    compare_program(
+        "type_checking",
+        &[
+            (
+                "input.py",
+                indoc! {"
+                    from typing import TYPE_CHECKING
+
+                    import quiet
+
+                    if TYPE_CHECKING:
+                        from typing import Any
+
+                        from loud import VALUE
+
+
+                    def checking() -> int:
+                        if TYPE_CHECKING:
+                            import loud
+                        return 1
+
+
+                    print(checking(), quiet.ANSWER)
+                "},
+            ),
+            (
+                "quiet.py",
+                "from typing import TYPE_CHECKING\n\nANSWER = 42\n",
+            ),
+            ("loud.py", "print(\"loud ran\")\nVALUE = 1\n"),
+        ],
+        "1 42\n",
+    );
+}
+
+// ty types `TYPE_CHECKING` as `True` wherever its value flows and drops the
+// code that runs when it is `False`, so only the test of an `if` that only
+// imports names bound nowhere else may read it.
+#[test]
+fn rejects_reading_type_checking() {
+    let errors = reject_program(&[
+        (
+            "input.py",
+            indoc! {"
+                from typing import TYPE_CHECKING
+                from typing import TYPE_CHECKING as CHECKING
+
+                x = 1
+                if not TYPE_CHECKING:
+                    x = 2
+                if TYPE_CHECKING:
+                    import helper
+                else:
+                    x = 3
+                y = TYPE_CHECKING
+                if TYPE_CHECKING:
+                    from helper import x
+
+
+                def checking() -> bool:
+                    return TYPE_CHECKING
+
+
+                print(x, y, checking())
+            "},
+        ),
+        ("helper.py", "x = 1\n"),
+    ]);
+    let reading = "error[unsupported-syntax] reading `TYPE_CHECKING` other than in the test of an `if` that only imports is not supported";
+    assert_eq!(
+        errors.lines().collect::<Vec<_>>(),
+        [
+            "input.py:2:20: error[unsupported-syntax] importing `TYPE_CHECKING` under another name is not supported".to_owned(),
+            format!("input.py:5:8: {reading}"),
+            format!("input.py:7:4: {reading}"),
+            format!("input.py:11:5: {reading}"),
+            "input.py:12:4: error[unsupported-syntax] an `if TYPE_CHECKING:` that imports a name bound elsewhere is not supported".to_owned(),
+            format!("input.py:17:12: {reading}"),
+        ],
+        "{errors}"
+    );
+    // ty takes any name `TYPE_CHECKING` as `True`, whatever binds it.
+    let errors = reject_program(&[(
+        "input.py",
+        "TYPE_CHECKING = False\nx = 1\nwhile TYPE_CHECKING:\n    x = 2\nprint(x)\n",
+    )]);
+    assert_eq!(errors.trim_end(), format!("input.py:3:7: {reading}"));
+    // A builtin or a second block binds the name when the block does not
+    // run.
+    let errors = reject_program(&[
+        (
+            "input.py",
+            indoc! {"
+                from typing import TYPE_CHECKING
+
+                if TYPE_CHECKING:
+                    from helper import abs
+                if TYPE_CHECKING:
+                    from helper import x
+                if TYPE_CHECKING:
+                    from helper import x
+
+
+                def f() -> int:
+                    return abs(-3)
+
+
+                print(f())
+            "},
+        ),
+        (
+            "helper.py",
+            "x = 1\n\n\ndef abs(n: int) -> int:\n    return n\n",
+        ),
+    ]);
+    let rebinds = "error[unsupported-syntax] an `if TYPE_CHECKING:` that imports a name bound elsewhere is not supported";
+    assert_eq!(
+        errors.lines().collect::<Vec<_>>(),
+        [3, 5, 7].map(|line| format!("input.py:{line}:4: {rebinds}")),
+        "{errors}"
+    );
+}
+
 #[test]
 fn rejects_cycles_and_imports_across_files_in_one_report() {
     let errors = reject_program(&[

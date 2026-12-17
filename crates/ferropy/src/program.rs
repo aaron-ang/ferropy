@@ -384,13 +384,22 @@ fn walk_imports(body: &[Stmt], reach: Reach) -> Vec<(&Stmt, bool)> {
     imports.found
 }
 
-// `TYPE_CHECKING` or `<module>.TYPE_CHECKING`, by name alone.
-fn is_type_checking(test: &Expr) -> bool {
+/// Report whether `test` is `TYPE_CHECKING` or `<module>.TYPE_CHECKING`, by
+/// name alone, as ty recognizes it.
+pub(crate) fn is_type_checking(test: &Expr) -> bool {
     match test {
         Expr::Name(name) => name.id == "TYPE_CHECKING",
         Expr::Attribute(attribute) => attribute.attr.as_str() == "TYPE_CHECKING",
         _ => false,
     }
+}
+
+/// Report whether `alias` in `import` names `typing.TYPE_CHECKING`, which is
+/// `False` at runtime.
+pub(crate) fn imports_type_checking(import: &StmtImportFrom, alias: &Alias) -> bool {
+    import.level == 0
+        && import.module.as_deref() == Some("typing")
+        && alias.name.as_str() == "TYPE_CHECKING"
 }
 
 /// Return the name an import alias binds: `import a.b` binds `a`.

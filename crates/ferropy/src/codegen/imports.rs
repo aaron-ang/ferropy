@@ -12,7 +12,7 @@ use ty_python_core::definition::DefinitionKind;
 use ty_python_semantic::{HasType, types::Type};
 
 use super::{Emitter, Signature, Unsupported, expr::Typed, finals, scope::Access};
-use crate::program::{Binding, bound_name};
+use crate::program::{self, Binding, bound_name};
 use crate::rust_type::RustType;
 
 // Return the names that the imports among `stmts` bind.
@@ -139,6 +139,9 @@ impl Emitter<'_, '_> {
                     );
                     self.push(quote!(#check;));
                     self.bind_import(name.as_str());
+                }
+                None if program::imports_type_checking(import, alias) => {
+                    self.bind(name.as_str(), name.range(), quote!(false), RustType::Bool)?;
                 }
                 _ => self.bind_import(name.as_str()),
             }

@@ -1,11 +1,13 @@
 //! Check all syntax and typed values before the emitter writes its first statement.
 
+mod type_checking;
+
 use std::{collections::HashSet, ptr};
 
 use ruff_db::{parsed::ParsedModuleRef, source};
 use ruff_python_ast::{
     Alias, CmpOp, Comprehension, Decorator, ExceptHandler, Expr, ExprList, ExprTuple, Keyword,
-    Stmt, StmtFunctionDef, UnaryOp,
+    Stmt, StmtFunctionDef, StmtImportFrom, UnaryOp,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextLen, TextRange};
@@ -110,6 +112,7 @@ fn validate_module(program: &Program, module: usize) -> Report {
         ty_errors,
     };
     validator.visit_body(parsed.suite());
+    type_checking::check(model, parsed, &mut validator.report);
     validator.report
 }
 
@@ -448,6 +451,32 @@ impl<'a> Validator<'a, '_> {
         );
     }
 
+    // The emitter binds no value for a name that `typing` or `__future__`
+    // imports, other than `TYPE_CHECKING`, so only a type, a function or a
+    // name the strict gate rejects by its type can be imported from them.
+    fn check_inert(&mut self, import: &StmtImportFrom, alias: &Alias) {
+        if program::imports_type_checking(import, alias) {
+            return;
+        }
+        let db = self.model.db();
+        let Some(ty) = alias.inferred_type(self.model) else {
+            return;
+        };
+        if matches!(ty, Type::ModuleLiteral(_) | Type::FunctionLiteral(_))
+            || rust_type::to_rust_type(db, &self.environment, ty).is_err()
+        {
+            return;
+        }
+        let construct = format!(
+            "importing the value `{}` from `{}`",
+            alias.name,
+            import.module.as_deref().unwrap_or_default()
+        );
+        self.unsupported(alias.range(), &Unsupported::new(construct, false));
+        let name = alias.asname.as_ref().unwrap_or(&alias.name);
+        self.tainted.insert(name.range());
+    }
+
     // Check code whose names have no usable types, such as a class body,
     // for syntax only.
     fn untyped(&mut self, visit: impl FnOnce(&mut Self)) {
@@ -650,13 +679,22 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                         let name = alias.asname.as_ref().unwrap_or(&alias.name);
                         self.tainted.insert(name.range());
                     }
-                } else if matches!(
-                    self.program
-                        .source(self.module, import.module.as_deref(), import.level),
-                    Source::FirstParty
-                ) {
-                    for alias in &import.names {
-                        self.check_imported(alias);
+                } else {
+                    match self
+                        .program
+                        .source(self.module, import.module.as_deref(), import.level)
+                    {
+                        Source::FirstParty => {
+                            for alias in &import.names {
+                                self.check_imported(alias);
+                            }
+                        }
+                        Source::Inert => {
+                            for alias in &import.names {
+                                self.check_inert(import, alias);
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
