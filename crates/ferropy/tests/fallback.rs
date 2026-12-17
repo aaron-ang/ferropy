@@ -84,8 +84,8 @@ fn venv(dir: &Path, python: &str) -> PathBuf {
         venv.join("pyvenv.cfg"),
         formatdoc! {"
             home = {}
-            version = {python}.0
-        ", dir.display()},
+            version = {}.0
+        ", dir.display(), python.trim_end_matches('t')},
     )
     .unwrap();
     site
@@ -244,7 +244,7 @@ fn assert_same(python: &str, native: &Output, expected: &Output) {
     );
 }
 
-per_release!(
+per_release!(free_threaded:
     runs_like_cpython,
     imports_like_cpython,
     imports_an_entry_by_any_name,
@@ -260,11 +260,12 @@ per_release!(
     bundles_installed_packages,
     imports_only_what_runs,
     runs_extension_modules,
-    runs_stable_abi_extension_modules,
     includes_named_modules,
     bundles_local_typing_extensions,
     unpacks_once,
 );
+// Free-threaded CPython cannot run modules built for the stable ABI.
+per_release!(runs_stable_abi_extension_modules);
 per_release!(["3.14" python_3_14]:
     ignores_files_beside_the_binary,
     reports_only_why_a_build_falls_back,
@@ -281,6 +282,10 @@ per_release!(["3.14" python_3_14]:
 );
 #[cfg(unix)]
 per_release!(["3.14" python_3_14]: rebuilds_a_running_binary);
+#[cfg(unix)]
+per_release!(free_threaded_only: follows_a_free_threaded_environment);
+#[cfg(unix)]
+per_release!(["3.14t" python_3_14t]: rejects_stable_abi_extension_modules);
 
 // Untyped code, the standard library, C extension modules and a module of
 // the program's own. JSON keeps the arguments ASCII on every console.
@@ -791,6 +796,56 @@ fn rejects_packages_left_out(python: &str) {
     );
 }
 
+// Without --python-version, a program whose virtual environment is
+// free-threaded runs without the GIL, as the environment's interpreter does.
+// Only the layout of a Unix environment shows the build. A program that
+// targets another release runs on that release's default build.
+#[cfg(unix)]
+fn follows_a_free_threaded_environment(python: &str) {
+    let dir = support::test_dir();
+    venv(&dir, python);
+    let program = Program::from([(
+        "gil.py",
+        indoc! {r#"
+            import sys, sysconfig
+
+            def untyped(x):
+                return x
+
+            print(untyped(sys._is_gil_enabled()), sysconfig.get_config_var("Py_GIL_DISABLED"))
+            print(sys.version_info[:2], sys.abiflags)
+        "#},
+    )]);
+    program.write(&dir);
+    let build = || {
+        support::stdout(
+            support::ferropy(&dir)
+                .env_remove("VIRTUAL_ENV")
+                .env_remove("CONDA_PREFIX")
+                .args(["build", "--fallback", program.entry()]),
+        );
+        run(&mut native(&dir.join("gil")))
+    };
+    assert_same(
+        python,
+        &build(),
+        &cpython(python, &dir, program.entry(), &[]),
+    );
+
+    let other = if python == "3.14t" { "3.15" } else { "3.14" };
+    fs::write(
+        dir.join("ty.toml"),
+        formatdoc! {r#"
+            [environment]
+            python-version = "{other}"
+        "#},
+    )
+    .unwrap();
+    let native = build();
+    let stdout = String::from_utf8_lossy(&native.stdout);
+    assert_eq!(stdout.lines().next(), Some("True 0"), "{python}");
+}
+
 // A program runs the installed distributions it imports, and only those, as
 // CPython runs them from site-packages.
 fn bundles_installed_packages(python: &str) {
@@ -996,6 +1051,26 @@ fn runs_stable_abi_extension_modules(python: &str) {
         binary.with_file_name("python3.dll").exists(),
         cfg!(windows),
         "{python}"
+    );
+}
+
+// Free-threaded CPython 3.14 lists `.abi3.so` among its suffixes, but a
+// module built for the stable ABI assumes the object layout of the default
+// build. Python 3.15 lists `.abi3t.so` instead, so there the import finds
+// the fixture's `_native.py`, and Windows names such modules `.pyd` as it
+// does every other.
+fn rejects_stable_abi_extension_modules(python: &str) {
+    let dir = support::test_dir();
+    let (site, build) = rejected(&dir, "abi3", python, python, "import fixture");
+    install_extension(&dir, &site, python, &["abi3"]);
+    let error = build();
+    assert!(
+        error.contains(
+            "importing `fixture`, which needs `_native.abi3.so`, a compiled extension \
+             module for the stable ABI, which free-threaded CPython cannot run, in a program \
+             that runs in the embedded interpreter is not supported"
+        ),
+        "{error}"
     );
 }
 

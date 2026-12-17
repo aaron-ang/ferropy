@@ -106,7 +106,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        python: ["3.11", "3.12", "3.13", "3.14", "3.15", "3.14t", "3.15t"]
         # macOS runners are scarce, so only the full matrix tests every
         # release on macOS, plus one on Intel.
         exclude:
@@ -126,10 +126,25 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-python@v7
+        if: ${{ !endsWith(matrix.python, 't') }}
         id: python
         with:
           python-version: ${{ matrix.python }}
           allow-prereleases: true
+      # uv installs the free-threaded builds that the tests compare with.
+      - uses: astral-sh/setup-uv@v10.4.2
+        if: endsWith(matrix.python, 't')
+        with:
+          enable-cache: false
+      - name: Install free-threaded CPython
+        if: endsWith(matrix.python, 't')
+        id: free-threaded
+        shell: bash
+        env:
+          PYTHON: ${{ matrix.python }}
+        run: |
+          uv python install "$PYTHON"
+          echo "python-path=$(uv python find "$PYTHON")" >> "$GITHUB_OUTPUT"
       - name: Install stable Rust
         run: rustup toolchain install stable --profile minimal
       # One Rust cache per OS and architecture. The crates that differ by release rebuild quickly.
@@ -153,16 +168,18 @@ jobs:
       - name: Run the embedded interpreter's tests
         env:
           FERROPY_TEST_PYTHON: ${{ matrix.python }}
-          FERROPY_TEST_CPYTHON: ${{ steps.python.outputs.python-path }}
+          FERROPY_TEST_CPYTHON: ${{ steps.python.outputs.python-path || steps.free-threaded.outputs.python-path }}
         run: cargo nextest run -p ferropy --locked --all-features --test fallback
-      # PyO3 builds against each release's object layouts.
+      # PyO3 builds against each release's object layouts. Only programs
+      # that fall back run on the free-threaded builds.
       - name: Run the CPython layer's tests
+        if: ${{ !endsWith(matrix.python, 't') }}
         env:
           FERROPY_TEST_PYTHON: ${{ matrix.python }}
           PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
         run: cargo nextest run -p ferropy-cpython --locked --all-features
       - name: Lint the CPython layer for this release
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !endsWith(matrix.python, 't')
         env:
           PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
         run: |
