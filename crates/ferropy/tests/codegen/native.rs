@@ -11,7 +11,7 @@ use std::{
 };
 
 use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
-use quote::format_ident;
+use quote::{ToTokens as _, format_ident};
 use serde_json::Value;
 use syn::{
     Expr, Item, Macro, parse_quote,
@@ -19,7 +19,7 @@ use syn::{
 };
 use tempfile::TempDir;
 
-use crate::support::{self, RELEASES};
+use crate::support::{self, RELEASES, SNAPSHOT_RELEASE};
 
 // FERROPY_OPTIMIZED=1 builds generated programs and the runtime with
 // optimizations, without rebuilding the compiler in release mode.
@@ -104,16 +104,17 @@ fn frozen(library: &Path) -> PathBuf {
 
 // The compiled binary for generated Rust, set to run as `python`.
 pub fn native(rust: &str, python: &str) -> Command {
-    let mut command = Command::new(compile(rust));
+    let mut command = Command::new(compile(rust, python));
     command.env("FERROPY_PYTHON", python);
     command
 }
 
-// Compile generated Rust once per distinct source in a test run.
-fn compile(rust: &str) -> PathBuf {
+// Compile generated Rust for `python` once per distinct source in a test
+// run.
+fn compile(rust: &str, python: &str) -> PathBuf {
     type Binaries = Mutex<HashMap<String, Arc<OnceLock<PathBuf>>>>;
     static STATE: OnceLock<(TempDir, Binaries)> = OnceLock::new();
-    let rust = any_release(rust);
+    let rust = any_release(rust, python);
     let rust = rust.as_str();
     let (dir, binaries) = STATE.get_or_init(|| (support::tempdir(), Mutex::default()));
     let (index, compiled) = {
@@ -141,9 +142,10 @@ fn compile(rust: &str) -> PathBuf {
         .clone()
 }
 
-// Replace the release constant with a static read from `FERROPY_PYTHON`, so
-// programs that differ only in the release share one binary.
-fn any_release(rust: &str) -> String {
+// Replace the release constant, which must name `python`, with a static
+// read from `FERROPY_PYTHON`, so programs that differ only in the release
+// share one binary.
+fn any_release(rust: &str, python: &str) -> String {
     let mut file = syn::parse_file(rust).unwrap();
     let Some(constant) = file
         .items
@@ -156,6 +158,15 @@ fn any_release(rust: &str) -> String {
         );
         return rust.to_owned();
     };
+    let Item::Const(emitted) = &*constant else {
+        unreachable!()
+    };
+    let variant = format_ident!("V{}", python.replace('.', "_"));
+    assert_eq!(
+        emitted.expr.to_token_stream().to_string(),
+        quote::quote!(rt::Python::#variant).to_string(),
+        "the release constant names another release than {python}:\n{rust}"
+    );
     let arms = RELEASES.iter().map(|release| {
         let variant = format_ident!("V{}", release.replace('.', "_"));
         quote::quote!(Ok(#release) => rt::Python::#variant,)
@@ -222,5 +233,14 @@ fn mentions_python(tokens: TokenStream) -> bool {
 #[test]
 fn any_release_ignores_string_contents() {
     let rust = "fn main() {\n    println!(\"PYTHON\");\n}\n";
-    assert_eq!(any_release(rust), rust);
+    assert_eq!(any_release(rust, SNAPSHOT_RELEASE), rust);
+}
+
+#[test]
+#[should_panic(expected = "the release constant names another release")]
+fn any_release_rejects_another_release() {
+    let [emitted, requested, ..] = RELEASES;
+    let variant = emitted.replace('.', "_");
+    let rust = format!("const PYTHON: rt::Python = rt::Python::V{variant};\n");
+    any_release(&rust, requested);
 }
