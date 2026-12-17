@@ -139,11 +139,14 @@ jobs:
         with:
           key: python-${{ matrix.python }}-${{ runner.os }}
           save-if: ${{ env.SAVE_CACHE }}
+      # Only the CPython archive is cached, less than half the size of the
+      # unpacked directory, and ferropy unpacks it in seconds. Its name and
+      # digest are pinned in `distribution/`.
       - uses: actions/cache/restore@v6
         id: cpython
         with:
-          path: ${{ env.FERROPY_CACHE_DIR }}/python
-          key: cpython-${{ matrix.os }}-${{ matrix.python }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution.rs', 'crates/ferropy/src/build/fallback/distribution/**') }}
+          path: ${{ env.FERROPY_CACHE_DIR }}/python/*.tar.zst
+          key: cpython-archive-${{ matrix.os }}-${{ matrix.python }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution/**') }}
       - uses: actions/cache/restore@v6
         id: host
         with:
@@ -189,7 +192,7 @@ jobs:
       - uses: actions/cache/save@v6
         if: env.SAVE_CACHE == 'true' && steps.cpython.outputs.cache-hit != 'true'
         with:
-          path: ${{ env.FERROPY_CACHE_DIR }}/python
+          path: ${{ env.FERROPY_CACHE_DIR }}/python/*.tar.zst
           key: ${{ steps.cpython.outputs.cache-primary-key }}
       - uses: actions/cache/save@v6
         if: env.SAVE_CACHE == 'true' && steps.host.outputs.cache-hit != 'true'
@@ -213,13 +216,16 @@ jobs:
       # uv installs the corpus's dependencies, and the Python release they
       # need, for the fallback builds.
       - uses: astral-sh/setup-uv@v10.4.2
-      # The fallback builds keep the CPython they download, and the host
-      # built on it, in ferropy's cache directory.
+      # The fallback builds keep the CPython archive they download, and the
+      # host built on it, in ferropy's cache directory. Only the archive is
+      # cached, less than half the size of the unpacked directory, and
+      # ferropy unpacks it in seconds. Its name and digest are pinned in
+      # `distribution/`.
       - uses: actions/cache/restore@v6
         id: cpython
         with:
-          path: ~/.cache/ferropy/python
-          key: ferropy-python-${{ runner.os }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution.rs', 'crates/ferropy/src/build/fallback/distribution/**') }}
+          path: ~/.cache/ferropy/python/*.tar.zst
+          key: cpython-archive-corpus-${{ runner.os }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution/**') }}
       - uses: actions/cache/restore@v6
         id: host
         with:
@@ -232,7 +238,7 @@ jobs:
       - uses: actions/cache/save@v6
         if: env.SAVE_CACHE == 'true' && steps.cpython.outputs.cache-hit != 'true'
         with:
-          path: ~/.cache/ferropy/python
+          path: ~/.cache/ferropy/python/*.tar.zst
           key: ${{ steps.cpython.outputs.cache-primary-key }}
       - uses: actions/cache/save@v6
         if: env.SAVE_CACHE == 'true' && steps.host.outputs.cache-hit != 'true'
