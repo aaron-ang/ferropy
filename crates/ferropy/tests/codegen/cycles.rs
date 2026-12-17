@@ -2,7 +2,7 @@
 
 use indoc::{formatdoc, indoc};
 
-use super::differential::{assert_translation, compare_program_message, execute, rejected};
+use super::differential::{self, assert_translation};
 use crate::support::{Program, RELEASES};
 
 #[test]
@@ -105,7 +105,7 @@ fn function_import_cycles_check_partial_names() {
 
 #[test]
 fn reentrant_reads_check_leading_imports() {
-    compare_program_message(
+    differential::compare_program_message(
         [
             ("input.py", "import a\n"),
             (
@@ -164,7 +164,7 @@ fn function_import_cycles_in_packages() {
 fn compare_partial_error(program: impl Into<Program>) {
     let files = program.into();
     for version in RELEASES {
-        let (_, python, native) = execute(&files, version);
+        let (_, python, native) = differential::execute(&files, version);
         assert!(
             !python.status.success() && !native.status.success(),
             "{files:?} on {version}"
@@ -182,7 +182,7 @@ fn compare_partial_error(program: impl Into<Program>) {
 
 #[test]
 fn eager_cycle_remains_rejected_when_first_seen_through_a_function() {
-    insta::assert_snapshot!(rejected([
+    insta::assert_snapshot!(differential::rejected([
         ("input.py", "import a\n"),
         (
             "a.py",
@@ -213,7 +213,7 @@ const CALLBACK: (&str, &str) = (
 
 #[test]
 fn callback_sees_only_the_names_bound_so_far() {
-    compare_program_message(
+    differential::compare_program_message(
         [
             ("input.py", "import a\n"),
             (

@@ -2,7 +2,7 @@
 
 use std::{fs, path::Path, process::Command};
 
-use super::{differential::cpython, native::runtime_args};
+use super::{differential, native};
 use crate::support::{self, RELEASES, SNAPSHOT_RELEASE};
 
 // Copy the library module `libt` and the module `state` that it imports into
@@ -16,7 +16,7 @@ fn write_library(dir: &Path) {
 
 fn emit_library(dir: &Path, python: &str) -> String {
     write_library(dir);
-    support::stdout(super::differential::ferropy(dir, "check").args([
+    support::stdout(differential::ferropy(dir, "check").args([
         "--lib",
         "--output-format",
         "concise",
@@ -33,7 +33,7 @@ fn call_library(dir: &Path, rust: &str) -> String {
     fs::write(&library, rust).unwrap();
     support::stdout(
         Command::new("rustc")
-            .args(runtime_args())
+            .args(native::runtime_args())
             .args(["--crate-type=rlib", "--crate-name=libt"])
             .arg(&library)
             .arg("-o")
@@ -43,7 +43,7 @@ fn call_library(dir: &Path, rust: &str) -> String {
     let program = dir.join(support::exe("caller"));
     support::stdout(
         Command::new("rustc")
-            .args(runtime_args())
+            .args(native::runtime_args())
             .arg(format!("--extern=libt={}", rlib.display()))
             .arg(&caller)
             .arg("-o")
@@ -62,7 +62,7 @@ fn library() {
         let dir = support::test_dir();
         let rust = emit_library(&dir, version);
         fs::copy(support::fixture("library/caller.py"), dir.join("caller.py")).unwrap();
-        let python = cpython(version, &dir.join("caller.py"));
+        let python = differential::cpython(version, &dir.join("caller.py"));
         assert!(python.status.success(), "{python:?}");
         let python = String::from_utf8(python.stdout).unwrap();
         assert_eq!(call_library(&dir, &rust), python, "{version}");
@@ -80,7 +80,7 @@ fn library_rejections() {
         let path = dir.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, source).unwrap();
-        let output = super::differential::ferropy(&dir, "check")
+        let output = differential::ferropy(&dir, "check")
             .args(["--lib", "--output-format", "concise", input])
             .output()
             .unwrap();
@@ -127,8 +127,7 @@ fn build_library_command() {
     let dir = support::test_dir();
     support::lock(&dir, "libt.lib");
     write_library(&dir);
-    let output =
-        support::stdout(super::differential::ferropy(&dir, "build").args(["--lib", "libt.py"]));
+    let output = support::stdout(differential::ferropy(&dir, "build").args(["--lib", "libt.py"]));
     assert_eq!(
         Path::new(output.trim()),
         Path::new(".ferropy").join("libt.lib")

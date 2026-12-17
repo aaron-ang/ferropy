@@ -4,9 +4,7 @@ use std::{path::Path, process::Output};
 
 use indoc::{formatdoc, indoc};
 
-use super::differential::{
-    compare_error, compare_messages, cpython, cpython_command, execute_with,
-};
+use super::differential;
 use crate::support::{Program, RELEASES};
 
 // Python 3.14 and later include the amount of stack used, which varies by
@@ -29,9 +27,9 @@ fn recursion_message(stderr: &[u8]) -> String {
 // reliably reaches its error path. Propagate worker exceptions to the CLI.
 fn run_nested(version: &str, script: &Path) -> Output {
     if matches!(version, "3.11" | "3.12" | "3.13") {
-        return cpython(version, script);
+        return differential::cpython(version, script);
     }
-    cpython_command(version, "-c")
+    differential::cpython_command(version, "-c")
         .arg(indoc! {"
             import concurrent.futures, runpy, sys, threading
             threading.stack_size(1024 * 1024)
@@ -59,7 +57,8 @@ fn deeply_nested_containers() {
             show({empty})
         "};
         for version in RELEASES {
-            let (_, python, native) = execute_with(&Program::from(&source), version, run_nested);
+            let (_, python, native) =
+                differential::execute_with(&Program::from(&source), version, run_nested);
             assert!(
                 !python.status.success() && !native.status.success(),
                 "{source} on {version}, Python exited with {}, Rust exited with {}",
@@ -78,7 +77,7 @@ fn deeply_nested_containers() {
 
 #[test]
 fn shallow_and_cyclic_containers() {
-    compare_messages(indoc! {"
+    differential::compare_messages(indoc! {"
         inner: list[object] = []
         pair = (inner,)
         inner.append(pair)
@@ -92,7 +91,7 @@ fn shallow_and_cyclic_containers() {
 fn missing_keys_keep_the_key_error() {
     // The depth at which the key's repr fails depends on the release and
     // platform, but the original exception must always be a KeyError.
-    compare_error(
+    differential::compare_error(
         indoc! {"
             def lookup(k: tuple[object, ...]) -> int:
                 for _ in range(2_000):
@@ -107,7 +106,7 @@ fn missing_keys_keep_the_key_error() {
 
     // An oversized integer reliably fails repr on every supported release,
     // so compare the fallback message as well.
-    compare_messages(indoc! {"
+    differential::compare_messages(indoc! {"
         n = 1
         for _ in range(4300):
             n *= 10
