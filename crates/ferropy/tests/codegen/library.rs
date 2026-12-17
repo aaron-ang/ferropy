@@ -147,7 +147,7 @@ fn call_library(dir: &Path, rust: &str) -> String {
 // Keywords become raw identifiers, clashing parameters gain `_`, and `_` names
 // stay private. An `int` parameter takes any number, as in Python.
 #[test]
-fn library_calls_match_importing_the_module() {
+fn library() {
     let mut snapshot = None;
     for version in RELEASES {
         let dir = support::test_dir();
@@ -161,7 +161,7 @@ fn library_calls_match_importing_the_module() {
             snapshot = Some(rust);
         }
     }
-    insta::assert_snapshot!("library", snapshot.unwrap());
+    insta::assert_snapshot!(snapshot.unwrap());
 }
 
 #[test]
