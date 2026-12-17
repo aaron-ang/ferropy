@@ -9,6 +9,7 @@ use anyhow::{Context, Result, anyhow};
 use clap::{Args, Parser, Subcommand};
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_ast::PythonVersion;
+use ruff_python_stdlib::identifiers;
 
 use ferropy::{
     build::{self, Options, Profile, Program},
@@ -81,6 +82,13 @@ struct BuildArgs {
     /// Python release downloads a `CPython` build and links it once.
     #[arg(long, conflicts_with = "lib")]
     fallback: bool,
+    /// Bundle this module in a fallback binary, with the modules it imports
+    ///
+    /// For modules the program imports in ways the build cannot follow,
+    /// such as through `importlib.import_module` or `__import__`. Repeat the
+    /// flag for each module.
+    #[arg(long, value_name = "MODULE", value_parser = parse_module, requires = "fallback")]
+    include: Vec<String>,
 }
 
 #[derive(Args)]
@@ -108,6 +116,13 @@ struct RunArgs {
     /// Python release downloads a `CPython` build and links it once.
     #[arg(long)]
     fallback: bool,
+    /// Bundle this module in a fallback binary, with the modules it imports
+    ///
+    /// For modules the program imports in ways the build cannot follow,
+    /// such as through `importlib.import_module` or `__import__`. Repeat the
+    /// flag for each module.
+    #[arg(long, value_name = "MODULE", value_parser = parse_module, requires = "fallback")]
+    include: Vec<String>,
     /// Arguments for the program
     #[arg(last = true)]
     args: Vec<OsString>,
@@ -121,6 +136,14 @@ fn parse_python_version(value: &str) -> Result<PythonVersion, String> {
     value.parse().map_err(|error| format!("{error}"))
 }
 
+fn parse_module(value: &str) -> Result<String, String> {
+    if value.split('.').all(identifiers::is_identifier) {
+        Ok(value.to_owned())
+    } else {
+        Err("not a dotted module name".to_owned())
+    }
+}
+
 impl Input {
     fn path(&self) -> Result<SystemPathBuf> {
         let file = self.file.clone().context("clap requires the file")?;
@@ -128,9 +151,10 @@ impl Input {
             .map_err(|path| anyhow!("Path is not valid UTF-8: {}", path.display()))
     }
 
-    fn options(&self, debug: bool, fallback: bool) -> Options {
+    fn options(&self, debug: bool, fallback: bool, include: Vec<String>) -> Options {
         Options {
             fallback,
+            include,
             python: self.python_version,
             format: self.output_format,
             profile: if debug {
@@ -147,16 +171,17 @@ fn main() -> Result<ExitCode> {
     let result = match cli.command.unwrap_or(Mode::Build(cli.build)) {
         Mode::Check(args) => {
             let program = Program::resolve(&args.input.path()?, kind(args.lib))?;
-            let options = args.input.options(false, false);
+            let options = args.input.options(false, false, Vec::new());
             if args.dump_types {
                 dump_types(program.entry(), options.python)?;
                 return Ok(ExitCode::SUCCESS);
             }
-            build::emit(&program, options).map(|()| None)
+            build::emit(&program, &options).map(|()| None)
         }
         Mode::Build(args) if args.lib => {
             let program = Program::resolve(&args.input.path()?, Crate::Library)?;
-            build::build(&program, None, args.input.options(args.debug, false)).map(|package| {
+            let options = args.input.options(args.debug, false, Vec::new());
+            build::build(&program, None, &options).map(|package| {
                 println!("{}", package.display());
                 None
             })
@@ -167,7 +192,7 @@ fn main() -> Result<ExitCode> {
             build::build(
                 &program,
                 Some(&output),
-                args.input.options(args.debug, args.fallback),
+                &args.input.options(args.debug, args.fallback, args.include),
             )
             .map(|_| None)
         }
@@ -176,7 +201,7 @@ fn main() -> Result<ExitCode> {
             build::build(
                 &program,
                 None,
-                args.input.options(args.debug, args.fallback),
+                &args.input.options(args.debug, args.fallback, args.include),
             )
             .map(|binary| Some((binary, args.args)))
         }

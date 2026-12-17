@@ -27,6 +27,7 @@ use ruff_db::{
 use ruff_python_ast::{Expr, PythonVersion, Stmt};
 use ruff_python_stdlib::identifiers;
 use ruff_text_size::{Ranged, TextRange, TextSize};
+use ty_module_resolver::ModuleName;
 use ty_python_semantic::{HasType, SemanticModel};
 
 use self::expr::Typed;
@@ -158,24 +159,26 @@ pub struct Sources {
 }
 
 /// Find the modules the program at `path` imports from its own directory
-/// and from installed distributions, without checking them. `missing` names
-/// top-level packages the program cannot have, which its modules must not
-/// import.
+/// and from installed distributions, with the modules `include` names and
+/// those they import, without checking them. `missing` names top-level
+/// packages the program cannot have, which its modules must not import.
 ///
 /// # Errors
 ///
 /// Returns a [`Rejection`](diagnostics::Rejection) if a module imports a
-/// package in `missing` or a distribution the archive cannot serve. Returns
-/// an error if the file cannot be opened, the release cannot be resolved or
-/// the Python environment cannot be read.
+/// package in `missing` or a distribution the archive cannot serve, or if
+/// `include` names such a module or none. Returns an error if the file
+/// cannot be opened, the release cannot be resolved, a name in `include` is
+/// not a module name or the Python environment cannot be read.
 pub fn sources(
     path: &SystemPath,
     python: Option<PythonVersion>,
     format: OutputFormat,
     missing: &[&str],
+    include: &[String],
 ) -> Result<Sources> {
     let (db, file) = analysis::open(path, python, analysis::Purpose::Emit)?;
-    let program = Program::load(&db, file, path, "__main__");
+    let python = db.program().python_version(&db);
     let entry = file
         .path(&db)
         .as_system_path()
@@ -185,17 +188,40 @@ pub fn sources(
         .parent()
         .context("the entry file has no directory")?
         .to_path_buf();
+    let include = include
+        .iter()
+        .map(|name| ModuleName::new(name).with_context(|| format!("`{name}` is not a module name")))
+        .collect::<Result<Vec<_>>>()?;
+    // The program, then each module of its own that `include` names and the
+    // packages above it, which an import initializes first, loaded with the
+    // modules they import in turn.
+    let mut programs = vec![Program::load(&db, file, path, "__main__")];
+    for name in &include {
+        let mut names: Vec<ModuleName> = name.ancestors().collect();
+        names.reverse();
+        for name in names {
+            if let Some(included) = third_party::local(&db, &root, python, &name)? {
+                let included_path = included
+                    .path(&db)
+                    .as_system_path()
+                    .context("an included module is not on disk")?
+                    .to_path_buf();
+                programs.push(Program::load(&db, included, &included_path, name.as_str()));
+            }
+        }
+    }
     let mut report = Report::default();
     let mut modules = vec![entry];
     let mut own = Vec::new();
-    for (index, module) in program.modules.iter().enumerate() {
+    let mut loaded = HashSet::new();
+    for module in programs.iter().flat_map(|program| &program.modules) {
         let Some(module_path) = module.model.file().path(&db).as_system_path() else {
             continue;
         };
-        if !module_path.starts_with(&root) {
+        if !module_path.starts_with(&root) || !loaded.insert(module.model.file()) {
             continue;
         }
-        if index > 0 {
+        if module.model.file() != file {
             modules.push(module_path.to_path_buf());
         }
         own.push((module.model.file(), &module.parsed.suite()[..]));
@@ -229,8 +255,7 @@ pub fn sources(
             }
         }
     }
-    let python = db.program().python_version(&db);
-    let files = third_party::installed(&db, &root, &own, python, missing, &mut report);
+    let files = third_party::installed(&db, &root, &own, python, missing, &include, &mut report);
     if let Err(report) = report.check() {
         return Err(report.render(&db, file, path, format).into());
     }

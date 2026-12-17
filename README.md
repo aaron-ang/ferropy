@@ -88,7 +88,8 @@ packages' `.pth` files.
 The build does not search user site-packages (`pip install --user`) or
 `PYTHONPATH`. It follows only `import` statements, so modules that a package
 loads with `importlib.import_module`, `__import__` or entry points from
-another distribution are left out.
+another distribution are left out. Name such modules with `--include`, as in
+`ferropy build --fallback --include plugins.csv app.py`.
 
 Ferropy caches files in `ferropy/` under the user cache directory (`~/.cache`
 on Linux and macOS, `%LOCALAPPDATA%` on Windows), or in `FERROPY_CACHE_DIR`.

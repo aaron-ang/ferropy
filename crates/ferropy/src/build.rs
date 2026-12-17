@@ -48,7 +48,7 @@ pub enum Profile {
 }
 
 /// Settings for [`build`].
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Options {
     /// The Python release to follow, or `None` to infer it as
     /// [`codegen::emit_rust`] does.
@@ -60,6 +60,10 @@ pub struct Options {
     /// Run a program the strict gate rejects in an embedded `CPython`
     /// interpreter instead of failing. A library never falls back.
     pub fallback: bool,
+    /// Modules a program that falls back imports in ways the build cannot
+    /// follow, such as through `importlib.import_module`, which it bundles
+    /// with the modules they import.
+    pub include: Vec<String>,
 }
 
 /// A program to build: a Python file, or a package directory that runs as
@@ -147,12 +151,12 @@ impl Program {
 /// Returns a [`Rejection`] if the program does not pass the strict gate, and
 /// the errors of [`codegen::emit_rust`]. Returns an error if the package or
 /// the runtime crate cannot be written.
-pub fn emit(program: &Program, options: Options) -> Result<()> {
+pub fn emit(program: &Program, options: &Options) -> Result<()> {
     package(program, options).map(|_| ())
 }
 
 // Returns the shared target directory.
-fn package(program: &Program, options: Options) -> Result<PathBuf> {
+fn package(program: &Program, options: &Options) -> Result<PathBuf> {
     let code = codegen::emit_rust(&program.entry, options.python, options.format, program.kind)?;
     let target = cargo::target_dir()?;
     let parent = target.join("ferropy");
@@ -184,7 +188,7 @@ fn package(program: &Program, options: Options) -> Result<PathBuf> {
 /// itself, is given for a library, is in a missing directory, or would have a
 /// library replace the input or itself. Returns an error if `cargo` cannot be
 /// run, the build fails, or the binary cannot be copied to `output`.
-pub fn build(program: &Program, output: Option<&Path>, options: Options) -> Result<PathBuf> {
+pub fn build(program: &Program, output: Option<&Path>, options: &Options) -> Result<PathBuf> {
     if program.kind == Crate::Library {
         if output.is_some() {
             bail!("a library is its package directory, so -o does not apply");
@@ -227,6 +231,7 @@ pub fn build(program: &Program, output: Option<&Path>, options: Options) -> Resu
                 options.python,
                 options.format,
                 fallback::MISSING,
+                &options.include,
             )?;
             fs::create_dir_all(&program.build_dir).with_context(|| {
                 format!(
