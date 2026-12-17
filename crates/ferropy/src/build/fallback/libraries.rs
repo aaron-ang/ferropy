@@ -4,11 +4,14 @@
 //! load unpack with the archive into `DLLs`, where `CPython` looks for them.
 
 use std::{
+    collections::HashSet,
+    ffi::OsString,
     fs,
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result};
+use object::{File, Object as _};
 use serde_json::Value;
 
 use super::bundle::MISSING;
@@ -23,28 +26,29 @@ pub(super) struct Library {
 
 /// Return the libraries that binaries linking the `CPython` build in
 /// `python`, described by its `metadata`, load from their directory: none
-/// for a static build.
-pub(super) fn list(python: &Path, metadata: &Value) -> Result<Vec<Library>> {
+/// for a static build. A DLL of the stable ABI, such as `python3.dll`, goes
+/// there too when a DLL among the archived `files` imports it.
+///
+/// # Errors
+///
+/// Returns an error if a directory of the build or an archived DLL cannot
+/// be read.
+pub(super) fn list(
+    python: &Path,
+    metadata: &Value,
+    files: &[(PathBuf, String)],
+) -> Result<Vec<Library>> {
     let Some(shared) = shared(python, metadata)? else {
         return Ok(Vec::new());
     };
-    // PYTHON.json names the C runtime only by its version.
-    let install = shared.parent().context("libpython has no directory")?;
-    let mut sources = Vec::new();
-    for entry in
-        fs::read_dir(install).with_context(|| format!("cannot read {}", install.display()))?
-    {
-        let path = entry?.path();
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-        if stem.to_lowercase().starts_with("vcruntime")
-            && path
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("dll"))
-        {
-            sources.push(path);
-        }
-    }
+    let (mut sources, stable) = runtime(&shared)?;
     sources.push(shared);
+    if !stable.is_empty() {
+        let imported = imported(files)?;
+        sources.extend(stable.into_iter().filter(|path| {
+            imported.contains(&path.file_name().unwrap_or_default().to_ascii_lowercase())
+        }));
+    }
     let mut libraries: Vec<_> = sources
         .into_iter()
         .map(|source| Library {
@@ -57,22 +61,79 @@ pub(super) fn list(python: &Path, metadata: &Value) -> Result<Vec<Library>> {
 }
 
 /// Return the libraries beside the binary that extension modules can
-/// import from: those [`list`] returns, and the stable ABI's `python3.dll`,
-/// which forwards to libpython where the build has it. None for a static
-/// build.
+/// import from: those [`list`] returns, and the DLLs of the stable ABI,
+/// which forward to libpython. None for a static build.
+///
+/// # Errors
+///
+/// Returns an error if a directory of the build cannot be read.
 pub(super) fn beside(python: &Path, metadata: &Value) -> Result<Vec<PathBuf>> {
     let Some(shared) = shared(python, metadata)? else {
         return Ok(Vec::new());
     };
-    let mut paths: Vec<_> = list(python, metadata)?
-        .into_iter()
-        .map(|library| library.source)
-        .collect();
-    let stable = shared.with_file_name("python3.dll");
-    if stable.is_file() {
-        paths.push(stable);
-    }
+    let (mut paths, stable) = runtime(&shared)?;
+    paths.push(shared);
+    paths.extend(stable);
     Ok(paths)
+}
+
+// The C runtime beside the libpython `shared`, which PYTHON.json names only
+// by its version, and the DLLs of the stable ABI there: the other
+// `python3*.dll` files.
+fn runtime(shared: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+    let install = shared.parent().context("libpython has no directory")?;
+    let (mut runtime, mut stable) = (Vec::new(), Vec::new());
+    for entry in
+        fs::read_dir(install).with_context(|| format!("cannot read {}", install.display()))?
+    {
+        let path = entry?.path();
+        let is_dll = path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("dll"));
+        let stem = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase();
+        if is_dll && stem.starts_with("vcruntime") {
+            runtime.push(path);
+        } else if is_dll && stem.starts_with("python3") && path.file_name() != shared.file_name() {
+            stable.push(path);
+        }
+    }
+    runtime.sort();
+    stable.sort();
+    Ok((runtime, stable))
+}
+
+// The lowercase names of the DLLs that the extension modules and DLLs
+// among `files` import.
+fn imported(files: &[(PathBuf, String)]) -> Result<HashSet<OsString>> {
+    let mut names = HashSet::new();
+    for (path, _) in files {
+        let library = path.extension().is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("pyd") || extension.eq_ignore_ascii_case("dll")
+        });
+        if !library {
+            continue;
+        }
+        let data = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+        // A file that only has a DLL's name, as package data can, loads
+        // nothing.
+        let Ok(file) = File::parse(&*data) else {
+            continue;
+        };
+        for import in file
+            .imports()
+            .with_context(|| format!("cannot read {} as a DLL", path.display()))?
+        {
+            let import = import.with_context(|| format!("cannot read {}", path.display()))?;
+            names.insert(OsString::from(
+                String::from_utf8_lossy(import.library()).to_lowercase(),
+            ));
+        }
+    }
+    Ok(names)
 }
 
 /// Return the extension modules of the `CPython` build in `python`, and the
@@ -214,7 +275,7 @@ mod tests {
                 "_json": [{"in_core": true, "links": []}],
             },
         }});
-        let libraries = super::list(python.path(), &metadata).unwrap();
+        let libraries = super::list(python.path(), &metadata, &[]).unwrap();
         let paths: Vec<_> = libraries
             .iter()
             .map(|library| library.path.clone())

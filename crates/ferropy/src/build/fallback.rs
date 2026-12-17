@@ -44,7 +44,7 @@ pub(super) fn build(sources: &Sources, target: &Path, output: &Path) -> Result<V
         serde_json::from_str(&fs::read_to_string(python.dir.join("PYTHON.json"))?)
             .context("cannot read PYTHON.json")?;
     let host = host(&python, &metadata, target)?;
-    let libraries = libraries::list(&python.dir, &metadata)?;
+    let libraries = libraries::list(&python.dir, &metadata, &sources.files)?;
     libraries::place(&libraries, output.parent().unwrap_or(Path::new("")))?;
     let archive = bundle::archive(sources, &python.dir, &metadata)?;
     super::replace::file(output, |temporary| {
