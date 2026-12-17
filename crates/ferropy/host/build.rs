@@ -41,12 +41,16 @@ fn main() {
         serde_json::from_str(&fs::read_to_string(dist.join("PYTHON.json")).unwrap()).unwrap();
     let info = &metadata["build_info"];
     // A shared libpython registers its own built-in modules.
-    let Some(static_lib) = info["core"]["static_lib"].as_str() else {
+    if !info["core"]["static_lib"].is_string() {
         fs::write(out.join("inittab.rs"), inittab(&[])).unwrap();
         return;
-    };
-    let static_lib = dist.join(static_lib);
-    let config = static_lib.parent().unwrap().join("config.c");
+    }
+    // `build_info` names the default build's libpython even in a
+    // free-threaded build, so take the configuration directory and library
+    // name that sysconfig reports.
+    let config_dir = dist.join(metadata["python_stdlib_platform_config"].as_str().unwrap());
+    let static_lib = config_dir.join(metadata["python_config_vars"]["LIBRARY"].as_str().unwrap());
+    let config = config_dir.join("config.c");
     let core = core_modules(&fs::read_to_string(config).unwrap());
 
     let mut link = Link::default();
