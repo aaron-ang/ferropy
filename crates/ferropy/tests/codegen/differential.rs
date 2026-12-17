@@ -36,12 +36,8 @@ pub fn check(dir: &Path, program: &Program, python: &str) -> Output {
         .unwrap()
 }
 
-pub fn execute(source: &str, python: &str) -> (String, Output, Output) {
-    execute_program(&Program::from(source), python)
-}
-
-pub fn execute_program(program: &Program, python: &str) -> (String, Output, Output) {
-    execute_with(program, python, cpython)
+pub fn execute(program: impl Into<Program>, python: &str) -> (String, Output, Output) {
+    execute_with(&program.into(), python, cpython)
 }
 
 pub fn execute_with(
@@ -78,14 +74,10 @@ pub fn cpython_command(version: &str, script: impl AsRef<OsStr>) -> Command {
     python
 }
 
-pub fn compare_error(source: &str, class: &str) {
-    compare_program_error(source, class);
-}
-
-pub fn compare_program_error(program: impl Into<Program>, class: &str) {
+pub fn compare_error(program: impl Into<Program>, class: &str) {
     let program = program.into();
     for version in RELEASES {
-        let (_, python, native) = execute_program(&program, version);
+        let (_, python, native) = execute(&program, version);
         assert_eq!(native.stdout, python.stdout, "{program:?} on {version}");
         for output in [python, native] {
             let message = String::from_utf8(output.stderr).unwrap();
@@ -127,7 +119,7 @@ pub fn translation(program: impl Into<Program>) -> String {
     let mut rust = None;
     let mut outputs: Vec<(Vec<&str>, String)> = Vec::new();
     for version in RELEASES {
-        let (code, python, native) = execute_program(&program, version);
+        let (code, python, native) = execute(&program, version);
         for output in [&python, &native] {
             assert!(
                 output.status.success(),
@@ -205,7 +197,7 @@ pub fn compare_program_message(program: impl Into<Program>, message: &str) {
     let program = program.into();
     let suggestion = format!("{message}. Did you mean");
     for version in RELEASES {
-        let (_, python, native) = execute_program(&program, version);
+        let (_, python, native) = execute(&program, version);
         assert_eq!(native.stdout, python.stdout, "{program:?} on {version}");
         for output in [python, native] {
             let error = String::from_utf8(output.stderr).unwrap();
