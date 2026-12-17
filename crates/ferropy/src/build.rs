@@ -219,13 +219,9 @@ pub fn build(program: &Program, output: Option<&Path>, options: Options) -> Resu
                 .context("Cargo did not report the program's executable")?,
             Vec::new(),
         ),
+        // The strict report would bury the error that stops the fallback,
+        // so only `ferropy check` shows it.
         Err(error) if options.fallback && error.is::<Rejection>() => {
-            eprint!("{error}");
-            eprintln!(
-                "warning: the strict gate rejected {}, so it runs in the embedded CPython \
-                 interpreter",
-                program.input
-            );
             let sources = codegen::sources(
                 &program.entry,
                 options.python,
@@ -243,6 +239,14 @@ pub fn build(program: &Program, output: Option<&Path>, options: Options) -> Resu
                     .build_dir
                     .join(format!("{}{}", program.name, env::consts::EXE_SUFFIX));
             let libraries = fallback::build(&sources, &cargo::target_dir()?, &executable)?;
+            let release = options
+                .python
+                .map_or_default(|python| format!(" --python-version {python}"));
+            eprintln!(
+                "warning: the strict gate rejected {input}, so it runs in the embedded CPython \
+                 interpreter; run `ferropy check{release} {input}` for the reasons",
+                input = program.input
+            );
             (executable, libraries)
         }
         Err(error) => return Err(error),
