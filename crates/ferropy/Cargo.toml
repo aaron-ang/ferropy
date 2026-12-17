@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 anyhow = "1"
+backon = { version = "1", default-features = false, features = ["std-blocking-sleep"] }
 cargo_metadata = "0.23"
 clap = { version = "4", features = ["derive"] }
 dunce = "1"
@@ -39,6 +40,7 @@ ty_module_resolver = "=0.0.24"
 ty_python_core = "=0.0.24"
 ty_python_semantic = "=0.0.24"
 ty_vendored = "=0.0.24"
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]

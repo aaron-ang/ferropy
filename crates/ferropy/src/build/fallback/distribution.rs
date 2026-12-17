@@ -9,19 +9,22 @@ mod platform;
 use std::{
     fmt::Write as _,
     fs::{self, File},
-    io::{BufReader, Read as _},
+    io::{self, BufReader, Read as _},
     path::{Path, PathBuf},
-    process::{self, Command},
-    thread,
     time::Duration,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
+use backon::{BlockingRetryable as _, ExponentialBuilder};
 use etcetera::BaseStrategy;
 use ruff_python_ast::PythonVersion;
 use ruzstd::decoding::StreamingDecoder;
 use sha2::{Digest, Sha256};
-use tempfile::TempDir;
+use tempfile::{NamedTempFile, TempDir};
+use ureq::{
+    Agent,
+    tls::{RootCerts, TlsConfig},
+};
 
 use self::platform::{Distribution, TAG};
 
@@ -73,40 +76,38 @@ fn cache_dir() -> Result<PathBuf> {
     Ok(strategy.cache_dir().join("ferropy").join("python"))
 }
 
-// curl ships with Linux, macOS and Windows, so ferropy needs no HTTP stack.
-// Only curl 7.71 and later retry DNS failures, which CI runners hit now and
-// then, so ferropy runs curl up to three times, a second apart.
+// Retry, as CI runners now and then fail to resolve GitHub's name.
 fn download(distribution: &Distribution, name: &str, archive: &Path) -> Result<()> {
-    const ATTEMPTS: u32 = 3;
     let url = format!(
         "https://github.com/astral-sh/python-build-standalone/releases/download/{TAG}/{}.tar.zst",
         name.replace('+', "%2B")
     );
     eprintln!("Downloading CPython {} from {url}", distribution.release);
-    let temporary = archive.with_extension(format!("{}.tmp", process::id()));
-    for attempt in 1..=ATTEMPTS {
-        let status = Command::new("curl")
-            .args([
-                "--fail",
-                "--location",
-                "--silent",
-                "--show-error",
-                "--output",
-            ])
-            .arg(&temporary)
-            .arg(&url)
-            .status()
-            .map_err(|error| anyhow!("cannot run curl to download {url}: {error}"))?;
-        if status.success() {
-            return fs::rename(&temporary, archive)
-                .with_context(|| format!("cannot write {}", archive.display()));
-        }
-        if attempt < ATTEMPTS {
-            thread::sleep(Duration::from_secs(1));
-        }
-    }
-    fs::remove_file(&temporary).ok();
-    bail!("cannot download {url}");
+    // ureq waits without limit by default. Bound connecting, TLS included,
+    // by curl's default connect timeout, and leave the transfer free. The
+    // system resolver bounds the lookup before it.
+    let agent = Agent::config_builder()
+        .tls_config(
+            TlsConfig::builder()
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .timeout_connect(Some(Duration::from_secs(300)))
+        .build()
+        .new_agent();
+    let dir = archive.parent().unwrap_or(Path::new("."));
+    let get = || -> Result<NamedTempFile> {
+        let mut temporary = NamedTempFile::new_in(dir)?;
+        let mut response = agent.get(&url).call()?;
+        io::copy(&mut response.body_mut().as_reader(), &mut temporary)?;
+        Ok(temporary)
+    };
+    get.retry(ExponentialBuilder::default().with_max_times(2))
+        .call()
+        .with_context(|| format!("cannot download {url}"))?
+        .persist(archive)
+        .with_context(|| format!("cannot write {}", archive.display()))?;
+    Ok(())
 }
 
 fn verify(archive: &Path, expected: &str) -> Result<()> {
@@ -131,9 +132,12 @@ fn verify(archive: &Path, expected: &str) -> Result<()> {
             hex
         });
     if actual != expected {
-        fs::remove_file(archive).ok();
+        let removed = match fs::remove_file(archive) {
+            Ok(()) => "it was deleted".to_owned(),
+            Err(error) => format!("it could not be deleted: {error}"),
+        };
         bail!(
-            "{} has SHA-256 {actual}, not the pinned {expected}; it was deleted",
+            "{} has SHA-256 {actual}, not the pinned {expected}; {removed}",
             archive.display()
         );
     }
@@ -155,4 +159,21 @@ fn unpack(archive: &Path, dir: &Path) -> Result<()> {
     fs::rename(temporary.path(), dir)?;
     let _ = temporary.keep();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::verify;
+
+    #[test]
+    fn deletes_an_archive_with_another_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("python.tar.zst");
+        fs::write(&archive, "damaged").unwrap();
+        let error = verify(&archive, "0").unwrap_err().to_string();
+        assert!(error.ends_with("; it was deleted"), "{error}");
+        assert!(!archive.exists());
+    }
 }
