@@ -131,6 +131,7 @@ pub(crate) fn installed(
         seen: HashMap::new(),
         reached: Vec::new(),
         extensions: Vec::new(),
+        imported: 0,
         namespaces: BTreeSet::new(),
         rejected: Vec::new(),
         unknown: Vec::new(),
@@ -159,7 +160,9 @@ pub(crate) fn installed(
     let mut files = if search.reached.is_empty() {
         BTreeMap::new()
     } else {
-        search.files(&Index::read(&roots)?)?
+        let index = Index::read(&roots)?;
+        search.native(&index, program[0].0)?;
+        search.files(&index)?
     };
     // The program's own modules and the standard library win over installed
     // files of the same top-level name, so extension modules load without
@@ -258,6 +261,9 @@ struct Search<'db> {
     // that holds it, its origin and whether only imports in functions lead
     // to it.
     extensions: Vec<(SystemPathBuf, String, SystemPathBuf, usize, bool)>,
+    // How many of `extensions` the program's imports reach, before the
+    // walk of native distributions.
+    imported: usize,
     namespaces: BTreeSet<String>,
     rejected: Vec<(usize, String)>,
     // Each `--include` that names no module.
@@ -699,10 +705,53 @@ impl Search<'_> {
         target.find(directory, stem)
     }
 
+    // Walk every module of the distributions whose extension modules the
+    // program's imports reach, as imports in `entry` resolve, since
+    // compiled code imports modules that no source names. Such modules may
+    // import what the environment or the binary lacks, as optional imports
+    // do, so no import this walk reaches is rejected, and no extension
+    // module it reaches is checked or has its own distribution walked. A
+    // file that cannot be read still fails the build, as anywhere in the
+    // environment.
+    fn native(&mut self, index: &Index, entry: File) -> Result<()> {
+        self.imported = self.extensions.len();
+        let (rejected, unknown) = (self.rejected.len(), self.unknown.len());
+        let owners: BTreeMap<_, _> = self
+            .extensions
+            .iter()
+            .filter_map(|(path, _, _, origin, _)| {
+                let owner = index.owner(&dunce::canonicalize(path).ok()?)?;
+                Some((owner, *origin))
+            })
+            .collect();
+        for (owner, origin) in owners {
+            for (_, name) in index.files(owner)? {
+                if let Some(module) = module_name(&name)
+                    && self.queues(&module, true)
+                {
+                    self.queue.push_back(Import {
+                        name: module,
+                        file: entry,
+                        origin,
+                        installed: true,
+                        deferred: true,
+                    });
+                }
+            }
+        }
+        while let Some(import) = self.queue.pop_front() {
+            self.visit(&import)?;
+        }
+        self.rejected.truncate(rejected);
+        self.unknown.truncate(unknown);
+        Ok(())
+    }
+
     // Reject each reached extension module that cannot load from the
     // archive's `files`, as the interpreter's platform, its C API and the
     // libraries the archive holds tell, unless only imports in functions
-    // lead to it.
+    // lead to it. The modules that `native` adds by walking a distribution
+    // are not checked, since no import is known to reach them.
     fn check(&mut self, files: &BTreeMap<String, PathBuf>) -> Result<()> {
         let Some(target) = self.described.get() else {
             return Ok(());
@@ -711,7 +760,7 @@ impl Search<'_> {
             .values()
             .filter_map(|path| dunce::canonicalize(path).ok())
             .collect();
-        for (path, name, root, origin, deferred) in &self.extensions {
+        for (path, name, root, origin, deferred) in &self.extensions[..self.imported] {
             if *deferred {
                 continue;
             }
@@ -787,6 +836,14 @@ fn archive_name(path: &SystemPath, root: &SystemPath) -> Result<String> {
         .context("an installed module lies outside its search path")?
         .as_str()
         .replace('\\', "/"))
+}
+
+// The module of the source file with the archive name `name`, if it is one
+// an import can name.
+fn module_name(name: &str) -> Option<ModuleName> {
+    let module = name.strip_suffix(".py")?;
+    let module = module.strip_suffix("/__init__").unwrap_or(module);
+    ModuleName::new(&module.replace('/', "."))
 }
 
 fn top(name: &str) -> &str {
