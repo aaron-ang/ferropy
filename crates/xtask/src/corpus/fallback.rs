@@ -118,11 +118,11 @@ pub(super) enum Build {
 }
 
 /// Build the program at `path` in `checkout` for the Python release
-/// `python` and compare the binary with `CPython`. The binary goes in the
-/// build directory, `.ferropy/<name>`, which is removed afterwards: a
-/// fallback binary holds the standard library, and the corpus's would not
-/// fit on a CI runner. It keeps the program's file name, so both report the
-/// same name for themselves.
+/// `python` and compare the binary with `CPython`. The binary, and the
+/// cache it unpacks into, go in the build directory, `.ferropy/<name>`,
+/// which is removed afterwards: a fallback binary holds the standard
+/// library, and the corpus's would not fit on a CI runner. It keeps the
+/// program's file name, so both report the same name for themselves.
 pub(super) fn build(
     ferropy: &Path,
     checkout: &Path,
@@ -154,7 +154,8 @@ pub(super) fn build(
         .output()
         .with_context(|| format!("cannot run {}", ferropy.display()))?;
     let build = if output.status.success() {
-        compare::compare(&binary, checkout, path, environment).map(Build::Built)
+        compare::compare(&binary, &package.join("cache"), checkout, path, environment)
+            .map(Build::Built)
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let errors = errors(&stderr);

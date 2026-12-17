@@ -65,8 +65,12 @@ struct Run {
 /// Compare `binary`, built from the program at `path` in `checkout`, with
 /// `environment`'s Python running the program. If they differ, `CPython`
 /// runs it again: a program `CPython` does not repeat cannot be compared.
+///
+/// The binary unpacks its program into `cache` rather than the user's
+/// cache, which would keep every corpus binary's copy, 18 GB in all.
 pub(super) fn compare(
     binary: &Path,
+    cache: &Path,
     checkout: &Path,
     path: &str,
     environment: &Environment,
@@ -74,7 +78,7 @@ pub(super) fn compare(
     let paths = paths(binary, checkout, path, &environment.libraries);
     let run = |command: &mut Command| run(command, checkout, &paths);
     let cpython = || run(Command::new(&environment.python).arg(path));
-    let native = run(&mut Command::new(binary))?;
+    let native = run(Command::new(binary).env("FERROPY_CACHE_DIR", cache))?;
     let expected = cpython()?;
     if native == expected {
         return Ok(Behavior::Identical);
