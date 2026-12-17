@@ -13,7 +13,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Task {
-    /// Check every corpus program and report what the strict gate accepts
+    /// Check and build every corpus program and report what the strict gate
+    /// accepts and what the fallback builds
     Corpus(corpus::Args),
 }
 

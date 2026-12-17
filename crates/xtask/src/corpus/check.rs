@@ -90,7 +90,7 @@ pub(super) fn check(ferropy: &Path, root: &Path, path: &str, python: &str) -> Re
 }
 
 /// Parse a concise diagnostic line, keeping only errors.
-fn parse(line: &str) -> Option<Rejection> {
+pub(super) fn parse(line: &str) -> Option<Rejection> {
     let (head, message) = line.split_once("] ")?;
     let (location, code) = head.rsplit_once('[')?;
     let severity = location.rsplit(' ').next()?;

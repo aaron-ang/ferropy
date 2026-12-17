@@ -1,5 +1,6 @@
-//! Check every program of the corpus with `ferropy check`, then report
-//! the acceptance rate, the constructs that reject programs, and the modules
+//! Check every program of the corpus with `ferropy check` and build it with
+//! `ferropy build --fallback`, then report the acceptance and build rates,
+//! the constructs that reject programs, what stops builds, and the modules
 //! programs import.
 //!
 //! Package markers (`__init__.py`) and pytest files are not programs, so the
@@ -7,6 +8,7 @@
 //! directories.
 
 mod check;
+mod fallback;
 mod fetch;
 mod manifest;
 mod profile;
@@ -26,6 +28,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
 
 use check::Verdict;
+use fallback::{Build, Environment};
 use manifest::Manifest;
 use profile::Profile;
 use report::Report;
@@ -49,10 +52,12 @@ pub(crate) struct Args {
     sync: bool,
 }
 
-/// A corpus program's verdict and the modules it imports.
+/// A corpus program's verdict, its fallback build, and the modules it
+/// imports.
 struct Program {
     path: String,
     verdict: Verdict,
+    build: Build,
     profile: Profile,
 }
 
@@ -60,8 +65,9 @@ struct Program {
 ///
 /// # Errors
 ///
-/// Returns an error if the corpus cannot be fetched, ferropy cannot be built
-/// or run, or the report cannot be written.
+/// Returns an error if the corpus cannot be fetched, its dependencies cannot
+/// be installed, ferropy cannot be built or run, or the report cannot be
+/// written.
 pub(crate) fn run(args: &Args) -> Result<()> {
     let minor = args
         .python_version
@@ -83,13 +89,23 @@ pub(crate) fn run(args: &Args) -> Result<()> {
     let checkout = target.join("checkout");
     let commit = fetch::checkout(&manifest.repository, &checkout)?;
     let ferropy = check::build_ferropy(&workspace)?;
+    let environment = Environment::create(&target.join("venv"), &checkout, &args.python_version)?;
 
     let paths = programs(&checkout)?;
-    eprintln!("Checking {} programs", paths.len());
+    eprintln!("Checking and building {} programs", paths.len());
     let programs = parallel(&paths, |path| {
+        // Both write the program's package, so they run in turn.
+        let verdict = check::check(&ferropy, &checkout, path, &args.python_version)?;
         Ok(Program {
             path: path.clone(),
-            verdict: check::check(&ferropy, &checkout, path, &args.python_version)?,
+            verdict,
+            build: fallback::build(
+                &ferropy,
+                &checkout,
+                path,
+                &args.python_version,
+                &environment,
+            )?,
             profile: profile::profile(&checkout, path, minor)?,
         })
     })?;

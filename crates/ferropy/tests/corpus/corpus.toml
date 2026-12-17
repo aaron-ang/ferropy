@@ -1,4 +1,5 @@
-# The corpus of real Python programs that `cargo xtask corpus` checks.
+# The corpus of real Python programs that `cargo xtask corpus` checks and
+# builds.
 #
 # The report checks the head of the repository's default branch and names
 # the commit it checked. Programs the strict gate
