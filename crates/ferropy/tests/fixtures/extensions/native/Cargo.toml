@@ -10,6 +10,9 @@ crate-type = ["cdylib"]
 # Build for the stable ABI, as `.abi3.so` or a `.pyd` that imports
 # python3.dll.
 abi3 = ["pyo3-ffi/abi3-py311"]
+# Call a function of the C API that no release has, as a module built for a
+# later release calls what that release added.
+unexported = []
 
 [dependencies]
 pyo3-ffi = { version = "=0.30.1", features = ["extension-module"] }

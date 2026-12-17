@@ -273,6 +273,7 @@ per_release!(["3.14" python_3_14]:
     rejects_a_cache_that_splits_its_home,
     rejects_packages_left_out,
     rejects_modules_without_source,
+    rejects_extension_modules_that_cannot_load,
     rejects_packages_of_another_release,
     rejects_source_it_cannot_read,
     rejects_installed_imports_of_program_modules,
@@ -820,18 +821,19 @@ fn bundles_installed_packages(python: &str) {
 
 // An import that runs only for type checkers, or only when a function of an
 // installed module is called, needs no module the archive can serve until
-// it runs: here a compiled extension module for another release and a
-// standard library package the archive leaves out. Installed source that
-// such an import reaches is bundled.
+// it runs: here a compiled extension module for another release, one that
+// cannot load and a standard library package the archive leaves out.
+// Installed source that such an import reaches is bundled.
 fn imports_only_what_runs(python: &str) {
     let dir = support::test_dir();
     let site = venv(&dir, python);
-    fs::write(
-        site.join(format!("fastext{}", suffix("3.10"))),
-        b"\x7fgarbage",
-    )
-    .unwrap();
-    fs::write(site.join("heavy.py"), "import fastext\n").unwrap();
+    for name in [
+        format!("fastext{}", suffix("3.10")),
+        format!("brokenext{}", suffix(python)),
+    ] {
+        fs::write(site.join(name), b"\x7fgarbage").unwrap();
+    }
+    fs::write(site.join("heavy.py"), "import fastext, brokenext\n").unwrap();
     fs::write(
         site.join("lazylib.py"),
         indoc! {"
@@ -916,17 +918,23 @@ const HELPER: &str = if cfg!(windows) {
 };
 
 // Build the extension module in `tests/fixtures/extensions` against
-// `python`, for its stable ABI if `abi3`, and install it in `site` as the
-// distribution in `tests/fixtures/extensions/site`, with the helper library
-// where the platform's wheel repair tool puts it. Each release and ABI keeps
-// its own target directory across runs.
-fn install_extension(dir: &Path, site: &Path, python: &str, abi3: bool) {
+// `python` with the `features` of its crate, for the stable ABI with `abi3`,
+// and install it in `site` as the distribution in
+// `tests/fixtures/extensions/site`, with the helper library where the
+// platform's wheel repair tool puts it. Each release and set of features
+// keeps its own target directory across runs.
+fn install_extension(dir: &Path, site: &Path, python: &str, features: &[&str]) {
     let sources = dir.join("extensions");
     copy(&support::fixture("extensions"), &sources);
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
     fs::copy(workspace, sources.join("Cargo.lock")).unwrap();
-    let abi = if abi3 { "abi3" } else { "versioned" };
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("extensions/{python}-{abi}"));
+    let abi3 = features.contains(&"abi3");
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join(
+        ["extensions/", python]
+            .into_iter()
+            .chain(features.iter().flat_map(|feature| ["-", feature]))
+            .collect::<String>(),
+    );
     let interpreter =
         support::stdout(support::cpython(python).args(["-c", "import sys; print(sys.executable)"]));
     let cargo = |package: &str, args: &[&str]| {
@@ -942,10 +950,7 @@ fn install_extension(dir: &Path, site: &Path, python: &str, abi3: bool) {
         );
     };
     cargo("fixture-helper", &[]);
-    cargo(
-        "fixture-native",
-        if abi3 { &["--features", "abi3"] } else { &[] },
-    );
+    cargo("fixture-native", &["--features", &features.join(",")]);
     let library = |name: &str| {
         target.join("debug").join(format!(
             "{}{name}{}",
@@ -981,7 +986,7 @@ fn install_extension(dir: &Path, site: &Path, python: &str, abi3: bool) {
 fn runs_extension_modules(python: &str) {
     let dir = support::test_dir();
     let site = venv(&dir, python);
-    install_extension(&dir, &site, python, false);
+    install_extension(&dir, &site, python, &[]);
     let native = run(&mut native(&build(&dir, EXTENSION, python)));
     let expected = run(support::cpython(python)
         .current_dir(&dir)
@@ -989,6 +994,116 @@ fn runs_extension_modules(python: &str) {
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .arg(EXTENSION[0].0));
     assert_same(python, &native, &expected);
+}
+
+// An extension module that cannot load in the embedded interpreter fails
+// the build: one that calls a function of the C API the release lacks, one
+// whose distribution leaves out a library it loads, one that defines no
+// function to initialize it, and ones that source later on the search path
+// or a directory without `__init__` would otherwise hide. Each report is
+// checked for a fragment because it holds the test's path.
+fn rejects_extension_modules_that_cannot_load(python: &str) {
+    let dir = support::test_dir();
+    let native = format!("fixture/_native{}", suffix(python));
+    // Windows links an extension module against libpython's import library,
+    // so a function that no release exports fails the module's own build.
+    if cfg!(unix) {
+        let (site, build) = rejected(&dir, "unexported", python, python, "import fixture");
+        install_extension(&dir, &site, python, &["unexported"]);
+        let error = build();
+        assert!(
+            error.contains(&format!(
+                "importing `fixture`, which needs `{native}`, a compiled extension module that \
+                 needs `PyFixture_Unexported`, which this Python release does not provide, in a \
+                 program that runs in the embedded interpreter is not supported"
+            )),
+            "{error}"
+        );
+    }
+
+    let (site, build) = rejected(&dir, "unshipped", python, python, "import fixture");
+    install_extension(&dir, &site, python, &[]);
+    fs::remove_file(site.join(HELPER)).unwrap();
+    let needed = if cfg!(windows) {
+        "fixture_helper.dll"
+    } else if cfg!(target_os = "macos") {
+        "@rpath/libfixture_helper.dylib"
+    } else {
+        "libfixture_helper.so"
+    };
+    let error = build();
+    assert!(
+        error.contains(&format!(
+            "importing `fixture`, which needs the shared library `{needed}`, which `{native}` \
+             loads and its distribution does not ship, in a program that runs in the embedded \
+             interpreter is not supported"
+        )),
+        "{error}"
+    );
+
+    // CPython looks up the function that initializes a module by the
+    // module's name, here in a shared library that defines none.
+    let (site, build) = rejected(&dir, "uninitialized", python, python, "import fixture");
+    install_extension(&dir, &site, python, &[]);
+    fs::copy(site.join(HELPER), site.join(&native)).unwrap();
+    let error = build();
+    assert!(
+        error.contains(&format!(
+            "importing `fixture`, which needs `{native}`, a compiled extension module that does \
+             not define `PyInit__native`, in a program that runs in the embedded interpreter is \
+             not supported"
+        )),
+        "{error}"
+    );
+
+    // An extension module that one installed module imports in a function
+    // and another imports as it runs must load. The report is checked for a
+    // fragment because its reason depends on the platform's binary format.
+    let (site, build) = rejected(&dir, "eager", python, python, "import wrap, eager");
+    fs::write(site.join("wrap.py"), "def f():\n    import fastext\n").unwrap();
+    fs::write(site.join("eager.py"), "import fastext\n").unwrap();
+    let fastext = format!("fastext{}", suffix(python));
+    fs::write(site.join(&fastext), "").unwrap();
+    let error = build();
+    assert!(
+        error.contains(&format!(
+            "importing `eager`, which needs `{fastext}`, which "
+        )),
+        "{error}"
+    );
+
+    // An extension module in the program's directory wins over source of
+    // the same name installed later on the search path.
+    let (site, build) = rejected(&dir, "earlier", python, python, "import fastfirst");
+    fs::write(site.join("fastfirst.py"), "").unwrap();
+    let fastfirst = format!("fastfirst{}", suffix(python));
+    fs::write(dir.join("earlier").join(&fastfirst), "").unwrap();
+    let error = build();
+    assert!(
+        error.contains(&format!(
+            "importing `fastfirst`, which needs `{fastfirst}`, which has an extension module's \
+             name but is no shared library, in a program that runs in the embedded interpreter \
+             is not supported"
+        )),
+        "{error}"
+    );
+
+    // An extension module wins over a directory of the same name without
+    // `__init__`, which would otherwise be a namespace package.
+    let (site, build) = rejected(&dir, "namespace", python, python, "import fastns");
+    fs::create_dir_all(site.join("fastns")).unwrap();
+    fs::write(site.join("fastns/data.txt"), "").unwrap();
+    let fastns = format!("fastns{}", suffix(python));
+    fs::write(site.join(&fastns), "").unwrap();
+    let error = build();
+    assert!(
+        error.contains(&format!(
+            "importing `fastns`, which needs `{fastns}`, which has an extension module's name \
+             but is no shared library, in a program that runs in the embedded interpreter is not \
+             supported"
+        )),
+        "{error}"
+    );
 }
 
 // Modules the program imports by computed names run only when `--include`
