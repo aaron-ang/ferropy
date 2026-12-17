@@ -115,6 +115,7 @@ puts it. For a program that targets Python 3.14:
 ```text
 app.exe
 python314.dll          CPython, for the release the program targets
+python3.dll            the stable ABI, if a bundled extension module needs it
 vcruntime140.dll       the C runtime CPython needs
 vcruntime140_1.dll
 ```
