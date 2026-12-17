@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 use support::{Program, per_release};
@@ -98,7 +98,10 @@ fn venv(dir: &Path, python: &str) -> PathBuf {
     fs::write(site.join("mixed-1.0.dist-info/RECORD"), record).unwrap();
     fs::write(
         venv.join("pyvenv.cfg"),
-        format!("home = {}\nversion = {python}.0\n", dir.display()),
+        formatdoc! {"
+            home = {}
+            version = {python}.0
+        ", dir.display()},
     )
     .unwrap();
     site
@@ -269,7 +272,11 @@ fn imports_an_entry_by_any_name(python: &str) {
     let dir = support::test_dir();
     let entry: &[(&str, &str)] = &[(
         "my-app.py",
-        "import importlib\nif __name__ == '__main__':\n    print(importlib.import_module('my-app').__name__)\n",
+        indoc! {"
+            import importlib
+            if __name__ == '__main__':
+                print(importlib.import_module('my-app').__name__)
+        "},
     )];
     let native = run(&mut Command::new(build(&dir, entry, python)));
     assert_same(python, &native, &cpython(python, &dir, entry[0].0, &[]));
@@ -277,7 +284,14 @@ fn imports_an_entry_by_any_name(python: &str) {
 
 fn exits_like_cpython(python: &str) {
     let dir = support::test_dir();
-    let exits: &[(&str, &str)] = &[("exits.py", "import sys\nprint('bye')\nsys.exit(3)\n")];
+    let exits: &[(&str, &str)] = &[(
+        "exits.py",
+        indoc! {"
+            import sys
+            print('bye')
+            sys.exit(3)
+        "},
+    )];
     let native = run(&mut Command::new(build(&dir, exits, python)));
     assert_same(python, &native, &cpython(python, &dir, exits[0].0, &[]));
 }
@@ -286,7 +300,13 @@ fn raises_like_cpython(python: &str) {
     let dir = support::test_dir();
     let raises: &[(&str, &str)] = &[(
         "raises.py",
-        "def f(x):\n    return {}[x]\n\nprint('start')\nf('key')\n",
+        indoc! {"
+            def f(x):
+                return {}[x]
+
+            print('start')
+            f('key')
+        "},
     )];
     let native = run(&mut Command::new(build(&dir, raises, python)));
     // Before 3.13, CPython prints tracebacks in C, reading source lines only
@@ -349,7 +369,10 @@ fn runs_only_its_own_workers(python: &str) {
     let dir = support::test_dir();
     let echo: &[(&str, &str)] = &[(
         "echo.py",
-        "import sys\nprint(sys.argv[1:], 'site' in sys.modules, sys.flags.no_site)\n",
+        indoc! {"
+            import sys
+            print(sys.argv[1:], 'site' in sys.modules, sys.flags.no_site)
+        "},
     )];
     let binary = dunce::canonicalize(build(&dir, echo, python)).unwrap();
     let spawn = [
@@ -382,7 +405,12 @@ fn runs_worker_commands_like_python_c(python: &str) {
     let dir = support::test_dir();
     let program: &[(&str, &str)] = &[(
         "program.py",
-        "def untyped(x):\n    return x\n\nprint(untyped('program'))\n",
+        indoc! {"
+            def untyped(x):
+                return x
+
+            print(untyped('program'))
+        "},
     )];
     let binary = dunce::canonicalize(build(&dir, program, python)).unwrap();
     let args = [
@@ -414,7 +442,10 @@ fn ignores_files_beside_the_binary(python: &str) {
     fs::create_dir_all(&bin).unwrap();
     let probe: &[(&str, &str)] = &[(
         "probe.py",
-        "import sys\nprint(sys.path[0] == sys.executable, sys.prefix == sys.executable, len(sys.path))\n",
+        indoc! {"
+            import sys
+            print(sys.path[0] == sys.executable, sys.prefix == sys.executable, len(sys.path))
+        "},
     )];
     let binary = build(&bin, probe, python);
     let unix_packages = format!("lib/python{python}/site-packages");
@@ -464,7 +495,10 @@ fn reports_only_why_a_build_falls_back(python: &str) {
         let error = String::from_utf8_lossy(&output.stderr).into_owned();
         (output.status.success(), error)
     };
-    let (succeeded, error) = build("def f(x):\n    return x\n");
+    let (succeeded, error) = build(indoc! {"
+        def f(x):
+            return x
+    "});
     assert!(succeeded, "{error}");
     assert!(!error.contains("error"), "{error}");
     assert!(
@@ -475,7 +509,11 @@ fn reports_only_why_a_build_falls_back(python: &str) {
         )),
         "{error}"
     );
-    let (succeeded, error) = build("def f(x):\n    return x\nimport tkinter\n");
+    let (succeeded, error) = build(indoc! {"
+        def f(x):
+            return x
+        import tkinter
+    "});
     assert!(!succeeded, "{error}");
     assert_eq!(error.matches("error[").count(), 1, "{error}");
 }
@@ -632,7 +670,12 @@ fn rejected<'a>(
 ) -> (PathBuf, impl FnOnce() -> String + 'a) {
     let dir = dir.join(name);
     let site = venv(&dir, installed);
-    let program = format!("{program}\n\ndef f(x):\n    return x\n");
+    let program = formatdoc! {"
+        {program}
+
+        def f(x):
+            return x
+    "};
     (site, move || {
         try_build(&dir, [("app.py", program.as_str())], python).unwrap_err()
     })
@@ -718,7 +761,14 @@ fn rejects_modules_without_source(python: &str) {
     egg.start_file("oldpkg/__init__.py", options).unwrap();
     egg.finish().unwrap();
     fs::write(site.join("notes.txt"), "oldpkg\n").unwrap();
-    fs::write(site.join("old.pth"), "notes.txt\nold.data\n").unwrap();
+    fs::write(
+        site.join("old.pth"),
+        indoc! {"
+            notes.txt
+            old.data
+        "},
+    )
+    .unwrap();
     let error = build();
     assert!(
         error.contains(
@@ -803,7 +853,12 @@ fn rebuilds_a_running_binary(python: &str) {
     let dir = support::test_dir();
     let waits: &[(&str, &str)] = &[(
         "waits.py",
-        "import sys\nprint('ready', flush=True)\nsys.stdin.read()\nprint('first')\n",
+        indoc! {"
+            import sys
+            print('ready', flush=True)
+            sys.stdin.read()
+            print('first')
+        "},
     )];
     build(&dir, waits, python);
     let mut running = support::ferropy(&dir)
@@ -820,7 +875,12 @@ fn rebuilds_a_running_binary(python: &str) {
 
     let rebuilt: &[(&str, &str)] = &[(
         "waits.py",
-        "def untyped(x):\n    return x\n\nprint(untyped('second'))\n",
+        indoc! {"
+            def untyped(x):
+                return x
+
+            print(untyped('second'))
+        "},
     )];
     let output = Command::new(build(&dir, rebuilt, python)).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&output.stdout), "second\n");
