@@ -1492,6 +1492,117 @@ fn global_reads_before_assignment_raise() {
     );
 }
 
+// Python looks a global up in the module and then in `builtins`. A
+// function reads a global that shares a builtin's name when the module binds
+// it before any code that could call the function.
+#[test]
+fn early_globals_shadow_builtins() {
+    assert_translation!([
+        (
+            "input.py",
+            indoc! {"
+                from helper import abs
+
+                len = 5
+                id: int = 7
+
+
+                def sum(x: int) -> int:
+                    return x + 1
+
+
+                def f() -> int:
+                    return len + id + sum(1) + abs(-3)
+
+
+                print(f())
+            "},
+        ),
+        (
+            "helper.py",
+            indoc! {"
+                def abs(x: int) -> int:
+                    return 99
+            "},
+        ),
+    ]);
+}
+
+// A function that runs while the module has not bound such a global reads
+// the builtin, which the native program cannot.
+#[test]
+fn rejects_builtin_shadows_that_functions_can_read_unbound() {
+    // A branch that did not run.
+    insta::assert_snapshot!(rejected(indoc! {"
+        def no() -> bool:
+            return False
+
+
+        if no():
+            len = 5
+
+
+        def f() -> int:
+            return len
+
+
+        print(f())
+    "}), @"input.py:10:12: error[possibly-unbound] reading `len`, which shadows a builtin, in a function that can run before the module binds it is not supported");
+    // An import in a branch that did not run.
+    insta::assert_snapshot!(rejected([
+        (
+            "input.py",
+            indoc! {"
+                def no() -> bool:
+                    return False
+
+
+                if no():
+                    from helper import abs
+
+
+                def f() -> int:
+                    return abs(-3)
+
+
+                print(f())
+            "},
+        ),
+        (
+            "helper.py",
+            indoc! {"
+                def abs(x: int) -> int:
+                    return 99
+            "},
+        ),
+    ]), @"input.py:10:12: error[possibly-unbound] reading `abs`, which shadows a builtin, in a function that can run before the module binds it is not supported");
+    // A call before the assignment or definition.
+    insta::assert_snapshot!(rejected(indoc! {"
+        def f() -> int:
+            return len + abs(-3)
+
+
+        print(f())
+        len = 5
+
+
+        def abs(x: int) -> int:
+            return 99
+    "}), @"input.py:2:12: error[possibly-unbound] reading `len`, which shadows a builtin, in a function that can run before the module binds it is not supported");
+    // A deletion after the assignment.
+    insta::assert_snapshot!(rejected(indoc! {"
+        len = 5
+
+
+        def f() -> int:
+            return len
+
+
+        del len
+        print(f())
+    "}), @"input.py:8:1: error[unsupported-syntax] `del` statement is not supported yet");
+}
+
 #[test]
 fn final_constant() {
     assert_translation!([
@@ -2178,11 +2289,12 @@ fn rejects_reading_type_checking() {
         ),
     ]);
     let rebinds = "error[unsupported-syntax] an `if TYPE_CHECKING:` that imports a name bound elsewhere is not supported";
-    assert_eq!(
-        errors.lines().collect::<Vec<_>>(),
-        [3, 5, 7].map(|line| format!("input.py:{line}:4: {rebinds}")),
-        "{errors}"
-    );
+    let mut expected = [3, 5, 7]
+        .map(|line| format!("input.py:{line}:4: {rebinds}"))
+        .to_vec();
+    // The function can read the builtin, since the block never runs.
+    expected.push("input.py:12:12: error[possibly-unbound] reading `abs`, which shadows a builtin, in a function that can run before the module binds it is not supported".to_owned());
+    assert_eq!(errors.lines().collect::<Vec<_>>(), expected, "{errors}");
 }
 
 #[test]

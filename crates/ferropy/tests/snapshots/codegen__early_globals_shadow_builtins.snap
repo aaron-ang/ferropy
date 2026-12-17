@@ -1,0 +1,92 @@
+---
+source: crates/ferropy/tests/codegen.rs
+expression: translation
+---
+```python
+# input.py
+from helper import abs
+
+len = 5
+id: int = 7
+
+
+def sum(x: int) -> int:
+    return x + 1
+
+
+def f() -> int:
+    return len + id + sum(1) + abs(-3)
+
+
+print(f())
+```
+
+```python
+# helper.py
+def abs(x: int) -> int:
+    return 99
+```
+
+```output
+113
+```
+
+```rust
+use ferropy_runtime::{self as rt, Op, PyInt, PyNumber};
+const PYTHON: rt::Python = rt::Python::V3_12;
+thread_local! {
+    /// len
+    static G0: rt::Global<PyInt> = const { rt::Global::new() };
+    /// id
+    static G1: rt::Global<PyInt> = const { rt::Global::new() };
+}
+fn f0(v0: PyInt) -> rt::Result<PyNumber> {
+    return Ok(PyNumber::from(v0.clone() + PyInt::from(1i64)));
+}
+fn f1() -> rt::Result<PyNumber> {
+    return Ok(
+        PyNumber::from(rt::Global::name(&G0, "len")? + rt::Global::name(&G1, "id")?)
+            .binary(Op::Add, f0(PyInt::from(1i64))?, PYTHON)?
+            .binary(Op::Add, crate::m1::f0(PyInt::from(-3i64))?, PYTHON)?,
+    );
+}
+fn run() -> rt::Result<()> {
+    crate::m1::run()?;
+    rt::Global::store(&G0, PyInt::from(5i64));
+    rt::Global::store(&G1, PyInt::from(7i64));
+    rt::println!("{}", f1()?.to_str()?);
+    Ok(())
+}
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+/// `helper`
+mod m1 {
+    use ferropy_runtime::{self as rt, PyInt, PyNumber};
+    fn reset() {}
+    pub(crate) fn f0(v0: PyInt) -> rt::Result<PyNumber> {
+        return Ok(PyNumber::from(PyInt::from(99i64)));
+    }
+    thread_local! {
+        pub(crate) static MODULE: rt::Module = const { rt::Module::new() };
+    }
+    pub(crate) fn run() -> rt::Result<()> {
+        if !rt::Module::start(&MODULE) {
+            return Ok(());
+        }
+        let result = body();
+        if result.is_err() {
+            rt::Module::fail(&MODULE);
+            reset();
+        }
+        result
+    }
+    fn body() -> rt::Result<()> {
+        rt::Module::finish(&MODULE);
+        Ok(())
+    }
+}
+```
