@@ -3,10 +3,12 @@
 //!
 //! The crate builds on `PyO3`'s safe API: values are `Bound` references, errors
 //! are `PyErr`s in a `PyResult`, and every call takes the GIL token. It adds
-//! only what `PyO3` lacks: ints and floats with native fast arms and the object
-//! layouts the fast arms read. Raw `pyo3::ffi` calls and layout reads stay
-//! inside this crate, never in generated code.
+//! only what `PyO3` lacks: ints and floats with native fast arms, `raise` and
+//! `except` as `CPython` runs them, and the object layouts the fast arms read.
+//! Raw `pyo3::ffi` calls and layout reads stay inside this crate, never in
+//! generated code.
 
+pub mod errors;
 mod float;
 mod int;
 mod layout;
