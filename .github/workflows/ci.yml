@@ -19,6 +19,10 @@ env:
   MACOS_PYTHON: &macos-python "3.14"
   RUSTUP_TOOLCHAIN: stable
   CARGO_PROFILE_DEV_DEBUG: "0"
+  # Only main saves caches. A pull request's caches serve no other ref, and
+  # they crowd main's out of the repository's 10 GB, so pull requests
+  # restore main's caches and save none.
+  SAVE_CACHE: ${{ github.ref == 'refs/heads/main' }}
 
 jobs:
   lint:
@@ -30,6 +34,8 @@ jobs:
       - name: Install stable Rust
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ env.SAVE_CACHE }}
       - name: Check formatting
         run: cargo fmt --all --check
       - uses: taiki-e/install-action@v2
@@ -78,6 +84,8 @@ jobs:
       - name: Install stable Rust
         run: rustup toolchain install stable --profile minimal
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ env.SAVE_CACHE }}
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
@@ -130,11 +138,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: python-${{ matrix.python }}-${{ runner.os }}
-      - uses: actions/cache@v6
+          save-if: ${{ env.SAVE_CACHE }}
+      - uses: actions/cache/restore@v6
+        id: cpython
         with:
           path: ${{ env.FERROPY_CACHE_DIR }}/python
           key: cpython-${{ matrix.os }}-${{ matrix.python }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution.rs', 'crates/ferropy/src/build/fallback/distribution/**') }}
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
+        id: host
         with:
           path: target/tmp/ferropy/target/ferropy
           key: host-${{ matrix.os }}-${{ matrix.python }}-${{ hashFiles('crates/ferropy/host/**', 'crates/ferropy/src/build/**', 'Cargo.lock') }}
@@ -175,6 +186,16 @@ jobs:
           codesign --force --sign - signed
           codesign --verify --strict --verbose=2 signed
           test "$(./signed)" = 1
+      - uses: actions/cache/save@v6
+        if: env.SAVE_CACHE == 'true' && steps.cpython.outputs.cache-hit != 'true'
+        with:
+          path: ${{ env.FERROPY_CACHE_DIR }}/python
+          key: ${{ steps.cpython.outputs.cache-primary-key }}
+      - uses: actions/cache/save@v6
+        if: env.SAVE_CACHE == 'true' && steps.host.outputs.cache-hit != 'true'
+        with:
+          path: target/tmp/ferropy/target/ferropy
+          key: ${{ steps.host.outputs.cache-primary-key }}
 
   corpus:
     name: Corpus acceptance report
@@ -187,16 +208,20 @@ jobs:
       - name: Install stable Rust
         run: rustup toolchain install stable --profile minimal
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ env.SAVE_CACHE }}
       # uv installs the corpus's dependencies, and the Python release they
       # need, for the fallback builds.
       - uses: astral-sh/setup-uv@v10.4.2
       # The fallback builds keep the CPython they download, and the host
       # built on it, in ferropy's cache directory.
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
+        id: cpython
         with:
           path: ~/.cache/ferropy/python
           key: ferropy-python-${{ runner.os }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution.rs', 'crates/ferropy/src/build/fallback/distribution/**') }}
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
+        id: host
         with:
           path: |
             ~/.cache/ferropy/target/ferropy/host-*
@@ -204,6 +229,18 @@ jobs:
           key: ferropy-host-${{ runner.os }}-${{ hashFiles('crates/ferropy/host/**', 'crates/ferropy/src/build/**', 'Cargo.lock') }}
       - name: Check and build every corpus program
         run: cargo xtask corpus --out corpus-report
+      - uses: actions/cache/save@v6
+        if: env.SAVE_CACHE == 'true' && steps.cpython.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cache/ferropy/python
+          key: ${{ steps.cpython.outputs.cache-primary-key }}
+      - uses: actions/cache/save@v6
+        if: env.SAVE_CACHE == 'true' && steps.host.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cache/ferropy/target/ferropy/host-*
+            ~/.cache/ferropy/target/ferropy/hosts
+          key: ${{ steps.host.outputs.cache-primary-key }}
       - name: Show the report in the run summary
         run: cat corpus-report/report.md >> "$GITHUB_STEP_SUMMARY"
 
