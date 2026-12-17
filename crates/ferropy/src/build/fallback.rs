@@ -69,16 +69,19 @@ fn host(python: &Python, metadata: &Value, target: &Path) -> Result<Vec<u8>> {
     let hosts = parent.join("hosts");
     fs::create_dir_all(&hosts).with_context(|| format!("cannot create {}", hosts.display()))?;
     let crate_dir = embedded::HOST.install(&parent)?;
-    let config = python.dir.join("pyo3-config.txt");
-    // Cargo reruns PyO3's build scripts, and relinks CPython, whenever the
-    // file changes.
-    package::write_if_changed(&config, &pyo3_config(metadata)?)?;
     let host_target = hosts.join(&python.name);
     let lock = hosts.join(format!("{}.lock", python.name));
     let lock = File::create(&lock)
         .and_then(|file| file.lock().map(|()| file))
         .with_context(|| format!("cannot lock {}", lock.display()))?;
     refresh(&crate_dir, &host_target)?;
+    // Cargo reruns PyO3's build scripts, and relinks CPython, whenever the
+    // file changes. It lives with the host's build rather than in the
+    // unpacked CPython, so unpacking the archive again rebuilds nothing.
+    fs::create_dir_all(&host_target)
+        .with_context(|| format!("cannot create {}", host_target.display()))?;
+    let config = host_target.join("pyo3-config.txt");
+    package::write_if_changed(&config, &pyo3_config(metadata)?)?;
     let mut variables = vec![
         ("PYO3_CONFIG_FILE", config.as_os_str()),
         ("FERROPY_PYTHON_DIST", python.dir.as_os_str()),
