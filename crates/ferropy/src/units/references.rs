@@ -110,7 +110,7 @@ impl Collector<'_, '_> {
         let object = bindings::written(self.program, self.module, &call.arguments.args[0]);
         for (name, target, star) in self.owners.module(module) {
             let spelling = match name {
-                Some(name) => format!("{object}.{name}"),
+                Some(name) => bindings::attribute(&object, &name),
                 None => bindings::spelling(self.program, self.module, call),
             };
             let star = star.map(str::to_owned);

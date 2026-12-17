@@ -685,3 +685,37 @@ fn star_imports_take_only_listed_names_from_external_stars() {
         ]
     );
 }
+
+#[test]
+fn notes_escape_attribute_names() {
+    let files = [
+        (
+            "input.py",
+            indoc! {r"
+                import util
+
+
+                def first() -> None:
+                    setattr(util, 'a\nb', 1)
+                    print(1)
+
+
+                def second() -> None:
+                    setattr(util, 'a\nb', 2)
+
+
+                def computed(key: str) -> None:
+                    setattr(util, key, 2)
+            "},
+        ),
+        ("util.py", ""),
+    ];
+    assert_eq!(
+        notes(&files, &[("input.py", "print(1)", 8)]),
+        [
+            r"input.py:4:5: `first` needs the interpreter: the emitter failed on a statement in it",
+            r"input.py:9:5: `second` needs the interpreter: it binds `util.a\nb`, which code in the interpreter also binds",
+            r"input.py:13:5: `computed` needs the interpreter: it binds `util.a\nb`, which code in the interpreter also binds",
+        ]
+    );
+}
