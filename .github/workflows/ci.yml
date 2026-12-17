@@ -160,6 +160,7 @@ jobs:
   corpus:
     name: Corpus acceptance report
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
         with:
@@ -170,6 +171,18 @@ jobs:
       # uv installs the corpus's dependencies, and the Python release they
       # need, for the fallback builds.
       - uses: astral-sh/setup-uv@v10.4.2
+      # The fallback builds keep the CPython they download, and the host
+      # built on it, in ferropy's cache directory.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/ferropy/python
+          key: ferropy-python-${{ runner.os }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution.rs', 'crates/ferropy/src/build/fallback/distribution/**') }}
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/ferropy/target/ferropy/host-*
+            ~/.cache/ferropy/target/ferropy/hosts
+          key: ferropy-host-${{ runner.os }}-${{ hashFiles('crates/ferropy/host/**', 'crates/ferropy/src/build/**', 'Cargo.lock') }}
       - name: Check and build every corpus program
         run: cargo xtask corpus --out corpus-report
       - name: Show the report in the run summary
