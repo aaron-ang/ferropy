@@ -5,16 +5,11 @@ mod support;
 
 use std::{
     env,
-    ffi::OsString,
     fmt::Write as _,
-    fs,
-    io::{ErrorKind, Read},
-    mem,
+    fs, mem,
     path::{Path, PathBuf},
-    process::{Child, Command, Output, Stdio},
-    sync::{Arc, Mutex},
-    thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    process::{Command, Output},
+    time::Duration,
 };
 
 use indoc::indoc;
@@ -302,20 +297,11 @@ fn try_build(dir: &Path, files: &Files, python: &str) -> Result<PathBuf, String>
         "{error}"
     );
     let stem = Path::new(files[0].0).file_stem().unwrap().to_str().unwrap();
-    Ok(dir.join(format!("{stem}{}", env::consts::EXE_SUFFIX)))
-}
-
-// CI names the interpreter for `FERROPY_TEST_PYTHON`'s release, since
-// setup-python installs no `pythonX.Y` command on Windows.
-fn interpreter(python: &str) -> OsString {
-    match env::var_os("FERROPY_TEST_CPYTHON") {
-        Some(path) if env::var("FERROPY_TEST_PYTHON").is_ok_and(|test| test == python) => path,
-        _ => format!("python{python}").into(),
-    }
+    Ok(dir.join(support::exe(stem)))
 }
 
 fn cpython(python: &str, dir: &Path, script: &str, args: &[&str]) -> Output {
-    run(Command::new(interpreter(python))
+    run(support::cpython(python)
         .current_dir(dir)
         .arg(script)
         .args(args))
@@ -326,62 +312,8 @@ fn cpython(python: &str, dir: &Path, script: &str, args: &[&str]) -> Output {
 fn run(command: &mut Command) -> Output {
     // Far above the seconds a run takes, so only a hang reaches it.
     const DEADLINE: Duration = Duration::from_mins(2);
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap_or_else(|error| panic!("cannot run {command:?}: {error}"));
-    let stdout = drain(child.stdout.take().unwrap());
-    let stderr = drain(child.stderr.take().unwrap());
-    let start = Instant::now();
-    let expired = |child: &mut Child| {
-        if start.elapsed() > DEADLINE {
-            child.kill().ok();
-            child.wait().ok();
-            panic!(
-                "{command:?} ran past {DEADLINE:?}:\n{}",
-                String::from_utf8_lossy(&stderr.0.lock().unwrap())
-            );
-        }
-        thread::sleep(Duration::from_millis(10));
-    };
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        expired(&mut child);
-    };
-    // Workers that outlive the process keep its pipes open.
-    while !(stdout.1.is_finished() && stderr.1.is_finished()) {
-        expired(&mut child);
-    }
-    let take =
-        |pipe: (Arc<Mutex<Vec<u8>>>, JoinHandle<()>)| mem::take(&mut *pipe.0.lock().unwrap());
-    Output {
-        status,
-        stdout: take(stdout),
-        stderr: take(stderr),
-    }
-}
-
-fn drain(mut pipe: impl Read + Send + 'static) -> (Arc<Mutex<Vec<u8>>>, JoinHandle<()>) {
-    let bytes = Arc::new(Mutex::new(Vec::new()));
-    let shared = Arc::clone(&bytes);
-    // Each chunk is stored as it arrives, so a run past the deadline still
-    // shows its stderr.
-    let reader = thread::spawn(move || {
-        let mut chunk = [0; 4096];
-        loop {
-            match pipe.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(count) => shared.lock().unwrap().extend_from_slice(&chunk[..count]),
-                Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                Err(error) => panic!("cannot read the output: {error}"),
-            }
-        }
-    });
-    (bytes, reader)
+    support::run_within(command, DEADLINE)
+        .unwrap_or_else(|stderr| panic!("{command:?} ran past {DEADLINE:?}:\n{stderr}"))
 }
 
 // Remove and return the last line of stdout.
@@ -404,19 +336,10 @@ fn last_line(output: &mut Output) -> String {
 // Compare stdout, the exit status and the final stderr line.
 fn assert_same(python: &str, native: &Output, expected: &Output) {
     assert_eq!(
-        String::from_utf8_lossy(&native.stdout),
-        String::from_utf8_lossy(&expected.stdout),
+        support::Outcome::of(native),
+        support::Outcome::of(expected),
         "{python}"
     );
-    assert_eq!(native.status.code(), expected.status.code(), "{python}");
-    let last = |output: &Output| {
-        String::from_utf8_lossy(&output.stderr)
-            .lines()
-            .last()
-            .unwrap_or_default()
-            .to_owned()
-    };
-    assert_eq!(last(native), last(expected), "{python}");
 }
 
 // One test of each check per release, `<check>::python_3_XX`, which runs
@@ -542,7 +465,7 @@ fn processes_like_cpython(python: &str) {
     for env in [&[], FLAGS] {
         for method in START_METHODS {
             let mut native = run(Command::new(&binary).arg(method).envs(env.iter().copied()));
-            let mut expected = run(Command::new(interpreter(python))
+            let mut expected = run(support::cpython(python)
                 .current_dir(&dir)
                 .args([PROCESSES[0].0, method])
                 .envs(env.iter().copied()));
@@ -616,9 +539,7 @@ fn runs_worker_commands_like_python_c(python: &str) {
         .arg("-s")
         .args(args)
         .env("FERROPY_WORKER", &binary));
-    let mut expected = run(Command::new(interpreter(python))
-        .current_dir(&dir)
-        .args(args));
+    let mut expected = run(support::cpython(python).current_dir(&dir).args(args));
     assert_eq!(last_line(&mut native), "no_user_site 1", "{python}");
     assert_eq!(last_line(&mut expected), "no_user_site 0", "{python}");
     assert!(String::from_utf8_lossy(&native.stdout).starts_with("'' "));
@@ -741,7 +662,7 @@ fn bundles_installed_packages(python: &str) {
     // replaces, so it runs a copy of the distributions without them.
     let oracle = dir.join("oracle");
     copy(&fixture(), &oracle);
-    let expected = run(Command::new(interpreter(python))
+    let expected = run(support::cpython(python)
         .current_dir(&dir)
         .env("PYTHONPATH", &oracle)
         .arg(PACKAGE[0].0));
@@ -967,7 +888,7 @@ fn runs_from_another_directory(python: &str) {
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    let binary = format!("moved{}", env::consts::EXE_SUFFIX);
+    let binary = support::exe("moved");
     // Static builds ship one file. Windows adds libpython, the C runtime and
     // the extension modules' directory.
     let mut names: Vec<String> = fs::read_dir(&out)

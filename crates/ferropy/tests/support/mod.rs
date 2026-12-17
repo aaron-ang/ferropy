@@ -1,5 +1,5 @@
 // Each test crate uses only some of these helpers.
-#![allow(dead_code)]
+#![allow(dead_code, unused_imports)]
 
 use std::{
     fs,
@@ -10,6 +10,12 @@ use std::{
 };
 
 use tempfile::TempDir;
+
+mod cpython;
+mod process;
+
+pub use cpython::cpython;
+pub use process::{Outcome, exe, run_within, stdout, text_mode};
 
 // The directory that holds every test program.
 pub fn root() -> &'static Path {

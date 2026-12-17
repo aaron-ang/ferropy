@@ -89,16 +89,6 @@ fn check_rejected(files: &Files, python: &str) -> Output {
     output
 }
 
-fn run(command: &mut Command) -> String {
-    let output = command.output().unwrap();
-    assert!(
-        output.status.success(),
-        "{command:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap()
-}
-
 // The `rustc` arguments that link the runtime, built once per test run.
 //
 // Differential tests compile generated code with `rustc` directly rather
@@ -131,7 +121,7 @@ fn runtime_args() -> &'static [String] {
         fs::create_dir_all(&target).unwrap();
         let lock = File::create(target.join("runtime.lock")).unwrap();
         lock.lock().unwrap();
-        for line in run(&mut cargo).lines() {
+        for line in support::stdout(&mut cargo).lines() {
             let message: Value = serde_json::from_str(line).unwrap();
             let Some(files) = message["filenames"].as_array() else {
                 continue;
@@ -199,13 +189,15 @@ fn compile(rust: &str) -> PathBuf {
     compiled
         .get_or_init(|| {
             let source = dir.path().join(format!("program{index}.rs"));
-            let output = dir.path().join(binary(&format!("program{index}")));
+            let output = dir.path().join(support::exe(&format!("program{index}")));
             fs::write(&source, rust).unwrap();
-            run(Command::new("rustc")
-                .args(runtime_args())
-                .arg(&source)
-                .arg("-o")
-                .arg(&output));
+            support::stdout(
+                Command::new("rustc")
+                    .args(runtime_args())
+                    .arg(&source)
+                    .arg("-o")
+                    .arg(&output),
+            );
             output
         })
         .clone()
@@ -326,37 +318,16 @@ fn execute_with(
     (rust, expected, native)
 }
 
-fn binary(name: &str) -> String {
-    format!("{name}{}", env::consts::EXE_SUFFIX)
-}
-
-// Expected output as CPython writes it in text mode, with the platform's line
-// ends.
-fn text_mode(expected: &str) -> String {
-    if cfg!(windows) {
-        expected.replace('\n', "\r\n")
-    } else {
-        expected.to_owned()
-    }
-}
-
 fn cpython(version: &str, script: &Path) -> Output {
     cpython_command(version, script)
         .output()
         .unwrap_or_else(|error| panic!("CPython {version} must be installed: {error}"))
 }
 
-// The command that runs `script` with CPython `version`. Windows has no
-// `pythonX.Y` commands, so its launcher picks the release. Native programs
+// The command that runs `script` with CPython `version`. Native programs
 // write UTF-8, which CPython on Windows writes only in its UTF-8 mode.
 fn cpython_command(version: &str, script: impl AsRef<OsStr>) -> Command {
-    let mut python = if cfg!(windows) {
-        let mut python = Command::new("py");
-        python.arg(format!("-{version}"));
-        python
-    } else {
-        Command::new(format!("python{version}"))
-    };
+    let mut python = support::cpython(version);
     python.env("PYTHONUTF8", "1").arg(script);
     python
 }
@@ -392,18 +363,11 @@ fn compare_program_error(files: &Files, class: &str) {
 fn compare_messages(source: &str) {
     for version in PYTHONS {
         let (_, python, native) = execute(source, version);
-        assert_eq!(native.stdout, python.stdout, "{source} on {version}");
         assert_eq!(
-            native.status.success(),
-            python.status.success(),
+            support::Outcome::of(&native),
+            support::Outcome::of(&python),
             "{source} on {version}"
         );
-        let [python, native] = [python, native].map(|output| {
-            let error = String::from_utf8(output.stderr).unwrap();
-            assert!(!error.contains("panicked"), "{error}");
-            error.lines().last().unwrap_or_default().to_owned()
-        });
-        assert_eq!(native, python, "{source} on {version}");
     }
 }
 
@@ -437,7 +401,7 @@ fn compare_outputs(snapshot: &str, files: &Files, outputs: &[(&str, &str)]) {
             );
             assert_eq!(
                 String::from_utf8(output.stdout).unwrap(),
-                text_mode(expected),
+                support::text_mode(expected),
                 "{files:?} on {version}"
             );
         }
@@ -3131,7 +3095,7 @@ fn build_and_run_commands() {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let error = String::from_utf8(output.stderr).unwrap();
     assert!(error.contains("ZeroDivisionError:"), "{error}");
-    let binary = dir.join(binary("app"));
+    let binary = dir.join(support::exe("app"));
     assert!(!binary.exists());
 
     // Only `run` takes program arguments.
@@ -3147,30 +3111,16 @@ fn build_and_run_commands() {
     let output = build.output().unwrap();
     assert!(output.status.success(), "{output:?}");
     let output = Command::new(binary).output().unwrap();
-    assert_eq!(
-        output.stdout,
-        text_mode(
-            "42
-"
-        )
-        .as_bytes()
-    );
+    assert_eq!(output.stdout, support::text_mode("42\n").as_bytes());
 
     // Like cp, an existing directory receives the binary under its name.
     fs::create_dir(dir.join("bin")).unwrap();
     let output = build.args(["-o", "bin"]).output().unwrap();
     assert!(output.status.success(), "{output:?}");
-    let output = Command::new(dir.join("bin").join(self::binary("app")))
+    let output = Command::new(dir.join("bin").join(support::exe("app")))
         .output()
         .unwrap();
-    assert_eq!(
-        output.stdout,
-        text_mode(
-            "42
-"
-        )
-        .as_bytes()
-    );
+    assert_eq!(output.stdout, support::text_mode("42\n").as_bytes());
 }
 
 // `-o` into a missing directory fails before writing anything there.
@@ -3221,7 +3171,7 @@ fn package_directory_builds_its_main_module() {
         );
     }
 
-    let binary = dir.join("bin").join(binary("app"));
+    let binary = dir.join("bin").join(support::exe("app"));
     for version in PYTHONS {
         let output = ferropy(&dir.join("bin"), "build")
             .args(["--python-version", version, "../app/"])
@@ -3233,7 +3183,7 @@ fn package_directory_builds_its_main_module() {
         assert!(python.status.success() && native.status.success());
         assert_eq!(
             native.stdout,
-            text_mode("42 __main__\n").as_bytes(),
+            support::text_mode("42 __main__\n").as_bytes(),
             "{version}"
         );
         assert_eq!(native.stdout, python.stdout, "{version}");

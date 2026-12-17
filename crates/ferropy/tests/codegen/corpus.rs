@@ -9,15 +9,14 @@
 
 use std::{
     fs,
-    io::Read,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::Output,
     sync::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use super::{PYTHONS, support};
@@ -114,11 +113,14 @@ fn compare(root: &Path, program: &Path) -> Vec<String> {
         let rust = fs::read_to_string(dir.join(".ferropy").join(stem).join("src/main.rs")).unwrap();
         // Compile before starting the clock, which only times the runs.
         let mut binary = super::native(&rust, version);
-        let python = run(super::cpython_command(version, dir.join(name)).current_dir(dir));
-        let native = run(binary.current_dir(dir));
+        let python = support::run_within(
+            super::cpython_command(version, dir.join(name)).current_dir(dir),
+            TIME_LIMIT,
+        );
+        let native = support::run_within(binary.current_dir(dir), TIME_LIMIT);
         let slow = match (&python, &native) {
-            (None, _) => Some("CPython"),
-            (_, None) => Some("ferropy"),
+            (Err(_), _) => Some("CPython"),
+            (_, Err(_)) => Some("ferropy"),
             _ => None,
         };
         if let Some(slow) = slow {
@@ -174,44 +176,4 @@ fn difference(python: &Output, native: &Output) -> Option<String> {
     } else {
         None
     }
-}
-
-// Run `command` with empty standard input, or return `None` if it runs for
-// longer than `TIME_LIMIT`.
-fn run(command: &mut Command) -> Option<Output> {
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap_or_else(|error| panic!("cannot run {command:?}: {error}"));
-    // Drain both pipes while the program runs, so it never blocks on a
-    // full one.
-    let drain = |pipe: Option<Box<dyn Read + Send>>| {
-        let mut pipe = pipe.unwrap();
-        thread::spawn(move || {
-            let mut bytes = Vec::new();
-            pipe.read_to_end(&mut bytes).unwrap();
-            bytes
-        })
-    };
-    let stdout = drain(child.stdout.take().map(|pipe| Box::new(pipe) as _));
-    let stderr = drain(child.stderr.take().map(|pipe| Box::new(pipe) as _));
-    let deadline = Instant::now() + TIME_LIMIT;
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            child.kill().ok();
-            child.wait().ok();
-            return None;
-        }
-        thread::sleep(Duration::from_millis(5));
-    };
-    Some(Output {
-        status,
-        stdout: stdout.join().unwrap(),
-        stderr: stderr.join().unwrap(),
-    })
 }
