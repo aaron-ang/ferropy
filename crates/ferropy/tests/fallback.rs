@@ -240,7 +240,8 @@ fn assert_same(python: &str, native: &Output, expected: &Output) {
     assert_eq!(
         support::Outcome::of(native),
         support::Outcome::of(expected),
-        "{python}"
+        "{python}: {}",
+        String::from_utf8_lossy(&native.stderr)
     );
 }
 
