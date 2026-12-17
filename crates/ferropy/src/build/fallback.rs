@@ -16,6 +16,7 @@ pub(super) use self::{bundle::MISSING, libraries::copy_all};
 use std::{
     ffi::OsStr,
     fs::{self, File},
+    io::Write as _,
     path::{Path, PathBuf},
     str,
     time::SystemTime,
@@ -43,12 +44,12 @@ pub(super) fn build(sources: &Sources, target: &Path, output: &Path) -> Result<V
     libraries::place(&libraries, output.parent().unwrap_or(Path::new("")))?;
     binary.extend_from_slice(&bundle::archive(sources, &python.dir)?);
     super::replace::file(output, |temporary| {
-        fs::write(temporary, &binary)?;
+        temporary.write_all(&binary)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
 
-            fs::set_permissions(temporary, fs::Permissions::from_mode(0o755))?;
+            temporary.set_permissions(fs::Permissions::from_mode(0o755))?;
         }
         Ok(())
     })

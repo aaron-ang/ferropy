@@ -1,6 +1,6 @@
 //! Write a program's Cargo package: its manifest and generated source.
 
-use std::{fs, path::Path, process};
+use std::{fs, io::Write as _, path::Path};
 
 use anyhow::{Context, Result};
 use syn::Ident;
@@ -124,12 +124,8 @@ pub(super) fn write_if_changed(path: &Path, contents: &str) -> Result<()> {
     if fs::read_to_string(path).is_ok_and(|current| current == contents) {
         return Ok(());
     }
-    let temporary = path.with_extension(format!("{}.tmp", process::id()));
-    let written = fs::write(&temporary, contents).and_then(|()| fs::rename(&temporary, path));
-    if written.is_err() {
-        fs::remove_file(&temporary).ok();
-    }
-    written.with_context(|| format!("cannot write {}", path.display()))
+    super::replace::file(path, |temporary| temporary.write_all(contents.as_bytes()))
+        .with_context(|| format!("cannot write {}", path.display()))
 }
 
 #[cfg(test)]
