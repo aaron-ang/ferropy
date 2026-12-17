@@ -10,6 +10,8 @@
 //! code.
 
 mod boxing;
+#[cfg(Py_3_12)]
+mod capi;
 pub mod errors;
 mod float;
 mod globals;
