@@ -1,0 +1,28 @@
+# The libraries that manylinux wheels may link without vendoring them: the
+# union of every policy's `lib_whitelist` in auditwheel's
+# src/auditwheel/policy/manylinux-policy.json at pypa/auditwheel@9043912e05ba269debdeb1a4c8050af997ba2395.
+# auditwheel is MIT-licensed; see auditwheel-LICENSE.
+libGL.so.1
+libICE.so.6
+libSM.so.6
+libX11.so.6
+libXext.so.6
+libXrender.so.1
+libanl.so.1
+libatomic.so.1
+libc.so.6
+libdl.so.2
+libexpat.so.1
+libgcc_s.so.1
+libglib-2.0.so.0
+libgobject-2.0.so.0
+libgthread-2.0.so.0
+libm.so.6
+libmvec.so.1
+libnsl.so.1
+libpthread.so.0
+libresolv.so.2
+librt.so.1
+libstdc++.so.6
+libutil.so.1
+libz.so.1

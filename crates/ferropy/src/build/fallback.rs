@@ -100,10 +100,13 @@ pub(super) fn target(version: PythonVersion) -> Result<Target> {
     }
     let (suffixes, free_threaded): (Vec<String>, bool) = serde_json::from_slice(&output.stdout)
         .with_context(|| format!("cannot read what {} reports", executable.display()))?;
-    Ok(Target {
+    Target::new(
+        version,
+        &executable,
+        &libraries::beside(&python.dir, &metadata)?,
         suffixes,
         free_threaded,
-    })
+    )
 }
 
 // Return the host for `python`. Each CPython build has its own target

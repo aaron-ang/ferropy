@@ -56,6 +56,25 @@ pub(super) fn list(python: &Path, metadata: &Value) -> Result<Vec<Library>> {
     Ok(libraries)
 }
 
+/// Return the libraries beside the binary that extension modules can
+/// import from: those [`list`] returns, and the stable ABI's `python3.dll`,
+/// which forwards to libpython where the build has it. None for a static
+/// build.
+pub(super) fn beside(python: &Path, metadata: &Value) -> Result<Vec<PathBuf>> {
+    let Some(shared) = shared(python, metadata)? else {
+        return Ok(Vec::new());
+    };
+    let mut paths: Vec<_> = list(python, metadata)?
+        .into_iter()
+        .map(|library| library.source)
+        .collect();
+    let stable = shared.with_file_name("python3.dll");
+    if stable.is_file() {
+        paths.push(stable);
+    }
+    Ok(paths)
+}
+
 /// Return the extension modules of the `CPython` build in `python`, and the
 /// libraries they load, with their names in the archive: none for a static
 /// build.
