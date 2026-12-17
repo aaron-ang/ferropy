@@ -416,7 +416,7 @@ fn emit(
     // state, changes code emitted for other modules, so emit every module
     // again until none happens. Each pass widens a global up a finite
     // lattice, widens a parameter or return type once, or demotes one of
-    // finitely many constants.
+    // finitely many constants. A library can also request one wide copy per helper.
     let emitted = loop {
         shared.retry = false;
         let mut emitted = Vec::new();
@@ -510,7 +510,7 @@ fn emit_module(program: &Program, index: usize, shared: &mut Shared, base: u32) 
                 emitter.scope(|scope| scope.check_body(def))?;
             } else {
                 items.extend(emitter.scope(|scope| scope.function(def))?);
-                if library && library::exported(def.name.as_str()) {
+                if emitter.functions[def.name.as_str()].needs_wide {
                     items.extend(emitter.scope(|scope| scope.wide_function(def))?);
                 }
             }
@@ -669,6 +669,9 @@ struct Signature {
     params: Vec<RustType>,
     defaults: Vec<Option<Typed>>,
     returns: RustType,
+    // A library wrapper or another wide body can call this function with
+    // an argument outside the narrow signature.
+    needs_wide: bool,
 }
 
 impl Signature {
@@ -677,8 +680,12 @@ impl Signature {
     }
 
     // The function's path from module `from`.
-    fn path(&self, from: usize) -> TokenStream {
-        let id = self.id();
+    fn path(&self, from: usize, wide: bool) -> TokenStream {
+        let id = if wide {
+            functions::wide_id(self)
+        } else {
+            self.id()
+        };
         if from == self.module {
             quote!(#id)
         } else {
@@ -701,6 +708,7 @@ struct Emitter<'a, 'db> {
     // The function whose signature the scope's parameters follow, while
     // they can still widen.
     function: Option<String>,
+    wide_body: bool,
     locals: HashMap<String, Local>,
     widened: HashMap<String, RustType>,
     retry: bool,
@@ -746,6 +754,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             functions,
             returns: None,
             function: None,
+            wide_body: false,
             locals: HashMap::new(),
             widened: HashMap::new(),
             retry: false,

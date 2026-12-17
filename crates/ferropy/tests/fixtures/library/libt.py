@@ -1,6 +1,6 @@
 from typing import Final
 
-from state import attempts
+from state import attempts, select_value
 
 SCALE: Final = 3
 counts: dict[str, int] = {}
@@ -36,3 +36,17 @@ if __name__ == "__main__":
 
 def describe_pair(x: int, y: int | None) -> str:
     return f"{x!r} {y!r}"
+
+
+def _identity(n: int) -> int:
+    return select_value(1, n)
+
+
+def descend(n: int) -> int:
+    if n <= 1:
+        return _identity(n)
+    return descend(n - 1)
+
+
+def optional(n: int | None) -> int | None:
+    return n

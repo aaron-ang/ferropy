@@ -7,7 +7,7 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextSize};
 
-use super::{Emitter, Signature, Unsupported, imports, scope::Access, stmt};
+use super::{Emitter, Unsupported, imports, scope::Access, stmt};
 use crate::program::Binding;
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, F64, List, Tuple};
 use crate::{analysis, syntax};
@@ -736,10 +736,7 @@ impl Emitter<'_, '_> {
                     );
                     guard = Some(quote! { #guard #check; });
                 }
-                return Ok(imports::guarded(
-                    guard,
-                    self.invoke(call, &sig, &attr.attr)?,
-                ));
+                return Ok(imports::guarded(guard, self.invoke(call, sig, &attr.attr)?));
             }
             return self.method(attr, args, inferred);
         }
@@ -789,28 +786,7 @@ impl Emitter<'_, '_> {
                 false,
             ));
         }
-        Ok(imports::guarded(guard, self.invoke(call, &sig, &name.id)?))
-    }
-
-    // Call a first-party function, filling in defaults for missing arguments.
-    fn invoke(&mut self, call: &ExprCall, sig: &Signature, name: &str) -> Result<Typed> {
-        let args = call.arguments.args.as_ref();
-        let given = args.len();
-        if given > sig.params.len() || sig.defaults[given..].iter().any(Option::is_none) {
-            bail!("{}: invalid call to {name}", self.location(call.start()));
-        }
-        let mut values = Vec::new();
-        for (index, arg) in args.iter().enumerate() {
-            values.push(self.argument(sig, index, arg)?);
-        }
-        for (default, &ty) in sig.defaults[given..].iter().zip(&sig.params[given..]) {
-            let default = default
-                .clone()
-                .expect("every missing argument has a default");
-            values.push(convert(default, ty).expect("a default converts to its parameter's type"));
-        }
-        let id = sig.path(self.module);
-        Ok((quote!(#id(#(#values),*)?), sig.returns))
+        Ok(imports::guarded(guard, self.invoke(call, sig, &name.id)?))
     }
 
     fn method(&mut self, attr: &ExprAttribute, args: &[Expr], inferred: RustType) -> Result<Typed> {

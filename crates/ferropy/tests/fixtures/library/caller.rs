@@ -39,6 +39,20 @@ fn main() {
         libt::describe_pair(int(4), Some(truth())).unwrap(),
         libt::describe_pair(truth(), Some(int(5))).unwrap()
     );
+    rt::println!(
+        "{} {} {}",
+        libt::descend(int(4)).unwrap().to_str().unwrap(),
+        libt::descend(truth()).unwrap().to_str().unwrap(),
+        libt::descend(rt::PyNumber::from(false))
+            .unwrap()
+            .to_str()
+            .unwrap()
+    );
+    for value in [None, Some(int(2)), Some(truth())] {
+        let value = libt::optional(value).unwrap();
+        let text = value.map_or_else(|| "None".to_owned(), |n| n.to_str().unwrap());
+        rt::println!("{text}");
+    }
     // Module state belongs to the thread that called first.
     let error = std::thread::spawn(|| libt::tally("y".into()).map(drop))
         .join()

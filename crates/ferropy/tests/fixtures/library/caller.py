@@ -14,3 +14,6 @@ print(
     libt.describe_pair(4, True),
     libt.describe_pair(True, 5),
 )
+print(libt.descend(4), libt.descend(True), libt.descend(False))
+for value in (None, 2, True):
+    print(libt.optional(value))

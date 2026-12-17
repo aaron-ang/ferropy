@@ -3,11 +3,15 @@
 use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, Stmt, StmtFunctionDef};
+use ruff_python_ast::{Expr, ExprCall, Stmt, StmtFunctionDef};
 use ruff_text_size::Ranged;
 use ty_python_semantic::{HasType, types::Type};
 
-use super::{Crate, Emitter, Signature, expr};
+use super::{
+    Crate, Emitter, Signature,
+    expr::{self, Typed},
+    library,
+};
 use crate::analysis::{self, flow};
 use crate::rust_type::RustType;
 use crate::syntax;
@@ -97,6 +101,9 @@ impl Emitter<'_, '_> {
             params,
             defaults,
             returns: self.ty(annotation)?,
+            needs_wide: self.shared.kind == Crate::Library
+                && self.module == 0
+                && library::exported(def.name.as_str()),
         };
         self.functions.insert(def.name.to_string(), signature);
         Ok(())
@@ -154,7 +161,10 @@ impl Emitter<'_, '_> {
         if params == sig.params {
             return Ok(TokenStream::new());
         }
-        self.emit_function(def, &wide_id(&sig), &params, boundary(sig.returns))
+        self.wide_body = true;
+        let item = self.emit_function(def, &wide_id(&sig), &params, boundary(sig.returns));
+        self.wide_body = false;
+        item
     }
 
     fn emit_function(
@@ -235,25 +245,65 @@ impl Emitter<'_, '_> {
         Some(wide)
     }
 
-    // Convert argument `index` of a call to `sig`, which ty proves fits its
-    // annotation. A narrowed parameter widens unless the argument is exact.
-    pub(super) fn argument(
+    // Call a first-party function, filling in defaults for missing arguments.
+    pub(super) fn invoke(
         &mut self,
-        sig: &Signature,
-        index: usize,
-        arg: &Expr,
-    ) -> Result<TokenStream> {
-        if analysis::unreachable(&self.model, arg.range()) {
-            return Ok(quote!(unreachable!()));
+        call: &ExprCall,
+        mut sig: Signature,
+        name: &str,
+    ) -> Result<Typed> {
+        let args = call.arguments.args.as_ref();
+        let given = args.len();
+        if given > sig.params.len() || sig.defaults[given..].iter().any(Option::is_none) {
+            bail!("{}: invalid call to {name}", self.location(call.start()));
         }
-        let value = self.expr(arg)?;
-        let mut ty = sig.params[index];
-        let wide = boundary(ty);
-        if wide != ty && ty.join(value.1) != ty {
-            self.update_signature(sig.module, &sig.name, |sig| sig.params[index] = wide);
-            ty = wide;
+        // Choose a copy before converting any argument. A later argument
+        // can require the wide copy, which takes every parameter wide.
+        let mut arguments = Vec::with_capacity(given);
+        let mut wide = false;
+        for (index, arg) in args.iter().enumerate() {
+            let ty = sig.params[index];
+            if analysis::unreachable(&self.model, arg.range()) {
+                arguments.push((quote!(unreachable!()), ty));
+                continue;
+            }
+            let value = self.expr(arg)?;
+            let target = boundary(ty);
+            if target != ty && ty.join(value.1) != ty {
+                if self.wide_body {
+                    wide = true;
+                } else {
+                    self.update_signature(sig.module, &sig.name, |sig| sig.params[index] = target);
+                    sig.params[index] = target;
+                }
+            }
+            arguments.push(value);
         }
-        self.converted(value, ty, arg.start())
+        if wide {
+            // Wide library calls must not change the exact signature, even
+            // for recursive calls or helpers emitted earlier in another module.
+            if !sig.needs_wide {
+                self.update_signature(sig.module, &sig.name, |sig| sig.needs_wide = true);
+            }
+            for ty in &mut sig.params {
+                *ty = boundary(*ty);
+            }
+            sig.returns = boundary(sig.returns);
+        }
+        let mut values = Vec::with_capacity(sig.params.len());
+        for ((arg, value), &ty) in args.iter().zip(arguments).zip(&sig.params) {
+            values.push(self.converted(value, ty, arg.start())?);
+        }
+        for (default, &ty) in sig.defaults[given..].iter().zip(&sig.params[given..]) {
+            let default = default
+                .clone()
+                .expect("every missing argument has a default");
+            values.push(
+                expr::convert(default, ty).expect("a default converts to its parameter's type"),
+            );
+        }
+        let id = sig.path(self.module, wide);
+        Ok((quote!(#id(#(#values),*)?), sig.returns))
     }
 
     // Keep local calls and calls from other modules on the same signature.
