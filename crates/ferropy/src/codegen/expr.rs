@@ -758,7 +758,7 @@ impl Emitter<'_, '_> {
             found
         } else {
             let Some(sig) = self.functions.get(name.id.as_str()).cloned() else {
-                if self.module_level(name)
+                if analysis::module_level(&self.model, name)
                     && let Binding::Function(..) = self.program.binding(self.module, &name.id)
                 {
                     bail!("{}: undeclared function", self.location(call.start()));
@@ -774,7 +774,7 @@ impl Emitter<'_, '_> {
             let guard = if self.program.modules[self.module].cyclic {
                 self.guard(name)?
             } else {
-                if self.returns.is_some() && self.module_level(name) {
+                if self.returns.is_some() && analysis::module_level(&self.model, name) {
                     self.check_builtin_fallback(name)?;
                 }
                 None
