@@ -10,7 +10,12 @@ use std::{
 use anyhow::Result;
 
 use super::{
-    Program, RELEASES, check::Verdict, fallback::Build, manifest::Manifest, profile::Module,
+    Program, RELEASES,
+    check::Verdict,
+    compare::{Behavior, Mismatch},
+    fallback::Build,
+    manifest::Manifest,
+    profile::Module,
 };
 
 /// Rows each table shows.
@@ -38,6 +43,16 @@ pub(super) struct Report {
     /// Each construct with the fallback builds it stops first.
     build_rejections: Vec<((String, String), usize)>,
     build_failures: BTreeMap<String, String>,
+    /// Built programs that behave as under `CPython`.
+    identical: usize,
+    /// Built programs `CPython` does not repeat.
+    nondeterministic: usize,
+    /// Built programs that time out both as binaries and under `CPython`.
+    timed_out: usize,
+    /// Each way built programs differ from `CPython`, with the programs.
+    mismatches: Vec<(Mismatch, usize)>,
+    /// Each built program that differs from `CPython`, with how.
+    differing: BTreeMap<String, Mismatch>,
 }
 
 impl Report {
@@ -63,9 +78,23 @@ impl Report {
         let mut built = 0;
         let mut build_rejections = HashMap::<(String, String), usize>::new();
         let mut build_failures = BTreeMap::new();
+        let (mut identical, mut nondeterministic, mut timed_out) = (0, 0, 0);
+        let mut mismatches = HashMap::<Mismatch, usize>::new();
+        let mut differing = BTreeMap::new();
         for program in programs {
             match &program.build {
-                Build::Built => built += 1,
+                Build::Built(behavior) => {
+                    built += 1;
+                    match behavior {
+                        Behavior::Identical => identical += 1,
+                        Behavior::Nondeterministic => nondeterministic += 1,
+                        Behavior::TimedOut => timed_out += 1,
+                        Behavior::Mismatch(mismatch) => {
+                            *mismatches.entry(*mismatch).or_default() += 1;
+                            differing.insert(program.path.clone(), *mismatch);
+                        }
+                    }
+                }
                 Build::Rejected(rejection) => {
                     *build_rejections
                         .entry((rejection.code.clone(), rejection.construct.clone()))
@@ -110,14 +139,19 @@ impl Report {
             built,
             build_rejections: ranked(build_rejections),
             build_failures,
+            identical,
+            nondeterministic,
+            timed_out,
+            mismatches: ranked(mismatches),
+            differing,
         })
     }
 
-    /// One line with the acceptance and build rates.
+    /// One line with the acceptance, build and identity rates.
     pub(super) fn summary(&self) -> String {
         format!(
             "Accepted {} of {} programs ({}) for Python {}, {} ({}) for every supported \
-             release; built {} ({}) with --fallback",
+             release; built {} ({}) with --fallback, {} ({}) identical to CPython",
             self.accepted,
             self.programs,
             percent(self.accepted, self.programs),
@@ -126,6 +160,8 @@ impl Report {
             percent(self.everywhere, self.programs),
             self.built,
             percent(self.built, self.programs),
+            self.identical,
+            percent(self.identical, self.programs),
         )
     }
 
@@ -165,32 +201,7 @@ impl Report {
                 vec![construct.clone(), format!("`{code}`"), programs.to_string()]
             }),
         );
-        let _ = write!(
-            md,
-            "\n## Fallback builds\n\n\
-             `ferropy build --fallback` built the programs in a virtual environment with the \
-             corpus's dependencies.\n\n\
-             | Python | Built | Rejected | Failed | Build rate |\n\
-             | --- | ---: | ---: | ---: | ---: |\n\
-             | {} | {} | {} | {} | {} |\n",
-            self.python,
-            self.built,
-            self.programs - self.built - self.build_failures.len(),
-            self.build_failures.len(),
-            percent(self.built, self.programs),
-        );
-        table(
-            &mut md,
-            "Build rejections",
-            "Constructs ranked by the fallback builds they stop, counting each build's first \
-             error.",
-            &["Construct", "Code", "Programs"],
-            self.build_rejections
-                .iter()
-                .map(|((code, construct), programs)| {
-                    vec![construct.clone(), format!("`{code}`"), programs.to_string()]
-                }),
-        );
+        self.fallback(&mut md);
         table(
             &mut md,
             "Imports",
@@ -219,15 +230,74 @@ impl Report {
                 format!("`{path}`: {first}")
             }),
         );
+        md
+    }
+
+    fn fallback(&self, md: &mut String) {
+        let _ = write!(
+            md,
+            "\n## Fallback builds\n\n\
+             `ferropy build --fallback` built the programs in a virtual environment with the \
+             corpus's dependencies. Each binary then ran beside CPython, both with empty \
+             standard input, and is identical if its exit code, stdout and stderr match, with \
+             paths normalized. A program CPython does not repeat on a second run is \
+             nondeterministic. A program the strict gate accepts builds natively, and if \
+             it raises, its stderr differs: it reports the exception without the traceback's \
+             stack. Rates are of all programs.\n\n\
+             | Python | Built | Rejected | Failed | Build rate |\n\
+             | --- | ---: | ---: | ---: | ---: |\n\
+             | {} | {} | {} | {} | {} |\n\n\
+             | Built | Identical | Nondeterministic | Both time out | Mismatched | Identical rate |\n\
+             | ---: | ---: | ---: | ---: | ---: | ---: |\n\
+             | {} | {} | {} | {} | {} | {} |\n",
+            self.python,
+            self.built,
+            self.programs - self.built - self.build_failures.len(),
+            self.build_failures.len(),
+            percent(self.built, self.programs),
+            self.built,
+            self.identical,
+            self.nondeterministic,
+            self.timed_out,
+            self.differing.len(),
+            percent(self.identical, self.programs),
+        );
+        table(
+            md,
+            "Build rejections",
+            "Constructs ranked by the fallback builds they stop, counting each build's first \
+             error.",
+            &["Construct", "Code", "Programs"],
+            self.build_rejections
+                .iter()
+                .map(|((code, construct), programs)| {
+                    vec![construct.clone(), format!("`{code}`"), programs.to_string()]
+                }),
+        );
+        table(
+            md,
+            "Mismatches",
+            "The first way built programs differ from CPython, ranked by the programs.",
+            &["Difference", "Programs"],
+            self.mismatches.iter().map(|(mismatch, programs)| {
+                vec![mismatch.label().to_owned(), programs.to_string()]
+            }),
+        );
         list(
-            &mut md,
+            md,
+            "Built programs that differ from CPython",
+            self.differing
+                .iter()
+                .map(|(path, mismatch)| format!("`{path}`: {}", mismatch.label())),
+        );
+        list(
+            md,
             "Programs the fallback build failed on",
             self.build_failures.iter().map(|(path, message)| {
                 let first = message.lines().next().unwrap_or_default();
                 format!("`{path}`: {first}")
             }),
         );
-        md
     }
 }
 

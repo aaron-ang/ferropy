@@ -1,13 +1,15 @@
-//! Check every program of the corpus with `ferropy check` and build it with
-//! `ferropy build --fallback`, then report the acceptance and build rates,
-//! the constructs that reject programs, what stops builds, and the modules
-//! programs import.
+//! Check every program of the corpus with `ferropy check`, build it with
+//! `ferropy build --fallback` and compare the binary with `CPython`, then
+//! report the acceptance, build and identity rates, the constructs that
+//! reject programs, what stops builds, how binaries differ from `CPython`, and
+//! the modules programs import.
 //!
 //! Package markers (`__init__.py`) and pytest files are not programs, so the
 //! report leaves them out; vendoring keeps the markers of vendored programs'
 //! directories.
 
 mod check;
+mod compare;
 mod fallback;
 mod fetch;
 mod manifest;

@@ -1,5 +1,6 @@
 //! Build each corpus program with `ferropy build --fallback`, in a virtual
-//! environment with the corpus's dependencies, and name what stops a build.
+//! environment with the corpus's dependencies, name what stops a build, and
+//! compare the binaries with `CPython`.
 
 use std::{
     fs, io,
@@ -9,7 +10,10 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 
-use super::check::{self, Rejection};
+use super::{
+    check::{self, Rejection},
+    compare::{self, Behavior},
+};
 
 /// The line ferropy prints between the strict gate's report and the
 /// fallback build's own errors.
@@ -18,6 +22,9 @@ const FALLBACK: &str = "warning: the strict gate rejected ";
 /// A virtual environment with every dependency the corpus declares.
 pub(super) struct Environment {
     dir: PathBuf,
+    pub(super) python: PathBuf,
+    /// The standard library and `site-packages` directories.
+    pub(super) libraries: Vec<PathBuf>,
 }
 
 impl Environment {
@@ -50,8 +57,33 @@ impl Environment {
                 .args(["--requirements", "pyproject.toml"])
                 .args(groups.iter().flat_map(|group| ["--group", group])),
         )?;
+        // The layout on Unix. The report does not run on Windows, which
+        // would not run binaries named like the programs either.
+        let python = dir.join("bin/python");
+        let output = Command::new(&python)
+            .args([
+                "-c",
+                "import sysconfig\n\
+                 for name in 'stdlib', 'purelib', 'platlib': print(sysconfig.get_path(name))",
+            ])
+            .output()
+            .with_context(|| format!("cannot run {}", python.display()))?;
+        if !output.status.success() {
+            bail!(
+                "{} cannot name its libraries: {}",
+                python.display(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        let mut libraries: Vec<PathBuf> = String::from_utf8(output.stdout)?
+            .lines()
+            .map(PathBuf::from)
+            .collect();
+        libraries.dedup();
         Ok(Self {
             dir: dir.to_owned(),
+            python,
+            libraries,
         })
     }
 }
@@ -72,7 +104,8 @@ fn uv(checkout: &Path, command: &mut Command) -> Result<()> {
 
 /// What `ferropy build --fallback` made of a program.
 pub(super) enum Build {
-    Built,
+    /// How the binary behaves compared with `CPython`.
+    Built(Behavior),
     /// The first error that stopped the build.
     Rejected(Rejection),
     /// ferropy failed without a report, such as on an internal error.
@@ -80,9 +113,11 @@ pub(super) enum Build {
 }
 
 /// Build the program at `path` in `checkout` for the Python release
-/// `python`. The binary goes in the build directory, `.ferropy/<name>`,
-/// which is removed afterwards: a fallback binary holds the standard
-/// library, and the corpus's would not fit on a CI runner.
+/// `python` and compare the binary with `CPython`. The binary goes in the
+/// build directory, `.ferropy/<name>`, which is removed afterwards: a
+/// fallback binary holds the standard library, and the corpus's would not
+/// fit on a CI runner. It keeps the program's file name, so both report the
+/// same name for themselves.
 pub(super) fn build(
     ferropy: &Path,
     checkout: &Path,
@@ -97,6 +132,7 @@ pub(super) fn build(
         bail!("{path} is not a file path");
     };
     let package = checkout.join(dir).join(".ferropy").join(stem);
+    let binary = package.join(name);
     let output = Command::new(ferropy)
         .current_dir(checkout)
         .env("VIRTUAL_ENV", &environment.dir)
@@ -108,25 +144,25 @@ pub(super) fn build(
             python,
             "-o",
         ])
-        .arg(package.join(name))
+        .arg(&binary)
         .arg(path)
         .output()
         .with_context(|| format!("cannot run {}", ferropy.display()))?;
     let build = if output.status.success() {
-        Build::Built
+        compare::compare(&binary, checkout, path, environment).map(Build::Built)
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let errors = errors(&stderr);
         match errors.lines().find_map(check::parse) {
-            Some(rejection) if output.status.code() == Some(1) => Build::Rejected(rejection),
-            _ => Build::Failed(errors.trim().to_owned()),
+            Some(rejection) if output.status.code() == Some(1) => Ok(Build::Rejected(rejection)),
+            _ => Ok(Build::Failed(errors.trim().to_owned())),
         }
     };
     match fs::remove_dir_all(&package) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => {
             Err(error).with_context(|| format!("cannot remove {}", package.display()))
         }
-        _ => Ok(build),
+        _ => build,
     }
 }
 
