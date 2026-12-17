@@ -719,3 +719,29 @@ fn notes_escape_attribute_names() {
         ]
     );
 }
+
+#[test]
+fn unreachable_imports_depend_on_nothing() {
+    let files = [
+        (
+            "input.py",
+            indoc! {"
+                def load() -> None:
+                    return
+                    from util import X
+
+
+                def read() -> None:
+                    from util import X
+            "},
+        ),
+        ("util.py", "X = 1\nprint(1)\n"),
+    ];
+    assert_eq!(
+        notes(&files, &[("util.py", "print(1)", 8)]),
+        [
+            "input.py:6:5: `read` needs the interpreter: it reads `X`, which code in the interpreter binds",
+            "util.py:2:1: the top level of `util` needs the interpreter: the emitter failed on a statement in it",
+        ]
+    );
+}
