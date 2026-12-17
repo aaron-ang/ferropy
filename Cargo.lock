@@ -575,6 +575,7 @@ dependencies = [
  "salsa-macros",
  "serde_json",
  "sha2",
+ "shlex",
  "syn 3.0.10",
  "tar",
  "tempfile",
