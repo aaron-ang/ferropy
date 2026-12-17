@@ -92,23 +92,49 @@ fn host(python: &Python, metadata: &Value, target: &Path) -> Result<Vec<u8>> {
     }
     let host = cargo::build(&crate_dir, &host_target, Profile::Release, &variables)?
         .context("Cargo did not report the host's executable")?;
+    record(&crate_dir, &host_target, &host)?;
     let binary = fs::read(&host).with_context(|| format!("cannot read {}", host.display()))?;
     drop(lock);
     Ok(binary)
 }
 
 // Cargo rebuilds when sources are newer than its last build, so a host copy
-// installed before another copy was built looks up to date. Touch a copy's
-// sources whenever the target directory last built another one.
+// installed before another copy was built looks up to date. The marker
+// names the copy that built the executable last and the executable it
+// left, so a copy's sources are touched whenever another copy, or a
+// ferropy that wrote no such marker, built the executable since.
+const MARKER: &str = "ferropy-host-sources";
+
 fn refresh(crate_dir: &Path, target: &Path) -> Result<()> {
-    let built = target.join("ferropy-host-sources");
-    let name = crate_dir.to_string_lossy();
-    if fs::read_to_string(&built).is_ok_and(|last| last == name) {
+    let last = fs::read_to_string(target.join(MARKER)).unwrap_or_default();
+    let executable = last.lines().nth(1).map(Path::new);
+    if executable.and_then(|executable| stamp(crate_dir, executable)) == Some(last) {
         return Ok(());
     }
-    touch(crate_dir)?;
-    fs::create_dir_all(target).with_context(|| format!("cannot create {}", target.display()))?;
-    fs::write(&built, name.as_bytes()).with_context(|| format!("cannot write {}", built.display()))
+    touch(crate_dir)
+}
+
+fn record(crate_dir: &Path, target: &Path, executable: &Path) -> Result<()> {
+    let marker = target.join(MARKER);
+    let stamp = stamp(crate_dir, executable)
+        .with_context(|| format!("cannot read {}", executable.display()))?;
+    fs::write(&marker, stamp).with_context(|| format!("cannot write {}", marker.display()))
+}
+
+fn stamp(crate_dir: &Path, executable: &Path) -> Option<String> {
+    let metadata = fs::metadata(executable).ok()?;
+    let modified = metadata
+        .modified()
+        .ok()?
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some(format!(
+        "{}\n{}\n{modified}\n{}\n",
+        crate_dir.display(),
+        executable.display(),
+        metadata.len()
+    ))
 }
 
 fn touch(dir: &Path) -> Result<()> {
@@ -202,8 +228,6 @@ mod tests {
         time::{Duration, SystemTime},
     };
 
-    use super::refresh;
-
     fn modified(path: &Path) -> SystemTime {
         fs::metadata(path).unwrap().modified().unwrap()
     }
@@ -217,13 +241,15 @@ mod tests {
             .unwrap();
     }
 
-    // A copy that the target directory built before another one comes out
-    // newer than the last build, so Cargo rebuilds it. A copy built last
-    // stays as it is, so Cargo reuses its build.
+    // A copy that the target directory built before another one, or whose
+    // executable something else rebuilt, comes out newer than the last build,
+    // so Cargo rebuilds it. A copy built last stays as it is, so Cargo reuses
+    // its build.
     #[test]
     fn refresh_dates_a_copy_after_the_last_build() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("target");
+        fs::create_dir_all(&target).unwrap();
         let copies = ["a", "b"].map(|name| {
             let copy = dir.path().join(name);
             fs::create_dir_all(copy.join("src")).unwrap();
@@ -233,17 +259,26 @@ mod tests {
         let [a, b] = &copies;
         let source = a.join("src/main.rs");
         let long_ago = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
-        let build = target.join("build");
+        let executable = target.join("host");
+        let build = |copy: &Path, contents: &str| {
+            super::refresh(copy, &target).unwrap();
+            fs::write(&executable, contents).unwrap();
+            super::record(copy, &target, &executable).unwrap();
+        };
 
-        refresh(a, &target).unwrap();
-        fs::write(&build, "a").unwrap();
+        build(a, "a");
         age(&source, long_ago);
-        refresh(a, &target).unwrap();
+        super::refresh(a, &target).unwrap();
         assert_eq!(modified(&source), long_ago);
 
-        refresh(b, &target).unwrap();
-        fs::write(&build, "b").unwrap();
-        refresh(a, &target).unwrap();
-        assert!(modified(&source) >= modified(&build));
+        build(b, "b");
+        super::refresh(a, &target).unwrap();
+        assert!(modified(&source) >= modified(&executable));
+
+        build(a, "a");
+        age(&source, long_ago);
+        fs::write(&executable, "older").unwrap();
+        super::refresh(a, &target).unwrap();
+        assert!(modified(&source) >= modified(&executable));
     }
 }
