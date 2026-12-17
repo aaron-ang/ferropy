@@ -21,6 +21,7 @@ pyo3 = { version = "=0.30.1", default-features = false, features = ["num-bigint"
 # CodSpeed's drop-in for divan, as the runtime's benchmarks use.
 [dev-dependencies]
 divan = { package = "codspeed-divan-compat", version = "6.1.0" }
+indoc = "2"
 
 [build-dependencies]
 pyo3-build-config = "=0.30.1"
