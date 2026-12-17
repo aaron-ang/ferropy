@@ -144,6 +144,21 @@ jobs:
           FERROPY_TEST_PYTHON: ${{ matrix.python }}
           FERROPY_TEST_CPYTHON: ${{ steps.python.outputs.python-path }}
         run: cargo nextest run -p ferropy --locked --all-features --test fallback
+      # PyO3 builds against the interpreter that `PYO3_PYTHON` names, so
+      # each release checks its own object layouts.
+      - name: Run the CPython layer's tests
+        env:
+          FERROPY_TEST_PYTHON: ${{ matrix.python }}
+          PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
+        run: cargo nextest run -p ferropy-cpython --locked --all-features
+      # The lint job sees one release, so lint each release's code here.
+      - name: Lint the CPython layer for this release
+        if: runner.os == 'Linux'
+        env:
+          PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
+        run: |
+          rustup component add clippy
+          cargo clippy -p ferropy-cpython --locked --all-targets --all-features -- -D clippy::pedantic -D warnings
       # The archive follows the signature, so verification is expected to
       # fail. The step reports the result without failing the job.
       - name: Verify the macOS signature
