@@ -585,7 +585,8 @@ fn bundles_installed_packages(python: &str) {
 
 // A virtual environment for `installed` in `dir/name`, its site-packages,
 // and a build there of `program` for `python` that must fail, returning its
-// error.
+// error. Callers check the error for a fragment instead of pinning it,
+// because it names the release and the temporary environment.
 fn rejected<'a>(
     dir: &Path,
     name: &str,
