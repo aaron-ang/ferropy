@@ -86,6 +86,14 @@ Before you write code, read the design principles and Rust conventions in
 
 - Ferropy relies on ty for correctness and rejects any construct it cannot
   prove safe, instead of emulating CPython at runtime.
+- Ferropy uses an established, maintained crate or its own
+  crates instead of hand-written code that does the same job.
+- Ferropy targets production code that leans on third-party packages and the
+  standard library, so it prefers reusable primitives, such as dunders and
+  protocols, over per-function special cases.
+- More code moves onto the native Rust runtime over time; the CPython
+  fallback is a bridge. Prefer designs whose CPython-side parts the Rust
+  runtime can later replace.
 - Every supported construct matches CPython exactly and has a differential
   test that compares it with each supported Python release.
 - Every rejection names the construct and uses the shared message helper.
