@@ -135,10 +135,12 @@ jobs:
           allow-prereleases: true
       - name: Install stable Rust
         run: rustup toolchain install stable --profile minimal
+      # One Rust cache per OS and architecture, which the leg for the release
+      # every OS tests saves. Only pyo3-ffi, pyo3 and ferropy-cpython differ by
+      # release, about 30 MB of 1.3 GB, and they rebuild in seconds.
       - uses: Swatinem/rust-cache@v2
         with:
-          key: python-${{ matrix.python }}-${{ runner.os }}
-          save-if: ${{ env.SAVE_CACHE }}
+          save-if: ${{ env.SAVE_CACHE == 'true' && matrix.python == env.MACOS_PYTHON }}
       # Only the CPython archive is cached, less than half the size of the
       # unpacked directory, and ferropy unpacks it in seconds. Its name and
       # digest are pinned in `distribution/`.
