@@ -97,20 +97,36 @@ fn wrapper(def: &StmtFunctionDef, id: &Ident, signature: &Signature, header: &st
     let returns = qualified(&signature.returns);
     let inner = signature.id();
     // Only `int` parameters narrow, to `PyInt`. An argument that is not an
-    // exact `int` goes to the copy that takes every number.
-    let narrowed = params
-        .iter()
-        .zip(signature.params.iter().zip(&wide))
-        .filter(|(_, (narrow, wide))| narrow != wide)
-        .map(|(param, _)| param)
-        .collect::<Vec<_>>();
+    // exact `int` goes to the copy that takes every number. Optional parameters
+    // also admit `None`. Check all arguments before consuming any of them.
+    let mut narrowed = Vec::new();
+    let mut patterns = Vec::new();
+    let mut bindings = TokenStream::new();
+    for ((param, ty), wide) in params.iter().zip(&signature.params).zip(&wide) {
+        if ty == wide {
+            continue;
+        }
+        narrowed.push(param);
+        if matches!(ty, RustType::Optional(_)) {
+            patterns
+                .push(quote!(#param @ (None | ::std::option::Option::Some(rt::PyNumber::Int(_)))));
+            bindings.extend(quote! {
+                let #param = #param.map(rt::PyNumber::integer).transpose()?;
+            });
+        } else {
+            patterns.push(quote!(rt::PyNumber::Int(#param)));
+        }
+    }
     let call = if narrowed.is_empty() {
         quote!(m0::#inner(#(#params),*))
     } else {
         let outer = functions::wide_id(signature);
         quote! {
             match (#(#narrowed,)*) {
-                (#(rt::PyNumber::Int(#narrowed),)*) => m0::#inner(#(#params),*),
+                (#(#patterns,)*) => {
+                    #bindings
+                    m0::#inner(#(#params),*)
+                }
                 (#(#narrowed,)*) => m0::#outer(#(#params),*),
             }
         }

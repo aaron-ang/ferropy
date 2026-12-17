@@ -8,3 +8,9 @@ import libt
 print(libt.tally("x"), libt.tally("x"), libt.type(41, 1), libt.gen(5, 2))
 print(libt.describe(True), libt.describe(7), libt.type(True, True))
 print(libt.describe(2.5), libt.type(True, 5), libt.type(4, True))
+print(
+    libt.describe_pair(1, None),
+    libt.describe_pair(2, 3),
+    libt.describe_pair(4, True),
+    libt.describe_pair(True, 5),
+)

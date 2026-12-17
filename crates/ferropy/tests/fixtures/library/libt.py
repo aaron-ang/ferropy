@@ -32,3 +32,7 @@ def _hidden() -> int:
 
 if __name__ == "__main__":
     print("main block")
+
+
+def describe_pair(x: int, y: int | None) -> str:
+    return f"{x!r} {y!r}"

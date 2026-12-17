@@ -577,6 +577,11 @@ fn exact_int_parameters() {
 }
 
 #[test]
+fn exact_optional_int_parameters() {
+    assert_translation!(include_str!("fixtures/optional_int_parameters.py"));
+}
+
+#[test]
 fn rejects_complex_ordering_operators() {
     let reports = ["1j < 2", "1j % 2", "1j // 2"]
         .map(|expr| differential::rejected(&format!("print({expr})\n")))
