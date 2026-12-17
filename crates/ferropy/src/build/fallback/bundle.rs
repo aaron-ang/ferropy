@@ -68,8 +68,7 @@ pub(super) fn archive(sources: &Sources, python: &Path) -> Result<Vec<u8>> {
         shadowed.insert(top.trim_end_matches(".py").to_owned());
         if index == 0 {
             zip.file("__main__.py", &contents)?;
-            let stem = top.trim_end_matches(".py");
-            if stem == "__main__" || !is_identifier(stem) {
+            if top == "__main__.py" {
                 continue;
             }
         }
@@ -91,7 +90,6 @@ pub(super) fn archive(sources: &Sources, python: &Path) -> Result<Vec<u8>> {
     let licenses = python.join("licenses");
     for entry in sorted(&licenses)? {
         let name = entry.file_name().unwrap_or_default().to_string_lossy();
-        // A directory name that is not an identifier cannot be imported.
         zip.file(&format!("ferropy-licenses/{name}"), &fs::read(&entry)?)?;
     }
     zip.finish()
@@ -170,14 +168,6 @@ fn unchecked(pyc: &mut [u8]) {
     if let Some(flags) = pyc.get_mut(4..8) {
         flags.copy_from_slice(&1_u32.to_le_bytes());
     }
-}
-
-fn is_identifier(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|first| first == '_' || first.is_alphabetic())
-        && chars.all(|c| c == '_' || c.is_alphanumeric())
 }
 
 fn sorted(dir: &Path) -> Result<Vec<PathBuf>> {
