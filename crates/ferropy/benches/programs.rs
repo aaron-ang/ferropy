@@ -21,10 +21,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PROGRAMS: [&str; 6] = [
+const PROGRAMS: [&str; 7] = [
     "numeric",
     "strings",
     "containers",
+    "lists",
     "globals",
     "constants",
     "locals",
