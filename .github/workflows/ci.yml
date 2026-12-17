@@ -92,6 +92,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest]
         python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        # Intel macOS runs on main only
+        exclude:
+          - os: ${{ github.event_name != 'push' && 'macos-15-intel' || '' }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -107,6 +110,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: python-${{ matrix.python }}-${{ runner.os }}
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/ferropy/python
+            ~/AppData/Local/ferropy/python
+          key: cpython-${{ matrix.os }}-${{ matrix.python }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution.rs', 'crates/ferropy/src/build/fallback/distribution/**') }}
+      - uses: actions/cache@v6
+        with:
+          path: target/tmp/ferropy/target/ferropy
+          key: host-${{ matrix.os }}-${{ matrix.python }}-${{ hashFiles('crates/ferropy/host/**', 'crates/ferropy/src/build/**', 'Cargo.lock') }}
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
@@ -121,9 +134,11 @@ jobs:
         if: runner.os == 'macOS' && matrix.python == '3.14'
         continue-on-error: true
         working-directory: ${{ runner.temp }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/tmp/ferropy/target
         run: |
           printf 'def untyped(x):\n    return x\n\nprint(untyped(1))\n' > signed.py
-          cargo run --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p ferropy --locked -- build --fallback --python-version 3.14 signed.py
+          "$GITHUB_WORKSPACE/target/debug/ferropy" build --fallback --python-version 3.14 signed.py
           codesign --verify --strict --verbose=2 signed
 
   corpus:
