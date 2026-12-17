@@ -2066,12 +2066,10 @@ fn rejects_names_whose_target_depends_on_the_path() {
 // under it never runs, and an unused import of it changes nothing.
 #[test]
 fn imports_under_type_checking_like_cpython() {
-    compare_program(
-        "type_checking",
-        &[
-            (
-                "input.py",
-                indoc! {"
+    assert_translation!([
+        (
+            "input.py",
+            indoc! {"
                     from typing import TYPE_CHECKING
 
                     import quiet
@@ -2090,15 +2088,13 @@ fn imports_under_type_checking_like_cpython() {
 
                     print(checking(), quiet.ANSWER)
                 "},
-            ),
-            (
-                "quiet.py",
-                "from typing import TYPE_CHECKING\n\nANSWER = 42\n",
-            ),
-            ("loud.py", "print(\"loud ran\")\nVALUE = 1\n"),
-        ],
-        "1 42\n",
-    );
+        ),
+        (
+            "quiet.py",
+            "from typing import TYPE_CHECKING\n\nANSWER = 42\n",
+        ),
+        ("loud.py", "print(\"loud ran\")\nVALUE = 1\n"),
+    ]);
 }
 
 // ty types `TYPE_CHECKING` as `True` wherever its value flows and drops the
@@ -2106,7 +2102,7 @@ fn imports_under_type_checking_like_cpython() {
 // imports names bound nowhere else may read it.
 #[test]
 fn rejects_reading_type_checking() {
-    let errors = reject_program(&[
+    let errors = rejected([
         (
             "input.py",
             indoc! {"
@@ -2148,14 +2144,14 @@ fn rejects_reading_type_checking() {
         "{errors}"
     );
     // ty takes any name `TYPE_CHECKING` as `True`, whatever binds it.
-    let errors = reject_program(&[(
+    let errors = rejected([(
         "input.py",
         "TYPE_CHECKING = False\nx = 1\nwhile TYPE_CHECKING:\n    x = 2\nprint(x)\n",
     )]);
     assert_eq!(errors.trim_end(), format!("input.py:3:7: {reading}"));
     // A builtin or a second block binds the name when the block does not
     // run.
-    let errors = reject_program(&[
+    let errors = rejected([
         (
             "input.py",
             indoc! {"

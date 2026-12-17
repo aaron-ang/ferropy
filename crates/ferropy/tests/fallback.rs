@@ -626,7 +626,7 @@ fn imports_only_what_runs(python: &str) {
         "},
     )
     .unwrap();
-    let program: &Files = &[(
+    let program: &[(&str, &str)] = &[(
         "lazy.py",
         indoc! {"
             import typing
@@ -649,7 +649,7 @@ fn imports_only_what_runs(python: &str) {
     )];
     let binary = build(&dir, program, python);
     let native = run(&mut Command::new(&binary));
-    let expected = run(Command::new(interpreter(python))
+    let expected = run(support::cpython(python)
         .current_dir(&dir)
         .env("PYTHONPATH", &site)
         .arg(program[0].0));
