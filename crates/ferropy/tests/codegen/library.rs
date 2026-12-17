@@ -2,110 +2,20 @@
 
 use std::{fs, path::Path, process::Command};
 
-use indoc::indoc;
-
 use super::{differential::cpython, native::runtime_args};
-use crate::support;
-use crate::support::{RELEASES, SNAPSHOT_RELEASE};
+use crate::support::{self, RELEASES, SNAPSHOT_RELEASE};
 
-// The module's code raises on its first import, so the next import runs it
-// again, and `state`, which imported cleanly, keeps its list.
-const STATE: &str = "attempts: list[int] = []\n";
-const MODULE: &str = indoc! {r#"
-    from typing import Final
-
-    from state import attempts
-
-    SCALE: Final = 3
-    counts: dict[str, int] = {}
-    print("loading", __name__)
-    attempts.append(0)
-    print(SCALE // (len(attempts) - 1))
-
-
-    def tally(word: str) -> int:
-        counts[word] = counts.get(word, 0) + 1
-        return counts[word] * SCALE
-
-
-    def type(x: int, step: int = 1) -> int:
-        return x + step
-
-
-    def gen(_: int, __: int) -> int:
-        return _ - __
-
-
-    def describe(x: int) -> str:
-        return f"{x!r} {x + 1}"
-
-
-    def _hidden() -> int:
-        return 0
-
-
-    if __name__ == "__main__":
-        print("main block")
-"#};
-const PYTHON_CALLER: &str = indoc! {r#"
-    print("start")
-    try:
-        import libt
-    except Exception as error:
-        print(f"{error.__class__.__name__}: {error}")
-    import libt
-
-    print(libt.tally("x"), libt.tally("x"), libt.type(41, 1), libt.gen(5, 2))
-    print(libt.describe(True), libt.describe(7), libt.type(True, True))
-    print(libt.describe(2.5), libt.type(True, 5), libt.type(4, True))
-"#};
-const RUST_CALLER: &str = indoc! {r#"
-    use libt::rt;
-
-    fn main() {
-        rt::println!("start");
-        if let Err(error) = libt::__import__() {
-            rt::println!("{error}");
-        }
-        let int = |n: i64| rt::PyNumber::from(rt::PyInt::from(n));
-        let first = libt::tally("x".into()).unwrap();
-        let second = libt::tally("x".into()).unwrap();
-        let next = libt::r#type(int(41), int(1)).unwrap();
-        let difference = libt::r#gen(int(5), int(2)).unwrap();
-        rt::println!(
-            "{} {} {} {}",
-            first.to_str().unwrap(),
-            second.to_str().unwrap(),
-            next.to_str().unwrap(),
-            difference.to_str().unwrap()
-        );
-        // A `bool` argument reaches the copy that keeps its kind.
-        let truth = || rt::PyNumber::from(true);
-        rt::println!(
-            "{} {} {}",
-            libt::describe(truth()).unwrap(),
-            libt::describe(int(7)).unwrap(),
-            libt::r#type(truth(), truth()).unwrap().to_str().unwrap()
-        );
-        // So do a `float`, and a `bool` beside an exact `int`.
-        rt::println!(
-            "{} {} {}",
-            libt::describe(rt::PyNumber::from(2.5)).unwrap(),
-            libt::r#type(truth(), int(5)).unwrap().to_str().unwrap(),
-            libt::r#type(int(4), truth()).unwrap().to_str().unwrap()
-        );
-        // Module state belongs to the thread that called first.
-        let error = std::thread::spawn(|| libt::tally("y".into()).map(drop))
-            .join()
-            .unwrap()
-            .unwrap_err();
-        assert!(error.to_string().starts_with("RuntimeError: "), "{error}");
+// Copy the library module `libt` and the module `state` that it imports into
+// `dir`. The module's code raises on its first import, so the next import
+// runs it again, and `state`, which imported cleanly, keeps its list.
+fn write_library(dir: &Path) {
+    for file in ["libt.py", "state.py"] {
+        fs::copy(support::fixture(&format!("library/{file}")), dir.join(file)).unwrap();
     }
-"#};
+}
 
 fn emit_library(dir: &Path, python: &str) -> String {
-    fs::write(dir.join("state.py"), STATE).unwrap();
-    fs::write(dir.join("libt.py"), MODULE).unwrap();
+    write_library(dir);
     support::stdout(super::differential::ferropy(dir, "check").args([
         "--lib",
         "--output-format",
@@ -129,9 +39,8 @@ fn call_library(dir: &Path, rust: &str) -> String {
             .arg("-o")
             .arg(&rlib),
     );
-    let caller = dir.join("caller.rs");
+    let caller = support::fixture("library/caller.rs");
     let program = dir.join(support::exe("caller"));
-    fs::write(&caller, RUST_CALLER).unwrap();
     support::stdout(
         Command::new("rustc")
             .args(runtime_args())
@@ -152,7 +61,7 @@ fn library() {
     for version in RELEASES {
         let dir = support::test_dir();
         let rust = emit_library(&dir, version);
-        fs::write(dir.join("caller.py"), PYTHON_CALLER).unwrap();
+        fs::copy(support::fixture("library/caller.py"), dir.join("caller.py")).unwrap();
         let python = cpython(version, &dir.join("caller.py"));
         assert!(python.status.success(), "{python:?}");
         let python = String::from_utf8(python.stdout).unwrap();
@@ -217,8 +126,7 @@ fn library_rejections() {
 fn build_library_command() {
     let dir = support::test_dir();
     support::lock(&dir, "libt.lib");
-    fs::write(dir.join("state.py"), STATE).unwrap();
-    fs::write(dir.join("libt.py"), MODULE).unwrap();
+    write_library(&dir);
     let output =
         support::stdout(super::differential::ferropy(&dir, "build").args(["--lib", "libt.py"]));
     assert_eq!(

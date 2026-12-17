@@ -21,7 +21,7 @@ use differential::{
     translation,
 };
 use native::optimized;
-use support::RELEASES;
+use support::{Program, RELEASES};
 
 #[test]
 fn assignment() {
@@ -1416,72 +1416,6 @@ fn global_reads_before_assignment_raise() {
     );
 }
 
-// The entry imports `left` and `right`, which both import `config`, so
-// `config` runs once, first.
-const DIAMOND: [(&str, &str); 4] = [
-    (
-        "input.py",
-        indoc! {r#"
-            import left
-            import right
-            from config import describe
-
-            TOTAL = left.value() + right.value()
-
-
-            def report(extra: int) -> int:
-                return TOTAL + extra + right.OFFSET
-
-
-            if __name__ == "__main__":
-                print(report(1))
-                print(describe(TOTAL))
-        "#},
-    ),
-    (
-        "config.py",
-        indoc! {r#"
-            print("config starts")
-            SCALE = 10
-            NAME = "config"
-
-
-            def describe(n: int) -> int:
-                return n * SCALE
-
-
-            if __name__ == "__main__":
-                print("config is not the entry")
-            print(__name__)
-        "#},
-    ),
-    (
-        "left.py",
-        indoc! {r#"
-            import config
-
-
-            def value() -> int:
-                return config.SCALE + 1
-
-
-            print("left", config.NAME)
-        "#},
-    ),
-    (
-        "right.py",
-        indoc! {"
-            from config import SCALE, describe
-
-            OFFSET = describe(2)
-
-
-            def value() -> int:
-                return OFFSET + SCALE
-        "},
-    ),
-];
-
 #[test]
 fn final_constant() {
     insta::assert_snapshot!(translation([
@@ -1566,55 +1500,16 @@ fn final_names_bound_after_their_readers_stay_module_state() {
     );
 }
 
+// The entry imports `left` and `right`, which both import `config`, so
+// `config` runs once, first.
 #[test]
 fn diamond() {
-    insta::assert_snapshot!(translation(DIAMOND));
+    insta::assert_snapshot!(translation(Program::fixture("diamond", "input.py")));
 }
 
 #[test]
 fn package() {
-    insta::assert_snapshot!(translation([
-        (
-            "input.py",
-            indoc! {"
-                import pkg.core
-                from pkg import twice
-
-                print(twice(4), pkg.twice(3), pkg.core.twice(5))
-                print(pkg.core.STEP)
-            "},
-        ),
-        (
-            "pkg/__init__.py",
-            indoc! {r#"
-                from __future__ import annotations
-
-                from .core import twice
-
-                print("pkg", __name__)
-            "#},
-        ),
-        (
-            "pkg/core.py",
-            indoc! {r#"
-                from . import helpers
-
-                STEP = helpers.add(1, 1)
-                print("core", __name__)
-
-
-                def twice(n: int) -> int:
-                    return helpers.add(n, n)
-            "#},
-        ),
-        (
-            "pkg/helpers.py",
-            indoc! {"
-                def add(a: int, b: int) -> int:
-                    return a + b
-            "},
-        ),
-    ]));
+    insta::assert_snapshot!(translation(Program::fixture("package", "input.py")));
 }
 
 // A `bool` that reaches an `int` parameter from another module, by an

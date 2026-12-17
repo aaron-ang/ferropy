@@ -1,0 +1,24 @@
+import multiprocessing, os, sys
+from concurrent.futures import ProcessPoolExecutor
+
+def square(x):
+    environ = "FERROPY_WORKER" in os.environ
+    site = "site" in sys.modules, sys.flags.no_site
+    return x * x, __name__, sys.argv[1:], environ, site
+
+def no_user_site():
+    return sys.flags.no_user_site
+
+if __name__ == "__main__":
+    method = sys.argv[1]
+    context = multiprocessing.get_context(method)
+    with context.Pool(2) as pool:
+        print(pool.map(square, range(4)), flush=True)
+    with ProcessPoolExecutor(2, mp_context=context) as executor:
+        print(list(executor.map(square, range(4))), flush=True)
+    process = context.Process(target=sys.exit, args=(3,))
+    process.start()
+    process.join()
+    print(process.exitcode, "FERROPY_WORKER" in os.environ)
+    with context.Pool(1) as pool:
+        print("no_user_site", sys.flags.no_user_site, pool.apply(no_user_site))

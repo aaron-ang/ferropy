@@ -4,7 +4,6 @@
 mod support;
 
 use std::{
-    env,
     fmt::Write as _,
     fs, mem,
     path::{Path, PathBuf},
@@ -16,137 +15,6 @@ use indoc::indoc;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 use support::{Program, per_release};
-
-// Untyped code, the standard library, C extension modules and a module of
-// the program's own. JSON keeps the arguments ASCII on every console.
-const PROGRAM: &[(&str, &str)] = &[
-    (
-        "program.py",
-        indoc! {r#"
-            import collections, decimal, hashlib, json, sqlite3, ssl, sys
-            from helper import double
-
-            def untyped(x):
-                return x * 2
-
-            counts = collections.Counter("abracadabra")
-            print(json.dumps({"a": [1, 2]}), untyped(21), double(4))
-            print(counts.most_common(2), decimal.Decimal("1.1") * 3)
-            print(hashlib.sha256(b"x").hexdigest()[:12])
-            print(sqlite3.connect(":memory:").execute("select 1 + 1").fetchone())
-            print(ssl.PROTOCOL_TLS_CLIENT.name)
-            print(__name__)
-            print(json.dumps(sys.argv))
-        "#},
-    ),
-    (
-        "helper.py",
-        indoc! {"
-            def double(x: int) -> int:
-                return x * 2
-        "},
-    ),
-];
-
-// A module that shadows the standard library, a namespace package, a
-// module that imports the entry file by name, and a module imported only in
-// a class body.
-const LAYOUT: &[(&str, &str)] = &[
-    (
-        "layout.py",
-        indoc! {r#"
-            import queue
-            from utils import helpers
-            import shared
-
-            def untyped(x):
-                return x
-
-            class Config:
-                import settings
-
-            VALUE = "entry"
-            if __name__ == "__main__":
-                print(queue.NAME, untyped(helpers.VALUE), shared.entry())
-                print(Config.settings.NAME)
-        "#},
-    ),
-    ("settings.py", "NAME = 'settings'\n"),
-    ("queue.py", "NAME = 'local queue'\n"),
-    ("utils/helpers.py", "VALUE = 7\n"),
-    (
-        "shared.py",
-        indoc! {"
-            def entry():
-                import layout
-                return layout.VALUE, layout.__name__
-        "},
-    ),
-];
-
-// Threads that share a list and a dict under a lock, and a thread pool.
-const THREADS: &[(&str, &str)] = &[(
-    "threads.py",
-    indoc! {"
-        import threading
-        from concurrent.futures import ThreadPoolExecutor
-
-        lock = threading.Lock()
-        items = []
-        counts = {}
-
-        def work(n):
-            for i in range(1000):
-                with lock:
-                    items.append(i)
-                    counts[n] = counts.get(n, 0) + 1
-
-        threads = [threading.Thread(target=work, args=(n,)) for n in range(8)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
-        print(len(items), sum(items), sorted(counts.items()))
-        with ThreadPoolExecutor(4) as executor:
-            print(list(executor.map(lambda x: x * x, range(10))))
-        print(threading.active_count(), threading.current_thread().name)
-    "},
-)];
-
-// Process pools and a process under the start method the first argument
-// names. Each worker reports the name its main module runs under, which
-// differs between fork and the methods that start the binary again, and
-// whether it imported site. The last line shows that the program and its
-// workers leave out user site-packages.
-const PROCESSES: &[(&str, &str)] = &[(
-    "processes.py",
-    indoc! {r#"
-        import multiprocessing, os, sys
-        from concurrent.futures import ProcessPoolExecutor
-
-        def square(x):
-            environ = "FERROPY_WORKER" in os.environ
-            site = "site" in sys.modules, sys.flags.no_site
-            return x * x, __name__, sys.argv[1:], environ, site
-
-        def no_user_site():
-            return sys.flags.no_user_site
-
-        if __name__ == "__main__":
-            method = sys.argv[1]
-            context = multiprocessing.get_context(method)
-            with context.Pool(2) as pool:
-                print(pool.map(square, range(4)), flush=True)
-            with ProcessPoolExecutor(2, mp_context=context) as executor:
-                print(list(executor.map(square, range(4))), flush=True)
-            process = context.Process(target=sys.exit, args=(3,))
-            process.start()
-            process.join()
-            print(process.exitcode, "FERROPY_WORKER" in os.environ)
-            with context.Pool(1) as pool:
-                print("no_user_site", sys.flags.no_user_site, pool.apply(no_user_site))
-    "#},
-)];
 
 // The start methods each platform supports, its default first: forkserver
 // on Linux since 3.14, spawn elsewhere. CPython defaults to spawn on macOS
@@ -194,7 +62,7 @@ const PACKAGE: &[(&str, &str)] = &[(
 )];
 
 // Create a virtual environment in `dir/.venv` for `python` that holds the
-// distributions in `tests/packages/site`, and return its site-packages.
+// distributions in `tests/fixtures/packages/site`, and return its site-packages.
 // `mixed` gains a compiled `mixed.mod` of garbage bytes that no interpreter
 // can load.
 fn venv(dir: &Path, python: &str) -> PathBuf {
@@ -204,7 +72,7 @@ fn venv(dir: &Path, python: &str) -> PathBuf {
     } else {
         venv.join(format!("lib/python{python}/site-packages"))
     };
-    copy(&fixture(), &site);
+    copy(&support::fixture("packages/site"), &site);
     let minor = python.trim_start_matches("3.");
     // The first of the release's `importlib.machinery.EXTENSION_SUFFIXES`.
     #[cfg(windows)]
@@ -234,10 +102,6 @@ fn venv(dir: &Path, python: &str) -> PathBuf {
     )
     .unwrap();
     site
-}
-
-fn fixture() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/packages/site")
 }
 
 fn copy(from: &Path, to: &Path) {
@@ -367,12 +231,15 @@ per_release!(["3.14" python_3_14]:
 #[cfg(unix)]
 per_release!(["3.14" python_3_14]: rebuilds_a_running_binary);
 
+// Untyped code, the standard library, C extension modules and a module of
+// the program's own. JSON keeps the arguments ASCII on every console.
 fn runs_like_cpython(python: &str) {
     let dir = support::test_dir();
-    let binary = build(&dir, PROGRAM, python);
+    let program = Program::fixture("fallback/program", "program.py");
+    let binary = build(&dir, &program, python);
     let args = ["one", "two words", "é", "😀"];
     let mut native = run(Command::new(&binary).args(args));
-    let mut expected = cpython(python, &dir, PROGRAM[0].0, &args);
+    let mut expected = cpython(python, &dir, program.entry(), &args);
     let decode =
         |output: &mut Output| -> Vec<String> { serde_json::from_str(&last_line(output)).unwrap() };
     // `sys.argv[0]` is the program as invoked, as with a zip application.
@@ -382,10 +249,18 @@ fn runs_like_cpython(python: &str) {
     assert_same(python, &native, &expected);
 }
 
+// A module that shadows the standard library, a namespace package, a
+// module that imports the entry file by name, and a module imported only in
+// a class body.
 fn imports_like_cpython(python: &str) {
     let dir = support::test_dir();
-    let native = run(&mut Command::new(build(&dir, LAYOUT, python)));
-    assert_same(python, &native, &cpython(python, &dir, LAYOUT[0].0, &[]));
+    let program = Program::fixture("fallback/layout", "layout.py");
+    let native = run(&mut Command::new(build(&dir, &program, python)));
+    assert_same(
+        python,
+        &native,
+        &cpython(python, &dir, program.entry(), &[]),
+    );
 }
 
 // No import statement can name `my-app`, but `importlib` still finds it.
@@ -424,21 +299,33 @@ fn raises_like_cpython(python: &str) {
     assert_same(python, &native, &cpython(python, &dir, raises[0].0, &[]));
 }
 
+// Threads that share a list and a dict under a lock, and a thread pool.
 fn threads_like_cpython(python: &str) {
     let dir = support::test_dir();
-    let native = run(&mut Command::new(build(&dir, THREADS, python)));
-    assert_same(python, &native, &cpython(python, &dir, THREADS[0].0, &[]));
+    let program = Program::fixture("fallback/threads", "threads.py");
+    let native = run(&mut Command::new(build(&dir, &program, python)));
+    assert_same(
+        python,
+        &native,
+        &cpython(python, &dir, program.entry(), &[]),
+    );
 }
 
+// Process pools and a process under the start method the first argument
+// names. Each worker reports the name its main module runs under, which
+// differs between fork and the methods that start the binary again, and
+// whether it imported site. The last line shows that the program and its
+// workers leave out user site-packages.
 fn processes_like_cpython(python: &str) {
     let dir = support::test_dir();
-    let binary = build(&dir, PROCESSES, python);
+    let program = Program::fixture("fallback/processes", "processes.py");
+    let binary = build(&dir, &program, python);
     for env in [&[], FLAGS] {
         for method in START_METHODS {
             let mut native = run(Command::new(&binary).arg(method).envs(env.iter().copied()));
             let mut expected = run(support::cpython(python)
                 .current_dir(&dir)
-                .args([PROCESSES[0].0, method])
+                .args([program.entry(), method])
                 .envs(env.iter().copied()));
             assert_eq!(
                 last_line(&mut native),
@@ -632,7 +519,7 @@ fn bundles_installed_packages(python: &str) {
     // CPython would load the garbage extension module before the source it
     // replaces, so it runs a copy of the distributions without them.
     let oracle = dir.join("oracle");
-    copy(&fixture(), &oracle);
+    copy(&support::fixture("packages/site"), &oracle);
     let expected = run(support::cpython(python)
         .current_dir(&dir)
         .env("PYTHONPATH", &oracle)
