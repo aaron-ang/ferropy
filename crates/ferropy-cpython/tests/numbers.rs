@@ -1,0 +1,367 @@
+//! Each fast arm must give `CPython`'s result: compare every operation on
+//! native operands, and on objects from Python, with what the `operator`
+//! module's C API call returns or raises.
+
+#![cfg(not(no_python))]
+
+mod common;
+
+use std::ffi::CString;
+
+use pyo3::{
+    Bound, PyAny, PyResult, Python,
+    types::{PyAnyMethods as _, PyBool, PyModule},
+};
+
+use ferropy_cpython::{Float, Int};
+
+// The value's type and repr, or the exception's type and message.
+fn outcome(result: PyResult<Bound<'_, PyAny>>) -> String {
+    match result {
+        Ok(value) => format!("{} {}", value.get_type(), value.repr().unwrap()),
+        Err(err) => format!("raised {err}"),
+    }
+}
+
+fn expected<'py>(
+    operator: &Bound<'py, PyModule>,
+    name: &str,
+    args: &[&Bound<'py, PyAny>],
+) -> String {
+    let function = operator.getattr(name).unwrap();
+    let result = match args {
+        [x] => function.call1((x,)),
+        [x, y] => function.call1((x, y)),
+        _ => unreachable!(),
+    };
+    // A comparison in a condition is its result's truth.
+    let result = result.and_then(|value| match name {
+        "lt" | "le" | "gt" | "ge" | "eq" | "ne" => {
+            Ok(value.is_truthy()?.into_pyobject_any(value.py()))
+        }
+        _ => Ok(value),
+    });
+    outcome(result)
+}
+
+trait IntoAny {
+    fn into_pyobject_any(self, py: Python<'_>) -> Bound<'_, PyAny>;
+}
+
+impl IntoAny for bool {
+    fn into_pyobject_any(self, py: Python<'_>) -> Bound<'_, PyAny> {
+        PyBool::new(py, self).to_owned().into_any()
+    }
+}
+
+#[allow(clippy::type_complexity)]
+fn int_binary<'py>() -> Vec<(
+    &'static str,
+    fn(&Int<'py>, Python<'py>, &Int<'py>) -> PyResult<Int<'py>>,
+)> {
+    vec![
+        ("add", Int::add),
+        ("iadd", Int::iadd),
+        ("sub", Int::sub),
+        ("isub", Int::isub),
+        ("mul", Int::mul),
+        ("imul", Int::imul),
+        ("floordiv", Int::floor_div),
+        ("ifloordiv", Int::ifloor_div),
+        ("mod", Int::rem),
+        ("imod", Int::irem),
+        ("pow", Int::pow),
+        ("ipow", Int::ipow),
+        ("lshift", Int::lshift),
+        ("ilshift", Int::ilshift),
+        ("rshift", Int::rshift),
+        ("irshift", Int::irshift),
+        ("and_", Int::bitand),
+        ("iand", Int::ibitand),
+        ("or_", Int::bitor),
+        ("ior", Int::ibitor),
+        ("xor", Int::bitxor),
+        ("ixor", Int::ibitxor),
+    ]
+}
+
+#[allow(clippy::type_complexity)]
+fn int_compare<'py>() -> Vec<(
+    &'static str,
+    fn(&Int<'py>, Python<'py>, &Int<'py>) -> PyResult<bool>,
+)> {
+    vec![
+        ("lt", Int::lt),
+        ("le", Int::le),
+        ("gt", Int::gt),
+        ("ge", Int::ge),
+        ("eq", Int::eq),
+        ("ne", Int::ne),
+    ]
+}
+
+const INTS: &[i64] = &[
+    0,
+    1,
+    -1,
+    2,
+    3,
+    -3,
+    7,
+    -7,
+    62,
+    63,
+    64,
+    (1 << 30) - 1,
+    1 << 30,
+    -(1 << 30),
+    1 << 31,
+    (1 << 53) + 1,
+    1 << 53,
+    -(1 << 53),
+    1 << 62,
+    i64::MAX,
+    i64::MIN,
+    i64::MIN + 1,
+];
+
+// Operations whose generic results would take too long to compute.
+fn too_big(name: &str, y: i64) -> bool {
+    match name {
+        "pow" | "ipow" => !(-64..=64).contains(&y),
+        "lshift" | "ilshift" => y > 128,
+        _ => false,
+    }
+}
+
+fn int_cases(py: Python<'_>) -> Vec<(String, Int<'_>, Int<'_>)> {
+    let mut cases = Vec::new();
+    for &x in INTS {
+        for &y in INTS {
+            let object = |v: i64| Int::Small(v).into_object(py);
+            cases.push((format!("{x}, {y}"), Int::Small(x), Int::Small(y)));
+            cases.push((
+                format!("object {x}, {y}"),
+                Int::Obj(object(x)),
+                Int::Small(y),
+            ));
+            cases.push((
+                format!("{x}, object {y}"),
+                Int::Small(x),
+                Int::Obj(object(y)),
+            ));
+            cases.push((
+                format!("object {x}, object {y}"),
+                Int::Obj(object(x)),
+                Int::Obj(object(y)),
+            ));
+        }
+    }
+    cases
+}
+
+#[test]
+fn int_operations_match_cpython() {
+    common::python(|py| {
+        let operator = py.import("operator").unwrap();
+        for (label, x, y) in int_cases(py) {
+            let (bx, by) = (x.to_object(py), y.to_object(py));
+            let y_value: i64 = by.extract().unwrap();
+            for (name, op) in int_binary() {
+                if too_big(name, y_value) {
+                    continue;
+                }
+                let actual = outcome(op(&x, py, &y).map(|value| value.into_object(py)));
+                assert_eq!(
+                    actual,
+                    expected(&operator, name, &[&bx, &by]),
+                    "{name}({label})"
+                );
+            }
+            for (name, op) in int_compare() {
+                let actual = outcome(op(&x, py, &y).map(|value| value.into_pyobject_any(py)));
+                assert_eq!(
+                    actual,
+                    expected(&operator, name, &[&bx, &by]),
+                    "{name}({label})"
+                );
+            }
+            let actual = outcome(x.true_div(py, &y).map(|value| value.into_object(py)));
+            assert_eq!(
+                actual,
+                expected(&operator, "truediv", &[&bx, &by]),
+                "truediv({label})"
+            );
+            let actual = outcome(x.neg(py).map(|value| value.into_object(py)));
+            assert_eq!(actual, expected(&operator, "neg", &[&bx]), "neg({label})");
+            let actual = outcome(x.invert(py).map(|value| value.into_object(py)));
+            assert_eq!(
+                actual,
+                expected(&operator, "invert", &[&bx]),
+                "invert({label})"
+            );
+        }
+    });
+}
+
+// Values that take the generic arm: big ints, bools, subclasses that
+// override the operators, and an `IntEnum`.
+const GENERIC_INTS: &str = r"
+import enum
+class Sub(int):
+    def __add__(self, other): return 'Sub.__add__'
+    def __iadd__(self, other): return 'Sub.__iadd__'
+    def __lt__(self, other): return []
+class Color(enum.IntEnum):
+    RED = 5
+values = [True, False, 2**64, -2**64, 2**63, Sub(3), Color.RED, 5]
+";
+
+#[test]
+fn generic_int_operations_match_cpython() {
+    common::python(|py| {
+        let operator = py.import("operator").unwrap();
+        let module = PyModule::from_code(
+            py,
+            &CString::new(GENERIC_INTS).unwrap(),
+            c"generic.py",
+            c"generic",
+        )
+        .unwrap();
+        let values: Vec<Bound<'_, PyAny>> = module.getattr("values").unwrap().extract().unwrap();
+        for x in &values {
+            for y in &values {
+                let label = format!("{x:?}, {y:?}");
+                let (ix, iy) = (Int::Obj(x.clone()), Int::Obj(y.clone()));
+                for (name, op) in int_binary() {
+                    if too_big(name, iy.to_object(py).extract::<i64>().unwrap_or(i64::MAX)) {
+                        continue;
+                    }
+                    let actual = outcome(op(&ix, py, &iy).map(|value| value.into_object(py)));
+                    assert_eq!(
+                        actual,
+                        expected(&operator, name, &[x, y]),
+                        "{name}({label})"
+                    );
+                }
+                for (name, op) in int_compare() {
+                    let actual = outcome(op(&ix, py, &iy).map(|value| value.into_pyobject_any(py)));
+                    assert_eq!(
+                        actual,
+                        expected(&operator, name, &[x, y]),
+                        "{name}({label})"
+                    );
+                }
+            }
+        }
+    });
+}
+
+// A value read from Python stays the same object.
+#[test]
+fn unchanged_ints_keep_their_identity() {
+    common::python(|py| {
+        let big = Int::Small(1 << 40).into_object(py);
+        let int = Int::Obj(big.clone());
+        assert!(int.to_object(py).is(&big));
+        assert!(int.into_object(py).is(&big));
+    });
+}
+
+#[allow(clippy::type_complexity)]
+fn float_binary<'py>() -> Vec<(
+    &'static str,
+    fn(&Float<'py>, Python<'py>, &Float<'py>) -> PyResult<Float<'py>>,
+)> {
+    vec![
+        ("add", Float::add),
+        ("iadd", Float::iadd),
+        ("sub", Float::sub),
+        ("isub", Float::isub),
+        ("mul", Float::mul),
+        ("imul", Float::imul),
+        ("truediv", Float::true_div),
+        ("itruediv", Float::itrue_div),
+        ("floordiv", Float::floor_div),
+        ("ifloordiv", Float::ifloor_div),
+        ("mod", Float::rem),
+        ("imod", Float::irem),
+    ]
+}
+
+#[allow(clippy::type_complexity)]
+fn float_compare<'py>() -> Vec<(
+    &'static str,
+    fn(&Float<'py>, Python<'py>, &Float<'py>) -> PyResult<bool>,
+)> {
+    vec![
+        ("lt", Float::lt),
+        ("le", Float::le),
+        ("gt", Float::gt),
+        ("ge", Float::ge),
+        ("eq", Float::eq),
+        ("ne", Float::ne),
+    ]
+}
+
+const FLOATS: &[f64] = &[
+    0.0,
+    -0.0,
+    1.0,
+    -1.0,
+    0.1,
+    1.5,
+    -2.5,
+    3.0,
+    7.0,
+    -7.0,
+    1e308,
+    -1e308,
+    5e-324,
+    f64::INFINITY,
+    f64::NEG_INFINITY,
+    f64::NAN,
+];
+
+#[test]
+fn float_operations_match_cpython() {
+    common::python(|py| {
+        let operator = py.import("operator").unwrap();
+        // ty's `float` admits ints, which take the generic arm.
+        let mut values: Vec<Float<'_>> = FLOATS.iter().map(|&f| Float::F(f)).collect();
+        values.extend(
+            FLOATS
+                .iter()
+                .map(|&f| Float::Obj(Float::F(f).into_object(py))),
+        );
+        values.extend([0, 3, -7, 1 << 60].map(|i: i64| Float::Obj(Int::Small(i).into_object(py))));
+        for x in &values {
+            for y in &values {
+                let (bx, by) = (x.to_object(py), y.to_object(py));
+                let label = format!("{bx}, {by}");
+                for (name, op) in float_binary() {
+                    let actual = outcome(op(x, py, y).map(|value| value.into_object(py)));
+                    assert_eq!(
+                        actual,
+                        expected(&operator, name, &[&bx, &by]),
+                        "{name}({label})"
+                    );
+                }
+                for (name, op) in float_compare() {
+                    let actual = outcome(op(x, py, y).map(|value| value.into_pyobject_any(py)));
+                    assert_eq!(
+                        actual,
+                        expected(&operator, name, &[&bx, &by]),
+                        "{name}({label})"
+                    );
+                }
+            }
+            let actual = outcome(x.neg(py).map(|value| value.into_object(py)));
+            assert_eq!(
+                actual,
+                expected(&operator, "neg", &[&x.to_object(py)]),
+                "neg"
+            );
+        }
+    });
+}
