@@ -2,10 +2,11 @@
 //! archive needs from them.
 //!
 //! ty resolves each import of the program's modules, and of the installed
-//! modules they reach in turn, to the source file the interpreter runs. The
-//! archive holds each reached file and the distribution that records it:
-//! its other files, such as package data, its `.dist-info` and its
-//! licenses.
+//! modules they reach in turn, to the source file the interpreter runs,
+//! unless the interpreter finds a compiled extension module of that name
+//! first. The archive holds each reached file and the distribution that
+//! records it: its other files, such as package data, shared libraries, its
+//! `.dist-info` and its licenses.
 //!
 //! An import in a function of an installed module, or in a module only such
 //! imports reach, may need a module the archive cannot serve. The binary
@@ -16,16 +17,18 @@
 
 mod archive;
 mod disk;
+mod native;
 mod record;
 mod source;
 
 use std::{
+    cell::OnceCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     ffi::OsStr,
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use ruff_db::{
     files::File,
     system::{SystemPath, SystemPathBuf},
@@ -38,7 +41,9 @@ use ty_module_resolver::{
     ResolverEnvironment, SearchPath, SearchPathSettings,
 };
 
-use self::{archive::Archive, record::Index};
+pub(crate) use self::native::Target;
+
+use self::{archive::Archive, native::Extension, record::Index};
 use crate::db::TranspilerDb;
 use crate::diagnostics::Report;
 use crate::program::{self, Reach};
@@ -51,14 +56,19 @@ const EMBEDDED: &str = "in a program that runs in the embedded interpreter";
 /// given as each of its modules with its statements, imports when it runs
 /// on Python `python`, with the modules `include` names, and report each
 /// import the archive cannot serve that runs as the program starts, such as
-/// one of a standard library package in `missing`. Return the files the
-/// archive needs, with their archive names; a name ending in a slash is a
-/// directory.
+/// one of a standard library package in `missing`. `target` describes the
+/// interpreter that runs the program, which only an extension module needs.
+/// Return the files the archive needs, with their archive names; a name
+/// ending in a slash is a directory.
 ///
 /// # Errors
 ///
 /// Returns an error if the program's Python environment or an installed
-/// file cannot be read.
+/// file cannot be read, or the errors of `target`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is an independent input of the walk"
+)]
 pub(crate) fn installed(
     db: &dyn Db,
     root: &SystemPath,
@@ -66,6 +76,7 @@ pub(crate) fn installed(
     python: PythonVersion,
     missing: &[&str],
     include: &[ModuleName],
+    target: &dyn Fn() -> Result<Target>,
     report: &mut Report,
 ) -> Result<Vec<(PathBuf, String)>> {
     let tops: BTreeSet<String> = program
@@ -110,6 +121,8 @@ pub(crate) fn installed(
         resolver: ResolverEnvironment::new(db, python, search_paths),
         minor: python.minor,
         missing,
+        target,
+        described: OnceCell::new(),
         program: program.iter().map(|(file, _)| *file).collect(),
         archives,
         origins: Vec::new(),
@@ -220,6 +233,8 @@ struct Search<'db> {
     resolver: ResolverEnvironment<'db>,
     minor: u8,
     missing: &'db [&'db str],
+    target: &'db dyn Fn() -> Result<Target>,
+    described: OnceCell<Target>,
     program: HashSet<File>,
     archives: Vec<Archive>,
     // Each import in the program, and each module `--include` names.
@@ -448,29 +463,29 @@ impl Search<'_> {
             return Ok(());
         }
         let Some(module) = module else {
-            if !deferred && let Some(needed) = self.absent(file, name)? {
-                self.rejected
-                    .push((origin, format!("{what}, which needs {needed}, {EMBEDDED}")));
-            } else if included && !installed {
-                self.unknown.push(origin);
+            match self.absent(file, name)? {
+                Some(absent) => self.provide(absent, origin, &what, deferred),
+                None if included && !installed => self.unknown.push(origin),
+                None => {}
             }
             return Ok(());
         };
         let (Some(source), Some(search_path)) = (module.file(db), module.search_path(db)) else {
-            self.namespaces.insert(name.as_str().replace('.', "/"));
-            return Ok(());
+            return self.namespace(file, name, origin, &what, deferred);
         };
         let path = source
             .path(db)
             .as_system_path()
             .context("an installed module is not on disk")?;
-        let archived = search_path
+        let root = search_path
             .as_system_path()
-            .and_then(|root| path.strip_prefix(root).ok())
-            .context("an installed module lies outside its search path")?
-            .as_str()
-            .replace('\\', "/");
-        self.reached.push((path.to_path_buf(), archived, origin));
+            .context("an installed module is not on disk")?;
+        if let Some(compiled) = self.beside(file, name, path, root)? {
+            self.provide(compiled, origin, &what, deferred);
+            return Ok(());
+        }
+        self.reached
+            .push((path.to_path_buf(), archive_name(path, root)?, origin));
         let bytes =
             disk::read(path.as_std_path())?.with_context(|| format!("cannot read {path}"))?;
         match source::parse(&bytes) {
@@ -502,50 +517,169 @@ impl Search<'_> {
         Ok(())
     }
 
-    // What ty finds no source for `name` in: a compiled extension module, a
-    // module installed only as bytecode, or a zip archive. None if nothing
-    // provides it, as for a name a `from` import reads from its module.
-    fn absent(&self, file: File, name: &ModuleName) -> Result<Option<String>> {
+    // What provides `name`, for which ty finds no source: a compiled
+    // extension module that the interpreter loads, or what it cannot run
+    // instead, as an extension module for another release, a module
+    // installed only as bytecode or a zip archive. None if nothing provides
+    // it, as for a name a `from` import reads from its module.
+    fn absent(&self, file: File, name: &ModuleName) -> Result<Option<Absent>> {
         let stem = name.last_component();
-        let directories = if let Some(parent) = name.parent() {
-            let Some(package) = resolve(self.db, self.resolver, self.root, file, &parent) else {
-                return Ok(None);
-            };
-            package
-                .package_directories(self.db, ModuleResolveMode::Runtime)
-                .unwrap_or_default()
-        } else {
-            if let Some(archive) = self.archives.iter().find(|archive| archive.holds(stem)) {
-                return Ok(Some(format!(
-                    "the module `{name}` that is installed in the archive `{}`",
-                    archive.path.display()
-                )));
+        if name.parent().is_none()
+            && let Some(archive) = self.archives.iter().find(|archive| archive.holds(stem))
+        {
+            return Ok(Some(Absent::Needs(format!(
+                "the module `{name}` that is installed in the archive `{}`",
+                archive.path.display()
+            ))));
+        }
+        for (directory, root) in self.directories(file, name) {
+            if let Some(extension) = self.extension(&directory, stem)? {
+                return Absent::from(extension, &root).map(Some);
             }
-            ty_module_resolver::system_module_search_paths(self.db, self.resolver)
-                .map(SystemPath::to_path_buf)
-                .collect()
-        };
-        for directory in directories {
             let directory = directory.as_std_path();
             for (names, stem) in [
                 (disk::names(directory)?, stem),
                 (disk::names(&directory.join(stem))?, "__init__"),
             ] {
-                let compiled = |name: &String| {
-                    let extension = Path::new(name).extension().and_then(OsStr::to_str);
-                    matches!(extension, Some("so" | "pyd")) && name.split('.').next() == Some(stem)
-                };
-                if names.iter().any(compiled) {
-                    return Ok(Some(format!("the compiled extension module `{name}`")));
+                if let Some(compiled) = names.iter().find(|name| compiled(name, stem)) {
+                    return Ok(Some(Absent::Needs(format!(
+                        "`{compiled}`, a compiled extension module for another Python release \
+                         or platform"
+                    ))));
                 }
                 if names.contains(&format!("{stem}.pyc")) {
-                    return Ok(Some(format!(
+                    return Ok(Some(Absent::Needs(format!(
                         "the module `{name}` that is installed only as bytecode"
-                    )));
+                    ))));
                 }
             }
         }
         Ok(None)
+    }
+
+    // Each directory that may hold the module `name`, imported in `file`,
+    // with the search path that holds it: a portion of a namespace package
+    // can lie in any.
+    fn directories(&self, file: File, name: &ModuleName) -> Vec<(SystemPathBuf, SystemPathBuf)> {
+        let search_paths: Vec<_> =
+            ty_module_resolver::system_module_search_paths(self.db, self.resolver).collect();
+        let Some(parent) = name.parent() else {
+            return search_paths
+                .iter()
+                .map(|path| (path.to_path_buf(), path.to_path_buf()))
+                .collect();
+        };
+        let Some(package) = resolve(self.db, self.resolver, self.root, file, &parent) else {
+            return Vec::new();
+        };
+        package
+            .package_directories(self.db, ModuleResolveMode::Runtime)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|directory| {
+                let root = search_paths
+                    .iter()
+                    .filter(|path| directory.starts_with(path))
+                    .max_by_key(|path| path.components().count())?
+                    .to_path_buf();
+                Some((directory, root))
+            })
+            .collect()
+    }
+
+    // Record the namespace package `name`, imported in `file`, or reach the
+    // extension module that the interpreter loads instead, for the import
+    // `origin`, named `what`. ty takes a directory without `__init__` for a
+    // portion of a namespace package, but the interpreter prefers a module
+    // of the same name in any directory of the search.
+    fn namespace(
+        &mut self,
+        file: File,
+        name: &ModuleName,
+        origin: usize,
+        what: &str,
+        deferred: bool,
+    ) -> Result<()> {
+        for (directory, root) in self.directories(file, name) {
+            if let Some(extension) = self.extension(&directory, name.last_component())? {
+                self.provide(Absent::from(extension, &root)?, origin, what, deferred);
+                return Ok(());
+            }
+        }
+        self.namespaces.insert(name.as_str().replace('.', "/"));
+        Ok(())
+    }
+
+    // The extension module that the interpreter loads instead of the source
+    // file `path` of the module `name`, imported in `file`, which the search
+    // path `root` holds: one beside it, or in a directory of a search path
+    // that the interpreter searches first.
+    fn beside(
+        &self,
+        file: File,
+        name: &ModuleName,
+        path: &SystemPath,
+        root: &SystemPath,
+    ) -> Result<Option<Absent>> {
+        let stem = name.last_component();
+        for (directory, holder) in self.directories(file, name) {
+            if holder.as_path() == root {
+                break;
+            }
+            if let Some(extension) = self.extension(&directory, stem)? {
+                return Absent::from(extension, &holder).map(Some);
+            }
+        }
+        let package = path.file_stem() == Some("__init__");
+        let directory = path
+            .parent()
+            .and_then(|parent| {
+                if package {
+                    parent.parent()
+                } else {
+                    Some(parent)
+                }
+            })
+            .context("an installed module has no directory")?;
+        self.extension(directory, stem)?
+            .map(|extension| Absent::from(extension, root))
+            .transpose()
+    }
+
+    // Reach the extension module that provides a module, or reject what
+    // the interpreter cannot run, for the import `origin`, named `what`,
+    // unless only imports in functions lead to it.
+    fn provide(&mut self, absent: Absent, origin: usize, what: &str, deferred: bool) {
+        match absent {
+            Absent::Extension(path, archived) => self.reached.push((path, archived, origin)),
+            Absent::Needs(_) if deferred => {}
+            Absent::Needs(needed) => self
+                .rejected
+                .push((origin, format!("{what}, which needs {needed}, {EMBEDDED}"))),
+        }
+    }
+
+    // The extension module `stem` that the interpreter loads from
+    // `directory`. Only a directory with a file that may be one needs the
+    // interpreter's description.
+    fn extension(&self, directory: &SystemPath, stem: &str) -> Result<Option<Extension>> {
+        let directory = directory.as_std_path();
+        let candidate = disk::names(directory)?
+            .iter()
+            .any(|name| compiled(name, stem))
+            || disk::names(&directory.join(stem))?
+                .iter()
+                .any(|name| compiled(name, "__init__"));
+        if !candidate {
+            return Ok(None);
+        }
+        let target = if let Some(target) = self.described.get() {
+            target
+        } else {
+            let target = (self.target)()?;
+            self.described.get_or_init(|| target)
+        };
+        target.find(directory, stem)
     }
 
     // Each reached file and the files of the distributions that record
@@ -569,6 +703,45 @@ impl Search<'_> {
         }
         Ok(files)
     }
+}
+
+// What provides a module that ty finds no source for.
+enum Absent {
+    // An extension module the interpreter loads, with its archive name.
+    Extension(SystemPathBuf, String),
+    // What the interpreter cannot run, as a rejection names it.
+    Needs(String),
+}
+
+// Report whether the file `name` may be a compiled extension module
+// `stem`, whatever release or platform it is for.
+fn compiled(name: &str, stem: &str) -> bool {
+    let extension = Path::new(name).extension().and_then(OsStr::to_str);
+    matches!(extension, Some("so" | "pyd")) && name.split('.').next() == Some(stem)
+}
+
+impl Absent {
+    // An extension module of the search path `root`.
+    fn from(extension: Extension, root: &SystemPath) -> Result<Self> {
+        Ok(match extension {
+            Extension::Loads(path) => {
+                let path = SystemPathBuf::from_path_buf(path)
+                    .map_err(|path| anyhow!("{} is not valid UTF-8", path.display()))?;
+                let name = archive_name(&path, root)?;
+                Self::Extension(path, name)
+            }
+            Extension::Refused(reason) => Self::Needs(reason),
+        })
+    }
+}
+
+// The archive name of the installed file `path` of the search path `root`.
+fn archive_name(path: &SystemPath, root: &SystemPath) -> Result<String> {
+    Ok(path
+        .strip_prefix(root)
+        .context("an installed module lies outside its search path")?
+        .as_str()
+        .replace('\\', "/"))
 }
 
 fn top(name: &str) -> &str {
