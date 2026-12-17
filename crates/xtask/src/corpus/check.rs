@@ -31,6 +31,7 @@ pub(super) struct Rejection {
 
 /// Build the ferropy binary and return its path.
 pub(super) fn build_ferropy(workspace: &Path) -> Result<PathBuf> {
+    eprintln!("Building ferropy");
     let output = Command::new(env!("CARGO"))
         .current_dir(workspace)
         .args([
