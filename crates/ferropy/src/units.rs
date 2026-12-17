@@ -19,6 +19,36 @@ use crate::program::Program;
 /// the emitter failed without reporting an error. The program must parse:
 /// parser recovery invents statements that no unit runs.
 pub(crate) fn report(program: &Program, report: &mut Report, silenced: &[(usize, TextRange)]) {
+    for unit in classify(program, report, silenced) {
+        let Some((reason, range)) = &unit.fallback else {
+            continue;
+        };
+        let module = &program.modules[unit.module];
+        let (anchor, cause, message) = match unit.function {
+            Some(def) => (
+                def.name.range(),
+                (!matches!(reason, Reason::Rejected | Reason::Signature)).then_some(*range),
+                format!("`{}` needs the interpreter: {reason}", def.name),
+            ),
+            None => (
+                *range,
+                None,
+                format!(
+                    "the top level of `{}` needs the interpreter: {reason}",
+                    module.name
+                ),
+            ),
+        };
+        report.note(module.model.file(), anchor, cause, "fallback", message);
+    }
+}
+
+// Split the program into units and decide which need the interpreter.
+fn classify<'a>(
+    program: &'a Program,
+    report: &Report,
+    silenced: &[(usize, TextRange)],
+) -> Vec<Unit<'a>> {
     let mut units = Vec::new();
     let mut layout = Layout::default();
     for (index, module) in program.modules.iter().enumerate() {
@@ -54,29 +84,7 @@ pub(crate) fn report(program: &Program, report: &mut Report, silenced: &[(usize,
     let (owners, bindings) = bindings::owners(program, &layout);
     references::collect(program, &mut units, &layout, &owners, &bindings);
     spread::fall_back(&mut units);
-
-    for unit in &units {
-        let Some((reason, range)) = &unit.fallback else {
-            continue;
-        };
-        let module = &program.modules[unit.module];
-        let (anchor, cause, message) = match unit.function {
-            Some(def) => (
-                def.name.range(),
-                (!matches!(reason, Reason::Rejected | Reason::Signature)).then_some(*range),
-                format!("`{}` needs the interpreter: {reason}", def.name),
-            ),
-            None => (
-                *range,
-                None,
-                format!(
-                    "the top level of `{}` needs the interpreter: {reason}",
-                    module.name
-                ),
-            ),
-        };
-        report.note(module.model.file(), anchor, cause, "fallback", message);
-    }
+    units
 }
 
 /// The unit of each top-level statement.
