@@ -4,6 +4,7 @@ use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprName, PythonVersion};
+use ruff_python_stdlib::builtins;
 use ruff_text_size::{Ranged, TextRange};
 
 use super::{
@@ -124,6 +125,7 @@ impl Emitter<'_, '_> {
         }
         let function = self.returns.is_some();
         if function && !self.bound.contains(key) && self.module_level(name) {
+            self.check_builtin_fallback(name)?;
             let narrowed = self.ty(name)?;
             return Ok(self.read_global(self.module, key, narrowed, Access::Name));
         }
@@ -193,6 +195,27 @@ impl Emitter<'_, '_> {
                         .iter()
                         .all(|definition| definition.file_scope(db).is_global())
             })
+    }
+
+    // Python looks a global up in the module and then in `builtins`. A
+    // function can run before the module binds a global, so it may read a
+    // module-level name that a builtin shares only if the module binds the
+    // name before any code that could call the function. The caller checks
+    // that the name is module-level and read in a function.
+    pub(super) fn check_builtin_fallback(&self, name: &ExprName) -> Result<()> {
+        let key = name.id.as_str();
+        if self.early.contains(key) || !builtins::is_python_builtin(key, self.python().minor, false)
+        {
+            return Ok(());
+        }
+        Err(Unsupported::error(
+            name,
+            "possibly-unbound",
+            format!(
+                "reading `{key}`, which shadows a builtin, in a function that can run before the module binds it"
+            ),
+            false,
+        ))
     }
 
     // Read a module attribute that Python sets before the module's code runs.

@@ -42,15 +42,34 @@ pub(super) fn guarded(guard: Option<TokenStream>, (value, ty): Typed) -> Typed {
 }
 
 impl Emitter<'_, '_> {
-    // Find the names that imports bind before the module runs any code that
-    // could call its functions. Its functions read them without a check.
-    pub(super) fn find_early_imports(&mut self, suite: &[&Stmt]) {
+    // Find the names that the module binds before it runs any code that
+    // could call its functions. Its functions read imported ones without a
+    // check, and may read any of them where a builtin shares the name. The
+    // gate rejects `del`, so no code unbinds them later.
+    pub(super) fn find_early_bindings(&mut self, suite: &[&Stmt]) {
         let prefix = suite
             .iter()
             .copied()
             .take_while(|&stmt| finals::inert(stmt))
             .collect::<Vec<_>>();
         self.early = bound_names(prefix.iter().copied());
+        for stmt in &prefix {
+            let targets = match stmt {
+                Stmt::FunctionDef(def) => {
+                    self.early.insert(def.name.to_string());
+                    continue;
+                }
+                Stmt::Assign(assign) => assign.targets.iter().collect(),
+                Stmt::AnnAssign(assign) if assign.value.is_some() => vec![assign.target.as_ref()],
+                _ => continue,
+            };
+            self.early.extend(
+                targets
+                    .into_iter()
+                    .filter_map(Expr::as_name_expr)
+                    .map(|name| name.id.to_string()),
+            );
+        }
         self.early_modules.clear();
         for stmt in prefix {
             let (aliases, from) = match stmt {
@@ -374,6 +393,7 @@ impl Emitter<'_, '_> {
             if self.early.contains(key) {
                 return Ok(None);
             }
+            self.check_builtin_fallback(name)?;
             let (path, _) = self.global(self.module, key, RustType::None);
             return Ok(Some(quote!(rt::Global::name(&#path, #key)?;)));
         }

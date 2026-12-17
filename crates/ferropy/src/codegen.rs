@@ -467,7 +467,7 @@ fn emit_module(program: &Program, index: usize, shared: &mut Shared, base: u32) 
     let suite = emitter.reachable(program.modules[index].parsed.suite());
     let cyclic = program.modules[index].cyclic;
     if !cyclic {
-        emitter.find_early_imports(&suite);
+        emitter.find_early_bindings(&suite);
     }
     let mut items = TokenStream::new();
     for &stmt in &suite {
@@ -689,8 +689,8 @@ struct Emitter<'a, 'db> {
     // Names that rejected statements assign, until another assignment
     // binds them. Reads of them take ty's type and emit a placeholder.
     poisoned: HashSet<String>,
-    // Names that the module's imports bind before it runs any code that
-    // could call its functions.
+    // Names that the module binds before it runs any code that could call
+    // its functions.
     early: HashSet<String>,
     // The modules that unaliased `import` statements among those imports
     // initialize, by dotted name, keyed by the name they bind, while it
@@ -736,6 +736,11 @@ impl Emitter<'_, '_> {
     fn location(&self, offset: TextSize) -> String {
         let position = diagnostics::position(self.model.db(), self.model.file(), offset);
         format!("{}:{position}", self.program.modules[self.module].path)
+    }
+
+    fn python(&self) -> PythonVersion {
+        let db = self.model.db();
+        self.model.program_file().program(db).python_version(db)
     }
 
     fn python_type(&self, expr: &Expr) -> String {

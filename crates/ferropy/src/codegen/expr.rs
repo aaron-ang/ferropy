@@ -774,6 +774,9 @@ impl Emitter<'_, '_> {
             let guard = if self.program.modules[self.module].cyclic {
                 self.guard(name)?
             } else {
+                if self.returns.is_some() && self.module_level(name) {
+                    self.check_builtin_fallback(name)?;
+                }
                 None
             };
             (sig, guard)

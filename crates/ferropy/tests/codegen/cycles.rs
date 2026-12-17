@@ -254,3 +254,37 @@ fn callback_reads_a_module_imported_before_it() {
         CALLBACK,
     ]);
 }
+
+// A callback can run before a cyclic module defines a function that a
+// builtin shares its name with, and then calls the builtin.
+#[test]
+fn rejects_callbacks_that_can_call_a_shadowed_builtin() {
+    insta::assert_snapshot!(rejected([
+        ("input.py", "import a\n"),
+        (
+            "a.py",
+            indoc! {"
+                def read() -> int:
+                    return abs(-3)
+
+
+                import b
+
+
+                def abs(x: int) -> int:
+                    return 99
+            "},
+        ),
+        (
+            "b.py",
+            indoc! {"
+                def callback() -> int:
+                    import a
+                    return a.read()
+
+
+                print(callback())
+            "},
+        ),
+    ]), @"a.py:2:12: error[possibly-unbound] reading `abs`, which shadows a builtin, in a function that can run before the module binds it is not supported");
+}

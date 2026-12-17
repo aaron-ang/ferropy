@@ -166,11 +166,6 @@ impl Emitter<'_, '_> {
             }
         })
     }
-
-    fn python(&self) -> PythonVersion {
-        let db = self.model.db();
-        self.model.program_file().program(db).python_version(db)
-    }
 }
 
 // Convert a value to text as `str`, `repr` or `ascii` does. With `owned`,
