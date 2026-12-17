@@ -10,9 +10,12 @@ on:
 permissions:
   contents: read
 
+# A new push cancels a pull request's stale run. A running main run
+# finishes, so its slow legs save their caches too; a newer push to main
+# replaces only a run still waiting.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   # The release that macOS tests when runners are scarce.
