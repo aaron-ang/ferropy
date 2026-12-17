@@ -1,0 +1,7 @@
+# An extension module and the shared library it links, which the fallback
+# tests build against the CPython they compare with and install as a
+# platform's wheel repair tool would. Standalone, outside ferropy's
+# workspace; the tests resolve it with the workspace's lockfile, offline.
+[workspace]
+members = ["helper", "native"]
+resolver = "3"
