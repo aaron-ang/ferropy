@@ -3,7 +3,7 @@
 
 #![cfg(not(no_python))]
 
-mod common;
+mod support;
 
 use std::{
     ffi::CString,
@@ -73,7 +73,7 @@ fn describe(py: Python<'_>, err: &PyErr) -> String {
 
 #[test]
 fn raise_matches_cpython() {
-    common::python(|py| {
+    support::python(|py| {
         let globals = objects(py);
         for expression in [
             "KeyError",
@@ -97,7 +97,7 @@ fn raise_matches_cpython() {
 
 #[test]
 fn raise_from_matches_cpython() {
-    common::python(|py| {
+    support::python(|py| {
         let globals = objects(py);
         for cause in [
             "None",
@@ -127,7 +127,7 @@ fn raise_from_matches_cpython() {
 // context, `sys.exception()` returns it, and a bare `raise` raises it.
 #[test]
 fn handling_matches_an_except_clause() {
-    common::python(|py| {
+    support::python(|py| {
         let sys = py.import("sys").unwrap();
         let globals = objects(py);
         let first = errors::raise(py, &py.get_type::<PyKeyError>());
@@ -158,7 +158,7 @@ fn handling_matches_an_except_clause() {
 // A panic in the clause still restores the previous handled exception.
 #[test]
 fn handling_restores_after_a_panic() {
-    common::python(|py| {
+    support::python(|py| {
         let sys = py.import("sys").unwrap();
         let err = errors::raise(py, &py.get_type::<PyKeyError>());
         let panicked = panic::catch_unwind(AssertUnwindSafe(|| {
@@ -173,7 +173,7 @@ fn handling_restores_after_a_panic() {
 // TypeError raised otherwise takes the handled exception as its context.
 #[test]
 fn matches_follows_check_exc_match() {
-    common::python(|py| {
+    support::python(|py| {
         let globals = objects(py);
         let err = errors::raise(py, &py.get_type::<PyKeyError>());
         let class = |code: &str| {
