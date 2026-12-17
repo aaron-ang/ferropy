@@ -451,6 +451,7 @@ macro_rules! per_release {
 per_release!(
     runs_like_cpython,
     imports_like_cpython,
+    imports_an_entry_by_any_name,
     exits_like_cpython,
     raises_like_cpython,
     threads_like_cpython,
@@ -490,6 +491,17 @@ fn imports_like_cpython(python: &str) {
     let dir = support::test_dir();
     let native = run(&mut Command::new(build(&dir, LAYOUT, python)));
     assert_same(python, &native, &cpython(python, &dir, LAYOUT[0].0, &[]));
+}
+
+// No import statement can name `my-app`, but `importlib` still finds it.
+fn imports_an_entry_by_any_name(python: &str) {
+    let dir = support::test_dir();
+    let entry: &Files = &[(
+        "my-app.py",
+        "import importlib\nif __name__ == '__main__':\n    print(importlib.import_module('my-app').__name__)\n",
+    )];
+    let native = run(&mut Command::new(build(&dir, entry, python)));
+    assert_same(python, &native, &cpython(python, &dir, entry[0].0, &[]));
 }
 
 fn exits_like_cpython(python: &str) {
