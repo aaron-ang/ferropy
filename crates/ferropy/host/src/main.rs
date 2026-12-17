@@ -5,8 +5,8 @@
 //! installed distributions it imports and the standard library. The host
 //! starts `CPython` with this binary as its only import path, and on Windows
 //! the directory of extension modules beside it. It runs `__main__.py` as
-//! `python <file>` runs a script, or runs a
-//! `multiprocessing` worker as `python -c` does.
+//! `python <file>` runs a script, or runs a `multiprocessing` worker as
+//! `python -c` does.
 
 #![allow(unsafe_code)]
 

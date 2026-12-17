@@ -30,10 +30,6 @@ pub(super) struct Rejection {
 }
 
 /// Build the ferropy binary and return its path.
-///
-/// # Errors
-///
-/// Returns an error if Cargo fails or builds no ferropy binary.
 pub(super) fn build_ferropy(workspace: &Path) -> Result<PathBuf> {
     let output = Command::new(env!("CARGO"))
         .current_dir(workspace)
@@ -67,10 +63,6 @@ pub(super) fn build_ferropy(workspace: &Path) -> Result<PathBuf> {
 }
 
 /// Check the program at `path` in `root` for the Python release `python`.
-///
-/// # Errors
-///
-/// Returns an error if ferropy cannot be run.
 pub(super) fn check(ferropy: &Path, root: &Path, path: &str, python: &str) -> Result<Verdict> {
     let output = Command::new(ferropy)
         .current_dir(root)
