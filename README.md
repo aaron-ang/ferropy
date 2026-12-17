@@ -120,9 +120,10 @@ vcruntime140.dll       the C runtime CPython needs
 vcruntime140_1.dll
 ```
 
-Copy the files together. Programs built for the same release can share
-them. The build replaces files with the same names, but never the input or
-the executable.
+The DLL's name follows the target release, such as `python311.dll` for
+3.11 and `python314t.dll` for 3.14t. Copy the files together. Programs built
+for the same release can share them. The build replaces files with the same
+names, but never the input or the executable.
 
 </details>
 
@@ -167,6 +168,18 @@ needs it installed, as under CPython.
 The binary loads extension modules from its cache, so the cache must be on
 a file system that allows running code. If the user cache directory is
 mounted `noexec`, point the binary to another with `FERROPY_CACHE_DIR`.
+
+</details>
+
+<details>
+<summary>Can a <code>--fallback</code> build run without the GIL?</summary>
+
+A fallback binary runs on the free-threaded build of CPython, without the
+GIL, when `--python-version` names one, as in `--python-version 3.14t`, or
+when the program's Python environment is the free-threaded build of the
+release it targets. Windows environments
+do not show their build, so there the `t` suffix selects it. Free-threaded
+builds start at 3.14t.
 
 </details>
 
