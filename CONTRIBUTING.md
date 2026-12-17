@@ -39,6 +39,12 @@ You need:
 - every Python release in the `python-version` list of
   [`.github/workflows/ci.yml`](.github/workflows/ci.yml). Tests run
   `pythonX.Y` on Linux and macOS and `py -X.Y` on Windows.
+- the free-threaded releases in the `embedded` job's matrix, such as 3.14t.
+  On Linux and macOS, `uv python install 3.14t` installs `python3.14t`,
+  which the tests run. On Windows, `py` does not find uv's builds, so run
+  each free-threaded release on its own, with `FERROPY_TEST_PYTHON` set to
+  the release and `FERROPY_TEST_CPYTHON` to the path `uv python find` prints
+  for it, as CI does.
 
 ```bash
 cargo install --locked cargo-nextest cargo-insta cargo-machete
