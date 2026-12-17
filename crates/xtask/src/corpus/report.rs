@@ -238,12 +238,11 @@ impl Report {
             md,
             "\n## Fallback builds\n\n\
              `ferropy build --fallback` built the programs in a virtual environment with the \
-             corpus's dependencies. Each binary then ran beside CPython, both with empty \
-             standard input, and is identical if its exit code, stdout and stderr match, with \
-             paths normalized. A program CPython does not repeat on a second run is \
-             nondeterministic. A program the strict gate accepts builds natively, and if \
-             it raises, its stderr differs: it reports the exception without the traceback's \
-             stack. Rates are of all programs.\n\n\
+             corpus's dependencies, then each ran as the binary and under CPython, both with \
+             empty stdin. Identical: exit code, stdout and stderr match after path \
+             normalization. Nondeterministic: CPython's two runs differ. Programs the strict \
+             gate accepts build natively; if one raises, it reports the exception without the \
+             traceback's stack, so its stderr differs. Rates are of all programs.\n\n\
              | Python | Built | Rejected | Failed | Build rate |\n\
              | --- | ---: | ---: | ---: | ---: |\n\
              | {} | {} | {} | {} | {} |\n\n\
@@ -277,7 +276,7 @@ impl Report {
         table(
             md,
             "Mismatches",
-            "The first way built programs differ from CPython, ranked by the programs.",
+            "Built programs that differ from CPython, each counted once under its first difference.",
             &["Difference", "Programs"],
             self.mismatches.iter().map(|(mismatch, programs)| {
                 vec![mismatch.label().to_owned(), programs.to_string()]
