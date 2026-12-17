@@ -29,7 +29,9 @@ pub(super) struct Rejection {
     pub(super) construct: String,
 }
 
-/// Build the ferropy binary and return its path.
+/// Build the ferropy binary and return its path. The report runs it
+/// thousands of times, and a release build compiles from scratch as fast as
+/// a dev build, whose dependencies are optimized too.
 pub(super) fn build_ferropy(workspace: &Path) -> Result<PathBuf> {
     eprintln!("Building ferropy");
     let output = Command::new(env!("CARGO"))
@@ -37,6 +39,7 @@ pub(super) fn build_ferropy(workspace: &Path) -> Result<PathBuf> {
         .args([
             "build",
             "--locked",
+            "--release",
             "--package=ferropy",
             "--bin=ferropy",
             "--message-format=json-render-diagnostics",
