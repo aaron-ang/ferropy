@@ -1654,7 +1654,7 @@ fn rejects_unsupported_collections() {
         "xs = [0, 5]\nx = xs[0] or xs[1]\nprint(x)\n",
         "`or` with a result of type `int`",
     );
-    // ty 0.0.23 cannot finish inferring an unannotated list that is updated
+    // ty 0.0.24 cannot finish inferring an unannotated list that is updated
     // from its own items, and reports a divergent type.
     reject("xs = [1, 2]\nxs[0] = xs[1]\n", "dynamic-type");
 }

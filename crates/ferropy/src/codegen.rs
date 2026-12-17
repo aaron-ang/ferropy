@@ -124,7 +124,7 @@ pub fn emit_rust(
     if !program
         .modules
         .iter()
-        .any(|module| module.parsed.has_invalid_syntax())
+        .any(|module| !module.parsed.has_valid_syntax())
     {
         let gated = program
             .modules
