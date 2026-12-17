@@ -12,7 +12,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use serde_json::Value;
+use cargo_metadata::{Artifact, Message};
 
 /// What the strict gate decided about a program.
 pub(super) enum Verdict {
@@ -52,12 +52,15 @@ pub(super) fn build_ferropy(workspace: &Path) -> Result<PathBuf> {
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    for line in String::from_utf8(output.stdout)?.lines() {
-        let message: Value = serde_json::from_str(line)?;
-        if message["target"]["name"] == "ferropy"
-            && let Some(executable) = message["executable"].as_str()
+    for message in Message::parse_stream(output.stdout.as_slice()) {
+        if let Message::CompilerArtifact(Artifact {
+            target,
+            executable: Some(executable),
+            ..
+        }) = message?
+            && target.name == "ferropy"
         {
-            return Ok(PathBuf::from(executable));
+            return Ok(executable.into_std_path_buf());
         }
     }
     bail!("cargo built no ferropy binary")
