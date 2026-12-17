@@ -159,11 +159,10 @@ jobs:
         run: |
           rustup component add clippy
           cargo clippy -p ferropy-cpython --locked --all-targets --all-features -- -D clippy::pedantic -D warnings
-      # The archive follows the signature, so verification is expected to
-      # fail. The step reports the result without failing the job.
+      # The build signs the binary ad hoc, and a binary signed again still
+      # runs its program.
       - name: Verify the macOS signature
         if: runner.os == 'macOS' && matrix.python == env.MACOS_PYTHON
-        continue-on-error: true
         working-directory: ${{ runner.temp }}
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/tmp/ferropy/target
@@ -171,6 +170,9 @@ jobs:
           printf 'def untyped(x):\n    return x\n\nprint(untyped(1))\n' > signed.py
           "$GITHUB_WORKSPACE/target/debug/ferropy" build --fallback --python-version "$MACOS_PYTHON" signed.py
           codesign --verify --strict --verbose=2 signed
+          codesign --force --sign - signed
+          codesign --verify --strict --verbose=2 signed
+          test "$(./signed)" = 1
 
   corpus:
     name: Corpus acceptance report

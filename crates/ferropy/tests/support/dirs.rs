@@ -22,6 +22,11 @@ pub fn tempdir() -> TempDir {
     tempfile::tempdir_in(root()).unwrap()
 }
 
+// The cache every test program unpacks into.
+pub fn cache() -> PathBuf {
+    root().join("cache")
+}
+
 // The target directory every test build shares. Builds wait on Cargo's lock
 // for it, but the runtime compiles once per profile.
 pub fn target() -> PathBuf {

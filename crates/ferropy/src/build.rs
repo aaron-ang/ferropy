@@ -15,7 +15,7 @@
 //!
 //! With [`Options::fallback`], a program the strict gate rejects runs in an
 //! embedded `CPython` interpreter instead. Its binary is a prebuilt host with
-//! the program's sources appended, so it compiles no Rust.
+//! the program's sources in a section, so it compiles no Rust.
 
 mod cargo;
 mod embedded;
@@ -295,9 +295,8 @@ fn replaces_input(program: &Program, output: &Path) -> bool {
     })
 }
 
-// Return a library destination in `dir`, or a directory holding one, that is
-// one of the `kept` paths. Libraries exist only on Windows, whose file
-// system ignores case.
+// Return a library destination in `dir` that is one of the `kept` paths.
+// Libraries exist only on Windows, whose file system ignores case.
 fn collision(kept: &[&Path], dir: &Path, libraries: &[PathBuf]) -> Option<(PathBuf, PathBuf)> {
     let key = |path: &Path| {
         let parent = path
@@ -309,17 +308,13 @@ fn collision(kept: &[&Path], dir: &Path, libraries: &[PathBuf]) -> Option<(PathB
         parent.join(name).to_string_lossy().to_lowercase()
     };
     let kept: Vec<_> = kept.iter().map(|path| (key(path), *path)).collect();
-    libraries
-        .iter()
-        .flat_map(|library| library.ancestors())
-        .filter(|library| !library.as_os_str().is_empty())
-        .find_map(|library| {
-            let destination = dir.join(library);
-            let destination_key = key(&destination);
-            kept.iter()
-                .find(|(key, _)| *key == destination_key)
-                .map(|(_, path)| (destination, path.to_path_buf()))
-        })
+    libraries.iter().find_map(|library| {
+        let destination = dir.join(library);
+        let destination_key = key(&destination);
+        kept.iter()
+            .find(|(key, _)| *key == destination_key)
+            .map(|(_, path)| (destination, path.to_path_buf()))
+    })
 }
 
 #[cfg(test)]
@@ -331,7 +326,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
         let libraries = [
-            PathBuf::from("python314/_ssl.pyd"),
             PathBuf::from("python314.dll"),
             PathBuf::from("vcruntime140.dll"),
         ];
@@ -343,11 +337,6 @@ mod tests {
         assert_eq!(
             super::collision(&[&output], dir, &libraries).unwrap().1,
             output
-        );
-        let output = dir.join("Python314");
-        assert_eq!(
-            super::collision(&[&output], dir, &libraries).unwrap().0,
-            dir.join("python314")
         );
         let output = dir.join("app.exe");
         assert!(super::collision(&[&output, Path::new("app.py")], dir, &libraries).is_none());

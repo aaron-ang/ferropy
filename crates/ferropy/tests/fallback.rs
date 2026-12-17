@@ -8,6 +8,7 @@ use std::{
     fs, mem,
     path::{Path, PathBuf},
     process::{Command, Output},
+    thread,
     time::Duration,
 };
 
@@ -38,11 +39,12 @@ const FLAGS: &[(&str, &str)] = &[
 
 // Distributions installed in a virtual environment: `tinypkg` imports
 // `tinydep`, imports others only for type checkers, holds a module it never
-// imports in Python 2 syntax and imports `typing_extensions` from a module
-// its `RECORD` leaves out, `tinydep` declares its encoding and
-// records a top-level `__main__.py`, nothing imports `unused`, `tinyns_a`
-// and `tinyns_b` share a namespace package, and `mixed` ships a compiled copy
-// of `mixed.mod` beside its source, as mypyc does.
+// imports in Python 2 syntax, imports `typing_extensions` from a module its
+// `RECORD` leaves out and reads data beside its `__file__`, `tinydep`
+// declares its encoding and records a top-level `__main__.py`, nothing
+// imports `unused`, `tinyns_a` and `tinyns_b` share a namespace package, and
+// `mixed` ships a compiled copy of `mixed.mod` beside its source, as mypyc
+// does.
 const PACKAGE: &[(&str, &str)] = &[(
     "package.py",
     indoc! {r#"
@@ -57,7 +59,7 @@ const PACKAGE: &[(&str, &str)] = &[(
 
         print(tinypkg.greet("world"), untyped(tinypkg.banner()))
         print(core.lazy(), importlib.metadata.version("tinypkg"), tinyns.a.VALUE)
-        print(mod.answer(), tinypkg.extra())
+        print(mod.answer(), tinypkg.extra(), tinypkg.beside())
     "#},
 )];
 
@@ -120,12 +122,39 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-fn entries(binary: &Path) -> Vec<String> {
-    let archive = zip::ZipArchive::new(fs::File::open(binary).unwrap()).unwrap();
-    archive
-        .file_names()
-        .map(|name| name.unwrap().into_owned())
-        .collect()
+// The binary in a command that unpacks it into the cache all tests share.
+fn native(binary: &Path) -> Command {
+    let mut command = Command::new(binary);
+    command.env("FERROPY_CACHE_DIR", support::cache());
+    command
+}
+
+// Each directory the binaries run with `cache` unpacked, with the paths of
+// the files in it relative to it.
+fn unpacked(cache: &Path) -> Vec<(PathBuf, Vec<String>)> {
+    fn walk(dir: &Path, prefix: &str, files: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let name = format!("{prefix}{}", entry.file_name().to_str().unwrap());
+            if entry.file_type().unwrap().is_dir() {
+                walk(&entry.path(), &format!("{name}/"), files);
+            } else {
+                files.push(name);
+            }
+        }
+    }
+    let mut dirs: Vec<_> = fs::read_dir(cache.join("run"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|dir| dir.is_dir())
+        .map(|dir| {
+            let mut files = Vec::new();
+            walk(&dir, "", &mut files);
+            (dir, files)
+        })
+        .collect();
+    dirs.sort();
+    dirs
 }
 
 // Build `program` in `dir` and return the binary.
@@ -222,10 +251,14 @@ per_release!(
     runs_from_another_directory,
     bundles_installed_packages,
     imports_only_what_runs,
+    unpacks_once,
 );
 per_release!(["3.14" python_3_14]:
     ignores_files_beside_the_binary,
     reports_only_why_a_build_falls_back,
+    unpacks_once_when_runs_race,
+    reports_a_cache_it_cannot_write,
+    rejects_a_cache_that_splits_its_home,
     rejects_packages_left_out,
     rejects_modules_without_source,
     rejects_packages_of_another_release,
@@ -242,11 +275,11 @@ fn runs_like_cpython(python: &str) {
     let program = Program::fixture("fallback/program", "program.py");
     let binary = build(&dir, &program, python);
     let args = ["one", "two words", "é", "😀"];
-    let mut native = run(Command::new(&binary).args(args));
+    let mut native = run(native(&binary).args(args));
     let mut expected = cpython(python, &dir, program.entry(), &args);
     let decode =
         |output: &mut Output| -> Vec<String> { serde_json::from_str(&last_line(output)).unwrap() };
-    // `sys.argv[0]` is the program as invoked, as with a zip application.
+    // `sys.argv[0]` is the binary as invoked.
     let mut invoked = decode(&mut expected);
     binary.to_str().unwrap().clone_into(&mut invoked[0]);
     assert_eq!(decode(&mut native), invoked, "{python}");
@@ -254,12 +287,12 @@ fn runs_like_cpython(python: &str) {
 }
 
 // A module that shadows the standard library, a namespace package, a
-// module that imports the entry file by name, and a module imported only in
-// a class body.
+// module that imports the entry file by name, a module imported only in a
+// class body, and a package named like the standard library's directory.
 fn imports_like_cpython(python: &str) {
     let dir = support::test_dir();
     let program = Program::fixture("fallback/layout", "layout.py");
-    let native = run(&mut Command::new(build(&dir, &program, python)));
+    let native = run(&mut native(&build(&dir, &program, python)));
     assert_same(
         python,
         &native,
@@ -278,7 +311,7 @@ fn imports_an_entry_by_any_name(python: &str) {
                 print(importlib.import_module('my-app').__name__)
         "},
     )];
-    let native = run(&mut Command::new(build(&dir, entry, python)));
+    let native = run(&mut native(&build(&dir, entry, python)));
     assert_same(python, &native, &cpython(python, &dir, entry[0].0, &[]));
 }
 
@@ -292,7 +325,7 @@ fn exits_like_cpython(python: &str) {
             sys.exit(3)
         "},
     )];
-    let native = run(&mut Command::new(build(&dir, exits, python)));
+    let native = run(&mut native(&build(&dir, exits, python)));
     assert_same(python, &native, &cpython(python, &dir, exits[0].0, &[]));
 }
 
@@ -308,15 +341,9 @@ fn raises_like_cpython(python: &str) {
             f('key')
         "},
     )];
-    let native = run(&mut Command::new(build(&dir, raises, python)));
-    // Before 3.13, CPython prints tracebacks in C, reading source lines only
-    // from files on disk, so code in the archive shows none, as in a zip
-    // application. Later releases print through the traceback module, which
-    // asks the archive's loader.
-    if !matches!(python, "3.11" | "3.12") {
-        let traceback = String::from_utf8_lossy(&native.stderr);
-        assert!(traceback.contains("    return {}[x]"), "{traceback}");
-    }
+    let native = run(&mut native(&build(&dir, raises, python)));
+    let traceback = String::from_utf8_lossy(&native.stderr);
+    assert!(traceback.contains("    return {}[x]"), "{traceback}");
     assert_same(python, &native, &cpython(python, &dir, raises[0].0, &[]));
 }
 
@@ -324,7 +351,7 @@ fn raises_like_cpython(python: &str) {
 fn threads_like_cpython(python: &str) {
     let dir = support::test_dir();
     let program = Program::fixture("fallback/threads", "threads.py");
-    let native = run(&mut Command::new(build(&dir, &program, python)));
+    let native = run(&mut native(&build(&dir, &program, python)));
     assert_same(
         python,
         &native,
@@ -343,7 +370,7 @@ fn processes_like_cpython(python: &str) {
     let binary = build(&dir, &program, python);
     for env in [&[], FLAGS] {
         for method in START_METHODS {
-            let mut native = run(Command::new(&binary).arg(method).envs(env.iter().copied()));
+            let mut native = run(native(&binary).arg(method).envs(env.iter().copied()));
             let mut expected = run(support::cpython(python)
                 .current_dir(&dir)
                 .args([program.entry(), method])
@@ -388,7 +415,7 @@ fn runs_only_its_own_workers(python: &str) {
         (&spawn[..], Some(elsewhere.as_path())),
         (&command[..], Some(binary.as_path())),
     ] {
-        let mut native = Command::new(&binary);
+        let mut native = native(&binary);
         native.args(args).env_remove("FERROPY_WORKER");
         if let Some(token) = token {
             native.env("FERROPY_WORKER", token);
@@ -421,7 +448,7 @@ fn runs_worker_commands_like_python_c(python: &str) {
          sys.flags.no_user_site)\")",
         "extra",
     ];
-    let mut native = run(Command::new(&binary)
+    let mut native = run(native(&binary)
         .current_dir(&dir)
         .arg("-s")
         .args(args)
@@ -434,8 +461,9 @@ fn runs_worker_commands_like_python_c(python: &str) {
 }
 
 // Files that redirect an installed Python's imports, placed beside the
-// binary and one directory up, leave the program's imports alone. On
-// Windows, extension modules load from a second directory.
+// binary and one directory up, `PYTHONPATH` and `PYTHONPLATLIBDIR` leave the
+// program's imports alone: every entry of `sys.path` lies in the directory
+// it runs from, and extension modules such as `_sqlite3` still load.
 fn ignores_files_beside_the_binary(python: &str) {
     let dir = support::test_dir();
     let bin = dir.join("bin");
@@ -443,8 +471,11 @@ fn ignores_files_beside_the_binary(python: &str) {
     let probe: &[(&str, &str)] = &[(
         "probe.py",
         indoc! {"
-            import sys
-            print(sys.path[0] == sys.executable, sys.prefix == sys.executable, len(sys.path))
+            import os, sqlite3, sys
+            print(
+                sys.path[0] == os.path.join(sys.prefix, 'program'),
+                all(path.startswith(sys.prefix) for path in sys.path),
+            )
         "},
     )];
     let binary = build(&bin, probe, python);
@@ -465,11 +496,14 @@ fn ignores_files_beside_the_binary(python: &str) {
     for pth in ["probe._pth", pth.as_str()] {
         fs::write(bin.join(pth), "/tmp\n").unwrap();
     }
-    let output = Command::new(&binary).output().unwrap();
-    let paths = if cfg!(windows) { 2 } else { 1 };
+    let output = native(&binary)
+        .env("PYTHONPATH", &dir)
+        .env("PYTHONPLATLIBDIR", "lib64")
+        .output()
+        .unwrap();
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
-        format!("True True {paths}\n"),
+        "True True\n",
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -518,6 +552,125 @@ fn reports_only_why_a_build_falls_back(python: &str) {
     assert_eq!(error.matches("error[").count(), 1, "{error}");
 }
 
+// A program that prints `hello`, which the strict gate rejects.
+const HELLO: &str = indoc! {"
+    def untyped(x):
+        return x
+
+    print(untyped('hello'))
+"};
+
+// The first run unpacks the program, and later runs reuse its files. A
+// directory that a cache cleaner emptied, keeping its subdirectories, as
+// CI caches do, unpacks again.
+fn unpacks_once(python: &str) {
+    let dir = support::test_dir();
+    let binary = build(&dir, [("hello.py", HELLO)], python);
+    let cache = dir.join("cache");
+    let modified = || {
+        let [(unpacked, _)] = &unpacked(&cache)[..] else {
+            panic!("the binary unpacks into more than one directory");
+        };
+        fs::metadata(unpacked.join("program/__main__.py"))
+            .unwrap()
+            .modified()
+            .unwrap()
+    };
+    let mut first = None;
+    for _ in 0..2 {
+        let output = run(native(&binary).env("FERROPY_CACHE_DIR", &cache));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+            "hello\n"
+        );
+        assert_eq!(*first.get_or_insert_with(modified), modified());
+    }
+    let [(unpacked, files)] = &unpacked(&cache)[..] else {
+        panic!("the binary unpacks into more than one directory");
+    };
+    for file in files {
+        fs::remove_file(unpacked.join(file)).unwrap();
+    }
+    let output = run(native(&binary).env("FERROPY_CACHE_DIR", &cache));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+        "hello\n"
+    );
+}
+
+// A binary that cannot unpack into its cache names the directory. The
+// message is checked for a fragment because it holds the test's path.
+fn reports_a_cache_it_cannot_write(python: &str) {
+    let dir = support::test_dir();
+    let binary = build(&dir, [("hello.py", HELLO)], python);
+    let cache = dir.join("cache");
+    fs::write(&cache, "").unwrap();
+    let output = run(native(&binary).env("FERROPY_CACHE_DIR", &cache));
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        error.starts_with(&format!(
+            "Fatal Python error: cannot unpack the program into {}",
+            cache.join("run").display()
+        )),
+        "{error}"
+    );
+}
+
+// A cache whose path holds the separator of CPython's home, which CPython
+// would split into two directories, fails the run instead. The message is
+// checked for a fragment because it holds the test's path.
+fn rejects_a_cache_that_splits_its_home(python: &str) {
+    let dir = support::test_dir();
+    let binary = build(&dir, [("hello.py", HELLO)], python);
+    let separator = if cfg!(windows) { ";" } else { ":" };
+    let cache = dir.join(format!("cache{separator}one"));
+    let output = run(native(&binary).env("FERROPY_CACHE_DIR", &cache));
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        error.starts_with(&format!(
+            "Fatal Python error: the cache directory {} holds `{separator}`",
+            cache.display()
+        )),
+        "{error}"
+    );
+    assert!(!cache.exists());
+}
+
+// Runs that start together on an empty cache all run the program and leave
+// one copy of it, as do runs that find a copy without its marker.
+fn unpacks_once_when_runs_race(python: &str) {
+    let dir = support::test_dir();
+    let binary = build(&dir, [("hello.py", HELLO)], python);
+    let cache = dir.join("cache");
+    let race = || {
+        let runs: Vec<_> = (0..8)
+            .map(|_| {
+                let mut command = native(&binary);
+                command.env("FERROPY_CACHE_DIR", &cache);
+                thread::spawn(move || run(&mut command))
+            })
+            .collect();
+        for output in runs {
+            let output = output.join().unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+                "hello\n",
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        let [(unpacked, _)] = &unpacked(&cache)[..] else {
+            panic!("the runs unpack into more than one directory");
+        };
+        unpacked.clone()
+    };
+    let unpacked = race();
+    fs::remove_file(unpacked.join(".complete")).unwrap();
+    race();
+}
+
 // An import of a standard library package the archive leaves out, by the
 // program or an installed module, fails the build instead of the program.
 fn rejects_packages_left_out(python: &str) {
@@ -563,13 +716,14 @@ fn rejects_packages_left_out(python: &str) {
     );
 }
 
-// A program runs the installed distributions it imports from the archive,
-// which holds only those, as CPython runs them from site-packages.
+// A program runs the installed distributions it imports, and only those, as
+// CPython runs them from site-packages.
 fn bundles_installed_packages(python: &str) {
     let dir = support::test_dir();
     venv(&dir, python);
     let binary = build(&dir, PACKAGE, python);
-    let native = run(&mut Command::new(&binary));
+    let cache = dir.join("cache");
+    let native = run(native(&binary).env("FERROPY_CACHE_DIR", &cache));
     // CPython would load the garbage extension module before the source it
     // replaces, so it runs a copy of the distributions without them.
     let oracle = dir.join("oracle");
@@ -579,23 +733,25 @@ fn bundles_installed_packages(python: &str) {
         .env("PYTHONPATH", &oracle)
         .arg(PACKAGE[0].0));
     assert_same(python, &native, &expected);
-    let archived = entries(&binary);
+    let [(_, archived)] = &unpacked(&cache)[..] else {
+        panic!("{python}: the binary unpacks into more than one directory");
+    };
     for entry in [
         "ferropy-licenses/tinypkg/LICENSE",
         "ferropy-licenses/tinydep/LICENSE",
     ] {
         assert!(archived.iter().any(|name| name == entry), "{entry}");
     }
-    for entry in ["unused.py", "tinyns/b.py"] {
+    for entry in ["program/unused.py", "program/tinyns/b.py"] {
         assert!(!archived.iter().any(|name| name == entry), "{entry}");
     }
     #[expect(
         clippy::case_sensitive_file_extension_comparisons,
         reason = "CPython matches extension suffixes case-sensitively"
     )]
-    let compiled = archived
-        .iter()
-        .any(|name| name.ends_with(".so") || name.ends_with(".pyd"));
+    let compiled = archived.iter().any(|name| {
+        name.starts_with("program/") && (name.ends_with(".so") || name.ends_with(".pyd"))
+    });
     assert!(!compiled);
 }
 
@@ -648,14 +804,17 @@ fn imports_only_what_runs(python: &str) {
         "},
     )];
     let binary = build(&dir, program, python);
-    let native = run(&mut Command::new(&binary));
+    let cache = dir.join("cache");
+    let native = run(native(&binary).env("FERROPY_CACHE_DIR", &cache));
     let expected = run(support::cpython(python)
         .current_dir(&dir)
         .env("PYTHONPATH", &site)
         .arg(program[0].0));
     assert_same(python, &native, &expected);
-    let archived = entries(&binary);
-    assert!(archived.iter().any(|name| name == "heavy.py"));
+    let [(_, archived)] = &unpacked(&cache)[..] else {
+        panic!("{python}: the binary unpacks into more than one directory");
+    };
+    assert!(archived.iter().any(|name| name == "program/heavy.py"));
 }
 
 // A virtual environment for `installed` in `dir/name`, its site-packages,
@@ -842,8 +1001,9 @@ fn rejects_installed_imports_of_program_modules(python: &str) {
     );
 }
 
-// A build replaces the binary that `ferropy run` is still running. Windows
-// cannot replace a running executable.
+// A build replaces the binary that `ferropy run` is still running, which
+// still imports the modules it was built with. Windows cannot replace a
+// running executable.
 #[cfg(unix)]
 fn rebuilds_a_running_binary(python: &str) {
     use std::{
@@ -852,15 +1012,18 @@ fn rebuilds_a_running_binary(python: &str) {
     };
 
     let dir = support::test_dir();
-    let waits: &[(&str, &str)] = &[(
-        "waits.py",
-        indoc! {"
-            import sys
-            print('ready', flush=True)
-            sys.stdin.read()
-            print('first')
-        "},
-    )];
+    let waits: &[(&str, &str)] = &[
+        (
+            "waits.py",
+            indoc! {"
+                import sys
+                print('ready', flush=True)
+                sys.stdin.read()
+                import later
+            "},
+        ),
+        ("later.py", "print('first')\n"),
+    ];
     build(&dir, waits, python);
     let mut running = support::ferropy(&dir)
         .args(["run", "--fallback", "--python-version", python, "waits.py"])
@@ -874,16 +1037,19 @@ fn rebuilds_a_running_binary(python: &str) {
     stdout.read_line(&mut line).unwrap();
     assert_eq!(line, "ready\n");
 
-    let rebuilt: &[(&str, &str)] = &[(
-        "waits.py",
-        indoc! {"
-            def untyped(x):
-                return x
+    let rebuilt: &[(&str, &str)] = &[
+        (
+            "waits.py",
+            indoc! {"
+                def untyped(x):
+                    return x
 
-            print(untyped('second'))
-        "},
-    )];
-    let output = Command::new(build(&dir, rebuilt, python)).output().unwrap();
+                import later
+            "},
+        ),
+        ("later.py", "print('second')\n"),
+    ];
+    let output = native(&build(&dir, rebuilt, python)).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&output.stdout), "second\n");
     drop(running.stdin.take());
     line.clear();
@@ -923,8 +1089,7 @@ fn runs_from_another_directory(python: &str) {
         );
     }
     let binary = support::exe("moved");
-    // Static builds ship one file. Windows adds libpython, the C runtime and
-    // the extension modules' directory.
+    // Static builds ship one file. Windows adds libpython and the C runtime.
     let mut names: Vec<String> = fs::read_dir(&out)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -932,9 +1097,8 @@ fn runs_from_another_directory(python: &str) {
         .collect();
     names.sort();
     if cfg!(windows) {
-        let libpython = format!("python{}", python.replace('.', ""));
-        let runtime = names.split_off(2);
-        assert_eq!(names, [libpython.clone(), format!("{libpython}.dll")]);
+        let runtime = names.split_off(1);
+        assert_eq!(names, [format!("python{}.dll", python.replace('.', ""))]);
         assert!(
             !runtime.is_empty() && runtime.iter().all(|name| name.starts_with("vcruntime")),
             "{runtime:?}"
@@ -944,6 +1108,6 @@ fn runs_from_another_directory(python: &str) {
     }
     let binary = out.join(binary);
     let elsewhere = support::tempdir();
-    let native = run(Command::new(&binary).current_dir(elsewhere.path()));
+    let native = run(native(&binary).current_dir(elsewhere.path()));
     assert_same(python, &native, &cpython(python, &dir, "moved.py", &[]));
 }
