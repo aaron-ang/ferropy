@@ -132,6 +132,7 @@ impl Value {
         ))
     }
 
+    #[inline]
     pub(crate) fn as_number(&self) -> Option<PyNumber> {
         match self {
             Self::Bool(b) => Some(PyNumber::Bool(*b)),
@@ -158,6 +159,15 @@ impl Value {
                 Err(other.mismatch("a number"))
             }
         }
+    }
+
+    /// Copy a number out, keeping its Python kind.
+    ///
+    /// # Errors
+    /// Raises a type error for any other kind.
+    #[inline]
+    pub fn to_number(&self) -> Result<PyNumber> {
+        self.as_number().ok_or_else(|| self.mismatch("a number"))
     }
 
     unbox!(

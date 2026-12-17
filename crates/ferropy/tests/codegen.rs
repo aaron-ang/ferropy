@@ -1610,6 +1610,37 @@ fn lists_alias_like_python() {
     );
 }
 
+// A loop reads each number out of the list in place, while the body can
+// still change the list.
+#[test]
+fn list_loops_read_numbers_in_place() {
+    compare(
+        "list_number_loops",
+        indoc! {"
+            xs: list[float] = [1, 2.5, True]
+            for x in xs:
+                print(x)
+            ys = [1, 2, 3, 4]
+            for y in ys:
+                print(y, ys.pop())
+            zs: list[int] = []
+            for z in zs:
+                print(z)
+            for w in [100000000000000000000, -1]:
+                print(w + 1)
+        "},
+        indoc! {"
+            1
+            2.5
+            True
+            1 4
+            2 3
+            100000000000000000001
+            0
+        "},
+    );
+}
+
 #[test]
 fn evaluation_order_with_mutation() {
     compare(

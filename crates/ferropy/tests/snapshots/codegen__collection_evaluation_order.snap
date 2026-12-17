@@ -109,8 +109,9 @@ fn run() -> rt::Result<()> {
             v2.to_str(PYTHON)?,
         );
     }
-    for item in v0.clone() {
-        v3 = item.number()?;
+    for item in v0.clone().iter_with(Value::to_number) {
+        let item = item?;
+        v3 = item;
         if v0.length() < PyInt::from(6i64) {
             v0.append(Value::from(v3.clone()));
         }

@@ -109,8 +109,9 @@ fn histogram(n: PyInt) -> rt::Result<PyDict> {
         ));
     }
     v3 = PyDict::new();
-    for item in v1.clone() {
-        v4 = item.number()?;
+    for item in v1.clone().iter_with(Value::to_number) {
+        let item = item?;
+        v4 = item;
         {
             let value = Value::from(
                 v3.get_or(Value::from(v4.clone()), Value::from(PyInt::from(0i64)))?
