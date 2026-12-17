@@ -1,5 +1,6 @@
 //! Resolve the Python release a program targets, following ty's lookup order.
 
+use std::fmt::{self, Display, Formatter};
 use std::fs;
 use std::ops::RangeInclusive;
 use std::str::FromStr;
@@ -20,6 +21,67 @@ use ty_python_semantic::{
 // the CPython releases still maintained upstream, and CI compares generated
 // programs with each of them. Type inspection accepts any release ty does.
 const SUPPORTED: RangeInclusive<PythonVersion> = PythonVersion::PY311..=PythonVersion::PY315;
+
+/// A Python release and whether it is `CPython`'s free-threaded build (PEP
+/// 703), spelled as uv and `CPython` spell it: `3.14`, or `3.14t` for the
+/// free-threaded build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Release {
+    /// The release.
+    pub version: PythonVersion,
+    /// Whether the build runs without the global interpreter lock.
+    pub free_threaded: bool,
+}
+
+impl FromStr for Release {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let (version, free_threaded) = match text.strip_suffix('t') {
+            Some(version) => (version, true),
+            None => (text, false),
+        };
+        let version = PythonVersion::from_str(version).map_err(|error| error.to_string())?;
+        if free_threaded {
+            Self::free_threaded(version)
+        } else {
+            Ok(Self {
+                version,
+                free_threaded,
+            })
+        }
+    }
+}
+
+impl Release {
+    /// The free-threaded build of `version`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `version` has no free-threaded build, or one older
+    /// than ferropy supports.
+    pub fn free_threaded(version: PythonVersion) -> Result<Self, String> {
+        if !version.free_threaded_build_available() {
+            return Err(format!("Python {version} has no free-threaded build"));
+        }
+        if version < PythonVersion::PY314 {
+            return Err(format!(
+                "ferropy supports free-threaded builds from Python 3.14, not {version}"
+            ));
+        }
+        Ok(Self {
+            version,
+            free_threaded: true,
+        })
+    }
+}
+
+impl Display for Release {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let suffix = if self.free_threaded { "t" } else { "" };
+        write!(f, "{}{suffix}", self.version)
+    }
+}
 
 /// A resolved release and a description of where it came from.
 pub(crate) struct Target {
@@ -252,3 +314,6 @@ fn from_file(version: PythonVersion, path: &SystemPath) -> PythonVersionWithSour
         )),
     }
 }
+
+#[cfg(test)]
+mod tests;

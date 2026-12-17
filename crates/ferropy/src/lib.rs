@@ -17,3 +17,5 @@ mod third_party;
 pub mod types_dump;
 mod units;
 mod validation;
+
+pub use python_version::Release;

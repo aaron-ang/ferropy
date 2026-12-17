@@ -30,9 +30,9 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use ruff_db::system::{SystemPath, SystemPathBuf};
-use ruff_python_ast::PythonVersion;
 
 use crate::{
+    Release,
     codegen::{self, Crate},
     diagnostics::{OutputFormat, Rejection},
 };
@@ -51,8 +51,9 @@ pub enum Profile {
 #[derive(Clone, Debug, Default)]
 pub struct Options {
     /// The Python release to follow, or `None` to infer it as
-    /// [`codegen::emit_rust`] does.
-    pub python: Option<PythonVersion>,
+    /// [`codegen::emit_rust`] does. Only a program that falls back runs on
+    /// a free-threaded build; a native binary follows the release alone.
+    pub python: Option<Release>,
     /// How a rejected program's diagnostics are rendered.
     pub format: OutputFormat,
     /// The Cargo profile the program is built with.
@@ -157,7 +158,8 @@ pub fn emit(program: &Program, options: &Options) -> Result<()> {
 
 // Returns the shared target directory.
 fn package(program: &Program, options: &Options) -> Result<PathBuf> {
-    let code = codegen::emit_rust(&program.entry, options.python, options.format, program.kind)?;
+    let python = options.python.map(|release| release.version);
+    let code = codegen::emit_rust(&program.entry, python, options.format, program.kind)?;
     let target = cargo::target_dir()?;
     let parent = target.join("ferropy");
     fs::create_dir_all(&parent).with_context(|| format!("cannot create {}", parent.display()))?;
