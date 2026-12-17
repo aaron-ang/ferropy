@@ -329,8 +329,6 @@ fn collision(kept: &[&Path], dir: &Path, libraries: &[PathBuf]) -> Option<(PathB
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::collision;
-
     #[test]
     fn finds_a_library_that_would_replace_a_kept_path() {
         let dir = tempfile::tempdir().unwrap();
@@ -342,16 +340,19 @@ mod tests {
         ];
         let input = dir.join("VCRuntime140.DLL");
         let output = dir.join("app.exe");
-        let found = collision(&[&input, &output], dir, &libraries).unwrap();
+        let found = super::collision(&[&input, &output], dir, &libraries).unwrap();
         assert_eq!(found, (dir.join("vcruntime140.dll"), input));
         let output = dir.join("python314.dll");
-        assert_eq!(collision(&[&output], dir, &libraries).unwrap().1, output);
+        assert_eq!(
+            super::collision(&[&output], dir, &libraries).unwrap().1,
+            output
+        );
         let output = dir.join("Python314");
         assert_eq!(
-            collision(&[&output], dir, &libraries).unwrap().0,
+            super::collision(&[&output], dir, &libraries).unwrap().0,
             dir.join("python314")
         );
         let output = dir.join("app.exe");
-        assert!(collision(&[&output, Path::new("app.py")], dir, &libraries).is_none());
+        assert!(super::collision(&[&output, Path::new("app.py")], dir, &libraries).is_none());
     }
 }
