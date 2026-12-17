@@ -4,7 +4,7 @@ use std::{fs, path::Path, process::Command};
 
 use indoc::indoc;
 
-use super::{PYTHONS, binary, cpython, optimized, run, runtime_args, support};
+use super::{PYTHONS, cpython, optimized, runtime_args, support};
 
 // The module's code raises on its first import, so the next import runs it
 // again, and `state`, which imported cleanly, keeps its list.
@@ -104,7 +104,7 @@ const RUST_CALLER: &str = indoc! {r#"
 fn emit_library(dir: &Path, python: &str) -> String {
     fs::write(dir.join("state.py"), STATE).unwrap();
     fs::write(dir.join("libt.py"), MODULE).unwrap();
-    run(super::ferropy(dir, "check").args([
+    support::stdout(super::ferropy(dir, "check").args([
         "--lib",
         "--output-format",
         "concise",
@@ -119,22 +119,26 @@ fn call_library(dir: &Path, rust: &str) -> String {
     let library = dir.join("lib.rs");
     let rlib = dir.join("liblibt.rlib");
     fs::write(&library, rust).unwrap();
-    run(Command::new("rustc")
-        .args(runtime_args())
-        .args(["--crate-type=rlib", "--crate-name=libt"])
-        .arg(&library)
-        .arg("-o")
-        .arg(&rlib));
+    support::stdout(
+        Command::new("rustc")
+            .args(runtime_args())
+            .args(["--crate-type=rlib", "--crate-name=libt"])
+            .arg(&library)
+            .arg("-o")
+            .arg(&rlib),
+    );
     let caller = dir.join("caller.rs");
-    let program = dir.join(binary("caller"));
+    let program = dir.join(support::exe("caller"));
     fs::write(&caller, RUST_CALLER).unwrap();
-    run(Command::new("rustc")
-        .args(runtime_args())
-        .arg(format!("--extern=libt={}", rlib.display()))
-        .arg(&caller)
-        .arg("-o")
-        .arg(&program));
-    run(&mut Command::new(program))
+    support::stdout(
+        Command::new("rustc")
+            .args(runtime_args())
+            .arg(format!("--extern=libt={}", rlib.display()))
+            .arg(&caller)
+            .arg("-o")
+            .arg(&program),
+    );
+    support::stdout(&mut Command::new(program))
 }
 
 // The module's code runs once under its own name, and again after it raised.
@@ -215,7 +219,7 @@ fn build_library_command() {
     if !optimized() {
         build.arg("--debug");
     }
-    let output = run(&mut build);
+    let output = support::stdout(&mut build);
     assert_eq!(
         Path::new(output.trim()),
         Path::new(".ferropy").join("libt.lib")
