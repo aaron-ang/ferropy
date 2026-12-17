@@ -21,6 +21,7 @@ ruff_python_ast = "=0.0.23"
 ruff_python_parser = "=0.0.23"
 ruff_python_stdlib = "=0.0.23"
 ruff_text_size = "=0.0.23"
+rustc_version = "0.4"
 ruzstd = "0.9"
 salsa = "=0.28.5"
 # salsa 0.28.5 accepts newer macro-rules releases that renamed the `lru` option; keep them matched.
