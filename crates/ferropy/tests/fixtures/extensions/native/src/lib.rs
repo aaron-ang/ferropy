@@ -80,6 +80,15 @@ pub unsafe extern "C" fn PyInit__native() -> *mut PyObject {
         }
         Py_DecRef(hooks);
         MODULE.m_methods = (&raw mut METHODS).cast();
-        PyModule_Create(&raw mut MODULE)
+        let module = PyModule_Create(&raw mut MODULE);
+        // Free-threaded CPython would otherwise enable the GIL and warn.
+        #[cfg(Py_GIL_DISABLED)]
+        if !module.is_null()
+            && pyo3_ffi::PyUnstable_Module_SetGIL(module, pyo3_ffi::Py_MOD_GIL_NOT_USED) < 0
+        {
+            Py_DecRef(module);
+            return ptr::null_mut();
+        }
+        module
     }
 }
