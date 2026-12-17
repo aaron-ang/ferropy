@@ -237,7 +237,7 @@ impl Emitter<'_, '_> {
             }
             Stmt::Return(ret) => {
                 let value = match (&ret.value, self.returns) {
-                    (Some(expr), Some(ty)) => self.expected(expr, ty)?,
+                    (Some(expr), Some(ty)) => self.return_value(expr, ty)?,
                     (None, Some(ty)) => expr::convert((quote!(()), RustType::None), ty)
                         .ok_or_else(|| {
                             anyhow!(

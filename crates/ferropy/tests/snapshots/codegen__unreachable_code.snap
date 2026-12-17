@@ -43,24 +43,24 @@ print(first(3), first(-3), n, second(-1), third(-1))
 ```
 
 ```rust
-use ferropy_runtime::{self as rt, PyInt, PyNumber};
-fn f0(v0: PyInt) -> rt::Result<PyNumber> {
+use ferropy_runtime::{self as rt, PyInt};
+fn f0(v0: PyInt) -> rt::Result<PyInt> {
     if v0 > PyInt::from(0i64) {
-        return Ok(PyNumber::from(PyInt::from(1i64)));
+        return Ok(PyInt::from(1i64));
     } else {
-        return Ok(PyNumber::from(PyInt::from(2i64)));
+        return Ok(PyInt::from(2i64));
     }
 }
-fn f1(v0: PyInt) -> rt::Result<PyNumber> {
+fn f1(v0: PyInt) -> rt::Result<PyInt> {
     if v0 > PyInt::from(0i64) {
-        return Ok(PyNumber::from(PyInt::from(1i64)));
+        return Ok(PyInt::from(1i64));
     } else if true {
-        return Ok(PyNumber::from(PyInt::from(2i64)));
+        return Ok(PyInt::from(2i64));
     } else {
         unreachable!();
     }
 }
-fn f2(v0: PyInt) -> rt::Result<PyNumber> {
+fn f2(v0: PyInt) -> rt::Result<PyInt> {
     let mut v1: PyInt;
     if v0 > PyInt::from(0i64) {
         v1 = PyInt::from(1i64);
@@ -69,7 +69,7 @@ fn f2(v0: PyInt) -> rt::Result<PyNumber> {
     } else {
         unreachable!();
     }
-    return Ok(PyNumber::from(v1.clone()));
+    return Ok(v1.clone());
 }
 fn run() -> rt::Result<()> {
     let mut v0: PyInt;

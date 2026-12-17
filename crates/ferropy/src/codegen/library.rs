@@ -94,7 +94,7 @@ fn wrapper(def: &StmtFunctionDef, id: &Ident, signature: &Signature, header: &st
         .map(|&ty| functions::boundary(ty))
         .collect::<Vec<_>>();
     let types = wide.iter().map(qualified);
-    let returns = qualified(&signature.returns);
+    let returns = qualified(&functions::boundary(signature.returns));
     let inner = signature.id();
     // Only `int` parameters narrow, to `PyInt`. An argument that is not an
     // exact `int` goes to the copy that takes every number. Optional parameters
@@ -117,15 +117,22 @@ fn wrapper(def: &StmtFunctionDef, id: &Ident, signature: &Signature, header: &st
             patterns.push(quote!(rt::PyNumber::Int(#param)));
         }
     }
+    // The public interface keeps the annotation's full range of values.
+    let call = quote!(m0::#inner(#(#params),*));
+    let exact = match signature.returns {
+        RustType::Int => quote!(#call.map(rt::PyNumber::from)),
+        RustType::Optional(RustType::Int) => quote!(#call.map(|v| v.map(rt::PyNumber::from))),
+        _ => call,
+    };
     let call = if narrowed.is_empty() {
-        quote!(m0::#inner(#(#params),*))
+        exact
     } else {
         let outer = functions::wide_id(signature);
         quote! {
             match (#(#narrowed,)*) {
                 (#(#patterns,)*) => {
                     #bindings
-                    m0::#inner(#(#params),*)
+                    #exact
                 }
                 (#(#narrowed,)*) => m0::#outer(#(#params),*),
             }

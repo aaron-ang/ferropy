@@ -339,7 +339,7 @@ struct Shared {
     // Module-level names kept as module state, with their slot and storage.
     globals: HashMap<(usize, String), (usize, RustType)>,
     slots: HashMap<usize, usize>,
-    // Whether a global's storage or a parameter widened, which changes code
+    // Whether a global's storage or a signature widened, which changes code
     // already emitted for other modules.
     retry: bool,
     // Each module's ranges that ty or the strict gate rejected.
@@ -412,10 +412,10 @@ fn emit(
         let functions = emitter.functions;
         shared.signatures.push(functions);
     }
-    // Widening a global or a parameter, or demoting a constant to module
+    // Widening a global or a function signature, or demoting a constant to module
     // state, changes code emitted for other modules, so emit every module
     // again until none happens. Each pass widens a global up a finite
-    // lattice, widens one of finitely many parameters once, or demotes one of
+    // lattice, widens a parameter or return type once, or demotes one of
     // finitely many constants.
     let emitted = loop {
         shared.retry = false;
