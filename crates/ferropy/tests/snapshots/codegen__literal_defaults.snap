@@ -1,6 +1,6 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n            def greet(name: str | None = None, times: int = 2, loud: bool = False) -> str:\n                if name is None:\n                    name = 'world'\n                if loud or times > 2:\n                    return name + '!'\n                return name\n\n\n            def scale(x: float = -1.5, y: complex = 2j) -> complex:\n                return x * y\n\n\n            print(greet(), greet('ann'), greet('bo', 3), greet(None, 1, True))\n            print(scale(), scale(2), scale(1, 1j))\n        \"})"
 ---
 ```python
 def greet(name: str | None = None, times: int = 2, loud: bool = False) -> str:
@@ -17,6 +17,11 @@ def scale(x: float = -1.5, y: complex = 2j) -> complex:
 
 print(greet(), greet('ann'), greet('bo', 3), greet(None, 1, True))
 print(scale(), scale(2), scale(1, 1j))
+```
+
+```output
+world ann bo! world!
+(-0-3j) 4j 1j
 ```
 
 ```rust

@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: translation
+expression: "translation(indoc!\n{\"\n            def show(d: dict[str, int], pairs: dict[str, tuple[int, int]]) -> None:\n                for k, v in d.items():\n                    print(k, v)\n                for item in d.items():\n                    print(item)\n                for k, pair in pairs.items():\n                    a, b = pair\n                    print(k, a + b)\n\n\n            show({'x': 1, 'y': 2}, {'p': (3, 4)})\n        \"})"
 ---
 ```python
 def show(d: dict[str, int], pairs: dict[str, tuple[int, int]]) -> None:
@@ -14,6 +14,14 @@ def show(d: dict[str, int], pairs: dict[str, tuple[int, int]]) -> None:
 
 
 show({'x': 1, 'y': 2}, {'p': (3, 4)})
+```
+
+```output
+x 1
+y 2
+('x', 1)
+('y', 2)
+p 7
 ```
 
 ```rust

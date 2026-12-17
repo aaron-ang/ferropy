@@ -69,8 +69,9 @@ CI job does.
 
 ### Snapshots
 
-Tests snapshot the Rust that Ferropy emits. When a change alters the output on
-purpose, review each snapshot and accept it:
+Codegen tests snapshot the Rust that Ferropy emits, together with the output
+of each supported Python release. When a change alters the output on purpose,
+review each snapshot and accept it:
 
 ```bash
 cargo insta review

@@ -1,12 +1,16 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n            def noisy() -> bool:\n                print(1)\n                return True\n            print(False and noisy())\n        \"})"
 ---
 ```python
 def noisy() -> bool:
     print(1)
     return True
 print(False and noisy())
+```
+
+```output
+False
 ```
 
 ```rust

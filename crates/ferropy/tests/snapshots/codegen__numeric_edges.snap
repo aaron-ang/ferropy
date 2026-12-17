@@ -1,6 +1,6 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n            print(1e-5)\n            print(1e20)\n            print(9007199254740993 == 9007199254740992.0)\n            print(9007199254740992.0 < 9007199254740993)\n            print(9007199254740993 / 3)\n            print(0 / -1)\n        \"})"
 ---
 ```python
 print(1e-5)
@@ -9,6 +9,15 @@ print(9007199254740993 == 9007199254740992.0)
 print(9007199254740992.0 < 9007199254740993)
 print(9007199254740993 / 3)
 print(0 / -1)
+```
+
+```output
+1e-05
+1e+20
+False
+True
+3002399751580331.0
+-0.0
 ```
 
 ```rust

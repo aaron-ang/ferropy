@@ -1,6 +1,6 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n            def push(items: list[int], value: int) -> None:\n                items.append(value)\n\n            xs = [1, 2]\n            ys = xs\n            push(ys, 3)\n            grid = [xs, [4]]\n            grid[0].append(len(xs))\n            print(xs, ys, grid)\n            ys = [9]\n            print(xs, ys)\n            flags: list[int] = [True, 2]\n            print(flags, flags[0], flags[-1])\n            print(xs == [1, 2, 3, 3], [1] == [1.0], (1, 'a') == (1, 'a'))\n            print(3 in xs, 7 not in xs, 'b' in 'abc', [4] in grid)\n        \"})"
 ---
 ```python
 def push(items: list[int], value: int) -> None:
@@ -18,6 +18,14 @@ flags: list[int] = [True, 2]
 print(flags, flags[0], flags[-1])
 print(xs == [1, 2, 3, 3], [1] == [1.0], (1, 'a') == (1, 'a'))
 print(3 in xs, 7 not in xs, 'b' in 'abc', [4] in grid)
+```
+
+```output
+[1, 2, 3, 3] [1, 2, 3, 3] [[1, 2, 3, 3], [4]]
+[1, 2, 3, 3] [9]
+[True, 2] True 2
+True True True
+True True True True
 ```
 
 ```rust

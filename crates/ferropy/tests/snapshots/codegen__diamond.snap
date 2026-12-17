@@ -1,6 +1,6 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: translation(DIAMOND)
 ---
 ```python
 # input.py
@@ -57,6 +57,14 @@ OFFSET = describe(2)
 
 def value() -> int:
     return OFFSET + SCALE
+```
+
+```output
+config starts
+config
+left config
+62
+410
 ```
 
 ```rust

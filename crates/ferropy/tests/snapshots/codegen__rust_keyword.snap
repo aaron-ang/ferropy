@@ -1,11 +1,15 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n            if True:\n                match = 1\n            print(match)\n        \"})"
 ---
 ```python
 if True:
     match = 1
 print(match)
+```
+
+```output
+1
 ```
 
 ```rust

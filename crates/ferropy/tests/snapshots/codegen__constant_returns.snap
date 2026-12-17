@@ -1,6 +1,6 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n            def f() -> int:\n                if True:\n                    return g()\n            def g() -> int:\n                while True:\n                    return 3\n            print(f())\n        \"})"
 ---
 ```python
 def f() -> int:
@@ -10,6 +10,10 @@ def g() -> int:
     while True:
         return 3
 print(f())
+```
+
+```output
+3
 ```
 
 ```rust

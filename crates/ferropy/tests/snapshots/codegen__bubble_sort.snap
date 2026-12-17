@@ -1,6 +1,6 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(include_str!(\"fixtures/bubble_sort.py\"))"
 ---
 ```python
 def bubble_sort(items: list[int]) -> None:
@@ -18,6 +18,10 @@ def bubble_sort(items: list[int]) -> None:
 numbers = [5, 1, 4, 2, 8, 9223372036854775808, -3]
 bubble_sort(numbers)
 print(numbers)
+```
+
+```output
+[-3, 1, 2, 4, 5, 8, 9223372036854775808]
 ```
 
 ```rust

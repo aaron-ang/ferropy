@@ -1,6 +1,6 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n            def total(n: int) -> int:\n                s = 0\n                for i in range(n):\n                    s += i\n                return s\n            print(total(5))\n        \"})"
 ---
 ```python
 def total(n: int) -> int:
@@ -9,6 +9,10 @@ def total(n: int) -> int:
         s += i
     return s
 print(total(5))
+```
+
+```output
+10
 ```
 
 ```rust

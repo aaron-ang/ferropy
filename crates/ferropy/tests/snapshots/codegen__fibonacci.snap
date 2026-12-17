@@ -1,6 +1,6 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(include_str!(\"fixtures/fib.py\"))"
 ---
 ```python
 def fib(i: int) -> int:
@@ -11,6 +11,10 @@ def fib(i: int) -> int:
 
 result = fib(10)
 print(result)
+```
+
+```output
+89
 ```
 
 ```rust

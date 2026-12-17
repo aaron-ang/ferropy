@@ -1,11 +1,14 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n            def print(x: int) -> int:\n                return x\n            print(1)\n        \"})"
 ---
 ```python
 def print(x: int) -> int:
     return x
 print(1)
+```
+
+```output
 ```
 
 ```rust

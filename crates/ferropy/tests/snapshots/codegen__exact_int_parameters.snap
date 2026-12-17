@@ -1,6 +1,6 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{r#\"\n            def show(x: int) -> str:\n                return f\"{x} {x + 1}\"\n\n\n            def inner(x: int) -> int:\n                print(x)\n                return x\n\n\n            def outer(y: int) -> int:\n                return inner(y)\n\n\n            def default(x: int = True) -> int:\n                return inner(x)\n\n\n            def rebind(x: int) -> None:\n                if x > 0:\n                    x = True\n                print(x)\n\n\n            def countdown(n: int) -> int:\n                print(n)\n                if n <= 0:\n                    return 0\n                return down(n - 1)\n\n\n            def down(n: int) -> int:\n                return countdown(n)\n\n\n            def twice(x: int) -> int:\n                return x * 2\n\n\n            def same(x: float) -> float:\n                return x\n\n\n            def half(x: float) -> float:\n                return x / 2\n\n\n            print(show(True), show(2))\n            outer(True)\n            default()\n            default(5)\n            rebind(5)\n            rebind(-1)\n            countdown(True)\n            print(twice(21))\n            b: int = False\n            print(show(b))\n            xs: list[int] = [True, 2]\n            for v in xs:\n                print(show(v))\n            print(same(3), same(3.0), half(5), half(True))\n        \"#})"
 ---
 ```python
 def show(x: int) -> str:
@@ -63,6 +63,22 @@ xs: list[int] = [True, 2]
 for v in xs:
     print(show(v))
 print(same(3), same(3.0), half(5), half(True))
+```
+
+```output
+True 2 2 3
+True
+True
+5
+True
+-1
+True
+0
+42
+False 1
+True 2
+2 3
+3 3.0 2.5 0.5
 ```
 
 ```rust

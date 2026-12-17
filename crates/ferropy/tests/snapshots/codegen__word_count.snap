@@ -1,6 +1,6 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(include_str!(\"fixtures/word_count.py\"))"
 ---
 ```python
 def word_count(text: str) -> dict[str, int]:
@@ -15,6 +15,20 @@ for word, count in counts.items():
     print(word, count)
 print(counts)
 print(len(counts))
+```
+
+```output
+the 3
+quick 1
+brown 1
+fox 1
+jumps 1
+over 1
+lazy 1
+dog 1
+end 1
+{'the': 3, 'quick': 1, 'brown': 1, 'fox': 1, 'jumps': 1, 'over': 1, 'lazy': 1, 'dog': 1, 'end': 1}
+9
 ```
 
 ```rust

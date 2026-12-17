@@ -1,11 +1,16 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n            print(-9223372036854775808)\n            for i in range(9223372036854775806, 9223372036854775807, 2):\n                print(i)\n        \"})"
 ---
 ```python
 print(-9223372036854775808)
 for i in range(9223372036854775806, 9223372036854775807, 2):
     print(i)
+```
+
+```output
+-9223372036854775808
+9223372036854775806
 ```
 
 ```rust

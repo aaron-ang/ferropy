@@ -1,6 +1,6 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n            def grow(items: list[int]) -> int:\n                items.append(0)\n                return len(items) - 1\n\n            def shrink(items: list[int]) -> int:\n                items.pop()\n                return 7\n\n            xs: list[int] = [1, 2, 3]\n            xs.append(len(xs))\n            xs[0] = xs[3]\n            xs[grow(xs)] = shrink(xs)\n            print(xs)\n            counts = {'a': 1}\n            counts['a'] += 2\n            nested = [[1, 2], [3]]\n            nested[0][1] += 10\n            print(counts, nested, nested[0].pop(0), nested)\n            for x in xs:\n                if len(xs) < 6:\n                    xs.append(x)\n            print(xs)\n        \"})"
 ---
 ```python
 def grow(items: list[int]) -> int:
@@ -25,6 +25,12 @@ for x in xs:
     if len(xs) < 6:
         xs.append(x)
 print(xs)
+```
+
+```output
+[3, 2, 3, 7]
+{'a': 3} [[12], [3]] 1 [[12], [3]]
+[3, 2, 3, 7, 3, 2]
 ```
 
 ```rust

@@ -1,12 +1,17 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n            for i in range(3, 1):\n                print(i)\n            for i in range(4, 0, -2):\n                print(i)\n        \"})"
 ---
 ```python
 for i in range(3, 1):
     print(i)
 for i in range(4, 0, -2):
     print(i)
+```
+
+```output
+4
+2
 ```
 
 ```rust

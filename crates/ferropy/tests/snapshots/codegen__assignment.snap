@@ -1,10 +1,14 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc! {\"\n            n = 7\n            print(n)\n        \"})"
 ---
 ```python
 n = 7
 print(n)
+```
+
+```output
+7
 ```
 
 ```rust

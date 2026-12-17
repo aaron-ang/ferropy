@@ -1,6 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen.rs
-expression: translation
+expression: "translation([(\"input.py\", indoc!\n{\"\n                    import early\n\n\n                    def total() -> int:\n                        return early.BASE + late.VALUE + late.double(2) + double(1)\n\n\n                    print(early.BASE)\n                    import late\n                    from late import double\n\n                    print(total())\n                \"},),\n(\"early.py\", \"BASE = 100\\n\"), LATE,])"
 ---
 ```python
 # input.py
@@ -30,6 +30,11 @@ VALUE = 1
 
 def double(n: int) -> int:
     return n * 2
+```
+
+```output
+100
+107
 ```
 
 ```rust

@@ -1,12 +1,16 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n            n = 3\n            while n > 0:\n                n = n - 1\n            print(n)\n        \"})"
 ---
 ```python
 n = 3
 while n > 0:
     n = n - 1
 print(n)
+```
+
+```output
+0
 ```
 
 ```rust

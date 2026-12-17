@@ -1,6 +1,6 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n            def folded() -> float:\n                return 1e308 * 10 - 1e308 * 10\n\n            big = 1e308 * 10\n            x = big - big\n            y = big - big\n            print([x] == [x], [x] == [y], x == x, (x, 1) == (x, 1))\n            print(x in [x], x in [y], x in (y, x), x in {x: 1}, y in {x: 1})\n            print({x: 'a'}[x], {x: 1} == {x: 1}, {1: x} == {1: x}, {1: x} == {1: y})\n            print([abs(x)] == [x], [+x] == [x], [-(-x)] == [x])\n            print([folded()] == [folded()], folded() in [1e308 * 10 - 1e308 * 10])\n            items: list[float] = []\n            for _ in range(2):\n                items.append(1e308 * 10 - 1e308 * 10)\n            print(items[0] in [items[1]])\n            z = complex(x, 1.0)\n            print([z] == [z], [z] == [complex(x, 1.0)])\n            inf = 1e308 * 10.0\n            u = inf - inf\n            w = -u\n            print([u] == [u], [u] == [inf - inf], [w] == [w], [-w] == [u])\n            c = complex(inf, inf) * 0j\n            print([c] == [c], [c] == [c + 0j], c in [c], [-c] == [-c])\n        \"})"
 ---
 ```python
 def folded() -> float:
@@ -26,6 +26,18 @@ w = -u
 print([u] == [u], [u] == [inf - inf], [w] == [w], [-w] == [u])
 c = complex(inf, inf) * 0j
 print([c] == [c], [c] == [c + 0j], c in [c], [-c] == [-c])
+```
+
+```output
+True False False True
+True False True True False
+a True True False
+False True False
+True False
+True
+True False
+True False True False
+True False True False
 ```
 
 ```rust

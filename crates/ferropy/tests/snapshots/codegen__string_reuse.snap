@@ -1,12 +1,16 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n            def echo(s: str) -> str:\n                return s\n            s = 'café'\n            print(echo(s) + s)\n        \"})"
 ---
 ```python
 def echo(s: str) -> str:
     return s
 s = 'café'
 print(echo(s) + s)
+```
+
+```output
+cafécafé
 ```
 
 ```rust

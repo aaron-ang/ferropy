@@ -1,6 +1,6 @@
 ---
-source: tests/codegen.rs
-expression: translation
+source: crates/ferropy/tests/codegen.rs
+expression: "translation(indoc!\n{\"\n            def build(n: int) -> str:\n                s = ''\n                for i in range(n):\n                    s = s + 'é,'\n                    s += 'x'\n                return s\n            def double(s: str) -> str:\n                t = s\n                s = s + s\n                s += s[0]\n                return t + '|' + s\n            prefix = 'a'\n            alias = prefix\n            prefix += 'b'\n            prefix = prefix + alias\n            print(build(2), double('ab'), prefix, alias)\n            GREETING = 'hi'\n            def greet() -> str:\n                return GREETING\n            GREETING = GREETING + '!'\n            print(greet())\n        \"})"
 ---
 ```python
 def build(n: int) -> str:
@@ -24,6 +24,11 @@ def greet() -> str:
     return GREETING
 GREETING = GREETING + '!'
 print(greet())
+```
+
+```output
+é,xé,x ab|ababa aba a
+hi!
 ```
 
 ```rust
