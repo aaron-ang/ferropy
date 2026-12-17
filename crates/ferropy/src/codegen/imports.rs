@@ -12,6 +12,7 @@ use ty_python_core::definition::DefinitionKind;
 use ty_python_semantic::{HasType, types::Type};
 
 use super::{Emitter, Signature, Unsupported, expr::Typed, finals, scope::Access};
+use crate::analysis;
 use crate::program::{self, Binding, bound_name};
 use crate::rust_type::RustType;
 
@@ -263,7 +264,7 @@ impl Emitter<'_, '_> {
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
         };
         if self.returns.is_some()
-            && self.module_level(base)
+            && analysis::module_level(&self.model, base)
             && self
                 .early_modules
                 .get(base.id.as_str())
@@ -389,7 +390,7 @@ impl Emitter<'_, '_> {
     // runs before any call can. Elsewhere, every path must have bound it.
     pub(super) fn guard(&mut self, name: &ExprName) -> Result<Option<TokenStream>> {
         let key = name.id.as_str();
-        if self.returns.is_some() && self.module_level(name) {
+        if self.returns.is_some() && analysis::module_level(&self.model, name) {
             if self.early.contains(key) {
                 return Ok(None);
             }

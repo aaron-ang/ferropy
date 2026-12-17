@@ -7,9 +7,10 @@ use ruff_python_ast::{Expr, Stmt, StmtFunctionDef};
 use ruff_text_size::Ranged;
 use ty_python_semantic::{HasType, types::Type};
 
-use super::{Crate, Emitter, Signature, expr, stmt};
+use super::{Crate, Emitter, Signature, expr};
+use crate::analysis::{self, flow};
 use crate::rust_type::RustType;
-use crate::{analysis, syntax};
+use crate::syntax;
 
 // The type that holds any argument an annotation admits, such as a `bool`
 // for `int`. An annotation never coerces the argument.
@@ -175,7 +176,7 @@ impl Emitter<'_, '_> {
         }
         self.returns = Some(returns);
         let mut body = self.block(&def.body)?;
-        if !stmt::always_returns(&def.body) {
+        if !flow::always_returns(&def.body) {
             // Falling off the end returns `None`, when the annotation allows it.
             body.extend(
                 if let Some(none) = expr::convert((quote!(()), RustType::None), returns)

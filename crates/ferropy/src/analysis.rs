@@ -1,10 +1,12 @@
 //! File loading, builtin resolution and reachability shared by analysis and emission.
 
+pub(crate) mod flow;
+
 use anyhow::{Context, Result, anyhow};
 use ruff_db::files::{self, File};
 use ruff_db::system::{SystemPath, SystemPathBuf};
-use ruff_python_ast::{Expr, ExprName, ExprRef, PythonVersion, helpers};
-use ruff_text_size::TextRange;
+use ruff_python_ast::{Expr, ExprName, ExprRef, PythonVersion, Stmt, helpers};
+use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::{SemanticModel, TypeQualifiers, types::ide_support};
 
 use crate::db::TranspilerDb;
@@ -98,4 +100,24 @@ pub(crate) fn unreachable(model: &SemanticModel, range: TextRange) -> bool {
     ide_support::unreachable_ranges(model.db(), model.program_file())
         .iter()
         .any(|unreachable| unreachable.range.contains_range(range))
+}
+
+// Skip statements that ty proves never run, which it types as `Never`.
+pub(crate) fn reachable<'s>(model: &SemanticModel, body: &'s [Stmt]) -> Vec<&'s Stmt> {
+    body.iter()
+        .filter(|stmt| !unreachable(model, stmt.range()))
+        .collect()
+}
+
+// Report whether every binding that can supply a name read in a function
+// is at the module level.
+pub(crate) fn module_level(model: &SemanticModel, name: &ExprName) -> bool {
+    let db: &dyn ty_python_core::Db = model.db();
+    model.reaching_definitions(name).is_some_and(|reaching| {
+        let definitions = reaching.definitions();
+        !definitions.is_empty()
+            && definitions
+                .iter()
+                .all(|definition| definition.file_scope(db).is_global())
+    })
 }
