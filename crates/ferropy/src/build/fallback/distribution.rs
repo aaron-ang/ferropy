@@ -93,8 +93,8 @@ fn download(distribution: &Distribution, name: &str, archive: &Path) -> Result<(
     );
     eprintln!("Downloading CPython {} from {url}", distribution.release);
     // ureq waits without limit by default. Bound connecting, TLS included,
-    // by curl's default connect timeout, and leave the transfer free. The
-    // system resolver bounds the lookup before it.
+    // by curl's default connect timeout. The system resolver bounds the
+    // lookup before it.
     let agent = Agent::config_builder()
         .tls_config(
             TlsConfig::builder()
@@ -105,18 +105,32 @@ fn download(distribution: &Distribution, name: &str, archive: &Path) -> Result<(
         .build()
         .new_agent();
     let dir = archive.parent().unwrap_or(Path::new("."));
-    let get = || -> Result<NamedTempFile> {
-        let mut temporary = NamedTempFile::new_in(dir)?;
-        let mut response = agent.get(&url).call()?;
-        io::copy(&mut response.body_mut().as_reader(), &mut temporary)?;
-        Ok(temporary)
-    };
+    // Use pip's 15-second socket timeout for each read. A stalled attempt
+    // can retry without limiting the total duration of a slow download.
+    let get = || download_attempt(&agent, &url, dir, Duration::from_secs(15));
     get.retry(ExponentialBuilder::default().with_max_times(2))
         .call()
         .with_context(|| format!("cannot download {url}"))?
         .persist(archive)
         .with_context(|| format!("cannot write {}", archive.display()))?;
     Ok(())
+}
+
+fn download_attempt(
+    agent: &Agent,
+    url: &str,
+    dir: &Path,
+    read_timeout: Duration,
+) -> Result<NamedTempFile> {
+    let mut temporary = NamedTempFile::new_in(dir)?;
+    let mut response = agent
+        .get(url)
+        .config()
+        .timeout_per_read(Some(read_timeout))
+        .build()
+        .call()?;
+    io::copy(&mut response.body_mut().as_reader(), &mut temporary)?;
+    Ok(temporary)
 }
 
 fn verify(archive: &Path, expected: &str) -> Result<()> {
@@ -165,34 +179,4 @@ fn unpack(archive: &Path, dir: &Path) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::{env, ffi::OsString, fs};
-
-    use super::{cache_dir, verify};
-
-    #[test]
-    fn deletes_an_archive_with_another_hash() {
-        let dir = tempfile::tempdir().unwrap();
-        let archive = dir.path().join("python.tar.zst");
-        fs::write(&archive, "damaged").unwrap();
-        let error = verify(&archive, "0").unwrap_err().to_string();
-        assert!(error.ends_with("; it was deleted"), "{error}");
-        assert!(!archive.exists());
-    }
-
-    #[test]
-    fn caches_builds_in_ferropy_cache_dir() {
-        let cache = cache_dir(Some(OsString::from("cache"))).unwrap();
-        assert_eq!(
-            cache,
-            env::current_dir().unwrap().join("cache").join("python")
-        );
-    }
-
-    #[test]
-    fn caches_builds_in_the_user_cache_without_ferropy_cache_dir() {
-        let unset = cache_dir(None).unwrap();
-        assert!(unset.ends_with("ferropy/python"), "{}", unset.display());
-        assert_eq!(cache_dir(Some(OsString::new())).unwrap(), unset);
-    }
-}
+mod tests;
