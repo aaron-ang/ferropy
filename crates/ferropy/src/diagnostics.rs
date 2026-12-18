@@ -77,14 +77,20 @@ impl Report {
 
     // The ranges errors point at in `file`.
     pub(crate) fn ranges(&self, file: File) -> impl Iterator<Item = TextRange> {
+        self.errors(file).map(|(range, _)| range)
+    }
+
+    // The ranges errors point at in `file`, each with the error's code.
+    pub(crate) fn errors(&self, file: File) -> impl Iterator<Item = (TextRange, &str)> {
         self.0
             .iter()
             .filter(|diagnostic| diagnostic.severity() >= Severity::Error)
             .filter_map(move |diagnostic| {
                 let span = diagnostic.primary_span()?;
-                (*span.file() == UnifiedFile::Ty(file))
+                let range = (*span.file() == UnifiedFile::Ty(file))
                     .then(|| span.range())
-                    .flatten()
+                    .flatten()?;
+                Some((range, diagnostic.id().as_str()))
             })
     }
 
