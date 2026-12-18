@@ -3,7 +3,7 @@ from concurrent.futures import ProcessPoolExecutor
 
 def square(x):
     environ = "FERROPY_WORKER" in os.environ
-    site = "site" in sys.modules, sys.flags.no_site
+    site = "site" in sys.modules, sys.flags.no_site, sys.flags.safe_path
     return x * x, __name__, sys.argv[1:], environ, site
 
 def no_user_site():
