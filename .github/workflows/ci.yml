@@ -206,12 +206,12 @@ jobs:
           codesign --verify --strict --verbose=2 signed
           test "$(./signed)" = 1
       - uses: actions/cache/save@v6
-        if: env.SAVE_CACHE == 'true' && steps.cpython.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && env.SAVE_CACHE == 'true' && steps.cpython.outputs.cache-hit != 'true' }}
         with:
           path: ${{ env.FERROPY_CACHE_DIR }}/python/*.tar.zst
           key: ${{ steps.cpython.outputs.cache-primary-key }}
       - uses: actions/cache/save@v6
-        if: env.SAVE_CACHE == 'true' && steps.host.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && env.SAVE_CACHE == 'true' && steps.host.outputs.cache-hit != 'true' }}
         with:
           path: target/tmp/ferropy/target/ferropy
           key: ${{ steps.host.outputs.cache-primary-key }}
@@ -254,12 +254,12 @@ jobs:
       - name: Check and build every corpus program
         run: cargo xtask corpus --out corpus-report
       - uses: actions/cache/save@v6
-        if: env.SAVE_CACHE == 'true' && steps.cpython.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && env.SAVE_CACHE == 'true' && steps.cpython.outputs.cache-hit != 'true' }}
         with:
           path: ${{ env.FERROPY_CACHE_DIR }}/python/*.tar.zst
           key: ${{ steps.cpython.outputs.cache-primary-key }}
       - uses: actions/cache/save@v6
-        if: env.SAVE_CACHE == 'true' && steps.host.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && env.SAVE_CACHE == 'true' && steps.host.outputs.cache-hit != 'true' }}
         with:
           path: |
             ~/.cache/ferropy/target/ferropy/host-*
