@@ -1,6 +1,8 @@
 // Programs the strict gate rejects run in the embedded interpreter and must
 // behave as CPython runs them, on every supported release.
 
+#[path = "fallback/mixed.rs"]
+mod mixed;
 mod support;
 
 use std::{
@@ -164,7 +166,9 @@ fn build(dir: &Path, program: impl Into<Program>, python: &str) -> PathBuf {
 
 // Build `program` in `dir` with the options `args` and return the binary,
 // or the build's stderr if it fails. The build finds the Python environment
-// of `dir`, not of the test run.
+// of `dir`, not of the test run. The whole program runs from source: a
+// mixed binary links CPython again for each program, and the `mixed`
+// module covers those.
 fn try_build(
     dir: &Path,
     program: impl Into<Program>,
@@ -179,6 +183,8 @@ fn try_build(
         .args([
             "build",
             "--fallback",
+            "--backend",
+            "source",
             "--python-version",
             python,
             program.entry(),
