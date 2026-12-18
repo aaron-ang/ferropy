@@ -11,7 +11,7 @@ use std::ptr;
 
 use pyo3::{
     Bound, PyAny, PyErr, PyResult, PyTypeInfo as _, Python,
-    exceptions::{PyBaseException, PyRuntimeError, PyTypeError},
+    exceptions::{PyBaseException, PyRuntimeError, PyTypeError, PyUnboundLocalError},
     ffi,
     types::{PyAnyMethods as _, PyString, PyTuple, PyTupleMethods as _},
 };
@@ -78,6 +78,23 @@ pub fn reraise(py: Python<'_>) -> PyErr {
             PyErr::fetch(py)
         }
     }
+}
+
+/// The `UnboundLocalError` that reading the local `name` raises before
+/// anything binds it.
+#[must_use]
+pub fn unbound_local(py: Python<'_>, name: &str) -> PyErr {
+    let message =
+        format!("cannot access local variable '{name}' where it is not associated with a value");
+    let message = PyString::new(py, &message);
+    // SAFETY: the GIL is held and both arguments are live references.
+    unsafe {
+        ffi::PyErr_SetObject(
+            PyUnboundLocalError::type_object_raw(py).cast(),
+            message.as_ptr(),
+        );
+    }
+    PyErr::fetch(py)
 }
 
 /// Whether `err` matches the class or tuple of classes of an `except`
