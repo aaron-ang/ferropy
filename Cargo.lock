@@ -778,6 +778,7 @@ name = "ferropy-host"
 version = "0.1.0"
 dependencies = [
  "etcetera",
+ "ferropy-cpython",
  "libsui",
  "object 0.41.1",
  "pyo3",
