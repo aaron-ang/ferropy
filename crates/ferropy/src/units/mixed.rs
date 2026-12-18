@@ -1,0 +1,112 @@
+//! Decide how each unit of a mixed program runs.
+//!
+//! In a mixed program, native code works on the interpreter's own objects,
+//! so it reads globals from the live module dict and calls other code
+//! through the objects Python sees. A unit therefore runs from source only
+//! if ty cannot prove its types or the native emitter cannot emit it, and
+//! only the first spreads: code that calls a function ty proves, or reads a
+//! global that such code binds, gets the values ty promises whichever way
+//! that code runs.
+
+use ruff_python_ast::StmtFunctionDef;
+use ruff_text_size::TextRange;
+
+use super::{Kind, Reason, classify, spread};
+use crate::diagnostics::Report;
+use crate::program::Program;
+
+/// Errors that only say what the runtime emitter or its runtime cannot do.
+/// Their code may still be proven, so whether it runs natively is up to the
+/// native emitter.
+const RUNTIME_ONLY: &[&str] = &[
+    "import-cycle",
+    "t-string",
+    "unsupported-class",
+    "unsupported-operation",
+    "unsupported-syntax",
+    "unsupported-type",
+    "unsupported-union",
+];
+
+/// How a unit of a mixed program runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// Natively.
+    Native,
+    /// From source, because the native emitter cannot emit the construct
+    /// named, at the range given, though ty proves the unit's types.
+    Proven(TextRange, String),
+    /// From source, because ty cannot prove the unit's types, for the reason
+    /// given at the range given.
+    Unproven(TextRange, String),
+}
+
+/// A top-level function, or a module's other top-level statements, and how
+/// it runs.
+pub(crate) struct Placement<'a> {
+    /// The module's index in the program.
+    pub(crate) module: usize,
+    /// The function, or `None` for the module's top level.
+    pub(crate) function: Option<&'a StmtFunctionDef>,
+    pub(crate) mode: Mode,
+}
+
+/// Place each unit of `program`, given its errors in `report`, the ranges
+/// where the runtime emitter failed without an error, `silenced`, and where
+/// the native emitter found a type it cannot prove, `dynamic`, or a
+/// construct it cannot emit, `blocked`. The program must parse.
+///
+/// Units come in program order: each module's functions, then its top
+/// level.
+pub(crate) fn mixed<'a>(
+    program: &'a Program,
+    report: &Report,
+    silenced: &[(usize, TextRange)],
+    dynamic: &[(usize, TextRange)],
+    blocked: &[(usize, TextRange, String)],
+) -> Vec<Placement<'a>> {
+    let failures: Vec<_> = silenced.iter().chain(dynamic).copied().collect();
+    let (mut units, layout) = classify(program, report, &failures, |code| {
+        !RUNTIME_ONLY.contains(&code)
+    });
+    // A unit that writes a global only changes the live dict, which code
+    // from source reads too.
+    spread::fall_back(&mut units, |kind| !matches!(kind, Kind::Write));
+    let mut proven: Vec<Option<(TextRange, String)>> = vec![None; units.len()];
+    for (module, range, construct) in blocked {
+        let unit = layout.unit(program, *module, *range);
+        let first = proven[unit]
+            .as_ref()
+            .is_none_or(|(known, _)| range.start() < known.start());
+        if first {
+            proven[unit] = Some((*range, construct.clone()));
+        }
+    }
+    units
+        .into_iter()
+        .zip(proven)
+        .map(|(unit, proven)| {
+            let mode = match (unit.fallback, proven) {
+                (Some((reason, range)), _) => Mode::Unproven(range, reason.unproven()),
+                (None, Some((range, construct))) => Mode::Proven(range, construct),
+                (None, None) => Mode::Native,
+            };
+            Placement {
+                module: unit.module,
+                function: unit.function,
+                mode,
+            }
+        })
+        .collect()
+}
+
+impl Reason {
+    // Why a unit of a mixed program needs its types proven from source.
+    fn unproven(&self) -> String {
+        match self {
+            Self::Rejected => "ty cannot prove its types".to_owned(),
+            Self::Failed | Self::Signature => "the emitter cannot prove its types".to_owned(),
+            Self::Depends(..) | Self::Star(..) => self.to_string(),
+        }
+    }
+}
