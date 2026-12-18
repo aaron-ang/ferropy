@@ -272,6 +272,8 @@ per_release!(free_threaded:
 );
 // Free-threaded CPython cannot run modules built for the stable ABI.
 per_release!(runs_stable_abi_extension_modules);
+#[cfg(target_os = "linux")]
+per_release!(free_threaded: runs_with_non_utf8_paths);
 per_release!(["3.14" python_3_14]:
     ignores_files_beside_the_binary,
     reports_only_why_a_build_falls_back,
@@ -842,6 +844,31 @@ fn archives_the_standard_library_reproducibly(python: &str) {
         second == first,
         "{python}: the standard library archives differ"
     );
+}
+
+// Linux permits non-UTF-8 filenames. APFS requires valid UTF-8.
+#[cfg(target_os = "linux")]
+fn runs_with_non_utf8_paths(python: &str) {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _};
+
+    let dir = support::test_dir();
+    let source = indoc! {"
+        import os, sys
+
+        for path in (sys.argv[0], sys.executable, sys._base_executable, __file__):
+            print(os.path.isfile(path))
+    "};
+    let binary = build(&dir, [("paths.py", source)], python);
+    let cache = dir.join(OsStr::from_bytes(b"cache-\xff"));
+    let expected = cpython(python, &dir, "paths.py", &[]);
+    let output = run(native(&binary).env("FERROPY_CACHE_DIR", &cache));
+    assert_same(python, &output, &expected);
+    assert!(cache.join("run").is_dir());
+
+    let renamed = dir.join(OsStr::from_bytes(b"app-\xfe"));
+    fs::rename(binary, &renamed).unwrap();
+    let output = run(native(&renamed).env("FERROPY_CACHE_DIR", &cache));
+    assert_same(python, &output, &expected);
 }
 
 // The first run unpacks the program, and later runs reuse its files. A
