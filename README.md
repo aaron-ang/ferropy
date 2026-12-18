@@ -31,9 +31,11 @@ them again at runtime, and rejects any code it cannot prove behaves as in
 CPython instead of guessing.
 
 Today Ferropy compiles only part of the language. For the rest, `--fallback`
-still builds a single binary that needs no Python installed, but runs the
-program in an embedded CPython. The goal is to shrink that fallback until
-every program compiles to Rust.
+builds a single binary that runs the program in an embedded CPython, so the
+machine that runs it needs no Python installed. From Python 3.12, except on
+free-threaded builds, the functions that ty fully types still run as native
+code on CPython's objects. The goal is to shrink that fallback until every
+program compiles to Rust.
 
 ## Getting started
 

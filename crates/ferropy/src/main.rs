@@ -13,7 +13,7 @@ use ruff_python_stdlib::identifiers;
 
 use ferropy::{
     Release,
-    build::{self, Options, Profile, Program},
+    build::{self, Backend, Options, Profile, Program},
     codegen::Crate,
     diagnostics::{OutputFormat, Rejection},
     types_dump,
@@ -62,6 +62,9 @@ struct Input {
     /// How diagnostics are printed
     #[arg(long, value_enum, default_value_t = OutputFormat::Full)]
     output_format: OutputFormat,
+    /// How a program that falls back runs, for tests that compare the ways
+    #[arg(long, value_enum, default_value_t = Backend::Auto, hide = true)]
+    backend: Backend,
 }
 
 #[derive(Args)]
@@ -157,6 +160,7 @@ impl Input {
             include,
             python: self.python_version,
             format: self.output_format,
+            backend: self.backend,
             profile: if debug {
                 Profile::Debug
             } else {
