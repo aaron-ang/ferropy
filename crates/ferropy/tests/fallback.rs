@@ -282,6 +282,8 @@ per_release!(["3.14" python_3_14]:
 );
 #[cfg(unix)]
 per_release!(["3.14" python_3_14]: rebuilds_a_running_binary);
+#[cfg(target_os = "linux")]
+per_release!(["3.14" python_3_14]: strips_the_host);
 #[cfg(unix)]
 per_release!(free_threaded_only: follows_a_free_threaded_environment);
 #[cfg(unix)]
@@ -1480,6 +1482,25 @@ fn rejects_installed_imports_of_program_modules(python: &str) {
         ),
         "{error}"
     );
+}
+
+// The host drops its symbol table but keeps the dynamic symbols that
+// extension modules link against, and still finds its archive.
+#[cfg(target_os = "linux")]
+fn strips_the_host(python: &str) {
+    use object::{Object as _, ObjectSymbol as _};
+
+    let dir = support::test_dir();
+    let binary = build(&dir, [("hello.py", HELLO)], python);
+    let bytes = fs::read(&binary).unwrap();
+    let file = object::File::parse(bytes.as_slice()).unwrap();
+    assert!(file.section_by_name(".symtab").is_none(), "{python}");
+    let exported = file
+        .dynamic_symbols()
+        .any(|symbol| symbol.name() == Ok("PyLong_FromLong"));
+    assert!(exported, "{python}");
+    let native = run(&mut native(&binary));
+    assert_same(python, &native, &cpython(python, &dir, "hello.py", &[]));
 }
 
 // A build replaces the binary that `ferropy run` is still running, which
