@@ -4,6 +4,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use super::distribution::Python;
+
 fn modified(path: &Path) -> SystemTime {
     fs::metadata(path).unwrap().modified().unwrap()
 }
@@ -56,4 +58,33 @@ fn refresh_dates_a_copy_after_the_last_build() {
     fs::write(&executable, "older").unwrap();
     super::refresh(a, &target).unwrap();
     assert!(modified(&source) >= modified(&executable));
+}
+
+// The LLVM that compiled libpython is read from the library once and then
+// from the record beside the build, until the library's size or
+// modification time changes.
+#[test]
+fn records_the_llvm_that_compiled_libpython() {
+    let dir = tempfile::tempdir().unwrap();
+    let python = Python {
+        name: "build".to_owned(),
+        dir: dir.path().join("build/python"),
+    };
+    fs::create_dir_all(&python.dir).unwrap();
+    let library = Path::new("libpython.a");
+    let path = python.dir.join(library);
+    fs::write(&path, b"\0clang version 19.1.0 (x)\0").unwrap();
+    let written = modified(&path);
+    assert_eq!(super::built_llvm(&python, library).unwrap(), Some(19));
+
+    fs::write(&path, b"\0clang version 99.1.0 (x)\0").unwrap();
+    age(&path, written);
+    assert_eq!(super::built_llvm(&python, library).unwrap(), Some(19));
+
+    age(&path, written + Duration::from_secs(1));
+    assert_eq!(super::built_llvm(&python, library).unwrap(), Some(99));
+
+    fs::write(&path, b"no compiler named").unwrap();
+    assert_eq!(super::built_llvm(&python, library).unwrap(), None);
+    assert_eq!(super::built_llvm(&python, library).unwrap(), None);
 }
