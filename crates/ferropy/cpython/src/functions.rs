@@ -13,6 +13,12 @@
 //! watcher runs, and specialized calls check only that version, so they run
 //! the source. Code that runs a definition natively therefore attaches the
 //! entry again with [`attach_to`] once the definition finishes.
+//!
+//! Only a new function, which no other thread can see yet, ever gains an
+//! entry on 3.14 and later. A function's code or defaults change after the
+//! watcher hears of it, outside the stop-the-world that swaps them, so on a
+//! free-threaded build an entry attached to a function that other threads
+//! already see could outlive the code it follows.
 
 use pyo3::{Bound, PyAny, PyResult, Python, ffi};
 
@@ -48,13 +54,18 @@ pub fn attach(py: Python<'_>, functions: &'static [Function]) -> bool {
 /// Give `func` its entry if its code has a native body, after the statement
 /// that created it finished.
 ///
+/// Only 3.12 and 3.13 need this, and they have no free-threaded build. On
+/// 3.14 and later the watcher already attached the entry when Python created
+/// the function, and this does nothing: another thread may hold the function
+/// by now and replace its code between the check and the swap.
+///
 /// # Errors
 ///
 /// Returns the error that reading the function's code raises.
 pub fn attach_to(func: &Bound<'_, PyAny>) -> PyResult<()> {
-    #[cfg(Py_3_12)]
+    #[cfg(all(Py_3_12, not(Py_3_14)))]
     return watcher::create(func);
-    #[cfg(not(Py_3_12))]
+    #[cfg(any(not(Py_3_12), Py_3_14))]
     {
         let _ = func;
         Ok(())
