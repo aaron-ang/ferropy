@@ -316,12 +316,13 @@ fn runs_like_cpython(python: &str) {
 fn imports_like_cpython(python: &str) {
     let dir = support::test_dir();
     let program = Program::fixture("fallback/layout", "layout.py");
-    let native = run(&mut native(&build(&dir, &program, python)));
-    assert_same(
-        python,
-        &native,
-        &cpython(python, &dir, program.entry(), &[]),
-    );
+    let binary = build(&dir, &program, python);
+    let expected = cpython(python, &dir, program.entry(), &[]);
+    assert_same(python, &run(&mut native(&binary)), &expected);
+    // The bundled modules belong to the application even when CPython
+    // would omit a script's directory from its search path.
+    let safe = run(native(&binary).env("PYTHONSAFEPATH", "1"));
+    assert_same(python, &safe, &expected);
 }
 
 // A call into the C API through `ctypes.pythonapi`, which looks the function
