@@ -2,10 +2,11 @@
 
 use ruff_text_size::{Ranged, TextRange};
 
-use super::{Reason, Unit};
+use super::{Kind, Reason, Unit};
 
-/// Mark the units with errors, and the units that depend on them.
-pub(super) fn fall_back(units: &mut [Unit]) {
+/// Mark the units with errors, and the units that depend on them through a
+/// reference of a kind that `spreads` accepts.
+pub(super) fn fall_back(units: &mut [Unit], spreads: impl Fn(Kind) -> bool) {
     // An error on a reference to another unit, such as a call whose result
     // has no type, may only repeat that the other unit falls back, so such
     // errors seed last. Any other error seeds a fallback now.
@@ -14,7 +15,7 @@ pub(super) fn fall_back(units: &mut [Unit]) {
             !unit
                 .references
                 .iter()
-                .any(|reference| error.contains_range(reference.range))
+                .any(|reference| spreads(reference.kind) && error.contains_range(reference.range))
         };
         let error = unit.errors.iter().find(unexplained);
         let failure = unit.failures.iter().find(unexplained);
@@ -27,7 +28,7 @@ pub(super) fn fall_back(units: &mut [Unit]) {
     // Then mark the rest one at a time, so each unit an earlier one explains
     // names its dependency.
     loop {
-        spread(units);
+        spread(units, &spreads);
         let Some(unit) = units.iter_mut().find(|unit| {
             unit.fallback.is_none() && !(unit.errors.is_empty() && unit.failures.is_empty())
         }) else {
@@ -51,7 +52,7 @@ fn failed(unit: &Unit, failure: TextRange) -> Reason {
 
 // Make each unit that depends on one that falls back fall back too, until
 // no more do.
-fn spread(units: &mut [Unit]) {
+fn spread(units: &mut [Unit], spreads: &impl Fn(Kind) -> bool) {
     let mut changed = true;
     while changed {
         changed = false;
@@ -63,7 +64,9 @@ fn spread(units: &mut [Unit]) {
             let found = unit
                 .references
                 .iter()
-                .find(|reference| units[reference.target].fallback.is_some())
+                .find(|reference| {
+                    spreads(reference.kind) && units[reference.target].fallback.is_some()
+                })
                 .map(|reference| {
                     let (kind, name) = (reference.kind, reference.name.clone());
                     let reason = match &reference.star {
