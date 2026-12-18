@@ -51,6 +51,7 @@ fn archives_the_cached_standard_library_after_the_program() {
         modules: vec![root.join("main.py")],
         root,
         files: Vec::new(),
+        native: None,
     };
     let build = || super::archive(&sources, super::stdlib(&python, &metadata).unwrap()).unwrap();
 
