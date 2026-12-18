@@ -1528,7 +1528,7 @@ fn early_globals_shadow_builtins() {
 #[test]
 fn rejects_builtin_shadows_that_functions_can_read_unbound() {
     // A branch that did not run.
-    insta::assert_snapshot!(rejected(indoc! {"
+    insta::assert_snapshot!(differential::rejected(indoc! {"
         def no() -> bool:
             return False
 
@@ -1544,7 +1544,7 @@ fn rejects_builtin_shadows_that_functions_can_read_unbound() {
         print(f())
     "}), @"input.py:10:12: error[possibly-unbound] reading `len`, which shadows a builtin, in a function that can run before the module binds it is not supported");
     // An import in a branch that did not run.
-    insta::assert_snapshot!(rejected([
+    insta::assert_snapshot!(differential::rejected([
         (
             "input.py",
             indoc! {"
@@ -1572,7 +1572,7 @@ fn rejects_builtin_shadows_that_functions_can_read_unbound() {
         ),
     ]), @"input.py:10:12: error[possibly-unbound] reading `abs`, which shadows a builtin, in a function that can run before the module binds it is not supported");
     // A call before the assignment or definition.
-    insta::assert_snapshot!(rejected(indoc! {"
+    insta::assert_snapshot!(differential::rejected(indoc! {"
         def f() -> int:
             return len + abs(-3)
 
@@ -1585,7 +1585,7 @@ fn rejects_builtin_shadows_that_functions_can_read_unbound() {
             return 99
     "}), @"input.py:2:12: error[possibly-unbound] reading `len`, which shadows a builtin, in a function that can run before the module binds it is not supported");
     // A deletion after the assignment.
-    insta::assert_snapshot!(rejected(indoc! {"
+    insta::assert_snapshot!(differential::rejected(indoc! {"
         len = 5
 
 
