@@ -2691,6 +2691,31 @@ fn build_and_run_commands() {
     assert_eq!(output.stdout, support::text_mode("42\n").as_bytes());
 }
 
+// Distinct sources with the same stem make the race observable without
+// changing a file while a build reads it. Both write .ferropy/app/src/main.rs.
+#[test]
+fn concurrent_builds_keep_their_own_outputs() {
+    let dir = support::test_dir();
+    support::lock(&dir, "app");
+    let builds = [("app.py", "first"), ("app", "second")].map(|(input, name)| {
+        fs::write(dir.join(input), format!("print('{name}')\n")).unwrap();
+        let output = dir.join(support::exe(name));
+        let build = differential::ferropy(&dir, "build")
+            .args([input, "-o"])
+            .arg(&output)
+            .spawn()
+            .unwrap();
+        (build, output, name)
+    });
+    for (mut build, output, name) in builds {
+        assert!(build.wait().unwrap().success());
+        assert_eq!(
+            support::stdout(&mut Command::new(output)),
+            support::text_mode(&format!("{name}\n"))
+        );
+    }
+}
+
 // `-o` into a missing directory fails before writing anything there.
 #[test]
 fn build_rejects_a_missing_output_directory() {
