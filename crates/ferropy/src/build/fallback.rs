@@ -114,7 +114,7 @@ pub(super) fn target(release: Release) -> Result<Target> {
 // rebuilds only what changed. A lock keeps concurrent builds with other host
 // versions from replacing the executable before it is read.
 fn host(python: &Python, metadata: &Value, target: &Path) -> Result<Vec<u8>> {
-    llvm(&python.dir, metadata)?;
+    llvm(python, metadata)?;
     let parent = target.join("ferropy");
     let hosts = parent.join("hosts");
     fs::create_dir_all(&hosts).with_context(|| format!("cannot create {}", hosts.display()))?;
@@ -246,31 +246,64 @@ fn pyo3_config(metadata: &Value) -> Result<String> {
 // CPython's objects are LLVM bitcode, which only an LLVM as new as the one
 // that wrote them can read. Rust links them with its own lld. A shared
 // CPython links no objects.
-fn llvm(python: &Path, metadata: &Value) -> Result<()> {
+fn llvm(python: &Python, metadata: &Value) -> Result<()> {
     let Some(library) = static_lib(metadata)? else {
         return Ok(());
     };
-    let library = python.join(library);
-    let bytes = fs::read(&library).with_context(|| format!("cannot read {}", library.display()))?;
-    let marker = b"clang version ";
-    let Some(start) = bytes
-        .windows(marker.len())
-        .position(|window| window == marker)
-    else {
+    let Some(built) = built_llvm(python, &library)? else {
         return Ok(());
     };
-    let built = major(&bytes[start + marker.len()..]);
     let rust = rustc_version::version_meta()
         .ok()
         .and_then(|meta| meta.llvm_version)
         .map(|version| version.major);
-    match (built, rust) {
-        (Some(built), Some(rust)) if rust < built => bail!(
+    match rust {
+        Some(rust) if rust < built => bail!(
             "the embedded interpreter's CPython was compiled with LLVM {built}, but this Rust \
              uses LLVM {rust}, which cannot link it; update Rust with `rustup update`"
         ),
         _ => Ok(()),
     }
+}
+
+// The major version of the LLVM that compiled the static libpython at
+// `library` in `python`, if it names one. Reading the whole library takes
+// longer than the rest of a warm build's checks, so the answer is recorded
+// beside the build with the library's size and modification time, and read
+// again only if the library changes.
+fn built_llvm(python: &Python, library: &Path) -> Result<Option<u64>> {
+    let library = python.dir.join(library);
+    let identity = || {
+        let metadata = fs::metadata(&library).ok()?;
+        let modified = metadata
+            .modified()
+            .ok()?
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .ok()?
+            .as_nanos();
+        Some((metadata.len(), u64::try_from(modified).ok()?))
+    };
+    python.cached(
+        "libpython-llvm",
+        "json",
+        include_str!("fallback.rs"),
+        |bytes| {
+            let (len, modified, built) = serde_json::from_slice(&bytes).ok()?;
+            (identity() == Some((len, modified))).then_some(built)
+        },
+        || {
+            let (len, modified) =
+                identity().with_context(|| format!("cannot read {}", library.display()))?;
+            let bytes =
+                fs::read(&library).with_context(|| format!("cannot read {}", library.display()))?;
+            let marker = b"clang version ";
+            let built: Option<u64> = bytes
+                .windows(marker.len())
+                .position(|window| window == marker)
+                .and_then(|start| major(&bytes[start + marker.len()..]));
+            Ok(serde_json::to_vec(&(len, modified, built))?)
+        },
+    )
 }
 
 // The static libpython, if the build has one. PYTHON.json's `build_info`
