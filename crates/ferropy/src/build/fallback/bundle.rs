@@ -13,9 +13,9 @@ use std::{
 
 use anyhow::{Context, Result};
 use serde_json::Value;
-use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-use super::libraries;
+use super::{distribution::Python, libraries};
 use crate::codegen::Sources;
 
 /// Standard library packages the archive leaves out: Tk needs its Tcl
@@ -38,20 +38,9 @@ const LICENSES: &str = "ferropy-licenses/";
 // Directories that hold no importable standard library code.
 const SKIPPED: &[&str] = &["lib-dynload", "site-packages"];
 
-/// Return the archive for `sources`, with the standard library of the
-/// `CPython` build in `python`, described by its `metadata`.
-pub(super) fn archive(sources: &Sources, python: &Path, metadata: &Value) -> Result<Vec<u8>> {
-    let path = |key: &str| {
-        metadata["python_paths"][key]
-            .as_str()
-            .map(|path| python.join(path))
-            .with_context(|| format!("PYTHON.json names no `{key}` directory"))
-    };
-    let (install, stdlib) = (path("data")?, path("stdlib")?);
-    let tag = metadata["python_implementation_cache_tag"]
-        .as_str()
-        .context("PYTHON.json names no cache tag")?;
-
+/// Return the archive for `sources`: the program's entries, then those of
+/// `stdlib`, which [`stdlib`] returns, copied without compressing them again.
+pub(super) fn archive(sources: &Sources, stdlib: ZipArchive<Cursor<Vec<u8>>>) -> Result<Vec<u8>> {
     let mut zip = Archive::new();
     // The entry file runs as `__main__.py` and is also importable by its
     // name. Other modules keep their paths, so imports resolve as from the
@@ -94,11 +83,52 @@ pub(super) fn archive(sources: &Sources, python: &Path, metadata: &Value) -> Res
             zip.file(&name, &contents)?;
         }
     }
+    zip.0.merge_archive(stdlib)?;
+    zip.finish()
+}
+
+/// Return the archive of what every program's archive ends with: the
+/// standard library, extension modules and licenses of the `CPython` build
+/// `python`, described by its `metadata`.
+///
+/// Only the build and this code decide its contents, so it is written once
+/// beside the build.
+///
+/// # Errors
+///
+/// Returns an error if the build cannot be read.
+pub(super) fn stdlib(python: &Python, metadata: &Value) -> Result<ZipArchive<Cursor<Vec<u8>>>> {
+    python.cached(
+        "stdlib",
+        "zip",
+        concat!(
+            include_str!("bundle.rs"),
+            "\0",
+            include_str!("libraries.rs")
+        ),
+        |bytes| ZipArchive::new(Cursor::new(bytes)).ok(),
+        || write_stdlib(&python.dir, metadata),
+    )
+}
+
+fn write_stdlib(python: &Path, metadata: &Value) -> Result<Vec<u8>> {
+    let path = |key: &str| {
+        metadata["python_paths"][key]
+            .as_str()
+            .map(|path| python.join(path))
+            .with_context(|| format!("PYTHON.json names no `{key}` directory"))
+    };
+    let (install, stdlib) = (path("data")?, path("stdlib")?);
+    let tag = metadata["python_implementation_cache_tag"]
+        .as_str()
+        .context("PYTHON.json names no cache tag")?;
     let prefix = stdlib
         .strip_prefix(&install)
         .context("the standard library lies outside the installation")?
         .to_string_lossy()
         .replace('\\', "/");
+
+    let mut zip = Archive::new();
     zip.stdlib(&stdlib, &format!("{prefix}/"), true, tag)?;
     // CPython warns unless it finds the directory of extension modules
     // that load from files: `DLLs` on Windows, which holds them, and
@@ -197,3 +227,6 @@ fn sorted(dir: &Path) -> Result<Vec<PathBuf>> {
     entries.sort();
     Ok(entries)
 }
+
+#[cfg(test)]
+mod tests;

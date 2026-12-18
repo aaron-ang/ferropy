@@ -11,7 +11,7 @@ use std::{
     env,
     ffi::OsString,
     fs::{self, File},
-    io::{self, BufReader, Read as _},
+    io::{self, BufReader, Read as _, Write as _},
     path::{self, Path, PathBuf},
     time::Duration,
 };
@@ -28,7 +28,7 @@ use ureq::{
 };
 
 use self::platform::{Distribution, TAG};
-use crate::Release;
+use crate::{Release, build::package};
 
 /// An unpacked `CPython` build.
 pub(super) struct Python {
@@ -36,6 +36,58 @@ pub(super) struct Python {
     pub(super) name: String,
     /// The `python` directory, which holds `PYTHON.json`.
     pub(super) dir: PathBuf,
+}
+
+impl Python {
+    /// Return what `read` makes of the file `name` with `extension` beside
+    /// the build, which holds something that only the build and the source
+    /// `code` decide. If the file is missing, or `read` rejects it, `write`
+    /// makes its contents, which are stored for the next build.
+    ///
+    /// The file's name holds ferropy's version and a hash of `code`, as the
+    /// host's crate directory does, so a changed ferropy writes a fresh one.
+    ///
+    /// The file reaches the disk before it is renamed into place, so neither
+    /// a concurrent build nor a crash leaves a partial one, and each build
+    /// writes the same contents. A file that cannot be read or written, as
+    /// in a read-only cache, only costs time.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `write` fails or `read` rejects what it returns.
+    pub(super) fn cached<T>(
+        &self,
+        name: &str,
+        extension: &str,
+        code: &str,
+        read: impl Fn(Vec<u8>) -> Option<T>,
+        write: impl FnOnce() -> Result<Vec<u8>>,
+    ) -> Result<T> {
+        let path = self.dir.with_file_name(format!(
+            "{name}-{}-{:016x}.{extension}",
+            env!("CARGO_PKG_VERSION"),
+            package::fnv1a(code.as_bytes())
+        ));
+        if let Ok(bytes) = fs::read(&path)
+            && let Some(value) = read(bytes)
+        {
+            return Ok(value);
+        }
+        let bytes = write()?;
+        // Storing can fail, as on Windows when another process holds the
+        // old file open. That leaves the old file: a copy that a concurrent
+        // build stored, or one that `read` rejects, so a later build writes
+        // it again. This build uses what `write` returned either way.
+        let _ = NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))
+            .and_then(|mut temporary| {
+                temporary.write_all(&bytes)?;
+                temporary.as_file().sync_all()?;
+                Ok(temporary)
+            })
+            .and_then(|temporary| Ok(temporary.persist(&path)?));
+        read(bytes)
+            .with_context(|| format!("cannot read what ferropy wrote for {}", path.display()))
+    }
 }
 
 /// Return the `CPython` build of `release` on this platform, downloading and
