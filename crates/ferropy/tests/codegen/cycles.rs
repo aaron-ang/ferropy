@@ -259,7 +259,7 @@ fn callback_reads_a_module_imported_before_it() {
 // builtin shares its name with, and then calls the builtin.
 #[test]
 fn rejects_callbacks_that_can_call_a_shadowed_builtin() {
-    insta::assert_snapshot!(rejected([
+    insta::assert_snapshot!(differential::rejected([
         ("input.py", "import a\n"),
         (
             "a.py",
