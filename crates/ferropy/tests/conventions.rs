@@ -106,3 +106,33 @@ fn snapshots_take_their_test_names() {
         found.join("\n")
     );
 }
+
+// Unit tests live in `src/<module>/tests.rs`, declared at the end of their
+// module, rather than inline.
+#[test]
+fn unit_tests_live_beside_their_module() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut paths = Vec::new();
+    collect(crates, &mut paths);
+    let mut misplaced = Vec::new();
+    for path in &paths {
+        let relative = path.strip_prefix(crates).unwrap();
+        if !relative.components().any(|part| part.as_os_str() == "src") {
+            continue;
+        }
+        let source = fs::read_to_string(path).unwrap();
+        let lines: Vec<_> = source.lines().map(str::trim).collect();
+        let last = lines.iter().rposition(|line| !line.is_empty());
+        for (number, line) in lines.iter().enumerate() {
+            let inline = line.contains("mod test") && line.ends_with('{');
+            let early = line.ends_with("mod tests;") && Some(number) != last;
+            if inline || early {
+                misplaced.push(format!("crates/{}:{}", relative.display(), number + 1));
+            }
+        }
+    }
+    assert!(
+        misplaced.is_empty(),
+        "move these tests to tests.rs, declared at the end of their module: {misplaced:#?}"
+    );
+}
