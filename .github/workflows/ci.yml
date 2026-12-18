@@ -22,6 +22,8 @@ env:
   CARGO_PROFILE_DEV_DEBUG: "0"
   # Pull requests restore main's caches and save none.
   SAVE_CACHE: ${{ github.ref == 'refs/heads/main' }}
+  # The release the corpus report checks.
+  CORPUS_PYTHON: "3.14"
 
 jobs:
   lint:
@@ -216,8 +218,9 @@ jobs:
           path: target/tmp/ferropy/target/ferropy
           key: ${{ steps.host.outputs.cache-primary-key }}
 
-  corpus:
-    name: Corpus acceptance report
+  # Builds ferropy, the report and the host once for the corpus shards.
+  corpus-build:
+    name: Corpus build
     runs-on: ubuntu-latest
     env:
       FERROPY_CACHE_DIR: ${{ github.workspace }}/.ferropy-cache
@@ -234,10 +237,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ env.SAVE_CACHE }}
-      # No file pins the corpus's dependencies to key a cache on.
-      - uses: astral-sh/setup-uv@v10.4.2
-        with:
-          enable-cache: false
       - uses: actions/cache/restore@v6
         id: cpython
         with:
@@ -251,8 +250,12 @@ jobs:
             ~/.cache/ferropy/target/ferropy/hosts
           key: ferropy-host-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution/**', 'Cargo.lock') }}-${{ hashFiles('crates/ferropy/host/**', 'crates/ferropy/src/build/**') }}
           restore-keys: ferropy-host-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution/**', 'Cargo.lock') }}-
-      - name: Check and build every corpus program
-        run: cargo xtask corpus --out corpus-report
+      - name: Build ferropy, the report and the host
+        run: |
+          cargo build --locked --release --package ferropy --bin ferropy
+          cargo build --locked --package xtask
+          printf 'def untyped(x):\n    return x\n\nprint(untyped(1))\n' > "$RUNNER_TEMP/host.py"
+          target/release/ferropy build --fallback --python-version "$CORPUS_PYTHON" "$RUNNER_TEMP/host.py"
       - uses: actions/cache/save@v6
         if: ${{ !cancelled() && env.SAVE_CACHE == 'true' && steps.cpython.outputs.cache-hit != 'true' }}
         with:
@@ -265,6 +268,89 @@ jobs:
             ~/.cache/ferropy/target/ferropy/host-*
             ~/.cache/ferropy/target/ferropy/hosts
           key: ${{ steps.host.outputs.cache-primary-key }}
+      # Tar keeps the mtimes that tell Cargo the host is fresh.
+      - name: Pack the build
+        run: |
+          tar -cPf "$RUNNER_TEMP/tools.tar" target/release/ferropy target/debug/xtask
+          tar --zstd -cPf "$RUNNER_TEMP/caches.tar.zst" "$FERROPY_CACHE_DIR"/python/*.tar.zst \
+            "$HOME"/.cache/ferropy/target/ferropy/host-* "$HOME/.cache/ferropy/target/ferropy/hosts"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: corpus-tools
+          path: ${{ runner.temp }}/tools.tar
+          retention-days: 1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: corpus-caches
+          path: ${{ runner.temp }}/caches.tar.zst
+          retention-days: 1
+          compression-level: 0
+
+
+  corpus:
+    name: Corpus shard ${{ matrix.shard }}
+    needs: corpus-build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      FERROPY_CACHE_DIR: ${{ github.workspace }}/.ferropy-cache
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Programs the strict gate accepts build with Cargo.
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal
+      # No file pins the corpus's dependencies to key a cache on.
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: corpus-tools
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: corpus-caches
+          path: ${{ runner.temp }}
+      - name: Unpack the build
+        run: |
+          tar -xPf "$RUNNER_TEMP/tools.tar"
+          tar --zstd -xPf "$RUNNER_TEMP/caches.tar.zst"
+      - name: Check and build this shard's programs
+        run: >-
+          target/debug/xtask corpus --ferropy target/release/ferropy
+          --python-version "$CORPUS_PYTHON"
+          --shard ${{ matrix.shard }}/${{ strategy.job-total }} --out corpus-shard
+      - uses: actions/upload-artifact@v7
+        with:
+          name: corpus-shard-${{ matrix.shard }}
+          path: corpus-shard/programs.json
+          retention-days: 1
+
+  corpus-report:
+    name: Corpus acceptance report
+    needs: corpus
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: corpus-tools
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: corpus-shard-*
+          path: shards
+      - name: Merge the shards' results
+        run: |
+          tar -xPf "$RUNNER_TEMP/tools.tar"
+          target/debug/xtask corpus --merge shards/* --out corpus-report
       - name: Show the report in the run summary
         run: cat corpus-report/report.md >> "$GITHUB_STEP_SUMMARY"
 
