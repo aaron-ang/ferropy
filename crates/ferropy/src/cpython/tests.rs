@@ -1,0 +1,150 @@
+use indoc::indoc;
+use ruff_db::system::SystemPath;
+use ruff_python_ast::PythonVersion;
+
+use super::{Mixed, Mode};
+use crate::analysis::{self, Purpose};
+use crate::program::Program;
+use crate::{codegen, testing};
+
+// The native code of the one-module program `source` on `version`.
+fn mixed(source: &str, version: PythonVersion) -> Option<Mixed> {
+    let directory = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(directory.path()).unwrap();
+    testing::write(&root, &[("input.py", source)]);
+    let path = root.join("input.py");
+    let path = SystemPath::from_std_path(&path).unwrap();
+    let (db, file) = analysis::open(path, Some(version), Purpose::Emit).unwrap();
+    let root = SystemPath::from_std_path(&root).unwrap();
+    let program = Program::load(&db, file, path, "__main__", Some(root));
+    codegen::mixed(&db, &program, root, version).unwrap()
+}
+
+// How each unit runs, one line each.
+fn modes(mixed: &Mixed) -> String {
+    mixed
+        .modes
+        .iter()
+        .map(|(name, mode)| match mode {
+            Mode::Native => format!("{name}: native\n"),
+            Mode::Proven(_, construct) => format!("{name}: proven, {construct}\n"),
+            Mode::Unproven(_, reason) => format!("{name}: unproven, {reason}\n"),
+        })
+        .collect()
+}
+
+// `untyped` makes the strict gate reject the program, so it falls back.
+const CONSTRUCTS: &str = indoc! {r#"
+    import math
+
+    LIMIT = 10
+
+
+    def arithmetic(n: int, x: float) -> float:
+        total = 0
+        i = 0
+        while i < n:
+            if i % 3 == 0 and i != 6:
+                total += i * 2
+            elif not i > 7:
+                total -= 1
+            else:
+                break
+            i += 1
+        else:
+            total = -total
+        return total / 2 + x ** 2 - math.sqrt(x)
+
+
+    def objects(items: list[str], table: dict[str, int]) -> str:
+        parts = []
+        index = 0
+        for item in items:
+            index += 1
+            if item in table:
+                continue
+            parts.append(f"{index}:{item!r:>6}")
+            table[item] = len(parts)
+        pair = (items[0], items[-1], items[1:3])
+        return ", ".join(parts) + str(pair) + str({1, 2}) + str(0 < len(items) <= LIMIT)
+
+
+    def none() -> None:
+        print(10**30, b"bytes", ...)
+
+
+    def twice() -> int:
+        return 1
+
+
+    def twice() -> int:
+        return 2
+
+
+    def unpacks(items: list[str]) -> None:
+        for index, item in enumerate(items):
+            print(index, item)
+
+
+    def untyped(x):
+        return x
+"#};
+
+#[test]
+fn emits_native_bodies() {
+    let mixed = mixed(CONSTRUCTS, PythonVersion::PY314).unwrap();
+    insta::assert_snapshot!(mixed.code);
+    insta::assert_snapshot!(modes(&mixed), @"
+    __main__.arithmetic: native
+    __main__.objects: native
+    __main__.none: native
+    __main__.twice: native
+    __main__.twice: unproven, the emitter cannot prove its types
+    __main__.unpacks: proven, a loop target other than a name
+    __main__.untyped: unproven, ty cannot prove its types
+    the top level of `__main__`: proven, a module's top level
+    ");
+}
+
+#[test]
+fn places_units() {
+    let source = indoc! {"
+        def native(x: int) -> int:
+            return x + 1
+
+
+        def handles() -> int:
+            try:
+                return native(1)
+            finally:
+                pass
+
+
+        def nested() -> int:
+            def inner() -> int:
+                return 1
+            return inner()
+
+
+        def untyped(x):
+            return x
+
+
+        def calls_untyped() -> None:
+            print(untyped(1))
+
+
+        print(native(1))
+    "};
+    let mixed = mixed(source, PythonVersion::PY312).unwrap();
+    insta::assert_snapshot!(modes(&mixed), @"
+    __main__.native: native
+    __main__.handles: proven, a `try` statement
+    __main__.nested: proven, a nested function
+    __main__.untyped: unproven, ty cannot prove its types
+    __main__.calls_untyped: unproven, it calls `untyped`, which needs the interpreter
+    the top level of `__main__`: proven, a module's top level
+    ");
+    // Python 3.11 cannot give functions native bodies.
+    assert!(self::mixed(source, PythonVersion::PY311).is_none());
+}
