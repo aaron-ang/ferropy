@@ -6,7 +6,11 @@
 //! program's own arguments always reach the program. Any other `-c` or `-m`
 //! through `sys.executable` still runs the program, until mixed binaries.
 
-use std::{env, ffi::CString, path::PathBuf};
+use std::{
+    env,
+    ffi::CString,
+    path::{Path, PathBuf},
+};
 
 /// The environment variable a binary sets to its own path for the processes
 /// it starts. It stays out of the program's `os.environ`, but every process
@@ -32,7 +36,7 @@ const COMMANDS: &[&str] = &[
 /// # Safety
 ///
 /// No other thread may read or write the environment meanwhile.
-pub(crate) unsafe fn take(exe: &str, args: &[CString]) -> (bool, Option<PathBuf>) {
+pub(crate) unsafe fn take(exe: &Path, args: &[CString]) -> (bool, Option<PathBuf>) {
     let token = env::var_os(TOKEN);
     let cache = env::var_os(CACHE).map(PathBuf::from);
     // SAFETY: the caller guarantees that no other thread uses the environment.
@@ -40,7 +44,7 @@ pub(crate) unsafe fn take(exe: &str, args: &[CString]) -> (bool, Option<PathBuf>
         env::remove_var(TOKEN);
         env::remove_var(CACHE);
     }
-    let worker = token.is_some_and(|token| token == exe) && is_command(args);
+    let worker = token.is_some_and(|token| token == exe.as_os_str()) && is_command(args);
     (worker, cache.filter(|dir| worker && dir.is_absolute()))
 }
 
