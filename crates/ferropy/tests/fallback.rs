@@ -262,6 +262,7 @@ per_release!(free_threaded:
     imports_only_what_runs,
     runs_extension_modules,
     includes_named_modules,
+    checks_standard_library_includes,
     bundles_local_typing_extensions,
     unpacks_once,
     archives_the_standard_library_reproducibly,
@@ -1346,6 +1347,45 @@ fn includes_named_modules(python: &str) {
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .arg(program[0].0));
     assert_same(python, &native, &expected);
+}
+
+// Check the actual interpreter's standard library, including a source
+// module without a typeshed stub, an extension, a builtin, a submodule
+// and the alias for the platform's path module.
+fn checks_standard_library_includes(python: &str) {
+    let dir = support::test_dir();
+    let program = indoc! {"
+        import importlib
+
+        for name in ['_strptime', '_elementtree', 'sys', 'json.decoder', 'os.path']:
+            print(importlib.import_module(name).__name__)
+    "};
+    let args = [
+        "--include",
+        "_strptime",
+        "--include",
+        "_elementtree",
+        "--include",
+        "sys",
+        "--include",
+        "json.decoder",
+        "--include",
+        "os.path",
+    ];
+    let app = [("app.py", program)];
+    let binary = try_build(&dir, app, python, &args).unwrap_or_else(|error| panic!("{error}"));
+    let expected = cpython(python, &dir, "app.py", &[]);
+    assert_same(python, &run(&mut native(&binary)), &expected);
+
+    // The fallback warning names the release.
+    let error = try_build(&dir, app, python, &["--include", "json.nosuch"]).unwrap_err();
+    assert!(
+        error.contains(
+            "`--include json.nosuch` without such a module in the program, its Python environment \
+             or the standard library is not supported"
+        ),
+        "{error}"
+    );
 }
 
 fn bundles_local_typing_extensions(python: &str) {

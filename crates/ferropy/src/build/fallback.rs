@@ -27,11 +27,16 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use ruff_db::system::SystemPathBuf;
 use serde_json::Value;
 
 use self::distribution::Python;
 use super::{Profile, cargo, embedded, package};
-use crate::{codegen::Sources, python_version::Release, third_party::Target};
+use crate::{
+    codegen::Sources,
+    python_version::Release,
+    third_party::{StandardLibrary, Target},
+};
 
 /// Write the program `sources` describes to `output`, as a copy of the host
 /// for its release with its archive in a section.
@@ -40,9 +45,7 @@ use crate::{codegen::Sources, python_version::Release, third_party::Target};
 /// it, which this places there first.
 pub(super) fn build(sources: &Sources, target: &Path, output: &Path) -> Result<Vec<PathBuf>> {
     let python = distribution::fetch(sources.python)?;
-    let metadata: Value =
-        serde_json::from_str(&fs::read_to_string(python.dir.join("PYTHON.json"))?)
-            .context("cannot read PYTHON.json")?;
+    let metadata = metadata(&python)?;
     let host = host(&python, &metadata, target)?;
     let libraries = libraries::list(&python.dir, &metadata, &sources.files)?;
     libraries::place(&libraries, output.parent().unwrap_or(Path::new("")))?;
@@ -61,6 +64,34 @@ pub(super) fn build(sources: &Sources, target: &Path, output: &Path) -> Result<V
     Ok(libraries.into_iter().map(|library| library.path).collect())
 }
 
+fn metadata(python: &Python) -> Result<Value> {
+    serde_json::from_str(&fs::read_to_string(python.dir.join("PYTHON.json"))?)
+        .context("cannot read PYTHON.json")
+}
+
+/// The standard library shipped with `release`, including the extension
+/// modules built into the interpreter or loaded from separate files.
+///
+/// # Errors
+///
+/// Returns an error if the build or its metadata cannot be read.
+pub(super) fn stdlib(release: Release) -> Result<StandardLibrary> {
+    let python = distribution::fetch(release)?;
+    let metadata = metadata(&python)?;
+    let path = metadata["python_paths"]["stdlib"]
+        .as_str()
+        .context("PYTHON.json names no `stdlib` directory")?;
+    let root = SystemPathBuf::from_path_buf(python.dir.join(path))
+        .map_err(|path| anyhow::anyhow!("{} is not valid UTF-8", path.display()))?;
+    let extensions = metadata["build_info"]["extensions"]
+        .as_object()
+        .context("PYTHON.json lists no extension modules")?
+        .keys()
+        .cloned()
+        .collect();
+    Ok(StandardLibrary { root, extensions })
+}
+
 /// Describe the interpreter that runs programs on `release`, as its
 /// own `importlib` and `sysconfig` report, downloading its build first if
 /// needed. Its `PYTHON.json` can list other extension suffixes than the
@@ -72,9 +103,7 @@ pub(super) fn build(sources: &Sources, target: &Path, output: &Path) -> Result<V
 /// cannot run.
 pub(super) fn target(release: Release) -> Result<Target> {
     let python = distribution::fetch(release)?;
-    let metadata: Value =
-        serde_json::from_str(&fs::read_to_string(python.dir.join("PYTHON.json"))?)
-            .context("cannot read PYTHON.json")?;
+    let metadata = metadata(&python)?;
     let executable = python.dir.join(
         metadata["python_exe"]
             .as_str()
