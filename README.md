@@ -241,8 +241,14 @@ It runs like `python app.py` from the unpacked directory, except:
   directory.
 - `sys.argv[0]` and `sys.executable` are the binary. Running it with `-c` or
   `-m` starts the program again, except for `multiprocessing` workers.
-- No site-packages, user site or `PYTHONPATH`.
+- The binary uses its own home, standard library and bundled packages.
+  It ignores `PYTHONHOME`, `PYTHONPLATLIBDIR`, `PYTHONPATH` and user
+  site-packages. With `PYTHONSAFEPATH=1`, the bundled `program/` directory
+  still comes first. The working directory stays off the search path.
 - Child processes inherit `FERROPY_WORKER`.
+
+Other interpreter settings, including `PYTHONOPTIMIZE`, `PYTHONWARNINGS`,
+`PYTHONDONTWRITEBYTECODE`, `PYTHONUTF8` and `PYTHONINSPECT`, follow CPython.
 
 The standard library leaves out `tkinter`, `_tkinter`, `turtle`, `turtledemo`,
 `idlelib` and `test`, and a build that imports one fails.

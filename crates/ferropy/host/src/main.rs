@@ -24,7 +24,7 @@ use std::{
 #[cfg(unix)]
 use std::{ffi::c_char, fs};
 
-use pyo3::ffi;
+use pyo3::{PyResult, Python, ffi, types::PyAnyMethods as _};
 
 fn main() -> ExitCode {
     // Linux resolves the binary's symlinks and macOS does not, so resolve
@@ -67,6 +67,17 @@ fn main() -> ExitCode {
 fn fatal(message: &str) -> ExitCode {
     eprintln!("Fatal Python error: {message}");
     ExitCode::from(1)
+}
+
+fn ensure_program_path(py: Python<'_>) -> PyResult<()> {
+    let sys = py.import("sys")?;
+    if sys.getattr("flags")?.getattr("safe_path")?.is_truthy()? {
+        let program = py
+            .import("os.path")?
+            .call_method1("join", (sys.getattr("prefix")?, "program"))?;
+        sys.getattr("path")?.call_method1("insert", (0, program))?;
+    }
+    Ok(())
 }
 
 unsafe fn check(status: ffi::PyStatus) {
@@ -157,6 +168,13 @@ unsafe fn initialize(exe: &str, dir: &str, args: &[CString], worker: bool) {
             let arguments = ffi::PySys_GetObject(c"argv".as_ptr());
             if ffi::PyList_SetItem(arguments, 0, first_arg()) < 0 {
                 ffi::PyErr_Print();
+            }
+            // Under PYTHONSAFEPATH, Py_RunMain skips the script directory.
+            // Only add the bundled modules, never the working directory.
+            let py = Python::assume_attached();
+            if let Err(error) = ensure_program_path(py) {
+                error.print(py);
+                process::exit(1);
             }
         }
         set(c"executable", exe);
