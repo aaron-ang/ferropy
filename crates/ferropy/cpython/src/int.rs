@@ -79,6 +79,19 @@ impl<'py> Int<'py> {
         op(&self.to_object(py), &other.to_object(py))
     }
 
+    /// The value's truth, as `bool(x)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error that `PyObject_IsTrue` raises.
+    #[inline]
+    pub fn truthy(&self) -> PyResult<bool> {
+        match self {
+            Self::Small(value) => Ok(*value != 0),
+            Self::Obj(object) => object.is_truthy(),
+        }
+    }
+
     /// `-x`.
     ///
     /// # Errors
