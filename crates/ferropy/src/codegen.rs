@@ -190,7 +190,8 @@ pub struct Sources {
 /// those they import, without checking them. `missing` names top-level
 /// packages the program cannot have, which its modules must not import.
 /// `target` describes the interpreter that runs the program on the release
-/// it follows, which only extension modules need.
+/// it follows, which only extension modules need. `stdlib` describes the
+/// standard library of that release for explicit includes.
 ///
 /// # Errors
 ///
@@ -199,7 +200,8 @@ pub struct Sources {
 /// `include` names such a module or none. Returns an error if the file
 /// cannot be opened, the release cannot be resolved, a name in `include` is
 /// not a module name, the Python environment cannot be read or uses a
-/// free-threaded build that ferropy cannot run, and the errors of `target`.
+/// free-threaded build that ferropy cannot run, and the errors of `target`
+/// or `stdlib`.
 pub(crate) fn sources(
     path: &SystemPath,
     python: Option<Release>,
@@ -207,6 +209,7 @@ pub(crate) fn sources(
     missing: &[&str],
     include: &[String],
     target: &dyn Fn(Release) -> Result<third_party::Target>,
+    stdlib: &dyn Fn(Release) -> Result<third_party::StandardLibrary>,
 ) -> Result<Sources> {
     let requested = python.map(|release| release.version);
     let (db, file) = analysis::open(path, requested, analysis::Purpose::Emit)?;
@@ -282,6 +285,7 @@ pub(crate) fn sources(
         missing,
         &include,
         &|| target(release),
+        &|| stdlib(release),
         &mut report,
     );
     if let Err(report) = report.check() {

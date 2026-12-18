@@ -53,6 +53,14 @@ use crate::syntax;
 
 const EMBEDDED: &str = "in a program that runs in the embedded interpreter";
 
+/// Modules available in a specific build of `CPython`.
+pub(crate) struct StandardLibrary {
+    /// The directory of Python sources.
+    pub(crate) root: SystemPathBuf,
+    /// Built-in and dynamically loaded extension modules.
+    pub(crate) extensions: HashSet<String>,
+}
+
 /// Find the installed modules that the program in the directory `root`,
 /// given as each of its modules with its statements, imports when it runs
 /// on Python `python`, with the modules `include` names, and report each
@@ -65,7 +73,7 @@ const EMBEDDED: &str = "in a program that runs in the embedded interpreter";
 /// # Errors
 ///
 /// Returns an error if the program's Python environment or an installed
-/// file cannot be read, or the errors of `target`.
+/// file cannot be read, or the errors of `target` or `stdlib`.
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is an independent input of the walk"
@@ -78,6 +86,7 @@ pub(crate) fn installed(
     missing: &[&str],
     include: &[ModuleName],
     target: &dyn Fn() -> Result<Target>,
+    stdlib: &dyn Fn() -> Result<StandardLibrary>,
     report: &mut Report,
 ) -> Result<Vec<(PathBuf, String)>> {
     let tops: BTreeSet<String> = program
@@ -102,7 +111,18 @@ pub(crate) fn installed(
         Some(environment) => environment.site_packages()?.into_iter().collect(),
         None => Vec::new(),
     };
+    // Ruff knows top-level names across platforms. For explicit includes,
+    // ask ty to resolve the full name against this build's Python sources.
+    let library = include
+        .iter()
+        .any(|name| {
+            let top = name.first_component();
+            sys::is_known_standard_library(python.minor, top) && !missing.contains(&top)
+        })
+        .then(stdlib)
+        .transpose()?;
     let search_paths = SearchPathSettings {
+        real_stdlib_path: library.as_ref().map(|library| library.root.clone()),
         src_roots: vec![root.to_path_buf()],
         site_packages_paths: sites.clone(),
         ..SearchPathSettings::empty()
@@ -124,6 +144,7 @@ pub(crate) fn installed(
         missing,
         target,
         described: OnceCell::new(),
+        stdlib_extensions: library.map_or_default(|library| library.extensions),
         program: program.iter().map(|(file, _)| *file).collect(),
         archives,
         origins: Vec::new(),
@@ -247,6 +268,7 @@ struct Search<'db> {
     missing: &'db [&'db str],
     target: &'db dyn Fn() -> Result<Target>,
     described: OnceCell<Target>,
+    stdlib_extensions: HashSet<String>,
     program: HashSet<File>,
     archives: Vec<Archive>,
     // Each import in the program, and each module `--include` names.
@@ -430,6 +452,27 @@ impl Search<'_> {
         found
     }
 
+    // A standard library module needs no files from the environment.
+    // Only an explicit include has to exist. An installed distribution
+    // may guard an import of a module for a different platform.
+    fn standard_library(&mut self, import: &Import, path: Option<&SearchPath>) -> bool {
+        // The frozen `os` module registers the platform's path module as
+        // `os.path` in sys.modules. It has no file or extension of that name.
+        if path.is_some_and(SearchPath::is_standard_library) || import.name.as_str() == "os.path" {
+            return true;
+        }
+        if !sys::is_known_standard_library(self.minor, import.name.first_component()) {
+            return false;
+        }
+        if !import.installed
+            && self.origins[import.origin].site.is_none()
+            && !self.stdlib_extensions.contains(import.name.as_str())
+        {
+            self.unknown.push(import.origin);
+        }
+        true
+    }
+
     // Find the module `import` names and queue the modules an installed
     // source file imports.
     fn visit(&mut self, import: &Import) -> Result<()> {
@@ -459,10 +502,9 @@ impl Search<'_> {
             return Ok(());
         }
         let module = resolve(self.db, self.resolver, self.root, file, name);
+        let search_path = module.and_then(|module| module.search_path(db));
         if let Some(module) = module
-            && module
-                .search_path(db)
-                .is_some_and(SearchPath::is_first_party)
+            && search_path.is_some_and(SearchPath::is_first_party)
         {
             if installed
                 && module
@@ -478,7 +520,7 @@ impl Search<'_> {
             }
             return Ok(());
         }
-        if sys::is_known_standard_library(self.minor, top) {
+        if self.standard_library(import, search_path) {
             return Ok(());
         }
         let Some(module) = module else {
@@ -489,7 +531,7 @@ impl Search<'_> {
             }
             return Ok(());
         };
-        let (Some(source), Some(search_path)) = (module.file(db), module.search_path(db)) else {
+        let (Some(source), Some(search_path)) = (module.file(db), search_path) else {
             return self.namespace(file, name, origin, &what, deferred);
         };
         let path = source

@@ -235,6 +235,7 @@ pub fn build(program: &Program, output: Option<&Path>, options: &Options) -> Res
                 fallback::MISSING,
                 &options.include,
                 &fallback::target,
+                &fallback::stdlib,
             )?;
             fs::create_dir_all(&program.build_dir).with_context(|| {
                 format!(
