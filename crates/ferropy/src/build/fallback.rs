@@ -2,11 +2,12 @@
 //! an embedded `CPython` interpreter.
 //!
 //! The host, a small Rust binary that links `CPython`, is built once per
-//! `CPython` build and cached. Each program then copies the host with a zip
-//! archive of its modules and the standard library in a section, which the
-//! binary unpacks into a cache on its first run, so no program compiles any
-//! Rust. Where `CPython` cannot link statically, libpython and the C runtime
-//! go beside the binary, and extension modules go in the archive.
+//! `CPython` build and cached, as is the compressed standard library. Each
+//! program then copies the host with a zip archive of its modules and the
+//! standard library in a section, which the binary unpacks into a cache on
+//! its first run, so no program compiles any Rust. Where `CPython` cannot
+//! link statically, libpython and the C runtime go beside the binary, and
+//! extension modules go in the archive.
 
 mod bundle;
 mod distribution;
@@ -45,7 +46,7 @@ pub(super) fn build(sources: &Sources, target: &Path, output: &Path) -> Result<V
     let host = host(&python, &metadata, target)?;
     let libraries = libraries::list(&python.dir, &metadata, &sources.files)?;
     libraries::place(&libraries, output.parent().unwrap_or(Path::new("")))?;
-    let archive = bundle::archive(sources, &python.dir, &metadata)?;
+    let archive = bundle::archive(sources, bundle::stdlib(&python, &metadata)?)?;
     super::replace::file(output, |temporary| {
         section::write(&host, &archive, temporary).map_err(io::Error::other)?;
         #[cfg(unix)]
