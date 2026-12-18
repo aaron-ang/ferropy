@@ -11,16 +11,22 @@ pub(crate) type Binary<'py> =
 pub(crate) type Compare<'py> = fn(&Bound<'py, PyAny>, &Bound<'py, PyAny>) -> PyResult<bool>;
 
 /// `x ** y`, as `BINARY_OP` calls `PyNumber_Power` with `None`.
-pub(crate) fn pow<'py>(
-    x: &Bound<'py, PyAny>,
-    y: &Bound<'py, PyAny>,
-) -> PyResult<Bound<'py, PyAny>> {
+///
+/// # Errors
+///
+/// Returns the error that the call raises.
+pub fn pow<'py>(x: &Bound<'py, PyAny>, y: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     x.pow(y, x.py().None())
 }
 
 macro_rules! inplace {
     ($($name:ident: $function:path;)*) => {$(
-        pub(crate) fn $name<'py>(
+        #[doc = concat!("The in-place operator that `", stringify!($function), "` runs.")]
+        ///
+        /// # Errors
+        ///
+        /// Returns the error that the call raises.
+        pub fn $name<'py>(
             x: &Bound<'py, PyAny>,
             y: &Bound<'py, PyAny>,
         ) -> PyResult<Bound<'py, PyAny>> {
@@ -45,7 +51,11 @@ inplace! {
 }
 
 /// `x **= y`, as `BINARY_OP` calls `PyNumber_InPlacePower` with `None`.
-pub(crate) fn inplace_pow<'py>(
+///
+/// # Errors
+///
+/// Returns the error that the call raises.
+pub fn inplace_pow<'py>(
     x: &Bound<'py, PyAny>,
     y: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {

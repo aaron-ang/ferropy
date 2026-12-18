@@ -289,6 +289,33 @@ fn float_binary<'py>() -> Vec<(
     ]
 }
 
+// The mixed operations with an `int` on the left and on the right.
+#[allow(clippy::type_complexity)]
+fn mixed_binary<'py>() -> Vec<(
+    &'static str,
+    fn(Python<'py>, &Int<'py>, &Float<'py>) -> PyResult<Float<'py>>,
+    fn(Python<'py>, &Float<'py>, &Int<'py>) -> PyResult<Float<'py>>,
+)> {
+    vec![
+        ("add", Float::add_mixed, Float::add_mixed),
+        ("iadd", Float::iadd_mixed, Float::iadd_mixed),
+        ("sub", Float::sub_mixed, Float::sub_mixed),
+        ("isub", Float::isub_mixed, Float::isub_mixed),
+        ("mul", Float::mul_mixed, Float::mul_mixed),
+        ("imul", Float::imul_mixed, Float::imul_mixed),
+        ("truediv", Float::true_div_mixed, Float::true_div_mixed),
+        ("itruediv", Float::itrue_div_mixed, Float::itrue_div_mixed),
+        ("floordiv", Float::floor_div_mixed, Float::floor_div_mixed),
+        (
+            "ifloordiv",
+            Float::ifloor_div_mixed,
+            Float::ifloor_div_mixed,
+        ),
+        ("mod", Float::rem_mixed, Float::rem_mixed),
+        ("imod", Float::irem_mixed, Float::irem_mixed),
+    ]
+}
+
 #[allow(clippy::type_complexity)]
 fn float_compare<'py>() -> Vec<(
     &'static str,
@@ -362,6 +389,44 @@ fn float_operations_match_cpython() {
                 expected(&operator, "neg", &[&x.to_object(py)]),
                 "neg"
             );
+        }
+    });
+}
+
+// An `int` operand becomes a double only beside a `float`: ty's `float`
+// admits ints, and arithmetic on two ints makes an int.
+#[test]
+fn mixed_operations_match_cpython() {
+    support::python(|py| {
+        let operator = py.import("operator").unwrap();
+        let mut floats: Vec<Float<'_>> = [0.0, -2.5, 3.0, f64::NAN].map(Float::F).to_vec();
+        floats.extend([0, 3, -7, 1 << 60].map(|i: i64| Float::Obj(Int::Small(i).into_object(py))));
+        let big = Int::Small(1 << 62).into_object(py).mul(4).unwrap();
+        let ints = [
+            Int::Small(0),
+            Int::Small(3),
+            Int::Small(-7),
+            Int::Small((1 << 53) + 1),
+            Int::Obj(big),
+        ];
+        for x in &ints {
+            for y in &floats {
+                let (bx, by) = (x.to_object(py), y.to_object(py));
+                for (name, left, right) in mixed_binary() {
+                    let actual = outcome(left(py, x, y).map(|value| value.into_object(py)));
+                    assert_eq!(
+                        actual,
+                        expected(&operator, name, &[&bx, &by]),
+                        "{name}({bx}, {by})"
+                    );
+                    let actual = outcome(right(py, y, x).map(|value| value.into_object(py)));
+                    assert_eq!(
+                        actual,
+                        expected(&operator, name, &[&by, &bx]),
+                        "{name}({by}, {bx})"
+                    );
+                }
+            }
         }
     });
 }
