@@ -9,6 +9,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 
 use super::{
     check::{self, Rejection},
@@ -108,6 +109,7 @@ fn uv(checkout: &Path, command: &mut Command) -> Result<()> {
 }
 
 /// What `ferropy build --fallback` made of a program.
+#[derive(Deserialize, Serialize)]
 pub(super) enum Build {
     /// How the binary behaves compared with `CPython`.
     Built(Behavior),

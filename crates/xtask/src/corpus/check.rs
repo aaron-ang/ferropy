@@ -13,8 +13,10 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{Artifact, Message};
+use serde::{Deserialize, Serialize};
 
 /// What the strict gate decided about a program.
+#[derive(Deserialize, Serialize)]
 pub(super) enum Verdict {
     Accepted,
     /// The program's errors, in report order.
@@ -24,6 +26,7 @@ pub(super) enum Verdict {
 }
 
 /// One error that rejects a program.
+#[derive(Deserialize, Serialize)]
 pub(super) struct Rejection {
     pub(super) code: String,
     pub(super) construct: String,

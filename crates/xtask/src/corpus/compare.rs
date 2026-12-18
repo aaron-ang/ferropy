@@ -17,6 +17,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use process_control::{ChildExt as _, Control as _};
+use serde::{Deserialize, Serialize};
 
 use super::fallback::Environment;
 
@@ -25,6 +26,7 @@ use super::fallback::Environment;
 const TIME_LIMIT: Duration = Duration::from_mins(1);
 
 /// How a built program behaves compared with `CPython`.
+#[derive(Deserialize, Serialize)]
 pub(super) enum Behavior {
     Identical,
     /// `CPython` itself behaves differently when the program runs again.
@@ -35,7 +37,7 @@ pub(super) enum Behavior {
 }
 
 /// The first way a built program differs from `CPython`.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
 pub(super) enum Mismatch {
     BinaryTimedOut,
     CPythonTimedOut,

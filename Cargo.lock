@@ -3459,6 +3459,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_python_stdlib",
  "serde",
+ "serde_json",
  "tempfile",
  "toml",
 ]
