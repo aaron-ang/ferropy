@@ -183,6 +183,8 @@ pub struct Sources {
     /// Files of installed distributions with their archive names. A name
     /// ending in a slash is a directory.
     pub files: Vec<(PathBuf, String)>,
+    /// The native code that runs part of the program, if any does.
+    pub(crate) native: Option<cpython::Mixed>,
 }
 
 /// Find the modules the program at `path` imports from its own directory
@@ -191,7 +193,9 @@ pub struct Sources {
 /// packages the program cannot have, which its modules must not import.
 /// `target` describes the interpreter that runs the program on the release
 /// it follows, which only extension modules need. `stdlib` describes the
-/// standard library of that release for explicit includes.
+/// standard library of that release for explicit includes. With `native`,
+/// the functions the native emitter can emit run natively, except on a
+/// free-threaded build.
 ///
 /// # Errors
 ///
@@ -202,6 +206,10 @@ pub struct Sources {
 /// not a module name, the Python environment cannot be read or uses a
 /// free-threaded build that ferropy cannot run, and the errors of `target`
 /// or `stdlib`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is an independent input of the build"
+)]
 pub(crate) fn sources(
     path: &SystemPath,
     python: Option<Release>,
@@ -210,6 +218,7 @@ pub(crate) fn sources(
     include: &[String],
     target: &dyn Fn(Release) -> Result<third_party::Target>,
     stdlib: &dyn Fn(Release) -> Result<third_party::StandardLibrary>,
+    native: bool,
 ) -> Result<Sources> {
     let requested = python.map(|release| release.version);
     let (db, file) = analysis::open(path, requested, analysis::Purpose::Emit)?;
@@ -292,11 +301,17 @@ pub(crate) fn sources(
         return Err(report.render(&db, file, path, format).into());
     }
     let files = files?;
+    let native = if native && !release.free_threaded {
+        mixed(&db, &programs[0], &root, version)?
+    } else {
+        None
+    };
     Ok(Sources {
         python: release,
         root,
         modules,
         files,
+        native,
     })
 }
 

@@ -35,10 +35,61 @@ fn runtime_path(runtime: &Path) -> Result<toml::Value> {
     Ok(toml::Value::String(runtime.to_owned()))
 }
 
+/// Write the package of a mixed program to `dir`: `code` is its `main.rs`,
+/// which calls the host library at `host` and the `cpython` crate at
+/// `cpython`.
+pub(super) fn write_mixed(
+    dir: &Path,
+    name: &str,
+    code: &str,
+    host: &Path,
+    cpython: &Path,
+) -> Result<()> {
+    let src = dir.join("src");
+    fs::create_dir_all(&src)
+        .with_context(|| format!("cannot create the build directory {}", dir.display()))?;
+    let package_name = package_name(dir, name)?;
+    let build = runtime_path(&host.join("build.rs"))?;
+    let host = runtime_path(host)?;
+    let cpython = runtime_path(cpython)?;
+    // The host's build script links CPython for the host's own binary only,
+    // so the program runs it too. Its build dependencies are the host's.
+    // PyO3 turns a panic in native code into an exception, which needs
+    // unwinding.
+    let manifest = format!(
+        "[package]
+name = \"{package_name}\"
+version = \"0.0.0\"
+edition = \"2024\"
+publish = false
+build = {build}
+
+[dependencies]
+ferropy-cpython = {{ path = {cpython} }}
+ferropy-host = {{ path = {host} }}
+pyo3 = {{ version = \"=0.30.1\", default-features = false }}
+
+[build-dependencies]
+object = {{ version = \"0.41\", default-features = false, features = [\"read_core\", \"elf\", \"macho\", \"std\"] }}
+serde_json = \"1\"
+
+[lints.rust]
+warnings = \"allow\"
+
+[profile.release]
+panic = \"unwind\"
+
+[workspace]
+"
+    );
+    write_if_changed(&dir.join("Cargo.toml"), &manifest)?;
+    write_if_changed(&src.join("main.rs"), code)
+}
+
 // Programs share a target directory, so each package name is unique to its
 // build directory, however the path to it is spelled. The name is ASCII, so
 // it needs no TOML escaping.
-fn binary_manifest(dir: &Path, name: &str, runtime: &Path) -> Result<String> {
+fn package_name(dir: &Path, name: &str) -> Result<String> {
     let dir =
         dunce::canonicalize(dir).with_context(|| format!("cannot resolve {}", dir.display()))?;
     let hash = fnv1a(dir.as_os_str().as_encoded_bytes());
@@ -49,6 +100,11 @@ fn binary_manifest(dir: &Path, name: &str, runtime: &Path) -> Result<String> {
     if !package_name.starts_with(|c: char| c.is_ascii_alphabetic()) {
         package_name.insert(0, 'p');
     }
+    Ok(format!("{package_name}-{hash:016x}"))
+}
+
+fn binary_manifest(dir: &Path, name: &str, runtime: &Path) -> Result<String> {
+    let package_name = package_name(dir, name)?;
     let runtime = runtime_path(runtime)?;
     // Lints in generated code are not the user's to fix. A panic is a
     // ferropy bug, never a Python exception, and nothing catches it, so
@@ -57,7 +113,7 @@ fn binary_manifest(dir: &Path, name: &str, runtime: &Path) -> Result<String> {
     // workspace.
     Ok(format!(
         "[package]
-name = \"{package_name}-{hash:016x}\"
+name = \"{package_name}\"
 version = \"0.0.0\"
 edition = \"2024\"
 publish = false

@@ -5,7 +5,11 @@
 //! `CPython` build and cached, as is the compressed standard library. Each
 //! program then copies the host with a zip archive of its modules and the
 //! standard library in a section, which the binary unpacks into a cache on
-//! its first run, so no program compiles any Rust. Where `CPython` cannot
+//! its first run, so the program compiles no Rust. A program with functions
+//! that run natively instead builds its own crate, which links the host
+//! library and `CPython` and builds in the host's target directory, so it
+//! reuses the host's compiled dependencies but links again. Its archive goes
+//! in a section too. Where `CPython` cannot
 //! link statically, libpython and the C runtime go beside the binary, and
 //! extension modules go in the archive.
 
@@ -38,15 +42,32 @@ use crate::{
     third_party::{StandardLibrary, Target},
 };
 
+/// The crate of a mixed program's native code, which links the host
+/// library.
+pub(super) struct Native<'a> {
+    /// The crate's directory.
+    pub(super) dir: &'a Path,
+    /// The program's name.
+    pub(super) name: &'a str,
+    /// The crate's `main.rs`.
+    pub(super) code: &'a str,
+}
+
 /// Write the program `sources` describes to `output`, as a copy of the host
-/// for its release with its archive in a section.
+/// for its release, or the build of `native` with the host linked in, with
+/// its archive in a section.
 ///
 /// Returns the libraries the binary loads from its directory, relative to
 /// it, which this places there first.
-pub(super) fn build(sources: &Sources, target: &Path, output: &Path) -> Result<Vec<PathBuf>> {
+pub(super) fn build(
+    sources: &Sources,
+    target: &Path,
+    output: &Path,
+    native: Option<&Native>,
+) -> Result<Vec<PathBuf>> {
     let python = distribution::fetch(sources.python)?;
     let metadata = metadata(&python)?;
-    let host = host(&python, &metadata, target)?;
+    let host = host(&python, &metadata, target, native)?;
     let libraries = libraries::list(&python.dir, &metadata, &sources.files)?;
     libraries::place(&libraries, output.parent().unwrap_or(Path::new("")))?;
     let archive = bundle::archive(sources, bundle::stdlib(&python, &metadata)?)?;
@@ -140,11 +161,18 @@ pub(super) fn target(release: Release) -> Result<Target> {
     )
 }
 
-// Return the host for `python`. Each CPython build has its own target
-// directory, so switching releases rebuilds nothing and a new host version
-// rebuilds only what changed. A lock keeps concurrent builds with other host
-// versions from replacing the executable before it is read.
-fn host(python: &Python, metadata: &Value, target: &Path) -> Result<Vec<u8>> {
+// Return the host for `python`, or the build of `native` with it. Each
+// CPython build has its own target directory, so switching releases
+// rebuilds nothing and a new host version rebuilds only what changed. A
+// lock keeps concurrent builds with other host versions from replacing the
+// executable before it is read. Mixed programs build in the same directory,
+// so they share the host's dependencies and their compiled CPython.
+fn host(
+    python: &Python,
+    metadata: &Value,
+    target: &Path,
+    native: Option<&Native>,
+) -> Result<Vec<u8>> {
     llvm(python, metadata)?;
     let parent = target.join("ferropy");
     let hosts = parent.join("hosts");
@@ -179,6 +207,15 @@ fn host(python: &Python, metadata: &Value, target: &Path) -> Result<Vec<u8>> {
     let host = cargo::build(&crate_dir, &host_target, Profile::Release, &variables)?
         .context("Cargo did not report the host's executable")?;
     record(&crate_dir, &host_target, &host)?;
+    let host = match native {
+        None => host,
+        Some(native) => {
+            let cpython = embedded::CPYTHON.install(&parent)?;
+            package::write_mixed(native.dir, native.name, native.code, &crate_dir, &cpython)?;
+            cargo::build(native.dir, &host_target, Profile::Release, &variables)?
+                .context("Cargo did not report the program's executable")?
+        }
+    };
     let binary = fs::read(&host).with_context(|| format!("cannot read {}", host.display()))?;
     drop(lock);
     Ok(binary)
