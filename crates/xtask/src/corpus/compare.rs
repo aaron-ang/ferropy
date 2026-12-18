@@ -8,8 +8,10 @@
 use std::{
     fs::{self, File},
     io::{self, Read as _, Seek as _, SeekFrom},
+    panic,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    thread,
     time::Duration,
 };
 
@@ -80,8 +82,16 @@ impl Output {
 }
 
 /// Compare `binary`, built from the program at `path` in `checkout`, with
-/// `environment`'s Python running the program. If they differ, `CPython`
-/// runs it again: a program `CPython` does not repeat cannot be compared.
+/// `environment`'s Python running the program.
+///
+/// The two runs are independent, so they first run at the same time, and a
+/// program that runs past the time limit costs one limit rather than two.
+/// Runs that agree, or both time out, settle the comparison. Two runs that
+/// time out together might finish alone, with less contention, but running
+/// them again would cost the two limits this saves. Other runs may have got
+/// in each other's way, as two servers on one port do, so they run again
+/// one at a time. If they still differ, `CPython` runs once more: a program
+/// `CPython` does not repeat cannot be compared.
 ///
 /// The binary unpacks its program into `cache` rather than the user's
 /// cache, which would keep every corpus binary's copy, 18 GB in all. The
@@ -94,10 +104,21 @@ pub(super) fn compare(
     python: &str,
     environment: &Environment,
 ) -> Result<Behavior> {
-    let native = run(
-        Command::new(binary).env("FERROPY_CACHE_DIR", cache),
-        checkout,
-    )?;
+    let native = || {
+        run(
+            Command::new(binary).env("FERROPY_CACHE_DIR", cache),
+            checkout,
+        )
+    };
+    let cpython = || run(Command::new(&environment.python).arg(path), checkout);
+    let (together, expected) = thread::scope(|scope| {
+        let together = scope.spawn(native);
+        let expected = cpython();
+        let together = together
+            .join()
+            .unwrap_or_else(|payload| panic::resume_unwind(payload));
+        (together, expected)
+    });
     let paths = paths(
         binary,
         unpacked(cache)?.as_deref(),
@@ -106,19 +127,16 @@ pub(super) fn compare(
         path,
         &environment.libraries,
     );
-    let native = native.map(|output| output.normalize(&paths));
-    let cpython = || -> Result<Option<Run>> {
-        let output = run(Command::new(&environment.python).arg(path), checkout)?;
-        Ok(output.map(|output| output.normalize(&paths)))
-    };
-    let expected = cpython()?;
-    // Two runs that time out have no output to compare.
-    match (&native, &expected) {
-        (None, None) => return Ok(Behavior::TimedOut),
-        (Some(native), Some(expected)) if native == expected => return Ok(Behavior::Identical),
-        _ => {}
+    let normalize = |output: Option<Output>| output.map(|output| output.normalize(&paths));
+    if let Some(behavior) = settled(normalize(together?).as_ref(), normalize(expected?).as_ref()) {
+        return Ok(behavior);
     }
-    if cpython()? != expected {
+    let native = normalize(native()?);
+    let expected = normalize(cpython()?);
+    if let Some(behavior) = settled(native.as_ref(), expected.as_ref()) {
+        return Ok(behavior);
+    }
+    if normalize(cpython()?) != expected {
         return Ok(Behavior::Nondeterministic);
     }
     Ok(Behavior::Mismatch(match (native, expected) {
@@ -128,6 +146,16 @@ pub(super) fn compare(
         (Some(native), Some(expected)) if native.stdout != expected.stdout => Mismatch::Stdout,
         _ => Mismatch::Stderr,
     }))
+}
+
+/// How the binary behaves if its run and `CPython`'s agree, or both time
+/// out, which leaves no output to compare.
+fn settled(native: Option<&Run>, expected: Option<&Run>) -> Option<Behavior> {
+    match (native, expected) {
+        (None, None) => Some(Behavior::TimedOut),
+        (Some(native), Some(expected)) if native == expected => Some(Behavior::Identical),
+        _ => None,
+    }
 }
 
 /// The directory under `cache` that the binary unpacked its archive into,
@@ -278,6 +306,27 @@ mod tests {
         ];
         for (text, expected) in cases {
             assert_eq!(normalize(text.as_bytes(), &paths), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn settles_runs_that_agree_or_both_time_out() {
+        let run = |stdout: &str| Run {
+            code: Some(0),
+            stdout: stdout.to_owned(),
+            stderr: String::new(),
+        };
+        assert!(matches!(settled(None, None), Some(Behavior::TimedOut)));
+        assert!(matches!(
+            settled(Some(&run("a")), Some(&run("a"))),
+            Some(Behavior::Identical)
+        ));
+        for (native, expected) in [
+            (Some(run("a")), Some(run("b"))),
+            (None, Some(run("a"))),
+            (Some(run("a")), None),
+        ] {
+            assert!(settled(native.as_ref(), expected.as_ref()).is_none());
         }
     }
 
