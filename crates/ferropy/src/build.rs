@@ -24,7 +24,8 @@ mod package;
 mod replace;
 
 use std::{
-    env, fs,
+    env,
+    fs::{self, File},
     path::{Path, PathBuf},
 };
 
@@ -131,6 +132,28 @@ impl Program {
         })
     }
 
+    // Cargo locks its target directory, but the generated sources and
+    // fallback binary live here. Keep this lock from the first write until
+    // the result and its libraries have been copied to their destination.
+    fn lock(&self) -> Result<File> {
+        let dir = &self.build_dir;
+        fs::create_dir_all(dir)
+            .with_context(|| format!("cannot create the build directory {}", dir.display()))?;
+        // A fallback executable beside the lock can have any program name.
+        let lock = if self.name.starts_with('.') {
+            "ferropy.lock"
+        } else {
+            ".ferropy.lock"
+        };
+        File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join(lock))
+            .and_then(|file| file.lock().map(|()| file))
+            .with_context(|| format!("cannot lock the build directory {}", dir.display()))
+    }
+
     /// The Python file the program starts in.
     #[must_use]
     pub fn entry(&self) -> &SystemPath {
@@ -156,14 +179,15 @@ pub fn emit(program: &Program, options: &Options) -> Result<()> {
     package(program, options).map(|_| ())
 }
 
-// Returns the shared target directory.
-fn package(program: &Program, options: &Options) -> Result<PathBuf> {
+// Returns the shared target directory and the lock on this program's package.
+fn package(program: &Program, options: &Options) -> Result<(PathBuf, File)> {
     let python = options.python.map(|release| release.version);
     let code = codegen::emit_rust(&program.entry, python, options.format, program.kind)?;
     let target = cargo::target_dir()?;
     let parent = target.join("ferropy");
     fs::create_dir_all(&parent).with_context(|| format!("cannot create {}", parent.display()))?;
     let runtime = embedded::RUNTIME.install(&parent)?;
+    let lock = program.lock()?;
     package::write(
         &program.build_dir,
         &program.name,
@@ -171,7 +195,7 @@ fn package(program: &Program, options: &Options) -> Result<PathBuf> {
         &runtime,
         program.kind,
     )?;
-    Ok(target)
+    Ok((target, lock))
 }
 
 /// Check the program, write its Cargo package to `.ferropy/<name>` and build
@@ -195,7 +219,7 @@ pub fn build(program: &Program, output: Option<&Path>, options: &Options) -> Res
         if output.is_some() {
             bail!("a library is its package directory, so -o does not apply");
         }
-        let target = package(program, options)?;
+        let (target, _lock) = package(program, options)?;
         cargo::build(&program.build_dir, &target, options.profile, &[])?;
         return Ok(program.build_dir.clone());
     }
@@ -219,11 +243,12 @@ pub fn build(program: &Program, output: Option<&Path>, options: &Options) -> Res
             given.display()
         );
     }
-    let (executable, libraries) = match package(program, options) {
-        Ok(target) => (
+    let (executable, libraries, _lock) = match package(program, options) {
+        Ok((target, lock)) => (
             cargo::build(&program.build_dir, &target, options.profile, &[])?
                 .context("Cargo did not report the program's executable")?,
             Vec::new(),
+            lock,
         ),
         // The strict report would bury the error that stops the fallback,
         // so only `ferropy check` shows it.
@@ -237,12 +262,7 @@ pub fn build(program: &Program, output: Option<&Path>, options: &Options) -> Res
                 &fallback::target,
                 &fallback::stdlib,
             )?;
-            fs::create_dir_all(&program.build_dir).with_context(|| {
-                format!(
-                    "cannot create the build directory {}",
-                    program.build_dir.display()
-                )
-            })?;
+            let lock = program.lock()?;
             let executable =
                 program
                     .build_dir
@@ -257,7 +277,7 @@ pub fn build(program: &Program, output: Option<&Path>, options: &Options) -> Res
                 "warning: the strict gate rejected {input}, so it runs in the embedded CPython \
                  interpreter; run `ferropy check{release} {argument}` for the reasons"
             );
-            (executable, libraries)
+            (executable, libraries, lock)
         }
         Err(error) => return Err(error),
     };
