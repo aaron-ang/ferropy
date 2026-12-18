@@ -13,9 +13,10 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 use ruff_python_stdlib::sys;
+use serde::{Deserialize, Serialize};
 
 /// Where an imported module comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
 pub(super) enum Origin {
     StandardLibrary,
     ThirdParty,
@@ -35,14 +36,14 @@ impl Origin {
 }
 
 /// A module and where it comes from.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
 pub(super) struct Module {
     pub(super) name: String,
     pub(super) origin: Origin,
 }
 
 /// The modules a program imports, each once.
-#[derive(Default)]
+#[derive(Default, Deserialize, Serialize)]
 pub(super) struct Profile {
     pub(super) imports: Vec<Module>,
     /// The files in `root` of the first-party modules the program imports

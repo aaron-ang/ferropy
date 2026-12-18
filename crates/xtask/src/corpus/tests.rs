@@ -1,0 +1,119 @@
+use std::{
+    fs,
+    path::{self, Path},
+};
+
+use super::{Program, Results, Shard, Verdict, fallback::Build, merge, profile::Profile};
+
+#[test]
+fn shards_cover_every_program_once() {
+    let paths: Vec<String> = (0..10).map(|index| format!("p{index}.py")).collect();
+    let mut covered: Vec<String> = (1..=3)
+        .flat_map(|index| {
+            format!("{index}/3")
+                .parse::<Shard>()
+                .unwrap()
+                .select(paths.clone())
+        })
+        .collect();
+    covered.sort();
+    let mut expected = paths;
+    expected.sort();
+    assert_eq!(covered, expected);
+}
+
+#[test]
+fn rejects_shards_out_of_range() {
+    for text in ["0/3", "4/3", "1/0", "1", "a/b"] {
+        assert!(text.parse::<Shard>().is_err(), "{text}");
+    }
+}
+
+fn program(path: &str) -> Program {
+    Program {
+        path: path.to_owned(),
+        verdict: Verdict::Accepted,
+        everywhere: true,
+        build: Build::Failed(String::new()),
+        profile: Profile::default(),
+    }
+}
+
+fn write(dir: &Path, shard: &str, commit: &str, paths: &[&str]) {
+    fs::create_dir_all(dir).unwrap();
+    let results = Results {
+        shard: Some(shard.parse().unwrap()),
+        commit: commit.to_owned(),
+        python_version: "3.14".to_owned(),
+        programs: paths.iter().copied().map(program).collect(),
+    };
+    fs::write(
+        dir.join("programs.json"),
+        serde_json::to_string(&results).unwrap(),
+    )
+    .unwrap();
+}
+
+// Merge shards written as `(shard, commit, paths)`, each in its own
+// directory.
+fn merged(shards: &[(&str, &str, &[&str])]) -> Result<Vec<String>, String> {
+    let dir = tempfile::tempdir().unwrap();
+    let dirs: Vec<_> = shards
+        .iter()
+        .enumerate()
+        .map(|(index, (shard, commit, paths))| {
+            let path = dir.path().join(index.to_string());
+            write(&path, shard, commit, paths);
+            path
+        })
+        .collect();
+    let dir = dir.path().display().to_string();
+    merge(&dirs)
+        .map(|results| {
+            results
+                .programs
+                .into_iter()
+                .map(|program| program.path)
+                .collect()
+        })
+        .map_err(|error| error.to_string().replace(&dir, "<dir>"))
+}
+
+#[test]
+fn merges_shards_by_path() {
+    assert_eq!(
+        merged(&[
+            ("2/2", "abc", &["b.py", "d.py"]),
+            ("1/2", "abc", &["a.py", "c.py"])
+        ])
+        .unwrap(),
+        ["a.py", "b.py", "c.py", "d.py"]
+    );
+}
+
+#[test]
+fn rejects_incomplete_or_inconsistent_shards() {
+    let sep = path::MAIN_SEPARATOR;
+    for (shards, error) in [
+        (
+            &[("1/2", "abc", &["a.py"][..]), ("2/2", "def", &["b.py"][..])][..],
+            format!(
+                "<dir>{sep}1{sep}programs.json checked Python 3.14 at def, not Python 3.14 at abc"
+            ),
+        ),
+        (
+            &[("1/2", "abc", &["a.py"][..])][..],
+            "shard 2/2 is missing".to_owned(),
+        ),
+        (
+            &[("1/2", "abc", &["a.py"][..]), ("1/2", "abc", &["a.py"][..])][..],
+            format!("<dir>{sep}1{sep}programs.json repeats shard 1/2"),
+        ),
+        (
+            &[("1/2", "abc", &["a.py"][..]), ("2/3", "abc", &["b.py"][..])][..],
+            format!("<dir>{sep}1{sep}programs.json holds shard 2/3, not a shard of 2"),
+        ),
+    ] {
+        assert_eq!(merged(shards), Err(error));
+    }
+}

@@ -17,8 +17,11 @@ mod profile;
 mod report;
 
 use std::{
-    fs,
+    fs::{self, File},
+    io::{BufReader, BufWriter},
+    mem,
     path::{Path, PathBuf},
+    str::FromStr,
     sync::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -28,6 +31,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
+use serde::{Deserialize, Serialize};
 
 use check::Verdict;
 use fallback::{Build, Environment};
@@ -52,25 +56,98 @@ pub(crate) struct Args {
     /// modules beside them that they import, for the differential test
     #[arg(long)]
     sync: bool,
+    /// Check every Nth program from the Ith, counting from 1, and write
+    /// their results to programs.json instead of the report
+    #[arg(long, value_name = "I/N", conflicts_with = "sync")]
+    shard: Option<Shard>,
+    /// Write the report from the programs.json that `--shard` wrote to each
+    /// of these directories, instead of checking programs
+    #[arg(long, value_name = "DIR", num_args = 1.., conflicts_with_all = ["sync", "shard"])]
+    merge: Vec<PathBuf>,
+    /// Run this ferropy binary instead of building one
+    #[arg(long, value_name = "PATH")]
+    ferropy: Option<PathBuf>,
+}
+
+/// The `I`th of `N` slices of the corpus, as `--shard I/N` names it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, Serialize)]
+struct Shard {
+    /// From 0.
+    index: usize,
+    count: usize,
+}
+
+impl Shard {
+    /// The programs of this shard among `paths`. Taking every Nth spreads
+    /// each directory's programs over the shards.
+    fn select(self, paths: Vec<String>) -> Vec<String> {
+        paths
+            .into_iter()
+            .skip(self.index)
+            .step_by(self.count)
+            .collect()
+    }
+}
+
+impl FromStr for Shard {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let (index, count) = text
+            .split_once('/')
+            .and_then(|(index, count)| Some((index.parse().ok()?, count.parse().ok()?)))
+            .filter(|&(index, count): &(usize, usize)| (1..=count).contains(&index))
+            .ok_or_else(|| format!("expected I/N with 1 <= I <= N, not {text}"))?;
+        Ok(Self {
+            index: index - 1,
+            count,
+        })
+    }
 }
 
 /// A corpus program's verdict, its fallback build, and the modules it
 /// imports.
+#[derive(Deserialize, Serialize)]
 struct Program {
     path: String,
     verdict: Verdict,
+    /// Whether every supported release accepts the program, as the
+    /// differential test needs.
+    everywhere: bool,
     build: Build,
     profile: Profile,
 }
 
-/// Check the corpus and write its report.
+/// The programs of one shard, as programs.json holds them.
+#[derive(Deserialize, Serialize)]
+struct Results {
+    /// The shard, or none for the whole corpus.
+    shard: Option<Shard>,
+    commit: String,
+    python_version: String,
+    programs: Vec<Program>,
+}
+
+/// Check the corpus and write its report, or one shard's results.
 ///
 /// # Errors
 ///
 /// Returns an error if the corpus cannot be fetched, its dependencies cannot
-/// be installed, ferropy cannot be built or run, or the report cannot be
-/// written.
+/// be installed, ferropy cannot be built or run, the shards' results cannot
+/// be read or disagree, or the report or results cannot be written.
 pub(crate) fn run(args: &Args) -> Result<()> {
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let workspace = fs::canonicalize(&workspace)
+        .with_context(|| format!("cannot resolve {}", workspace.display()))?;
+    let manifest = Manifest::load(&workspace)?;
+    let target = workspace.join("target/corpus");
+    let out = args.out.clone().unwrap_or_else(|| target.clone());
+    fs::create_dir_all(&out).with_context(|| format!("cannot create {}", out.display()))?;
+    if !args.merge.is_empty() {
+        let results = merge(&args.merge)?;
+        return report(&manifest, &results, &out, None);
+    }
+
     let minor = args
         .python_version
         .strip_prefix("3.")
@@ -83,24 +160,30 @@ pub(crate) fn run(args: &Args) -> Result<()> {
             RELEASES.join(", ")
         );
     }
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let workspace = fs::canonicalize(&workspace)
-        .with_context(|| format!("cannot resolve {}", workspace.display()))?;
-    let manifest = Manifest::load(&workspace)?;
-    let target = workspace.join("target/corpus");
     let checkout = target.join("checkout");
     let commit = fetch::checkout(&manifest.repository, &checkout)?;
-    let ferropy = check::build_ferropy(&workspace)?;
+    // ferropy runs in the checkout, so a relative path would not resolve.
+    let ferropy = match &args.ferropy {
+        Some(ferropy) => fs::canonicalize(ferropy)
+            .with_context(|| format!("cannot resolve {}", ferropy.display()))?,
+        None => check::build_ferropy(&workspace)?,
+    };
     let environment = Environment::create(&target.join("venv"), &checkout, &args.python_version)?;
 
-    let paths = programs(&checkout)?;
+    let mut paths = programs(&checkout)?;
+    if let Some(shard) = args.shard {
+        paths = shard.select(paths);
+    }
     eprintln!("Checking and building {} programs", paths.len());
     let programs = parallel(&paths, |path| {
         // Both write the program's package, so they run in turn.
         let verdict = check::check(&ferropy, &checkout, path, &args.python_version)?;
+        let everywhere = matches!(verdict, Verdict::Accepted)
+            && accepted_everywhere(&ferropy, &checkout, path, &args.python_version)?;
         Ok(Program {
             path: path.clone(),
             verdict,
+            everywhere,
             build: fallback::build(
                 &ferropy,
                 &checkout,
@@ -111,51 +194,131 @@ pub(crate) fn run(args: &Args) -> Result<()> {
             profile: profile::profile(&checkout, path, minor)?,
         })
     })?;
+    let results = Results {
+        shard: args.shard,
+        commit,
+        python_version: args.python_version.clone(),
+        programs,
+    };
+    if args.shard.is_some() {
+        let path = out.join("programs.json");
+        let file =
+            File::create(&path).with_context(|| format!("cannot create {}", path.display()))?;
+        serde_json::to_writer(BufWriter::new(file), &results)
+            .with_context(|| format!("cannot write {}", path.display()))?;
+        println!("Wrote {}", path.display());
+        return Ok(());
+    }
+    report(
+        &manifest,
+        &results,
+        &out,
+        args.sync.then_some(checkout.as_path()),
+    )
+}
 
-    // The differential test compares a program on every release, and the
-    // main pass checked one.
-    let accepted: Vec<_> = programs
-        .iter()
-        .filter(|program| matches!(program.verdict, Verdict::Accepted))
-        .collect();
-    let everywhere = parallel(&accepted, |program| {
-        for release in RELEASES
-            .into_iter()
-            .filter(|release| *release != args.python_version)
-        {
-            if !matches!(
-                check::check(&ferropy, &checkout, &program.path, release)?,
-                Verdict::Accepted
-            ) {
-                eprintln!(
-                    "Not vendoring {}: rejected for Python {release}",
-                    program.path
-                );
-                return Ok(None);
-            }
+// Whether every supported release other than `python` accepts the program
+// at `path`, as `python` does.
+fn accepted_everywhere(ferropy: &Path, checkout: &Path, path: &str, python: &str) -> Result<bool> {
+    for release in RELEASES.into_iter().filter(|release| *release != python) {
+        if !matches!(
+            check::check(ferropy, checkout, path, release)?,
+            Verdict::Accepted
+        ) {
+            eprintln!("Not vendoring {path}: rejected for Python {release}");
+            return Ok(false);
         }
-        Ok(Some(*program))
-    })?;
-    let everywhere: Vec<_> = everywhere.into_iter().flatten().collect();
+    }
+    Ok(true)
+}
+
+// The results in each of `dirs`, which must hold every shard of one corpus
+// once, sorted by path.
+fn merge(dirs: &[PathBuf]) -> Result<Results> {
+    let mut shards = Vec::new();
+    for dir in dirs {
+        let path = dir.join("programs.json");
+        let file = File::open(&path).with_context(|| format!("cannot open {}", path.display()))?;
+        let results: Results = serde_json::from_reader(BufReader::new(file))
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        shards.push((path, results));
+    }
+    let Some((_, first)) = shards.first() else {
+        bail!("no results to merge");
+    };
+    let (commit, python_version) = (first.commit.clone(), first.python_version.clone());
+    let count = first.shard.map_or(0, |shard| shard.count);
+    let mut seen = vec![false; count];
+    let mut programs = Vec::new();
+    for (path, results) in shards {
+        if (&results.commit, &results.python_version) != (&commit, &python_version) {
+            bail!(
+                "{} checked Python {} at {}, not Python {python_version} at {commit}",
+                path.display(),
+                results.python_version,
+                results.commit,
+            );
+        }
+        let shard = match results.shard {
+            Some(shard) if shard.count == count => shard,
+            Some(shard) => bail!(
+                "{} holds shard {}/{}, not a shard of {count}",
+                path.display(),
+                shard.index + 1,
+                shard.count
+            ),
+            None => bail!("{} holds the whole corpus, not a shard", path.display()),
+        };
+        if mem::replace(&mut seen[shard.index], true) {
+            bail!(
+                "{} repeats shard {}/{count}",
+                path.display(),
+                shard.index + 1
+            );
+        }
+        programs.extend(results.programs);
+    }
+    if let Some(missing) = seen.iter().position(|seen| !seen) {
+        bail!("shard {}/{count} is missing", missing + 1);
+    }
+    programs.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(Results {
+        shard: None,
+        commit,
+        python_version,
+        programs,
+    })
+}
+
+// Write the report of `results` to `out`, after vendoring the programs
+// accepted everywhere from `checkout` if given.
+fn report(
+    manifest: &Manifest,
+    results: &Results,
+    out: &Path,
+    checkout: Option<&Path>,
+) -> Result<()> {
+    let everywhere: Vec<_> = results
+        .programs
+        .iter()
+        .filter(|program| program.everywhere)
+        .collect();
     let vendorable = manifest.vendorable(
         everywhere
             .iter()
             .map(|program| (program.path.as_str(), program.profile.siblings.as_slice())),
     );
-    if args.sync {
-        manifest.vendor(&checkout, &vendorable)?;
+    if let Some(checkout) = checkout {
+        manifest.vendor(checkout, &vendorable)?;
     }
     let report = Report::new(
-        &manifest,
-        &commit,
-        &args.python_version,
-        &programs,
+        manifest,
+        &results.commit,
+        &results.python_version,
+        &results.programs,
         everywhere.len(),
         &vendorable,
     )?;
-
-    let out = args.out.clone().unwrap_or(target);
-    fs::create_dir_all(&out).with_context(|| format!("cannot create {}", out.display()))?;
     let markdown = out.join("report.md");
     fs::write(&markdown, report.markdown())
         .with_context(|| format!("cannot write {}", markdown.display()))?;
@@ -227,3 +390,6 @@ fn parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> Result<R> + Sync) -
     results.sort_by_key(|(index, _)| *index);
     results.into_iter().map(|(_, result)| result).collect()
 }
+
+#[cfg(test)]
+mod tests;
