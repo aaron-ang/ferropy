@@ -2,7 +2,7 @@ name: CI
 
 on:
   pull_request:
-    # Adding the `CI-build-full` label reruns CI on the full matrix.
+    # `labeled` lets the `CI-build-full` label rerun CI on the full matrix.
     types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
@@ -10,21 +10,17 @@ on:
 permissions:
   contents: read
 
-# A new push cancels a pull request's stale run. A running main run
-# finishes, so its slow legs save their caches too; a newer push to main
-# replaces only a run still waiting.
+# Main runs finish so that they save their caches.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
-  # The release that macOS tests when runners are scarce.
+  # The release every OS tests.
   MACOS_PYTHON: &macos-python "3.14"
   RUSTUP_TOOLCHAIN: stable
   CARGO_PROFILE_DEV_DEBUG: "0"
-  # Only main saves caches. A pull request's caches serve no other ref, and
-  # they crowd main's out of the repository's 10 GB, so pull requests
-  # restore main's caches and save none.
+  # Pull requests restore main's caches and save none.
   SAVE_CACHE: ${{ github.ref == 'refs/heads/main' }}
 
 jobs:
@@ -111,20 +107,18 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
-        # macOS runners are scarce. Pull requests test one release on Apple
-        # silicon. Main, and pull requests labelled `CI-build-full`, test
-        # every release there, plus one on Intel.
+        # macOS runners are scarce, so only the full matrix tests every
+        # release on macOS, plus one on Intel.
         exclude:
           - os: ${{ !(github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'CI-build-full')) && 'macos-latest' || '' }}
         include:
           - os: macos-latest
             python: *macos-python
-          # Without the full matrix this matches an existing leg and adds nothing.
+          # Without the full matrix this duplicates a Linux leg.
           - os: ${{ (github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'CI-build-full')) && 'macos-15-intel' || 'ubuntu-latest' }}
             python: *macos-python
     runs-on: ${{ matrix.os }}
-    # One cache directory on every OS, outside `target`, which rust-cache
-    # saves with its files stripped.
+    # Outside `target`, which rust-cache strips.
     env:
       FERROPY_CACHE_DIR: ${{ github.workspace }}/.ferropy-cache
     steps:
@@ -138,15 +132,11 @@ jobs:
           allow-prereleases: true
       - name: Install stable Rust
         run: rustup toolchain install stable --profile minimal
-      # One Rust cache per OS and architecture, which the leg for the release
-      # every OS tests saves. Only pyo3-ffi, pyo3 and ferropy-cpython differ by
-      # release, about 30 MB of 1.3 GB, and they rebuild in seconds.
+      # One Rust cache per OS and architecture. The crates that differ by release rebuild quickly.
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ env.SAVE_CACHE == 'true' && matrix.python == env.MACOS_PYTHON }}
-      # Only the CPython archive is cached, less than half the size of the
-      # unpacked directory, and ferropy unpacks it in seconds. Its name and
-      # digest are pinned in `distribution/`.
+      # Cache the CPython archive, not the directory ferropy unpacks.
       - uses: actions/cache/restore@v6
         id: cpython
         with:
@@ -165,14 +155,12 @@ jobs:
           FERROPY_TEST_PYTHON: ${{ matrix.python }}
           FERROPY_TEST_CPYTHON: ${{ steps.python.outputs.python-path }}
         run: cargo nextest run -p ferropy --locked --all-features --test fallback
-      # PyO3 builds against the interpreter that `PYO3_PYTHON` names, so
-      # each release checks its own object layouts.
+      # PyO3 builds against each release's object layouts.
       - name: Run the CPython layer's tests
         env:
           FERROPY_TEST_PYTHON: ${{ matrix.python }}
           PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
         run: cargo nextest run -p ferropy-cpython --locked --all-features
-      # The lint job sees one release, so lint each release's code here.
       - name: Lint the CPython layer for this release
         if: runner.os == 'Linux'
         env:
@@ -180,8 +168,7 @@ jobs:
         run: |
           rustup component add clippy
           cargo clippy -p ferropy-cpython --locked --all-targets --all-features -- -D clippy::pedantic -D warnings
-      # The build signs the binary ad hoc, and a binary signed again still
-      # runs its program.
+      # A binary signed again must still run.
       - name: Verify the macOS signature
         if: runner.os == 'macOS' && matrix.python == env.MACOS_PYTHON
         working-directory: ${{ runner.temp }}
@@ -209,6 +196,8 @@ jobs:
     name: Corpus acceptance report
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      FERROPY_CACHE_DIR: ${{ github.workspace }}/.ferropy-cache
     steps:
       - uses: actions/checkout@v7
         with:
@@ -218,23 +207,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ env.SAVE_CACHE }}
-      # uv installs the corpus's dependencies, and the Python release they
-      # need, for the fallback builds, without a cache: uv installs them in
-      # seconds, a cache would take 200 MB of the repository's 10 GB, and
-      # no file here names them to key one on, as the corpus is the head of
-      # its repository.
+      # No file pins the corpus's dependencies to key a cache on.
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: false
-      # The fallback builds keep the CPython archive they download, and the
-      # host built on it, in ferropy's cache directory. Only the archive is
-      # cached, less than half the size of the unpacked directory, and
-      # ferropy unpacks it in seconds. Its name and digest are pinned in
-      # `distribution/`.
       - uses: actions/cache/restore@v6
         id: cpython
         with:
-          path: ~/.cache/ferropy/python/*.tar.zst
+          path: ${{ env.FERROPY_CACHE_DIR }}/python/*.tar.zst
           key: cpython-archive-corpus-${{ runner.os }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution/**') }}
       - uses: actions/cache/restore@v6
         id: host
@@ -248,7 +228,7 @@ jobs:
       - uses: actions/cache/save@v6
         if: env.SAVE_CACHE == 'true' && steps.cpython.outputs.cache-hit != 'true'
         with:
-          path: ~/.cache/ferropy/python/*.tar.zst
+          path: ${{ env.FERROPY_CACHE_DIR }}/python/*.tar.zst
           key: ${{ steps.cpython.outputs.cache-primary-key }}
       - uses: actions/cache/save@v6
         if: env.SAVE_CACHE == 'true' && steps.host.outputs.cache-hit != 'true'
@@ -260,7 +240,7 @@ jobs:
       - name: Show the report in the run summary
         run: cat corpus-report/report.md >> "$GITHUB_STEP_SUMMARY"
 
-  # The branch ruleset requires this job by name.
+  # The ruleset requires this job by name.
   conclusion:
     needs: [lint, tests, embedded]
     if: always()
