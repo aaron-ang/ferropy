@@ -102,7 +102,8 @@ mod watcher {
     use std::{collections::HashMap, ffi::c_int, sync::OnceLock};
 
     use pyo3::{
-        Bound, PyAny, PyErr, PyResult, Python, ffi,
+        Bound, PyAny, PyErr, PyResult, PyTypeInfo as _, Python, ffi,
+        panic::PanicException,
         sync::PyOnceLock,
         types::{PyAnyMethods as _, PyFunction, PyStringMethods as _},
     };
@@ -118,6 +119,10 @@ mod watcher {
     static SOURCE: OnceLock<ffi::vectorcallfunc> = OnceLock::new();
 
     pub(super) fn attach(py: Python<'_>, functions: &'static [Function]) -> bool {
+        // PyO3 creates this type when it first takes an error. In native
+        // code at the recursion limit, creating it fails, and taking that
+        // error waits on the creation itself, so create it now.
+        PanicException::type_object(py);
         TABLE
             .get_or_init(py, || {
                 // SAFETY: the GIL is held.
