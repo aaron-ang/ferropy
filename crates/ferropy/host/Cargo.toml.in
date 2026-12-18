@@ -19,9 +19,12 @@ object = { version = "0.41", default-features = false, features = ["read_core", 
 serde_json = "1"
 
 # PyO3 turns a panic in Rust that CPython calls into PanicException, which
-# needs unwinding.
+# needs unwinding. Stripping drops the symbol table, which only debuggers
+# and Rust panic backtraces read, and keeps the dynamic symbols that
+# extension modules link against.
 [profile.release]
 panic = "unwind"
+strip = "symbols"
 
 [lints.rust]
 warnings = "allow"
