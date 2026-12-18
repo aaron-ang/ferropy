@@ -38,7 +38,7 @@ use crate::diagnostics::{self, OutputFormat, Report};
 use crate::program::{self, Program};
 use crate::python_version::Environment;
 use crate::rust_type::{self, RustType};
-use crate::{Release, analysis, syntax, third_party, units, validation};
+use crate::{Release, analysis, cpython, syntax, third_party, units, validation};
 
 /// The kind of crate to generate.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -298,6 +298,41 @@ pub(crate) fn sources(
         modules,
         files,
     })
+}
+
+/// The native code of the program loaded from `root`, given that the strict
+/// gate rejects it.
+pub(crate) fn mixed(
+    db: &TranspilerDb,
+    program: &Program,
+    root: &SystemPath,
+    version: PythonVersion,
+) -> Result<Option<cpython::Mixed>> {
+    let Checked::Rejected(report, Some(silenced)) = check(program, db, Crate::Binary)? else {
+        return Ok(None);
+    };
+    let files: Vec<Vec<String>> = program
+        .modules
+        .iter()
+        .enumerate()
+        .map(|(index, module)| {
+            let relative = module
+                .model
+                .file()
+                .path(db)
+                .as_system_path()
+                .and_then(|path| path.strip_prefix(root).ok())
+                .map(|path| path.as_str().replace('\\', "/"));
+            match relative {
+                None => Vec::new(),
+                Some(relative) if index == 0 && relative != "__main__.py" => {
+                    vec!["__main__.py".to_owned(), relative]
+                }
+                Some(relative) => vec![relative],
+            }
+        })
+        .collect();
+    cpython::emit(program, &report, &silenced, &files, version)
 }
 
 // The program, then each module of its own that `include` names and the
