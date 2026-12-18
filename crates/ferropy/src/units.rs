@@ -1,10 +1,17 @@
 //! Find the parts of a rejected program that need the interpreter: each
 //! top-level function with an error, each module's top level with a rejected
 //! statement, and the code that depends on them.
+//!
+//! The runtime emitter's rules decide which units fall back when the
+//! runtime runs the program. A mixed program, whose native code works on
+//! `CPython`'s objects, keeps more units native: see [`mixed`].
 
 mod bindings;
+mod mixed;
 mod references;
 mod spread;
+
+pub(crate) use self::mixed::{Mode, Placement, mixed};
 
 use std::{collections::HashMap, fmt};
 
@@ -19,7 +26,9 @@ use crate::program::Program;
 /// the emitter failed without reporting an error. The program must parse:
 /// parser recovery invents statements that no unit runs.
 pub(crate) fn report(program: &Program, report: &mut Report, silenced: &[(usize, TextRange)]) {
-    for unit in classify(program, report, silenced) {
+    let (mut units, _) = classify(program, report, silenced, |_| true);
+    spread::fall_back(&mut units, |_| true);
+    for unit in units {
         let Some((reason, range)) = &unit.fallback else {
             continue;
         };
@@ -43,12 +52,14 @@ pub(crate) fn report(program: &Program, report: &mut Report, silenced: &[(usize,
     }
 }
 
-// Split the program into units and decide which need the interpreter.
+// Split the program into units, with the errors whose code `seeds` accepts
+// and the references between them.
 fn classify<'a>(
     program: &'a Program,
     report: &Report,
     silenced: &[(usize, TextRange)],
-) -> Vec<Unit<'a>> {
+    seeds: impl Fn(&str) -> bool,
+) -> (Vec<Unit<'a>>, Layout) {
     let mut units = Vec::new();
     let mut layout = Layout::default();
     for (index, module) in program.modules.iter().enumerate() {
@@ -65,8 +76,10 @@ fn classify<'a>(
     }
 
     for (index, module) in program.modules.iter().enumerate() {
-        for range in report.ranges(module.model.file()) {
-            units[layout.unit(program, index, range)].errors.push(range);
+        for (range, code) in report.errors(module.model.file()) {
+            if seeds(code) {
+                units[layout.unit(program, index, range)].errors.push(range);
+            }
         }
     }
     for &(index, range) in silenced {
@@ -83,8 +96,7 @@ fn classify<'a>(
 
     let (owners, bindings) = bindings::owners(program, &layout);
     references::collect(program, &mut units, &layout, &owners, &bindings);
-    spread::fall_back(&mut units);
-    units
+    (units, layout)
 }
 
 /// The unit of each top-level statement.
