@@ -146,7 +146,11 @@ jobs:
           uv python install "$PYTHON"
           echo "python-path=$(uv python find "$PYTHON")" >> "$GITHUB_OUTPUT"
       - name: Install stable Rust
-        run: rustup toolchain install stable --profile minimal
+        id: rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          echo "version=$(rustc --version | cut -d ' ' -f 2)" >> "$GITHUB_OUTPUT"
       # One Rust cache per OS and architecture. The crates that differ by release rebuild quickly.
       - uses: Swatinem/rust-cache@v2
         with:
@@ -157,11 +161,14 @@ jobs:
         with:
           path: ${{ env.FERROPY_CACHE_DIR }}/python/*.tar.zst
           key: cpython-archive-${{ matrix.os }}-${{ matrix.python }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution/**') }}
+      # A change to the host restores its last build, and Cargo rebuilds what
+      # changed. A new Rust, CPython build or Cargo.lock starts over.
       - uses: actions/cache/restore@v6
         id: host
         with:
           path: target/tmp/ferropy/target/ferropy
-          key: host-${{ matrix.os }}-${{ matrix.python }}-${{ hashFiles('crates/ferropy/host/**', 'crates/ferropy/src/build/**', 'Cargo.lock') }}
+          key: host-${{ matrix.os }}-${{ matrix.python }}-${{ steps.rust.outputs.version }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution/**', 'Cargo.lock') }}-${{ hashFiles('crates/ferropy/host/**', 'crates/ferropy/src/build/**') }}
+          restore-keys: host-${{ matrix.os }}-${{ matrix.python }}-${{ steps.rust.outputs.version }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution/**', 'Cargo.lock') }}-
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
@@ -212,7 +219,6 @@ jobs:
   corpus:
     name: Corpus acceptance report
     runs-on: ubuntu-latest
-    timeout-minutes: 25
     env:
       FERROPY_CACHE_DIR: ${{ github.workspace }}/.ferropy-cache
     steps:
@@ -220,7 +226,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Install stable Rust
-        run: rustup toolchain install stable --profile minimal
+        id: rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          echo "version=$(rustc --version | cut -d ' ' -f 2)" >> "$GITHUB_OUTPUT"
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ env.SAVE_CACHE }}
@@ -239,7 +249,8 @@ jobs:
           path: |
             ~/.cache/ferropy/target/ferropy/host-*
             ~/.cache/ferropy/target/ferropy/hosts
-          key: ferropy-host-${{ runner.os }}-${{ hashFiles('crates/ferropy/host/**', 'crates/ferropy/src/build/**', 'Cargo.lock') }}
+          key: ferropy-host-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution/**', 'Cargo.lock') }}-${{ hashFiles('crates/ferropy/host/**', 'crates/ferropy/src/build/**') }}
+          restore-keys: ferropy-host-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution/**', 'Cargo.lock') }}-
       - name: Check and build every corpus program
         run: cargo xtask corpus --out corpus-report
       - uses: actions/cache/save@v6
