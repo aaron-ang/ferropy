@@ -24,12 +24,21 @@ pub(super) fn collect(
     owners: &Owners,
     bindings: &[Binding],
 ) {
+    // A method binds no global.
     let names: Vec<_> = units
         .iter()
-        .map(|unit| unit.function.map(|def| def.name.to_string()))
+        .map(|unit| {
+            unit.function
+                .filter(|_| unit.class.is_none())
+                .map(|def| def.name.to_string())
+        })
         .collect();
     for (index, module) in program.modules.iter().enumerate() {
-        for stmt in module.parsed.suite() {
+        for (unit, piece) in layout.pieces(index, module.parsed.suite()) {
+            // Code that never runs depends on nothing, as the emitter skips it.
+            if analysis::unreachable(&module.model, piece.stmt().range()) {
+                continue;
+            }
             let mut collector = Collector {
                 program,
                 module: index,
@@ -38,9 +47,8 @@ pub(super) fn collect(
                 names: &names,
                 references: Vec::new(),
             };
-            collector.visit_stmt(stmt);
-            let unit = &mut units[layout.statement(index, stmt)];
-            unit.references.extend(collector.references);
+            piece.visit(&mut collector);
+            units[unit].references.extend(collector.references);
         }
     }
     for binding in bindings {
@@ -123,7 +131,9 @@ impl Collector<'_, '_> {
     fn function(&self, expr: &Expr) -> Option<usize> {
         let model = &self.program.modules[self.module].model;
         let db = model.db();
-        let ty @ Type::FunctionLiteral(_) = expr.inferred_type(model)? else {
+        // A method accessed on an instance is bound to it.
+        let ty @ (Type::FunctionLiteral(_) | Type::BoundMethod(_)) = expr.inferred_type(model)?
+        else {
             return None;
         };
         let definition = ty

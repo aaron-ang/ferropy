@@ -11,7 +11,7 @@
 //! it, and its arms check each operand's type at run time, so a value that
 //! unproven code binds takes the generic arm when ty's type is wrong.
 
-use ruff_python_ast::StmtFunctionDef;
+use ruff_python_ast::{StmtClassDef, StmtFunctionDef};
 use ruff_text_size::TextRange;
 
 use super::{Kind, Reason, classify, spread};
@@ -44,13 +44,15 @@ pub(crate) enum Mode {
     Unproven(TextRange, String),
 }
 
-/// A top-level function, or a module's other top-level statements, and how
-/// it runs.
+/// A top-level function, a method of a top-level class, or a module's other
+/// top-level statements, and how it runs.
 pub(crate) struct Placement<'a> {
     /// The module's index in the program.
     pub(crate) module: usize,
     /// The function, or `None` for the module's top level.
     pub(crate) function: Option<&'a StmtFunctionDef>,
+    /// The class whose method `function` is.
+    pub(crate) class: Option<&'a StmtClassDef>,
     pub(crate) mode: Mode,
 }
 
@@ -63,15 +65,15 @@ pub(crate) struct Placement<'a> {
 /// value of a type it has no Rust type for, which native code handles as
 /// an object.
 ///
-/// Units come in program order: each module's functions, then its top
-/// level.
+/// Units come in program order: each module's functions and methods, then
+/// its top level.
 pub(crate) fn mixed<'a>(
     program: &'a Program,
     report: &Report,
     dynamic: &[(usize, TextRange)],
     blocked: &[(usize, TextRange, String)],
 ) -> Vec<Placement<'a>> {
-    let (mut units, layout) = classify(program, report, dynamic, |code| {
+    let (mut units, layout) = classify(program, report, dynamic, true, |code| {
         !RUNTIME_ONLY.contains(&code)
     });
     spread::fall_back(&mut units, |kind| matches!(kind, Kind::Call | Kind::Use));
@@ -97,6 +99,7 @@ pub(crate) fn mixed<'a>(
             Placement {
                 module: unit.module,
                 function: unit.function,
+                class: unit.class,
                 mode,
             }
         })

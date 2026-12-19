@@ -15,7 +15,7 @@ pub(crate) use self::mixed::{Mode, Placement, mixed};
 
 use std::{collections::HashMap, fmt};
 
-use ruff_python_ast::{Stmt, StmtFunctionDef};
+use ruff_python_ast::{Stmt, StmtClassDef, StmtFunctionDef, visitor::Visitor};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use crate::diagnostics::Report;
@@ -26,7 +26,7 @@ use crate::program::Program;
 /// the emitter failed without reporting an error. The program must parse:
 /// parser recovery invents statements that no unit runs.
 pub(crate) fn report(program: &Program, report: &mut Report, silenced: &[(usize, TextRange)]) {
-    let (mut units, _) = classify(program, report, silenced, |_| true);
+    let (mut units, _) = classify(program, report, silenced, false, |_| true);
     spread::fall_back(&mut units, |_| true);
     for unit in units {
         let Some((reason, range)) = &unit.fallback else {
@@ -52,8 +52,9 @@ pub(crate) fn report(program: &Program, report: &mut Report, silenced: &[(usize,
     }
 }
 
-/// How many units the program has: one for each top-level function and one
-/// for each module's other top-level statements.
+/// How many units a mixed build of the program has: one for each top-level
+/// function, one for each method of a top-level class and one for each
+/// module's other top-level statements.
 pub(crate) fn count(program: &Program) -> usize {
     program
         .modules
@@ -62,33 +63,53 @@ pub(crate) fn count(program: &Program) -> usize {
             let suite = module.parsed.suite();
             1 + suite
                 .iter()
-                .filter(|stmt| matches!(stmt, Stmt::FunctionDef(_)))
-                .count()
+                .map(|stmt| match stmt {
+                    Stmt::FunctionDef(_) => 1,
+                    Stmt::ClassDef(class) => methods(class).count(),
+                    _ => 0,
+                })
+                .sum::<usize>()
         })
         .sum()
 }
 
 // Split the program into units, with the errors whose code `seeds` accepts
-// and the references between them.
+// and the references between them. With `methods`, each method of a
+// top-level class is a unit of its own.
 fn classify<'a>(
     program: &'a Program,
     report: &Report,
     silenced: &[(usize, TextRange)],
+    methods: bool,
     seeds: impl Fn(&str) -> bool,
 ) -> (Vec<Unit<'a>>, Layout) {
     let mut units = Vec::new();
-    let mut layout = Layout::default();
+    let mut layout = Layout {
+        methods,
+        ..Layout::default()
+    };
     for (index, module) in program.modules.iter().enumerate() {
         for stmt in module.parsed.suite() {
-            if let Stmt::FunctionDef(def) = stmt {
-                layout
-                    .functions
-                    .insert((index, def.name.start()), units.len());
-                units.push(Unit::new(index, Some(def)));
+            match stmt {
+                Stmt::FunctionDef(def) => {
+                    layout
+                        .functions
+                        .insert((index, def.name.start()), units.len());
+                    units.push(Unit::new(index, Some(def), None));
+                }
+                Stmt::ClassDef(class) if methods => {
+                    for def in self::methods(class) {
+                        layout
+                            .functions
+                            .insert((index, def.name.start()), units.len());
+                        units.push(Unit::new(index, Some(def), Some(class)));
+                    }
+                }
+                _ => {}
             }
         }
         layout.tops.push(units.len());
-        units.push(Unit::new(index, None));
+        units.push(Unit::new(index, None, None));
     }
 
     for (index, module) in program.modules.iter().enumerate() {
@@ -115,38 +136,116 @@ fn classify<'a>(
     (units, layout)
 }
 
-/// The unit of each top-level statement.
+/// The functions in a class's body, which are its methods, as Python binds
+/// each `def` there.
+pub(crate) fn methods(class: &StmtClassDef) -> impl Iterator<Item = &StmtFunctionDef> {
+    class.body.iter().filter_map(Stmt::as_function_def_stmt)
+}
+
+/// The unit of each top-level statement and method.
 #[derive(Default)]
 struct Layout {
-    /// Each top-level function's unit, by module and name start.
+    /// Each top-level function's unit, and each method's when methods are
+    /// units, by module and name start.
     functions: HashMap<(usize, TextSize), usize>,
     /// Each module's top-level unit.
     tops: Vec<usize>,
+    /// Whether each method of a top-level class is a unit of its own.
+    methods: bool,
 }
 
 impl Layout {
-    fn statement(&self, module: usize, stmt: &Stmt) -> usize {
+    // The unit of the top-level statement or method holding `range`.
+    fn unit(&self, program: &Program, module: usize, range: TextRange) -> usize {
+        let suite = program.modules[module].parsed.suite();
+        let Some(stmt) = suite.iter().find(|stmt| stmt.range().contains_range(range)) else {
+            return self.tops[module];
+        };
         match stmt {
             Stmt::FunctionDef(def) => self.functions[&(module, def.name.start())],
+            Stmt::ClassDef(class) if self.methods => methods(class)
+                .find(|def| def.range().contains_range(range))
+                .map_or(self.tops[module], |def| {
+                    self.functions[&(module, def.name.start())]
+                }),
             _ => self.tops[module],
         }
     }
 
-    // The unit of the top-level statement holding `range`.
-    fn unit(&self, program: &Program, module: usize, range: TextRange) -> usize {
-        let suite = program.modules[module].parsed.suite();
-        suite
-            .iter()
-            .find(|stmt| stmt.range().contains_range(range))
-            .map_or(self.tops[module], |stmt| self.statement(module, stmt))
+    // The parts of a module's top level, `suite`, that each unit runs as a
+    // whole, with their units.
+    fn pieces<'a>(&self, module: usize, suite: &'a [Stmt]) -> Vec<(usize, Piece<'a>)> {
+        let mut pieces = Vec::new();
+        for stmt in suite {
+            match stmt {
+                Stmt::FunctionDef(def) => {
+                    let unit = self.functions[&(module, def.name.start())];
+                    pieces.push((unit, Piece::Statement(stmt)));
+                }
+                Stmt::ClassDef(class) if self.methods => {
+                    pieces.push((self.tops[module], Piece::Class(stmt, class)));
+                    for method in &class.body {
+                        if let Stmt::FunctionDef(def) = method {
+                            let unit = self.functions[&(module, def.name.start())];
+                            pieces.push((unit, Piece::Statement(method)));
+                        }
+                    }
+                }
+                _ => pieces.push((self.tops[module], Piece::Statement(stmt))),
+            }
+        }
+        pieces
     }
 }
 
-/// A top-level function, or a module's other top-level statements, which
-/// run natively or in the interpreter as a whole.
+/// A part of a module's top level that one unit runs.
+#[derive(Clone, Copy)]
+enum Piece<'a> {
+    /// A whole statement.
+    Statement(&'a Stmt),
+    /// A class statement without its methods, which are units of their own.
+    Class(&'a Stmt, &'a StmtClassDef),
+}
+
+impl<'a> Piece<'a> {
+    /// The statement the piece is in.
+    fn stmt(self) -> &'a Stmt {
+        match self {
+            Self::Statement(stmt) | Self::Class(stmt, _) => stmt,
+        }
+    }
+
+    fn visit(self, visitor: &mut impl Visitor<'a>) {
+        match self {
+            Self::Statement(stmt) => visitor.visit_stmt(stmt),
+            Self::Class(_, class) => {
+                for decorator in &class.decorator_list {
+                    visitor.visit_decorator(decorator);
+                }
+                if let Some(type_params) = &class.type_params {
+                    visitor.visit_type_params(type_params);
+                }
+                if let Some(arguments) = &class.arguments {
+                    visitor.visit_arguments(arguments);
+                }
+                for stmt in &class.body {
+                    if !stmt.is_function_def_stmt() {
+                        visitor.visit_stmt(stmt);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A top-level function, a method of a top-level class, or a module's other
+/// top-level statements, which run natively or in the interpreter as a
+/// whole.
 struct Unit<'a> {
     module: usize,
     function: Option<&'a StmtFunctionDef>,
+    /// The class whose method `function` is.
+    class: Option<&'a StmtClassDef>,
     /// The unit's errors, in source order.
     errors: Vec<TextRange>,
     /// Where the emitter failed in the unit without an error, in source
@@ -158,10 +257,15 @@ struct Unit<'a> {
 }
 
 impl<'a> Unit<'a> {
-    fn new(module: usize, function: Option<&'a StmtFunctionDef>) -> Self {
+    fn new(
+        module: usize,
+        function: Option<&'a StmtFunctionDef>,
+        class: Option<&'a StmtClassDef>,
+    ) -> Self {
         Self {
             module,
             function,
+            class,
             errors: Vec::new(),
             failures: Vec::new(),
             references: Vec::new(),

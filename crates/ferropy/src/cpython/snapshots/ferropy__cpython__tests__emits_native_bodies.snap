@@ -3,7 +3,7 @@ source: crates/ferropy/src/cpython/tests.rs
 expression: mixed.code
 ---
 use ferropy_cpython::{
-    Float, Flow, Global, Int, Site, entry::{self, Frame},
+    Float, Flow, Global, Int, Site, classes, entry::{self, Frame},
     errors, eval, object,
 };
 use pyo3::{

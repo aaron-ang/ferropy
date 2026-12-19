@@ -161,7 +161,10 @@ pub(crate) fn emit(
         globals[placement.module].extend(code.globals.iter().cloned());
         let module = module_ident(placement.module);
         let entry = &code.entry;
-        let qualname = def.name.as_str();
+        let qualname = match placement.class {
+            Some(class) => format!("{}.{}", class.name, def.name),
+            None => def.name.to_string(),
+        };
         let module_model = &program.modules[placement.module].model;
         let line = source::line_index(module_model.db(), module_model.file())
             .line_index(def.start())
@@ -173,7 +176,7 @@ pub(crate) fn emit(
         let reference = format!("references/{}", references.len());
         references.push(Reference {
             module: source_index,
-            qualname: qualname.to_owned(),
+            qualname: qualname.clone(),
             line,
             sites: code.sites.clone(),
         });
@@ -197,7 +200,7 @@ pub(crate) fn emit(
     let count = functions.len();
     let code = quote! {
         use ferropy_cpython::{
-            Float, Flow, Global, Int, Site, entry::{self, Frame}, errors, eval, object,
+            Float, Flow, Global, Int, Site, classes, entry::{self, Frame}, errors, eval, object,
         };
         use pyo3::{
             Bound, PyAny, PyResult, Python, ffi, intern,
@@ -249,28 +252,33 @@ fn source_index(
     Ok(sources.len() - 1)
 }
 
-/// The code of each top-level function, by module and the start of its
-/// name, and where functions cannot run natively: the types the emitter
-/// cannot prove and the constructs it cannot emit.
+/// The code of each top-level function and method of a top-level class, by
+/// module and the start of its name, and where functions cannot run
+/// natively: the types the emitter cannot prove and the constructs it cannot
+/// emit.
 type Functions = (
     Vec<((usize, TextSize), function::Code)>,
     Vec<(usize, TextRange)>,
     Vec<(usize, TextRange, String)>,
 );
 
-// Emit every top-level function.
+// Emit every top-level function and method of a top-level class.
 fn functions(program: &Program) -> Result<Functions> {
     let mut emitted = Vec::new();
     let mut dynamic = Vec::new();
     let mut blocked = Vec::new();
     for (index, module) in program.modules.iter().enumerate() {
-        let mut names: HashMap<&str, usize> = HashMap::new();
-        for stmt in module.parsed.suite() {
-            let Stmt::FunctionDef(def) = stmt else {
-                continue;
-            };
-            let earlier = names.entry(def.name.as_str()).or_default();
-            let result = function::emit(program, index, def, *earlier);
+        let mut names: HashMap<String, usize> = HashMap::new();
+        let defs = module.parsed.suite().iter().flat_map(|stmt| match stmt {
+            Stmt::FunctionDef(def) => vec![(def, None)],
+            Stmt::ClassDef(class) => units::methods(class)
+                .map(|def| (def, Some(class)))
+                .collect(),
+            _ => Vec::new(),
+        });
+        for (def, class) in defs {
+            let earlier = names.entry(function::item_name(def, class)).or_default();
+            let result = function::emit(program, index, def, class, *earlier);
             *earlier += 1;
             match result {
                 Ok(code) => emitted.push(((index, def.name.start()), code)),
@@ -338,9 +346,10 @@ fn mode(placement: &Placement, outside: bool, version: PythonVersion) -> Mode {
 
 fn name(program: &Program, placement: &Placement) -> String {
     let module = &program.modules[placement.module].name;
-    match placement.function {
-        Some(def) => format!("{module}.{}", def.name),
-        None => format!("the top level of `{module}`"),
+    match (placement.function, placement.class) {
+        (Some(def), Some(class)) => format!("{module}.{}.{}", class.name, def.name),
+        (Some(def), None) => format!("{module}.{}", def.name),
+        (None, _) => format!("the top level of `{module}`"),
     }
 }
 

@@ -14,7 +14,7 @@ use ty_python_core::{
 };
 use ty_python_semantic::{HasType, types::Type};
 
-use super::Layout;
+use super::{Layout, Piece};
 use crate::program::Program;
 
 /// A unit that may bind a name, with the code through which it may, such as
@@ -137,8 +137,8 @@ pub(super) fn owners(program: &Program, layout: &Layout) -> (Owners, Vec<Binding
     };
     for (index, module) in program.modules.iter().enumerate() {
         finder.definitions(index);
-        for stmt in module.parsed.suite() {
-            finder.statement(index, stmt);
+        for (unit, piece) in layout.pieces(index, module.parsed.suite()) {
+            finder.statement(index, unit, piece);
         }
     }
     for binding in &finder.bindings {
@@ -222,16 +222,15 @@ impl Finder<'_, '_> {
         }
     }
 
-    // Record the `*` imports in a top-level statement at any depth, and the
+    // Record the `*` imports in a piece of the top level at any depth, and the
     // bindings ty has no definition for: deletions, module attributes and `setattr`.
-    fn statement(&mut self, index: usize, stmt: &Stmt) {
+    fn statement(&mut self, index: usize, unit: usize, piece: Piece) {
         let program = self.program;
-        let unit = self.layout.statement(index, stmt);
         let model = &program.modules[index].model;
         let db: &dyn ty_python_core::Db = model.db();
         let semantic = ty_python_core::semantic_index(db, model.program_file());
         let mut stores = Stores::default();
-        stores.visit_stmt(stmt);
+        piece.visit(&mut stores);
         for import in stores.stars {
             if let Some(source) = program.source_index(index, import) {
                 // With a literal `__all__`, the import takes only the listed
