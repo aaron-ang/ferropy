@@ -199,8 +199,6 @@ fn native(result: &Bound<'_, PyAny>) -> usize {
 
 fn define_f(globals: &Bound<'_, PyDict>) {
     define(globals, "defined.py", 1, F, 0).unwrap();
-    let f = globals.get_item("f").unwrap().unwrap();
-    functions::attach_to(&f).unwrap();
 }
 
 #[test]
@@ -270,27 +268,35 @@ fn python_calls_reach_a_function_that_source_defines() {
         let attached = attach(py);
         let globals = PyDict::new(py);
         let builtins = py.import("builtins").unwrap();
+        // The call site in `apply` warms up on `other` first, so it would
+        // specialize on `f`'s first call. Running the module twice creates
+        // `f` again from the same code, after its calls specialized.
+        let source = indoc! {"
+            def other(x):
+                return x
+            def apply(fn, x):
+                return fn(x)
+            apply(other, 0)
+            result = [apply(f, i) for i in range(1000)]
+        "};
         let code = builtins
             .getattr("compile")
             .unwrap()
-            .call1((format!("{F}{CALLS}"), "source.py", "exec"))
+            .call1((format!("{F}{source}"), "source.py", "exec"))
             .unwrap();
-        builtins
-            .getattr("exec")
-            .unwrap()
-            .call1((code, &globals))
-            .unwrap();
-        let calls = native(&globals.get_item("result").unwrap().unwrap());
-        // Specialized calls on 3.12 and 3.13 check only the version that
-        // `MAKE_FUNCTION` sets after the watcher attached the entry.
-        if cfg!(Py_3_14) {
-            assert_eq!(calls, 1000);
-        } else if attached {
-            assert!(calls >= 1);
-        } else {
-            assert_eq!(calls, 0);
+        // On 3.12 and 3.13, `MAKE_FUNCTION` copies the code's version, which
+        // specialized calls check, after the watcher attached the entry.
+        let expected = if attached { 1000 } else { 0 };
+        for run in 1..=2 {
+            builtins
+                .getattr("exec")
+                .unwrap()
+                .call1((&code, &globals))
+                .unwrap();
+            let calls = native(&globals.get_item("result").unwrap().unwrap());
+            assert_eq!(calls, expected);
+            assert_eq!(SOURCE.load(Ordering::Relaxed), run * calls);
         }
-        assert_eq!(SOURCE.load(Ordering::Relaxed), calls);
     });
 }
 
@@ -305,8 +311,6 @@ fn edited_source_runs_its_own_code() {
         let globals = PyDict::new(py);
         let edited = F.replace("x + y", "x - y");
         define(&globals, "defined.py", 1, &edited, 0).unwrap();
-        let f = globals.get_item("f").unwrap().unwrap();
-        functions::attach_to(&f).unwrap();
         let result = support::run(py, &globals, CALLS);
         let result: Vec<i64> = result.extract().unwrap();
         assert_eq!(result, (-1..999).collect::<Vec<_>>());
@@ -323,8 +327,6 @@ fn nested_code_and_docstrings_match_at_the_same_optimization_level() {
         assert_eq!(attached, cfg!(Py_3_12));
         let globals = PyDict::new(py);
         define(&globals, "nested.py", 1, G, 0).unwrap();
-        let f = globals.get_item("f").unwrap().unwrap();
-        functions::attach_to(&f).unwrap();
         let calls = native(&support::run(py, &globals, CALLS));
         let expected = if attached { 1000 } else { 0 };
         assert_eq!(
@@ -378,8 +380,6 @@ fn a_reference_that_fails_is_reported_once() {
         );
         for _ in 0..2 {
             define(&globals, "broken.py", 1, F, 0).unwrap();
-            let f = globals.get_item("f").unwrap().unwrap();
-            functions::attach_to(&f).unwrap();
         }
         let reports = support::run(py, &globals, "result = [t.__name__ for t in reports]");
         let expected: &[&str] = if attached { &["EOFError"] } else { &[] };

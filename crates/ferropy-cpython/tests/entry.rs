@@ -275,9 +275,7 @@ fn function<'py>(
         return Ok(None);
     }
     define(globals, filename, 1, F, 0)?;
-    let f = globals.get_item("f")?.unwrap();
-    functions::attach_to(&f)?;
-    Ok(Some(f))
+    Ok(Some(globals.get_item("f")?.unwrap()))
 }
 
 #[test]
@@ -439,8 +437,6 @@ fn keywords_bind_as_cpython_binds_them() {
         }
         let globals = PyDict::new(py);
         define(&globals, "keywords.py", 1, KEYWORDS, 0).unwrap();
-        let f = globals.get_item("f").unwrap().unwrap();
-        functions::attach_to(&f).unwrap();
         globals.set_item("source", KEYWORDS).unwrap();
         let result = support::run(
             py,
@@ -501,8 +497,6 @@ fn keyword_defaults_bind_as_cpython_binds_them() {
         }
         let globals = PyDict::new(py);
         define(&globals, "kwonly.py", 1, KWONLY, 0).unwrap();
-        let f = globals.get_item("f").unwrap().unwrap();
-        functions::attach_to(&f).unwrap();
         globals.set_item("source", KWONLY).unwrap();
         let result = support::run(
             py,
