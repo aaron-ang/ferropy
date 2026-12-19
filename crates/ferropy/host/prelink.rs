@@ -18,22 +18,43 @@ pub(super) fn object(
     elf: bool,
 ) -> Option<PathBuf> {
     let dir = PathBuf::from(env::var_os("FERROPY_PRELINK_DIR")?);
+    match cached_object(&dir, gcc_ld, objects, library, elf) {
+        Ok(object) => object,
+        Err(error) => {
+            println!(
+                "cargo::warning=Cannot prelink CPython ({error}). Linking its bitcode directly."
+            );
+            None
+        }
+    }
+}
+
+// Cache access and linker discovery are optional too. If either fails,
+// let the original link report any problems with the actual inputs.
+fn cached_object(
+    dir: &Path,
+    gcc_ld: &Path,
+    objects: &[PathBuf],
+    library: &Path,
+    elf: bool,
+) -> io::Result<Option<PathBuf>> {
     let linker = gcc_ld.join(if elf { "ld.lld" } else { "ld64.lld" });
-    let version = Command::new(&linker).arg("--version").output().unwrap();
-    assert!(
-        version.status.success(),
-        "cannot identify {}",
-        linker.display()
-    );
-    let key = cache_key(&version.stdout, objects, library);
+    let version = Command::new(&linker).arg("--version").output()?;
+    if !version.status.success() {
+        return Err(io::Error::other(format!(
+            "cannot identify {}",
+            linker.display()
+        )));
+    }
+    let key = cache_key(&version.stdout, objects, library)?;
     let cached = dir.join(format!("cpython-{key:016x}.o"));
     let failed = cached.with_extension("failed");
     if failed.is_file() {
         println!("cargo::rerun-if-changed={}", failed.display());
-        return None;
+        return Ok(None);
     }
     if !cached.is_file() {
-        let scratch = tempfile::tempdir_in(dir).unwrap();
+        let scratch = tempfile::tempdir_in(dir)?;
         let mut command = Command::new(linker);
         let result = if elf {
             let output = scratch.path().join("python.o");
@@ -54,13 +75,18 @@ pub(super) fn object(
             Err(error) => {
                 // A linker that cannot produce one object would otherwise
                 // repeat the same expensive attempt for every program.
-                fs::write(&failed, error.to_string()).unwrap();
+                fs::write(&failed, error.to_string()).map_err(|cause| {
+                    io::Error::other(format!(
+                        "{error}; cannot record failure in {}: {cause}",
+                        failed.display()
+                    ))
+                })?;
                 println!("cargo::rerun-if-changed={}", failed.display());
                 println!(
                     "cargo::warning=Cannot prelink CPython ({error}). Linking its bitcode directly. Remove {} to retry.",
                     failed.display()
                 );
-                return None;
+                return Ok(None);
             }
         };
         // Debug sections dominate the object. A toolchain without objcopy
@@ -76,15 +102,15 @@ pub(super) fn object(
         } else {
             input
         };
-        fs::rename(object, &cached).unwrap();
+        fs::rename(object, &cached)?;
     }
     println!("cargo::rerun-if-changed={}", cached.display());
-    Some(cached)
+    Ok(Some(cached))
 }
 
 // The parent directory identifies the distribution. Re-extraction can
 // replace objects without changing its name, so track the inputs too.
-fn cache_key(version: &[u8], objects: &[PathBuf], library: &Path) -> u64 {
+fn cache_key(version: &[u8], objects: &[PathBuf], library: &Path) -> io::Result<u64> {
     let mut key = DefaultHasher::new();
     version.hash(&mut key);
     include_str!("build.rs").hash(&mut key);
@@ -94,12 +120,12 @@ fn cache_key(version: &[u8], objects: &[PathBuf], library: &Path) -> u64 {
     env::var_os("MACOSX_DEPLOYMENT_TARGET").hash(&mut key);
     for input in objects.iter().map(PathBuf::as_path).chain([library]) {
         println!("cargo::rerun-if-changed={}", input.display());
-        let metadata = fs::metadata(input).unwrap_or_else(|e| panic!("{}: {e}", input.display()));
+        let metadata = fs::metadata(input)?;
         input.hash(&mut key);
         metadata.len().hash(&mut key);
-        metadata.modified().unwrap().hash(&mut key);
+        metadata.modified()?.hash(&mut key);
     }
-    key.finish()
+    Ok(key.finish())
 }
 
 /// Mach-O's saved LTO object contains only bitcode inputs. Keep standalone
@@ -127,9 +153,9 @@ fn macho(
     objects: &[PathBuf],
     library: &Path,
 ) -> io::Result<PathBuf> {
-    let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
+    let arch = env::var("CARGO_CFG_TARGET_ARCH").map_err(io::Error::other)?;
     let arch = if arch == "aarch64" { "arm64" } else { &arch };
-    let target = env::var("MACOSX_DEPLOYMENT_TARGET").unwrap();
+    let target = env::var("MACOSX_DEPLOYMENT_TARGET").map_err(io::Error::other)?;
     let lto = dir.join("lto");
     run(command
         .args([
