@@ -16,6 +16,7 @@ use ty_python_semantic::{HasType, SemanticModel};
 use super::sites::{Check, Site};
 use super::values::{self, Repr, Shape, Value};
 use super::{Blocked, ident};
+use crate::analysis;
 use crate::program::Program;
 
 /// A native function's code.
@@ -59,7 +60,7 @@ pub(super) fn emit(
     earlier: usize,
 ) -> Result<Code> {
     let model = &program.modules[module].model;
-    signature(def)?;
+    let implicit = signature(model, def, class)?;
     if let Some(class) = class {
         method(def, class)?;
     }
@@ -74,7 +75,7 @@ pub(super) fn emit(
         next: 0,
         sites: Vec::new(),
     };
-    let params = emitter.params(def, class.is_some())?;
+    let params = emitter.params(def, implicit)?;
     // A local's holding joins every value stored in it. Each pass widens
     // at least one local up a finite lattice, or ends.
     let body = loop {
@@ -173,11 +174,32 @@ fn reach_init(def: &StmtFunctionDef, class: Option<&StmtClassDef>) -> Option<Tok
 }
 
 // Every parameter but `*args` and `**kwargs` binds as the entry binds it.
-fn signature(def: &StmtFunctionDef) -> Result<()> {
+// A method may be a builtin `staticmethod` or `classmethod`, whose
+// descriptor calls the function as it is. Returns whether the function's
+// first parameter takes an implicit argument: a method's instance or class.
+fn signature(
+    model: &SemanticModel,
+    def: &StmtFunctionDef,
+    class: Option<&StmtClassDef>,
+) -> Result<bool> {
     let parameters = &def.parameters;
+    let (decorated, implicit) = match (def.decorator_list.as_slice(), class) {
+        ([], _) => (false, class.is_some()),
+        ([decorator], Some(_))
+            if analysis::builtin(model, &decorator.expression, "staticmethod") =>
+        {
+            (false, false)
+        }
+        ([decorator], Some(_))
+            if analysis::builtin(model, &decorator.expression, "classmethod") =>
+        {
+            (false, true)
+        }
+        _ => (true, false),
+    };
     let construct = if def.is_async {
         Some("an `async` function")
-    } else if !def.decorator_list.is_empty() {
+    } else if decorated {
         Some("a decorated function")
     } else if def.type_params.is_some() {
         Some("a generic function")
@@ -188,7 +210,7 @@ fn signature(def: &StmtFunctionDef) -> Result<()> {
     };
     match construct {
         Some(construct) => Err(Blocked::Proven(def.name.range(), construct.to_owned()).into()),
-        None => Ok(()),
+        None => Ok(implicit),
     }
 }
 
@@ -370,15 +392,17 @@ pub(super) struct Label {
 impl Emitter<'_, '_> {
     /// The shape ty proves for a node's value.
     // Each parameter's name and the holding its annotation gives an
-    // argument, in the order of the signature. A method's first parameter,
-    // its instance, needs no annotation and is held as an object.
-    fn params(&self, def: &StmtFunctionDef, method: bool) -> Result<Vec<(String, Repr)>> {
+    // argument, in the order of the signature. A first parameter that takes
+    // an implicit argument, a method's instance or class, needs no
+    // annotation and is held as an object.
+    fn params(&self, def: &StmtFunctionDef, implicit: bool) -> Result<Vec<(String, Repr)>> {
         let positional = def.parameters.posonlyargs.len() + def.parameters.args.len();
         def.parameters
             .iter_non_variadic_params()
             .enumerate()
             .map(|(index, param)| {
-                if method && index == 0 && positional > 0 && param.parameter.annotation.is_none() {
+                if implicit && index == 0 && positional > 0 && param.parameter.annotation.is_none()
+                {
                     return Ok((param.name().to_string(), Repr::Obj));
                 }
                 let annotation = param
