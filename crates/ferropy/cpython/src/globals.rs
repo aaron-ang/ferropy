@@ -5,6 +5,12 @@
 //! lookup read, and each name caches its value until the count moves, so
 //! rebinding a global or a builtin takes effect at once. 3.11 has no dict
 //! watchers and looks names up on every access.
+//!
+//! A watcher runs before its dict changes. The GIL keeps a lookup from
+//! running between the count moving and the change landing, so no lookup
+//! caches a stale value under the new count. A free-threaded build has no
+//! such guarantee, so native code must not run there until the cache is
+//! made safe without the GIL.
 
 #[cfg(Py_3_12)]
 use std::sync::{Mutex, MutexGuard, PoisonError};
