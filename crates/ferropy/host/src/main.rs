@@ -169,6 +169,8 @@ unsafe fn initialize(exe: &str, dir: &str, args: &[CString], worker: bool) {
             }
             // Under PYTHONSAFEPATH, Py_RunMain skips the script directory.
             // Only add the bundled modules, never the working directory.
+            // Workers need no change: fork copies `sys.path`, and spawn and
+            // forkserver send the parent's in their preparation data.
             let py = Python::assume_attached();
             if let Err(error) = ensure_program_path(py, &program) {
                 error.print(py);
