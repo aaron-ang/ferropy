@@ -194,6 +194,10 @@ fn package(program: &Program, options: &Options) -> Result<(PathBuf, File)> {
 /// library returns its package directory, which Rust projects depend on by
 /// path. Nothing is written if the program is rejected.
 ///
+/// The build directory stays locked until the binary reaches `output`.
+/// Without `output`, the lock ends on return, so a concurrent build of the
+/// same program may replace the returned binary before it runs.
+///
 /// # Errors
 ///
 /// Returns the errors of [`emit`]. Returns an error if `output` is the input
