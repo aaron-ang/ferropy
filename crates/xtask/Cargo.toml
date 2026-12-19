@@ -10,8 +10,10 @@ publish = false
 anyhow = "1"
 cargo_metadata = "0.23"
 clap = { version = "4", features = ["derive"] }
+ferropy = { path = "../ferropy" }
 process_control = "5"
 # Keep the ruff crates at the version the transpiler pins.
+ruff_db = "=0.0.24"
 ruff_python_ast = "=0.0.24"
 ruff_python_parser = "=0.0.24"
 ruff_python_stdlib = "=0.0.24"

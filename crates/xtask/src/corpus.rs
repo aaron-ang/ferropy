@@ -31,6 +31,9 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
+use ferropy::codegen;
+use ruff_db::system::SystemPathBuf;
+use ruff_python_ast::PythonVersion;
 use serde::{Deserialize, Serialize};
 
 use check::Verdict;
@@ -116,6 +119,11 @@ struct Program {
     everywhere: bool,
     build: Build,
     profile: Profile,
+    /// How many units the program has when the strict gate accepts it, all
+    /// of them native. A rejected program's build warning states how many
+    /// of its units run from source. `None` too when counting fails. The
+    /// count comes from the ferropy that xtask links, not from `--ferropy`.
+    units: Option<usize>,
 }
 
 /// The programs of one shard, as programs.json holds them.
@@ -178,8 +186,18 @@ pub(crate) fn run(args: &Args) -> Result<()> {
     let programs = parallel(&paths, |path| {
         // Both write the program's package, so they run in turn.
         let verdict = check::check(&ferropy, &checkout, path, &args.python_version)?;
-        let everywhere = matches!(verdict, Verdict::Accepted)
-            && accepted_everywhere(&ferropy, &checkout, path, &args.python_version)?;
+        let accepted = matches!(verdict, Verdict::Accepted);
+        let everywhere =
+            accepted && accepted_everywhere(&ferropy, &checkout, path, &args.python_version)?;
+        // A failed count leaves the program without one rather than ending
+        // the run, as a failed ferropy run only fails its own program.
+        let units = accepted
+            .then(|| count_units(&checkout, path, minor))
+            .and_then(|count| {
+                count
+                    .inspect_err(|error| eprintln!("warning: {error:#}"))
+                    .ok()
+            });
         Ok(Program {
             path: path.clone(),
             verdict,
@@ -192,6 +210,7 @@ pub(crate) fn run(args: &Args) -> Result<()> {
                 &environment,
             )?,
             profile: profile::profile(&checkout, path, minor)?,
+            units,
         })
     })?;
     let results = Results {
@@ -230,6 +249,15 @@ fn accepted_everywhere(ferropy: &Path, checkout: &Path, path: &str, python: &str
         }
     }
     Ok(true)
+}
+
+// How many units the program at `path` in `checkout` has for Python
+// 3.`minor`, as ferropy counts them.
+fn count_units(checkout: &Path, path: &str, minor: u8) -> Result<usize> {
+    let entry = SystemPathBuf::from_path_buf(checkout.join(path))
+        .map_err(|path| anyhow!("path is not valid UTF-8: {}", path.display()))?;
+    codegen::count_units(&entry, Some(PythonVersion { major: 3, minor }))
+        .with_context(|| format!("cannot count the units of {path}"))
 }
 
 // The results in each of `dirs`, which must hold every shard of one corpus
