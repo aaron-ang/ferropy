@@ -7,7 +7,8 @@
 //! to their destination.
 
 use std::{
-    fs::{self, File},
+    fs::{self, File, TryLockError},
+    io,
     path::{Path, PathBuf},
 };
 
@@ -17,7 +18,14 @@ use anyhow::{Context, Result};
 /// needed. The lock lasts until the returned file is dropped.
 pub(super) fn acquire(dir: &Path, name: &str) -> Result<File> {
     let file = open(dir, name)?;
-    let locked = file.lock();
+    // Without a notice, a build waiting here would look hung.
+    let locked = match file.try_lock() {
+        Err(TryLockError::WouldBlock) => {
+            eprintln!("waiting for another build of {name}");
+            file.lock()
+        }
+        result => result.map_err(io::Error::from),
+    };
     locked.with_context(|| {
         format!(
             "cannot lock the build directory {}; the file system may not support locks",
