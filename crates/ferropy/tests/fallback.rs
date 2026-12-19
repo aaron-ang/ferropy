@@ -335,7 +335,7 @@ per_release!(["3.14" python_3_14]:
     rejects_installed_imports_of_program_modules,
 );
 #[cfg(unix)]
-per_release!(["3.14" python_3_14]: rebuilds_a_running_binary);
+per_release!(["3.14" python_3_14]: rebuilds_a_running_binary, reuses_prelinked_interpreter);
 #[cfg(target_os = "linux")]
 per_release!(["3.14" python_3_14]: strips_the_host);
 #[cfg(unix)]
@@ -1967,6 +1967,56 @@ fn rejects_installed_imports_of_program_modules(python: &str) {
         ),
         "{error}"
     );
+}
+
+// The host and each mixed program run the build script in different Cargo
+// packages. Changing the native body should relink only the program.
+#[cfg(unix)]
+fn reuses_prelinked_interpreter(python: &str) {
+    let dir = support::test_dir();
+    build(&dir, [("hello.py", HELLO)], python);
+    let objects = || {
+        let mut found = Vec::new();
+        for host in fs::read_dir(support::target().join("ferropy/hosts")).unwrap() {
+            let host = host.unwrap();
+            let name = host.file_name();
+            let name = name.to_string_lossy();
+            if !host.path().is_dir()
+                || !name.starts_with(&format!("cpython-{python}."))
+                || name.contains("freethreaded")
+            {
+                continue;
+            }
+            for file in fs::read_dir(host.path()).unwrap() {
+                let file = file.unwrap();
+                if file.path().extension().is_some_and(|ext| ext == "o") {
+                    found.push((file.path(), file.metadata().unwrap().modified().unwrap()));
+                }
+            }
+        }
+        found.sort();
+        found
+    };
+    let initial = objects();
+    assert!(!initial.is_empty(), "host did not prelink CPython");
+    for increment in [1, 2] {
+        let source = formatdoc! {"
+            def add(x: int) -> int:
+                return x + {increment}
+
+            def untyped(x):
+                return x
+
+            print(untyped(add(40)))
+        "};
+        let binary = build_natively(&dir, [("add.py", source.as_str())], python, "2 of its 3");
+        assert_same(
+            python,
+            &run(&mut native(&binary)),
+            &cpython(python, &dir, "add.py", &[]),
+        );
+        assert_eq!(objects(), initial);
+    }
 }
 
 // The host drops its symbol table but keeps the dynamic symbols that
