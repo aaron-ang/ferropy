@@ -88,3 +88,27 @@ fn records_the_llvm_that_compiled_libpython() {
     assert_eq!(super::built_llvm(&python, library).unwrap(), None);
     assert_eq!(super::built_llvm(&python, library).unwrap(), None);
 }
+
+// A library dated before the Unix epoch is read and recorded like any other.
+#[test]
+fn records_the_llvm_of_a_library_dated_before_the_epoch() {
+    let dir = tempfile::tempdir().unwrap();
+    let python = Python {
+        name: "build".to_owned(),
+        dir: dir.path().join("build/python"),
+    };
+    fs::create_dir_all(&python.dir).unwrap();
+    let library = Path::new("libpython.a");
+    let path = python.dir.join(library);
+    fs::write(&path, b"\0clang version 19.1.0 (x)\0").unwrap();
+    let early = SystemTime::UNIX_EPOCH - Duration::from_hours(24);
+    age(&path, early);
+    assert_eq!(super::built_llvm(&python, library).unwrap(), Some(19));
+
+    fs::write(&path, b"\0clang version 99.1.0 (x)\0").unwrap();
+    age(&path, early);
+    assert_eq!(super::built_llvm(&python, library).unwrap(), Some(19));
+
+    age(&path, early - Duration::from_secs(1));
+    assert_eq!(super::built_llvm(&python, library).unwrap(), Some(99));
+}
