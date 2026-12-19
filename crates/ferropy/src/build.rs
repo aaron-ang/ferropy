@@ -20,6 +20,7 @@
 mod cargo;
 mod embedded;
 mod fallback;
+mod lock;
 mod package;
 mod replace;
 
@@ -132,28 +133,6 @@ impl Program {
         })
     }
 
-    // Cargo locks its target directory, but the generated sources and
-    // fallback binary live here. Keep this lock from the first write until
-    // the result and its libraries have been copied to their destination.
-    fn lock(&self) -> Result<File> {
-        let dir = &self.build_dir;
-        fs::create_dir_all(dir)
-            .with_context(|| format!("cannot create the build directory {}", dir.display()))?;
-        // A fallback executable beside the lock can have any program name.
-        let lock = if self.name.starts_with('.') {
-            "ferropy.lock"
-        } else {
-            ".ferropy.lock"
-        };
-        File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(dir.join(lock))
-            .and_then(|file| file.lock().map(|()| file))
-            .with_context(|| format!("cannot lock the build directory {}", dir.display()))
-    }
-
     /// The Python file the program starts in.
     #[must_use]
     pub fn entry(&self) -> &SystemPath {
@@ -187,7 +166,7 @@ fn package(program: &Program, options: &Options) -> Result<(PathBuf, File)> {
     let parent = target.join("ferropy");
     fs::create_dir_all(&parent).with_context(|| format!("cannot create {}", parent.display()))?;
     let runtime = embedded::RUNTIME.install(&parent)?;
-    let lock = program.lock()?;
+    let lock = lock::acquire(&program.build_dir, &program.name)?;
     package::write(
         &program.build_dir,
         &program.name,
@@ -262,7 +241,7 @@ pub fn build(program: &Program, output: Option<&Path>, options: &Options) -> Res
                 &fallback::target,
                 &fallback::stdlib,
             )?;
-            let lock = program.lock()?;
+            let lock = lock::acquire(&program.build_dir, &program.name)?;
             let executable =
                 program
                     .build_dir
