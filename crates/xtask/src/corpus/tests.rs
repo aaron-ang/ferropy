@@ -4,7 +4,13 @@ use std::{
 };
 
 use super::{
-    Program, Results, Shard, Verdict, count_units, fallback::Build, merge, profile::Profile,
+    Backend, Program, Results, Shard, Verdict,
+    compare::{Behavior, Mismatch},
+    count_units,
+    fallback::{Build, Units},
+    merge,
+    profile::Profile,
+    report,
 };
 
 // ferropy counts the units of the program and of the modules it imports.
@@ -60,9 +66,10 @@ fn program(path: &str) -> Program {
     }
 }
 
-fn write(dir: &Path, shard: &str, commit: &str, paths: &[&str]) {
+fn write(dir: &Path, backend: Backend, shard: &str, commit: &str, paths: &[&str]) {
     fs::create_dir_all(dir).unwrap();
     let results = Results {
+        backend,
         shard: Some(shard.parse().unwrap()),
         commit: commit.to_owned(),
         python_version: "3.14".to_owned(),
@@ -84,7 +91,7 @@ fn merged(shards: &[(&str, &str, &[&str])]) -> Result<Vec<String>, String> {
         .enumerate()
         .map(|(index, (shard, commit, paths))| {
             let path = dir.path().join(index.to_string());
-            write(&path, shard, commit, paths);
+            write(&path, Backend::Mixed, shard, commit, paths);
             path
         })
         .collect();
@@ -137,4 +144,55 @@ fn rejects_incomplete_or_inconsistent_shards() {
     ] {
         assert_eq!(merged(shards), Err(error));
     }
+}
+
+#[test]
+fn rejects_shards_from_different_backends() {
+    let dir = tempfile::tempdir().unwrap();
+    let dirs = [dir.path().join("one"), dir.path().join("two")];
+    write(&dirs[0], Backend::Source, "1/2", "abc", &["a.py"]);
+    write(&dirs[1], Backend::Mixed, "2/2", "abc", &["b.py"]);
+    let error = merge(&dirs).err().unwrap();
+    // The message includes the temporary directory.
+    assert!(error.to_string().contains("different fallback backend"));
+}
+
+#[test]
+fn lists_unit_counts_and_failures_beyond_the_ranked_rows() {
+    let mut programs = (0..50)
+        .map(|i| program(&format!("{i}.py")))
+        .collect::<Vec<_>>();
+    programs[0].build = Build::Built {
+        behavior: Behavior::Identical,
+        fallback: None,
+    };
+    programs[1].units = None;
+    programs[1].build = Build::Built {
+        behavior: Behavior::Identical,
+        fallback: Some(Units {
+            native: 0,
+            source: 4,
+        }),
+    };
+    programs[49].units = None;
+    programs[49].build = Build::Built {
+        behavior: Behavior::Mismatch(Mismatch::Stdout),
+        fallback: Some(Units {
+            native: 2,
+            source: 3,
+        }),
+    };
+    let results = Results {
+        shard: None,
+        backend: Backend::Mixed,
+        commit: String::new(),
+        python_version: "3.14".to_owned(),
+        programs,
+    };
+    let mut md = String::new();
+    report::units(&mut md, &results);
+    assert!(md.contains("| `0.py` | 1 | 0 | identical |"));
+    assert!(md.contains("| `1.py` | 0 | 4 | identical |"));
+    assert_eq!(md.matches("build failed").count(), 47);
+    assert!(md.ends_with("| `49.py` | 2 | 3 | stdout |\n\n</details>\n"));
 }

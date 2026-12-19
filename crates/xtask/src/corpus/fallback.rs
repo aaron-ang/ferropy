@@ -12,6 +12,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use super::{
+    Backend,
     check::{self, Rejection},
     compare::{self, Behavior},
 };
@@ -108,11 +109,49 @@ fn uv(checkout: &Path, command: &mut Command) -> Result<()> {
     Ok(())
 }
 
+/// How the compiler divided a program, including its local imports.
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub(super) struct Units {
+    pub(super) native: usize,
+    pub(super) source: usize,
+}
+
+// Strict builds produce no warning. The fallback warning reports either
+// "N of its M units" or "all M of its M units". Work from the right as
+// the input path itself may contain the same words.
+fn units(stderr: &str) -> Result<Option<Units>> {
+    let Some(line) = stderr
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix(FALLBACK))
+    else {
+        return Ok(None);
+    };
+    let parse = || {
+        let (counts, _) =
+            line.rsplit_once(" units run from source in the embedded CPython interpreter")?;
+        let (prefix, total) = counts.rsplit_once(" of its ")?;
+        let (_, source) = prefix.rsplit_once(' ')?;
+        let source = source.parse().ok()?;
+        let total: usize = total.parse().ok()?;
+        Some(Units {
+            native: total.checked_sub(source)?,
+            source,
+        })
+    };
+    parse()
+        .map(Some)
+        .with_context(|| format!("cannot read unit counts from {line}"))
+}
+
 /// What `ferropy build` made of a program.
 #[derive(Deserialize, Serialize)]
 pub(super) enum Build {
     /// How the binary behaves compared with `CPython`.
-    Built(Behavior),
+    Built {
+        behavior: Behavior,
+        fallback: Option<Units>,
+    },
     /// The first error that stopped the build.
     Rejected(Rejection),
     /// ferropy failed without a report, such as on an internal error.
@@ -131,6 +170,7 @@ pub(super) fn build(
     path: &str,
     python: &str,
     environment: &Environment,
+    backend: Backend,
 ) -> Result<Build> {
     let source = Path::new(path);
     let (Some(dir), Some(name), Some(stem)) =
@@ -146,6 +186,11 @@ pub(super) fn build(
         .args([
             "build",
             "--output-format=concise",
+            "--backend",
+            match backend {
+                Backend::Source => "source",
+                Backend::Mixed => "auto",
+            },
             "--python-version",
             python,
             "-o",
@@ -163,7 +208,12 @@ pub(super) fn build(
             python,
             environment,
         )
-        .map(Build::Built)
+        .map(|behavior| {
+            let fallback = units(&String::from_utf8_lossy(&output.stderr))
+                .inspect_err(|error| eprintln!("warning: {path}: {error}"))
+                .unwrap_or_default();
+            Build::Built { behavior, fallback }
+        })
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let errors = errors(&stderr);

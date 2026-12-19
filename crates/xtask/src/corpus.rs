@@ -30,7 +30,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use ferropy::codegen;
 use ruff_db::system::SystemPathBuf;
 use ruff_python_ast::PythonVersion;
@@ -47,11 +47,21 @@ use report::Report;
 /// compares programs on each.
 const RELEASES: [&str; 5] = ["3.11", "3.12", "3.13", "3.14", "3.15"];
 
+/// How to build programs the strict gate rejects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Deserialize, Serialize)]
+enum Backend {
+    Source,
+    Mixed,
+}
+
 #[derive(Parser)]
 pub(crate) struct Args {
     /// Write report.md to this directory [default: target/corpus]
     #[arg(long, value_name = "DIR")]
     out: Option<PathBuf>,
+    /// Run fallback programs from source or compile eligible units natively
+    #[arg(long, value_enum, default_value_t = Backend::Mixed, conflicts_with = "merge")]
+    backend: Backend,
     /// Check programs for this Python release
     #[arg(long, value_name = "X.Y", default_value = "3.14")]
     python_version: String,
@@ -131,6 +141,7 @@ struct Program {
 struct Results {
     /// The shard, or none for the whole corpus.
     shard: Option<Shard>,
+    backend: Backend,
     commit: String,
     python_version: String,
     programs: Vec<Program>,
@@ -208,6 +219,7 @@ pub(crate) fn run(args: &Args) -> Result<()> {
                 path,
                 &args.python_version,
                 &environment,
+                args.backend,
             )?,
             profile: profile::profile(&checkout, path, minor)?,
             units,
@@ -215,6 +227,7 @@ pub(crate) fn run(args: &Args) -> Result<()> {
     })?;
     let results = Results {
         shard: args.shard,
+        backend: args.backend,
         commit,
         python_version: args.python_version.clone(),
         programs,
@@ -275,10 +288,14 @@ fn merge(dirs: &[PathBuf]) -> Result<Results> {
         bail!("no results to merge");
     };
     let (commit, python_version) = (first.commit.clone(), first.python_version.clone());
+    let backend = first.backend;
     let count = first.shard.map_or(0, |shard| shard.count);
     let mut seen = vec![false; count];
     let mut programs = Vec::new();
     for (path, results) in shards {
+        if results.backend != backend {
+            bail!("{} used a different fallback backend", path.display());
+        }
         if (&results.commit, &results.python_version) != (&commit, &python_version) {
             bail!(
                 "{} checked Python {} at {}, not Python {python_version} at {commit}",
@@ -312,6 +329,7 @@ fn merge(dirs: &[PathBuf]) -> Result<Results> {
     programs.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(Results {
         shard: None,
+        backend,
         commit,
         python_version,
         programs,
@@ -348,7 +366,9 @@ fn report(
         &vendorable,
     )?;
     let markdown = out.join("report.md");
-    fs::write(&markdown, report.markdown())
+    let mut contents = report.markdown();
+    report::units(&mut contents, results);
+    fs::write(&markdown, contents)
         .with_context(|| format!("cannot write {}", markdown.display()))?;
     println!("{}", report.summary());
     println!("Wrote {}", markdown.display());
