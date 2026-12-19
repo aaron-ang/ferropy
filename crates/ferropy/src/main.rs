@@ -1,3 +1,7 @@
+#[path = "../host/src/cache.rs"]
+mod cache;
+mod clean;
+
 use std::{
     env,
     ffi::OsString,
@@ -39,6 +43,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Mode {
+    /// Remove unused unpacked programs and standard libraries from the cache
+    Clean,
     /// Check, emit and compile a native binary (the default)
     Build(BuildArgs),
     /// Report the strict gate's diagnostics and write the Cargo package without compiling it
@@ -178,6 +184,10 @@ impl Execution {
 fn main() -> Result<ExitCode> {
     let cli = Cli::parse();
     let result = match cli.command.unwrap_or(Mode::Build(cli.build)) {
+        Mode::Clean => {
+            clean::run()?;
+            return Ok(ExitCode::SUCCESS);
+        }
         Mode::Check(args) => {
             let program = Program::resolve(&args.input.path()?, kind(args.lib))?;
             let options = args.input.options(false);
