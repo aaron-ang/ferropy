@@ -1,6 +1,8 @@
 // Programs the strict gate rejects run in the embedded interpreter and must
 // behave as CPython runs them, on every supported release.
 
+#[path = "fallback/mixed.rs"]
+mod mixed;
 mod support;
 
 use std::{
@@ -164,13 +166,47 @@ fn build(dir: &Path, program: impl Into<Program>, python: &str) -> PathBuf {
 
 // Build `program` in `dir` with the options `args` and return the binary,
 // or the build's stderr if it fails. The build finds the Python environment
-// of `dir`, not of the test run.
+// of `dir`, not of the test run. The whole program runs from source: a
+// mixed binary links CPython again for each program, and the `mixed` module
+// covers most of those.
 fn try_build(
     dir: &Path,
     program: impl Into<Program>,
     python: &str,
     args: &[&str],
 ) -> Result<PathBuf, String> {
+    let (binary, warning) = try_build_with(dir, program, python, &["--backend", "source"], args)?;
+    assert!(
+        warning.contains("so it runs in the embedded CPython interpreter"),
+        "{warning}"
+    );
+    Ok(binary)
+}
+
+// Build `program` as `try_build` does, but with the typed functions native,
+// and check from the build's warning that `units` of them run from source,
+// such as "2 of its 4", on 3.12 and later. 3.11 runs no native code.
+fn build_natively(dir: &Path, program: impl Into<Program>, python: &str, units: &str) -> PathBuf {
+    let (binary, warning) = try_build_with(dir, program, python, &["--backend", "auto"], &[])
+        .unwrap_or_else(|error| panic!("{error}"));
+    let expected = if python == "3.11" {
+        "so it runs in the embedded CPython interpreter".to_owned()
+    } else {
+        format!("so {units} units run from source in the embedded CPython interpreter")
+    };
+    assert!(warning.contains(&expected), "{python}: {warning}");
+    binary
+}
+
+// Build `program` with the backend options `backend` and the options
+// `args`, and return the binary and the build's warning.
+fn try_build_with(
+    dir: &Path,
+    program: impl Into<Program>,
+    python: &str,
+    backend: &[&str],
+    args: &[&str],
+) -> Result<(PathBuf, String), String> {
     let program = program.into();
     program.write(dir);
     let output = support::ferropy(dir)
@@ -183,6 +219,7 @@ fn try_build(
             python,
             program.entry(),
         ])
+        .args(backend)
         .args(args)
         .output()
         .unwrap();
@@ -190,16 +227,12 @@ fn try_build(
     if !output.status.success() {
         return Err(error);
     }
-    assert!(
-        error.contains("runs in the embedded CPython interpreter"),
-        "{error}"
-    );
     let stem = Path::new(program.entry())
         .file_stem()
         .unwrap()
         .to_str()
         .unwrap();
-    Ok(dir.join(support::exe(stem)))
+    Ok((dir.join(support::exe(stem)), error))
 }
 
 fn cpython(python: &str, dir: &Path, script: &str, args: &[&str]) -> Output {
@@ -269,6 +302,11 @@ per_release!(free_threaded:
     unpacks_once,
     archives_the_standard_library_reproducibly,
     builds_one_program_concurrently,
+);
+// Free-threaded builds run no native code.
+per_release!(
+    threads_natively_like_cpython,
+    processes_natively_like_cpython
 );
 // Free-threaded CPython cannot run modules built for the stable ABI.
 per_release!(runs_stable_abi_extension_modules);
@@ -491,16 +529,29 @@ fn raises_like_cpython(python: &str) {
     assert_same(python, &native, &cpython(python, &dir, raises[0].0, &[]));
 }
 
-// Threads that share a list and a dict under a lock, and a thread pool.
+// Threads that share a list and a dict under a lock, a thread pool, and a
+// loop that waits for another thread.
 fn threads_like_cpython(python: &str) {
     let dir = support::test_dir();
     let program = Program::fixture("fallback/threads", "threads.py");
-    let native = run(&mut native(&build(&dir, &program, python)));
-    assert_same(
-        python,
-        &native,
-        &cpython(python, &dir, program.entry(), &[]),
-    );
+    threads(python, &dir, &program, &build(&dir, &program, python));
+}
+
+// The same with `square` and `wait` native, where the waiting loop must
+// give up the GIL for the other thread to run. Only `work`, which takes an
+// untyped argument, and the top level run from source.
+fn threads_natively_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::fixture("fallback/threads", "threads.py");
+    // The count proves that the other units run natively. Update it when
+    // the fixture's functions change.
+    let binary = build_natively(&dir, &program, python, "2 of its 4");
+    threads(python, &dir, &program, &binary);
+}
+
+fn threads(python: &str, dir: &Path, program: &Program, binary: &Path) {
+    let native = run(&mut native(binary));
+    assert_same(python, &native, &cpython(python, dir, program.entry(), &[]));
 }
 
 // Process pools and a process under the start method the first argument
@@ -511,12 +562,27 @@ fn threads_like_cpython(python: &str) {
 fn processes_like_cpython(python: &str) {
     let dir = support::test_dir();
     let program = Program::fixture("fallback/processes", "processes.py");
-    let binary = build(&dir, &program, python);
+    processes(python, &dir, &program, &build(&dir, &program, python));
+}
+
+// The same with `cube` native in the workers. Only `square` and
+// `no_user_site`, which carry no annotations, and the top level run from
+// source.
+fn processes_natively_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::fixture("fallback/processes", "processes.py");
+    // The count proves that the other units run natively. Update it when
+    // the fixture's functions change.
+    let binary = build_natively(&dir, &program, python, "3 of its 4");
+    processes(python, &dir, &program, &binary);
+}
+
+fn processes(python: &str, dir: &Path, program: &Program, binary: &Path) {
     for env in [&[], FLAGS] {
         for method in START_METHODS {
-            let mut native = run(native(&binary).arg(method).envs(env.iter().copied()));
+            let mut native = run(native(binary).arg(method).envs(env.iter().copied()));
             let mut expected = run(support::cpython(python)
-                .current_dir(&dir)
+                .current_dir(dir)
                 .args([program.entry(), method])
                 .envs(env.iter().copied()));
             assert_eq!(

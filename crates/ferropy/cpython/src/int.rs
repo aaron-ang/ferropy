@@ -2,7 +2,8 @@
 
 use pyo3::{
     Bound, IntoPyObject as _, PyAny, PyResult, Python,
-    types::{PyAnyMethods, PyInt},
+    basic::CompareOp,
+    types::{PyAnyMethods, PyBool, PyInt},
 };
 
 use crate::{float::Float, layout, number};
@@ -79,6 +80,19 @@ impl<'py> Int<'py> {
         op(&self.to_object(py), &other.to_object(py))
     }
 
+    /// The value's truth, as `bool(x)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error that `PyObject_IsTrue` raises.
+    #[inline]
+    pub fn truthy(&self) -> PyResult<bool> {
+        match self {
+            Self::Small(value) => Ok(*value != 0),
+            Self::Obj(object) => object.is_truthy(),
+        }
+    }
+
     /// `-x`.
     ///
     /// # Errors
@@ -139,6 +153,26 @@ impl<'py> Int<'py> {
     #[inline(never)]
     fn true_div_generic(&self, py: Python<'py>, other: &Self) -> PyResult<Float<'py>> {
         self.to_object(py).div(other.to_object(py)).map(Float::Obj)
+    }
+
+    /// `x /= y`, which makes a `float` unless a subclass's `__itruediv__`
+    /// returns something else.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error that `PyNumber_InPlaceTrueDivide` raises.
+    #[inline]
+    pub fn itrue_div(&self, py: Python<'py>, other: &Self) -> PyResult<Float<'py>> {
+        if self.fast().is_some() && other.fast().is_some() {
+            return self.true_div(py, other);
+        }
+        self.itrue_div_generic(py, other)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn itrue_div_generic(&self, py: Python<'py>, other: &Self) -> PyResult<Float<'py>> {
+        number::inplace_true_div(&self.to_object(py), &other.to_object(py)).map(Float::Obj)
     }
 }
 
@@ -244,7 +278,7 @@ binary! {
 }
 
 macro_rules! compare {
-    ($($name:ident $python:literal: $op:tt, $generic:path;)*) => {
+    ($($name:ident $value:ident $python:literal: $op:tt, $generic:path, $compare:ident;)*) => {
         impl<'py> Int<'py> {$(
             #[doc = concat!("`x ", $python, " y` as a condition.")]
             ///
@@ -259,15 +293,30 @@ macro_rules! compare {
                 }
                 self.compare_generic(py, other, |a, b| $generic(a, b))
             }
+
+            #[doc = concat!("`x ", $python, " y` as a value, which a subclass's")]
+            /// rich comparison may make any object.
+            ///
+            /// # Errors
+            ///
+            /// Returns the error that the comparison raises.
+            #[inline]
+            pub fn $value(&self, py: Python<'py>, other: &Self) -> PyResult<Bound<'py, PyAny>> {
+                if let (Some(x), Some(y)) = (self.fast(), other.fast()) {
+                    return Ok(PyBool::new(py, x $op y).to_owned().into_any());
+                }
+                self.to_object(py)
+                    .rich_compare(other.to_object(py), CompareOp::$compare)
+            }
         )*}
     };
 }
 
 compare! {
-    lt "<": <, PyAnyMethods::lt;
-    le "<=": <=, PyAnyMethods::le;
-    gt ">": >, PyAnyMethods::gt;
-    ge ">=": >=, PyAnyMethods::ge;
-    eq "==": ==, PyAnyMethods::eq;
-    ne "!=": !=, PyAnyMethods::ne;
+    lt lt_value "<": <, PyAnyMethods::lt, Lt;
+    le le_value "<=": <=, PyAnyMethods::le, Le;
+    gt gt_value ">": >, PyAnyMethods::gt, Gt;
+    ge ge_value ">=": >=, PyAnyMethods::ge, Ge;
+    eq eq_value "==": ==, PyAnyMethods::eq, Eq;
+    ne ne_value "!=": !=, PyAnyMethods::ne, Ne;
 }

@@ -15,7 +15,9 @@ mod boxing;
 #[cfg(Py_3_12)]
 mod capi;
 mod define;
+pub mod entry;
 pub mod errors;
+pub mod eval;
 pub mod finder;
 mod float;
 pub mod functions;
@@ -24,10 +26,11 @@ mod guard;
 mod int;
 mod layout;
 mod number;
+pub mod object;
 
 pub use boxing::int as box_int;
 pub use define::define;
-pub use float::Float;
+pub use float::{Float, Operand};
 pub use globals::{Global, builtins};
 pub use guard::guard;
 pub use int::Int;

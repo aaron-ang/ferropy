@@ -2,10 +2,11 @@
 
 use pyo3::{
     Bound, IntoPyObject as _, PyAny, PyResult, Python,
-    types::{PyAnyMethods, PyFloat, PyFloatMethods},
+    basic::CompareOp,
+    types::{PyAnyMethods, PyBool, PyFloat, PyFloatMethods},
 };
 
-use crate::number;
+use crate::{int::Int, number};
 
 /// A value that ty types as `float`: a native `f64` computed by native
 /// code, or any object. ty's `float` admits `int`, so an object may be an
@@ -77,6 +78,19 @@ impl<'py> Float<'py> {
         op: number::Compare<'py>,
     ) -> PyResult<bool> {
         op(&self.to_object(py), &other.to_object(py))
+    }
+
+    /// The value's truth, as `bool(x)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error that `PyObject_IsTrue` raises.
+    #[inline]
+    pub fn truthy(&self) -> PyResult<bool> {
+        match self {
+            Self::F(value) => Ok(*value != 0.0),
+            Self::Obj(object) => object.is_truthy(),
+        }
     }
 
     /// `-x`.
@@ -155,8 +169,69 @@ mod fast {
     }
 }
 
+/// An operand of arithmetic that ty types as `int` or `float`.
+pub trait Operand<'py> {
+    /// The value as an `f64` when it is a native value or an exact `float`.
+    fn float(&self) -> Option<f64>;
+
+    /// The value as the `f64` that arithmetic with a `float` uses: `CPython`
+    /// converts an `int` to the nearest double, as Rust converts an `i64`.
+    fn double(&self) -> Option<f64>;
+
+    /// The value as an object, boxing a native value.
+    fn object(&self, py: Python<'py>) -> Bound<'py, PyAny>;
+}
+
+impl<'py> Operand<'py> for Float<'py> {
+    #[inline]
+    fn float(&self) -> Option<f64> {
+        self.fast()
+    }
+
+    #[inline]
+    fn double(&self) -> Option<f64> {
+        self.fast()
+    }
+
+    fn object(&self, py: Python<'py>) -> Bound<'py, PyAny> {
+        self.to_object(py)
+    }
+}
+
+impl<'py> Operand<'py> for Int<'py> {
+    #[inline]
+    fn float(&self) -> Option<f64> {
+        None
+    }
+
+    #[inline]
+    fn double(&self) -> Option<f64> {
+        #[expect(clippy::cast_precision_loss, reason = "CPython rounds the same way")]
+        self.fast().map(|value| value as f64)
+    }
+
+    fn object(&self, py: Python<'py>) -> Bound<'py, PyAny> {
+        self.to_object(py)
+    }
+}
+
+/// The fast arm of arithmetic on an `int` and an operand that ty types as
+/// `float`. It applies only when that operand is a `float`: it may hold an
+/// `int`, and arithmetic on two `int`s makes an `int`.
+#[inline]
+fn mixed<'py>(
+    x: &impl Operand<'py>,
+    y: &impl Operand<'py>,
+    fast: fn(f64, f64) -> Option<f64>,
+) -> Option<f64> {
+    if x.float().is_none() && y.float().is_none() {
+        return None;
+    }
+    fast(x.double()?, y.double()?)
+}
+
 macro_rules! binary {
-    ($($name:ident $inplace:ident $python:literal: $fast:path, $generic:path, $inplace_generic:path;)*) => {
+    ($($name:ident $inplace:ident $mixed:ident $inplace_mixed:ident $python:literal: $fast:path, $generic:path, $inplace_generic:path;)*) => {
         impl<'py> Float<'py> {$(
             #[doc = concat!("`x ", $python, " y`.")]
             ///
@@ -187,21 +262,55 @@ macro_rules! binary {
                 }
                 self.generic(py, other, |a, b| $inplace_generic(a, b))
             }
+
+            #[doc = concat!("`x ", $python, " y` where an operand is an `int`.")]
+            ///
+            /// # Errors
+            ///
+            /// Returns the error that `CPython`'s C API call raises.
+            #[inline]
+            pub fn $mixed(
+                py: Python<'py>,
+                x: &impl Operand<'py>,
+                y: &impl Operand<'py>,
+            ) -> PyResult<Self> {
+                if let Some(value) = mixed(x, y, $fast) {
+                    return Ok(Self::F(value));
+                }
+                $generic(&x.object(py), &y.object(py)).map(Self::Obj)
+            }
+
+            #[doc = concat!("`x ", $python, "= y` where an operand is an `int`.")]
+            ///
+            /// # Errors
+            ///
+            /// Returns the error that `CPython`'s C API call raises.
+            #[inline]
+            pub fn $inplace_mixed(
+                py: Python<'py>,
+                x: &impl Operand<'py>,
+                y: &impl Operand<'py>,
+            ) -> PyResult<Self> {
+                if let Some(value) = mixed(x, y, $fast) {
+                    return Ok(Self::F(value));
+                }
+                $inplace_generic(&x.object(py), &y.object(py)).map(Self::Obj)
+            }
         )*}
     };
 }
 
 binary! {
-    add iadd "+": fast::add, PyAnyMethods::add, number::inplace_add;
-    sub isub "-": fast::sub, PyAnyMethods::sub, number::inplace_sub;
-    mul imul "*": fast::mul, PyAnyMethods::mul, number::inplace_mul;
-    true_div itrue_div "/": fast::true_div, PyAnyMethods::div, number::inplace_true_div;
-    floor_div ifloor_div "//": fast::floor_div, PyAnyMethods::floor_div, number::inplace_floor_div;
-    rem irem "%": fast::rem, PyAnyMethods::rem, number::inplace_rem;
+    add iadd add_mixed iadd_mixed "+": fast::add, PyAnyMethods::add, number::inplace_add;
+    sub isub sub_mixed isub_mixed "-": fast::sub, PyAnyMethods::sub, number::inplace_sub;
+    mul imul mul_mixed imul_mixed "*": fast::mul, PyAnyMethods::mul, number::inplace_mul;
+    true_div itrue_div true_div_mixed itrue_div_mixed "/": fast::true_div, PyAnyMethods::div, number::inplace_true_div;
+    floor_div ifloor_div floor_div_mixed ifloor_div_mixed "//": fast::floor_div, PyAnyMethods::floor_div, number::inplace_floor_div;
+    rem irem rem_mixed irem_mixed "%": fast::rem, PyAnyMethods::rem, number::inplace_rem;
 }
 
 macro_rules! compare {
-    ($($name:ident $python:literal: $op:tt, $generic:path;)*) => {
+    ($($name:ident $value:ident $python:literal: $op:tt, $generic:path, $compare:ident;)*) => {
         impl<'py> Float<'py> {$(
             #[doc = concat!("`x ", $python, " y` as a condition.")]
             ///
@@ -216,15 +325,31 @@ macro_rules! compare {
                 }
                 self.compare_generic(py, other, |a, b| $generic(a, b))
             }
+
+            #[doc = concat!("`x ", $python, " y` as a value, which a subclass's")]
+            /// rich comparison may make any object.
+            ///
+            /// # Errors
+            ///
+            /// Returns the error that the comparison raises.
+            #[inline]
+            #[allow(clippy::float_cmp, reason = "Python compares floats exactly")]
+            pub fn $value(&self, py: Python<'py>, other: &Self) -> PyResult<Bound<'py, PyAny>> {
+                if let (Some(x), Some(y)) = (self.fast(), other.fast()) {
+                    return Ok(PyBool::new(py, x $op y).to_owned().into_any());
+                }
+                self.to_object(py)
+                    .rich_compare(other.to_object(py), CompareOp::$compare)
+            }
         )*}
     };
 }
 
 compare! {
-    lt "<": <, PyAnyMethods::lt;
-    le "<=": <=, PyAnyMethods::le;
-    gt ">": >, PyAnyMethods::gt;
-    ge ">=": >=, PyAnyMethods::ge;
-    eq "==": ==, PyAnyMethods::eq;
-    ne "!=": !=, PyAnyMethods::ne;
+    lt lt_value "<": <, PyAnyMethods::lt, Lt;
+    le le_value "<=": <=, PyAnyMethods::le, Le;
+    gt gt_value ">": >, PyAnyMethods::gt, Gt;
+    ge ge_value ">=": >=, PyAnyMethods::ge, Ge;
+    eq eq_value "==": ==, PyAnyMethods::eq, Eq;
+    ne ne_value "!=": !=, PyAnyMethods::ne, Ne;
 }

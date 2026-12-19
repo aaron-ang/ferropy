@@ -19,7 +19,10 @@
 //!
 //! With [`Options::fallback`], a program the strict gate rejects runs in an
 //! embedded `CPython` interpreter instead. Its binary is a prebuilt host with
-//! the program's sources in a section, so it compiles no Rust.
+//! the program's sources in a section. The functions that ty proves and the
+//! native emitter supports run as native code on the interpreter's objects:
+//! their crate, in the build directory, links the host and is compiled
+//! instead.
 
 mod cargo;
 mod embedded;
@@ -35,6 +38,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use clap::ValueEnum;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 
 use crate::{
@@ -51,6 +55,17 @@ pub enum Profile {
     Release,
     /// Cargo's `dev` profile, unoptimized and faster to build.
     Debug,
+}
+
+/// How a program the strict gate rejects runs, with [`Options::fallback`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum Backend {
+    /// The functions the native emitter supports run natively, the rest
+    /// from source.
+    #[default]
+    Auto,
+    /// The whole program runs from source.
+    Source,
 }
 
 /// Settings for [`build`].
@@ -71,6 +86,8 @@ pub struct Options {
     /// follow, such as through `importlib.import_module`, which it bundles
     /// with the modules they import.
     pub include: Vec<String>,
+    /// How a program that falls back runs.
+    pub backend: Backend,
 }
 
 /// A program to build: a Python file, or a package directory that runs as
@@ -242,33 +259,7 @@ pub fn build(program: &Program, output: Option<&Path>, options: &Options) -> Res
         ),
         // The strict report would bury the error that stops the fallback,
         // so only `ferropy check` shows it.
-        Err(error) if options.fallback && error.is::<Rejection>() => {
-            let sources = codegen::sources(
-                &program.entry,
-                options.python,
-                options.format,
-                fallback::MISSING,
-                &options.include,
-                &fallback::target,
-                &fallback::stdlib,
-            )?;
-            let lock = lock::acquire(&program.build_dir, &program.name)?;
-            let executable =
-                program
-                    .build_dir
-                    .join(format!("{}{}", program.name, env::consts::EXE_SUFFIX));
-            let libraries = fallback::build(&sources, &cargo::target_dir()?, &executable)?;
-            let release = options
-                .python
-                .map_or_default(|python| format!(" --python-version {python}"));
-            let input = program.input.as_str();
-            let argument = shlex::try_quote(input).unwrap_or(input.into());
-            eprintln!(
-                "warning: the strict gate rejected {input}, so it runs in the embedded CPython \
-                 interpreter; run `ferropy check{release} {argument}` for the reasons"
-            );
-            (executable, libraries, lock)
-        }
+        Err(error) if options.fallback && error.is::<Rejection>() => fall_back(program, options)?,
         Err(error) => return Err(error),
     };
     let Some((_, output)) = output else {
@@ -304,6 +295,57 @@ pub fn build(program: &Program, output: Option<&Path>, options: &Options) -> Res
         )
     })?;
     Ok(output)
+}
+
+// Build a program the strict gate rejects to run in the embedded
+// interpreter. Returns the executable and the libraries it loads from its
+// directory.
+fn fall_back(program: &Program, options: &Options) -> Result<(PathBuf, Vec<PathBuf>, File)> {
+    let sources = codegen::sources(
+        &program.entry,
+        options.python,
+        options.format,
+        fallback::MISSING,
+        &options.include,
+        &fallback::target,
+        &fallback::stdlib,
+        options.backend == Backend::Auto,
+    )?;
+    let lock = lock::acquire(&program.build_dir, &program.name)?;
+    let executable = program
+        .build_dir
+        .join(format!("{}{}", program.name, env::consts::EXE_SUFFIX));
+    let native = sources.native.as_ref().map(|mixed| fallback::Native {
+        dir: &program.build_dir,
+        name: &program.name,
+        code: &mixed.code,
+    });
+    let libraries = fallback::build(
+        &sources,
+        &cargo::target_dir()?,
+        &executable,
+        native.as_ref(),
+    )?;
+    let release = options
+        .python
+        .map_or_default(|python| format!(" --python-version {python}"));
+    let input = program.input.as_str();
+    let argument = shlex::try_quote(input).unwrap_or(input.into());
+    let how = match &sources.native {
+        None => "it runs in the embedded CPython interpreter".to_owned(),
+        Some(mixed) => {
+            let (source, total) = mixed.run_from_source();
+            format!(
+                "{source} of its {total} units run from source in the embedded CPython \
+                 interpreter"
+            )
+        }
+    };
+    eprintln!(
+        "warning: the strict gate rejected {input}, so {how}; run \
+         `ferropy check{release} {argument}` for the reasons"
+    );
+    Ok((executable, libraries, lock))
 }
 
 fn replaces_input(program: &Program, output: &Path) -> bool {

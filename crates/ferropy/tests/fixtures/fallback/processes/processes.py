@@ -6,6 +6,9 @@ def square(x):
     site = "site" in sys.modules, sys.flags.no_site, sys.flags.safe_path
     return x * x, __name__, sys.argv[1:], environ, site
 
+def cube(x: int) -> int:
+    return x * x * x
+
 def no_user_site():
     return sys.flags.no_user_site
 
@@ -14,6 +17,7 @@ if __name__ == "__main__":
     context = multiprocessing.get_context(method)
     with context.Pool(2) as pool:
         print(pool.map(square, range(4)), flush=True)
+        print(pool.map(cube, range(4)), flush=True)
     with ProcessPoolExecutor(2, mp_context=context) as executor:
         print(list(executor.map(square, range(4))), flush=True)
     process = context.Process(target=sys.exit, args=(3,))

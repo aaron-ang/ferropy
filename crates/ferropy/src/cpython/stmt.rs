@@ -1,0 +1,272 @@
+//! Emit statements.
+
+use anyhow::Result;
+use proc_macro2::TokenStream;
+use quote::quote;
+use ruff_python_ast::{Expr, Operator, Stmt, StmtFor, StmtIf, StmtWhile};
+use ruff_text_size::Ranged as _;
+
+use super::function::{Emitter, local_ident};
+use super::values::{Repr, Value};
+
+impl Emitter<'_, '_> {
+    pub(super) fn suite(&mut self, suite: &[Stmt]) -> Result<TokenStream> {
+        let mut code = TokenStream::new();
+        for stmt in suite {
+            code.extend(self.stmt(stmt)?);
+        }
+        Ok(code)
+    }
+
+    fn stmt(&mut self, stmt: &Stmt) -> Result<TokenStream> {
+        Ok(match stmt {
+            Stmt::Pass(_) => TokenStream::new(),
+            Stmt::Expr(expr) => {
+                let value = self.expr(&expr.value)?.code;
+                quote!(let _ = #value;)
+            }
+            Stmt::Return(ret) => {
+                let value = if let Some(value) = &ret.value {
+                    self.expr(value)?.into_object()
+                } else {
+                    quote!(py.None().into_bound(py))
+                };
+                quote!(return Ok(#value);)
+            }
+            Stmt::Assign(assign) => {
+                let value = self.expr(&assign.value)?;
+                let temporary = self.fresh("v");
+                let repr = value.repr;
+                let code = value.code;
+                let mut stores = TokenStream::new();
+                for target in &assign.targets {
+                    let value = Value::new(quote!(#temporary.clone()), repr);
+                    stores.extend(self.store(target, value)?);
+                }
+                quote!({ let #temporary = #code; #stores })
+            }
+            Stmt::AnnAssign(assign) => match &assign.value {
+                // Python evaluates the value before the target's parts.
+                Some(value) => {
+                    let value = self.expr(value)?;
+                    let temporary = self.fresh("v");
+                    let (repr, code) = (value.repr, value.code);
+                    let store = self.store(&assign.target, Value::new(quote!(#temporary), repr))?;
+                    quote!({ let #temporary = #code; #store })
+                }
+                // An annotation alone binds nothing in a function.
+                None => TokenStream::new(),
+            },
+            Stmt::AugAssign(assign) => self.aug_assign(&assign.target, assign.op, &assign.value)?,
+            Stmt::If(stmt) => self.if_stmt(stmt)?,
+            Stmt::While(stmt) => self.while_stmt(stmt)?,
+            Stmt::For(stmt) => self.for_stmt(stmt)?,
+            Stmt::Break(_) => {
+                let (exit, _) = self
+                    .labels
+                    .last()
+                    .expect("ty rejects `break` outside a loop");
+                quote!(break #exit;)
+            }
+            Stmt::Continue(_) => {
+                let (_, repeat) = self
+                    .labels
+                    .last()
+                    .expect("ty rejects `continue` outside a loop");
+                // `continue` jumps back, where `CPython` checks for signals.
+                quote!({ eval::back_edge(py)?; continue #repeat; })
+            }
+            Stmt::Try(_) => return Err(Self::block(stmt.range(), "a `try` statement")),
+            Stmt::Raise(_) => return Err(Self::block(stmt.range(), "a `raise` statement")),
+            Stmt::With(_) => return Err(Self::block(stmt.range(), "a `with` statement")),
+            Stmt::Match(_) => return Err(Self::block(stmt.range(), "a `match` statement")),
+            Stmt::Delete(_) => return Err(Self::block(stmt.range(), "a `del` statement")),
+            Stmt::Assert(_) => return Err(Self::block(stmt.range(), "an `assert` statement")),
+            Stmt::Import(_) | Stmt::ImportFrom(_) => {
+                return Err(Self::block(stmt.range(), "an import in a function"));
+            }
+            _ => return Err(Self::block(stmt.range(), "this statement")),
+        })
+    }
+
+    /// Store `value` in `target`, after evaluating the target's own parts.
+    fn store(&mut self, target: &Expr, value: Value) -> Result<TokenStream> {
+        Ok(match target {
+            Expr::Name(name) => {
+                let id = name.id.as_str();
+                let stored = self.stores.entry(id.to_owned()).or_insert(value.repr);
+                *stored = stored.join(value.repr);
+                let repr = self.storage[id];
+                let local = local_ident(id);
+                // A pass may store a value that its storage does not hold
+                // yet; the next pass widens the storage.
+                let code = if repr == Repr::Bool && value.repr != Repr::Bool {
+                    quote!(unreachable!())
+                } else {
+                    value.into_repr(repr)
+                };
+                quote!(#local = Some(#code);)
+            }
+            Expr::Attribute(attribute) => {
+                let object = self.expr(&attribute.value)?.into_object();
+                let name = attribute.attr.as_str();
+                let value = value.into_object();
+                quote!((#object).setattr(intern!(py, #name), #value)?;)
+            }
+            Expr::Subscript(subscript) => {
+                let object = self.expr(&subscript.value)?.into_object();
+                let key = self.expr(&subscript.slice)?.into_object();
+                let value = value.into_object();
+                // The value was evaluated first, then the container and the
+                // key, as `STORE_SUBSCR` expects.
+                quote!({ let o = #object; let k = #key; o.set_item(k, #value)?; })
+            }
+            // Tuples, lists and starred targets unpack.
+            _ => return Err(Self::block(target.range(), "an assignment that unpacks")),
+        })
+    }
+
+    fn aug_assign(&mut self, target: &Expr, op: Operator, value: &Expr) -> Result<TokenStream> {
+        // ty types an augmented target as the result, such as `float` for
+        // `x /= 2` on an `int`. The arms check each operand's type at run
+        // time, so they stay right when the left shape is wider.
+        let shapes = (self.shape(target)?, self.shape(value)?);
+        match target {
+            Expr::Name(_) => {
+                let current = self.expr(target)?;
+                let operand = self.expr(value)?;
+                let (left, right) = (self.fresh("a"), self.fresh("b"));
+                let result = Self::binary(
+                    Value::new(quote!(#left), current.repr),
+                    Value::new(quote!(#right), operand.repr),
+                    shapes,
+                    op,
+                    true,
+                );
+                let (current, operand) = (current.code, operand.code);
+                let store = self.store(target, result)?;
+                Ok(quote!({ let #left = #current; let #right = #operand; #store }))
+            }
+            Expr::Attribute(attribute) => {
+                let object = self.expr(&attribute.value)?.into_object();
+                let name = attribute.attr.as_str();
+                let operand = self.expr(value)?;
+                let right = self.fresh("b");
+                let result = Self::binary(
+                    Value::object(quote!(current)),
+                    Value::new(quote!(#right), operand.repr),
+                    shapes,
+                    op,
+                    true,
+                );
+                let (operand, result) = (operand.code, result.into_object());
+                Ok(quote!({
+                    let o = #object;
+                    let current = o.getattr(intern!(py, #name))?;
+                    let #right = #operand;
+                    let result = #result;
+                    o.setattr(intern!(py, #name), result)?;
+                }))
+            }
+            Expr::Subscript(subscript) => {
+                let object = self.expr(&subscript.value)?.into_object();
+                let key = self.expr(&subscript.slice)?.into_object();
+                let operand = self.expr(value)?;
+                let right = self.fresh("b");
+                let result = Self::binary(
+                    Value::object(quote!(current)),
+                    Value::new(quote!(#right), operand.repr),
+                    shapes,
+                    op,
+                    true,
+                );
+                let (operand, result) = (operand.code, result.into_object());
+                Ok(quote!({
+                    let o = #object;
+                    let k = #key;
+                    let current = o.get_item(&k)?;
+                    let #right = #operand;
+                    let result = #result;
+                    o.set_item(k, result)?;
+                }))
+            }
+            _ => Err(Self::block(target.range(), "this assignment target")),
+        }
+    }
+
+    fn if_stmt(&mut self, stmt: &StmtIf) -> Result<TokenStream> {
+        let test = self.condition(&stmt.test)?;
+        let body = self.suite(&stmt.body)?;
+        let mut code = quote!(if #test { #body });
+        for clause in &stmt.elif_else_clauses {
+            let body = self.suite(&clause.body)?;
+            match &clause.test {
+                Some(test) => {
+                    let test = self.condition(test)?;
+                    code.extend(quote!(else if #test { #body }));
+                }
+                None => code.extend(quote!(else { #body })),
+            }
+        }
+        Ok(code)
+    }
+
+    fn while_stmt(&mut self, stmt: &StmtWhile) -> Result<TokenStream> {
+        let (exit, repeat) = (self.lifetime("exit"), self.lifetime("repeat"));
+        let test = self.condition(&stmt.test)?;
+        self.labels.push((exit.clone(), repeat.clone()));
+        let body = self.suite(&stmt.body);
+        self.labels.pop();
+        let body = body?;
+        let orelse = self.suite(&stmt.orelse)?;
+        // `CPython` checks for signals where a loop jumps back.
+        Ok(quote! {
+            #exit: {
+                #repeat: loop {
+                    if !(#test) {
+                        break #repeat;
+                    }
+                    #body
+                    eval::back_edge(py)?;
+                }
+                #orelse
+            }
+        })
+    }
+
+    fn for_stmt(&mut self, stmt: &StmtFor) -> Result<TokenStream> {
+        if stmt.is_async {
+            return Err(Self::block(stmt.range, "an `async for` loop"));
+        }
+        if !matches!(*stmt.target, Expr::Name(_)) {
+            return Err(Self::block(
+                stmt.target.range(),
+                "a loop target other than a name",
+            ));
+        }
+        let (exit, repeat) = (self.lifetime("exit"), self.lifetime("repeat"));
+        let iterable = self.expr(&stmt.iter)?.into_object();
+        let item = self.fresh("item");
+        let store = self.store(&stmt.target, Value::object(quote!(#item)))?;
+        self.labels.push((exit.clone(), repeat.clone()));
+        let body = self.suite(&stmt.body);
+        self.labels.pop();
+        let body = body?;
+        let orelse = self.suite(&stmt.orelse)?;
+        Ok(quote! {
+            #exit: {
+                let mut iterator = (#iterable).try_iter()?;
+                #repeat: loop {
+                    let #item = match iterator.next() {
+                        Some(item) => item?,
+                        None => break #repeat,
+                    };
+                    #store
+                    #body
+                    eval::back_edge(py)?;
+                }
+                #orelse
+            }
+        })
+    }
+}

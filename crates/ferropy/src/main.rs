@@ -13,7 +13,7 @@ use ruff_python_stdlib::identifiers;
 
 use ferropy::{
     Release,
-    build::{self, Options, Profile, Program},
+    build::{self, Backend, Options, Profile, Program},
     codegen::Crate,
     diagnostics::{OutputFormat, Rejection},
     types_dump,
@@ -93,6 +93,9 @@ struct BuildArgs {
     /// flag for each module.
     #[arg(long, value_name = "MODULE", value_parser = parse_module, requires = "fallback")]
     include: Vec<String>,
+    /// How a program that falls back runs, for tests that compare the ways
+    #[arg(long, value_enum, default_value_t = Backend::Auto, hide = true, requires = "fallback")]
+    backend: Backend,
 }
 
 #[derive(Args)]
@@ -127,6 +130,9 @@ struct RunArgs {
     /// flag for each module.
     #[arg(long, value_name = "MODULE", value_parser = parse_module, requires = "fallback")]
     include: Vec<String>,
+    /// How a program that falls back runs, for tests that compare the ways
+    #[arg(long, value_enum, default_value_t = Backend::Auto, hide = true, requires = "fallback")]
+    backend: Backend,
     /// Arguments for the program
     #[arg(last = true)]
     args: Vec<OsString>,
@@ -157,6 +163,7 @@ impl Input {
             include,
             python: self.python_version,
             format: self.output_format,
+            backend: Backend::Auto,
             profile: if debug {
                 Profile::Debug
             } else {
@@ -195,7 +202,10 @@ fn main() -> Result<ExitCode> {
             build::build(
                 &program,
                 Some(&output),
-                &args.input.options(args.debug, args.fallback, args.include),
+                &Options {
+                    backend: args.backend,
+                    ..args.input.options(args.debug, args.fallback, args.include)
+                },
             )
             .map(|_| None)
         }
@@ -204,7 +214,10 @@ fn main() -> Result<ExitCode> {
             build::build(
                 &program,
                 None,
-                &args.input.options(args.debug, args.fallback, args.include),
+                &Options {
+                    backend: args.backend,
+                    ..args.input.options(args.debug, args.fallback, args.include)
+                },
             )
             .map(|binary| Some((binary, args.args)))
         }

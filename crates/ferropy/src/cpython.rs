@@ -1,0 +1,298 @@
+//! Emit the native code of mixed programs, which works on `CPython`'s own
+//! objects.
+//!
+//! The program's source defines every function, so each is a real Python
+//! function. For each top-level function that ty proves and this emitter
+//! supports, the crate holds a native body and a vectorcall entry, which
+//! the host attaches to the function when Python creates it. Every value is
+//! an object, or a native number that the `cpython` crate's operations turn
+//! into an object whenever `CPython` would see it, so each operation's
+//! result and error are `CPython`'s own. Code that this emitter cannot emit
+//! runs from source.
+
+mod expr;
+mod function;
+mod stmt;
+mod values;
+
+use std::{
+    collections::{BTreeSet, HashMap},
+    error::Error,
+    fmt::{self, Write as _},
+};
+
+use anyhow::{Context as _, Result};
+use proc_macro2::{Ident, TokenStream};
+use quote::{format_ident, quote};
+use ruff_db::source;
+use ruff_python_ast::{PythonVersion, Stmt};
+use ruff_text_size::{Ranged as _, TextRange, TextSize};
+
+use crate::diagnostics::Report;
+use crate::program::Program;
+use crate::units::{self, Mode, Placement};
+
+/// Why the emitter cannot emit a unit.
+#[derive(Debug)]
+pub(crate) enum Blocked {
+    /// ty proves the code, but the emitter does not support the construct
+    /// named.
+    Proven(TextRange, String),
+    /// ty cannot prove the type of the value at the range.
+    Dynamic(TextRange),
+}
+
+impl fmt::Display for Blocked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Proven(_, construct) => write!(f, "{construct} runs from source"),
+            Self::Dynamic(_) => f.write_str("a value has no proven type"),
+        }
+    }
+}
+
+impl Error for Blocked {}
+
+/// The native code of a mixed program.
+#[derive(Debug)]
+pub(crate) struct Mixed {
+    /// The program crate's `main.rs`.
+    pub(crate) code: String,
+    /// How each unit runs, in program order.
+    pub(crate) modes: Vec<(String, Mode)>,
+}
+
+impl Mixed {
+    /// How many units run from source, of how many.
+    pub(crate) fn run_from_source(&self) -> (usize, usize) {
+        let source = self
+            .modes
+            .iter()
+            .filter(|(_, mode)| !matches!(mode, Mode::Native))
+            .count();
+        (source, self.modes.len())
+    }
+}
+
+/// Emit the native code of `program`, given its errors and where the
+/// runtime emitter failed without one, with `files` naming each module's
+/// files relative to the program's directory in the archive: the entry
+/// module runs as `__main__.py` and imports by its own name too. A module
+/// without files runs from source. Returns `None` when no function runs
+/// natively.
+///
+/// Only functions run natively for now: every module's top level runs from
+/// source, and the function watcher gives each function its native body
+/// when the top level defines it. 3.11 has no function watchers, so there
+/// nothing would run natively.
+///
+/// # Errors
+///
+/// Returns an error if the emitter fails outside the constructs it rejects,
+/// which is a bug in ferropy.
+pub(crate) fn emit(
+    program: &Program,
+    report: &Report,
+    silenced: &[(usize, TextRange)],
+    files: &[Vec<String>],
+    version: PythonVersion,
+) -> Result<Option<Mixed>> {
+    let (emitted, dynamic, blocked) = functions(program)?;
+    let placements = units::mixed(program, report, silenced, &dynamic, &blocked);
+    let modes: Vec<(String, Mode)> = placements
+        .iter()
+        .map(|placement| {
+            let mode = mode(placement, files[placement.module].is_empty(), version);
+            (name(program, placement), mode)
+        })
+        .collect();
+    let mut modules: Vec<Vec<TokenStream>> = vec![Vec::new(); program.modules.len()];
+    let mut functions = Vec::new();
+    let mut globals: Vec<BTreeSet<String>> = vec![BTreeSet::new(); program.modules.len()];
+    for (placement, (_, mode)) in placements.iter().zip(&modes) {
+        let (Some(def), Mode::Native) = (placement.function, mode) else {
+            continue;
+        };
+        let key = (placement.module, def.name.start());
+        let (_, code) = emitted
+            .iter()
+            .find(|(emitted, _)| *emitted == key)
+            .context("internal error: a native unit has no code")?;
+        modules[placement.module].push(code.body.clone());
+        globals[placement.module].extend(code.globals.iter().cloned());
+        let module = module_ident(placement.module);
+        let entry = &code.entry;
+        let qualname = def.name.as_str();
+        let module_model = &program.modules[placement.module].model;
+        let line = source::line_index(module_model.db(), module_model.file())
+            .line_index(def.start())
+            .get();
+        let line = u32::try_from(line).context("internal error: a line number overflows")?;
+        let args = def.parameters.posonlyargs.len() + def.parameters.args.len();
+        let args = u32::try_from(args).context("internal error: a parameter count overflows")?;
+        let source = &source::source_text(module_model.db(), module_model.file())[def.range()];
+        for file in &files[placement.module] {
+            functions.push(quote! {
+                ferropy_host::Function {
+                    file: #file,
+                    qualname: #qualname,
+                    line: #line,
+                    args: #args,
+                    source: #source,
+                    entry: #module::#entry,
+                }
+            });
+        }
+    }
+    if functions.is_empty() {
+        return Ok(None);
+    }
+    let modules = rust_modules(modules, globals);
+    let count = functions.len();
+    let code = quote! {
+        use ferropy_cpython::{Float, Global, Int, entry::{self, Frame}, errors, eval, object};
+        use pyo3::{
+            Bound, PyAny, PyResult, Python, ffi, intern,
+            types::{
+                PyAnyMethods as _, PyBool, PyBytes, PyDict, PyDictMethods as _, PyList,
+                PySet, PyTuple,
+            },
+        };
+
+        fn main() -> std::process::ExitCode {
+            ferropy_host::main(&FUNCTIONS)
+        }
+
+        static FUNCTIONS: [ferropy_host::Function; #count] = [#(#functions),*];
+
+        #(#modules)*
+    };
+    let file = syn::parse2::<syn::File>(code)
+        .context("internal error: the emitter produced invalid Rust")?;
+    Ok(Some(Mixed {
+        code: prettyplease::unparse(&file),
+        modes,
+    }))
+}
+
+/// The code of each top-level function, by module and the start of its
+/// name, and where functions cannot run natively: the types the emitter
+/// cannot prove and the constructs it cannot emit.
+type Functions = (
+    Vec<((usize, TextSize), function::Code)>,
+    Vec<(usize, TextRange)>,
+    Vec<(usize, TextRange, String)>,
+);
+
+// Emit every top-level function.
+fn functions(program: &Program) -> Result<Functions> {
+    let mut emitted = Vec::new();
+    let mut dynamic = Vec::new();
+    let mut blocked = Vec::new();
+    for (index, module) in program.modules.iter().enumerate() {
+        let mut names: HashMap<&str, usize> = HashMap::new();
+        for stmt in module.parsed.suite() {
+            let Stmt::FunctionDef(def) = stmt else {
+                continue;
+            };
+            let earlier = names.entry(def.name.as_str()).or_default();
+            let result = function::emit(program, index, def, *earlier);
+            *earlier += 1;
+            match result {
+                Ok(code) => emitted.push(((index, def.name.start()), code)),
+                Err(error) => match error.downcast::<Blocked>() {
+                    Ok(Blocked::Proven(range, construct)) => {
+                        blocked.push((index, range, construct));
+                    }
+                    Ok(Blocked::Dynamic(range)) => dynamic.push((index, range)),
+                    Err(error) => return Err(error),
+                },
+            }
+        }
+    }
+    Ok((emitted, dynamic, blocked))
+}
+
+// A Rust module for each module with native functions, which holds their
+// items and the globals they read.
+fn rust_modules(
+    modules: Vec<Vec<TokenStream>>,
+    globals: Vec<BTreeSet<String>>,
+) -> impl Iterator<Item = TokenStream> {
+    modules
+        .into_iter()
+        .zip(globals)
+        .enumerate()
+        .filter_map(|(index, (bodies, globals))| {
+            if bodies.is_empty() {
+                return None;
+            }
+            let module = module_ident(index);
+            let globals = globals.iter().map(|name| {
+                let ident = global_ident(name);
+                quote!(static #ident: Global = Global::new(#name);)
+            });
+            Some(quote! {
+                mod #module {
+                    use super::*;
+
+                    #(#globals)*
+
+                    #(#bodies)*
+                }
+            })
+        })
+}
+
+// Each module's top level runs from source for now.
+fn mode(placement: &Placement, outside: bool, version: PythonVersion) -> Mode {
+    match (&placement.mode, placement.function) {
+        (Mode::Native, None) => {
+            Mode::Proven(TextRange::default(), "a module's top level".to_owned())
+        }
+        (Mode::Native, Some(_)) if outside => Mode::Proven(
+            TextRange::default(),
+            "a module outside the program's directory".to_owned(),
+        ),
+        // Without a function watcher, no function runs natively.
+        (Mode::Native, Some(_)) if version < PythonVersion::PY312 => {
+            Mode::Proven(TextRange::default(), "a function on Python 3.11".to_owned())
+        }
+        (mode, _) => mode.clone(),
+    }
+}
+
+fn name(program: &Program, placement: &Placement) -> String {
+    let module = &program.modules[placement.module].name;
+    match placement.function {
+        Some(def) => format!("{module}.{}", def.name),
+        None => format!("the top level of `{module}`"),
+    }
+}
+
+fn module_ident(index: usize) -> Ident {
+    format_ident!("m{index}")
+}
+
+/// The static that caches a global name's lookups in one module.
+fn global_ident(name: &str) -> Ident {
+    ident("G", name)
+}
+
+/// An identifier for a Python name, which keeps it readable when it is
+/// ASCII and spells its code points otherwise, after another separator so
+/// the two never meet.
+fn ident(prefix: &str, name: &str) -> Ident {
+    if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        format_ident!("{prefix}_{name}")
+    } else {
+        let spelled = name.chars().fold(String::new(), |mut spelled, c| {
+            let _ = write!(spelled, "_{:x}", u32::from(c));
+            spelled
+        });
+        format_ident!("{prefix}u{spelled}")
+    }
+}
+
+#[cfg(test)]
+mod tests;

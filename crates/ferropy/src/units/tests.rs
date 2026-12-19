@@ -8,10 +8,12 @@ use ruff_db::system::SystemPath;
 use ruff_python_ast::PythonVersion;
 use ruff_text_size::{TextRange, TextSize};
 
+use super::Mode;
 use crate::analysis::{self, Purpose};
+use crate::codegen::Crate;
 use crate::diagnostics::{OutputFormat, Report};
 use crate::program::Program;
-use crate::testing;
+use crate::{testing, validation};
 
 // The fallback notes for a program whose entry is the first file, when the
 // emitter fails without an error on each `(file, text, len)` span, at the
@@ -739,6 +741,148 @@ fn unreachable_imports_depend_on_nothing() {
         [
             "input.py:6:5: `read` needs the interpreter: it reads `X`, which code in the interpreter binds",
             "util.py:2:1: the top level of `util` needs the interpreter: the emitter failed on a statement in it",
+        ]
+    );
+}
+
+// How each unit of a one-file program runs in a mixed build, given the
+// program's errors and the `(text, len, construct)` spans where the native
+// emitter cannot emit a construct.
+fn modes(source: &str, blocked: &[(&str, usize, &str)]) -> Vec<String> {
+    let directory = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(directory.path()).unwrap();
+    testing::write(&root, &[("input.py", source)]);
+    let path = root.join("input.py");
+    let path = SystemPath::from_std_path(&path).unwrap();
+    let (db, file) = analysis::open(path, Some(PythonVersion::PY312), Purpose::Inspect).unwrap();
+    let program = Program::load(&db, file, path, "__main__", None);
+    let mut report = validation::validate(&program, Crate::Binary)
+        .err()
+        .unwrap_or_default();
+    report.extend(Report::from_ty(&program.modules[0].model));
+    let at = |text: &str, len: usize| {
+        let start = TextSize::try_from(source.find(text).unwrap()).unwrap();
+        TextRange::at(start, TextSize::try_from(len).unwrap())
+    };
+    let blocked: Vec<_> = blocked
+        .iter()
+        .map(|&(text, len, construct)| (0, at(text, len), construct.to_owned()))
+        .collect();
+    super::mixed(&program, &report, &[], &[], &blocked)
+        .into_iter()
+        .map(|placement| {
+            let name = placement
+                .function
+                .map_or_else(|| "<top>".to_owned(), |def| def.name.to_string());
+            let mode = match placement.mode {
+                Mode::Native => "native".to_owned(),
+                Mode::Proven(_, construct) => format!("proven: {construct}"),
+                Mode::Unproven(_, reason) => format!("unproven: {reason}"),
+            };
+            format!("{name}: {mode}")
+        })
+        .collect()
+}
+
+// Code that reads a class the top level binds, or calls a function that
+// runs from source but that ty proves, still runs natively.
+#[test]
+fn mixed_units_run_natively_unless_unproven_or_blocked() {
+    let source = indoc! {"
+        class Point:
+            x: int = 0
+
+
+        def make() -> Point:
+            return Point()
+
+
+        def blocked(n: int) -> int:
+            return n + 1
+
+
+        def calls_blocked() -> int:
+            return blocked(1)
+
+
+        def unproven(n):
+            return n
+
+
+        def calls_unproven() -> int:
+            return unproven(1)
+
+
+        print(make(), calls_blocked())
+    "};
+    assert_eq!(
+        modes(source, &[("n + 1", 5, "the operation")]),
+        [
+            "make: native",
+            "blocked: proven: the operation",
+            "calls_blocked: native",
+            "unproven: unproven: ty cannot prove its types",
+            "calls_unproven: unproven: it calls `unproven`, which needs the interpreter",
+            "<top>: native",
+        ]
+    );
+}
+
+// A global that unproven code binds is still read from the live dict, so
+// reading it keeps native code native.
+#[test]
+fn mixed_reads_do_not_spread() {
+    let source = indoc! {"
+        LIMIT = 10
+        total = 0
+        missing()
+
+
+        def count(n: int) -> None:
+            global total
+            total = n
+            missing()
+
+
+        def read_limit() -> int:
+            return LIMIT + 1
+
+
+        def read_total() -> int:
+            return total
+    "};
+    assert_eq!(
+        modes(source, &[]),
+        [
+            "count: unproven: ty cannot prove its types",
+            "read_limit: native",
+            "read_total: native",
+            "<top>: unproven: ty cannot prove its types",
+        ]
+    );
+}
+
+#[test]
+fn mixed_writes_do_not_spread() {
+    let source = indoc! {"
+        total = 0
+
+
+        def add(n) -> None:
+            global total
+            total = total + n
+
+
+        def reset() -> None:
+            global total
+            total = 0
+    "};
+    assert_eq!(
+        modes(source, &[]),
+        [
+            "add: unproven: ty cannot prove its types",
+            "reset: native",
+            "<top>: native",
         ]
     );
 }

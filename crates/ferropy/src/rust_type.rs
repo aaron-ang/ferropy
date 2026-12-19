@@ -152,7 +152,7 @@ impl Error for UnsupportedType {}
 
 // Narrowing a dynamic value can wrap it in an intersection, even inside a union.
 // A divergent type marks inference ty could not finish, so it is unknown too.
-fn contains_dynamic<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
+pub(crate) fn contains_dynamic<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
     match ty {
         Type::Dynamic(_) | Type::Divergent(_) => true,
         Type::Union(union) => union

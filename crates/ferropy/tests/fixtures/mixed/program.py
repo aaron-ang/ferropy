@@ -1,0 +1,308 @@
+# Functions that run natively in a mixed binary, called from a top level
+# that runs from source. Each line of output compares with CPython. Nothing
+# calls `untyped`, which only makes the program fall back. ty rejects the
+# top level's `LABEL`, yet the functions that read its globals still run
+# natively and read the values it binds at run time.
+import types
+from collections.abc import Callable
+from typing import cast
+
+import helper
+
+GREETING = "hello"
+COUNT = 3
+LABEL: int = "count"  # ty rejects the assignment
+
+
+class Box:
+    def __init__(self, value: int) -> None:
+        self.value = value
+
+
+# Subclasses whose operators return what no `int` or `float` does.
+class MyInt(int):
+    def __lt__(self, other):
+        return "" if other == 0 else "custom"
+
+    def __itruediv__(self, other):
+        return "itruediv"
+
+    __hash__ = int.__hash__
+
+
+class MyFloat(float):
+    def __eq__(self, other):
+        return "feq"
+
+    __hash__ = float.__hash__
+
+
+# A builtins mapping that `LOAD_GLOBAL` reads through `__getitem__`.
+class Missing(dict[str, object]):
+    def __missing__(self, key: str) -> object:
+        return lambda text: 99
+
+
+def arithmetic(n: int) -> int:
+    total = 0
+    i = 0
+    while i < n:
+        if i % 3 == 0 and i != 6:
+            total += i * 2
+        elif not i > 7:
+            total -= 1
+        else:
+            break
+        i += 1
+    else:
+        total = -total
+    return total
+
+
+def big(n: int) -> int:
+    value = 1
+    for _ in range(n):
+        value *= 1 << 40
+    return value - (2**63) // 3
+
+
+def floats(x: float, y: float) -> float:
+    return x / y + x**0.5 - y % 2.5
+
+
+def mixed_numbers(a: int, b: float) -> float:
+    return a * b + a / 4
+
+
+def divide(a: int, b: int) -> float:
+    return a / b
+
+
+def floor(a: int, b: int) -> int:
+    return a // b - a % b
+
+
+def compare(a: int, b: int, c: int) -> bool:
+    return a < b <= c != a
+
+
+def choose(items: list[int], fallback: list[int]) -> list[int]:
+    return items or fallback
+
+
+def unbound(flag: bool) -> int:
+    if flag:
+        result = 1
+    return result
+
+
+def label() -> str:
+    return f"{LABEL}:{COUNT}"
+
+
+def greet(name: str, punctuation: str = "!") -> str:
+    return f"{GREETING}, {name}{punctuation} {name!r:>8} {COUNT:03d} {name!a}"
+
+
+def collections(items: list[str], table: dict[str, int]) -> str:
+    seen = set()
+    for item in items:
+        if item in seen:
+            continue
+        seen.add(item)
+        table[item] = table.get(item, 0) + len(item)
+    pair = (items[0], items[-1], items[1:3], items[::-2])
+    return str(sorted(seen)) + str(pair) + str({"total": sum(table.values())})
+
+
+def mutate(box: Box, values: list[int]) -> int:
+    box.value += 10
+    values[0] *= 7
+    values[-1] -= box.value
+    return box.value + values[0] + values[-1]
+
+
+def fib(n: int) -> int:
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+
+def loops(limit: int) -> list[int]:
+    found = []
+    for number in range(limit):
+        if number % 2:
+            continue
+        if number > 12:
+            break
+        found.append(number)
+    else:
+        found.append(-1)
+    return found
+
+
+def scale(x: float, n: int) -> float:
+    return x * n
+
+
+def ratio(n: int, d: int) -> float:
+    x = n
+    x /= d
+    return x
+
+
+def huge() -> int:
+    # More than 4300 decimal digits, which `int` converts only from a
+    # power-of-two base.
+    return 0x1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+
+
+def same(a: list[int], b: list[int], c: list[int] | None) -> list[bool]:
+    return [a is b, a is not b, c is None, c is not None]
+
+
+def choose_number(a: int, b: float, c: bool) -> float:
+    return a if c else b
+
+
+def bits(a: int, b: int) -> int:
+    return (~a) ^ (a << b) | (a >> b) & 7 ^ +a
+
+
+def shapes(x: int) -> str:
+    items = {1, 2, x}
+    data = b"a\x00b"
+    return str(sorted(items)) + repr(data) + repr(...)
+
+
+def keywords(items: list[int]) -> list[int]:
+    return sorted(items, key=None, reverse=True)
+
+
+def spec(x: float, w: int) -> str:
+    return f"{x:{w}.2f}|{x!s:>{w}}|{'s'!r:^{w + 2}}"
+
+
+def big_decimal() -> int:
+    return 123_456_789_012_345_678_901_234_567_890
+
+
+def signed_zero(x: float) -> list[float]:
+    return [x // -1.0, x % -1.0, x // 1.0, x % 1.0]
+
+
+def order(a: list[int]) -> bool:
+    if probe("left", 1) in probe_list("right", a):
+        return True
+    return False
+
+
+def probe(tag: str, value: int) -> int:
+    print(tag)
+    return value
+
+
+def probe_list(tag: str, values: list[int]) -> list[int]:
+    print(tag)
+    return values
+
+
+def less(a: int, b: int) -> bool:
+    return a < b
+
+
+def equal(a: float, b: float) -> bool:
+    return a == b
+
+
+def chain(a: int, b: int, c: int) -> bool:
+    return a < b < c
+
+
+def surrogate() -> str:
+    return "a\ud800b"
+
+
+def surrogate_pair() -> str:
+    return "\ud83d\ude00"
+
+
+def reads() -> int:
+    return len("ab")
+
+
+def version() -> int:
+    return 1
+
+
+def version() -> int:
+    return 2
+
+
+def untyped(x):
+    return x
+
+
+print(arithmetic(5), arithmetic(20), arithmetic(-1))
+print(big(0), big(3))
+print(floats(7.5, 2.0), floats(-1.0, 3.0))
+print(mixed_numbers(3, 1.5), mixed_numbers(2**70, 0.5))
+print(floor(17, 5), floor(-17, 5), floor(2**65, -7))
+print(compare(1, 2, 3), compare(3, 2, 1), compare(1, 3, 3))
+print(choose([], [1]), choose([2], [3]))
+print(unbound(True))
+print(greet("wörld"), greet("x", "?"), greet("y", punctuation="."))
+print(collections(["b", "a", "b", "c"], {"a": 1}))
+box = Box(1)
+values = [2, 3, 4]
+print(mutate(box, values), box.value, values)
+print(fib(20), loops(10), loops(30), version())
+print(scale(3, 2), scale(1.5, 3), ratio(7, 2))
+print(huge().bit_length())
+print(same(values, values, None), same([1], [1], [2]))
+print(choose_number(1, 2.5, True), choose_number(1, 2.5, False))
+print(bits(5, 2), bits(-5, 70), bits(1, 63))
+print(shapes(3), keywords([3, 1, 2]), spec(3.14159, 8), big_decimal())
+print(signed_zero(0.0), signed_zero(-0.0), signed_zero(float("nan")), signed_zero(5.5))
+print(order([1]))
+print(repr(less(MyInt(1), 2)), repr(equal(MyFloat(1.0), 1.0)), repr(chain(MyInt(1), 0, 5)))
+print(repr(ratio(MyInt(6), 2)), ascii(surrogate()), ascii(surrogate_pair()))
+# Edited source at the same place as a native body runs as edited.
+edited: dict[str, object] = {}
+code = fib.__code__
+text = "\n" * (code.co_firstlineno - 1) + "def fib(n: int) -> int:\n    return -n\n"
+exec(compile(text, code.co_filename, "exec"), edited)
+print(cast(Callable[[int], int], edited["fib"])(5))
+# Functions that Python creates from a native body's code, with their own
+# builtins.
+print(types.FunctionType(reads.__code__, {"__builtins__": {"len": lambda text: 7}})())
+print(types.FunctionType(reads.__code__, {"__builtins__": Missing()})())
+print(helper.scale(4), helper.scale(2**62), helper.tag("x"))
+COUNT = 42
+GREETING = "bye"
+print(greet("again"), label())
+any_greet = cast(Callable[..., object], greet)
+calls: list[Callable[[], object]] = [
+    lambda: divide(1, 0),
+    lambda: floats(1.0, 0.0),
+    lambda: floor(1, 0),
+    lambda: unbound(False),
+    lambda: any_greet(),
+    lambda: any_greet("a", "b", "c"),
+    lambda: compare(1, cast(int, "2"), 3),
+    lambda: mutate(Box(1), []),
+    lambda: ratio(1, 0),
+    lambda: bits(1, -1),
+    types.FunctionType(reads.__code__, {"__builtins__": 42}),
+]
+for call in calls:
+    try:
+        call()
+    except Exception as error:
+        print(type(error).__name__, error)
+del COUNT
+try:
+    greet("gone")
+except NameError as error:
+    print(error)
+print(divide(1, 0))

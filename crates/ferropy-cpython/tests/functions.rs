@@ -24,6 +24,7 @@ use ferropy_cpython::{
 
 static DEFINED: AtomicUsize = AtomicUsize::new(0);
 static SOURCE: AtomicUsize = AtomicUsize::new(0);
+static NESTED: AtomicUsize = AtomicUsize::new(0);
 
 // A native body negates its one argument, so its results tell it apart from
 // the source, which adds `y`.
@@ -69,18 +70,48 @@ unsafe extern "C" fn source(
     unsafe { negate(&SOURCE, func, args, nargsf, kwnames) }
 }
 
-static FUNCTIONS: [Function; 2] = [
+unsafe extern "C" fn nested(
+    func: *mut ffi::PyObject,
+    args: *const *mut ffi::PyObject,
+    nargsf: usize,
+    kwnames: *mut ffi::PyObject,
+) -> *mut ffi::PyObject {
+    unsafe { negate(&NESTED, func, args, nargsf, kwnames) }
+}
+
+static FUNCTIONS: [Function; 4] = [
     Function {
         filename: "defined.py",
         qualname: "f",
         line: 1,
+        args: 2,
+        source: F,
         entry: defined,
     },
     Function {
         filename: "source.py",
         qualname: "f",
         line: 1,
+        args: 2,
+        source: F,
         entry: source,
+    },
+    Function {
+        filename: "nested.py",
+        qualname: "f",
+        line: 1,
+        args: 2,
+        source: G,
+        entry: nested,
+    },
+    // A source that does not compile, as a bug in ferropy could emit.
+    Function {
+        filename: "broken.py",
+        qualname: "f",
+        line: 1,
+        args: 2,
+        source: "def f(x, y=1:\n",
+        entry: nested,
     },
 ];
 
@@ -88,6 +119,13 @@ const F: &str = indoc! {"
     def f(x, y=1):
         return x + y
 "};
+
+// A definition whose constants hold a docstring and a nested code object.
+const G: &str = indoc! {r#"
+    def f(x, y=1):
+        """Add `y` to `x`."""
+        return (lambda: [x + v for v in (y,)])()[0]
+"#};
 
 // A loop inside a function lets the interpreter specialize the call.
 const CALLS: &str = indoc! {"
@@ -196,5 +234,99 @@ fn python_calls_reach_a_function_that_source_defines() {
             assert_eq!(calls, 0);
         }
         assert_eq!(SOURCE.load(Ordering::Relaxed), calls);
+    });
+}
+
+// Code that `exec` compiles from edited source has the same filename,
+// qualname, first line and arguments as the native body's, and must still
+// run its own source.
+#[test]
+fn edited_source_runs_its_own_code() {
+    support::python(|py| {
+        let attached = functions::attach(py, &FUNCTIONS);
+        assert_eq!(attached, cfg!(Py_3_12));
+        let globals = PyDict::new(py);
+        let edited = F.replace("x + y", "x - y");
+        define(&globals, "defined.py", 1, &edited, 0).unwrap();
+        let f = globals.get_item("f").unwrap().unwrap();
+        functions::attach_to(&f).unwrap();
+        let result = support::run(py, &globals, CALLS);
+        let result: Vec<i64> = result.extract().unwrap();
+        assert_eq!(result, (-1..999).collect::<Vec<_>>());
+    });
+}
+
+// The reference compiles the definition as the module did, with its
+// docstring and nested code. A module compiled at another optimization
+// level than the interpreter's, here without its docstring, runs its source.
+#[test]
+fn nested_code_and_docstrings_match_at_the_same_optimization_level() {
+    support::python(|py| {
+        let attached = functions::attach(py, &FUNCTIONS);
+        assert_eq!(attached, cfg!(Py_3_12));
+        let globals = PyDict::new(py);
+        define(&globals, "nested.py", 1, G, 0).unwrap();
+        let f = globals.get_item("f").unwrap().unwrap();
+        functions::attach_to(&f).unwrap();
+        let calls = native(&support::run(py, &globals, CALLS));
+        let expected = if attached { 1000 } else { 0 };
+        assert_eq!(
+            (calls, NESTED.load(Ordering::Relaxed)),
+            (expected, expected)
+        );
+
+        let optimize: i64 = py
+            .import("sys")
+            .unwrap()
+            .getattr("flags")
+            .unwrap()
+            .getattr("optimize")
+            .unwrap()
+            .extract()
+            .unwrap();
+        assert_eq!(optimize, 0);
+        let globals = PyDict::new(py);
+        let builtins = py.import("builtins").unwrap();
+        let code = builtins
+            .getattr("compile")
+            .unwrap()
+            .call1((G, "nested.py", "exec", 0, true, 2))
+            .unwrap();
+        builtins
+            .getattr("exec")
+            .unwrap()
+            .call1((code, &globals))
+            .unwrap();
+        let calls = native(&support::run(py, &globals, CALLS));
+        assert_eq!((calls, NESTED.load(Ordering::Relaxed)), (0, expected));
+    });
+}
+
+// A reference that fails to compile is reported once, and every function
+// from that code runs its source.
+#[test]
+fn a_reference_that_fails_is_reported_once() {
+    support::python(|py| {
+        let attached = functions::attach(py, &FUNCTIONS);
+        let globals = PyDict::new(py);
+        support::run(
+            py,
+            &globals,
+            indoc! {"
+                import sys
+                reports = []
+                sys.unraisablehook = lambda report: reports.append(report.exc_type)
+                result = None
+            "},
+        );
+        for _ in 0..2 {
+            define(&globals, "broken.py", 1, F, 0).unwrap();
+            let f = globals.get_item("f").unwrap().unwrap();
+            functions::attach_to(&f).unwrap();
+        }
+        let reports = support::run(py, &globals, "result = [t.__name__ for t in reports]");
+        let expected: &[&str] = if attached { &["SyntaxError"] } else { &[] };
+        assert_eq!(reports.extract::<Vec<String>>().unwrap(), expected);
+        assert_eq!(native(&support::run(py, &globals, CALLS)), 0);
     });
 }

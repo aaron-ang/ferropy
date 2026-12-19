@@ -32,8 +32,11 @@ CPython instead of guessing.
 
 Today Ferropy compiles only part of the language. For the rest, `--fallback`
 still builds a single binary that needs no Python installed, but runs the
-program in an embedded CPython. The goal is to shrink that fallback until
-every program compiles to Rust.
+program in an embedded CPython. From Python 3.12, except on free-threaded
+builds, the functions whose types ty proves still run as native code on
+CPython's objects. Such a build links CPython again, which takes about a
+minute. The goal is to shrink that fallback until every program compiles to
+Rust.
 
 ## Getting started
 
