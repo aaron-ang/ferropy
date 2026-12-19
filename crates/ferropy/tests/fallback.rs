@@ -306,6 +306,7 @@ per_release!(free_threaded:
     checks_standard_library_includes,
     bundles_local_typing_extensions,
     unpacks_once,
+    shares_the_standard_library,
     archives_the_standard_library_reproducibly,
     builds_one_program_concurrently,
 );
@@ -409,7 +410,7 @@ fn keeps_the_working_directory_off_a_safe_path(python: &str) {
                 if __name__ == '__main__':
                     print(
                         sys.path[0] == os.path.dirname(__file__),
-                        sys.path[0] == os.path.join(sys.prefix, 'program'),
+                        os.path.basename(os.path.dirname(sys.prefix)) == 'stdlib',
                         importlib.util.find_spec('planted') is None,
                     )
                     context = multiprocessing.get_context(sys.argv[1])
@@ -742,8 +743,8 @@ fn ignores_files_beside_the_binary(python: &str) {
         indoc! {"
             import os, sqlite3, sys
             print(
-                sys.path[0] == os.path.join(sys.prefix, 'program'),
-                all(path.startswith(sys.prefix) for path in sys.path),
+                sys.path[0] == os.path.dirname(__file__),
+                all(path.startswith(sys.prefix) for path in sys.path[1:]),
             )
         "},
     )];
@@ -996,7 +997,7 @@ fn runs_from_paths(python: &str, cache: &OsStr, binary: &OsStr) {
             with multiprocessing.get_context('spawn').Pool(1) as pool:
                 print(pool.apply(probe, (sys.prefix,)))
             if sys.flags.safe_path:
-                print(sys.path[0] == os.path.join(sys.prefix, 'program'), helper.NAME)
+                print(sys.path[0] == os.path.dirname(__file__), helper.NAME)
     "};
     let program = [("paths.py", source), ("helper.py", "NAME = 'helper'\n")];
     let built = build(&dir, program, python);
@@ -1063,6 +1064,60 @@ fn unpacks_once(python: &str) {
         String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
         "hello\n"
     );
+}
+
+// Two different programs can start together with an empty cache. Losing
+// only the shared interpreter home should not invalidate either program.
+fn shares_the_standard_library(python: &str) {
+    let dir = support::test_dir();
+    let cache = dir.join("cache");
+    let programs = [
+        ("one.py", HELLO),
+        (
+            "two.py",
+            indoc! {"
+        def untyped(value):
+            return value
+
+        print(untyped(2))
+    "},
+        ),
+    ];
+    let runs = programs.map(|entry| {
+        let binary = build(&dir, [entry], python);
+        let expected = cpython(python, &dir, entry.0, &[]);
+        (binary, expected)
+    });
+    let start = |path: &Path| {
+        let mut command = native(path);
+        command.env("FERROPY_CACHE_DIR", &cache);
+        thread::spawn(move || run(&mut command))
+    };
+    let children = runs.each_ref().map(|(binary, _)| start(binary));
+    for (child, (_, expected)) in children.into_iter().zip(&runs) {
+        assert_same(python, &child.join().unwrap(), expected);
+    }
+    let homes = || {
+        fs::read_dir(cache.join("stdlib"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_dir())
+            .collect::<Vec<_>>()
+    };
+    let [home] = &homes()[..] else {
+        panic!("expected one shared standard library")
+    };
+    let programs = unpacked(&cache);
+    assert_eq!(programs.len(), 2);
+    for (path, _) in &programs {
+        assert!(!path.join("lib").exists() && !path.join("Lib").exists());
+    }
+    fs::remove_dir_all(home).unwrap();
+    for (binary, expected) in runs {
+        assert_same(python, &start(&binary).join().unwrap(), &expected);
+        assert!(home.join(".complete").is_file());
+    }
+    assert_eq!(unpacked(&cache), programs);
 }
 
 // Builds that run together each copy out the binary of the source they

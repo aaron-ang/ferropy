@@ -1,10 +1,10 @@
 //! The host for programs that run in the embedded `CPython` interpreter.
 //!
-//! ferropy stores a zip archive in a section of the program's binary. The
-//! archive holds the program's entry file as `program/__main__.py`, its
-//! other modules and the installed distributions it imports beside it, and
-//! the standard library laid out as in a `CPython` installation. The host
-//! unpacks the archive into the cache and starts `CPython` there. It runs
+//! ferropy stores two zip archives in a section of the program's binary. The
+//! first holds the program's entry file as `program/__main__.py`, its
+//! other modules and installed distributions. The second holds the standard
+//! library laid out as in a `CPython` installation. The host unpacks both
+//! archives into the cache and starts `CPython` there. It runs
 //! `program/__main__.py` as `python <file>` runs a script, or runs a
 //! `multiprocessing` worker as `python -c` does.
 //!
@@ -71,15 +71,15 @@ pub fn main(functions: &[Function]) -> ExitCode {
         Ok(cache) => cache,
         Err(error) => return fatal(&error),
     };
-    let dir = match unpack::dir(&cache) {
+    let dir = match unpack::directories(&cache) {
         Ok(dir) => dir,
         Err(error) => return fatal(&error),
     };
     // SAFETY: the interpreter is configured and started once, on this thread,
     // before any other call into it or any other thread.
     unsafe {
-        initialize(&exe, &dir, &args, worker);
-        attach(&dir, functions);
+        initialize(&exe, &dir.run, &dir.home, &args, worker);
+        attach(&dir.run, functions);
         // `os.environ` copied the environment during startup, so only the
         // processes the program starts see the token and cache path.
         env::set_var(worker::TOKEN, exe);
@@ -152,15 +152,15 @@ unsafe fn check(status: ffi::PyStatus) {
     }
 }
 
-// Configure CPython as `python <dir>/program/__main__.py` does, with `dir`
+// Configure CPython as `python <dir>/program/__main__.py` does, with the shared stdlib
 // as its home and without user site-packages or `PYTHONPATH`. A worker's
 // arguments go to CPython, which parses them as `python` does.
 //
 // CPython and site treat a pyvenv.cfg beside the executable, or one
 // directory up, as a virtual environment, which moves `sys.prefix` and adds
-// its site-packages. Both start with an executable inside `dir`, which holds
+// its site-packages. Both start with an executable inside `home`, which holds
 // none, and `sys.executable` names the binary once they are done.
-unsafe fn initialize(exe: &Path, dir: &Path, args: &[CString], worker: bool) {
+unsafe fn initialize(exe: &Path, dir: &Path, home: &Path, args: &[CString], worker: bool) {
     unsafe {
         for (name, init) in inittab::INITTAB {
             assert_eq!(ffi::PyImport_AppendInittab(name.as_ptr(), Some(*init)), 0);
@@ -177,10 +177,10 @@ unsafe fn initialize(exe: &Path, dir: &Path, args: &[CString], worker: bool) {
         // `sys.path`, so the script stands in for the binary until it starts.
         let script = (!worker).then_some(main.as_os_str());
         set_argv(config_ptr, args, script);
-        let stand_in = dir.join("bin").join("python");
+        let stand_in = home.join("bin").join("python");
         let mut fields = vec![
             (&raw mut config.executable, stand_in.as_os_str()),
-            (&raw mut config.home, dir.as_os_str()),
+            (&raw mut config.home, home.as_os_str()),
             (&raw mut config.pythonpath_env, OsStr::new("")),
         ];
         // The archive keeps the standard library in `lib` and, on Windows,
@@ -195,7 +195,7 @@ unsafe fn initialize(exe: &Path, dir: &Path, args: &[CString], worker: bool) {
         // `__file__`, so name it here. Python 3.11 and 3.12 ignore this name,
         // so on Windows their frozen modules have no `__file__`.
         #[cfg(windows)]
-        let stdlib = dir.join("Lib");
+        let stdlib = home.join("Lib");
         #[cfg(windows)]
         fields.push((&raw mut config.stdlib_dir, stdlib.as_os_str()));
         // `python` takes paths as bytes on Unix and as UTF-16 on Windows.
@@ -219,7 +219,7 @@ unsafe fn initialize(exe: &Path, dir: &Path, args: &[CString], worker: bool) {
         #[cfg(windows)]
         {
             config.module_search_paths_set = 1;
-            for path in [dir.join("DLLs"), stdlib] {
+            for path in [home.join("DLLs"), stdlib] {
                 let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
                 check(ffi::PyWideStringList_Append(
                     &raw mut config.module_search_paths,
