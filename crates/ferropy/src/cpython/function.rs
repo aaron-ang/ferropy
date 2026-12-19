@@ -1,5 +1,5 @@
-//! Emit a top-level function: its locals, its body and its vectorcall
-//! entry.
+//! Emit a top-level function or a method of a top-level class: its locals,
+//! its body and its vectorcall entry.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -7,7 +7,7 @@ use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    ExceptHandler, Expr, ExprContext, Stmt, StmtFunctionDef,
+    ExceptHandler, Expr, ExprContext, Keyword, Parameter, Stmt, StmtClassDef, StmtFunctionDef,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
@@ -33,8 +33,19 @@ pub(super) struct Code {
     pub(super) globals: BTreeSet<String>,
 }
 
-/// Emit `def`, a top-level function of module `module` that `earlier`
-/// functions of the module before it share a name with.
+/// The name that the items of `def`, a method of `class` if given, are
+/// named after. Items of functions that share it are told apart by how many
+/// came before.
+pub(super) fn item_name(def: &StmtFunctionDef, class: Option<&StmtClassDef>) -> String {
+    match class {
+        Some(class) => format!("{}_{}", class.name, def.name),
+        None => def.name.to_string(),
+    }
+}
+
+/// Emit `def`, a top-level function of module `module`, or a method of
+/// `class`, whose item name `earlier` functions of the module before it
+/// share.
 ///
 /// # Errors
 ///
@@ -44,10 +55,14 @@ pub(super) fn emit(
     program: &Program,
     module: usize,
     def: &StmtFunctionDef,
+    class: Option<&StmtClassDef>,
     earlier: usize,
 ) -> Result<Code> {
     let model = &program.modules[module].model;
     signature(def)?;
+    if let Some(class) = class {
+        method(def, class)?;
+    }
     let locals = locals(def)?;
     let mut emitter = Emitter {
         model,
@@ -59,7 +74,7 @@ pub(super) fn emit(
         next: 0,
         sites: Vec::new(),
     };
-    let params = emitter.params(def)?;
+    let params = emitter.params(def, class.is_some())?;
     // A local's holding joins every value stored in it. Each pass widens
     // at least one local up a finite lattice, or ends.
     let body = loop {
@@ -103,10 +118,12 @@ pub(super) fn emit(
         0 => prefix.to_owned(),
         _ => format!("{prefix}{earlier}"),
     };
-    let name = ident(&prefix("f"), def.name.as_str());
-    let entry = ident(&prefix("e"), def.name.as_str());
-    let places = ident(&prefix("s"), def.name.as_str());
+    let item = item_name(def, class);
+    let name = ident(&prefix("f"), &item);
+    let entry = ident(&prefix("e"), &item);
+    let places = ident(&prefix("s"), &item);
     let positional = def.parameters.posonlyargs.len() + def.parameters.args.len();
+    let init = reach_init(def, class);
     let posonly = def.parameters.posonlyargs.len();
     let names = params.iter().map(|(name, _)| name);
     let body = quote! {
@@ -121,7 +138,10 @@ pub(super) fn emit(
                 posonly: #posonly,
                 names: &[#(#names),*],
             };
-            unsafe { entry::call(func, args, nargsf, kwnames, &SIGNATURE, &#places, #name) }
+            unsafe {
+                #init
+                entry::call(func, args, nargsf, kwnames, &SIGNATURE, &#places, #name)
+            }
         }
 
         fn #name<'py>(
@@ -144,6 +164,14 @@ pub(super) fn emit(
     })
 }
 
+// A class whose `__init__` is native gives its instances an allocator of
+// its own, so that calls of the class reach the entry, before any call runs
+// the source.
+fn reach_init(def: &StmtFunctionDef, class: Option<&StmtClassDef>) -> Option<TokenStream> {
+    (class.is_some() && def.name.as_str() == "__init__")
+        .then(|| quote!(classes::reach_init(args, nargsf);))
+}
+
 // Every parameter but `*args` and `**kwargs` binds as the entry binds it.
 fn signature(def: &StmtFunctionDef) -> Result<()> {
     let parameters = &def.parameters;
@@ -160,6 +188,72 @@ fn signature(def: &StmtFunctionDef) -> Result<()> {
     };
     match construct {
         Some(construct) => Err(Blocked::Proven(def.name.range(), construct.to_owned()).into()),
+        None => Ok(()),
+    }
+}
+
+// A method's body runs as the class's code compiled it, which the emitter
+// does not reproduce where the compiler treats a class's code apart: the
+// `__class__` cell that `super()` reads, private names, which it mangles
+// with the class's name, and the scope of a generic class's type
+// parameters, which its methods read as free variables.
+fn method(def: &StmtFunctionDef, class: &StmtClassDef) -> Result<()> {
+    struct Find(Option<Blocked>);
+
+    impl Find {
+        fn name(&mut self, name: &str, range: TextRange) {
+            let construct = if matches!(name, "super" | "__class__") {
+                "`super()` or `__class__` in a method"
+            } else if name.starts_with("__") && !name.ends_with("__") {
+                "a private name in a method"
+            } else {
+                return;
+            };
+            self.0
+                .get_or_insert(Blocked::Proven(range, construct.to_owned()));
+        }
+    }
+
+    impl<'a> Visitor<'a> for Find {
+        fn visit_expr(&mut self, expr: &'a Expr) {
+            match expr {
+                Expr::Name(name) => self.name(&name.id, name.range),
+                Expr::Attribute(attribute) => self.name(&attribute.attr, attribute.attr.range),
+                _ => {}
+            }
+            visitor::walk_expr(self, expr);
+        }
+
+        fn visit_keyword(&mut self, keyword: &'a Keyword) {
+            if let Some(arg) = &keyword.arg {
+                self.name(arg, arg.range);
+            }
+            visitor::walk_keyword(self, keyword);
+        }
+
+        fn visit_parameter(&mut self, parameter: &'a Parameter) {
+            self.name(&parameter.name, parameter.name.range);
+            visitor::walk_parameter(self, parameter);
+        }
+
+        fn visit_except_handler(&mut self, handler: &'a ExceptHandler) {
+            let ExceptHandler::ExceptHandler(clause) = handler;
+            if let Some(name) = &clause.name {
+                self.name(name, name.range);
+            }
+            visitor::walk_except_handler(self, handler);
+        }
+    }
+
+    if class.type_params.is_some() {
+        let construct = "a method of a generic class".to_owned();
+        return Err(Blocked::Proven(def.name.range(), construct).into());
+    }
+    let mut find = Find(None);
+    visitor::walk_parameters(&mut find, &def.parameters);
+    find.visit_body(&def.body);
+    match find.0 {
+        Some(blocked) => Err(blocked.into()),
         None => Ok(()),
     }
 }
@@ -276,11 +370,17 @@ pub(super) struct Label {
 impl Emitter<'_, '_> {
     /// The shape ty proves for a node's value.
     // Each parameter's name and the holding its annotation gives an
-    // argument, in the order of the signature.
-    fn params(&self, def: &StmtFunctionDef) -> Result<Vec<(String, Repr)>> {
+    // argument, in the order of the signature. A method's first parameter,
+    // its instance, needs no annotation and is held as an object.
+    fn params(&self, def: &StmtFunctionDef, method: bool) -> Result<Vec<(String, Repr)>> {
+        let positional = def.parameters.posonlyargs.len() + def.parameters.args.len();
         def.parameters
             .iter_non_variadic_params()
-            .map(|param| {
+            .enumerate()
+            .map(|(index, param)| {
+                if method && index == 0 && positional > 0 && param.parameter.annotation.is_none() {
+                    return Ok((param.name().to_string(), Repr::Obj));
+                }
                 let annotation = param
                     .parameter
                     .annotation

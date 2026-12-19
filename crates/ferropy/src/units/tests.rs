@@ -893,7 +893,7 @@ fn mixed_writes_do_not_spread() {
 }
 
 #[test]
-fn units_are_top_level_functions_and_top_levels() {
+fn units_are_top_level_functions_methods_and_top_levels() {
     let files = [
         (
             "input.py",
@@ -941,8 +941,8 @@ fn units_are_top_level_functions_and_top_levels() {
     let (db, file) = analysis::open(path, Some(PythonVersion::PY312), Purpose::Inspect).unwrap();
     let program = Program::load(&db, file, path, "__main__", None);
     let report = Report::default();
-    let (units, _) = super::classify(&program, &report, &[], |_| true);
-    assert_eq!(super::count(&program), 6);
+    let (units, _) = super::classify(&program, &report, &[], true, |_| true);
+    assert_eq!(super::count(&program), 7);
     assert_eq!(super::count(&program), units.len());
 }
 
@@ -973,6 +973,53 @@ fn mixed_units_run_from_source_where_the_native_emitter_cannot_prove_a_type() {
         [
             "shaped: unproven: the emitter cannot prove its types",
             "calls_shaped: unproven: it calls `shaped`, which needs the interpreter",
+            "<top>: native",
+        ]
+    );
+}
+
+// Each method of a top-level class is a unit of its own, so one that ty
+// cannot prove leaves the others native. A method binds no global, so
+// calling it through an instance does not spread.
+#[test]
+fn mixed_methods_are_units() {
+    let source = indoc! {"
+        class Counter:
+            def __init__(self, start: int) -> None:
+                self.count = start
+
+            def add(self, n) -> int:
+                self.count += n
+                return self.count
+
+            def get(self) -> int:
+                return self.count
+
+            def get(self) -> int:
+                return -self.count
+
+            if True:
+                def hidden(self) -> int:
+                    return 0
+
+            class Inner:
+                def inner(self) -> int:
+                    return 0
+
+
+        def use(c: Counter) -> int:
+            return c.get()
+    "};
+    // Only the `def` statements directly in the class body are methods;
+    // the others run with the class body, in the top level.
+    assert_eq!(
+        modes(source, &[], &[]),
+        [
+            "__init__: native",
+            "add: unproven: ty cannot prove its types",
+            "get: native",
+            "get: native",
+            "use: native",
             "<top>: native",
         ]
     );
