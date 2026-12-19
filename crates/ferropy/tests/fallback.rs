@@ -214,13 +214,7 @@ fn try_build_with(
     let output = support::ferropy(dir)
         .env_remove("VIRTUAL_ENV")
         .env_remove("CONDA_PREFIX")
-        .args([
-            "build",
-            "--fallback",
-            "--python-version",
-            python,
-            program.entry(),
-        ])
+        .args(["build", "--python-version", python, program.entry()])
         .args(backend)
         .args(args)
         .output()
@@ -782,13 +776,7 @@ fn reports_only_why_a_build_falls_back(python: &str) {
     let build = |source: &str| {
         fs::write(dir.join("my app.py"), source).unwrap();
         let output = support::ferropy(&dir)
-            .args([
-                "build",
-                "--fallback",
-                "--python-version",
-                python,
-                "my app.py",
-            ])
+            .args(["--python-version", python, "my app.py"])
             .output()
             .unwrap();
         let error = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -804,7 +792,7 @@ fn reports_only_why_a_build_falls_back(python: &str) {
         error.contains(&format!(
             "warning: the strict gate rejected my app.py, so it runs in the embedded CPython \
                  interpreter; run `ferropy check --python-version {python} 'my app.py'` for the \
-                 reasons"
+                 reasons. Pass `--strict` to fail instead"
         )),
         "{error}"
     );
@@ -824,6 +812,27 @@ const HELLO: &str = indoc! {"
 
     print(untyped('hello'))
 "};
+
+#[test]
+fn strict_invocations_report_the_same_rejection_as_check() {
+    let dir = support::test_dir();
+    fs::write(dir.join("hello.py"), HELLO).unwrap();
+    let report = |args: &[&str]| {
+        let output = support::ferropy(&dir)
+            .args(args)
+            .arg("hello.py")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        output.stderr
+    };
+    let check = report(&["check"]);
+    assert_eq!(report(&["--strict"]), check);
+    assert_eq!(report(&["run", "--strict"]), check);
+    assert_eq!(report(&["build", "--lib"]), report(&["check", "--lib"]));
+    assert!(!dir.join(".ferropy").exists());
+}
 
 // The archives of the standard library that this version of ferropy keeps
 // beside the `CPython` build of `python`, in the cache that builds in `dir`
@@ -1066,7 +1075,7 @@ fn builds_one_program_concurrently(python: &str) {
         let build = support::ferropy(&dir)
             .env_remove("VIRTUAL_ENV")
             .env_remove("CONDA_PREFIX")
-            .args(["build", "--fallback", "--python-version", python])
+            .args(["build", "--python-version", python])
             .args([&input, "-o"])
             .arg(&output)
             .stderr(Stdio::piped())
@@ -1166,7 +1175,7 @@ fn rejects_packages_left_out(python: &str) {
     let dir = support::test_dir();
     fs::write(dir.join("gui.py"), "import tkinter\n").unwrap();
     let output = support::ferropy(&dir)
-        .args(["build", "--fallback", "--python-version", python, "gui.py"])
+        .args(["build", "--python-version", python, "gui.py"])
         .output()
         .unwrap();
     let error = String::from_utf8_lossy(&output.stderr);
@@ -1231,7 +1240,7 @@ fn follows_a_free_threaded_environment(python: &str) {
             support::ferropy(&dir)
                 .env_remove("VIRTUAL_ENV")
                 .env_remove("CONDA_PREFIX")
-                .args(["build", "--fallback", program.entry()]),
+                .args(["build", program.entry()]),
         );
         run(&mut native(&dir.join("gil")))
     };
@@ -2004,7 +2013,7 @@ fn rebuilds_a_running_binary(python: &str) {
     ];
     build(&dir, waits, python);
     let mut running = support::ferropy(&dir)
-        .args(["run", "--fallback", "--python-version", python, "waits.py"])
+        .args(["run", "--python-version", python, "waits.py"])
         .env("FERROPY_CACHE_DIR", support::cache())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -2056,7 +2065,7 @@ fn runs_from_another_directory(python: &str) {
     // The second build replaces the binary and keeps the identical libraries.
     for _ in 0..2 {
         let output = support::ferropy(&dir)
-            .args(["build", "--fallback", "--python-version", python, "-o"])
+            .args(["build", "--python-version", python, "-o"])
             .arg(&out)
             .arg("moved.py")
             .output()

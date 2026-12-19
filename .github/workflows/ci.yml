@@ -197,7 +197,7 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/tmp/ferropy/target
         run: |
           printf 'def untyped(x):\n    return x\n\nprint(untyped(1))\n' > signed.py
-          "$GITHUB_WORKSPACE/target/debug/ferropy" build --fallback --python-version "$MACOS_PYTHON" signed.py
+          "$GITHUB_WORKSPACE/target/debug/ferropy" build --python-version "$MACOS_PYTHON" signed.py
           codesign --verify --strict --verbose=2 signed
           codesign --force --sign - signed
           codesign --verify --strict --verbose=2 signed
@@ -250,7 +250,7 @@ jobs:
           cargo build --locked --release --package ferropy --bin ferropy
           cargo build --locked --package xtask
           printf 'def untyped(x):\n    return x\n\nprint(untyped(1))\n' > "$RUNNER_TEMP/host.py"
-          target/release/ferropy build --fallback --python-version "$CORPUS_PYTHON" "$RUNNER_TEMP/host.py"
+          target/release/ferropy build --python-version "$CORPUS_PYTHON" "$RUNNER_TEMP/host.py"
       - uses: actions/cache/save@v6
         if: ${{ !cancelled() && env.SAVE_CACHE == 'true' && steps.cpython.outputs.cache-hit != 'true' }}
         with:

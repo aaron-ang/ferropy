@@ -1,5 +1,5 @@
 //! Check every program of the corpus with `ferropy check`, build it with
-//! `ferropy build --fallback` and compare the binary with `CPython`, then
+//! `ferropy build` and compare the binary with `CPython`, then
 //! report the acceptance, build and identity rates, the constructs that
 //! reject programs, what stops builds, how binaries differ from `CPython`, and
 //! the modules programs import.

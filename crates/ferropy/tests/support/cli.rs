@@ -37,7 +37,7 @@ pub fn generated_rust(dir: &Path, entry: &str) -> String {
     fs::read_to_string(package.join("src/main.rs")).unwrap()
 }
 
-// The report on a rejected program. `check` and a rejected build both exit
+// The report on a rejected program. `check` and `build --strict` both exit
 // with status 1, print the same report, report no internal error and write
 // no files. Should a build get past the gate, it stays offline and builds
 // into the tests' target directory.
@@ -49,6 +49,7 @@ pub fn rejection(program: impl Into<Program>, args: &[&str]) -> String {
     let [check, build] = ["check", "build"].map(|command| {
         let output = ferropy(dir.path())
             .arg(command)
+            .args((command == "build" && !args.contains(&"--lib")).then_some("--strict"))
             .args(args)
             .arg(program.entry())
             .output()
