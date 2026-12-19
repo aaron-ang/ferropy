@@ -4,7 +4,7 @@ use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    Expr, ExprCall, Stmt, StmtFunctionDef,
+    AnyParameterRef, Expr, ExprCall, Operator, Stmt, StmtFunctionDef,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextSize};
@@ -32,8 +32,9 @@ pub(super) fn boundary(ty: RustType) -> RustType {
 
 // Report whether running a top-level statement cannot call any function.
 // An imported module cannot reach this one, for the reasons `finals::inert`
-// gives. A def runs its decorators and defaults, and a subscript target can
-// call a function even with a literal value.
+// gives. A def runs its decorators and defaults, and before Python 3.14 its
+// annotations and those of annotated assignments, while a subscript target
+// can call a function even with a literal value.
 fn call_free(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::FunctionDef(def) => {
@@ -43,12 +44,20 @@ fn call_free(stmt: &Stmt) -> bool {
                     .iter_non_variadic_params()
                     .filter_map(|param| param.default.as_deref())
                     .all(syntax::constant)
+                && def
+                    .parameters
+                    .iter()
+                    .filter_map(AnyParameterRef::annotation)
+                    .chain(def.returns.as_deref())
+                    .all(plain_annotation)
         }
         Stmt::Pass(_) | Stmt::Import(_) | Stmt::ImportFrom(_) => true,
         Stmt::Expr(s) => literal_display(&s.value),
         Stmt::Assign(s) => s.targets.iter().all(Expr::is_name_expr) && literal_display(&s.value),
         Stmt::AnnAssign(s) => {
-            s.target.is_name_expr() && s.value.as_deref().is_none_or(literal_display)
+            s.target.is_name_expr()
+                && plain_annotation(&s.annotation)
+                && s.value.as_deref().is_none_or(literal_display)
         }
         _ => false,
     }
@@ -58,24 +67,51 @@ fn call_free(stmt: &Stmt) -> bool {
 // which build builtin objects without calling any function. Hashing a
 // literal set element or dict key runs no user code either.
 fn literal_display(expr: &Expr) -> bool {
-    struct Literals(bool);
+    CallFree::check(expr, false)
+}
 
-    impl Visitor<'_> for Literals {
-        fn visit_expr(&mut self, expr: &Expr) {
-            match expr {
-                Expr::List(_) | Expr::Tuple(_) | Expr::Set(_) | Expr::Dict(_) => {
-                    visitor::walk_expr(self, expr);
-                }
-                _ if syntax::constant(expr) => {}
-                Expr::BytesLiteral(_) | Expr::EllipsisLiteral(_) => {}
-                _ => self.0 = false,
+// Report whether an annotation names types with only names, attributes,
+// subscripts, `|` unions and literals. Their hooks, such as
+// `__class_getitem__` or a metaclass operator, cannot call this module's
+// functions: the gate rejects class definitions, so only imported classes
+// define them, and an imported module cannot reach this one.
+fn plain_annotation(expr: &Expr) -> bool {
+    CallFree::check(expr, true)
+}
+
+struct CallFree {
+    annotation: bool,
+    free: bool,
+}
+
+impl CallFree {
+    fn check(expr: &Expr, annotation: bool) -> bool {
+        let mut visitor = Self {
+            annotation,
+            free: true,
+        };
+        visitor.visit_expr(expr);
+        visitor.free
+    }
+}
+
+impl Visitor<'_> for CallFree {
+    fn visit_expr(&mut self, expr: &Expr) {
+        match expr {
+            Expr::List(_) | Expr::Tuple(_) | Expr::Set(_) | Expr::Dict(_) => {
+                visitor::walk_expr(self, expr);
             }
+            Expr::Name(_) | Expr::Attribute(_) | Expr::Subscript(_) if self.annotation => {
+                visitor::walk_expr(self, expr);
+            }
+            Expr::BinOp(op) if self.annotation && op.op == Operator::BitOr => {
+                visitor::walk_expr(self, expr);
+            }
+            _ if syntax::constant(expr) => {}
+            Expr::BytesLiteral(_) | Expr::EllipsisLiteral(_) => {}
+            _ => self.free = false,
         }
     }
-
-    let mut literals = Literals(true);
-    literals.visit_expr(expr);
-    literals.0
 }
 
 impl Emitter<'_, '_> {
