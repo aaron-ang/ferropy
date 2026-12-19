@@ -3,10 +3,12 @@
 # calls `untyped`, which only makes the program fall back. ty rejects the
 # top level's `LABEL`, yet the functions that read its globals still run
 # natively and read the values it binds at run time.
+import sys
 import types
 from collections.abc import Callable
 from typing import cast
 
+import handlers
 import helper
 
 GREETING = "hello"
@@ -366,6 +368,33 @@ except OSError:
             fail(kind)
         except Exception as error:
             print(describe(error))
+    # `try` statements in native code, under a handler of the caller.
+    print(handlers.catch(0), handlers.chains(1))
+    try:
+        handlers.propagates(1)
+    except RuntimeError as error:
+        print(describe(error))
+    print(repr(sys.exception()))
+# `try` statements in native code.
+tries: list[Callable[[], object]] = [
+    *[lambda kind=kind: handlers.catch(kind) for kind in range(5)],
+    handlers.releases,
+    lambda: handlers.flows(5),
+    lambda: handlers.flows(2),
+    *[lambda kind=kind: handlers.overrides(kind) for kind in range(4)],
+    *[lambda kind=kind: handlers.chains(kind) for kind in range(5)],
+    *[lambda kind=kind: handlers.propagates(kind) for kind in range(3)],
+    handlers.invalid,
+    lambda: handlers.nests(5),
+    lambda: handlers.nests(0),
+    handlers.more,
+]
+for attempt in tries:
+    try:
+        print(attempt())
+    except Exception as error:
+        print(describe(error))
+print(repr(sys.exception()))
 del COUNT
 try:
     greet("gone")

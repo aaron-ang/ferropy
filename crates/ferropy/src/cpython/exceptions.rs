@@ -1,0 +1,178 @@
+//! Emit `try` statements.
+//!
+//! Each block runs in a closure that returns a `PyResult<Flow>`, so that
+//! `?` stops the block rather than the function. The statement then runs
+//! the blocks in `CPython`'s order and carries out the `Flow` that ends it.
+//! An exception is the handled one from the start of an `except` clause to
+//! its end, and through a `finally` block that it entered, as in `CPython`.
+//! Native code normalizes each exception that enters or leaves those
+//! stretches, so it takes its `__context__` from the exception handled
+//! where it was raised.
+
+use anyhow::Result;
+use proc_macro2::TokenStream;
+use quote::quote;
+use ruff_python_ast::{ExceptHandler, Stmt, StmtTry};
+
+use super::function::{Emitter, local_ident};
+use super::values::Value;
+
+impl Emitter<'_, '_> {
+    pub(super) fn try_stmt(&mut self, stmt: &StmtTry) -> Result<TokenStream> {
+        if stmt.is_star {
+            return Err(Self::block(stmt.range, "an `except*` clause"));
+        }
+        let body = self.closure(&stmt.body)?;
+        let orelse = if stmt.orelse.is_empty() {
+            quote!(Ok(Flow::Next))
+        } else {
+            self.closure(&stmt.orelse)?
+        };
+        let caught = if stmt.handlers.is_empty() {
+            quote!(Err(err))
+        } else {
+            let mut clauses = TokenStream::new();
+            for handler in &stmt.handlers {
+                clauses.extend(self.clause(handler)?);
+            }
+            // An exception that no clause matches propagates unchanged.
+            quote! {{
+                let err = errors::normalize(py, err);
+                errors::handling(py, &err, || {
+                    (|| -> PyResult<Flow<'py>> {
+                        #clauses
+                        Err(err.clone_ref(py))
+                    })()
+                    .map_err(|err| errors::normalize(py, err))
+                })
+            }}
+        };
+        let pending = quote! {
+            match #body {
+                Ok(Flow::Next) => #orelse,
+                Ok(flow) => Ok(flow),
+                Err(err) => #caught,
+            }
+        };
+        let flow = if stmt.finalbody.is_empty() {
+            quote!((#pending)?)
+        } else {
+            let finally = self.function(&stmt.finalbody)?;
+            // A `finally` block that ends with `return`, `break` or
+            // `continue` replaces how the statement ends, even by raising.
+            quote! {{
+                let pending: PyResult<Flow<'py>> = #pending;
+                let mut finally = #finally;
+                match pending {
+                    Ok(flow) => match finally()? {
+                        Flow::Next => flow,
+                        other => other,
+                    },
+                    Err(err) => {
+                        let err = errors::normalize(py, err);
+                        let ended = errors::handling(py, &err, || {
+                            finally().map_err(|err| errors::normalize(py, err))
+                        })?;
+                        match ended {
+                            Flow::Next => return Err(err),
+                            other => other,
+                        }
+                    }
+                }
+            }}
+        };
+        let dispatch = self.dispatch();
+        Ok(quote! {
+            match #flow {
+                Flow::Next => {}
+                #dispatch
+            }
+        })
+    }
+
+    /// The `except` clause `handler`, which returns how the clause ended
+    /// from the closure that handles the exception if it matches.
+    fn clause(&mut self, handler: &ExceptHandler) -> Result<TokenStream> {
+        let ExceptHandler::ExceptHandler(handler) = handler;
+        let matched = if let Some(class) = &handler.type_ {
+            let class = self.expr(class)?.into_object();
+            quote!(errors::matches(py, &err, &(#class))?)
+        } else {
+            quote!(true)
+        };
+        let body = self.closure(&handler.body)?;
+        // `except E as name` binds the exception and unbinds the name when
+        // the clause ends, however it ends.
+        let (bind, unbind) = match &handler.name {
+            Some(name) => {
+                let exc = Value::object(quote!(err.value(py).clone().into_any()));
+                let target = name.as_str();
+                let bind = self.bind(target, exc);
+                let local = local_ident(target);
+                (bind, quote!(#local = None;))
+            }
+            None => (TokenStream::new(), TokenStream::new()),
+        };
+        Ok(quote! {
+            if #matched {
+                #bind
+                let result = #body;
+                #unbind
+                return result;
+            }
+        })
+    }
+
+    /// `suite` in a closure that is called at once, as an expression of
+    /// type `PyResult<Flow>`.
+    fn closure(&mut self, suite: &[Stmt]) -> Result<TokenStream> {
+        let function = self.function(suite)?;
+        Ok(quote!((#function)()))
+    }
+
+    /// `suite` as a closure that returns how it ended.
+    fn function(&mut self, suite: &[Stmt]) -> Result<TokenStream> {
+        self.depth += 1;
+        let code = self.suite(suite);
+        self.depth -= 1;
+        let code = code?;
+        Ok(quote! {
+            || -> PyResult<Flow<'py>> {
+                #code
+                #[allow(unreachable_code)]
+                Ok(Flow::Next)
+            }
+        })
+    }
+
+    /// The match arms that carry out a `Flow` other than `Next` at the
+    /// current depth.
+    fn dispatch(&self) -> TokenStream {
+        let mut arms = TokenStream::new();
+        for label in self.labels.iter().filter(|label| label.depth == self.depth) {
+            let (exit, repeat, id) = (&label.exit, &label.repeat, label.id);
+            arms.extend(quote! {
+                Flow::Break(#id) => break #exit,
+                Flow::Continue(#id) => {
+                    eval::back_edge(py)?;
+                    continue #repeat;
+                }
+            });
+        }
+        if self.depth > 0 {
+            // A closure passes on what it cannot carry out itself.
+            quote! {
+                #arms
+                flow => return Ok(flow),
+            }
+        } else {
+            quote! {
+                Flow::Return(value) => return Ok(value),
+                #arms
+                Flow::Break(_) | Flow::Continue(_) => {
+                    unreachable!("every loop outside a closure has an arm")
+                }
+            }
+        }
+    }
+}
