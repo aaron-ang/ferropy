@@ -2062,9 +2062,10 @@ fn rebuilds_a_running_binary(python: &str) {
         ("later.py", "print('first')\n"),
     ];
     build(&dir, waits, python);
+    // `run` also builds. Keep the same interpreter path as the other
+    // builds sharing this target, or it needs a second prelinked object.
     let mut running = support::ferropy(&dir)
         .args(["run", "--python-version", python, "waits.py"])
-        .env("FERROPY_CACHE_DIR", support::cache())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
