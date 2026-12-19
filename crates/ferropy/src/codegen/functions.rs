@@ -35,7 +35,9 @@ fn call_free(stmt: &Stmt) -> bool {
         Stmt::FunctionDef(_) | Stmt::Pass(_) | Stmt::Import(_) | Stmt::ImportFrom(_) => true,
         Stmt::Expr(s) => s.value.is_string_literal_expr(),
         Stmt::Assign(s) => s.targets.iter().all(Expr::is_name_expr) && syntax::constant(&s.value),
-        Stmt::AnnAssign(s) => s.value.as_deref().is_none_or(syntax::constant),
+        Stmt::AnnAssign(s) => {
+            s.target.is_name_expr() && s.value.as_deref().is_none_or(syntax::constant)
+        }
         _ => false,
     }
 }
