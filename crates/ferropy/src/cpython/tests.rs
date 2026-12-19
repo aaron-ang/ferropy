@@ -93,6 +93,23 @@ const CONSTRUCTS: &str = indoc! {r#"
         raise
 
 
+    def handles(items: list[int]) -> int:
+        total = 0
+        for item in items:
+            try:
+                total += 10 // item
+                if item > 5:
+                    break
+            except (ZeroDivisionError, KeyError) as error:
+                print(error)
+                continue
+            else:
+                total += 1
+            finally:
+                total -= 1
+        return total
+
+
     def unpacks(items: list[str]) -> None:
         for index, item in enumerate(items):
             print(index, item)
@@ -114,6 +131,7 @@ fn emits_native_bodies() {
     __main__.twice: native
     __main__.keywords: native
     __main__.raises: native
+    __main__.handles: native
     __main__.unpacks: proven, a loop target other than a name
     __main__.untyped: unproven, ty cannot prove its types
     the top level of `__main__`: proven, a module's top level
@@ -130,8 +148,8 @@ fn places_units() {
         def handles() -> int:
             try:
                 return native(1)
-            finally:
-                pass
+            except* ValueError:
+                return 0
 
 
         def nested() -> int:
@@ -153,7 +171,7 @@ fn places_units() {
     let mixed = mixed(source, PythonVersion::PY312).unwrap();
     insta::assert_snapshot!(modes(&mixed), @"
     __main__.native: native
-    __main__.handles: proven, a `try` statement
+    __main__.handles: proven, an `except*` clause
     __main__.nested: proven, a nested function
     __main__.untyped: unproven, ty cannot prove its types
     __main__.calls_untyped: unproven, it calls `untyped`, which needs the interpreter

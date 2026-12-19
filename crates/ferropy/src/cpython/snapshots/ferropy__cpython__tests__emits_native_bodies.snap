@@ -3,7 +3,7 @@ source: crates/ferropy/src/cpython/tests.rs
 expression: mixed.code
 ---
 use ferropy_cpython::{
-    Float, Global, Int, entry::{self, Frame},
+    Float, Flow, Global, Int, entry::{self, Frame},
     errors, eval, object,
 };
 use pyo3::{
@@ -16,7 +16,7 @@ use pyo3::{
 fn main() -> std::process::ExitCode {
     ferropy_host::main(&FUNCTIONS)
 }
-static FUNCTIONS: [ferropy_host::Function; 14usize] = [
+static FUNCTIONS: [ferropy_host::Function; 16usize] = [
     ferropy_host::Function {
         file: "__main__.py",
         qualname: "arithmetic",
@@ -128,6 +128,22 @@ static FUNCTIONS: [ferropy_host::Function; 14usize] = [
         args: 1u32,
         reference: include_bytes!("references/6"),
         entry: m0::e_raises,
+    },
+    ferropy_host::Function {
+        file: "__main__.py",
+        qualname: "handles",
+        line: 59u32,
+        args: 1u32,
+        reference: include_bytes!("references/7"),
+        entry: m0::e_handles,
+    },
+    ferropy_host::Function {
+        file: "input.py",
+        qualname: "handles",
+        line: 59u32,
+        args: 1u32,
+        reference: include_bytes!("references/7"),
+        entry: m0::e_handles,
     },
 ];
 mod m0 {
@@ -136,6 +152,7 @@ mod m0 {
     static G_LIMIT: Global = Global::new("LIMIT");
     static G_RuntimeError: Global = Global::new("RuntimeError");
     static G_ValueError: Global = Global::new("ValueError");
+    static G_ZeroDivisionError: Global = Global::new("ZeroDivisionError");
     static G_len: Global = Global::new("len");
     static G_math: Global = Global::new("math");
     static G_print: Global = Global::new("print");
@@ -676,6 +693,173 @@ mod m0 {
             }
         }
         return Err(errors::reraise(py));
+        #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+    }
+    pub(super) unsafe extern "C" fn e_handles(
+        func: *mut ffi::PyObject,
+        args: *const *mut ffi::PyObject,
+        nargsf: usize,
+        kwnames: *mut ffi::PyObject,
+    ) -> *mut ffi::PyObject {
+        const SIGNATURE: entry::Signature = entry::Signature {
+            positional: 1usize,
+            posonly: 0usize,
+            names: &["items"],
+        };
+        unsafe { entry::call(func, args, nargsf, kwnames, &SIGNATURE, f_handles) }
+    }
+    fn f_handles<'py>(
+        py: Python<'py>,
+        frame: &Frame<'py>,
+        args: &[Bound<'py, PyAny>],
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let mut l_error: Option<Bound<'py, PyAny>> = None;
+        let mut l_item: Option<Bound<'py, PyAny>> = None;
+        let mut l_items: Option<Bound<'py, PyAny>> = Some(args[0usize].clone());
+        let mut l_total: Option<Int<'py>> = None;
+        {
+            let v1 = Int::Small(0i64);
+            l_total = Some(v1.clone());
+        }
+        'exit2: {
+            let mut iterator = (l_items
+                .clone()
+                .ok_or_else(|| errors::unbound_local(py, "items"))?)
+                .try_iter()?;
+            'repeat3: loop {
+                let item4 = match iterator.next() {
+                    Some(item) => item?,
+                    None => break 'repeat3,
+                };
+                l_item = Some(item4);
+                match {
+                    let pending: PyResult<Flow<'py>> = match (|| -> PyResult<Flow<'py>> {
+                        {
+                            let a7 = l_total
+                                .clone()
+                                .ok_or_else(|| errors::unbound_local(py, "total"))?;
+                            let b8 = {
+                                let a5 = Int::Small(10i64);
+                                let b6 = l_item
+                                    .clone()
+                                    .ok_or_else(|| errors::unbound_local(py, "item"))?;
+                                (a5).floor_div(py, &Int::Obj(b6))?
+                            };
+                            l_total = Some((a7).iadd(py, &b8)?);
+                        }
+                        if {
+                            let c9 = l_item
+                                .clone()
+                                .ok_or_else(|| errors::unbound_local(py, "item"))?;
+                            let c10 = Int::Small(5i64);
+                            (Int::Obj(c9)).gt(py, &c10)?
+                        } {
+                            return Ok(Flow::Break(3u32));
+                        }
+                        #[allow(unreachable_code)] Ok(Flow::Next)
+                    })() {
+                        Ok(Flow::Next) => {
+                            (|| -> PyResult<Flow<'py>> {
+                                {
+                                    let a11 = l_total
+                                        .clone()
+                                        .ok_or_else(|| errors::unbound_local(py, "total"))?;
+                                    let b12 = Int::Small(1i64);
+                                    l_total = Some((a11).iadd(py, &b12)?);
+                                }
+                                #[allow(unreachable_code)] Ok(Flow::Next)
+                            })()
+                        }
+                        Ok(flow) => Ok(flow),
+                        Err(err) => {
+                            let err = errors::normalize(py, err);
+                            errors::handling(
+                                py,
+                                &err,
+                                || {
+                                    (|| -> PyResult<Flow<'py>> {
+                                        if errors::matches(
+                                            py,
+                                            &err,
+                                            &({
+                                                let items: [Bound<'py, PyAny>; 2usize] = [
+                                                    G_ZeroDivisionError.load(&frame.globals, &frame.builtins)?,
+                                                    G_KeyError.load(&frame.globals, &frame.builtins)?,
+                                                ];
+                                                PyTuple::new(py, items)?.into_any()
+                                            }),
+                                        )? {
+                                            l_error = Some(err.value(py).clone().into_any());
+                                            let result = (|| -> PyResult<Flow<'py>> {
+                                                let _ = {
+                                                    let f = G_print.load(&frame.globals, &frame.builtins)?;
+                                                    let x13 = l_error
+                                                        .clone()
+                                                        .ok_or_else(|| errors::unbound_local(py, "error"))?;
+                                                    f.call1(PyTuple::new(py, [x13])?)?
+                                                };
+                                                return Ok(Flow::Continue(3u32));
+                                                #[allow(unreachable_code)] Ok(Flow::Next)
+                                            })();
+                                            l_error = None;
+                                            return result;
+                                        }
+                                        Err(err.clone_ref(py))
+                                    })()
+                                        .map_err(|err| errors::normalize(py, err))
+                                },
+                            )
+                        }
+                    };
+                    let mut finally = || -> PyResult<Flow<'py>> {
+                        {
+                            let a14 = l_total
+                                .clone()
+                                .ok_or_else(|| errors::unbound_local(py, "total"))?;
+                            let b15 = Int::Small(1i64);
+                            l_total = Some((a14).isub(py, &b15)?);
+                        }
+                        #[allow(unreachable_code)] Ok(Flow::Next)
+                    };
+                    match pending {
+                        Ok(flow) => {
+                            match finally()? {
+                                Flow::Next => flow,
+                                other => other,
+                            }
+                        }
+                        Err(err) => {
+                            let err = errors::normalize(py, err);
+                            let ended = errors::handling(
+                                py,
+                                &err,
+                                || { finally().map_err(|err| errors::normalize(py, err)) },
+                            )?;
+                            match ended {
+                                Flow::Next => return Err(err),
+                                other => other,
+                            }
+                        }
+                    }
+                } {
+                    Flow::Next => {}
+                    Flow::Return(value) => return Ok(value),
+                    Flow::Break(3u32) => break 'exit2,
+                    Flow::Continue(3u32) => {
+                        eval::back_edge(py)?;
+                        continue 'repeat3;
+                    }
+                    Flow::Break(_) | Flow::Continue(_) => {
+                        unreachable!("every loop outside a closure has an arm")
+                    }
+                }
+                eval::back_edge(py)?;
+            }
+        }
+        return Ok(
+            (l_total.clone().ok_or_else(|| errors::unbound_local(py, "total"))?)
+                .into_object(py),
+        );
         #[allow(unreachable_code)] Ok(py.None().into_bound(py))
     }
 }

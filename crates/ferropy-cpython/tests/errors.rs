@@ -224,3 +224,30 @@ fn matches_follows_check_exc_match() {
         }
     });
 }
+
+// A deferred error takes the exception handled when it is normalized as its
+// context, as one raised there does, and a raised one keeps its own.
+#[test]
+fn normalize_sets_the_context_where_it_runs() {
+    support::python(|py| {
+        let globals = objects(py);
+        let first = errors::raise(py, &py.get_type::<PyKeyError>());
+        let deferred = errors::handling(py, &first, || {
+            Ok(errors::normalize(py, PyValueError::new_err("deferred")))
+        })
+        .unwrap();
+        let expected = raised(
+            py,
+            &globals,
+            "try:\n    raise KeyError\nexcept KeyError:\n    raise ValueError('deferred')",
+        );
+        assert_eq!(describe(py, &deferred), describe(py, &expected));
+
+        let raised_outside = errors::raise(py, &py.get_type::<PyValueError>());
+        let value = raised_outside.value(py).clone();
+        let kept =
+            errors::handling(py, &first, || Ok(errors::normalize(py, raised_outside))).unwrap();
+        assert!(kept.value(py).is(&value));
+        assert!(value.getattr("__context__").unwrap().is_none());
+    });
+}
