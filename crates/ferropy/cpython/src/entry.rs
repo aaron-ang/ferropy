@@ -51,9 +51,10 @@ pub unsafe fn call(
         &[Bound<'py, PyAny>],
     ) -> PyResult<Bound<'py, PyAny>>,
 ) -> *mut ffi::PyObject {
-    guard(|| {
-        // SAFETY: the caller holds the GIL.
-        let py = unsafe { Python::assume_attached() };
+    // Attaching, where the GIL is held already, counts the attachment, so
+    // PyO3 drops each object the body releases at once rather than when
+    // the thread next attaches.
+    let attached = |py: Python<'_>| {
         // SAFETY: the caller passes a vectorcall's arguments.
         let given = unsafe { ffi::PyVectorcall_NARGS(nargsf) };
         let given = usize::try_from(given).unwrap_or(usize::MAX);
@@ -116,5 +117,8 @@ pub unsafe fn call(
                 ptr::null_mut()
             }
         }
-    })
+    };
+    // SAFETY: the caller holds the GIL, so the interpreter is initialized
+    // and the thread can attach.
+    guard(|| unsafe { Python::attach_unchecked(attached) })
 }

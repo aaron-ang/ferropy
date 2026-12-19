@@ -166,25 +166,23 @@ mod watcher {
         func: *mut ffi::PyObject,
         _: *mut ffi::PyObject,
     ) -> c_int {
-        guard(|| {
-            // SAFETY: CPython calls watchers with the GIL held, and passes a
-            // live function.
-            let (py, func) = unsafe {
-                let py = Python::assume_attached();
-                (py, Bound::from_borrowed_ptr(py, func))
-            };
-            let restores = match event {
-                capi::FUNCTION_CREATE => false,
-                capi::FUNCTION_MODIFY_CODE
-                | capi::FUNCTION_MODIFY_DEFAULTS
-                | capi::FUNCTION_MODIFY_KWDEFAULTS => true,
-                _ => return 0,
-            };
-            // An exception may be pending, and must stay as it was. The raw
-            // call keeps it untouched, where `PyErr::take` would resume a
-            // pending `PanicException`.
-            // SAFETY: the GIL is held.
-            let pending = unsafe { ffi::PyErr_GetRaisedException() };
+        let restores = match event {
+            capi::FUNCTION_CREATE => false,
+            capi::FUNCTION_MODIFY_CODE
+            | capi::FUNCTION_MODIFY_DEFAULTS
+            | capi::FUNCTION_MODIFY_KWDEFAULTS => true,
+            _ => return 0,
+        };
+        // An exception may be pending, and must stay as it was, even while
+        // attaching frees objects whose release PyO3 deferred. The raw call
+        // keeps it untouched, where `PyErr::take` would resume a pending
+        // `PanicException`.
+        // SAFETY: CPython calls watchers with the GIL held.
+        let pending = unsafe { ffi::PyErr_GetRaisedException() };
+        // Attaching counts the attachment, as in a native entry.
+        let attached = |py: Python<'_>| {
+            // SAFETY: CPython passes a live function.
+            let func = unsafe { Bound::from_borrowed_ptr(py, func) };
             let result = if restores {
                 restore(&func);
                 Ok(())
@@ -211,7 +209,10 @@ mod watcher {
                     0
                 }
             }
-        })
+        };
+        // SAFETY: CPython calls watchers on an initialized interpreter, with
+        // the GIL held, where a thread can attach.
+        guard(|| unsafe { Python::attach_unchecked(attached) })
     }
 
     pub(super) fn create(func: &Bound<'_, PyAny>) -> PyResult<()> {
