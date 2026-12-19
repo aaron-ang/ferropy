@@ -69,12 +69,9 @@ fn fatal(message: &str) -> ExitCode {
     ExitCode::from(1)
 }
 
-fn ensure_program_path(py: Python<'_>) -> PyResult<()> {
+fn ensure_program_path(py: Python<'_>, program: &str) -> PyResult<()> {
     let sys = py.import("sys")?;
     if sys.getattr("flags")?.getattr("safe_path")?.is_truthy()? {
-        let program = py
-            .import("os.path")?
-            .call_method1("join", (sys.getattr("prefix")?, "program"))?;
         sys.getattr("path")?.call_method1("insert", (0, program))?;
     }
     Ok(())
@@ -107,7 +104,8 @@ unsafe fn initialize(exe: &str, dir: &str, args: &[CString], worker: bool) {
         config.parse_argv = c_int::from(worker);
         config.user_site_directory = 0;
         let config_ptr = &raw mut config;
-        let main = format!("{dir}{MAIN_SEPARATOR}program{MAIN_SEPARATOR}__main__.py");
+        let program = format!("{dir}{MAIN_SEPARATOR}program");
+        let main = format!("{program}{MAIN_SEPARATOR}__main__.py");
         // CPython puts the directory of the first argument first on
         // `sys.path`, so the script stands in for the binary until it starts.
         let script = (!worker).then_some(main.as_str());
@@ -172,7 +170,7 @@ unsafe fn initialize(exe: &str, dir: &str, args: &[CString], worker: bool) {
             // Under PYTHONSAFEPATH, Py_RunMain skips the script directory.
             // Only add the bundled modules, never the working directory.
             let py = Python::assume_attached();
-            if let Err(error) = ensure_program_path(py) {
+            if let Err(error) = ensure_program_path(py, &program) {
                 error.print(py);
                 process::exit(1);
             }
