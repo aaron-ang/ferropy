@@ -17,8 +17,13 @@ use anyhow::{Context, Result};
 /// needed. The lock lasts until the returned file is dropped.
 pub(super) fn acquire(dir: &Path, name: &str) -> Result<File> {
     let file = open(dir, name)?;
-    file.lock()
-        .with_context(|| format!("cannot lock the build directory {}", dir.display()))?;
+    let locked = file.lock();
+    locked.with_context(|| {
+        format!(
+            "cannot lock the build directory {}; the file system may not support locks",
+            dir.display()
+        )
+    })?;
     Ok(file)
 }
 
