@@ -331,8 +331,8 @@ fn imports_like_cpython(python: &str) {
 
 // Under `PYTHONSAFEPATH`, the binary puts only its bundled `program/`
 // directory first on `sys.path`, never the working directory, so a module
-// planted there stays hidden, and a spawned worker still imports a bundled
-// module. `python probe.py` cannot import `helper` under the variable, so
+// planted there stays hidden, and a worker under each start method still
+// imports a bundled module. `python probe.py` cannot import `helper` under the variable, so
 // there is no CPython run to compare with.
 fn keeps_the_working_directory_off_a_safe_path(python: &str) {
     let dir = support::test_dir();
@@ -353,7 +353,7 @@ fn keeps_the_working_directory_off_a_safe_path(python: &str) {
                         sys.path[0] == os.path.join(sys.prefix, 'program'),
                         importlib.util.find_spec('planted') is None,
                     )
-                    context = multiprocessing.get_context('spawn')
+                    context = multiprocessing.get_context(sys.argv[1])
                     with ProcessPoolExecutor(1, mp_context=context) as pool:
                         print(*pool.submit(bundled).result())
             "},
@@ -362,13 +362,18 @@ fn keeps_the_working_directory_off_a_safe_path(python: &str) {
     ];
     let binary = build(&dir, probe, python);
     fs::write(dir.join("planted.py"), "").unwrap();
-    let output = run(native(&binary).current_dir(&dir).env("PYTHONSAFEPATH", "1"));
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
-        "True True True\nhelper True\n",
-        "{python}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    for method in START_METHODS {
+        let output = run(native(&binary)
+            .arg(method)
+            .current_dir(&dir)
+            .env("PYTHONSAFEPATH", "1"));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+            "True True True\nhelper True\n",
+            "{python} {method}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 // Settings the interpreter reads from the environment. With `PYTHONINSPECT`
