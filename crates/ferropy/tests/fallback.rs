@@ -846,17 +846,24 @@ fn archives_the_standard_library_reproducibly(python: &str) {
     );
 }
 
-// Linux permits non-UTF-8 filenames. APFS requires valid UTF-8.
+// Linux permits non-UTF-8 filenames. APFS requires valid UTF-8. A spawn
+// worker starts from the binary and inherits the cache path.
 #[cfg(target_os = "linux")]
 fn runs_with_non_utf8_paths(python: &str) {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _};
 
     let dir = support::test_dir();
     let source = indoc! {"
-        import os, sys
+        import multiprocessing, os, sys
 
-        for path in (sys.argv[0], sys.executable, sys._base_executable, __file__):
-            print(os.path.isfile(path))
+        def probe():
+            return [os.path.isfile(path) for path in (sys.executable, sys._base_executable, __file__)]
+
+        if __name__ == '__main__':
+            for path in (sys.argv[0], sys.executable, sys._base_executable, __file__):
+                print(os.path.isfile(path))
+            with multiprocessing.get_context('spawn').Pool(1) as pool:
+                print(pool.apply(probe))
     "};
     let binary = build(&dir, [("paths.py", source)], python);
     let cache = dir.join(OsStr::from_bytes(b"cache-\xff"));
