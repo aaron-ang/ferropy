@@ -2,7 +2,7 @@
 
 mod type_checking;
 
-use std::{collections::HashSet, ptr};
+use std::{collections::HashSet, mem, ptr};
 
 use ruff_db::{parsed::ParsedModuleRef, source};
 use ruff_python_ast::{
@@ -106,6 +106,7 @@ fn validate_module(program: &Program, module: usize) -> Report {
         report,
         typed: true,
         depth: 0,
+        class_body: false,
         functions: HashSet::new(),
         imported: imported(model, parsed),
         tainted: HashSet::new(),
@@ -124,11 +125,15 @@ struct Validator<'a, 'db> {
     source: &'a str,
     environment: ProgramEnvironment<'db>,
     report: Report,
-    // Whether to check types. Code inside an unsupported class or lambda
-    // only gets syntax checks, because its names have no usable types.
+    // Whether to check types. Code inside a lambda, a `raise` or an
+    // exception handler's classes only gets syntax checks, because its names
+    // have no usable types.
     typed: bool,
     // Function nesting depth.
     depth: usize,
+    // Whether the code is in a class body, outside any function, where
+    // every `def` defines a method.
+    class_body: bool,
     // Names of the module's functions, to find redefinitions.
     functions: HashSet<&'a str>,
     // Names the module's imports bind, which its functions must not reuse.
@@ -477,7 +482,7 @@ impl<'a> Validator<'a, '_> {
         self.tainted.insert(name.range());
     }
 
-    // Check code whose names have no usable types, such as a class body,
+    // Check code whose names have no usable types, such as a lambda body,
     // for syntax only.
     fn untyped(&mut self, visit: impl FnOnce(&mut Self)) {
         let typed = self.typed;
@@ -487,13 +492,6 @@ impl<'a> Validator<'a, '_> {
     }
 
     fn function(&mut self, stmt: &'a Stmt, def: &'a StmtFunctionDef, top_level: bool) {
-        // A method's signature waits for classes, so only its body is checked.
-        if !self.typed {
-            self.depth += 1;
-            visitor::walk_body(self, &def.body);
-            self.depth -= 1;
-            return;
-        }
         if let Some(unsupported) = syntax::statement(stmt) {
             self.unsupported(def.name.range(), &unsupported);
         }
@@ -511,6 +509,48 @@ impl<'a> Validator<'a, '_> {
             let construct = format!("function `{}` with the name of an import", def.name);
             self.unsupported(def.name.range(), &Unsupported::new(construct, false));
         }
+        self.signature(def, None);
+        self.body(stmt);
+    }
+
+    // Check a function's parameters and body, one level deeper.
+    fn body(&mut self, stmt: &'a Stmt) {
+        let class_body = mem::replace(&mut self.class_body, false);
+        self.depth += 1;
+        visitor::walk_stmt(self, stmt);
+        self.depth -= 1;
+        self.class_body = class_body;
+    }
+
+    // Check a function defined in a class body. The class report covers how
+    // the class binds it and its decorators.
+    fn method(&mut self, stmt: &'a Stmt, def: &'a StmtFunctionDef) {
+        if let Some(unsupported) = syntax::method(def) {
+            self.unsupported(def.name.range(), &unsupported);
+        }
+        // Python passes the instance or the class as the first parameter of
+        // any method but a static one, and ty infers its type. Every `def` in
+        // a class body is such a method, even a helper the body calls.
+        let bound = !def
+            .decorator_list
+            .iter()
+            .any(|decorator| analysis::builtin(self.model, &decorator.expression, "staticmethod"));
+        let implicit = def
+            .parameters
+            .posonlyargs
+            .iter()
+            .chain(&def.parameters.args)
+            .next()
+            .filter(|_| bound);
+        self.signature(def, implicit.map(|param| param.parameter.name.range()));
+        self.body(stmt);
+    }
+
+    // Check a function's annotations and defaults. The parameter at
+    // `implicit`, a method's instance or class, needs no annotation. Its
+    // type is the class's, which the class report covers, so reading it
+    // repeats that report.
+    fn signature(&mut self, def: &'a StmtFunctionDef, implicit: Option<TextRange>) {
         if def.returns.is_none() {
             self.report.add(
                 self.model.file(),
@@ -521,7 +561,9 @@ impl<'a> Validator<'a, '_> {
         }
         for param in def.parameters.iter_non_variadic_params() {
             let annotation = param.parameter.annotation.as_deref();
-            if annotation.is_none() {
+            if implicit == Some(param.parameter.name.range()) && annotation.is_none() {
+                self.tainted.insert(param.parameter.name.range());
+            } else if annotation.is_none() {
                 self.report.add(
                     self.model.file(),
                     param.parameter.name.range(),
@@ -548,9 +590,6 @@ impl<'a> Validator<'a, '_> {
         {
             self.tainted.insert(param.name.range());
         }
-        self.depth += 1;
-        visitor::walk_stmt(self, stmt);
-        self.depth -= 1;
     }
 }
 
@@ -610,6 +649,10 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
         for stmt in body {
             match stmt {
                 Stmt::FunctionDef(def) if !analysis::unreachable(self.model, stmt.range()) => {
+                    if self.class_body {
+                        self.method(stmt, def);
+                        continue;
+                    }
                     // The emitter declares the module's own functions only.
                     let top_level = ptr::eq(body, self.parsed.suite().as_slice());
                     self.function(stmt, def, top_level);
@@ -698,12 +741,14 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                     }
                 }
             }
-            // A class and the exceptions it raises have no types to check
-            // until classes are supported.
             // The class report covers its decorators, bases and keywords.
             Stmt::ClassDef(class) => {
-                self.untyped(|validator| validator.visit_body(&class.body));
+                let class_body = mem::replace(&mut self.class_body, true);
+                self.visit_body(&class.body);
+                self.class_body = class_body;
             }
+            // The exceptions a `raise` names have no types to check until
+            // classes are supported.
             Stmt::Raise(_) => {
                 self.untyped(|validator| visitor::walk_stmt(validator, stmt));
             }
