@@ -75,6 +75,7 @@ pyo3 = {{ version = \"=0.30.1\", default-features = false }}
 [build-dependencies]
 object = {{ version = \"0.41\", default-features = false, features = [\"read_core\", \"elf\", \"macho\", \"std\"] }}
 serde_json = \"1\"
+tempfile = \"3\"
 
 [lints.rust]
 warnings = \"allow\"

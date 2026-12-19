@@ -8,8 +8,10 @@
 //! its first run, so the program compiles no Rust. A program with functions
 //! that run natively instead builds its own crate, which links the host
 //! library and `CPython` and builds in the host's target directory, so it
-//! reuses the host's compiled dependencies but links again. Its archive goes
-//! in a section too, and the build runs the distribution's interpreter to
+//! reuses the host's compiled dependencies. For static builds the host's
+//! build script prelinks the interpreter and extensions, so each new program
+//! links machine code without optimizing the same LLVM bitcode again.
+//! Its archive goes in a section too. The distribution's interpreter runs to
 //! compile the code that the binary compares each new function's code with.
 //! Where `CPython` cannot link statically, libpython and the C runtime go
 //! beside the binary, and extension modules go in the archive.
@@ -217,6 +219,9 @@ fn host(
     let mut variables = vec![
         ("PYO3_CONFIG_FILE", config.as_os_str()),
         ("FERROPY_PYTHON_DIST", python.dir.as_os_str()),
+        // Both builds run the same script with different OUT_DIRs. This
+        // directory belongs to one distribution and stays locked across both.
+        ("FERROPY_PRELINK_DIR", host_target.as_os_str()),
     ];
     // PyO3 links a shared CPython without its import library, which the
     // build lacks, only through raw-dylib.

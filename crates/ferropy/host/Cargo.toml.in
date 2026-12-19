@@ -21,6 +21,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 [build-dependencies]
 object = { version = "0.41", default-features = false, features = ["read_core", "elf", "macho", "std"] }
 serde_json = "1"
+tempfile = "3"
 
 # `ferropy_cpython::guard` catches a panic in Rust that CPython calls and
 # ends the process through `Py_FatalError`, which needs unwinding.
