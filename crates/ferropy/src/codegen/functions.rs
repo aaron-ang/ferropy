@@ -10,7 +10,7 @@ use ty_python_semantic::{HasType, types::Type};
 use super::{
     Crate, Emitter, Signature,
     expr::{self, Typed},
-    finals, library,
+    library,
 };
 use crate::analysis::{self, flow};
 use crate::rust_type::RustType;
@@ -27,6 +27,19 @@ pub(super) fn boundary(ty: RustType) -> RustType {
     }
 }
 
+// Report whether running a top-level statement cannot call any function.
+// An imported module cannot reach this one, for the reasons `finals::inert`
+// gives. A subscript target can call a function even with a literal value.
+fn call_free(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::FunctionDef(_) | Stmt::Pass(_) | Stmt::Import(_) | Stmt::ImportFrom(_) => true,
+        Stmt::Expr(s) => s.value.is_string_literal_expr(),
+        Stmt::Assign(s) => s.targets.iter().all(Expr::is_name_expr) && syntax::constant(&s.value),
+        Stmt::AnnAssign(s) => s.value.as_deref().is_none_or(syntax::constant),
+        _ => false,
+    }
+}
+
 impl Emitter<'_, '_> {
     // Declare a module's functions. In a rejected program, a function that
     // cannot declare is skipped and its unit falls back, as do statements
@@ -34,7 +47,7 @@ impl Emitter<'_, '_> {
     pub(super) fn declare_all(&mut self, suite: &[&Stmt]) -> Result<()> {
         let mut last_effect = TextSize::default();
         for stmt in suite {
-            if !finals::inert(stmt) {
+            if !call_free(stmt) {
                 last_effect = stmt.end();
             }
             if let Stmt::FunctionDef(def) = stmt
