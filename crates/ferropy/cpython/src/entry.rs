@@ -4,7 +4,10 @@ use std::ptr;
 
 use pyo3::{
     Borrowed, Bound, PyAny, PyResult, Python, ffi,
-    types::{PyDict, PyTuple, PyTupleMethods},
+    types::{
+        PyAnyMethods as _, PyDict, PyDictMethods as _, PyString, PyStringMethods as _, PyTuple,
+        PyTupleMethods,
+    },
 };
 
 use crate::{functions, guard};
@@ -19,21 +22,38 @@ pub struct Frame<'py> {
     pub builtins: Bound<'py, PyDict>,
 }
 
-/// Run `body` for a vectorcall of `func` with `params` positional
-/// parameters, and return its result as the vectorcall does: a new
-/// reference, or null with the exception set.
+/// The parameters of a function whose body runs natively, as its code
+/// lists them.
+pub struct Signature {
+    /// How many parameters take positional arguments: `co_argcount`.
+    pub positional: usize,
+    /// How many of those take only positional arguments:
+    /// `co_posonlyargcount`.
+    pub posonly: usize,
+    /// Every parameter's name, the positional ones first, then the
+    /// keyword-only ones.
+    pub names: &'static [&'static str],
+}
+
+/// Run `body` for a vectorcall of `func`, whose parameters `signature`
+/// lists, and return its result as the vectorcall does: a new reference, or
+/// null with the exception set.
 ///
-/// A call with exactly the positional arguments the parameters take, after
-/// filling missing ones from `__defaults__`, runs `body`. Any other call,
-/// such as one with keyword arguments or too many arguments, runs the
-/// function's source, which binds the arguments or raises `CPython`'s own
-/// `TypeError`. So does a call of a function whose globals or builtins are
-/// not exact dicts. The call counts as a recursive call of C code, so
-/// runaway native recursion raises `RecursionError` instead of overflowing
-/// the stack. That check is `CPython`'s C recursion limit before 3.14 and
-/// its stack check after, not `sys.getrecursionlimit()`, so the depth at
-/// which native recursion raises differs from Python's. A panic in `body`
-/// stops the process, as [`guard`] describes.
+/// The arguments bind as `CPython` binds them: positional arguments in
+/// order, keyword arguments by name, then each missing parameter from
+/// `__defaults__` or `__kwdefaults__`. `body` gets them in the order of
+/// `signature`'s names. A call that does not bind, such as one with too
+/// many arguments, an unknown keyword or a missing argument, runs the
+/// function's source instead, which raises `CPython`'s own `TypeError`. So
+/// does a call of a function whose globals or builtins are not exact dicts.
+/// So does a call that would look up a default in a `__kwdefaults__` with a
+/// key that is not exactly a `str`, whose `__eq__` the lookup may run.
+/// The call counts as a recursive call of C code, so runaway native
+/// recursion raises `RecursionError` instead of overflowing the stack. That
+/// check is `CPython`'s C recursion limit before 3.14 and its stack check
+/// after, not `sys.getrecursionlimit()`, so the depth at which native
+/// recursion raises differs from Python's. A panic in `body` stops the
+/// process, as [`guard`] describes.
 ///
 /// # Safety
 ///
@@ -44,7 +64,7 @@ pub unsafe fn call(
     args: *const *mut ffi::PyObject,
     nargsf: usize,
     kwnames: *mut ffi::PyObject,
-    params: usize,
+    signature: &Signature,
     body: impl for<'py> FnOnce(
         Python<'py>,
         &Frame<'py>,
@@ -55,52 +75,40 @@ pub unsafe fn call(
     // PyO3 drops each object the body releases at once rather than when
     // the thread next attaches.
     let attached = |py: Python<'_>| {
-        // SAFETY: the caller passes a vectorcall's arguments.
-        let given = unsafe { ffi::PyVectorcall_NARGS(nargsf) };
-        let given = usize::try_from(given).unwrap_or(usize::MAX);
-        // SAFETY: `kwnames` is null or a tuple, as in any vectorcall.
-        let keywords = !kwnames.is_null() && unsafe { ffi::PyTuple_GET_SIZE(kwnames) } != 0;
-        // SAFETY: `func` is a live function.
-        let function = unsafe { &*func.cast::<ffi::PyFunctionObject>() };
-        let missing = params.saturating_sub(given);
-        // SAFETY: the function owns its defaults, a tuple or null.
-        let defaults = unsafe { Bound::from_borrowed_ptr_or_opt(py, function.func_defaults) };
-        let defaults = defaults.and_then(|defaults| defaults.cast_into::<PyTuple>().ok());
-        let available = defaults.as_ref().map_or(0, PyTupleMethods::len);
+        // `func` is a live function. Binding may run Python code that
+        // changes its fields, so they are read through the pointer.
+        let function = func.cast::<ffi::PyFunctionObject>();
+        // SAFETY: a function's globals and builtins never change.
+        let (globals, builtins) = unsafe { ((*function).func_globals, (*function).func_builtins) };
         // `LOAD_GLOBAL` reads exact dicts directly and anything else, such
         // as a dict subclass with `__missing__` or a non-dict `__builtins__`,
         // through the mapping protocol, which the source runs.
         // SAFETY: the function owns its globals and builtins.
         let exact = unsafe {
-            ffi::PyDict_CheckExact(function.func_globals) != 0
-                && ffi::PyDict_CheckExact(function.func_builtins) != 0
+            ffi::PyDict_CheckExact(globals) != 0 && ffi::PyDict_CheckExact(builtins) != 0
         };
-        if keywords || given > params || missing > available || !exact {
+        let arguments = if exact {
+            // SAFETY: the caller passes a vectorcall's arguments.
+            match unsafe { bind(py, function, args, nargsf, kwnames, signature) } {
+                Ok(arguments) => arguments,
+                Err(err) => {
+                    err.restore(py);
+                    return ptr::null_mut();
+                }
+            }
+        } else {
+            None
+        };
+        let Some(arguments) = arguments else {
             // SAFETY: as the caller promises.
             return unsafe { functions::call_source(func, args, nargsf, kwnames) };
-        }
-        let mut arguments = Vec::with_capacity(params);
-        for index in 0..given {
-            // SAFETY: a vectorcall passes `given` live arguments.
-            let arg = unsafe { Borrowed::from_ptr(py, *args.add(index)) };
-            arguments.push(arg.to_owned());
-        }
-        if let Some(defaults) = &defaults {
-            for index in available - missing..available {
-                arguments.push(
-                    defaults
-                        .get_item(index)
-                        .unwrap_or_else(|_| py.None().into_bound(py)),
-                );
-            }
-        }
+        };
         // SAFETY: the function owns its globals and builtins, which are
         // exact dicts, as checked above.
         let frame = unsafe {
             Frame {
-                globals: Bound::from_borrowed_ptr(py, function.func_globals).cast_into_unchecked(),
-                builtins: Bound::from_borrowed_ptr(py, function.func_builtins)
-                    .cast_into_unchecked(),
+                globals: Bound::from_borrowed_ptr(py, globals).cast_into_unchecked(),
+                builtins: Bound::from_borrowed_ptr(py, builtins).cast_into_unchecked(),
             }
         };
         // SAFETY: the GIL is held; the message is NUL-terminated.
@@ -121,4 +129,108 @@ pub unsafe fn call(
     // SAFETY: the caller holds the GIL, so the interpreter is initialized
     // and the thread can attach.
     guard(|| unsafe { Python::attach_unchecked(attached) })
+}
+
+// Bind a vectorcall's arguments to `signature`'s parameters, as
+// `initialize_locals` in `ceval.c` does, or return `Ok(None)` where it would
+// raise a `TypeError` about the arguments, which the source raises.
+// Binding runs no Python code: keywords compare as strings, and so do the
+// keys of `__kwdefaults__`, or the call does not bind.
+unsafe fn bind<'py>(
+    py: Python<'py>,
+    function: *mut ffi::PyFunctionObject,
+    args: *const *mut ffi::PyObject,
+    nargsf: usize,
+    kwnames: *mut ffi::PyObject,
+    signature: &Signature,
+) -> PyResult<Option<Vec<Bound<'py, PyAny>>>> {
+    // SAFETY: the caller passes a vectorcall's arguments.
+    let Ok(given) = usize::try_from(unsafe { ffi::PyVectorcall_NARGS(nargsf) }) else {
+        return Ok(None);
+    };
+    if given > signature.positional {
+        return Ok(None);
+    }
+    let mut slots: Vec<Option<Bound<'py, PyAny>>> = vec![None; signature.names.len()];
+    for (index, slot) in slots.iter_mut().enumerate().take(given) {
+        // SAFETY: a vectorcall passes `given` live positional arguments.
+        *slot = Some(unsafe { Borrowed::from_ptr(py, *args.add(index)) }.to_owned());
+    }
+    if !kwnames.is_null() {
+        // SAFETY: `kwnames` is a tuple of the keywords' names, whose values
+        // follow the positional arguments.
+        let kwnames = unsafe { Borrowed::from_ptr(py, kwnames).cast_unchecked::<PyTuple>() };
+        for (offset, name) in kwnames.iter().enumerate() {
+            // CPython compares other names with `__eq__`, which may run code.
+            let Ok(name) = name.cast_exact::<PyString>() else {
+                return Ok(None);
+            };
+            let Ok(name) = name.to_str() else {
+                return Ok(None);
+            };
+            // Positional-only parameters take no keywords.
+            let Some(position) = signature.names[signature.posonly..]
+                .iter()
+                .position(|param| *param == name)
+            else {
+                return Ok(None);
+            };
+            let slot = &mut slots[signature.posonly + position];
+            if slot.is_some() {
+                return Ok(None);
+            }
+            // SAFETY: as above.
+            *slot = Some(unsafe { Borrowed::from_ptr(py, *args.add(given + offset)) }.to_owned());
+        }
+    }
+    // SAFETY: the function owns its defaults, a tuple or null.
+    let defaults = unsafe { Bound::from_borrowed_ptr_or_opt(py, (*function).func_defaults) }
+        .and_then(|defaults| defaults.cast_into::<PyTuple>().ok());
+    // The defaults belong to the last positional parameters.
+    let available = defaults.as_ref().map_or(0, PyTupleMethods::len);
+    let mut scanned: Option<Bound<'py, PyDict>> = None;
+    let mut arguments = Vec::with_capacity(slots.len());
+    for (index, slot) in slots.into_iter().enumerate() {
+        let value = match slot {
+            Some(value) => Some(value),
+            None if index < signature.positional => defaults.as_ref().and_then(|defaults| {
+                let default = (index + available).checked_sub(signature.positional)?;
+                defaults.get_item(default).ok()
+            }),
+            // `CPython` reads `__kwdefaults__` again for each parameter,
+            // since the `__eq__` of a key may replace it. Each dict read
+            // is scanned once.
+            None => {
+                // SAFETY: the function owns its keyword defaults, a dict or
+                // null.
+                let Some(kwdefaults) =
+                    unsafe { Bound::from_borrowed_ptr_or_opt(py, (*function).func_kwdefaults) }
+                        .and_then(|kwdefaults| kwdefaults.cast_into::<PyDict>().ok())
+                else {
+                    return Ok(None);
+                };
+                if !scanned
+                    .as_ref()
+                    .is_some_and(|scanned| scanned.is(&kwdefaults))
+                {
+                    // A lookup compares a key that is not a string with
+                    // its `__eq__`, which the source runs.
+                    if !kwdefaults.is_empty()
+                        && kwdefaults
+                            .iter()
+                            .any(|(key, _)| !key.is_exact_instance_of::<PyString>())
+                    {
+                        return Ok(None);
+                    }
+                    scanned = Some(kwdefaults.clone());
+                }
+                kwdefaults.get_item(signature.names[index])?
+            }
+        };
+        let Some(value) = value else {
+            return Ok(None);
+        };
+        arguments.push(value);
+    }
+    Ok(Some(arguments))
 }
