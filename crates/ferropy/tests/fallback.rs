@@ -331,26 +331,41 @@ fn imports_like_cpython(python: &str) {
 
 // Under `PYTHONSAFEPATH`, the binary puts only its bundled `program/`
 // directory first on `sys.path`, never the working directory, so a module
-// planted there stays hidden.
+// planted there stays hidden, and a spawned worker still imports a bundled
+// module. `python probe.py` cannot import `helper` under the variable, so
+// there is no CPython run to compare with.
 fn keeps_the_working_directory_off_a_safe_path(python: &str) {
     let dir = support::test_dir();
-    let probe: &[(&str, &str)] = &[(
-        "probe.py",
-        indoc! {"
-            import importlib.util, os, sys
-            print(
-                sys.path[0] == os.path.dirname(__file__),
-                sys.path[0] == os.path.join(sys.prefix, 'program'),
-                importlib.util.find_spec('planted') is None,
-            )
-        "},
-    )];
+    let probe: &[(&str, &str)] = &[
+        (
+            "probe.py",
+            indoc! {"
+                import importlib.util, multiprocessing, os, sys
+                from concurrent.futures import ProcessPoolExecutor
+
+                def bundled():
+                    import helper
+                    return helper.NAME, importlib.util.find_spec('planted') is None
+
+                if __name__ == '__main__':
+                    print(
+                        sys.path[0] == os.path.dirname(__file__),
+                        sys.path[0] == os.path.join(sys.prefix, 'program'),
+                        importlib.util.find_spec('planted') is None,
+                    )
+                    context = multiprocessing.get_context('spawn')
+                    with ProcessPoolExecutor(1, mp_context=context) as pool:
+                        print(*pool.submit(bundled).result())
+            "},
+        ),
+        ("helper.py", "NAME = 'helper'\n"),
+    ];
     let binary = build(&dir, probe, python);
     fs::write(dir.join("planted.py"), "").unwrap();
     let output = run(native(&binary).current_dir(&dir).env("PYTHONSAFEPATH", "1"));
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
-        "True True True\n",
+        "True True True\nhelper True\n",
         "{python}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
