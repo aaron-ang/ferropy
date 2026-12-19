@@ -273,16 +273,7 @@ fn llvm(python: &Python, metadata: &Value) -> Result<()> {
 // again only if the library changes.
 fn built_llvm(python: &Python, library: &Path) -> Result<Option<u64>> {
     let library = python.dir.join(library);
-    let identity = || {
-        let metadata = fs::metadata(&library).ok()?;
-        let modified = metadata
-            .modified()
-            .ok()?
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .ok()?
-            .as_nanos();
-        Some((metadata.len(), u64::try_from(modified).ok()?))
-    };
+    let identity = || identity(&library);
     python.cached(
         "libpython-llvm",
         "json",
@@ -304,6 +295,18 @@ fn built_llvm(python: &Python, library: &Path) -> Result<Option<u64>> {
             Ok(serde_json::to_vec(&(len, modified, built))?)
         },
     )
+}
+
+// The size and modification time of the file at `path`, in signed
+// nanoseconds from the Unix epoch so that an earlier time still counts.
+fn identity(path: &Path) -> Option<(u64, i128)> {
+    let metadata = fs::metadata(path).ok()?;
+    let modified = metadata.modified().ok()?;
+    let nanos = match modified.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(after) => i128::try_from(after.as_nanos()).ok()?,
+        Err(before) => -i128::try_from(before.duration().as_nanos()).ok()?,
+    };
+    Some((metadata.len(), nanos))
 }
 
 // The static libpython, if the build has one. PYTHON.json's `build_info`
