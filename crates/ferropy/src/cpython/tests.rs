@@ -227,7 +227,8 @@ fn places_methods() {
     __main__.Hidden.__init__: proven, a private name in a method
     __main__.Hidden.reveal: proven, a private name in a method
     __main__.Child.__init__: proven, `super()` or `__class__` in a method
-    __main__.Tools.double: proven, a decorated function
+    __main__.Tools.double: native
+    __main__.Tools.make: native
     __main__.main: native
     __main__.finish: native
     the top level of `__main__`: proven, a module's top level
@@ -259,6 +260,54 @@ fn places_methods_of_generic_classes() {
     insta::assert_snapshot!(modes(&mixed), @"
     __main__.Box.kind: proven, a method of a generic class
     __main__.Plain.kind: native
+    __main__.untyped: unproven, ty cannot prove its types
+    the top level of `__main__`: proven, a module's top level
+    ");
+}
+
+// A method may be a builtin `staticmethod` or `classmethod`, whose
+// descriptor calls the function as it is. Other decorators run from
+// source.
+#[test]
+fn places_static_and_class_methods() {
+    let source = indoc! {"
+        import functools
+
+
+        class Tools:
+            @staticmethod
+            def static(x: int) -> int:
+                return x
+
+            @classmethod
+            def build(cls) -> object:
+                return cls()
+
+            @functools.cache
+            def cached(self) -> int:
+                return 1
+
+            @staticmethod
+            @functools.cache
+            def stacked(x: int) -> int:
+                return x
+
+
+        @staticmethod
+        def outside(x: int) -> int:
+            return x
+
+
+        def untyped(x):
+            return x
+    "};
+    let mixed = mixed(source, PythonVersion::PY314).unwrap();
+    insta::assert_snapshot!(modes(&mixed), @"
+    __main__.Tools.static: native
+    __main__.Tools.build: native
+    __main__.Tools.cached: proven, a decorated function
+    __main__.Tools.stacked: proven, a decorated function
+    __main__.outside: proven, a decorated function
     __main__.untyped: unproven, ty cannot prove its types
     the top level of `__main__`: proven, a module's top level
     ");
