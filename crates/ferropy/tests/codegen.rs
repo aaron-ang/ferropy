@@ -1495,6 +1495,34 @@ fn rejects_call_before_definition() {
         def later() -> int:
             return 0
     "}), @"input.py:5:12: error[possibly-unbound] calling `later` where its `def` may not have run is not supported");
+    // ty rejects a call at the top level before the def.
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        print(g())
+
+
+        def g() -> int:
+            return 99
+    "}), @"
+    input.py:1:7: error[unresolved-reference] Name `g` used when not defined
+    input.py:1:7: error[dynamic-type] `g()` has type Unknown
+    ");
+    // An effect between `h` and `g` can run `f` and so `h` before `g`
+    // exists, though no effect separates `f` from `h`.
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def f() -> int:
+            return h()
+
+
+        def h() -> int:
+            return g()
+
+
+        print(f())
+
+
+        def g() -> int:
+            return 1
+    "}), @"input.py:6:12: error[possibly-unbound] calling `g` where its `def` may not have run is not supported");
     // A def runs its decorators and defaults, which can call `f` before `g`
     // exists.
     insta::assert_snapshot!(differential::rejected(indoc! {"
@@ -1535,6 +1563,26 @@ fn rejects_call_before_definition() {
     input.py:2:12: error[possibly-unbound] calling `g` where its `def` may not have run is not supported
     input.py:5:16: error[unsupported-syntax] default other than a literal constant is not supported yet
     ");
+}
+
+#[test]
+fn forward_call_across_a_constant() {
+    assert_translation!(indoc! {"
+        def main() -> None:
+            print(helper())
+
+
+        LIMIT = 3
+        SCALE: float = -1.5
+
+
+        def helper() -> int:
+            return LIMIT
+
+
+        main()
+        print(SCALE)
+    "});
 }
 
 #[test]
