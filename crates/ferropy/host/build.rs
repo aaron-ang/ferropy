@@ -11,6 +11,8 @@
 //! Without `FERROPY_PYTHON_DIST`, the host only type-checks, as in ferropy's
 //! own workspace.
 
+mod prelink;
+
 use std::{
     collections::HashSet,
     env,
@@ -28,6 +30,7 @@ const SKIPPED: &[&str] = &["_tkinter"];
 
 fn main() {
     println!("cargo::rerun-if-env-changed=FERROPY_PYTHON_DIST");
+    println!("cargo::rerun-if-env-changed=FERROPY_PRELINK_DIR");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let Some(dist) = env::var_os("FERROPY_PYTHON_DIST").map(PathBuf::from) else {
         fs::write(out.join("inittab.rs"), inittab(&[])).unwrap();
@@ -219,13 +222,23 @@ impl Link {
                 exports.display()
             );
         }
-        for object in &self.objects {
+        let prelinked = prelink::object(&gcc_ld, &self.objects, libpython, elf);
+        if let Some(object) = &prelinked {
             println!("cargo::rustc-link-arg={}", object.display());
+        } else {
+            for object in &self.objects {
+                println!("cargo::rustc-link-arg={}", object.display());
+            }
         }
         if elf {
             println!("cargo::rustc-link-arg=-Wl,--start-group");
         }
-        println!("cargo::rustc-link-arg={}", libpython.display());
+        // Mach-O's saved LTO output omits native archive members such as
+        // the 3.15 assembly trampoline. Search the archive after the object
+        // so the linker extracts only members still needed.
+        if !elf || prelinked.is_none() {
+            println!("cargo::rustc-link-arg={}", libpython.display());
+        }
         for archive in &self.archives {
             println!("cargo::rustc-link-arg={}", archive.display());
         }
