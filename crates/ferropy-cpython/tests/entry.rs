@@ -9,11 +9,11 @@ use std::thread;
 
 use indoc::indoc;
 use pyo3::{
-    Bound, PyAny, PyResult, Python,
-    exceptions::PyRecursionError,
+    Bound, PyAny, PyErr, PyResult, Python,
+    exceptions::{PyRecursionError, PyValueError},
     ffi,
     sync::PyOnceLock,
-    types::{PyAnyMethods as _, PyDict, PyDictMethods as _, PyTuple},
+    types::{PyAnyMethods as _, PyBool, PyDict, PyDictMethods as _, PyTuple, PyType},
 };
 
 use ferropy_cpython::{
@@ -54,9 +54,35 @@ unsafe extern "C" fn recurse(
     }
 }
 
+// The body drops an error and returns whether its exception is gone.
+unsafe extern "C" fn drops(
+    func: *mut ffi::PyObject,
+    args: *const *mut ffi::PyObject,
+    nargsf: usize,
+    kwnames: *mut ffi::PyObject,
+) -> *mut ffi::PyObject {
+    unsafe {
+        entry::call(func, args, nargsf, kwnames, 2, |py, _, _| {
+            // Instances of a subclass, unlike those of `ValueError`, take
+            // weak references.
+            let problem = py.get_type::<PyType>().call1((
+                "Problem",
+                (py.get_type::<PyValueError>(),),
+                PyDict::new(py),
+            ))?;
+            let exception = problem.call0()?;
+            let weak = py.import("weakref")?.call_method1("ref", (&exception,))?;
+            drop(PyErr::from_value(exception));
+            Ok(PyBool::new(py, weak.call0()?.is_none())
+                .to_owned()
+                .into_any())
+        })
+    }
+}
+
 const F: &str = "def f(x, y=2):\n    return [x, y]\n";
 
-static FUNCTIONS: PyOnceLock<[Function; 2]> = PyOnceLock::new();
+static FUNCTIONS: PyOnceLock<[Function; 3]> = PyOnceLock::new();
 
 // Define `f` from the file of one of `FUNCTIONS`, or return `None` where
 // calls from Python cannot reach native bodies.
@@ -83,6 +109,14 @@ fn function<'py>(
                 args: 2,
                 reference,
                 entry: recurse,
+            },
+            Function {
+                filename: "drops.py",
+                qualname: "f",
+                line: 1,
+                args: 2,
+                reference,
+                entry: drops,
             },
         ]
     });
@@ -149,6 +183,37 @@ fn native_recursion_raises_recursion_error() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+// Python calls native bodies through C, where PyO3 has not attached the
+// thread. A body still frees what it drops at once, as Python would,
+// rather than when PyO3 next attaches.
+#[test]
+fn bodies_free_what_they_drop() {
+    support::python(|py| {
+        let globals = PyDict::new(py);
+        let Some(f) = function(py, &globals, "drops.py").unwrap() else {
+            return;
+        };
+        let f = f.as_ptr() as usize;
+        let freed = py.detach(|| {
+            // SAFETY: the thread holds the GIL between `PyGILState_Ensure`
+            // and `PyGILState_Release`, and `globals` keeps `f` alive.
+            unsafe {
+                let state = ffi::PyGILState_Ensure();
+                let result = ffi::PyObject_CallOneArg(f as *mut ffi::PyObject, ffi::Py_None());
+                let freed = (!result.is_null()).then(|| result == ffi::Py_True());
+                if result.is_null() {
+                    ffi::PyErr_Print();
+                } else {
+                    ffi::Py_DECREF(result);
+                }
+                ffi::PyGILState_Release(state);
+                freed
+            }
+        });
+        assert_eq!(freed, Some(true));
+    });
 }
 
 // A native loop that waits for another thread gives up the GIL when that
