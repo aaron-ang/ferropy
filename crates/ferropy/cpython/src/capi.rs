@@ -45,7 +45,8 @@ macro_rules! libpython {
 // The DLLs must match the list in `build.rs`.
 libpython! {
     "python311", "python311_d", "python312", "python312_d", "python313", "python313_d",
-    "python314", "python314_d", "python315", "python315_d";
+    "python314", "python314_d", "python314t", "python314t_d", "python315", "python315_d",
+    "python315t", "python315t_d";
     unsafe extern "C" {
         pub(crate) fn PyDict_AddWatcher(callback: DictCallback) -> c_int;
         pub(crate) fn PyDict_Watch(watcher: c_int, dict: *mut ffi::PyObject) -> c_int;
