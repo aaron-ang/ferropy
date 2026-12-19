@@ -223,6 +223,10 @@ def surrogate() -> str:
     return "a\ud800b"
 
 
+def surrogate_pair() -> str:
+    return "\ud83d\ude00"
+
+
 def reads() -> int:
     return len("ab")
 
@@ -262,7 +266,7 @@ print(shapes(3), keywords([3, 1, 2]), spec(3.14159, 8), big_decimal())
 print(signed_zero(0.0), signed_zero(-0.0), signed_zero(float("nan")), signed_zero(5.5))
 print(order([1]))
 print(repr(less(MyInt(1), 2)), repr(equal(MyFloat(1.0), 1.0)), repr(chain(MyInt(1), 0, 5)))
-print(repr(ratio(MyInt(6), 2)), ascii(surrogate()))
+print(repr(ratio(MyInt(6), 2)), ascii(surrogate()), ascii(surrogate_pair()))
 # Edited source at the same place as a native body runs as edited.
 edited: dict[str, object] = {}
 code = fib.__code__
