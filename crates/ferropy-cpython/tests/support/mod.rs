@@ -32,8 +32,25 @@ pub fn python<R>(test: impl for<'py> FnOnce(Python<'py>) -> R) -> R {
 }
 
 /// The code that the module `source` compiles the definition of `qualname`
-/// to, as the build writes it with `marshal`.
+/// to, as the build writes it with `marshal`. A method's code is in its
+/// class body's code.
 pub fn reference(py: Python<'_>, source: &str, qualname: &str) -> &'static [u8] {
+    fn find<'py>(code: &Bound<'py, PyAny>, qualname: &str) -> Option<Bound<'py, PyAny>> {
+        let constants = code.getattr("co_consts").ok()?;
+        constants
+            .try_iter()
+            .unwrap()
+            .map(Result::unwrap)
+            .find_map(|constant| {
+                let name = constant.getattr("co_qualname").ok()?;
+                if name.eq(qualname).unwrap() {
+                    Some(constant)
+                } else {
+                    find(&constant, qualname)
+                }
+            })
+    }
+
     let module = py
         .import("builtins")
         .unwrap()
@@ -41,18 +58,7 @@ pub fn reference(py: Python<'_>, source: &str, qualname: &str) -> &'static [u8] 
         .unwrap()
         .call1((source, "reference.py", "exec", 0, true, 0))
         .unwrap();
-    let code = module
-        .getattr("co_consts")
-        .unwrap()
-        .try_iter()
-        .unwrap()
-        .map(Result::unwrap)
-        .find(|constant| {
-            constant
-                .getattr("co_qualname")
-                .is_ok_and(|name| name.eq(qualname).unwrap())
-        })
-        .unwrap();
+    let code = find(&module, qualname).unwrap();
     let bytes: Vec<u8> = py
         .import("marshal")
         .unwrap()

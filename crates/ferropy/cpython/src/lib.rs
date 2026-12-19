@@ -14,6 +14,7 @@
 mod boxing;
 #[cfg(Py_3_12)]
 mod capi;
+pub mod classes;
 mod define;
 pub mod entry;
 pub mod errors;
