@@ -276,8 +276,18 @@ per_release!(free_threaded:
 per_release!(runs_stable_abi_extension_modules);
 #[cfg(target_os = "linux")]
 per_release!(free_threaded: runs_with_non_utf8_paths);
+// CPython 3.12 and 3.13 key their cache of extension modules on each
+// file's path as strict UTF-8, so they cannot import one from a path that
+// holds an unpaired surrogate, such as the `_socket` that `multiprocessing`
+// needs on Windows. Linux builds compile `_socket` in.
 #[cfg(windows)]
-per_release!(free_threaded: runs_with_unpaired_surrogate_paths);
+per_release!([
+    "3.11" python_3_11,
+    "3.14" python_3_14,
+    "3.15" python_3_15,
+    "3.14t" python_3_14t,
+    "3.15t" python_3_15t,
+]: runs_with_unpaired_surrogate_paths);
 per_release!(["3.14" python_3_14]:
     ignores_files_beside_the_binary,
     reports_only_why_a_build_falls_back,
