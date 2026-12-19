@@ -249,6 +249,7 @@ per_release!(free_threaded:
     runs_like_cpython,
     imports_like_cpython,
     keeps_the_working_directory_off_a_safe_path,
+    follows_interpreter_settings,
     imports_an_entry_by_any_name,
     exports_the_c_api,
     exits_like_cpython,
@@ -353,6 +354,40 @@ fn keeps_the_working_directory_off_a_safe_path(python: &str) {
         "{python}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+// Settings the interpreter reads from the environment. With `PYTHONINSPECT`
+// it enters its prompt after the script, and the closed stdin ends it.
+fn follows_interpreter_settings(python: &str) {
+    let dir = support::test_dir();
+    let probe: &[(&str, &str)] = &[(
+        "settings.py",
+        indoc! {"
+            import sys
+            print(sys.flags.dont_write_bytecode, sys.dont_write_bytecode)
+            print(sys.flags.utf8_mode, sys.getfilesystemencoding(), sys.stdout.encoding)
+            print(sys.flags.inspect)
+        "},
+    )];
+    let binary = build(&dir, probe, python);
+    for env in [
+        None,
+        Some(("PYTHONDONTWRITEBYTECODE", "1")),
+        Some(("PYTHONUTF8", "1")),
+        Some(("PYTHONINSPECT", "1")),
+    ] {
+        let mut native = native(&binary);
+        let mut expected = support::cpython(python);
+        expected.current_dir(&dir).arg("settings.py");
+        for command in [&mut native, &mut expected] {
+            command.envs(env);
+        }
+        assert_same(
+            &format!("{python} {env:?}"),
+            &run(&mut native),
+            &run(&mut expected),
+        );
+    }
 }
 
 // A call into the C API through `ctypes.pythonapi`, which looks the function
