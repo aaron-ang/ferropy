@@ -77,7 +77,23 @@ impl Emitter<'_, '_> {
                 quote!({ eval::back_edge(py)?; continue #repeat; })
             }
             Stmt::Try(_) => return Err(Self::block(stmt.range(), "a `try` statement")),
-            Stmt::Raise(_) => return Err(Self::block(stmt.range(), "a `raise` statement")),
+            Stmt::Raise(raise) => match (&raise.exc, &raise.cause) {
+                (None, _) => quote!(return Err(errors::reraise(py));),
+                (Some(exc), None) => {
+                    let exc = self.expr(exc)?.into_object();
+                    quote!(return Err(errors::raise(py, &(#exc)));)
+                }
+                // Python evaluates the exception before the cause.
+                (Some(exc), Some(cause)) => {
+                    let exc = self.expr(exc)?.into_object();
+                    let cause = self.expr(cause)?.into_object();
+                    quote!({
+                        let exc = #exc;
+                        let cause = #cause;
+                        return Err(errors::raise_from(py, &exc, &cause));
+                    })
+                }
+            },
             Stmt::With(_) => return Err(Self::block(stmt.range(), "a `with` statement")),
             Stmt::Match(_) => return Err(Self::block(stmt.range(), "a `match` statement")),
             Stmt::Delete(_) => return Err(Self::block(stmt.range(), "a `del` statement")),

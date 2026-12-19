@@ -85,6 +85,14 @@ const CONSTRUCTS: &str = indoc! {r#"
         return a + b + c + d + e
 
 
+    def raises(kind: int) -> None:
+        if kind == 0:
+            raise ValueError("value")
+        if kind == 1:
+            raise RuntimeError("chained") from KeyError("cause")
+        raise
+
+
     def unpacks(items: list[str]) -> None:
         for index, item in enumerate(items):
             print(index, item)
@@ -105,6 +113,7 @@ fn emits_native_bodies() {
     __main__.twice: native
     __main__.twice: native
     __main__.keywords: native
+    __main__.raises: native
     __main__.unpacks: proven, a loop target other than a name
     __main__.untyped: unproven, ty cannot prove its types
     the top level of `__main__`: proven, a module's top level

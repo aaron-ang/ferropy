@@ -183,6 +183,29 @@ def options(a: int, /, b: int, c: int = 3, *, d: int, e: str = "e") -> str:
     return f"{a} {b} {c} {d} {e}"
 
 
+def fail(kind: int) -> int:
+    if kind == 0:
+        raise ValueError("value")
+    if kind == 1:
+        raise KeyError
+    if kind == 2:
+        raise RuntimeError("chained") from KeyError("cause")
+    if kind == 3:
+        raise TypeError("detached") from None
+    if kind == 4:
+        raise LookupError("class cause") from IndexError
+    if kind == 5:
+        raise
+    return kind
+
+
+def describe(error: BaseException) -> str:
+    return (
+        f"{type(error).__name__} {error} {error.__cause__!r} {error.__context__!r} "
+        f"{error.__suppress_context__}"
+    )
+
+
 def spec(x: float, w: int) -> str:
     return f"{x:{w}.2f}|{x!s:>{w}}|{'s'!r:^{w + 2}}"
 
@@ -329,6 +352,20 @@ for call in [lambda: any_options(1, 2), lambda: any_options(1, 2, d=4)]:
         print(call())
     except TypeError as error:
         print(error)
+# Exceptions that native code raises, inside and outside a handler.
+for kind in range(7):
+    try:
+        print(fail(kind))
+    except Exception as error:
+        print(describe(error))
+try:
+    raise OSError("outer")
+except OSError:
+    for kind in range(6):
+        try:
+            fail(kind)
+        except Exception as error:
+            print(describe(error))
 del COUNT
 try:
     greet("gone")
