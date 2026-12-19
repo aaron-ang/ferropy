@@ -1,8 +1,8 @@
 # Functions that run natively in a mixed binary, called from a top level
 # that runs from source. Each line of output compares with CPython. Nothing
-# calls `untyped`, which only makes the program fall back, and the top level
-# has no errors, which would keep every function that reads its globals
-# from running natively.
+# calls `untyped`, which only makes the program fall back. ty rejects the
+# top level's `LABEL`, yet the functions that read its globals still run
+# natively and read the values it binds at run time.
 from collections.abc import Callable
 from typing import cast
 
@@ -10,6 +10,7 @@ import helper
 
 GREETING = "hello"
 COUNT = 3
+LABEL: int = "count"  # ty rejects the assignment
 
 
 class Box:
@@ -68,6 +69,10 @@ def unbound(flag: bool) -> int:
     if flag:
         result = 1
     return result
+
+
+def label() -> str:
+    return f"{LABEL}:{COUNT}"
 
 
 def greet(name: str, punctuation: str = "!") -> str:
@@ -158,7 +163,7 @@ print(huge().bit_length())
 print(helper.scale(4), helper.scale(2**62), helper.tag("x"))
 COUNT = 42
 GREETING = "bye"
-print(greet("again"))
+print(greet("again"), label())
 any_greet = cast(Callable[..., object], greet)
 calls: list[Callable[[], object]] = [
     lambda: divide(1, 0),
