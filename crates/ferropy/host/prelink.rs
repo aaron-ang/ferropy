@@ -4,7 +4,7 @@
 use std::{
     env, fs,
     hash::{DefaultHasher, Hash, Hasher},
-    io,
+    io::{self, Read as _},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -100,6 +100,22 @@ fn cache_key(version: &[u8], objects: &[PathBuf], library: &Path) -> u64 {
         metadata.modified().unwrap().hash(&mut key);
     }
     key.finish()
+}
+
+/// Mach-O's saved LTO object contains only bitcode inputs. Keep standalone
+/// native objects on the final link line as well.
+pub(super) fn is_macho(path: &Path) -> bool {
+    let mut header = [0; 16];
+    fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut header))
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    matches!(
+        object::FileKind::parse(&header[..]),
+        Ok(object::FileKind::MachO32
+            | object::FileKind::MachO64
+            | object::FileKind::MachOFat32
+            | object::FileKind::MachOFat64)
+    )
 }
 
 // ld64.lld lacks ELF's relocatable link. Preserve every external definition
