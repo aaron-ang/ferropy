@@ -1495,6 +1495,46 @@ fn rejects_call_before_definition() {
         def later() -> int:
             return 0
     "}), @"input.py:5:12: error[possibly-unbound] calling `later` where its `def` may not have run is not supported");
+    // A def runs its decorators and defaults, which can call `f` before `g`
+    // exists.
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def f() -> int:
+            return g()
+
+
+        def deco(fn):
+            print(f())
+            return fn
+
+
+        @deco
+        def h() -> None:
+            pass
+
+
+        def g() -> int:
+            return 1
+    "}), @"
+    input.py:2:12: error[possibly-unbound] calling `g` where its `def` may not have run is not supported
+    input.py:5:5: error[missing-annotation] unannotated return for `deco`
+    input.py:5:10: error[missing-annotation] unannotated parameter `fn`
+    input.py:11:5: error[unsupported-syntax] decorator is not supported yet
+    ");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def f() -> int:
+            return g()
+
+
+        def h(x: int = f()) -> None:
+            pass
+
+
+        def g() -> int:
+            return 1
+    "}), @"
+    input.py:2:12: error[possibly-unbound] calling `g` where its `def` may not have run is not supported
+    input.py:5:16: error[unsupported-syntax] default other than a literal constant is not supported yet
+    ");
 }
 
 #[test]
