@@ -1352,12 +1352,27 @@ fn includes_named_modules(python: &str) {
 // Check the actual interpreter's standard library, including a source
 // module without a typeshed stub, an extension, a builtin, a submodule,
 // the alias for the platform's path module and the module only this
-// platform has. Imports the program guards may name modules of other
-// platforms, as `subprocess` does with `_winapi`, while an include names a
-// module the binary must import, so one of another platform fails the build
-// as `import` fails in CPython.
+// platform has. Imports that the program or an included installed module
+// guards may name modules of other platforms, as `subprocess` imports
+// `_winapi` only on Windows, while an include names a module the binary
+// must import, so one of another platform fails the build as its import
+// fails in CPython.
 fn checks_standard_library_includes(python: &str) {
     let dir = support::test_dir();
+    let site = venv(&dir, python);
+    let guarded = indoc! {"
+        try:
+            import msvcrt
+        except ImportError:
+            msvcrt = None
+        try:
+            import _overlapped
+        except ImportError:
+            _overlapped = None
+
+        VALUE = (msvcrt is None, _overlapped is None)
+    "};
+    fs::write(site.join("guarded.py"), guarded).unwrap();
     let (platform, other) = if cfg!(windows) {
         ("nt", "posix")
     } else {
@@ -1379,6 +1394,7 @@ fn checks_standard_library_includes(python: &str) {
         except ImportError:
             {other} = None
 
+        print(importlib.import_module('guarded').VALUE)
         print(winreg is None, _winapi is None, {other} is None)
         for name in ['_strptime', '_elementtree', 'sys', 'json.decoder', 'os.path', '{platform}']:
             print(importlib.import_module(name).__name__)
@@ -1396,10 +1412,15 @@ fn checks_standard_library_includes(python: &str) {
         "os.path",
         "--include",
         platform,
+        "--include",
+        "guarded",
     ];
     let app = [("app.py", program.as_str())];
     let binary = try_build(&dir, app, python, &args).unwrap_or_else(|error| panic!("{error}"));
-    let expected = cpython(python, &dir, "app.py", &[]);
+    let expected = run(support::cpython(python)
+        .current_dir(&dir)
+        .env("PYTHONPATH", &site)
+        .arg("app.py"));
     assert_same(python, &run(&mut native(&binary)), &expected);
 
     let rejection = |name| try_build(&dir, app, python, &["--include", name]).unwrap_err();
@@ -1442,27 +1463,11 @@ fn rejects_unknown_includes(python: &str) {
         def f(x):
             return x
     "};
-    for (name, message) in [
-        (
-            "nosuch",
-            "`--include nosuch` without such a module in the program, its Python environment \
-             or the standard library is not supported",
-        ),
-        (
-            "nosuch.module",
-            "`--include nosuch.module` without such a module in the program, its Python \
-             environment or the standard library is not supported",
-        ),
-        (
-            "tkinter",
-            "`--include tkinter` in a program that runs in the embedded interpreter is not \
-             supported",
-        ),
-    ] {
-        let error =
-            try_build(&dir, [("app.py", program)], python, &["--include", name]).unwrap_err();
-        assert!(error.contains(message), "{error}");
-    }
+    let rejection =
+        |name| try_build(&dir, [("app.py", program)], python, &["--include", name]).unwrap_err();
+    insta::assert_snapshot!(rejection("nosuch"), @"error[unresolved-import]: `--include nosuch` without such a module in the program, its Python environment or the standard library is not supported");
+    insta::assert_snapshot!(rejection("nosuch.module"), @"error[unresolved-import]: `--include nosuch.module` without such a module in the program, its Python environment or the standard library is not supported");
+    insta::assert_snapshot!(rejection("tkinter"), @"error[unsupported-syntax]: `--include tkinter` in a program that runs in the embedded interpreter is not supported");
 }
 
 // A virtual environment for `installed` in `dir/name`, its site-packages,
