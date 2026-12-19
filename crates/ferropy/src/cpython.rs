@@ -148,7 +148,7 @@ pub(crate) fn emit(
     let modules = rust_modules(modules, globals);
     let count = functions.len();
     let code = quote! {
-        use ferropy_cpython::{Float, Global, Int, entry::{self, Frame}, errors, object};
+        use ferropy_cpython::{Float, Global, Int, entry::{self, Frame}, errors, eval, object};
         use pyo3::{
             Bound, PyAny, PyResult, Python, ffi, intern,
             types::{
