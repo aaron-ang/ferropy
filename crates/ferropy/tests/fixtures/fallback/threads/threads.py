@@ -5,6 +5,17 @@ lock = threading.Lock()
 items = []
 counts = {}
 
+def square(x: int) -> int:
+    return x * x
+
+
+def wait(ticks: list[int]) -> bool:
+    spins = 0
+    while not ticks:
+        spins += 1
+    return spins >= 0
+
+
 def work(n):
     for i in range(1000):
         with lock:
@@ -18,5 +29,12 @@ for thread in threads:
     thread.join()
 print(len(items), sum(items), sorted(counts.items()))
 with ThreadPoolExecutor(4) as executor:
-    print(list(executor.map(lambda x: x * x, range(10))))
+    print(list(executor.map(square, range(10))))
+ticks: list[int] = []
+go = threading.Event()
+ticker = threading.Thread(target=lambda: (go.wait(), ticks.append(1)))
+ticker.start()
+go.set()
+print(wait(ticks))
+ticker.join()
 print(threading.active_count(), threading.current_thread().name)

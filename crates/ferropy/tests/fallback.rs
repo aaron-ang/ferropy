@@ -32,6 +32,10 @@ const START_METHODS: &[&str] = if cfg!(target_os = "linux") {
     &["spawn"]
 };
 
+// Build the functions that ty proves as native code, as `--fallback` does
+// by default.
+const NATIVE: &[&str] = &["--backend", "auto"];
+
 // Settings that CPython passes on to workers as interpreter flags: `-OO`,
 // `-P`, `-W` and `-X dev`.
 const FLAGS: &[(&str, &str)] = &[
@@ -166,9 +170,9 @@ fn build(dir: &Path, program: impl Into<Program>, python: &str) -> PathBuf {
 
 // Build `program` in `dir` with the options `args` and return the binary,
 // or the build's stderr if it fails. The build finds the Python environment
-// of `dir`, not of the test run. The whole program runs from source: a
-// mixed binary links CPython again for each program, and the `mixed`
-// module covers those.
+// of `dir`, not of the test run. Unless `args` choose a backend, the whole
+// program runs from source: a mixed binary links CPython again for each
+// program, and the `mixed` module covers most of those.
 fn try_build(
     dir: &Path,
     program: impl Into<Program>,
@@ -183,12 +187,15 @@ fn try_build(
         .args([
             "build",
             "--fallback",
-            "--backend",
-            "source",
             "--python-version",
             python,
             program.entry(),
         ])
+        .args(if args.contains(&"--backend") {
+            &[][..]
+        } else {
+            &["--backend", "source"]
+        })
         .args(args)
         .output()
         .unwrap();
@@ -197,7 +204,7 @@ fn try_build(
         return Err(error);
     }
     assert!(
-        error.contains("runs in the embedded CPython interpreter"),
+        error.contains("in the embedded CPython interpreter"),
         "{error}"
     );
     let stem = Path::new(program.entry())
@@ -275,6 +282,11 @@ per_release!(free_threaded:
     unpacks_once,
     archives_the_standard_library_reproducibly,
     builds_one_program_concurrently,
+);
+// Free-threaded builds run no native code.
+per_release!(
+    threads_natively_like_cpython,
+    processes_natively_like_cpython
 );
 // Free-threaded CPython cannot run modules built for the stable ABI.
 per_release!(runs_stable_abi_extension_modules);
@@ -497,11 +509,23 @@ fn raises_like_cpython(python: &str) {
     assert_same(python, &native, &cpython(python, &dir, raises[0].0, &[]));
 }
 
-// Threads that share a list and a dict under a lock, and a thread pool.
+// Threads that share a list and a dict under a lock, a thread pool, and a
+// loop that waits for another thread.
 fn threads_like_cpython(python: &str) {
+    threads(python, &[]);
+}
+
+// The same with the typed functions native, where the waiting loop must
+// give up the GIL for the other thread to run.
+fn threads_natively_like_cpython(python: &str) {
+    threads(python, NATIVE);
+}
+
+fn threads(python: &str, args: &[&str]) {
     let dir = support::test_dir();
     let program = Program::fixture("fallback/threads", "threads.py");
-    let native = run(&mut native(&build(&dir, &program, python)));
+    let binary = try_build(&dir, &program, python, args).unwrap_or_else(|error| panic!("{error}"));
+    let native = run(&mut native(&binary));
     assert_same(
         python,
         &native,
@@ -515,9 +539,18 @@ fn threads_like_cpython(python: &str) {
 // whether it imported site. The last line shows that the program and its
 // workers leave out user site-packages.
 fn processes_like_cpython(python: &str) {
+    processes(python, &[]);
+}
+
+// The same with the typed function that workers run native.
+fn processes_natively_like_cpython(python: &str) {
+    processes(python, NATIVE);
+}
+
+fn processes(python: &str, args: &[&str]) {
     let dir = support::test_dir();
     let program = Program::fixture("fallback/processes", "processes.py");
-    let binary = build(&dir, &program, python);
+    let binary = try_build(&dir, &program, python, args).unwrap_or_else(|error| panic!("{error}"));
     for env in [&[], FLAGS] {
         for method in START_METHODS {
             let mut native = run(native(&binary).arg(method).envs(env.iter().copied()));
