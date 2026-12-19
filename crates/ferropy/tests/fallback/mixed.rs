@@ -52,7 +52,7 @@ fn runs_like_cpython(python: &str) {
     let expected = if python == "3.11" {
         "so it runs in the embedded CPython interpreter"
     } else {
-        "so 8 of its 25 units run from source in the embedded CPython interpreter"
+        "so 9 of its 41 units run from source in the embedded CPython interpreter"
     };
     assert!(warning.contains(expected), "{warning}");
     let native = support::run_within(&mut Command::new(&binary), DEADLINE)
@@ -70,6 +70,16 @@ fn runs_like_cpython(python: &str) {
         "{python}: {}",
         String::from_utf8_lossy(&native.stderr)
     );
+    // The uncaught error comes from `divide`, whose native body adds no
+    // frame to the traceback: only the source's frame names it.
+    let frame = ", in divide";
+    let native = String::from_utf8_lossy(&native.stderr);
+    assert_eq!(
+        native.contains(frame),
+        python == "3.11",
+        "{python}: {native}"
+    );
+    assert!(String::from_utf8_lossy(&cpython.stderr).contains(frame));
 }
 
 // Native code does not run on the free-threaded build yet.
