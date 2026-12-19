@@ -336,10 +336,11 @@ impl Emitter<'_, '_> {
                 return Value::new(quote!((#a).#method(py, &#b)?), Repr::Int);
             }
             // `int / int` makes a float in place too, since `int` has no
-            // `__itruediv__`.
+            // `__itruediv__`, though a subclass may.
             if op == Div {
+                let method = pick(("true_div", "itrue_div"));
                 let (a, b) = (left.into_repr(Repr::Int), right.into_repr(Repr::Int));
-                return Value::new(quote!((#a).true_div(py, &#b)?), Repr::Float);
+                return Value::new(quote!((#a).#method(py, &#b)?), Repr::Float);
             }
         }
         let numeric = |shape: Shape| matches!(shape, Shape::Int | Shape::Float);
