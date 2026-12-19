@@ -44,6 +44,7 @@ use ruff_db::system::{SystemPath, SystemPathBuf};
 use crate::{
     Release,
     codegen::{self, Crate},
+    cpython::Mixed,
     diagnostics::{OutputFormat, Rejection},
 };
 
@@ -335,18 +336,17 @@ fn fall_back(program: &Program, options: &Options) -> Result<(PathBuf, Vec<PathB
         .map_or_default(|python| format!(" --python-version {python}"));
     let input = program.input.as_str();
     let argument = shlex::try_quote(input).unwrap_or(input.into());
-    let how = match &sources.native {
-        None => "it runs in the embedded CPython interpreter".to_owned(),
-        Some(mixed) => {
-            let (source, total) = mixed.run_from_source();
-            format!(
-                "{source} of its {total} units run from source in the embedded CPython \
-                 interpreter"
-            )
-        }
+    let units = sources
+        .native
+        .as_ref()
+        .map_or((sources.units, sources.units), Mixed::run_from_source);
+    let how = match units {
+        (source, total) if source == total => format!("all {total} of its {total} units"),
+        (source, total) => format!("{source} of its {total} units"),
     };
     eprintln!(
-        "warning: the strict gate rejected {input}, so {how}; run \
+        "warning: the strict gate rejected {input}, so {how} run from source in the embedded \
+         CPython interpreter; run \
          `ferropy check{release} {argument}` for the reasons. Pass `--strict` to fail instead"
     );
     Ok((executable, libraries, lock))
