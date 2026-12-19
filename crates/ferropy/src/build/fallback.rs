@@ -177,18 +177,11 @@ fn record(crate_dir: &Path, target: &Path, executable: &Path) -> Result<()> {
 }
 
 fn stamp(crate_dir: &Path, executable: &Path) -> Option<String> {
-    let metadata = fs::metadata(executable).ok()?;
-    let modified = metadata
-        .modified()
-        .ok()?
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .ok()?
-        .as_nanos();
+    let (len, modified) = identity(executable)?;
     Some(format!(
-        "{}\n{}\n{modified}\n{}\n",
+        "{}\n{}\n{modified}\n{len}\n",
         crate_dir.display(),
         executable.display(),
-        metadata.len()
     ))
 }
 
