@@ -74,7 +74,7 @@ impl Emitter<'_, '_> {
                     .last()
                     .expect("ty rejects `continue` outside a loop");
                 // `continue` jumps back, where `CPython` checks for signals.
-                quote!({ py.check_signals()?; continue #repeat; })
+                quote!({ eval::back_edge(py)?; continue #repeat; })
             }
             Stmt::Try(_) => return Err(Self::block(stmt.range(), "a `try` statement")),
             Stmt::Raise(_) => return Err(Self::block(stmt.range(), "a `raise` statement")),
@@ -227,7 +227,7 @@ impl Emitter<'_, '_> {
                         break #repeat;
                     }
                     #body
-                    py.check_signals()?;
+                    eval::back_edge(py)?;
                 }
                 #orelse
             }
@@ -263,7 +263,7 @@ impl Emitter<'_, '_> {
                     };
                     #store
                     #body
-                    py.check_signals()?;
+                    eval::back_edge(py)?;
                 }
                 #orelse
             }

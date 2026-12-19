@@ -17,6 +17,7 @@ mod capi;
 mod define;
 pub mod entry;
 pub mod errors;
+pub mod eval;
 pub mod finder;
 mod float;
 pub mod functions;

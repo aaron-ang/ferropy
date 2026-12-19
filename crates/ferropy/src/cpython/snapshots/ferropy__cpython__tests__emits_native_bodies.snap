@@ -4,7 +4,7 @@ expression: mixed.code
 ---
 use ferropy_cpython::{
     Float, Global, Int, entry::{self, Frame},
-    errors, object,
+    errors, eval, object,
 };
 use pyo3::{
     Bound, PyAny, PyResult, Python, ffi, intern,
@@ -172,7 +172,7 @@ mod m0 {
                     let b20 = Int::Small(1i64);
                     l_i = Some((a19).iadd(py, &b20)?);
                 }
-                py.check_signals()?;
+                eval::back_edge(py)?;
             }
             {
                 let v21 = (l_total
@@ -270,7 +270,7 @@ mod m0 {
                     )?
                 {
                     {
-                        py.check_signals()?;
+                        eval::back_edge(py)?;
                         continue 'repeat4;
                     }
                 }
@@ -328,7 +328,7 @@ mod m0 {
                         o.set_item(k, v10.clone())?;
                     }
                 }
-                py.check_signals()?;
+                eval::back_edge(py)?;
             }
         }
         {
