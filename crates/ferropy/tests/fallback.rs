@@ -3,6 +3,8 @@
 
 mod support;
 
+#[cfg(any(target_os = "linux", windows))]
+use std::ffi::OsStr;
 use std::{
     env,
     fmt::Write as _,
@@ -274,6 +276,8 @@ per_release!(free_threaded:
 per_release!(runs_stable_abi_extension_modules);
 #[cfg(target_os = "linux")]
 per_release!(free_threaded: runs_with_non_utf8_paths);
+#[cfg(windows)]
+per_release!(free_threaded: runs_with_unpaired_surrogate_paths);
 per_release!(["3.14" python_3_14]:
     ignores_files_beside_the_binary,
     reports_only_why_a_build_falls_back,
@@ -846,12 +850,40 @@ fn archives_the_standard_library_reproducibly(python: &str) {
     );
 }
 
-// Linux permits non-UTF-8 filenames. APFS requires valid UTF-8. A spawn
-// worker starts from the binary and inherits the cache path.
+// Linux permits non-UTF-8 filenames. APFS requires valid UTF-8.
 #[cfg(target_os = "linux")]
 fn runs_with_non_utf8_paths(python: &str) {
-    use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _};
+    use std::os::unix::ffi::OsStrExt as _;
 
+    runs_from_paths(
+        python,
+        OsStr::from_bytes(b"cache-\xff"),
+        OsStr::from_bytes(b"app-\xfe"),
+    );
+}
+
+// NTFS names are UTF-16 code units, so they can hold an unpaired surrogate,
+// which no UTF-8 string can.
+#[cfg(windows)]
+fn runs_with_unpaired_surrogate_paths(python: &str) {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt as _};
+
+    let name = |prefix: &str, suffix: &str| {
+        let units: Vec<u16> = prefix
+            .encode_utf16()
+            .chain([0xD800])
+            .chain(suffix.encode_utf16())
+            .collect();
+        OsString::from_wide(&units)
+    };
+    runs_from_paths(python, &name("cache-", ""), &name("app-", ".exe"));
+}
+
+// Run a program with the cache in `cache` and then as the binary renamed to
+// `binary`, both in the test directory, as CPython runs it. A spawn worker
+// starts from the binary and inherits the cache path.
+#[cfg(any(target_os = "linux", windows))]
+fn runs_from_paths(python: &str, cache: &OsStr, binary: &OsStr) {
     let dir = support::test_dir();
     let source = indoc! {"
         import multiprocessing, os, sys
@@ -865,15 +897,15 @@ fn runs_with_non_utf8_paths(python: &str) {
             with multiprocessing.get_context('spawn').Pool(1) as pool:
                 print(pool.apply(probe))
     "};
-    let binary = build(&dir, [("paths.py", source)], python);
-    let cache = dir.join(OsStr::from_bytes(b"cache-\xff"));
+    let built = build(&dir, [("paths.py", source)], python);
+    let cache = dir.join(cache);
     let expected = cpython(python, &dir, "paths.py", &[]);
-    let output = run(native(&binary).env("FERROPY_CACHE_DIR", &cache));
+    let output = run(native(&built).env("FERROPY_CACHE_DIR", &cache));
     assert_same(python, &output, &expected);
     assert!(cache.join("run").is_dir());
 
-    let renamed = dir.join(OsStr::from_bytes(b"app-\xfe"));
-    fs::rename(binary, &renamed).unwrap();
+    let renamed = dir.join(binary);
+    fs::rename(built, &renamed).unwrap();
     let output = run(native(&renamed).env("FERROPY_CACHE_DIR", &cache));
     assert_same(python, &output, &expected);
 }
