@@ -18,7 +18,7 @@ use pyo3::{
 };
 
 use ferropy_cpython::{
-    define,
+    classes, define,
     functions::{self, Function},
     guard,
 };
@@ -26,6 +26,7 @@ use ferropy_cpython::{
 static DEFINED: AtomicUsize = AtomicUsize::new(0);
 static SOURCE: AtomicUsize = AtomicUsize::new(0);
 static NESTED: AtomicUsize = AtomicUsize::new(0);
+static INITS: AtomicUsize = AtomicUsize::new(0);
 
 // A native body negates its one argument, so its results tell it apart from
 // the source, which adds `y`.
@@ -80,7 +81,34 @@ unsafe extern "C" fn nested(
     unsafe { negate(&NESTED, func, args, nargsf, kwnames) }
 }
 
-static FUNCTIONS: PyOnceLock<[Function; 4]> = PyOnceLock::new();
+// A native `__init__` stores its argument as the source does, and gives the
+// class the allocator that keeps its calls on the entry.
+unsafe extern "C" fn init(
+    func: *mut ffi::PyObject,
+    args: *const *mut ffi::PyObject,
+    nargsf: usize,
+    kwnames: *mut ffi::PyObject,
+) -> *mut ffi::PyObject {
+    guard(|| unsafe {
+        classes::reach_init(args, nargsf);
+        if !kwnames.is_null() || ffi::PyVectorcall_NARGS(nargsf) != 2 {
+            return functions::call_source(func, args, nargsf, kwnames);
+        }
+        INITS.fetch_add(1, Ordering::Relaxed);
+        let py = Python::assume_attached();
+        let instance: Borrowed<'_, '_, PyAny> = Borrowed::from_ptr(py, *args);
+        let x: Borrowed<'_, '_, PyAny> = Borrowed::from_ptr(py, *args.add(1));
+        match instance.setattr("x", x) {
+            Ok(()) => py.None().into_ptr(),
+            Err(err) => {
+                err.restore(py);
+                ptr::null_mut()
+            }
+        }
+    })
+}
+
+static FUNCTIONS: PyOnceLock<[Function; 5]> = PyOnceLock::new();
 
 // Give the functions their entries once, with the code their definitions
 // compile to.
@@ -125,6 +153,14 @@ fn attach(py: Python<'_>) -> bool {
                 reference: b"",
                 entry: nested,
             },
+            Function {
+                filename: "classes.py",
+                qualname: "C.__init__",
+                line: 2,
+                args: 2,
+                reference: support::reference(py, C, "C.__init__"),
+                entry: init,
+            },
         ]
     });
     functions::attach(py, functions)
@@ -141,6 +177,12 @@ const G: &str = indoc! {r#"
         """Add `y` to `x`."""
         return (lambda: [x + v for v in (y,)])()[0]
 "#};
+
+const C: &str = indoc! {"
+    class C:
+        def __init__(self, x):
+            self.x = x
+"};
 
 // A loop inside a function lets the interpreter specialize the call.
 const CALLS: &str = indoc! {"
@@ -343,5 +385,61 @@ fn a_reference_that_fails_is_reported_once() {
         let expected: &[&str] = if attached { &["EOFError"] } else { &[] };
         assert_eq!(reports.extract::<Vec<String>>().unwrap(), expected);
         assert_eq!(native(&support::run(py, &globals, CALLS)), 0);
+    });
+}
+
+// From 3.13 the interpreter specializes a call of a class into one that
+// runs `__init__`'s code without calling the function, unless the class
+// has an allocator of its own, which the native `__init__` gives it. The
+// class still allocates, copies and subclasses as from source.
+#[test]
+fn python_calls_of_a_class_reach_its_native_init() {
+    support::python(|py| {
+        let attached = attach(py);
+        let globals = PyDict::new(py);
+        define(&globals, "classes.py", 1, C, 0).unwrap();
+        let result = support::run(
+            py,
+            &globals,
+            indoc! {"
+                def construct():
+                    return [C(i).x for i in range(10000)]
+                result = construct()
+            "},
+        );
+        assert_eq!(
+            result.extract::<Vec<i64>>().unwrap(),
+            (0..10000).collect::<Vec<_>>()
+        );
+        let expected = if attached { 10000 } else { 0 };
+        assert_eq!(INITS.load(Ordering::Relaxed), expected);
+
+        let result = support::run(
+            py,
+            &globals,
+            indoc! {"
+                import copy
+
+                class D(C):
+                    def __init__(self, x):
+                        super().__init__(x + 1)
+
+                bare = object.__new__(C)
+                result = (
+                    hasattr(bare, 'x'),
+                    copy.copy(C(5)).x,
+                    copy.deepcopy(C(6)).x,
+                    D(1).x,
+                    type(D(1)).__name__,
+                    C.__new__ is object.__new__,
+                    type(C) is type,
+                    repr(C.__init__).startswith('<function C.__init__ at '),
+                )
+            "},
+        );
+        assert_eq!(
+            result.to_string(),
+            "(False, 5, 6, 2, 'D', True, True, True)"
+        );
     });
 }
