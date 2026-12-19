@@ -312,3 +312,34 @@ fn places_static_and_class_methods() {
     the top level of `__main__`: proven, a module's top level
     ");
 }
+
+// A builtin that reads the frame would read the frame of the native body's
+// caller, whether the body calls it or another call does later.
+#[test]
+fn places_uses_of_frame_builtins() {
+    let source = indoc! {"
+        def called() -> object:
+            return locals()
+
+
+        def aliased() -> object:
+            f = locals
+            return f()
+
+
+        def shadowed(locals: int) -> int:
+            return locals
+
+
+        def untyped(x):
+            return x
+    "};
+    let mixed = mixed(source, PythonVersion::PY314).unwrap();
+    insta::assert_snapshot!(modes(&mixed), @"
+    __main__.called: proven, a builtin that reads the calling frame
+    __main__.aliased: proven, a builtin that reads the calling frame
+    __main__.shadowed: native
+    __main__.untyped: unproven, ty cannot prove its types
+    the top level of `__main__`: proven, a module's top level
+    ");
+}
