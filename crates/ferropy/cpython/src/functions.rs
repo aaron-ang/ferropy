@@ -32,9 +32,10 @@ pub struct Function {
     pub line: u32,
     /// The code's `co_argcount`, which the entry takes.
     pub args: u32,
-    /// The source of the definition, which starts on line `line` and at
-    /// its first column. Only code equal to what this compiles to gains the
-    /// entry.
+    /// The source of the definition, which starts on line `line`. Only a
+    /// definition in a module's body runs natively, so the source starts at
+    /// the line's first column. Only code equal to what this compiles to
+    /// gains the entry.
     pub source: &'static str,
     /// The vectorcall entry that runs the body.
     pub entry: ffi::vectorcallfunc,
@@ -131,8 +132,9 @@ mod watcher {
     // The vectorcall that every function starts with.
     static SOURCE: OnceLock<ffi::vectorcallfunc> = OnceLock::new();
     // The code each function's definition compiles to, by the function's
-    // address, with the future flags it compiled with.
-    type References = HashMap<usize, (c_int, Py<PyAny>)>;
+    // address, with the future flags it compiled with, or `None` if
+    // compiling it failed.
+    type References = HashMap<usize, (c_int, Option<Py<PyAny>>)>;
     static REFERENCES: OnceLock<Mutex<References>> = OnceLock::new();
 
     pub(super) fn attach(py: Python<'_>, functions: &'static [Function]) -> bool {
@@ -245,7 +247,10 @@ mod watcher {
         // Other code can share the name, place and arguments, as code that
         // `exec` compiles from edited source does, so the code must also be
         // what the definition compiles to.
-        if !code.eq(reference(function, &code)?)? {
+        let Some(reference) = reference(function, &code)? else {
+            return Ok(());
+        };
+        if !code.eq(reference)? {
             return Ok(());
         }
         // SAFETY: the GIL is held and `func` is a live function.
@@ -264,20 +269,41 @@ mod watcher {
     // The code that `function`'s definition compiles to with the future
     // flags of `code`, which a module's future imports set on all its code.
     // Code objects compare by everything but their filename, which matched
-    // already. The result is kept for the next function from the same
-    // flags, so a reloaded module compiles nothing again.
+    // already. Each function keeps its result until code with other flags
+    // asks, so a reloaded module compiles nothing again. A failure, which
+    // would be a bug in ferropy, is returned once and leaves the function's
+    // later code to its source.
     fn reference<'py>(
         function: &'static Function,
         code: &Bound<'py, PyAny>,
-    ) -> PyResult<Bound<'py, PyAny>> {
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
         let py = code.py();
         let flags = code.getattr("co_flags")?.extract::<c_int>()? & future(py)?;
         let key = ptr::from_ref(function) as usize;
         if let Some((cached, reference)) = lock().get(&key)
             && *cached == flags
         {
-            return Ok(reference.bind(py).clone());
+            return Ok(reference
+                .as_ref()
+                .map(|reference| reference.bind(py).clone()));
         }
+        let result = compile(function, flags, py);
+        let kept = result
+            .as_ref()
+            .ok()
+            .map(|reference| reference.clone().unbind());
+        // Drop any replaced reference after the lock is released, since
+        // dropping it can run Python code.
+        let replaced = lock().insert(key, (flags, kept));
+        drop(replaced);
+        result.map(Some)
+    }
+
+    fn compile<'py>(
+        function: &Function,
+        flags: c_int,
+        py: Python<'py>,
+    ) -> PyResult<Bound<'py, PyAny>> {
         let builtins = py.import("builtins")?;
         // Blank lines put the definition on its own line, as `define` does.
         let text = "\n".repeat(function.line.saturating_sub(1) as usize) + function.source;
@@ -294,27 +320,26 @@ mod watcher {
                 found = Some(constant);
             }
         }
-        let reference = found.ok_or_else(|| {
+        found.ok_or_else(|| {
             PyRuntimeError::new_err("internal error: a native function's source defines no code")
-        })?;
-        // Drop any replaced reference after the lock is released, since
-        // dropping it can run Python code.
-        let replaced = lock().insert(key, (flags, reference.clone().unbind()));
-        drop(replaced);
-        Ok(reference)
+        })
     }
 
-    // The flags of the only future imports that change how Python 3
-    // compiles: `annotations` and `barry_as_FLUFL`.
+    // The flags of every `__future__` feature. Python 3 ignores most of the
+    // features, but code that `compile` made with one of their flags
+    // carries it in `co_flags`, so the reference compiles with the same
+    // ones. The flag of `nested_scopes` is `CO_NESTED`, which `compile`
+    // ignores, so code that carries it, which no module's own definition
+    // does, never equals the reference.
     fn future(py: Python<'_>) -> PyResult<c_int> {
         static FLAGS: PyOnceLock<c_int> = PyOnceLock::new();
         FLAGS
             .get_or_try_init(py, || {
                 let future = py.import("__future__")?;
                 let mut flags = 0;
-                for feature in ["annotations", "barry_as_FLUFL"] {
+                for feature in future.getattr("all_feature_names")?.try_iter()? {
                     flags |= future
-                        .getattr(feature)?
+                        .getattr(feature?.str()?)?
                         .getattr("compiler_flag")?
                         .extract::<c_int>()?;
                 }
