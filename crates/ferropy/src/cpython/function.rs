@@ -105,7 +105,9 @@ pub(super) fn emit(
     };
     let name = ident(&prefix("f"), def.name.as_str());
     let entry = ident(&prefix("e"), def.name.as_str());
-    let count = params.len();
+    let positional = def.parameters.posonlyargs.len() + def.parameters.args.len();
+    let posonly = def.parameters.posonlyargs.len();
+    let names = params.iter().map(|(name, _)| name);
     let body = quote! {
         pub(super) unsafe extern "C" fn #entry(
             func: *mut ffi::PyObject,
@@ -113,7 +115,12 @@ pub(super) fn emit(
             nargsf: usize,
             kwnames: *mut ffi::PyObject,
         ) -> *mut ffi::PyObject {
-            unsafe { entry::call(func, args, nargsf, kwnames, #count, #name) }
+            const SIGNATURE: entry::Signature = entry::Signature {
+                positional: #positional,
+                posonly: #posonly,
+                names: &[#(#names),*],
+            };
+            unsafe { entry::call(func, args, nargsf, kwnames, &SIGNATURE, #name) }
         }
 
         fn #name<'py>(
@@ -134,7 +141,7 @@ pub(super) fn emit(
     })
 }
 
-// Only positional parameters bind as the entry binds them.
+// Every parameter but `*args` and `**kwargs` binds as the entry binds it.
 fn signature(def: &StmtFunctionDef) -> Result<()> {
     let parameters = &def.parameters;
     let construct = if def.is_async {
@@ -145,8 +152,6 @@ fn signature(def: &StmtFunctionDef) -> Result<()> {
         Some("a generic function")
     } else if parameters.vararg.is_some() || parameters.kwarg.is_some() {
         Some("a function with `*args` or `**kwargs`")
-    } else if !parameters.kwonlyargs.is_empty() {
-        Some("a function with keyword-only parameters")
     } else {
         None
     };
