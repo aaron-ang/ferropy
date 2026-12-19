@@ -81,7 +81,19 @@ impl Emitter<'_, '_> {
                 Value::object(quote!(PyBytes::new(py, #bytes).into_any()))
             }
             Expr::FString(fstring) => self.fstring(fstring)?,
-            Expr::Name(name) => self.name(name.id.as_str(), name.range),
+            Expr::Name(name) => {
+                // Called later, a builtin that reads the frame would read
+                // its caller's.
+                if !self.storage.contains_key(name.id.as_str())
+                    && FRAME_BUILTINS.contains(&name.id.as_str())
+                {
+                    return Err(Self::block(
+                        name.range,
+                        "a builtin that reads the calling frame",
+                    ));
+                }
+                self.name(name.id.as_str(), name.range)
+            }
             Expr::BinOp(binop) => self.binop(binop)?,
             Expr::UnaryOp(unary) => {
                 let family = if unary.op == UnaryOp::Not {
