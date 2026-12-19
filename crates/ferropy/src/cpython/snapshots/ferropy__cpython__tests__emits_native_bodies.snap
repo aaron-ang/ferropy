@@ -16,7 +16,7 @@ use pyo3::{
 fn main() -> std::process::ExitCode {
     ferropy_host::main(&FUNCTIONS)
 }
-static FUNCTIONS: [ferropy_host::Function; 10usize] = [
+static FUNCTIONS: [ferropy_host::Function; 12usize] = [
     ferropy_host::Function {
         file: "__main__.py",
         qualname: "arithmetic",
@@ -96,6 +96,22 @@ static FUNCTIONS: [ferropy_host::Function; 10usize] = [
         args: 0u32,
         reference: include_bytes!("references/4"),
         entry: m0::e1_twice,
+    },
+    ferropy_host::Function {
+        file: "__main__.py",
+        qualname: "keywords",
+        line: 47u32,
+        args: 3u32,
+        reference: include_bytes!("references/5"),
+        entry: m0::e_keywords,
+    },
+    ferropy_host::Function {
+        file: "input.py",
+        qualname: "keywords",
+        line: 47u32,
+        args: 3u32,
+        reference: include_bytes!("references/5"),
+        entry: m0::e_keywords,
     },
 ];
 mod m0 {
@@ -111,7 +127,12 @@ mod m0 {
         nargsf: usize,
         kwnames: *mut ffi::PyObject,
     ) -> *mut ffi::PyObject {
-        unsafe { entry::call(func, args, nargsf, kwnames, 2usize, f_arithmetic) }
+        const SIGNATURE: entry::Signature = entry::Signature {
+            positional: 2usize,
+            posonly: 0usize,
+            names: &["n", "x"],
+        };
+        unsafe { entry::call(func, args, nargsf, kwnames, &SIGNATURE, f_arithmetic) }
     }
     fn f_arithmetic<'py>(
         py: Python<'py>,
@@ -245,7 +266,12 @@ mod m0 {
         nargsf: usize,
         kwnames: *mut ffi::PyObject,
     ) -> *mut ffi::PyObject {
-        unsafe { entry::call(func, args, nargsf, kwnames, 2usize, f_objects) }
+        const SIGNATURE: entry::Signature = entry::Signature {
+            positional: 2usize,
+            posonly: 0usize,
+            names: &["items", "table"],
+        };
+        unsafe { entry::call(func, args, nargsf, kwnames, &SIGNATURE, f_objects) }
     }
     fn f_objects<'py>(
         py: Python<'py>,
@@ -457,7 +483,12 @@ mod m0 {
         nargsf: usize,
         kwnames: *mut ffi::PyObject,
     ) -> *mut ffi::PyObject {
-        unsafe { entry::call(func, args, nargsf, kwnames, 0usize, f_none) }
+        const SIGNATURE: entry::Signature = entry::Signature {
+            positional: 0usize,
+            posonly: 0usize,
+            names: &[],
+        };
+        unsafe { entry::call(func, args, nargsf, kwnames, &SIGNATURE, f_none) }
     }
     fn f_none<'py>(
         py: Python<'py>,
@@ -484,7 +515,12 @@ mod m0 {
         nargsf: usize,
         kwnames: *mut ffi::PyObject,
     ) -> *mut ffi::PyObject {
-        unsafe { entry::call(func, args, nargsf, kwnames, 0usize, f_twice) }
+        const SIGNATURE: entry::Signature = entry::Signature {
+            positional: 0usize,
+            posonly: 0usize,
+            names: &[],
+        };
+        unsafe { entry::call(func, args, nargsf, kwnames, &SIGNATURE, f_twice) }
     }
     fn f_twice<'py>(
         py: Python<'py>,
@@ -500,7 +536,12 @@ mod m0 {
         nargsf: usize,
         kwnames: *mut ffi::PyObject,
     ) -> *mut ffi::PyObject {
-        unsafe { entry::call(func, args, nargsf, kwnames, 0usize, f1_twice) }
+        const SIGNATURE: entry::Signature = entry::Signature {
+            positional: 0usize,
+            posonly: 0usize,
+            names: &[],
+        };
+        unsafe { entry::call(func, args, nargsf, kwnames, &SIGNATURE, f1_twice) }
     }
     fn f1_twice<'py>(
         py: Python<'py>,
@@ -508,6 +549,57 @@ mod m0 {
         args: &[Bound<'py, PyAny>],
     ) -> PyResult<Bound<'py, PyAny>> {
         return Ok((Int::Small(2i64)).into_object(py));
+        #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+    }
+    pub(super) unsafe extern "C" fn e_keywords(
+        func: *mut ffi::PyObject,
+        args: *const *mut ffi::PyObject,
+        nargsf: usize,
+        kwnames: *mut ffi::PyObject,
+    ) -> *mut ffi::PyObject {
+        const SIGNATURE: entry::Signature = entry::Signature {
+            positional: 3usize,
+            posonly: 1usize,
+            names: &["a", "b", "c", "d", "e"],
+        };
+        unsafe { entry::call(func, args, nargsf, kwnames, &SIGNATURE, f_keywords) }
+    }
+    fn f_keywords<'py>(
+        py: Python<'py>,
+        frame: &Frame<'py>,
+        args: &[Bound<'py, PyAny>],
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let mut l_a: Option<Int<'py>> = Some(Int::Obj(args[0usize].clone()));
+        let mut l_b: Option<Int<'py>> = Some(Int::Obj(args[1usize].clone()));
+        let mut l_c: Option<Int<'py>> = Some(Int::Obj(args[2usize].clone()));
+        let mut l_d: Option<Int<'py>> = Some(Int::Obj(args[3usize].clone()));
+        let mut l_e: Option<Int<'py>> = Some(Int::Obj(args[4usize].clone()));
+        return Ok(
+            ({
+                let a7 = {
+                    let a5 = {
+                        let a3 = {
+                            let a1 = l_a
+                                .clone()
+                                .ok_or_else(|| errors::unbound_local(py, "a"))?;
+                            let b2 = l_b
+                                .clone()
+                                .ok_or_else(|| errors::unbound_local(py, "b"))?;
+                            (a1).add(py, &b2)?
+                        };
+                        let b4 = l_c
+                            .clone()
+                            .ok_or_else(|| errors::unbound_local(py, "c"))?;
+                        (a3).add(py, &b4)?
+                    };
+                    let b6 = l_d.clone().ok_or_else(|| errors::unbound_local(py, "d"))?;
+                    (a5).add(py, &b6)?
+                };
+                let b8 = l_e.clone().ok_or_else(|| errors::unbound_local(py, "e"))?;
+                (a7).add(py, &b8)?
+            })
+                .into_object(py),
+        );
         #[allow(unreachable_code)] Ok(py.None().into_bound(py))
     }
 }

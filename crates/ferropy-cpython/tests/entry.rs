@@ -23,6 +23,20 @@ use ferropy_cpython::{
 
 static G: Global = Global::new("g");
 
+// The parameters of `F`.
+static F_SIGNATURE: entry::Signature = entry::Signature {
+    positional: 2,
+    posonly: 0,
+    names: &["x", "y"],
+};
+
+// No parameters, so the body takes only calls without arguments.
+static NO_SIGNATURE: entry::Signature = entry::Signature {
+    positional: 0,
+    posonly: 0,
+    names: &[],
+};
+
 // The body returns its arguments and the global `g`, so the result tells it
 // apart from the source, which returns a list.
 unsafe extern "C" fn body(
@@ -32,10 +46,17 @@ unsafe extern "C" fn body(
     kwnames: *mut ffi::PyObject,
 ) -> *mut ffi::PyObject {
     unsafe {
-        entry::call(func, args, nargsf, kwnames, 2, |py, frame, args| {
-            let g = G.load(&frame.globals, &frame.builtins)?;
-            Ok(PyTuple::new(py, [args[0].clone(), args[1].clone(), g])?.into_any())
-        })
+        entry::call(
+            func,
+            args,
+            nargsf,
+            kwnames,
+            &F_SIGNATURE,
+            |py, frame, args| {
+                let g = G.load(&frame.globals, &frame.builtins)?;
+                Ok(PyTuple::new(py, [args[0].clone(), args[1].clone(), g])?.into_any())
+            },
+        )
     }
 }
 
@@ -47,7 +68,7 @@ unsafe extern "C" fn recurse(
     kwnames: *mut ffi::PyObject,
 ) -> *mut ffi::PyObject {
     unsafe {
-        entry::call(func, args, nargsf, kwnames, 0, |py, _, _| {
+        entry::call(func, args, nargsf, kwnames, &NO_SIGNATURE, |py, _, _| {
             let func = Bound::from_borrowed_ptr(py, func);
             func.call0()
         })
@@ -62,7 +83,7 @@ unsafe extern "C" fn drops(
     kwnames: *mut ffi::PyObject,
 ) -> *mut ffi::PyObject {
     unsafe {
-        entry::call(func, args, nargsf, kwnames, 2, |py, _, _| {
+        entry::call(func, args, nargsf, kwnames, &F_SIGNATURE, |py, _, _| {
             // Instances of a subclass, unlike those of `ValueError`, take
             // weak references.
             let problem = py.get_type::<PyType>().call1((
@@ -82,15 +103,69 @@ unsafe extern "C" fn drops(
 
 const F: &str = "def f(x, y=2):\n    return [x, y]\n";
 
-static FUNCTIONS: PyOnceLock<[Function; 3]> = PyOnceLock::new();
+// A function with every kind of parameter that native bodies take.
+const KEYWORDS: &str = "def f(a, /, b, c=3, *, d, e=5):\n    return [a, b, c, d, e]\n";
 
-// Define `f` from the file of one of `FUNCTIONS`, or return `None` where
-// calls from Python cannot reach native bodies.
-fn function<'py>(
-    py: Python<'py>,
-    globals: &Bound<'py, PyDict>,
-    filename: &str,
-) -> PyResult<Option<Bound<'py, PyAny>>> {
+static KEYWORDS_SIGNATURE: entry::Signature = entry::Signature {
+    positional: 3,
+    posonly: 1,
+    names: &["a", "b", "c", "d", "e"],
+};
+
+// The body returns its arguments as a tuple, where the source returns a
+// list.
+unsafe extern "C" fn keywords(
+    func: *mut ffi::PyObject,
+    args: *const *mut ffi::PyObject,
+    nargsf: usize,
+    kwnames: *mut ffi::PyObject,
+) -> *mut ffi::PyObject {
+    unsafe {
+        entry::call(
+            func,
+            args,
+            nargsf,
+            kwnames,
+            &KEYWORDS_SIGNATURE,
+            |py, _, args| Ok(PyTuple::new(py, args)?.into_any()),
+        )
+    }
+}
+
+// Keyword-only parameters that both have defaults.
+const KWONLY: &str = "def f(*, d=1, e=2):\n    return [d, e]\n";
+
+static KWONLY_SIGNATURE: entry::Signature = entry::Signature {
+    positional: 0,
+    posonly: 0,
+    names: &["d", "e"],
+};
+
+// The body returns its arguments as a tuple, where the source returns a
+// list.
+unsafe extern "C" fn kwonly(
+    func: *mut ffi::PyObject,
+    args: *const *mut ffi::PyObject,
+    nargsf: usize,
+    kwnames: *mut ffi::PyObject,
+) -> *mut ffi::PyObject {
+    unsafe {
+        entry::call(
+            func,
+            args,
+            nargsf,
+            kwnames,
+            &KWONLY_SIGNATURE,
+            |py, _, args| Ok(PyTuple::new(py, args)?.into_any()),
+        )
+    }
+}
+
+static FUNCTIONS: PyOnceLock<[Function; 5]> = PyOnceLock::new();
+
+// Give the functions their entries once, with the code their definitions
+// compile to, and return whether calls from Python reach them.
+fn attach(py: Python<'_>) -> bool {
     let functions = FUNCTIONS.get_or_init(py, || {
         let reference = support::reference(py, F, "f");
         [
@@ -111,6 +186,22 @@ fn function<'py>(
                 entry: recurse,
             },
             Function {
+                filename: "keywords.py",
+                qualname: "f",
+                line: 1,
+                args: 3,
+                reference: support::reference(py, KEYWORDS, "f"),
+                entry: keywords,
+            },
+            Function {
+                filename: "kwonly.py",
+                qualname: "f",
+                line: 1,
+                args: 0,
+                reference: support::reference(py, KWONLY, "f"),
+                entry: kwonly,
+            },
+            Function {
                 filename: "drops.py",
                 qualname: "f",
                 line: 1,
@@ -120,7 +211,17 @@ fn function<'py>(
             },
         ]
     });
-    if !functions::attach(py, functions) {
+    functions::attach(py, functions)
+}
+
+// Define `f` from the file of one of `FUNCTIONS`, or return `None` where
+// calls from Python cannot reach native bodies.
+fn function<'py>(
+    py: Python<'py>,
+    globals: &Bound<'py, PyDict>,
+    filename: &str,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    if !attach(py) {
         return Ok(None);
     }
     define(globals, filename, 1, F, 0)?;
@@ -155,7 +256,7 @@ fn calls_run_the_body_or_the_source() {
         );
         assert_eq!(
             result.to_string(),
-            "[(1, 2, 'global'), (1, 3, 'global'), [1, 3], [1, 2], \
+            "[(1, 2, 'global'), (1, 3, 'global'), (1, 3, 'global'), (1, 2, 'global'), \
              'f() takes from 1 to 2 positional arguments but 3 were given', \
              \"f() missing 1 required positional argument: 'x'\"]"
         );
@@ -244,5 +345,177 @@ fn back_edges_let_waiting_threads_run() {
             eval::back_edge(py).unwrap();
         }
         support::run(py, &globals, "ticker.join()\nresult = None\n");
+    });
+}
+
+// Keyword arguments bind natively as `CPython` binds them, and calls that
+// do not bind raise the source's own `TypeError`.
+#[test]
+fn keywords_bind_as_cpython_binds_them() {
+    support::python(|py| {
+        if !attach(py) {
+            return;
+        }
+        let globals = PyDict::new(py);
+        define(&globals, "keywords.py", 1, KEYWORDS, 0).unwrap();
+        let f = globals.get_item("f").unwrap().unwrap();
+        functions::attach_to(&f).unwrap();
+        globals.set_item("source", KEYWORDS).unwrap();
+        let result = support::run(
+            py,
+            &globals,
+            indoc! {"
+                exec(compile(source, 'other.py', 'exec'), other := {})
+                class Key(str):
+                    def __eq__(self, other):
+                        return False
+                    __hash__ = str.__hash__
+                calls = [
+                    lambda f: f(1, 2, d=4),
+                    lambda f: f(1, b=2, d=4),
+                    lambda f: f(1, 2, 0, d=4, e=6),
+                    lambda f: f(1, e=6, d=4, b=2, c=0),
+                    lambda f: f(1, 2, **{'d': 4}),
+                    lambda f: f(a=1, b=2, d=4),
+                    lambda f: f(1, 2),
+                    lambda f: f(1, 2, d=4, z=0),
+                    lambda f: f(1, 2, b=2, d=4),
+                    lambda f: f(1, 2, 3, 4, d=4),
+                    lambda f: f(1),
+                    lambda f: f(1, 2, **{Key('d'): 4}),
+                ]
+                result = []
+                for call in calls:
+                    outcomes = []
+                    for function in [f, other['f']]:
+                        try:
+                            outcomes.append(type(call(function)).__name__)
+                        except TypeError as e:
+                            outcomes.append(str(e))
+                    result.append(outcomes)
+            "},
+        );
+        let outcomes: Vec<[String; 2]> = result.extract().unwrap();
+        for [native, source] in &outcomes[..5] {
+            assert_eq!((native.as_str(), source.as_str()), ("tuple", "list"));
+        }
+        for [native, source] in &outcomes[5..] {
+            assert_eq!(native, source);
+            assert!(native.starts_with("f() "), "{native}");
+        }
+    });
+}
+
+// Looking up a default in a `__kwdefaults__` with a key that is not a
+// string may run the key's `__eq__`, so such calls run the source, which
+// returns a list where the native body returns a tuple. The key's `__eq__`
+// runs as in `CPython`: once for each lookup, reading `__kwdefaults__`
+// again for each parameter and raising what `__eq__` raises, including when
+// a keyword-only argument is missing.
+#[test]
+fn keyword_defaults_bind_as_cpython_binds_them() {
+    support::python(|py| {
+        if !attach(py) {
+            return;
+        }
+        let globals = PyDict::new(py);
+        define(&globals, "kwonly.py", 1, KWONLY, 0).unwrap();
+        let f = globals.get_item("f").unwrap().unwrap();
+        functions::attach_to(&f).unwrap();
+        globals.set_item("source", KWONLY).unwrap();
+        let result = support::run(
+            py,
+            &globals,
+            indoc! {"
+                exec(compile(source, 'other.py', 'exec'), other := {})
+
+                # Looking up `d` replaces the defaults that `e` reads.
+                class Rebinds:
+                    def __init__(self, function):
+                        self.function = function
+                    def __hash__(self):
+                        return hash('d')
+                    def __eq__(self, other):
+                        self.function.__kwdefaults__ = {'d': 7, 'e': 49}
+                        return False
+
+                # Once armed, looking up `d` counts the lookups and raises
+                # if `error` is set.
+                class Counts:
+                    def __init__(self, error):
+                        self.error = error
+                        self.armed = False
+                        self.calls = 0
+                    def __hash__(self):
+                        return hash('d')
+                    def __eq__(self, other):
+                        if not self.armed:
+                            return False
+                        self.calls += 1
+                        if self.error:
+                            raise LookupError('eq')
+                        return False
+
+                # Assigning `__kwdefaults__` gives the function back its
+                # source, so change the dict in place.
+                def call(function, kwdefaults, key=None):
+                    if kwdefaults is not None:
+                        function.__kwdefaults__.clear()
+                        function.__kwdefaults__.update(kwdefaults)
+                    if key:
+                        key.armed = True
+                    try:
+                        result = function()
+                    except (LookupError, TypeError) as e:
+                        return repr(e)
+                    return type(result).__name__, list(result)
+
+                result = []
+                for function in [f, other['f']]:
+                    raising = Counts(error=True)
+                    missing = Counts(error=False)
+                    calls = [
+                        call(function, {'d': 1, 'e': 2}),
+                        call(function, {raising: 0, 'd': 1, 'e': 2}, raising),
+                        call(function, {missing: 0, 'd': 1}, missing),
+                        call(function, {'d': 3, 'e': 4}),
+                    ]
+                    # Building this dict runs the key's `__eq__`, which
+                    # assigns `__kwdefaults__` and so gives the function back
+                    # its source, so it comes last. `CPython` borrows the
+                    # defaults it reads, so keep the dict and its key alive
+                    # past the call.
+                    replaced = {Rebinds(function): 0, 'd': 1, 'e': 42}
+                    function.__kwdefaults__ = replaced
+                    calls.append(call(function, None))
+                    calls.append([raising.calls, missing.calls])
+                    result.append([repr(call) for call in calls])
+            "},
+        );
+        let [native, source]: [Vec<String>; 2] = result.extract().unwrap();
+        // Defaults with string keys bind natively.
+        assert_eq!(
+            [&native[0], &native[3]],
+            ["('tuple', [1, 2])", "('tuple', [3, 4])"]
+        );
+        assert_eq!(
+            [&source[0], &source[3]],
+            ["('list', [1, 2])", "('list', [3, 4])"]
+        );
+        // Others run the source, as the list shows, and match `CPython`.
+        for index in [1, 2, 4] {
+            assert_eq!(native[index], source[index]);
+        }
+        assert_eq!(
+            [&source[1], &source[2], &source[4]],
+            [
+                r#""LookupError('eq')""#,
+                r#"'TypeError("f() missing 1 required keyword-only argument: \'e\'")'"#,
+                "('list', [1, 49])",
+            ]
+        );
+        // The key's `__eq__` runs as often in both. That count depends on
+        // the hash seed, since probing may meet the key more than once.
+        assert_eq!(native[5], source[5]);
     });
 }

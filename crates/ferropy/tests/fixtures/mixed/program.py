@@ -179,6 +179,10 @@ def keywords(items: list[int]) -> list[int]:
     return sorted(items, key=None, reverse=True)
 
 
+def options(a: int, /, b: int, c: int = 3, *, d: int, e: str = "e") -> str:
+    return f"{a} {b} {c} {d} {e}"
+
+
 def spec(x: float, w: int) -> str:
     return f"{x:{w}.2f}|{x!s:>{w}}|{'s'!r:^{w + 2}}"
 
@@ -265,6 +269,7 @@ print(bits(5, 2), bits(-5, 70), bits(1, 63))
 print(shapes(3), keywords([3, 1, 2]), spec(3.14159, 8), big_decimal())
 print(signed_zero(0.0), signed_zero(-0.0), signed_zero(float("nan")), signed_zero(5.5))
 print(order([1]))
+print(options(1, 2, d=4), options(1, b=2, c=5, d=6, e="x"), options(1, 2, 3, e="y", d=4))
 print(repr(less(MyInt(1), 2)), repr(equal(MyFloat(1.0), 1.0)), repr(chain(MyInt(1), 0, 5)))
 print(repr(ratio(MyInt(6), 2)), ascii(surrogate()), ascii(surrogate_pair()))
 # Edited source at the same place as a native body runs as edited.
@@ -282,6 +287,7 @@ COUNT = 42
 GREETING = "bye"
 print(greet("again"), label())
 any_greet = cast(Callable[..., object], greet)
+any_options = cast(Callable[..., object], options)
 calls: list[Callable[[], object]] = [
     lambda: divide(1, 0),
     lambda: floats(1.0, 0.0),
@@ -289,6 +295,13 @@ calls: list[Callable[[], object]] = [
     lambda: unbound(False),
     lambda: any_greet(),
     lambda: any_greet("a", "b", "c"),
+    lambda: any_greet(nam="a"),
+    lambda: any_options(1, 2),
+    lambda: any_options(a=1, b=2, d=3),
+    lambda: any_options(1, 2, d=3, f=4),
+    lambda: any_options(1, 2, 3, 4, d=5),
+    lambda: any_options(1, 2, b=3, d=4),
+    lambda: any_options(1),
     lambda: compare(1, cast(int, "2"), 3),
     lambda: mutate(Box(1), []),
     lambda: ratio(1, 0),
@@ -300,6 +313,22 @@ for call in calls:
         call()
     except Exception as error:
         print(type(error).__name__, error)
+# Native calls read the keyword defaults the function holds when they run.
+kwdefaults = cast(dict[str, object], options.__kwdefaults__)
+kwdefaults["d"] = 40
+kwdefaults["e"] = "f"
+print(options(1, 2), any_options(1, 2, e=50))
+del kwdefaults["d"]
+# Replacing the defaults sends later calls to the source.
+options.__defaults__ = (30,)
+options.__kwdefaults__ = {"d": 40, "e": "f"}
+print(options(1, 2), any_options(1, 2, e=50))
+options.__kwdefaults__ = None
+for call in [lambda: any_options(1, 2), lambda: any_options(1, 2, d=4)]:
+    try:
+        print(call())
+    except TypeError as error:
+        print(error)
 del COUNT
 try:
     greet("gone")
