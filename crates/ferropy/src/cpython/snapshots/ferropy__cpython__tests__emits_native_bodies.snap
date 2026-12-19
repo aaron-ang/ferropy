@@ -16,7 +16,7 @@ use pyo3::{
 fn main() -> std::process::ExitCode {
     ferropy_host::main(&FUNCTIONS)
 }
-static FUNCTIONS: [ferropy_host::Function; 8usize] = [
+static FUNCTIONS: [ferropy_host::Function; 10usize] = [
     ferropy_host::Function {
         file: "__main__.py",
         qualname: "arithmetic",
@@ -80,6 +80,22 @@ static FUNCTIONS: [ferropy_host::Function; 8usize] = [
         args: 0u32,
         reference: include_bytes!("references/3"),
         entry: m0::e_twice,
+    },
+    ferropy_host::Function {
+        file: "__main__.py",
+        qualname: "twice",
+        line: 43u32,
+        args: 0u32,
+        reference: include_bytes!("references/4"),
+        entry: m0::e1_twice,
+    },
+    ferropy_host::Function {
+        file: "input.py",
+        qualname: "twice",
+        line: 43u32,
+        args: 0u32,
+        reference: include_bytes!("references/4"),
+        entry: m0::e1_twice,
     },
 ];
 mod m0 {
@@ -476,6 +492,22 @@ mod m0 {
         args: &[Bound<'py, PyAny>],
     ) -> PyResult<Bound<'py, PyAny>> {
         return Ok((Int::Small(1i64)).into_object(py));
+        #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+    }
+    pub(super) unsafe extern "C" fn e1_twice(
+        func: *mut ffi::PyObject,
+        args: *const *mut ffi::PyObject,
+        nargsf: usize,
+        kwnames: *mut ffi::PyObject,
+    ) -> *mut ffi::PyObject {
+        unsafe { entry::call(func, args, nargsf, kwnames, 0usize, f1_twice) }
+    }
+    fn f1_twice<'py>(
+        py: Python<'py>,
+        frame: &Frame<'py>,
+        args: &[Bound<'py, PyAny>],
+    ) -> PyResult<Bound<'py, PyAny>> {
+        return Ok((Int::Small(2i64)).into_object(py));
         #[allow(unreachable_code)] Ok(py.None().into_bound(py))
     }
 }

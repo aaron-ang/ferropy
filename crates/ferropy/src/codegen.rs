@@ -548,7 +548,14 @@ fn emit(
         }
     };
     let mut rejected = Vec::new();
-    let mut silenced = shared.undeclared.clone();
+    // A function whose signature the gate rejected, as it rejects a
+    // keyword-only parameter, failed with an error; its body is still checked.
+    let mut silenced: Vec<_> = shared
+        .undeclared
+        .iter()
+        .filter(|(module, name)| !shared.gated[*module].contains(name))
+        .copied()
+        .collect();
     let mut bodies = Vec::new();
     for (index, module) in emitted.into_iter().enumerate() {
         rejected.extend(module.rejected.into_iter().map(|r| (index, r)));
