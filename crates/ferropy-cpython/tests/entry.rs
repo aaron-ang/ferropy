@@ -16,7 +16,7 @@ use pyo3::{
 };
 
 use ferropy_cpython::{
-    Global, define, entry,
+    Global, define, entry, eval,
     functions::{self, Function},
 };
 
@@ -146,4 +146,35 @@ fn native_recursion_raises_recursion_error() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+// A native loop that waits for another thread gives up the GIL when that
+// thread asks for it, as a Python loop does, so the wait ends. 3.11 runs no
+// native code.
+#[test]
+fn back_edges_let_waiting_threads_run() {
+    support::python(|py| {
+        if py.version_info() < (3, 12) {
+            return;
+        }
+        let globals = PyDict::new(py);
+        let ticks = support::run(
+            py,
+            &globals,
+            indoc! {"
+                import threading
+
+                ticks = []
+                go = threading.Event()
+                ticker = threading.Thread(target=lambda: (go.wait(), ticks.append(1)))
+                ticker.start()
+                go.set()
+                result = ticks
+            "},
+        );
+        while ticks.len().unwrap() == 0 {
+            eval::back_edge(py).unwrap();
+        }
+        support::run(py, &globals, "ticker.join()\nresult = None\n");
+    });
 }

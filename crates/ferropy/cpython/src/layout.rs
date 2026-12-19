@@ -5,6 +5,9 @@
 //! derives from the interpreter select its release's layout. Everything
 //! else calls exported functions through `PyO3`.
 
+#[cfg(all(Py_3_12, not(Py_3_13), not(Py_GIL_DISABLED)))]
+use std::ffi::{c_int, c_long, c_void};
+
 use pyo3::{Bound, PyAny, ffi};
 
 /// The value of an exact `int` with at most one digit, as
@@ -59,4 +62,115 @@ struct Long {
 struct Long {
     header: ffi::PyVarObject,
     digit: u32,
+}
+
+/// Whether another thread has asked the running thread, which holds the
+/// GIL, to drop it, as the eval loop checks at each backward jump: bit 0 of
+/// the thread's `eval_breaker` from 3.13, and the interpreter's
+/// `ceval.gil_drop_request` in 3.12.
+#[cfg(all(Py_3_12, not(Py_GIL_DISABLED)))]
+#[inline]
+pub(crate) fn gil_drop_requested() -> bool {
+    use std::sync::atomic::Ordering;
+    #[cfg(Py_3_13)]
+    {
+        use std::sync::atomic::AtomicUsize;
+        // `_PY_GIL_DROP_REQUEST_BIT` in `pycore_ceval.h`.
+        const GIL_DROP_REQUEST: usize = 1;
+        // SAFETY: the running thread holds the GIL, so its state is live,
+        // and other threads set `eval_breaker` atomically.
+        unsafe {
+            let state = ffi::PyThreadState_Get().cast::<ThreadState>();
+            let breaker = AtomicUsize::from_ptr(&raw mut (*state).eval_breaker);
+            breaker.load(Ordering::Relaxed) & GIL_DROP_REQUEST != 0
+        }
+    }
+    #[cfg(not(Py_3_13))]
+    {
+        use std::sync::atomic::AtomicI32;
+        // SAFETY: the running thread holds the GIL, so its interpreter is
+        // live, and other threads set the request atomically.
+        unsafe {
+            let interpreter = ffi::PyInterpreterState_Get().cast::<Interpreter>();
+            let request = AtomicI32::from_ptr(&raw mut (*interpreter).ceval.gil_drop_request);
+            request.load(Ordering::Relaxed) != 0
+        }
+    }
+}
+
+/// A `PyThreadState` up to `eval_breaker`, from `cpython/pystate.h`.
+#[cfg(all(Py_3_13, not(Py_GIL_DISABLED)))]
+#[repr(C)]
+struct ThreadState {
+    prev: *mut ThreadState,
+    next: *mut ThreadState,
+    interp: *mut ffi::PyInterpreterState,
+    eval_breaker: usize,
+}
+
+/// A 3.12 `PyInterpreterState` up to `ceval.gil_drop_request`, from
+/// `internal/pycore_interp.h`, which places these fields first for tools
+/// that read them from outside the process.
+#[cfg(all(Py_3_12, not(Py_3_13), not(Py_GIL_DISABLED)))]
+#[repr(C)]
+struct Interpreter {
+    next: *mut Interpreter,
+    id: i64,
+    id_refcount: i64,
+    requires_idref: c_int,
+    id_mutex: *mut c_void,
+    initialized: c_int,
+    finalizing: c_int,
+    monitoring_version: u64,
+    last_restart_version: u64,
+    threads: Threads,
+    runtime: *mut c_void,
+    finalizing_state: usize,
+    gc: Gc,
+    sysdict: *mut ffi::PyObject,
+    builtins: *mut ffi::PyObject,
+    ceval: Ceval,
+}
+
+#[cfg(all(Py_3_12, not(Py_3_13), not(Py_GIL_DISABLED)))]
+#[repr(C)]
+struct Threads {
+    next_unique_id: u64,
+    head: *mut ffi::PyThreadState,
+    count: c_long,
+    stacksize: usize,
+}
+
+#[cfg(all(Py_3_12, not(Py_3_13), not(Py_GIL_DISABLED)))]
+#[repr(C)]
+struct Gc {
+    trash_delete_later: *mut ffi::PyObject,
+    trash_delete_nesting: c_int,
+    enabled: c_int,
+    debug: c_int,
+    generations: [Generation; 3],
+    generation0: *mut c_void,
+    permanent_generation: Generation,
+    generation_stats: [[isize; 3]; 3],
+    collecting: c_int,
+    garbage: *mut ffi::PyObject,
+    callbacks: *mut ffi::PyObject,
+    long_lived_total: isize,
+    long_lived_pending: isize,
+}
+
+#[cfg(all(Py_3_12, not(Py_3_13), not(Py_GIL_DISABLED)))]
+#[repr(C)]
+struct Generation {
+    head: [usize; 2],
+    threshold: c_int,
+    count: c_int,
+}
+
+/// The start of `struct _ceval_state`.
+#[cfg(all(Py_3_12, not(Py_3_13), not(Py_GIL_DISABLED)))]
+#[repr(C)]
+struct Ceval {
+    eval_breaker: c_int,
+    gil_drop_request: c_int,
 }
