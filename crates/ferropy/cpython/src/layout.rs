@@ -1,12 +1,15 @@
-//! Reads of `CPython` object layouts that the C API exposes only as inline
-//! functions, which `pyo3-ffi` does not bind for every release.
+//! Access to `CPython` object layouts that the C API exposes only as inline
+//! functions or not at all, which `pyo3-ffi` does not bind for every
+//! release.
 //!
 //! Each fact is one function, and the `Py_3_*` cfgs that `pyo3-build-config`
 //! derives from the interpreter select its release's layout. Everything
 //! else calls exported functions through `PyO3`.
 
+#[cfg(all(Py_3_12, not(Py_3_14)))]
+use std::ffi::c_int;
 #[cfg(all(Py_3_12, not(Py_3_13), not(Py_GIL_DISABLED)))]
-use std::ffi::{c_int, c_long, c_void};
+use std::ffi::{c_long, c_void};
 
 use pyo3::{Bound, PyAny, ffi};
 
@@ -173,4 +176,34 @@ struct Generation {
 struct Ceval {
     eval_breaker: c_int,
     gil_drop_request: c_int,
+}
+
+/// Clear `code`'s version, so that no function `MAKE_FUNCTION` creates from
+/// it from now on has a version, and calls of those functions never
+/// specialize. `MAKE_FUNCTION` copies the code's version into the function
+/// after the function watcher ran, and a function's version is what
+/// specialized calls check instead of its vectorcall. `CPython` gives code
+/// no version too once its version counter runs out.
+///
+/// The caller must hold the GIL and pass a code object.
+#[cfg(all(Py_3_12, not(Py_3_14)))]
+pub(crate) fn clear_code_version(code: &Bound<'_, PyAny>) {
+    let code = code.as_ptr().cast::<Code>();
+    // SAFETY: a code object starts with `Code`, and the GIL serializes
+    // writes to its version, which only `MAKE_FUNCTION` and this read.
+    unsafe { (&raw mut (*code).version).write(0) };
+}
+
+/// The start of `PyCodeObject`, the same on 3.12 and 3.13.
+#[cfg(all(Py_3_12, not(Py_3_14)))]
+#[repr(C)]
+struct Code {
+    header: ffi::PyVarObject,
+    consts: *mut ffi::PyObject,
+    names: *mut ffi::PyObject,
+    exception_table: *mut ffi::PyObject,
+    flags: c_int,
+    // `co_argcount` through `co_nfreevars`.
+    counts: [c_int; 10],
+    version: u32,
 }
