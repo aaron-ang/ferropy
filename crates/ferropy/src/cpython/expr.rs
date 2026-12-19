@@ -30,11 +30,31 @@ const FRAME_BUILTINS: &[&str] = &[
 
 impl Emitter<'_, '_> {
     /// Emit `expr` as a condition: a Rust `bool` expression.
+    ///
+    /// As in `CPython`'s jumps, `and`, `or` and `not` test each operand's
+    /// truth once and keep no operand's value.
     pub(super) fn condition(&mut self, expr: &Expr) -> Result<TokenStream> {
-        if let Expr::Compare(compare) = expr
-            && let Some(code) = self.compare_condition(compare)?
-        {
-            return Ok(code);
+        match expr {
+            Expr::Compare(compare) => {
+                if let Some(code) = self.compare_condition(compare)? {
+                    return Ok(code);
+                }
+            }
+            Expr::BoolOp(bool_op) => {
+                let mut codes = Vec::new();
+                for value in &bool_op.values {
+                    codes.push(self.condition(value)?);
+                }
+                return Ok(match bool_op.op {
+                    BoolOp::And => quote!(#((#codes))&&*),
+                    BoolOp::Or => quote!(#((#codes))||*),
+                });
+            }
+            Expr::UnaryOp(unary) if unary.op == UnaryOp::Not => {
+                let code = self.condition(&unary.operand)?;
+                return Ok(quote!(!(#code)));
+            }
+            _ => {}
         }
         Ok(self.expr(expr)?.truth())
     }
@@ -408,10 +428,22 @@ impl Emitter<'_, '_> {
             return Ok(None);
         };
         let shapes = (self.shape(left)?, self.shape(right)?);
-        let left = self.expr(left)?;
-        let right = self.expr(right)?;
+        let (left, right) = (self.expr(left)?, self.expr(right)?);
+        // Bind both operands in source order first, since the test of
+        // `a in b` names `b` before `a`.
+        let (a, b) = (self.fresh("c"), self.fresh("c"));
+        let (left_code, right_code) = (left.code, right.code);
+        let truth = Self::pair(
+            Value::new(quote!(#a), left.repr),
+            Value::new(quote!(#b), right.repr),
+            shapes,
+            compare.ops[0],
+            true,
+            compare,
+        )?
+        .truth();
         Ok(Some(
-            Self::pair(left, right, shapes, compare.ops[0], true, compare)?.truth(),
+            quote!({ let #a = #left_code; let #b = #right_code; #truth }),
         ))
     }
 
@@ -505,7 +537,12 @@ impl Emitter<'_, '_> {
         };
         if let Some(repr) = fast {
             let (a, b) = (left.into_repr(repr), right.into_repr(repr));
-            return Ok(Value::new(quote!((#a).#method(py, &#b)?), Repr::Bool));
+            if condition {
+                return Ok(Value::new(quote!((#a).#method(py, &#b)?), Repr::Bool));
+            }
+            // A subclass's rich comparison may return any object.
+            let method = format_ident!("{method}_value");
+            return Ok(Value::object(quote!((#a).#method(py, &#b)?)));
         }
         let (a, b) = (left.into_object(), right.into_object());
         if condition {
