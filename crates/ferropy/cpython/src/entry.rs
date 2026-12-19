@@ -1,25 +1,68 @@
 //! Run a native body for a vectorcall of the function it belongs to.
 
-use std::ptr;
+use std::{cell::OnceCell, ptr};
 
 use pyo3::{
-    Borrowed, Bound, PyAny, PyResult, Python, ffi,
+    Borrowed, Bound, PyAny, PyErr, PyResult, Python, ffi,
     types::{
         PyAnyMethods as _, PyDict, PyDictMethods as _, PyString, PyStringMethods as _, PyTuple,
         PyTupleMethods,
     },
 };
 
-use crate::{functions, guard};
+use crate::{
+    functions, guard,
+    traceback::{self, Site},
+};
 
 /// The namespaces of the function that a native body runs for: the module
 /// dict its code reads globals from, and the builtins it captured when
-/// Python created it.
+/// Python created it. The frame also places the body's operations in the
+/// function's code for the tracebacks of the exceptions they raise.
 pub struct Frame<'py> {
     /// The function's `__globals__`.
     pub globals: Bound<'py, PyDict>,
     /// The function's builtins.
     pub builtins: Bound<'py, PyDict>,
+    // The function's `__code__`.
+    code: Bound<'py, PyAny>,
+    // Where each of the body's operations is in `code`.
+    sites: &'static [Site],
+    // The frame object of the traceback entries of this run.
+    object: OnceCell<Bound<'py, PyAny>>,
+}
+
+impl Frame<'_> {
+    /// `result`, with a traceback entry for site `site` added to its error,
+    /// as `CPython` adds one for the instruction that raised as the
+    /// exception leaves it. An error that only passes through the
+    /// operation, as from a closure that runs a block, already has its
+    /// entry and gets no other.
+    ///
+    /// # Errors
+    ///
+    /// Returns `result`'s error with the entry.
+    #[inline]
+    pub fn at<T>(&self, result: PyResult<T>, site: usize) -> PyResult<T> {
+        result.map_err(|err| self.place(err, site))
+    }
+
+    /// `err` with a traceback entry for site `site` added, as for
+    /// [`Frame::at`], for an error that the body raises itself.
+    #[cold]
+    #[inline(never)]
+    #[must_use]
+    pub fn place(&self, err: PyErr, site: usize) -> PyErr {
+        let py = self.globals.py();
+        traceback::add(
+            py,
+            err,
+            &self.code,
+            self.globals.as_any(),
+            &self.object,
+            self.sites[site],
+        )
+    }
 }
 
 /// The parameters of a function whose body runs natively, as its code
@@ -55,6 +98,9 @@ pub struct Signature {
 /// recursion raises differs from Python's. A panic in `body` stops the
 /// process, as [`guard`] describes.
 ///
+/// `sites` places each of `body`'s operations in the function's code, for
+/// [`Frame::at`].
+///
 /// # Safety
 ///
 /// The arguments must be those of a vectorcall of `func`, a function, with
@@ -65,6 +111,7 @@ pub unsafe fn call(
     nargsf: usize,
     kwnames: *mut ffi::PyObject,
     signature: &Signature,
+    sites: &'static [Site],
     body: impl for<'py> FnOnce(
         Python<'py>,
         &Frame<'py>,
@@ -80,6 +127,10 @@ pub unsafe fn call(
         let function = func.cast::<ffi::PyFunctionObject>();
         // SAFETY: a function's globals and builtins never change.
         let (globals, builtins) = unsafe { ((*function).func_globals, (*function).func_builtins) };
+        // The call runs the code the function has when called, even if
+        // binding assigns `__code__`, as in `CPython`.
+        // SAFETY: the function owns its code.
+        let code = unsafe { Bound::from_borrowed_ptr(py, (*function).func_code) };
         // `LOAD_GLOBAL` reads exact dicts directly and anything else, such
         // as a dict subclass with `__missing__` or a non-dict `__builtins__`,
         // through the mapping protocol, which the source runs.
@@ -109,6 +160,9 @@ pub unsafe fn call(
             Frame {
                 globals: Bound::from_borrowed_ptr(py, globals).cast_into_unchecked(),
                 builtins: Bound::from_borrowed_ptr(py, builtins).cast_into_unchecked(),
+                code,
+                sites,
+                object: OnceCell::new(),
             }
         };
         // SAFETY: the GIL is held; the message is NUL-terminated.
