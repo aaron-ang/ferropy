@@ -1350,14 +1350,37 @@ fn includes_named_modules(python: &str) {
 }
 
 // Check the actual interpreter's standard library, including a source
-// module without a typeshed stub, an extension, a builtin, a submodule
-// and the alias for the platform's path module.
+// module without a typeshed stub, an extension, a builtin, a submodule,
+// the alias for the platform's path module and the module only this
+// platform has. Imports the program guards may name modules of other
+// platforms, as `subprocess` does with `_winapi`, while an include names a
+// module the binary must import, so one of another platform fails the build
+// as `import` fails in CPython.
 fn checks_standard_library_includes(python: &str) {
     let dir = support::test_dir();
-    let program = indoc! {"
+    let (platform, other) = if cfg!(windows) {
+        ("nt", "posix")
+    } else {
+        ("posix", "nt")
+    };
+    let program = formatdoc! {"
         import importlib
 
-        for name in ['_strptime', '_elementtree', 'sys', 'json.decoder', 'os.path']:
+        try:
+            import winreg
+        except ImportError:
+            winreg = None
+        try:
+            import _winapi
+        except ImportError:
+            _winapi = None
+        try:
+            import {other}
+        except ImportError:
+            {other} = None
+
+        print(winreg is None, _winapi is None, {other} is None)
+        for name in ['_strptime', '_elementtree', 'sys', 'json.decoder', 'os.path', '{platform}']:
             print(importlib.import_module(name).__name__)
     "};
     let args = [
@@ -1371,21 +1394,23 @@ fn checks_standard_library_includes(python: &str) {
         "json.decoder",
         "--include",
         "os.path",
+        "--include",
+        platform,
     ];
-    let app = [("app.py", program)];
+    let app = [("app.py", program.as_str())];
     let binary = try_build(&dir, app, python, &args).unwrap_or_else(|error| panic!("{error}"));
     let expected = cpython(python, &dir, "app.py", &[]);
     assert_same(python, &run(&mut native(&binary)), &expected);
 
-    // The fallback warning names the release.
-    let error = try_build(&dir, app, python, &["--include", "json.nosuch"]).unwrap_err();
-    assert!(
-        error.contains(
-            "`--include json.nosuch` without such a module in the program, its Python environment \
-             or the standard library is not supported"
-        ),
-        "{error}"
-    );
+    let rejection = |name| try_build(&dir, app, python, &["--include", name]).unwrap_err();
+    insta::assert_snapshot!(rejection("json.nosuch"), @"error[unresolved-import]: `--include json.nosuch` without such a module in the program, its Python environment or the standard library is not supported");
+    #[cfg(not(windows))]
+    {
+        insta::assert_snapshot!(rejection("winreg"), @"error[unresolved-import]: `--include winreg` without such a module in the program, its Python environment or the standard library is not supported");
+        insta::assert_snapshot!(rejection("_winapi"), @"error[unresolved-import]: `--include _winapi` without such a module in the program, its Python environment or the standard library is not supported");
+    }
+    #[cfg(windows)]
+    insta::assert_snapshot!(rejection("posix"), @"error[unresolved-import]: `--include posix` without such a module in the program, its Python environment or the standard library is not supported");
 }
 
 fn bundles_local_typing_extensions(python: &str) {
