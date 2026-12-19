@@ -559,6 +559,8 @@ fn threads_like_cpython(python: &str) {
 fn threads_natively_like_cpython(python: &str) {
     let dir = support::test_dir();
     let program = Program::fixture("fallback/threads", "threads.py");
+    // The count proves that the other units run natively. Update it when
+    // the fixture's functions change.
     let binary = build_natively(&dir, &program, python, "2 of its 4");
     threads(python, &dir, &program, &binary);
 }
@@ -585,6 +587,8 @@ fn processes_like_cpython(python: &str) {
 fn processes_natively_like_cpython(python: &str) {
     let dir = support::test_dir();
     let program = Program::fixture("fallback/processes", "processes.py");
+    // The count proves that the other units run natively. Update it when
+    // the fixture's functions change.
     let binary = build_natively(&dir, &program, python, "3 of its 4");
     processes(python, &dir, &program, &binary);
 }

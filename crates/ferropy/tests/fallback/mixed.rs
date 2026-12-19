@@ -49,6 +49,8 @@ fn runs_like_cpython(python: &str) {
     let dir = support::test_dir();
     let program = Program::fixture("mixed", "program.py");
     let (binary, warning) = build(&dir, &program, python);
+    // The count proves that the other units run natively. Update it when
+    // the fixture's functions change.
     let expected = if python == "3.11" {
         "so it runs in the embedded CPython interpreter"
     } else {
