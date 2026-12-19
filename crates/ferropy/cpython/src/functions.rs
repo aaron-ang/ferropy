@@ -9,10 +9,10 @@
 //! vectorcall, since the native body follows the source it came from. 3.11
 //! has no function watchers, so calls from Python run the source there.
 //!
-//! On 3.12 and 3.13, `MAKE_FUNCTION` sets the function's version after the
-//! watcher runs, and specialized calls check only that version, so they run
-//! the source. Code that runs a definition natively therefore attaches the
-//! entry again with [`attach_to`] once the definition finishes.
+//! On 3.12 and 3.13, `MAKE_FUNCTION` copies the code's version into the
+//! function after the watcher runs, and specialized calls check only that
+//! version, so they would run the source. Attaching therefore clears the
+//! code's version, so no function made from it specializes.
 //!
 //! Only a new function, which no other thread can see yet, ever gains an
 //! entry on 3.14 and later. A function's code or defaults change after the
@@ -20,7 +20,7 @@
 //! free-threaded build an entry attached to a function that other threads
 //! already see could outlive the code it follows.
 
-use pyo3::{Bound, PyAny, PyResult, Python, ffi};
+use pyo3::{Python, ffi};
 
 /// A function whose body runs natively, found by where its code starts.
 pub struct Function {
@@ -54,27 +54,6 @@ pub fn attach(py: Python<'_>, functions: &'static [Function]) -> bool {
     {
         let _ = (py, functions);
         false
-    }
-}
-
-/// Give `func` its entry if its code has a native body, after the statement
-/// that created it finished.
-///
-/// Only 3.12 and 3.13 need this, and they have no free-threaded build. On
-/// 3.14 and later the watcher already attached the entry when Python created
-/// the function, and this does nothing: another thread may hold the function
-/// by now and replace its code between the check and the swap.
-///
-/// # Errors
-///
-/// Returns the error that reading the function's code raises.
-pub fn attach_to(func: &Bound<'_, PyAny>) -> PyResult<()> {
-    #[cfg(all(Py_3_12, not(Py_3_14)))]
-    return watcher::create(func);
-    #[cfg(any(not(Py_3_12), Py_3_14))]
-    {
-        let _ = func;
-        Ok(())
     }
 }
 
@@ -119,6 +98,8 @@ mod watcher {
     };
 
     use super::Function;
+    #[cfg(not(Py_3_14))]
+    use crate::layout;
     use crate::{capi, guard};
 
     // The functions by first line, which is cheap to read and rules out
@@ -259,6 +240,8 @@ mod watcher {
             SOURCE.get_or_init(|| source);
             capi::PyFunction_SetVectorcall(func.as_ptr(), function.entry);
         }
+        #[cfg(not(Py_3_14))]
+        layout::clear_code_version(&code);
         Ok(())
     }
 
