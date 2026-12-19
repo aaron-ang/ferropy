@@ -1,4 +1,4 @@
-//! Write the zip archive that the host unpacks and runs: the program's
+//! Write the zip archives that the host unpacks and runs: the program's
 //! modules and the installed distributions it imports in `program/`, the
 //! standard library where a `CPython` installation keeps it and the licenses
 //! of the code in the binary. `program/` comes first on `sys.path`, so no
@@ -38,9 +38,8 @@ const LICENSES: &str = "ferropy-licenses/";
 // Directories that hold no importable standard library code.
 const SKIPPED: &[&str] = &["lib-dynload", "site-packages"];
 
-/// Return the archive for `sources`: the program's entries, then those of
-/// `stdlib`, which [`stdlib`] returns, copied without compressing them again.
-pub(super) fn archive(sources: &Sources, stdlib: ZipArchive<Cursor<Vec<u8>>>) -> Result<Vec<u8>> {
+/// Archive the program and the distributions it imports.
+pub(super) fn archive(sources: &Sources) -> Result<Vec<u8>> {
     let mut zip = Archive::new();
     // The entry file runs as `__main__.py` and is also importable by its
     // name. Other modules keep their paths, so imports resolve as from the
@@ -83,12 +82,11 @@ pub(super) fn archive(sources: &Sources, stdlib: ZipArchive<Cursor<Vec<u8>>>) ->
             zip.file(&name, &contents)?;
         }
     }
-    zip.0.merge_archive(stdlib)?;
     zip.finish()
 }
 
-/// Return the archive of what every program's archive ends with: the
-/// standard library, extension modules and licenses of the `CPython` build
+/// Return the shared archive of the standard library, extension modules
+/// and licenses of the `CPython` build
 /// `python`, described by its `metadata`.
 ///
 /// Only the build and this code decide its contents, so it is written once
@@ -97,7 +95,7 @@ pub(super) fn archive(sources: &Sources, stdlib: ZipArchive<Cursor<Vec<u8>>>) ->
 /// # Errors
 ///
 /// Returns an error if the build cannot be read.
-pub(super) fn stdlib(python: &Python, metadata: &Value) -> Result<ZipArchive<Cursor<Vec<u8>>>> {
+pub(super) fn stdlib(python: &Python, metadata: &Value) -> Result<Vec<u8>> {
     python.cached(
         "stdlib",
         "zip",
@@ -106,7 +104,10 @@ pub(super) fn stdlib(python: &Python, metadata: &Value) -> Result<ZipArchive<Cur
             "\0",
             include_str!("libraries.rs")
         ),
-        |bytes| ZipArchive::new(Cursor::new(bytes)).ok(),
+        |bytes| {
+            ZipArchive::new(Cursor::new(&bytes)).ok()?;
+            Some(bytes)
+        },
         || write_stdlib(&python.dir, metadata),
     )
 }

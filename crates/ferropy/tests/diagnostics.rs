@@ -436,6 +436,78 @@ fn rejected_names_do_not_hide_other_rejections() {
     "#);
 }
 
+// Every `def` in a class body is a method, in a block or not. Its first
+// parameter needs no annotation unless the method is static, and reading
+// it repeats the class report, even from a nested function. The class
+// report covers decorators but not the method's other constructs.
+#[test]
+fn class_bodies_report_type_errors() {
+    let errors = report(indoc! {"
+        import json
+
+        FLAG: bool = True
+
+
+        class A:
+            data = json.loads('{}')
+
+            def plain(self, x) -> int:
+                return x
+
+            @staticmethod
+            def static(x) -> int:
+                return x
+
+            @classmethod
+            def build(cls) -> int:
+                def inner() -> int:
+                    return 1
+
+                return inner()
+
+            class B:
+                def nested(self):
+                    return json.loads('[]')
+
+            if FLAG:
+                def guarded(self) -> int:
+                    def reads() -> None:
+                        print(self)
+
+                    reads()
+                    return 1
+
+            async def waits(self) -> None:
+                pass
+
+            def spread(self, *args: int) -> int:
+                return len(args)
+
+            def keyed(self, *, key: int) -> int:
+                return key
+
+            @staticmethod
+            def decorated(*args: int) -> int:
+                return len(args)
+    "});
+    insta::assert_snapshot!(errors, @"
+    input.py:1:8: error[unsupported-syntax] importing `json` from outside the source root is not supported yet
+    input.py:6:7: error[unsupported-syntax] class definition is not supported yet
+    input.py:7:12: error[dynamic-type] `json.loads('{}')` has type Any
+    input.py:9:21: error[missing-annotation] unannotated parameter `x`
+    input.py:13:16: error[missing-annotation] unannotated parameter `x`
+    input.py:18:13: error[unsupported-syntax] nested function is not supported yet
+    input.py:23:11: error[unsupported-syntax] class definition is not supported yet
+    input.py:24:13: error[missing-annotation] unannotated return for `nested`
+    input.py:25:20: error[dynamic-type] `json.loads('[]')` has type Any
+    input.py:29:17: error[unsupported-syntax] nested function is not supported yet
+    input.py:35:15: error[unsupported-syntax] `async` function is not supported
+    input.py:38:9: error[unsupported-syntax] `*args` or `**kwargs` parameter is not supported
+    input.py:41:9: error[unsupported-syntax] keyword-only parameter is not supported yet
+    input.py:45:9: error[unsupported-syntax] `*args` or `**kwargs` parameter is not supported
+    ");
+}
+
 #[test]
 fn statement_reports_cover_their_headers() {
     let errors = report(indoc! {"

@@ -72,6 +72,7 @@ ferropy run app.py -- ARGS       # build, then run with arguments
 ferropy check app.py             # report diagnostics and write the package, without compiling
 ferropy build --lib util.py      # build a Rust library crate from a module
 ferropy build --strict app.py    # fail if the program needs CPython
+ferropy clean                    # remove unused unpacked programs and standard libraries
 ```
 
 Run `ferropy --help` for every option.
@@ -196,8 +197,15 @@ on Linux and macOS, `%LOCALAPPDATA%` on Windows), or in `FERROPY_CACHE_DIR`.
 A binary resolves a relative `FERROPY_CACHE_DIR` at startup. Its
 `multiprocessing` workers reuse that directory even after `os.chdir()`.
 Builds download each CPython once into `python/`; put an archive at
-`python/<name>.tar.zst` to build offline. A binary's first run unpacks into
-`run/<hash>/`. Deleting the cache is safe while no build or binary runs.
+`python/<name>.tar.zst` to build offline. A binary's first run unpacks its program and
+packages into `run/<hash>/`. Binaries with the same standard library share
+one copy under `stdlib/<hash>/`. Each binary can restore either directory
+from its embedded archives.
+
+Run `ferropy clean` to remove unused unpacked programs and standard libraries.
+It skips entries in use and keeps downloaded interpreters, Cargo build
+artifacts and the lock files that coordinate cache access. Directories from
+older binaries that cannot signal active use are left alone.
 
 </details>
 
@@ -242,8 +250,8 @@ signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /a app.exe
 It runs like `python app.py` from the unpacked directory, except:
 
 - `__file__` names its copy of the entry file, `program/__main__.py`,
-  `sys.path[0]` the `program/` directory, and `sys.prefix` the unpacked
-  directory.
+  `sys.path[0]` the `program/` directory, and `sys.prefix` the shared
+  standard library directory.
 - `sys.argv[0]` and `sys.executable` are the binary. Running it with `-c` or
   `-m` starts the program again, except for `multiprocessing` workers.
 - The binary uses its own home, standard library and bundled packages.

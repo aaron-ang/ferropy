@@ -123,7 +123,8 @@ pub(super) fn compare(
     });
     let paths = paths(
         binary,
-        unpacked(cache)?.as_deref(),
+        unpacked(&cache.join("run"))?.as_deref(),
+        unpacked(&cache.join("stdlib"))?.as_deref(),
         python,
         checkout,
         path,
@@ -160,15 +161,13 @@ fn settled(native: Option<&Run>, expected: Option<&Run>) -> Option<Behavior> {
     }
 }
 
-/// The directory under `cache` that the binary unpacked its archive into,
-/// `run/<hash>`, if it got that far. The archive's lock beside it is a
-/// file, and an unfinished unpacking a hidden temporary directory.
-fn unpacked(cache: &Path) -> Result<Option<PathBuf>> {
-    let run = cache.join("run");
-    let entries = match fs::read_dir(&run) {
+/// Find the archive extracted under `run` or `stdlib` in this binary's
+/// private cache. Ignore lock files and temporary directories.
+fn unpacked(dir: &Path) -> Result<Option<PathBuf>> {
+    let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).with_context(|| format!("cannot read {}", run.display())),
+        Err(error) => return Err(error).with_context(|| format!("cannot read {}", dir.display())),
     };
     for entry in entries {
         let entry = entry?;
@@ -179,12 +178,12 @@ fn unpacked(cache: &Path) -> Result<Option<PathBuf>> {
     Ok(None)
 }
 
-/// The paths that differ between the binary, which unpacked its archive
-/// into `unpacked`, and `CPython`, each with what replaces it, most specific
-/// first.
+/// The paths that differ between the binary and `CPython`, each with
+/// what replaces it, most specific first.
 fn paths(
     binary: &Path,
     unpacked: Option<&Path>,
+    home: Option<&Path>,
     python: &str,
     checkout: &Path,
     path: &str,
@@ -198,7 +197,6 @@ fn paths(
     let mut paths = Vec::new();
     if let Some(unpacked) = unpacked {
         let program = unpacked.join("program").display().to_string();
-        let stdlib = unpacked.join("lib").join(format!("python{python}"));
         paths.extend([
             // The binary runs the program as `__main__.py` in the archive's
             // `program` directory, which also holds it under its own name
@@ -206,8 +204,11 @@ fn paths(
             (format!("{program}/__main__.py"), PROGRAM),
             (format!("{program}/{name}"), PROGRAM),
             (format!("{program}/"), LIBRARY),
-            (format!("{}/", stdlib.display()), LIBRARY),
         ]);
+    }
+    if let Some(home) = home {
+        let stdlib = home.join("lib").join(format!("python{python}"));
+        paths.push((format!("{}/", stdlib.display()), LIBRARY));
     }
     paths.extend([
         (source.display().to_string(), PROGRAM),
