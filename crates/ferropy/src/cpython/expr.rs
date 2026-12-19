@@ -5,7 +5,7 @@ use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
 use ruff_db::source;
 use ruff_python_ast::{
-    BoolOp, CmpOp, ConversionFlag, Expr, ExprCall, ExprCompare, ExprDict, ExprFString,
+    BoolOp, CmpOp, ConversionFlag, Expr, ExprBinOp, ExprCall, ExprCompare, ExprDict, ExprFString,
     FStringPartRef, InterpolatedStringElement, InterpolatedStringElements, Number, Operator,
     UnaryOp,
 };
@@ -13,6 +13,7 @@ use ruff_text_size::{Ranged as _, TextRange};
 
 use super::function::{Emitter, local_ident};
 use super::global_ident;
+use super::sites::{self, Check};
 use super::values::{Repr, Shape, Value};
 
 /// Builtins that read or change the calling frame, which a native body
@@ -56,7 +57,8 @@ impl Emitter<'_, '_> {
             }
             _ => {}
         }
-        Ok(self.expr(expr)?.truth())
+        let site = self.truth_site(expr.range(), 0);
+        Ok(self.expr(expr)?.truth(site))
     }
 
     pub(super) fn expr(&mut self, expr: &Expr) -> Result<Value> {
@@ -79,33 +81,29 @@ impl Emitter<'_, '_> {
                 Value::object(quote!(PyBytes::new(py, #bytes).into_any()))
             }
             Expr::FString(fstring) => self.fstring(fstring)?,
-            Expr::Name(name) => self.name(name.id.as_str()),
-            Expr::BinOp(binop) => {
-                let shapes = (self.shape(&*binop.left)?, self.shape(&*binop.right)?);
-                let left = self.expr(&binop.left)?;
-                let right = self.expr(&binop.right)?;
-                let (a, b) = (self.fresh("a"), self.fresh("b"));
-                let result = Self::binary(
-                    Value::new(quote!(#a), left.repr),
-                    Value::new(quote!(#b), right.repr),
-                    shapes,
-                    binop.op,
-                    false,
-                );
-                let (left, right, code) = (left.code, right.code, result.code);
-                Value::new(
-                    quote!({ let #a = #left; let #b = #right; #code }),
-                    result.repr,
-                )
+            Expr::Name(name) => self.name(name.id.as_str(), name.range),
+            Expr::BinOp(binop) => self.binop(binop)?,
+            Expr::UnaryOp(unary) => {
+                let family = if unary.op == UnaryOp::Not {
+                    sites::NOT
+                } else {
+                    sites::UNARY
+                };
+                let site = self.site(unary.range, family);
+                Self::unary(unary.op, self.expr(&unary.operand)?, site)
             }
-            Expr::UnaryOp(unary) => Self::unary(unary.op, self.expr(&unary.operand)?),
             Expr::BoolOp(boolop) => {
                 let values = boolop
                     .values
                     .iter()
                     .map(|value| self.expr(value))
                     .collect::<Result<Vec<_>>>()?;
-                Self::bool_op(boolop.op, values)
+                // Each operand but the last tests its truth, at the
+                // operation's positions.
+                let tests = (0..values.len() - 1)
+                    .map(|nth| self.truth_site(boolop.range, nth))
+                    .collect();
+                Self::bool_op(boolop.op, values, tests)
             }
             Expr::Compare(compare) => self.compare(compare)?,
             Expr::If(ternary) => {
@@ -124,28 +122,55 @@ impl Emitter<'_, '_> {
             Expr::Attribute(attribute) => {
                 let object = self.expr(&attribute.value)?.into_object();
                 let name = attribute.attr.as_str();
-                Value::object(quote!((#object).getattr(intern!(py, #name))?))
+                let site = self.attribute_site(attribute.range, attribute, sites::LOAD_ATTR);
+                Value::object(site.on(&quote!((#object).getattr(intern!(py, #name)))))
             }
             Expr::Subscript(subscript) => {
                 let object = self.expr(&subscript.value)?.into_object();
                 let key = self.expr(&subscript.slice)?.into_object();
-                Value::object(quote!({ let o = #object; o.get_item(#key)? }))
+                let get = self
+                    .site(subscript.range, sites::SUBSCRIPT)
+                    .on(&quote!(o.get_item(#key)));
+                Value::object(quote!({ let o = #object; #get }))
             }
             Expr::Slice(slice) => {
                 let lower = self.slice_part(slice.lower.as_deref())?;
                 let upper = self.slice_part(slice.upper.as_deref())?;
                 let step = self.slice_part(slice.step.as_deref())?;
-                Value::object(quote!(object::slice(py, #lower, #upper, #step)?))
+                let site = self.site(slice.range, sites::SLICE);
+                Value::object(site.on(&quote!(object::slice(py, #lower, #upper, #step))))
             }
-            Expr::List(list) => self.display(&list.elts, &quote!(PyList))?,
-            Expr::Tuple(tuple) => self.display(&tuple.elts, &quote!(PyTuple))?,
-            Expr::Set(set) => self.display(&set.elts, &quote!(PySet))?,
+            Expr::List(list) => self.display(list.range, &list.elts, &quote!(PyList))?,
+            Expr::Tuple(tuple) => self.display(tuple.range, &tuple.elts, &quote!(PyTuple))?,
+            Expr::Set(set) => self.display(set.range, &set.elts, &quote!(PySet))?,
             Expr::Dict(dict) => self.dict(dict)?,
             _ => return Err(Self::block(expr.range(), "this expression")),
         })
     }
 
-    fn number(&self, expr: &Expr, number: &Number) -> Result<Value> {
+    // A binary operation evaluates both operands before it runs.
+    fn binop(&mut self, binop: &ExprBinOp) -> Result<Value> {
+        let shapes = (self.shape(&*binop.left)?, self.shape(&*binop.right)?);
+        let left = self.expr(&binop.left)?;
+        let right = self.expr(&binop.right)?;
+        let (a, b) = (self.fresh("a"), self.fresh("b"));
+        let site = self.site(binop.range, sites::BINARY);
+        let result = Self::binary(
+            Value::new(quote!(#a), left.repr),
+            Value::new(quote!(#b), right.repr),
+            shapes,
+            binop.op,
+            false,
+            site,
+        );
+        let (left, right, code) = (left.code, right.code, result.code);
+        Ok(Value::new(
+            quote!({ let #a = #left; let #b = #right; #code }),
+            result.repr,
+        ))
+    }
+
+    fn number(&mut self, expr: &Expr, number: &Number) -> Result<Value> {
         Ok(match number {
             Number::Int(int) => {
                 if let Some(value) = int.as_i64() {
@@ -155,7 +180,10 @@ impl Emitter<'_, '_> {
                     // base without the limit on decimal digits.
                     let text = source::source_text(self.model.db(), self.model.file());
                     let literal = &text[expr.range()];
-                    Value::new(quote!(Int::Obj(object::int(py, #literal)?)), Repr::Int)
+                    let int = self
+                        .site(expr.range(), sites::CONSTANT)
+                        .on(&quote!(object::int(py, #literal)));
+                    Value::new(quote!(Int::Obj(#int)), Repr::Int)
                 }
             }
             Number::Float(value) => {
@@ -168,10 +196,10 @@ impl Emitter<'_, '_> {
         })
     }
 
-    fn unary(op: UnaryOp, operand: Value) -> Value {
+    fn unary(op: UnaryOp, operand: Value, site: Check) -> Value {
         match (op, operand.repr) {
             (UnaryOp::Not, _) => {
-                let truth = operand.truth();
+                let truth = operand.truth(site);
                 Value::new(quote!(!(#truth)), Repr::Bool)
             }
             (UnaryOp::USub, Repr::Int | Repr::Float) | (UnaryOp::Invert, Repr::Int) => {
@@ -181,26 +209,26 @@ impl Emitter<'_, '_> {
                 } else {
                     quote!(invert)
                 };
-                Value::new(quote!((#code).#method(py)?), repr)
+                Value::new(site.on(&quote!((#code).#method(py))), repr)
             }
             (UnaryOp::USub, _) => {
                 let code = operand.into_object();
-                Value::object(quote!((#code).neg()?))
+                Value::object(site.on(&quote!((#code).neg())))
             }
             (UnaryOp::UAdd, _) => {
                 let code = operand.into_object();
-                Value::object(quote!((#code).pos()?))
+                Value::object(site.on(&quote!((#code).pos())))
             }
             (UnaryOp::Invert, _) => {
                 let code = operand.into_object();
-                Value::object(quote!((#code).bitnot()?))
+                Value::object(site.on(&quote!((#code).bitnot())))
             }
         }
     }
 
     // Rust's operators when every operand is a Rust `bool`. Otherwise each
     // operand but the last decides by its truth whether it is the result.
-    fn bool_op(op: BoolOp, values: Vec<Value>) -> Value {
+    fn bool_op(op: BoolOp, values: Vec<Value>, tests: Vec<Check>) -> Value {
         if values.iter().all(|value| value.repr == Repr::Bool) {
             let mut codes = values.into_iter().map(|value| value.code);
             let first = codes.next().expect("a bool op has values");
@@ -212,11 +240,12 @@ impl Emitter<'_, '_> {
         }
         let mut values = values.into_iter().rev();
         let mut code = values.next().expect("a bool op has values").into_object();
-        for value in values {
+        for (value, test) in values.zip(tests.into_iter().rev()) {
             let value = value.into_object();
+            let truth = test.on(&quote!(v.is_truthy()));
             code = match op {
-                BoolOp::And => quote!({ let v = #value; if v.is_truthy()? { #code } else { v } }),
-                BoolOp::Or => quote!({ let v = #value; if v.is_truthy()? { v } else { #code } }),
+                BoolOp::And => quote!({ let v = #value; if #truth { #code } else { v } }),
+                BoolOp::Or => quote!({ let v = #value; if #truth { v } else { #code } }),
             };
         }
         Value::object(code)
@@ -230,13 +259,17 @@ impl Emitter<'_, '_> {
         Ok(quote!(Some(&#code)))
     }
 
-    // A list, tuple or set display, built as the `kind` of its items.
-    fn display(&mut self, items: &[Expr], kind: &TokenStream) -> Result<Value> {
+    // A list, tuple or set display at `range`, built as the `kind` of its
+    // items.
+    fn display(&mut self, range: TextRange, items: &[Expr], kind: &TokenStream) -> Result<Value> {
         let items = self.items(items)?;
         let count = items.len();
+        let build = self
+            .site(range, sites::DISPLAY)
+            .on(&quote!(#kind::new(py, items)));
         Ok(Value::object(quote!({
             let items: [Bound<'py, PyAny>; #count] = [#(#items),*];
-            #kind::new(py, items)?.into_any()
+            #build.into_any()
         })))
     }
 
@@ -257,11 +290,16 @@ impl Emitter<'_, '_> {
         let value_names: Vec<_> = (0..keys.len())
             .map(|index| format_ident!("v{index}"))
             .collect();
+        let site = self.site(dict.range, sites::DICT);
+        let inserts = key_names
+            .iter()
+            .zip(&value_names)
+            .map(|(key, value)| site.on(&quote!(d.set_item(#key, #value))));
         // `BUILD_MAP` evaluates every entry before it inserts any.
         Ok(Value::object(quote!({
             #(let #key_names = #keys; let #value_names = #values;)*
             let d = PyDict::new(py);
-            #(d.set_item(#key_names, #value_names)?;)*
+            #(#inserts;)*
             d.into_any()
         })))
     }
@@ -278,17 +316,19 @@ impl Emitter<'_, '_> {
             .collect()
     }
 
-    fn name(&mut self, name: &str) -> Value {
+    fn name(&mut self, name: &str, range: TextRange) -> Value {
         if let Some(&repr) = self.storage.get(name) {
             let local = local_ident(name);
+            let site = self.site(range, sites::LOCAL);
             return Value::new(
-                quote!(#local.clone().ok_or_else(|| errors::unbound_local(py, #name))?),
+                site.on(&quote!(#local.clone().ok_or_else(|| errors::unbound_local(py, #name)))),
                 repr,
             );
         }
         self.globals.insert(name.to_owned());
         let global = global_ident(name);
-        Value::object(quote!(#global.load(&frame.globals, &frame.builtins)?))
+        let site = self.site(range, sites::GLOBAL);
+        Value::object(site.on(&quote!(#global.load(&frame.globals, &frame.builtins))))
     }
 
     /// `left op right`, or `left op= right` if `inplace`, on operands that
@@ -299,6 +339,7 @@ impl Emitter<'_, '_> {
         shapes: (Shape, Shape),
         op: Operator,
         inplace: bool,
+        site: Check,
     ) -> Value {
         use Operator::{
             Add, BitAnd, BitOr, BitXor, Div, FloorDiv, LShift, MatMult, Mod, Mult, Pow, RShift, Sub,
@@ -334,14 +375,14 @@ impl Emitter<'_, '_> {
             if let Some(method) = int_method {
                 let method = pick(method);
                 let (a, b) = (left.into_repr(Repr::Int), right.into_repr(Repr::Int));
-                return Value::new(quote!((#a).#method(py, &#b)?), Repr::Int);
+                return Value::new(site.on(&quote!((#a).#method(py, &#b))), Repr::Int);
             }
             // `int / int` makes a float in place too, since `int` has no
             // `__itruediv__`, though a subclass may.
             if op == Div {
                 let method = pick(("true_div", "itrue_div"));
                 let (a, b) = (left.into_repr(Repr::Int), right.into_repr(Repr::Int));
-                return Value::new(quote!((#a).#method(py, &#b)?), Repr::Float);
+                return Value::new(site.on(&quote!((#a).#method(py, &#b))), Repr::Float);
             }
         }
         let numeric = |shape: Shape| matches!(shape, Shape::Int | Shape::Float);
@@ -360,22 +401,28 @@ impl Emitter<'_, '_> {
             if a_int || b_int {
                 let (name, inplace_name) = method;
                 let method = format_ident!("{}_mixed", if inplace { inplace_name } else { name });
-                return Value::new(quote!(Float::#method(py, &#a, &#b)?), Repr::Float);
+                return Value::new(site.on(&quote!(Float::#method(py, &#a, &#b))), Repr::Float);
             }
             let method = pick(method);
-            return Value::new(quote!((#a).#method(py, &#b)?), Repr::Float);
+            return Value::new(site.on(&quote!((#a).#method(py, &#b))), Repr::Float);
         }
-        Self::generic_binary(&left.into_object(), &right.into_object(), op, inplace)
+        Self::generic_binary(&left.into_object(), &right.into_object(), op, inplace, site)
     }
 
     // `a op b` on objects, as `BINARY_OP` runs it.
-    fn generic_binary(a: &TokenStream, b: &TokenStream, op: Operator, inplace: bool) -> Value {
+    fn generic_binary(
+        a: &TokenStream,
+        b: &TokenStream,
+        op: Operator,
+        inplace: bool,
+        site: Check,
+    ) -> Value {
         use Operator::{
             Add, BitAnd, BitOr, BitXor, Div, FloorDiv, LShift, MatMult, Mod, Mult, Pow, RShift, Sub,
         };
         let code = match (op, inplace) {
-            (Pow, false) => quote!(object::pow(&#a, &#b)?),
-            (MatMult, false) => quote!(object::matmul(&#a, &#b)?),
+            (Pow, false) => quote!(object::pow(&#a, &#b)),
+            (MatMult, false) => quote!(object::matmul(&#a, &#b)),
             (_, false) => {
                 let method = format_ident!(
                     "{}",
@@ -394,7 +441,7 @@ impl Emitter<'_, '_> {
                         Pow | MatMult => unreachable!(),
                     }
                 );
-                quote!((#a).#method(&#b)?)
+                quote!((#a).#method(&#b))
             }
             (_, true) => {
                 let function = format_ident!(
@@ -415,10 +462,10 @@ impl Emitter<'_, '_> {
                         MatMult => "matmul",
                     }
                 );
-                quote!(object::#function(&#a, &#b)?)
+                quote!(object::#function(&#a, &#b))
             }
         };
-        Value::object(code)
+        Value::object(site.on(&code))
     }
 
     // A comparison as a condition, where its parts allow a Rust `bool`.
@@ -435,6 +482,8 @@ impl Emitter<'_, '_> {
         // `a in b` names `b` before `a`.
         let (a, b) = (self.fresh("c"), self.fresh("c"));
         let (left_code, right_code) = (left.code, right.code);
+        // From 3.13 the comparison tests its result's truth itself.
+        let site = self.site(compare.range, sites::COMPARE);
         let truth = Self::pair(
             Value::new(quote!(#a), left.repr),
             Value::new(quote!(#b), right.repr),
@@ -442,8 +491,9 @@ impl Emitter<'_, '_> {
             compare.ops[0],
             true,
             compare,
+            site,
         )?
-        .truth();
+        .truth(site);
         Ok(Some(
             quote!({ let #a = #left_code; let #b = #right_code; #truth }),
         ))
@@ -465,8 +515,19 @@ impl Emitter<'_, '_> {
             let left = Value::new(quote!(#a.clone()), operands[index].1.repr);
             let right = Value::new(quote!(#b.clone()), operands[index + 1].1.repr);
             let shapes = (shapes[index], shapes[index + 1]);
-            results.push(Self::pair(left, right, shapes, *op, false, compare)?);
+            // `is` and `is not` run as `IS_OP`, which cannot fail.
+            let nth = compare.ops[..index]
+                .iter()
+                .filter(|op| !matches!(op, CmpOp::Is | CmpOp::IsNot))
+                .count();
+            let site = self.site_nth(compare.range, sites::COMPARE, nth);
+            results.push(Self::pair(left, right, shapes, *op, false, compare, site)?);
         }
+        // Each comparison but the last tests its result's truth, at the
+        // chain's positions.
+        let tests: Vec<_> = (0..compare.ops.len() - 1)
+            .map(|nth| self.truth_site(compare.range, nth))
+            .collect();
         // A chain evaluates each operand once, and stops at the first false
         // comparison, whose result it returns.
         let all_bool = results.iter().all(|result| result.repr == Repr::Bool);
@@ -484,7 +545,8 @@ impl Emitter<'_, '_> {
             code = if all_bool {
                 quote!({ let r = #result; if !r { r } else { let #next = #next_code; #code } })
             } else {
-                quote!({ let r = #result; if !r.is_truthy()? { r } else { let #next = #next_code; #code } })
+                let truth = tests[position - 1].on(&quote!(r.is_truthy()));
+                quote!({ let r = #result; if !#truth { r } else { let #next = #next_code; #code } })
             };
         }
         let (first, second) = (&names[0], &names[1]);
@@ -505,6 +567,7 @@ impl Emitter<'_, '_> {
         op: CmpOp,
         condition: bool,
         compare: &ExprCompare,
+        site: Check,
     ) -> Result<Value> {
         let method = match op {
             CmpOp::Lt => "lt",
@@ -516,7 +579,8 @@ impl Emitter<'_, '_> {
             CmpOp::In | CmpOp::NotIn => {
                 let (a, b) = (left.into_object(), right.into_object());
                 let not = (op == CmpOp::NotIn).then(|| quote!(!));
-                return Ok(Value::new(quote!(#not (#b).contains(&#a)?), Repr::Bool));
+                let contains = site.on(&quote!((#b).contains(&#a)));
+                return Ok(Value::new(quote!(#not #contains), Repr::Bool));
             }
             CmpOp::Is | CmpOp::IsNot => {
                 // A native number has no identity of its own.
@@ -540,15 +604,18 @@ impl Emitter<'_, '_> {
         if let Some(repr) = fast {
             let (a, b) = (left.into_repr(repr), right.into_repr(repr));
             if condition {
-                return Ok(Value::new(quote!((#a).#method(py, &#b)?), Repr::Bool));
+                return Ok(Value::new(
+                    site.on(&quote!((#a).#method(py, &#b))),
+                    Repr::Bool,
+                ));
             }
             // A subclass's rich comparison may return any object.
             let method = format_ident!("{method}_value");
-            return Ok(Value::object(quote!((#a).#method(py, &#b)?)));
+            return Ok(Value::object(site.on(&quote!((#a).#method(py, &#b)))));
         }
         let (a, b) = (left.into_object(), right.into_object());
         if condition {
-            return Ok(Value::new(quote!((#a).#method(&#b)?), Repr::Bool));
+            return Ok(Value::new(site.on(&quote!((#a).#method(&#b))), Repr::Bool));
         }
         let op = format_ident!(
             "{}",
@@ -561,9 +628,9 @@ impl Emitter<'_, '_> {
                 _ => "Ne",
             }
         );
-        Ok(Value::object(
-            quote!((#a).rich_compare(&#b, pyo3::basic::CompareOp::#op)?),
-        ))
+        Ok(Value::object(site.on(&quote!(
+            (#a).rich_compare(&#b, pyo3::basic::CompareOp::#op)
+        ))))
     }
 
     fn call(&mut self, call: &ExprCall) -> Result<Value> {
@@ -591,29 +658,40 @@ impl Emitter<'_, '_> {
             };
             let name = name.as_str();
             let value = self.expr(&keyword.value)?.into_object();
-            keywords.push(quote!(kw.set_item(intern!(py, #name), #value)?;));
+            keywords.push((name, value));
         }
+        let site = match &*call.func {
+            Expr::Attribute(attribute) => self.attribute_site(call.range(), attribute, sites::CALL),
+            _ => self.site(call.range(), sites::CALL),
+        };
+        let keywords = keywords.into_iter().map(|(name, value)| {
+            let set = site.on(&quote!(kw.set_item(intern!(py, #name), #value)));
+            quote!(#set;)
+        });
         let names: Vec<_> = (0..args.len()).map(|_| self.fresh("x")).collect();
         let args_tuple = if args.is_empty() {
             quote!(PyTuple::empty(py))
         } else {
-            quote!(PyTuple::new(py, [#(#names),*])?)
+            site.on(&quote!(PyTuple::new(py, [#(#names),*])))
         };
         // The callee, then each argument, then the keywords' values, as
         // `CPython` evaluates them.
-        let code = if keywords.is_empty() {
+        let code = if call.arguments.keywords.is_empty() {
             if args.is_empty() {
-                quote!({ let f = #callee; f.call0()? })
+                let call = site.on(&quote!(f.call0()));
+                quote!({ let f = #callee; #call })
             } else {
-                quote!({ let f = #callee; #(let #names = #args;)* f.call1(#args_tuple)? })
+                let call = site.on(&quote!(f.call1(#args_tuple)));
+                quote!({ let f = #callee; #(let #names = #args;)* #call })
             }
         } else {
+            let call = site.on(&quote!(f.call(#args_tuple, Some(&kw))));
             quote!({
                 let f = #callee;
                 #(let #names = #args;)*
                 let kw = PyDict::new(py);
                 #(#keywords)*
-                f.call(#args_tuple, Some(&kw))?
+                #call
             })
         };
         Ok(Value::object(code))
@@ -648,7 +726,10 @@ impl Emitter<'_, '_> {
                 }
             }
         }
-        Ok(Value::object(quote!(object::join(py, vec![#(#parts),*])?)))
+        let join = self.site(fstring.range, sites::JOIN);
+        Ok(Value::object(
+            join.on(&quote!(object::join(py, vec![#(#parts),*]))),
+        ))
     }
 
     // Each field formats before the next one evaluates.
@@ -669,20 +750,31 @@ impl Emitter<'_, '_> {
                         return Err(Self::block(field.range, "a `=` replacement field"));
                     }
                     let value = self.expr(&field.expression)?.into_object();
+                    let convert = self.site(field.range, sites::CONVERT);
                     let value = match field.conversion {
                         ConversionFlag::None => value,
-                        ConversionFlag::Str => quote!((#value).str()?.into_any()),
-                        ConversionFlag::Repr => quote!((#value).repr()?.into_any()),
-                        ConversionFlag::Ascii => quote!(object::ascii(&#value)?),
+                        ConversionFlag::Str => {
+                            let value = convert.on(&quote!((#value).str()));
+                            quote!(#value.into_any())
+                        }
+                        ConversionFlag::Repr => {
+                            let value = convert.on(&quote!((#value).repr()));
+                            quote!(#value.into_any())
+                        }
+                        ConversionFlag::Ascii => convert.on(&quote!(object::ascii(&#value))),
                     };
                     let spec = if let Some(spec) = &field.format_spec {
                         let mut spec_parts = Vec::new();
                         self.elements(&spec.elements, &mut spec_parts)?;
-                        quote!(Some(&object::join(py, vec![#(#spec_parts),*])?))
+                        let join = self.site(spec.range, sites::JOIN);
+                        let joined = join.on(&quote!(object::join(py, vec![#(#spec_parts),*])));
+                        quote!(Some(&#joined))
                     } else {
                         quote!(None)
                     };
-                    parts.push(quote!({ let v = #value; object::format(&v, #spec)? }));
+                    let format = self.site(field.range, sites::FORMAT);
+                    let formatted = format.on(&quote!(object::format(&v, #spec)));
+                    parts.push(quote!({ let v = #value; #formatted }));
                 }
             }
         }

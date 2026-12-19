@@ -37,12 +37,14 @@ fn runtime_path(runtime: &Path) -> Result<toml::Value> {
 
 /// Write the package of a mixed program to `dir`: `code` is its `main.rs`,
 /// which calls the host library at `host` and the `cpython` crate at
-/// `cpython`.
+/// `cpython`, and includes the code of each native definition from
+/// `references` and where its body's operations are in it from `sites`.
 pub(super) fn write_mixed(
     dir: &Path,
     name: &str,
     code: &str,
     references: &[Vec<u8>],
+    sites: &[String],
     host: &Path,
     cpython: &Path,
 ) -> Result<()> {
@@ -84,28 +86,32 @@ panic = \"unwind\"
 "
     );
     write_if_changed(&dir.join("Cargo.toml"), &manifest)?;
-    let references_dir = src.join("references");
-    fs::create_dir_all(&references_dir)
-        .with_context(|| format!("cannot create {}", references_dir.display()))?;
-    for (index, reference) in references.iter().enumerate() {
-        write_if_changed(&references_dir.join(index.to_string()), reference)?;
+    write_numbered(&src.join("references"), references)?;
+    write_numbered(&src.join("sites"), sites)?;
+    write_if_changed(&src.join("main.rs"), code)
+}
+
+// Write each of `files` to `dir`, named by its index, and remove the files
+// an earlier build of the program had beyond them.
+fn write_numbered(dir: &Path, files: &[impl AsRef<[u8]>]) -> Result<()> {
+    fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    for (index, file) in files.iter().enumerate() {
+        write_if_changed(&dir.join(index.to_string()), file)?;
     }
-    // An earlier build of the program may have had more.
-    let entries = fs::read_dir(&references_dir)
-        .with_context(|| format!("cannot read {}", references_dir.display()))?;
+    let entries = fs::read_dir(dir).with_context(|| format!("cannot read {}", dir.display()))?;
     for entry in entries {
-        let entry = entry.with_context(|| format!("cannot read {}", references_dir.display()))?;
+        let entry = entry.with_context(|| format!("cannot read {}", dir.display()))?;
         let stale = entry
             .file_name()
             .to_str()
             .and_then(|name| name.parse::<usize>().ok())
-            .is_none_or(|index| index >= references.len());
+            .is_none_or(|index| index >= files.len());
         if stale {
             fs::remove_file(entry.path())
                 .with_context(|| format!("cannot remove {}", entry.path().display()))?;
         }
     }
-    write_if_changed(&src.join("main.rs"), code)
+    Ok(())
 }
 
 // Programs share a target directory, so each package name is unique to its

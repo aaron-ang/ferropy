@@ -18,6 +18,7 @@ const DEADLINE: Duration = Duration::from_mins(2);
 
 per_release!(runs_like_cpython);
 per_release!(warns_like_cpython);
+per_release!(tracebacks_like_cpython);
 per_release!(["3.14t" python_3_14t]: runs_free_threaded_from_source);
 
 // Build `program` in `dir` and return the binary and the build's warning.
@@ -67,15 +68,11 @@ fn runs_like_cpython(python: &str) {
         "{python}: {}",
         String::from_utf8_lossy(&native.stderr)
     );
-    // The uncaught error comes from `divide`, whose native body adds no
-    // frame to the traceback: only the source's frame names it.
+    // The uncaught error comes from `divide`, whose native body adds the
+    // traceback entry that its source's frame adds.
     let frame = ", in divide";
     let native = String::from_utf8_lossy(&native.stderr);
-    assert_eq!(
-        native.contains(frame),
-        python == "3.11",
-        "{python}: {native}"
-    );
+    assert!(native.contains(frame), "{python}: {native}");
     assert!(String::from_utf8_lossy(&cpython.stderr).contains(frame));
 }
 
@@ -127,7 +124,7 @@ fn warns_like_cpython(python: &str) {
         "{python}"
     );
     // The imported module's code is the code the build compiled: `fail`
-    // runs natively, and its body adds no frame to the traceback.
+    // runs natively, and its body adds its traceback entry.
     let frame = ", in fail";
     let native = support::run_within(
         Command::new(&binary)
@@ -137,11 +134,7 @@ fn warns_like_cpython(python: &str) {
     )
     .unwrap_or_else(|stderr| panic!("{stderr}"));
     let native = String::from_utf8_lossy(&native.stderr);
-    assert_eq!(
-        native.contains(frame),
-        python == "3.11",
-        "{python}: {native}"
-    );
+    assert!(native.contains(frame), "{python}: {native}");
     let cpython = support::run_within(
         support::cpython(python)
             .current_dir(&dir)
@@ -151,6 +144,64 @@ fn warns_like_cpython(python: &str) {
     )
     .unwrap_or_else(|stderr| panic!("{stderr}"));
     assert!(String::from_utf8_lossy(&cpython.stderr).contains(frame));
+}
+
+// An exception that leaves a native body has the traceback entry that
+// CPython gives it: its line, the line's text, the carets under the
+// operation that raised and the frame's name. The program prints caught
+// tracebacks and the frames' names and lines, and ends with an uncaught
+// chained exception. The entries and their carets come before the last
+// line, so this compares the whole stdout and stderr. 3.11 runs nothing
+// natively.
+fn tracebacks_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::from(include_str!("../fixtures/tracebacks.py"));
+    let (binary, warning) = build(&dir, &program, python);
+    let expected = if python == "3.11" {
+        "so it runs in the embedded CPython interpreter"
+    } else {
+        "so 2 of its 25 units run from source in the embedded CPython interpreter"
+    };
+    assert!(warning.contains(expected), "{warning}");
+    let native = support::run_within(&mut Command::new(&binary), DEADLINE)
+        .unwrap_or_else(|stderr| panic!("{stderr}"));
+    let cpython = support::run_within(
+        support::cpython(python)
+            .current_dir(&dir)
+            .arg(program.entry()),
+        DEADLINE,
+    )
+    .unwrap_or_else(|stderr| panic!("{stderr}"));
+    assert_eq!(native.status.code(), cpython.status.code(), "{python}");
+    for (native, cpython) in [
+        (&native.stdout, &cpython.stdout),
+        (&native.stderr, &cpython.stderr),
+    ] {
+        assert_eq!(
+            files(&String::from_utf8_lossy(native), program.entry()),
+            files(&String::from_utf8_lossy(cpython), program.entry()),
+            "{python}"
+        );
+    }
+}
+
+// `traceback` with each entry's file named by its file name alone. The
+// binary runs its entry module from where it unpacks, as `__main__.py`,
+// so that name stands for `entry`.
+fn files(traceback: &str, entry: &str) -> String {
+    traceback
+        .lines()
+        .map(|line| {
+            let Some(rest) = line.strip_prefix("  File \"") else {
+                return line.to_owned();
+            };
+            let (path, rest) = rest.split_once('"').unwrap();
+            let name = path.rsplit(['/', '\\']).next().unwrap();
+            let name = if name == "__main__.py" { entry } else { name };
+            format!("  File \"{name}\"{rest}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 // Native code does not run on the free-threaded build yet.
