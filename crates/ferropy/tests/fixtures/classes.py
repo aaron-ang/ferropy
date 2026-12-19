@@ -85,13 +85,12 @@ class Tools:
     def make(cls) -> "Tools":
         return cls()
 
-    # Before the class exists, its cell is empty. A first parameter named
-    # `self` would make the traceback suggest `self.__class__` from the
-    # frame's locals, which a native frame does not have.
-    def early(this: object) -> type:
+    # Before the class exists, its cell is empty, and the traceback suggests
+    # `self.__class__` from the frame's locals.
+    def early(self: object) -> type:
         return __class__
 
-    def early_super(this: "Tools") -> object:
+    def early_super(self: "Tools") -> object:
         return super().__init__
 
     try:
