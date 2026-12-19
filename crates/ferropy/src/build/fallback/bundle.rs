@@ -119,9 +119,6 @@ fn write_stdlib(python: &Path, metadata: &Value) -> Result<Vec<u8>> {
             .with_context(|| format!("PYTHON.json names no `{key}` directory"))
     };
     let (install, stdlib) = (path("data")?, path("stdlib")?);
-    let tag = metadata["python_implementation_cache_tag"]
-        .as_str()
-        .context("PYTHON.json names no cache tag")?;
     let prefix = stdlib
         .strip_prefix(&install)
         .context("the standard library lies outside the installation")?
@@ -129,7 +126,7 @@ fn write_stdlib(python: &Path, metadata: &Value) -> Result<Vec<u8>> {
         .replace('\\', "/");
 
     let mut zip = Archive::new();
-    zip.stdlib(&stdlib, &format!("{prefix}/"), true, tag)?;
+    zip.stdlib(&stdlib, &format!("{prefix}/"), true)?;
     // CPython warns unless it finds the directory of extension modules
     // that load from files: `DLLs` on Windows, which holds them, and
     // `lib-dynload` in the standard library elsewhere, which a static build
@@ -171,30 +168,21 @@ impl Archive {
         Ok(())
     }
 
-    // Add each module's source, for tracebacks, and its compiled form from
-    // the build's `__pycache__`. `top` is the standard library's own
-    // directory.
-    fn stdlib(&mut self, dir: &Path, prefix: &str, top: bool, tag: &str) -> Result<()> {
-        let suffix = format!(".{tag}.pyc");
+    // Add each module's source, without the compiled modules that runs of
+    // the build's interpreter leave in its `__pycache__`, so the archive
+    // depends only on the build. CPython compiles each module on its first
+    // import into the unpacked directory. `top` is the standard library's
+    // own directory.
+    fn stdlib(&mut self, dir: &Path, prefix: &str, top: bool) -> Result<()> {
         let left_out = |name: &str| top && MISSING.contains(&name);
         for path in sorted(dir)? {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             if path.is_dir() {
-                if name == "__pycache__" {
-                    for compiled in sorted(&path)? {
-                        let file = compiled.file_name().unwrap_or_default().to_string_lossy();
-                        if let Some(module) = file.strip_suffix(&suffix)
-                            && !left_out(module)
-                        {
-                            let mut bytes = fs::read(&compiled)?;
-                            unchecked(&mut bytes);
-                            self.file(&format!("{prefix}__pycache__/{file}"), &bytes)?;
-                        }
-                    }
-                } else if !(left_out(&name)
+                if !(name == "__pycache__"
+                    || left_out(&name)
                     || top && (SKIPPED.contains(&name.as_ref()) || name.starts_with("config-")))
                 {
-                    self.stdlib(&path, &format!("{prefix}{name}/"), false, tag)?;
+                    self.stdlib(&path, &format!("{prefix}{name}/"), false)?;
                 }
             } else if let Some(module) = name.strip_suffix(".py")
                 && !left_out(module)
@@ -207,15 +195,6 @@ impl Archive {
 
     fn finish(self) -> Result<Vec<u8>> {
         Ok(self.0.finish()?.into_inner())
-    }
-}
-
-// Mark a compiled module as hash-based and unchecked (PEP 552), so CPython
-// uses it without comparing it with the source's timestamp, which
-// unpacking does not keep.
-fn unchecked(pyc: &mut [u8]) {
-    if let Some(flags) = pyc.get_mut(4..8) {
-        flags.copy_from_slice(&1_u32.to_le_bytes());
     }
 }
 
