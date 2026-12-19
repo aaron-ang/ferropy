@@ -9,7 +9,7 @@ use ruff_python_ast::{
     FStringPartRef, InterpolatedStringElement, InterpolatedStringElements, Number, Operator,
     UnaryOp,
 };
-use ruff_text_size::Ranged as _;
+use ruff_text_size::{Ranged as _, TextRange};
 
 use super::function::{Emitter, local_ident};
 use super::global_ident;
@@ -70,6 +70,7 @@ impl Emitter<'_, '_> {
             Expr::NumberLiteral(number) => self.number(expr, &number.value)?,
             Expr::StringLiteral(literal) => {
                 let text = literal.value.to_str();
+                self.check_text(expr.range(), text)?;
                 Value::object(quote!(intern!(py, #text).clone().into_any()))
             }
             Expr::BytesLiteral(literal) => {
@@ -618,12 +619,28 @@ impl Emitter<'_, '_> {
         Ok(Value::object(code))
     }
 
+    // The parser turns an escape of a lone surrogate, which a Rust string
+    // cannot hold, into U+FFFD. Leave a literal with more U+FFFD than its
+    // source spells to the source, which keeps the surrogate.
+    fn check_text(&self, range: TextRange, text: &str) -> Result<()> {
+        let source = source::source_text(self.model.db(), self.model.file());
+        let replacements = |text: &str| text.matches('\u{FFFD}').count();
+        if replacements(text) > replacements(&source[range]) {
+            return Err(Self::block(
+                range,
+                "a string that escapes a surrogate or U+FFFD",
+            ));
+        }
+        Ok(())
+    }
+
     fn fstring(&mut self, fstring: &ExprFString) -> Result<Value> {
         let mut parts = Vec::new();
         for part in &fstring.value {
             match part {
                 FStringPartRef::Literal(literal) => {
                     let text = literal.value.as_ref();
+                    self.check_text(literal.range, text)?;
                     parts.push(quote!(intern!(py, #text).clone().into_any()));
                 }
                 FStringPartRef::FString(fstring) => {
@@ -644,6 +661,7 @@ impl Emitter<'_, '_> {
             match element {
                 InterpolatedStringElement::Literal(literal) => {
                     let text = literal.value.as_ref();
+                    self.check_text(literal.range, text)?;
                     parts.push(quote!(intern!(py, #text).clone().into_any()));
                 }
                 InterpolatedStringElement::Interpolation(field) => {
