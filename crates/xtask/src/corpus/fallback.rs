@@ -1,4 +1,4 @@
-//! Build each corpus program with `ferropy build --fallback`, in a virtual
+//! Build each corpus program with `ferropy build`, in a virtual
 //! environment with the corpus's dependencies, name what stops a build, and
 //! compare the binaries with `CPython`.
 
@@ -108,7 +108,7 @@ fn uv(checkout: &Path, command: &mut Command) -> Result<()> {
     Ok(())
 }
 
-/// What `ferropy build --fallback` made of a program.
+/// What `ferropy build` made of a program.
 #[derive(Deserialize, Serialize)]
 pub(super) enum Build {
     /// How the binary behaves compared with `CPython`.
@@ -145,7 +145,6 @@ pub(super) fn build(
         .env("VIRTUAL_ENV", &environment.dir)
         .args([
             "build",
-            "--fallback",
             "--output-format=concise",
             "--python-version",
             python,

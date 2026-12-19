@@ -30,12 +30,11 @@ construct relies on. Ferropy builds on those guarantees instead of checking
 them again at runtime, and rejects any code it cannot prove behaves as in
 CPython instead of guessing.
 
-Today Ferropy compiles only part of the language. For the rest, `--fallback`
-builds a single binary that runs the program in an embedded CPython, so the
-machine that runs it needs no Python installed. From Python 3.12, except on
-free-threaded builds, the functions that ty fully types still run as native
-code on CPython's objects. The goal is to shrink that fallback until every
-program compiles to Rust.
+Today Ferropy compiles only part of the language. For the rest, Ferropy
+embeds CPython by default. The target machine needs no Python installation.
+On Python 3.12 and later, except on free-threaded builds, supported functions
+that ty fully types still run as native code on CPython's objects. The goal
+is to shrink that fallback until every program compiles to Rust.
 
 ## Getting started
 
@@ -72,7 +71,7 @@ ferropy build app.py             # build an executable (the default command)
 ferropy run app.py -- ARGS       # build, then run with arguments
 ferropy check app.py             # report diagnostics and write the package, without compiling
 ferropy build --lib util.py      # build a Rust library crate from a module
-ferropy build --fallback app.py  # embed CPython for code Ferropy rejects
+ferropy build --strict app.py    # fail if the program needs CPython
 ```
 
 Run `ferropy --help` for every option.
@@ -101,14 +100,18 @@ read the Rust it emits.
 <details>
 <summary>Why does Ferropy reject my program?</summary>
 
-Each rejection names a construct Ferropy cannot compile to Rust yet. Build
-with `--fallback` to ship the program anyway, and open an issue with a small
-example if you need that construct compiled.
+Run `ferropy check app.py` to see which constructs Ferropy cannot compile
+to Rust yet. By default, `ferropy build` and `ferropy run` embed CPython
+when the program fails this check. The first such build downloads CPython
+for the target release. Pass `--strict` to either command to fail instead.
+Library builds always use strict mode.
+
+Open an issue with a small example if you need a construct compiled.
 
 </details>
 
 <details>
-<summary>What does a <code>--fallback</code> build ship?</summary>
+<summary>What does a fallback build ship?</summary>
 
 On Linux and macOS, one executable. Windows cannot link CPython statically,
 so `ferropy build` writes these files beside the executable, wherever `-o`
@@ -130,7 +133,7 @@ names, but never the input or the executable.
 </details>
 
 <details>
-<summary>Which packages does a <code>--fallback</code> build bundle?</summary>
+<summary>Which packages does a fallback build bundle?</summary>
 
 A fallback binary bundles the installed packages the program imports, with
 their metadata, licenses, package data and shared libraries. Compiled
@@ -153,12 +156,12 @@ The build does not search user site-packages (`pip install --user`) or
 `PYTHONPATH`. It follows only `import` statements, so modules that a package
 loads with `importlib.import_module`, `__import__` or entry points from
 another distribution are left out. Name such modules with `--include`, as in
-`ferropy build --fallback --include plugins.csv app.py`.
+`ferropy build --include plugins.csv app.py`.
 
 </details>
 
 <details>
-<summary>Where does a <code>--fallback</code> build with extension modules run?</summary>
+<summary>Where does a fallback build with extension modules run?</summary>
 
 Where its wheels run. On Linux, a wheel's manylinux tag names the oldest
 glibc it needs, such as 2.28 for `manylinux_2_28`. On macOS, the version in
@@ -174,7 +177,7 @@ mounted `noexec`, point the binary to another with `FERROPY_CACHE_DIR`.
 </details>
 
 <details>
-<summary>Can a <code>--fallback</code> build run without the GIL?</summary>
+<summary>Can a fallback build run without the GIL?</summary>
 
 A fallback binary runs on the free-threaded build of CPython, without the
 GIL, when `--python-version` names one, as in `--python-version 3.14t`, or
@@ -199,7 +202,7 @@ Builds download each CPython once into `python/`; put an archive at
 </details>
 
 <details>
-<summary>How do I sign a <code>--fallback</code> build?</summary>
+<summary>How do I sign a fallback build?</summary>
 
 Like any executable: the program lives in a section that the signature
 covers. macOS builds are signed ad hoc. To distribute, sign with a Developer ID
@@ -234,7 +237,7 @@ signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /a app.exe
 </details>
 
 <details>
-<summary>How does a <code>--fallback</code> build differ from <code>python app.py</code>?</summary>
+<summary>How does a fallback build differ from <code>python app.py</code>?</summary>
 
 It runs like `python app.py` from the unpacked directory, except:
 

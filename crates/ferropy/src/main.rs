@@ -78,23 +78,30 @@ struct BuildArgs {
     ///
     /// A Cargo workspace that depends on the crate must list the .ferropy
     /// directory in workspace.exclude, because the crate is its own workspace.
-    #[arg(long)]
+    /// Library builds always use strict mode.
+    #[arg(long, conflicts_with_all = ["include", "backend"])]
     lib: bool,
-    /// Run the program in an embedded `CPython` interpreter if the strict gate rejects it
+    #[command(flatten)]
+    execution: Execution,
+}
+
+#[derive(Args)]
+struct Execution {
+    /// Fail if the program cannot compile entirely to Rust
     ///
-    /// The binary still needs no Python installed. The first build for each
-    /// Python release downloads a `CPython` build and links it once.
-    #[arg(long, conflicts_with = "lib")]
-    fallback: bool,
+    /// By default, the first build that needs `CPython` downloads it for the
+    /// target release and embeds it in the binary.
+    #[arg(long)]
+    strict: bool,
     /// Bundle this module in a fallback binary, with the modules it imports
     ///
     /// For modules the program imports in ways the build cannot follow,
     /// such as through `importlib.import_module` or `__import__`. Repeat the
     /// flag for each module.
-    #[arg(long, value_name = "MODULE", value_parser = parse_module, requires = "fallback")]
+    #[arg(long, value_name = "MODULE", value_parser = parse_module, conflicts_with = "strict")]
     include: Vec<String>,
     /// How a program that falls back runs, for tests that compare the ways
-    #[arg(long, value_enum, default_value_t = Backend::Auto, hide = true, requires = "fallback")]
+    #[arg(long, value_enum, default_value_t = Backend::Auto, hide = true, conflicts_with = "strict")]
     backend: Backend,
 }
 
@@ -117,22 +124,8 @@ struct RunArgs {
     /// Build with Cargo's dev profile instead of release
     #[arg(long)]
     debug: bool,
-    /// Run the program in an embedded `CPython` interpreter if the strict gate rejects it
-    ///
-    /// The binary still needs no Python installed. The first build for each
-    /// Python release downloads a `CPython` build and links it once.
-    #[arg(long)]
-    fallback: bool,
-    /// Bundle this module in a fallback binary, with the modules it imports
-    ///
-    /// For modules the program imports in ways the build cannot follow,
-    /// such as through `importlib.import_module` or `__import__`. Repeat the
-    /// flag for each module.
-    #[arg(long, value_name = "MODULE", value_parser = parse_module, requires = "fallback")]
-    include: Vec<String>,
-    /// How a program that falls back runs, for tests that compare the ways
-    #[arg(long, value_enum, default_value_t = Backend::Auto, hide = true, requires = "fallback")]
-    backend: Backend,
+    #[command(flatten)]
+    execution: Execution,
     /// Arguments for the program
     #[arg(last = true)]
     args: Vec<OsString>,
@@ -157,18 +150,27 @@ impl Input {
             .map_err(|path| anyhow!("Path is not valid UTF-8: {}", path.display()))
     }
 
-    fn options(&self, debug: bool, fallback: bool, include: Vec<String>) -> Options {
+    fn options(&self, debug: bool) -> Options {
         Options {
-            fallback,
-            include,
             python: self.python_version,
             format: self.output_format,
-            backend: Backend::Auto,
             profile: if debug {
                 Profile::Debug
             } else {
                 Profile::Release
             },
+            ..Options::default()
+        }
+    }
+}
+
+impl Execution {
+    fn options(self, input: &Input, debug: bool) -> Options {
+        Options {
+            strict: self.strict,
+            include: self.include,
+            backend: self.backend,
+            ..input.options(debug)
         }
     }
 }
@@ -178,7 +180,7 @@ fn main() -> Result<ExitCode> {
     let result = match cli.command.unwrap_or(Mode::Build(cli.build)) {
         Mode::Check(args) => {
             let program = Program::resolve(&args.input.path()?, kind(args.lib))?;
-            let options = args.input.options(false, false, Vec::new());
+            let options = args.input.options(false);
             if args.dump_types {
                 dump_types(
                     program.entry(),
@@ -190,7 +192,7 @@ fn main() -> Result<ExitCode> {
         }
         Mode::Build(args) if args.lib => {
             let program = Program::resolve(&args.input.path()?, Crate::Library)?;
-            let options = args.input.options(args.debug, false, Vec::new());
+            let options = args.input.options(args.debug);
             build::build(&program, None, &options).map(|package| {
                 println!("{}", package.display());
                 None
@@ -202,10 +204,7 @@ fn main() -> Result<ExitCode> {
             build::build(
                 &program,
                 Some(&output),
-                &Options {
-                    backend: args.backend,
-                    ..args.input.options(args.debug, args.fallback, args.include)
-                },
+                &args.execution.options(&args.input, args.debug),
             )
             .map(|_| None)
         }
@@ -214,10 +213,7 @@ fn main() -> Result<ExitCode> {
             build::build(
                 &program,
                 None,
-                &Options {
-                    backend: args.backend,
-                    ..args.input.options(args.debug, args.fallback, args.include)
-                },
+                &args.execution.options(&args.input, args.debug),
             )
             .map(|binary| Some((binary, args.args)))
         }

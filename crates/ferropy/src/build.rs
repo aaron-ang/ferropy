@@ -17,8 +17,8 @@
 //! `ferropy/runtime-<version>-<hash>/` in the target directory, which every
 //! program depends on by path.
 //!
-//! With [`Options::fallback`], a program the strict gate rejects runs in an
-//! embedded `CPython` interpreter instead. Its binary is a prebuilt host with
+//! Unless [`Options::strict`] is set, a program the strict gate rejects runs
+//! in an embedded `CPython` interpreter. Its binary is a prebuilt host with
 //! the program's sources in a section. The functions that ty proves and the
 //! native emitter supports run as native code on the interpreter's objects:
 //! their crate, in the build directory, links the host and is compiled
@@ -57,7 +57,7 @@ pub enum Profile {
     Debug,
 }
 
-/// How a program the strict gate rejects runs, with [`Options::fallback`].
+/// How a program runs when it falls back to `CPython`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub enum Backend {
     /// The functions the native emitter supports run natively, the rest
@@ -79,9 +79,9 @@ pub struct Options {
     pub format: OutputFormat,
     /// The Cargo profile the program is built with.
     pub profile: Profile,
-    /// Run a program the strict gate rejects in an embedded `CPython`
-    /// interpreter instead of failing. A library never falls back.
-    pub fallback: bool,
+    /// Fail if the strict gate rejects the program instead of embedding
+    /// `CPython`. A library never falls back.
+    pub strict: bool,
     /// Modules a program that falls back imports in ways the build cannot
     /// follow, such as through `importlib.import_module`, which it bundles
     /// with the modules they import.
@@ -209,7 +209,7 @@ fn package(program: &Program, options: &Options) -> Result<(PathBuf, File)> {
 /// receives the binary under the program's name, as with `cp`. A binary that
 /// loads `CPython`'s shared libraries, as on Windows, gets them beside it. A
 /// library returns its package directory, which Rust projects depend on by
-/// path. Nothing is written if the program is rejected.
+/// path. A strict build writes nothing if the gate rejects the program.
 ///
 /// The build directory stays locked until the binary reaches `output`.
 /// Without `output`, the lock ends on return, so a concurrent build of the
@@ -217,10 +217,12 @@ fn package(program: &Program, options: &Options) -> Result<(PathBuf, File)> {
 ///
 /// # Errors
 ///
-/// Returns the errors of [`emit`]. Returns an error if `output` is the input
-/// itself, is given for a library, is in a missing directory, or would have a
-/// library replace the input or itself. Returns an error if `cargo` cannot be
-/// run, the build fails, or the binary cannot be copied to `output`.
+/// A library or strict build returns a [`Rejection`] on gate failure. Other
+/// builds may fail to download, link or bundle the interpreter. Returns
+/// an error if `output` is the input itself, is given for a library, is in a
+/// missing directory, or would have a library replace the input or itself.
+/// Returns an error if `cargo` cannot be run, the build fails, or the
+/// binary cannot be copied to `output`.
 pub fn build(program: &Program, output: Option<&Path>, options: &Options) -> Result<PathBuf> {
     if program.kind == Crate::Library {
         if output.is_some() {
@@ -259,7 +261,7 @@ pub fn build(program: &Program, output: Option<&Path>, options: &Options) -> Res
         ),
         // The strict report would bury the error that stops the fallback,
         // so only `ferropy check` shows it.
-        Err(error) if options.fallback && error.is::<Rejection>() => fall_back(program, options)?,
+        Err(error) if !options.strict && error.is::<Rejection>() => fall_back(program, options)?,
         Err(error) => return Err(error),
     };
     let Some((_, output)) = output else {
@@ -345,7 +347,7 @@ fn fall_back(program: &Program, options: &Options) -> Result<(PathBuf, Vec<PathB
     };
     eprintln!(
         "warning: the strict gate rejected {input}, so {how}; run \
-         `ferropy check{release} {argument}` for the reasons"
+         `ferropy check{release} {argument}` for the reasons. Pass `--strict` to fail instead"
     );
     Ok((executable, libraries, lock))
 }
