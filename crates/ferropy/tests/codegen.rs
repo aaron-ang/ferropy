@@ -1538,6 +1538,26 @@ fn rejects_call_before_definition() {
 }
 
 #[test]
+fn forward_call_across_a_display() {
+    assert_translation!(indoc! {"
+        def main() -> None:
+            print(helper())
+
+
+        TABLE = [1, 2, (3, 4)]
+        NAMES = {'a': [-2, None], 'b': ('x', 1.5)}
+
+
+        def helper() -> int:
+            return 7
+
+
+        main()
+        print(TABLE, NAMES['a'])
+    "});
+}
+
+#[test]
 fn call_after_definition() {
     assert_translation!(indoc! {"
         print('starting')
