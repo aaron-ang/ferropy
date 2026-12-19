@@ -43,6 +43,8 @@ pub struct Function {
     pub line: u32,
     /// The code's `co_argcount`, which the entry takes.
     pub args: u32,
+    /// The source of the definition, which starts on line `line`.
+    pub source: &'static str,
     /// The vectorcall entry that runs the body.
     pub entry: ffi::vectorcallfunc,
 }
@@ -117,6 +119,7 @@ unsafe fn attach(dir: &str, functions: &[Function]) {
                     qualname: function.qualname,
                     line: function.line,
                     args: function.args,
+                    source: function.source,
                     entry: function.entry,
                 }
             })

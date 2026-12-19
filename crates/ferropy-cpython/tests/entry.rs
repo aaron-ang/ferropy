@@ -53,12 +53,15 @@ unsafe extern "C" fn recurse(
     }
 }
 
+const F: &str = "def f(x, y=2):\n    return [x, y]\n";
+
 static FUNCTIONS: [Function; 2] = [
     Function {
         filename: "body.py",
         qualname: "f",
         line: 1,
         args: 2,
+        source: F,
         entry: body,
     },
     Function {
@@ -66,6 +69,7 @@ static FUNCTIONS: [Function; 2] = [
         qualname: "f",
         line: 1,
         args: 2,
+        source: F,
         entry: recurse,
     },
 ];
@@ -80,13 +84,7 @@ fn function<'py>(
     if !functions::attach(py, &FUNCTIONS) {
         return Ok(None);
     }
-    define(
-        globals,
-        filename,
-        1,
-        "def f(x, y=2):\n    return [x, y]\n",
-        0,
-    )?;
+    define(globals, filename, 1, F, 0)?;
     let f = globals.get_item("f")?.unwrap();
     functions::attach_to(&f)?;
     Ok(Some(f))
