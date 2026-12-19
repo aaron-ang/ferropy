@@ -227,8 +227,9 @@ impl Link {
         let prelinked = prelink::object(&gcc_ld, &self.objects, libpython, elf);
         if let Some(object) = &prelinked {
             println!("cargo::rustc-link-arg={}", object.display());
-        } else {
-            for object in &self.objects {
+        }
+        for object in &self.objects {
+            if prelinked.is_none() || (!elf && prelink::is_macho(object)) {
                 println!("cargo::rustc-link-arg={}", object.display());
             }
         }
