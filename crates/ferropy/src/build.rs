@@ -9,6 +9,10 @@
 //! applies. Programs share one target directory, `CARGO_TARGET_DIR` or
 //! ferropy's cache directory, so the runtime is compiled once per profile.
 //!
+//! Builds of one program share its build directory, so each holds a lock on
+//! it from the first write until the result is copied to its destination.
+//! Builds of different programs run in parallel.
+//!
 //! ferropy writes the embedded runtime crate to
 //! `ferropy/runtime-<version>-<hash>/` in the target directory, which every
 //! program depends on by path.
@@ -148,6 +152,9 @@ impl Program {
 
 /// Check the program and write its Cargo package to `.ferropy/<name>`
 /// without compiling it. Nothing is written if the program is rejected.
+///
+/// The package is the one [`build`] compiles, so this waits for a build of
+/// the same program to finish rather than rewrite its sources mid-compile.
 ///
 /// # Errors
 ///
