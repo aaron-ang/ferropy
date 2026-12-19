@@ -20,11 +20,18 @@ pub(super) fn object(
     let dir = PathBuf::from(env::var_os("FERROPY_PRELINK_DIR")?);
     let linker = gcc_ld.join(if elf { "ld.lld" } else { "ld64.lld" });
     let version = Command::new(&linker).arg("--version").output().unwrap();
-    let mut key = DefaultHasher::new();
-    version.stdout.hash(&mut key);
-    include_str!("build.rs").hash(&mut key);
-    include_str!("prelink.rs").hash(&mut key);
-    let cached = dir.join(format!("cpython-{:016x}.o", key.finish()));
+    assert!(
+        version.status.success(),
+        "cannot identify {}",
+        linker.display()
+    );
+    let key = cache_key(&version.stdout, objects, library);
+    let cached = dir.join(format!("cpython-{key:016x}.o"));
+    let failed = cached.with_extension("failed");
+    if failed.is_file() {
+        println!("cargo::rerun-if-changed={}", failed.display());
+        return None;
+    }
     if !cached.is_file() {
         let scratch = tempfile::tempdir_in(dir).unwrap();
         let mut command = Command::new(linker);
@@ -45,8 +52,13 @@ pub(super) fn object(
         let input = match result {
             Ok(input) => input,
             Err(error) => {
+                // A linker that cannot produce one object would otherwise
+                // repeat the same expensive attempt for every program.
+                fs::write(&failed, error.to_string()).unwrap();
+                println!("cargo::rerun-if-changed={}", failed.display());
                 println!(
-                    "cargo::warning=Cannot prelink CPython ({error}). Linking its bitcode directly."
+                    "cargo::warning=Cannot prelink CPython ({error}). Linking its bitcode directly. Remove {} to retry.",
+                    failed.display()
                 );
                 return None;
             }
@@ -68,6 +80,26 @@ pub(super) fn object(
     }
     println!("cargo::rerun-if-changed={}", cached.display());
     Some(cached)
+}
+
+// The parent directory identifies the distribution. Re-extraction can
+// replace objects without changing its name, so track the inputs too.
+fn cache_key(version: &[u8], objects: &[PathBuf], library: &Path) -> u64 {
+    let mut key = DefaultHasher::new();
+    version.hash(&mut key);
+    include_str!("build.rs").hash(&mut key);
+    include_str!("prelink.rs").hash(&mut key);
+    env::var_os("CARGO_CFG_TARGET_ARCH").hash(&mut key);
+    println!("cargo::rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
+    env::var_os("MACOSX_DEPLOYMENT_TARGET").hash(&mut key);
+    for input in objects.iter().map(PathBuf::as_path).chain([library]) {
+        println!("cargo::rerun-if-changed={}", input.display());
+        let metadata = fs::metadata(input).unwrap_or_else(|e| panic!("{}: {e}", input.display()));
+        input.hash(&mut key);
+        metadata.len().hash(&mut key);
+        metadata.modified().unwrap().hash(&mut key);
+    }
+    key.finish()
 }
 
 // ld64.lld lacks ELF's relocatable link. Preserve every external definition

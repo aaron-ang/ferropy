@@ -54,6 +54,7 @@ fn main() {
     let config_dir = dist.join(metadata["python_stdlib_platform_config"].as_str().unwrap());
     let static_lib = config_dir.join(metadata["python_config_vars"]["LIBRARY"].as_str().unwrap());
     let config = config_dir.join("config.c");
+    println!("cargo::rerun-if-changed={}", config.display());
     let core = core_modules(&fs::read_to_string(config).unwrap());
 
     let mut link = Link::default();
@@ -79,6 +80,7 @@ fn main() {
     // The hash modules share HACL* objects that no extension lists.
     let hacl = dist.join("build/Modules/_hacl");
     if let Ok(entries) = fs::read_dir(&hacl) {
+        println!("cargo::rerun-if-changed={}", hacl.display());
         let mut objects: Vec<_> = entries
             .map(|entry| entry.unwrap().path())
             .filter(|path| path.extension().is_some_and(|extension| extension == "o"))
