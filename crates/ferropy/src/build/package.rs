@@ -54,8 +54,8 @@ pub(super) fn write_mixed(
     let cpython = runtime_path(cpython)?;
     // The host's build script links CPython for the host's own binary only,
     // so the program runs it too. Its build dependencies are the host's.
-    // PyO3 turns a panic in native code into an exception, which needs
-    // unwinding.
+    // `ferropy_cpython::guard` catches a panic in native code to end the
+    // process through `Py_FatalError`, which needs unwinding.
     let manifest = format!(
         "[package]
 name = \"{package_name}\"
