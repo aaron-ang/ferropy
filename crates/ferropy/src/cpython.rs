@@ -108,8 +108,7 @@ impl Mixed {
     }
 }
 
-/// Emit the native code of `program`, given its errors and where the
-/// runtime emitter failed without one, with `files` naming each module's
+/// Emit the native code of `program`, given its errors, with `files` naming each module's
 /// files relative to the program's directory in the archive: the entry
 /// module runs as `__main__.py` and imports by its own name too. A module
 /// without files runs from source. Returns `None` when no function runs
@@ -127,12 +126,11 @@ impl Mixed {
 pub(crate) fn emit(
     program: &Program,
     report: &Report,
-    silenced: &[(usize, TextRange)],
     files: &[Vec<String>],
     version: PythonVersion,
 ) -> Result<Option<Mixed>> {
     let (emitted, dynamic, blocked) = functions(program)?;
-    let placements = units::mixed(program, report, silenced, &dynamic, &blocked);
+    let placements = units::mixed(program, report, &dynamic, &blocked);
     let modes: Vec<(String, Mode)> = placements
         .iter()
         .map(|placement| {
