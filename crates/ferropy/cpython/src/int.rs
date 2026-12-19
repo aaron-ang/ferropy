@@ -154,6 +154,26 @@ impl<'py> Int<'py> {
     fn true_div_generic(&self, py: Python<'py>, other: &Self) -> PyResult<Float<'py>> {
         self.to_object(py).div(other.to_object(py)).map(Float::Obj)
     }
+
+    /// `x /= y`, which makes a `float` unless a subclass's `__itruediv__`
+    /// returns something else.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error that `PyNumber_InPlaceTrueDivide` raises.
+    #[inline]
+    pub fn itrue_div(&self, py: Python<'py>, other: &Self) -> PyResult<Float<'py>> {
+        if self.fast().is_some() && other.fast().is_some() {
+            return self.true_div(py, other);
+        }
+        self.itrue_div_generic(py, other)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn itrue_div_generic(&self, py: Python<'py>, other: &Self) -> PyResult<Float<'py>> {
+        number::inplace_true_div(&self.to_object(py), &other.to_object(py)).map(Float::Obj)
+    }
 }
 
 // The fast arm of each binary operation, or `None` where `CPython` raises,
