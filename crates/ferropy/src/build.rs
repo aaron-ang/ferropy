@@ -319,6 +319,8 @@ fn fall_back(program: &Program, options: &Options) -> Result<(PathBuf, Vec<PathB
         dir: &program.build_dir,
         name: &program.name,
         code: &mixed.code,
+        modules: &mixed.modules,
+        references: &mixed.references,
     });
     let libraries = fallback::build(
         &sources,

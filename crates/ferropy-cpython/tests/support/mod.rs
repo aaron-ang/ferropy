@@ -31,6 +31,38 @@ pub fn python<R>(test: impl for<'py> FnOnce(Python<'py>) -> R) -> R {
     })
 }
 
+/// The code that the module `source` compiles the definition of `qualname`
+/// to, as the build writes it with `marshal`.
+pub fn reference(py: Python<'_>, source: &str, qualname: &str) -> &'static [u8] {
+    let module = py
+        .import("builtins")
+        .unwrap()
+        .getattr("compile")
+        .unwrap()
+        .call1((source, "reference.py", "exec", 0, true, 0))
+        .unwrap();
+    let code = module
+        .getattr("co_consts")
+        .unwrap()
+        .try_iter()
+        .unwrap()
+        .map(Result::unwrap)
+        .find(|constant| {
+            constant
+                .getattr("co_qualname")
+                .is_ok_and(|name| name.eq(qualname).unwrap())
+        })
+        .unwrap();
+    let bytes: Vec<u8> = py
+        .import("marshal")
+        .unwrap()
+        .call_method1("dumps", (code,))
+        .unwrap()
+        .extract()
+        .unwrap();
+    Box::leak(bytes.into_boxed_slice())
+}
+
 /// Run `code` in the namespace `globals` and return what it binds to
 /// `result`.
 pub fn run<'py>(py: Python<'py>, globals: &Bound<'py, PyDict>, code: &str) -> Bound<'py, PyAny> {

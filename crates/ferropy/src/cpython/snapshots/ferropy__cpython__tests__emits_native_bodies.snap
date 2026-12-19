@@ -22,7 +22,7 @@ static FUNCTIONS: [ferropy_host::Function; 8usize] = [
         qualname: "arithmetic",
         line: 6u32,
         args: 2u32,
-        source: "def arithmetic(n: int, x: float) -> float:\n    total = 0\n    i = 0\n    while i < n:\n        if i % 3 == 0 and i != 6:\n            total += i * 2\n        elif not i > 7:\n            total -= 1\n        else:\n            break\n        i += 1\n    else:\n        total = -total\n    return total / 2 + x ** 2 - math.sqrt(x)",
+        reference: include_bytes!("references/0"),
         entry: m0::e_arithmetic,
     },
     ferropy_host::Function {
@@ -30,7 +30,7 @@ static FUNCTIONS: [ferropy_host::Function; 8usize] = [
         qualname: "arithmetic",
         line: 6u32,
         args: 2u32,
-        source: "def arithmetic(n: int, x: float) -> float:\n    total = 0\n    i = 0\n    while i < n:\n        if i % 3 == 0 and i != 6:\n            total += i * 2\n        elif not i > 7:\n            total -= 1\n        else:\n            break\n        i += 1\n    else:\n        total = -total\n    return total / 2 + x ** 2 - math.sqrt(x)",
+        reference: include_bytes!("references/0"),
         entry: m0::e_arithmetic,
     },
     ferropy_host::Function {
@@ -38,7 +38,7 @@ static FUNCTIONS: [ferropy_host::Function; 8usize] = [
         qualname: "objects",
         line: 22u32,
         args: 2u32,
-        source: "def objects(items: list[str], table: dict[str, int]) -> str:\n    parts = []\n    index = 0\n    for item in items:\n        index += 1\n        if item in table:\n            continue\n        parts.append(f\"{index}:{item!r:>6}\")\n        table[item] = len(parts)\n    pair = (items[0], items[-1], items[1:3])\n    return \", \".join(parts) + str(pair) + str({1, 2}) + str(0 < len(items) <= LIMIT)",
+        reference: include_bytes!("references/1"),
         entry: m0::e_objects,
     },
     ferropy_host::Function {
@@ -46,7 +46,7 @@ static FUNCTIONS: [ferropy_host::Function; 8usize] = [
         qualname: "objects",
         line: 22u32,
         args: 2u32,
-        source: "def objects(items: list[str], table: dict[str, int]) -> str:\n    parts = []\n    index = 0\n    for item in items:\n        index += 1\n        if item in table:\n            continue\n        parts.append(f\"{index}:{item!r:>6}\")\n        table[item] = len(parts)\n    pair = (items[0], items[-1], items[1:3])\n    return \", \".join(parts) + str(pair) + str({1, 2}) + str(0 < len(items) <= LIMIT)",
+        reference: include_bytes!("references/1"),
         entry: m0::e_objects,
     },
     ferropy_host::Function {
@@ -54,7 +54,7 @@ static FUNCTIONS: [ferropy_host::Function; 8usize] = [
         qualname: "none",
         line: 35u32,
         args: 0u32,
-        source: "def none() -> None:\n    print(10**30, b\"bytes\", ...)",
+        reference: include_bytes!("references/2"),
         entry: m0::e_none,
     },
     ferropy_host::Function {
@@ -62,7 +62,7 @@ static FUNCTIONS: [ferropy_host::Function; 8usize] = [
         qualname: "none",
         line: 35u32,
         args: 0u32,
-        source: "def none() -> None:\n    print(10**30, b\"bytes\", ...)",
+        reference: include_bytes!("references/2"),
         entry: m0::e_none,
     },
     ferropy_host::Function {
@@ -70,7 +70,7 @@ static FUNCTIONS: [ferropy_host::Function; 8usize] = [
         qualname: "twice",
         line: 39u32,
         args: 0u32,
-        source: "def twice() -> int:\n    return 1",
+        reference: include_bytes!("references/3"),
         entry: m0::e_twice,
     },
     ferropy_host::Function {
@@ -78,7 +78,7 @@ static FUNCTIONS: [ferropy_host::Function; 8usize] = [
         qualname: "twice",
         line: 39u32,
         args: 0u32,
-        source: "def twice() -> int:\n    return 1",
+        reference: include_bytes!("references/3"),
         entry: m0::e_twice,
     },
 ];

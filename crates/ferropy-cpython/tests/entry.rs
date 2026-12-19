@@ -12,6 +12,7 @@ use pyo3::{
     Bound, PyAny, PyResult, Python,
     exceptions::PyRecursionError,
     ffi,
+    sync::PyOnceLock,
     types::{PyAnyMethods as _, PyDict, PyDictMethods as _, PyTuple},
 };
 
@@ -55,24 +56,7 @@ unsafe extern "C" fn recurse(
 
 const F: &str = "def f(x, y=2):\n    return [x, y]\n";
 
-static FUNCTIONS: [Function; 2] = [
-    Function {
-        filename: "body.py",
-        qualname: "f",
-        line: 1,
-        args: 2,
-        source: F,
-        entry: body,
-    },
-    Function {
-        filename: "recurse.py",
-        qualname: "f",
-        line: 1,
-        args: 2,
-        source: F,
-        entry: recurse,
-    },
-];
+static FUNCTIONS: PyOnceLock<[Function; 2]> = PyOnceLock::new();
 
 // Define `f` from the file of one of `FUNCTIONS`, or return `None` where
 // calls from Python cannot reach native bodies.
@@ -81,7 +65,28 @@ fn function<'py>(
     globals: &Bound<'py, PyDict>,
     filename: &str,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
-    if !functions::attach(py, &FUNCTIONS) {
+    let functions = FUNCTIONS.get_or_init(py, || {
+        let reference = support::reference(py, F, "f");
+        [
+            Function {
+                filename: "body.py",
+                qualname: "f",
+                line: 1,
+                args: 2,
+                reference,
+                entry: body,
+            },
+            Function {
+                filename: "recurse.py",
+                qualname: "f",
+                line: 1,
+                args: 2,
+                reference,
+                entry: recurse,
+            },
+        ]
+    });
+    if !functions::attach(py, functions) {
         return Ok(None);
     }
     define(globals, filename, 1, F, 0)?;
