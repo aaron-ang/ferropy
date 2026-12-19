@@ -8,7 +8,7 @@ use std::{
     fmt::Write as _,
     fs, mem,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
     thread,
     time::Duration,
 };
@@ -268,6 +268,7 @@ per_release!(free_threaded:
     bundles_local_typing_extensions,
     unpacks_once,
     archives_the_standard_library_reproducibly,
+    builds_one_program_concurrently,
 );
 // Free-threaded CPython cannot run modules built for the stable ABI.
 per_release!(runs_stable_abi_extension_modules);
@@ -879,6 +880,47 @@ fn unpacks_once(python: &str) {
         String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
         "hello\n"
     );
+}
+
+// Builds that run together each copy out the binary of the source they
+// read. Sources with the same stem share `.ferropy/app`, where each build
+// writes its binary before copying it to `-o`. Two builds rarely overlap
+// there, while eight often do without the build lock.
+fn builds_one_program_concurrently(python: &str) {
+    let dir = support::test_dir();
+    let build = |index| {
+        let input = format!("app.{index}");
+        let name = format!("app{index}");
+        let source = formatdoc! {"
+            def untyped(x):
+                return x
+
+            print(untyped('{name}'))
+        "};
+        fs::write(dir.join(&input), source).unwrap();
+        let output = dir.join(support::exe(&name));
+        let build = support::ferropy(&dir)
+            .env_remove("VIRTUAL_ENV")
+            .env_remove("CONDA_PREFIX")
+            .args(["build", "--fallback", "--python-version", python])
+            .args([&input, "-o"])
+            .arg(&output)
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        (build, input, output)
+    };
+    let builds: Vec<_> = (0..8).map(build).collect();
+    for (build, input, output) in builds {
+        let build = build.wait_with_output().unwrap();
+        assert!(
+            build.status.success(),
+            "{python}: {}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let native = run(&mut native(&output));
+        assert_same(python, &native, &cpython(python, &dir, &input, &[]));
+    }
 }
 
 // A binary that cannot unpack into its cache names the directory. The
