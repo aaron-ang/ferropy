@@ -4,9 +4,12 @@
 //! so it reads globals from the live module dict and calls other code
 //! through the objects Python sees. A unit therefore runs from source only
 //! if ty cannot prove its types or the native emitter cannot emit it, and
-//! only the first spreads: code that calls a function ty proves, or reads a
-//! global that such code binds, gets the values ty promises whichever way
-//! that code runs.
+//! only the first spreads, and only through calls and uses of functions:
+//! code that calls a function ty proves gets the values ty promises
+//! whichever way that function runs. Reads and writes of globals do not
+//! spread. Native code reads each global from the live dict, whoever binds
+//! it, and its arms check each operand's type at run time, so a value that
+//! unproven code binds takes the generic arm when ty's type is wrong.
 
 use ruff_python_ast::StmtFunctionDef;
 use ruff_text_size::TextRange;
@@ -69,9 +72,7 @@ pub(crate) fn mixed<'a>(
     let (mut units, layout) = classify(program, report, &failures, |code| {
         !RUNTIME_ONLY.contains(&code)
     });
-    // A unit that writes a global only changes the live dict, which code
-    // from source reads too.
-    spread::fall_back(&mut units, |kind| !matches!(kind, Kind::Write));
+    spread::fall_back(&mut units, |kind| matches!(kind, Kind::Call | Kind::Use));
     let mut proven: Vec<Option<(TextRange, String)>> = vec![None; units.len()];
     for (module, range, construct) in blocked {
         let unit = layout.unit(program, *module, *range);
