@@ -99,7 +99,7 @@ fn emits_native_bodies() {
     __main__.objects: native
     __main__.none: native
     __main__.twice: native
-    __main__.twice: unproven, the emitter cannot prove its types
+    __main__.twice: native
     __main__.unpacks: proven, a loop target other than a name
     __main__.untyped: unproven, ty cannot prove its types
     the top level of `__main__`: proven, a module's top level
