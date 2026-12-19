@@ -56,7 +56,8 @@ pub(super) struct Native<'a> {
     pub(super) code: &'a str,
     /// The modules that define native functions.
     pub(super) modules: &'a [Module],
-    /// The definitions whose code the crate reads from `src/references`.
+    /// The definitions whose code the crate reads from `src/references`,
+    /// and where their bodies' operations are in it from `src/sites`.
     pub(super) references: &'a [Reference],
 }
 
@@ -193,7 +194,7 @@ fn host(
     python: &Python,
     metadata: &Value,
     target: &Path,
-    native: Option<&(&Native, Vec<Vec<u8>>)>,
+    native: Option<&(&Native, references::Compiled)>,
 ) -> Result<Vec<u8>> {
     llvm(python, metadata)?;
     let parent = target.join("ferropy");
@@ -237,7 +238,8 @@ fn host(
                 native.dir,
                 native.name,
                 native.code,
-                references,
+                &references.codes,
+                &references.sites,
                 &crate_dir,
                 &cpython,
             )?;

@@ -13,6 +13,7 @@
 mod exceptions;
 mod expr;
 mod function;
+mod sites;
 mod stmt;
 mod values;
 
@@ -29,6 +30,7 @@ use ruff_db::{source, system::SystemPathBuf};
 use ruff_python_ast::{PythonVersion, Stmt};
 use ruff_text_size::{Ranged as _, TextRange, TextSize};
 
+pub(crate) use self::sites::{Candidate, Site, Span};
 use crate::diagnostics::Report;
 use crate::program::Program;
 use crate::units::{self, Mode, Placement};
@@ -64,7 +66,9 @@ pub(crate) struct Mixed {
     /// The modules that define native functions.
     pub(crate) modules: Vec<Module>,
     /// The definitions whose code the build compiles, so that the crate
-    /// reads the code of the one at index `i` from `src/references/i`.
+    /// reads the code of the one at index `i` from `src/references/i`, and
+    /// where its native body's operations are in that code from
+    /// `src/sites/i`.
     pub(crate) references: Vec<Reference>,
 }
 
@@ -88,6 +92,8 @@ pub(crate) struct Reference {
     pub(crate) qualname: String,
     /// The code's `co_firstlineno`.
     pub(crate) line: u32,
+    /// The native body's operations, which the build finds in the code.
+    pub(crate) sites: Vec<Site>,
 }
 
 impl Mixed {
@@ -149,7 +155,11 @@ pub(crate) fn emit(
             .iter()
             .find(|(emitted, _)| *emitted == key)
             .context("internal error: a native unit has no code")?;
+        let places = &code.places;
+        let count = code.sites.len();
+        let sites = format!("sites/{}", references.len());
         modules[placement.module].push(code.body.clone());
+        modules[placement.module].push(quote!(static #places: [Site; #count] = include!(#sites);));
         globals[placement.module].extend(code.globals.iter().cloned());
         let module = module_ident(placement.module);
         let entry = &code.entry;
@@ -161,25 +171,13 @@ pub(crate) fn emit(
         let line = u32::try_from(line).context("internal error: a line number overflows")?;
         let args = def.parameters.posonlyargs.len() + def.parameters.args.len();
         let args = u32::try_from(args).context("internal error: a parameter count overflows")?;
-        let source_index = if let Some(&index) = indices.get(&placement.module) {
-            index
-        } else {
-            let path = module_model
-                .file()
-                .path(module_model.db())
-                .as_system_path()
-                .context("internal error: a native module is not on disk")?
-                .to_path_buf();
-            let source = source::source_text(module_model.db(), module_model.file()).to_string();
-            sources.push(Module { path, source });
-            indices.insert(placement.module, sources.len() - 1);
-            sources.len() - 1
-        };
+        let source_index = source_index(program, placement.module, &mut sources, &mut indices)?;
         let reference = format!("references/{}", references.len());
         references.push(Reference {
             module: source_index,
             qualname: qualname.to_owned(),
             line,
+            sites: code.sites.clone(),
         });
         for file in &files[placement.module] {
             functions.push(quote! {
@@ -200,7 +198,9 @@ pub(crate) fn emit(
     let modules = rust_modules(modules, globals);
     let count = functions.len();
     let code = quote! {
-        use ferropy_cpython::{Float, Flow, Global, Int, entry::{self, Frame}, errors, eval, object};
+        use ferropy_cpython::{
+            Float, Flow, Global, Int, Site, entry::{self, Frame}, errors, eval, object,
+        };
         use pyo3::{
             Bound, PyAny, PyResult, Python, ffi, intern,
             types::{
@@ -225,6 +225,30 @@ pub(crate) fn emit(
         modules: sources,
         references,
     }))
+}
+
+// The index in `sources` of the source of `module`, which is added the first
+// time one of its functions runs natively.
+fn source_index(
+    program: &Program,
+    module: usize,
+    sources: &mut Vec<Module>,
+    indices: &mut HashMap<usize, usize>,
+) -> Result<usize> {
+    if let Some(&index) = indices.get(&module) {
+        return Ok(index);
+    }
+    let model = &program.modules[module].model;
+    let path = model
+        .file()
+        .path(model.db())
+        .as_system_path()
+        .context("internal error: a native module is not on disk")?
+        .to_path_buf();
+    let source = source::source_text(model.db(), model.file()).to_string();
+    sources.push(Module { path, source });
+    indices.insert(module, sources.len() - 1);
+    Ok(sources.len() - 1)
 }
 
 /// The code of each top-level function, by module and the start of its
