@@ -10,6 +10,7 @@
 //! result and error are `CPython`'s own. Code that this emitter cannot emit
 //! runs from source.
 
+mod exceptions;
 mod expr;
 mod function;
 mod stmt;
@@ -199,7 +200,7 @@ pub(crate) fn emit(
     let modules = rust_modules(modules, globals);
     let count = functions.len();
     let code = quote! {
-        use ferropy_cpython::{Float, Global, Int, entry::{self, Frame}, errors, eval, object};
+        use ferropy_cpython::{Float, Flow, Global, Int, entry::{self, Frame}, errors, eval, object};
         use pyo3::{
             Bound, PyAny, PyResult, Python, ffi, intern,
             types::{

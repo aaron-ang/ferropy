@@ -31,7 +31,11 @@ impl Emitter<'_, '_> {
                 } else {
                     quote!(py.None().into_bound(py))
                 };
-                quote!(return Ok(#value);)
+                if self.depth > 0 {
+                    quote!(return Ok(Flow::Return(#value));)
+                } else {
+                    quote!(return Ok(#value);)
+                }
             }
             Stmt::Assign(assign) => {
                 let value = self.expr(&assign.value)?;
@@ -62,21 +66,32 @@ impl Emitter<'_, '_> {
             Stmt::While(stmt) => self.while_stmt(stmt)?,
             Stmt::For(stmt) => self.for_stmt(stmt)?,
             Stmt::Break(_) => {
-                let (exit, _) = self
+                let label = self
                     .labels
                     .last()
                     .expect("ty rejects `break` outside a loop");
-                quote!(break #exit;)
+                let (exit, id) = (&label.exit, label.id);
+                if label.depth == self.depth {
+                    quote!(break #exit;)
+                } else {
+                    quote!(return Ok(Flow::Break(#id));)
+                }
             }
             Stmt::Continue(_) => {
-                let (_, repeat) = self
+                let label = self
                     .labels
                     .last()
                     .expect("ty rejects `continue` outside a loop");
-                // `continue` jumps back, where `CPython` checks for signals.
-                quote!({ eval::back_edge(py)?; continue #repeat; })
+                let (repeat, id) = (&label.repeat, label.id);
+                if label.depth == self.depth {
+                    // `continue` jumps back, where `CPython` checks for
+                    // signals.
+                    quote!({ eval::back_edge(py)?; continue #repeat; })
+                } else {
+                    quote!(return Ok(Flow::Continue(#id));)
+                }
             }
-            Stmt::Try(_) => return Err(Self::block(stmt.range(), "a `try` statement")),
+            Stmt::Try(stmt) => self.try_stmt(stmt)?,
             Stmt::Raise(raise) => match (&raise.exc, &raise.cause) {
                 (None, _) => quote!(return Err(errors::reraise(py));),
                 (Some(exc), None) => {
@@ -108,21 +123,7 @@ impl Emitter<'_, '_> {
     /// Store `value` in `target`, after evaluating the target's own parts.
     fn store(&mut self, target: &Expr, value: Value) -> Result<TokenStream> {
         Ok(match target {
-            Expr::Name(name) => {
-                let id = name.id.as_str();
-                let stored = self.stores.entry(id.to_owned()).or_insert(value.repr);
-                *stored = stored.join(value.repr);
-                let repr = self.storage[id];
-                let local = local_ident(id);
-                // A pass may store a value that its storage does not hold
-                // yet; the next pass widens the storage.
-                let code = if repr == Repr::Bool && value.repr != Repr::Bool {
-                    quote!(unreachable!())
-                } else {
-                    value.into_repr(repr)
-                };
-                quote!(#local = Some(#code);)
-            }
+            Expr::Name(name) => self.bind(name.id.as_str(), value),
             Expr::Attribute(attribute) => {
                 let object = self.expr(&attribute.value)?.into_object();
                 let name = attribute.attr.as_str();
@@ -140,6 +141,22 @@ impl Emitter<'_, '_> {
             // Tuples, lists and starred targets unpack.
             _ => return Err(Self::block(target.range(), "an assignment that unpacks")),
         })
+    }
+
+    /// Bind the local `id` to `value`.
+    pub(super) fn bind(&mut self, id: &str, value: Value) -> TokenStream {
+        let stored = self.stores.entry(id.to_owned()).or_insert(value.repr);
+        *stored = stored.join(value.repr);
+        let repr = self.storage[id];
+        let local = local_ident(id);
+        // A pass may store a value that its storage does not hold yet; the
+        // next pass widens the storage.
+        let code = if repr == Repr::Bool && value.repr != Repr::Bool {
+            quote!(unreachable!())
+        } else {
+            value.into_repr(repr)
+        };
+        quote!(#local = Some(#code);)
     }
 
     fn aug_assign(&mut self, target: &Expr, op: Operator, value: &Expr) -> Result<TokenStream> {
@@ -228,9 +245,8 @@ impl Emitter<'_, '_> {
     }
 
     fn while_stmt(&mut self, stmt: &StmtWhile) -> Result<TokenStream> {
-        let (exit, repeat) = (self.lifetime("exit"), self.lifetime("repeat"));
+        let (exit, repeat) = self.enter_loop();
         let test = self.condition(&stmt.test)?;
-        self.labels.push((exit.clone(), repeat.clone()));
         let body = self.suite(&stmt.body);
         self.labels.pop();
         let body = body?;
@@ -260,11 +276,10 @@ impl Emitter<'_, '_> {
                 "a loop target other than a name",
             ));
         }
-        let (exit, repeat) = (self.lifetime("exit"), self.lifetime("repeat"));
+        let (exit, repeat) = self.enter_loop();
         let iterable = self.expr(&stmt.iter)?.into_object();
         let item = self.fresh("item");
         let store = self.store(&stmt.target, Value::object(quote!(#item)))?;
-        self.labels.push((exit.clone(), repeat.clone()));
         let body = self.suite(&stmt.body);
         self.labels.pop();
         let body = body?;

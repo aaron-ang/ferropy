@@ -7,7 +7,7 @@ use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    Expr, ExprContext, Stmt, StmtFunctionDef,
+    ExceptHandler, Expr, ExprContext, Stmt, StmtFunctionDef,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
@@ -49,6 +49,7 @@ pub(super) fn emit(
         stores: BTreeMap::new(),
         globals: BTreeSet::new(),
         labels: Vec::new(),
+        depth: 0,
         next: 0,
     };
     let mut params = Vec::new();
@@ -185,6 +186,14 @@ fn locals(def: &StmtFunctionDef) -> Result<BTreeSet<String>> {
             visitor::walk_stmt(self, stmt);
         }
 
+        fn visit_except_handler(&mut self, handler: &'a ExceptHandler) {
+            let ExceptHandler::ExceptHandler(clause) = handler;
+            if let Some(name) = &clause.name {
+                self.names.insert(name.to_string());
+            }
+            visitor::walk_except_handler(self, handler);
+        }
+
         fn visit_expr(&mut self, expr: &'a Expr) {
             match expr {
                 Expr::Name(name) if !matches!(name.ctx, ExprContext::Load) => {
@@ -237,10 +246,25 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) stores: BTreeMap<String, Repr>,
     /// The global names the body reads.
     pub(super) globals: BTreeSet<String>,
-    /// The labels of the enclosing loops, innermost last: the block that
-    /// `break` leaves and the loop that `continue` repeats.
-    pub(super) labels: Vec<(syn::Lifetime, syn::Lifetime)>,
+    /// The enclosing loops, innermost last.
+    pub(super) labels: Vec<Label>,
+    /// How many closures enclose the code being emitted: one for each block
+    /// of a `try` statement it is in.
+    pub(super) depth: usize,
     pub(super) next: usize,
+}
+
+/// A loop that `break` and `continue` can leave.
+pub(super) struct Label {
+    /// The block that `break` leaves.
+    pub(super) exit: syn::Lifetime,
+    /// The loop that `continue` repeats.
+    pub(super) repeat: syn::Lifetime,
+    /// The number that a `Flow` of the runtime names the loop by when
+    /// `break` or `continue` leaves a closure.
+    pub(super) id: u32,
+    /// The [`Emitter::depth`] of the loop.
+    pub(super) depth: usize,
 }
 
 impl Emitter<'_, '_> {
@@ -265,6 +289,19 @@ impl Emitter<'_, '_> {
             &format!("'{prefix}{}", self.next),
             proc_macro2::Span::call_site(),
         )
+    }
+
+    /// Enter a loop, which [`Emitter::labels`] names until it is popped.
+    pub(super) fn enter_loop(&mut self) -> (syn::Lifetime, syn::Lifetime) {
+        let (exit, repeat) = (self.lifetime("exit"), self.lifetime("repeat"));
+        let id = u32::try_from(self.next).expect("a function has fewer than 2^32 names");
+        self.labels.push(Label {
+            exit: exit.clone(),
+            repeat: repeat.clone(),
+            id,
+            depth: self.depth,
+        });
+        (exit, repeat)
     }
 
     pub(super) fn block(range: TextRange, construct: &str) -> anyhow::Error {

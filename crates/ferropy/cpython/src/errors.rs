@@ -97,6 +97,19 @@ pub fn unbound_local(py: Python<'_>, name: &str) -> PyErr {
     PyErr::fetch(py)
 }
 
+/// `err` with its exception created, if `PyO3` had deferred that, as
+/// though raised now. Creating it sets its `__context__` from the handled
+/// exception, so native code calls this before the handled exception
+/// changes: as an exception leaves a `try` block, an `except` clause or a
+/// `finally` block.
+#[must_use]
+pub fn normalize(py: Python<'_>, err: PyErr) -> PyErr {
+    // Restoring a deferred error raises it with `PyErr_SetObject`. Unlike
+    // `PyErr::value`, this never releases the GIL.
+    err.restore(py);
+    PyErr::fetch(py)
+}
+
 /// Whether `err` matches the class or tuple of classes of an `except`
 /// clause, as `CHECK_EXC_MATCH` decides. Call it while `err` is handled.
 ///
