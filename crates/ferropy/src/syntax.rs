@@ -1,7 +1,7 @@
 //! Name the Python constructs the emitter never translates, whatever their
 //! types, and whether a milestone plans each one.
 
-use ruff_python_ast::{CmpOp, Expr, Operator, Stmt, UnaryOp};
+use ruff_python_ast::{CmpOp, Expr, Operator, Stmt, StmtFunctionDef, UnaryOp};
 
 /// A construct the emitter does not translate.
 #[derive(Debug)]
@@ -73,18 +73,25 @@ pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
         Stmt::FunctionDef(def) if !def.decorator_list.is_empty() => {
             unsupported("decorator", PLANNED)
         }
-        Stmt::FunctionDef(def) if def.type_params.is_some() => {
-            unsupported("type parameter list", UNPLANNED)
-        }
-        Stmt::FunctionDef(def)
-            if def.parameters.vararg.is_some() || def.parameters.kwarg.is_some() =>
-        {
-            unsupported("`*args` or `**kwargs` parameter", UNPLANNED)
-        }
-        Stmt::FunctionDef(def) if !def.parameters.kwonlyargs.is_empty() => {
-            unsupported("keyword-only parameter", PLANNED)
-        }
+        Stmt::FunctionDef(def) => method(def),
         _ => None,
+    }
+}
+
+/// Name the construct a method's definition uses that the emitter never
+/// translates. The class report covers its decorators.
+pub(crate) fn method(def: &StmtFunctionDef) -> Option<Unsupported> {
+    let unsupported = |construct: &str, planned| Some(Unsupported::new(construct, planned));
+    if def.is_async {
+        unsupported("`async` function", UNPLANNED)
+    } else if def.type_params.is_some() {
+        unsupported("type parameter list", UNPLANNED)
+    } else if def.parameters.vararg.is_some() || def.parameters.kwarg.is_some() {
+        unsupported("`*args` or `**kwargs` parameter", UNPLANNED)
+    } else if !def.parameters.kwonlyargs.is_empty() {
+        unsupported("keyword-only parameter", PLANNED)
+    } else {
+        None
     }
 }
 
