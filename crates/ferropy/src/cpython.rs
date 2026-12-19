@@ -130,6 +130,7 @@ pub(crate) fn emit(
         let line = u32::try_from(line).context("internal error: a line number overflows")?;
         let args = def.parameters.posonlyargs.len() + def.parameters.args.len();
         let args = u32::try_from(args).context("internal error: a parameter count overflows")?;
+        let source = &source::source_text(module_model.db(), module_model.file())[def.range()];
         for file in &files[placement.module] {
             functions.push(quote! {
                 ferropy_host::Function {
@@ -137,6 +138,7 @@ pub(crate) fn emit(
                     qualname: #qualname,
                     line: #line,
                     args: #args,
+                    source: #source,
                     entry: #module::#entry,
                 }
             });

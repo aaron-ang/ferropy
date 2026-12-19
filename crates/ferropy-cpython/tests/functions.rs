@@ -75,6 +75,7 @@ static FUNCTIONS: [Function; 2] = [
         qualname: "f",
         line: 1,
         args: 2,
+        source: F,
         entry: defined,
     },
     Function {
@@ -82,6 +83,7 @@ static FUNCTIONS: [Function; 2] = [
         qualname: "f",
         line: 1,
         args: 2,
+        source: F,
         entry: source,
     },
 ];
@@ -198,5 +200,23 @@ fn python_calls_reach_a_function_that_source_defines() {
             assert_eq!(calls, 0);
         }
         assert_eq!(SOURCE.load(Ordering::Relaxed), calls);
+    });
+}
+
+// Code that `exec` compiles from edited source has the same filename,
+// qualname, first line and arguments as the native body's, and must still
+// run its own source.
+#[test]
+fn edited_source_runs_its_own_code() {
+    support::python(|py| {
+        let _ = functions::attach(py, &FUNCTIONS);
+        let globals = PyDict::new(py);
+        let edited = F.replace("x + y", "x - y");
+        define(&globals, "defined.py", 1, &edited, 0).unwrap();
+        let f = globals.get_item("f").unwrap().unwrap();
+        functions::attach_to(&f).unwrap();
+        let result = support::run(py, &globals, CALLS);
+        let result: Vec<i64> = result.extract().unwrap();
+        assert_eq!(result, (-1..999).collect::<Vec<_>>());
     });
 }
