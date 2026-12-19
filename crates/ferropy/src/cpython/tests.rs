@@ -180,3 +180,30 @@ fn places_units() {
     // Python 3.11 cannot give functions native bodies.
     assert!(self::mixed(source, PythonVersion::PY311).is_none());
 }
+
+// The runtime emitter has no Rust type for a `Logger`, so it fails on the
+// statements that use one, but native code holds it as an object.
+#[test]
+fn places_units_the_runtime_emitter_cannot_emit() {
+    let source = indoc! {r#"
+        import logging
+
+
+        def warn(message: str) -> None:
+            log = logging.getLogger("mixed")
+            log.warning(message)
+
+
+        def untyped(x):
+            return x
+
+
+        warn("careful")
+    "#};
+    let mixed = mixed(source, PythonVersion::PY314).unwrap();
+    insta::assert_snapshot!(modes(&mixed), @"
+    __main__.warn: native
+    __main__.untyped: unproven, ty cannot prove its types
+    the top level of `__main__`: proven, a module's top level
+    ");
+}

@@ -54,22 +54,24 @@ pub(crate) struct Placement<'a> {
     pub(crate) mode: Mode,
 }
 
-/// Place each unit of `program`, given its errors in `report`, the ranges
-/// where the runtime emitter failed without an error, `silenced`, and where
-/// the native emitter found a type it cannot prove, `dynamic`, or a
-/// construct it cannot emit, `blocked`. The program must parse.
+/// Place each unit of `program`, given its errors in `report` and where the
+/// native emitter found a type it cannot prove, `dynamic`, or a construct
+/// it cannot emit, `blocked`. The program must parse.
+///
+/// Where the runtime emitter failed without an error does not count: such
+/// a failure says only what the runtime emitter cannot do, often on the
+/// value of a type it has no Rust type for, which native code handles as
+/// an object.
 ///
 /// Units come in program order: each module's functions, then its top
 /// level.
 pub(crate) fn mixed<'a>(
     program: &'a Program,
     report: &Report,
-    silenced: &[(usize, TextRange)],
     dynamic: &[(usize, TextRange)],
     blocked: &[(usize, TextRange, String)],
 ) -> Vec<Placement<'a>> {
-    let failures: Vec<_> = silenced.iter().chain(dynamic).copied().collect();
-    let (mut units, layout) = classify(program, report, &failures, |code| {
+    let (mut units, layout) = classify(program, report, dynamic, |code| {
         !RUNTIME_ONLY.contains(&code)
     });
     spread::fall_back(&mut units, |kind| matches!(kind, Kind::Call | Kind::Use));

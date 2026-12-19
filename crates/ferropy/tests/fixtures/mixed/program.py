@@ -3,6 +3,7 @@
 # calls `untyped`, which only makes the program fall back. ty rejects the
 # top level's `LABEL`, yet the functions that read its globals still run
 # natively and read the values it binds at run time.
+import logging
 import sys
 import types
 from collections.abc import Callable
@@ -268,6 +269,14 @@ def version() -> int:
     return 2
 
 
+# The runtime emitter has no Rust type for a `Logger`, but native code
+# calls its methods as it calls any object's.
+def warn(message: str) -> int:
+    log = logging.getLogger("mixed")
+    log.warning(message)
+    return log.getEffectiveLevel()
+
+
 def untyped(x):
     return x
 
@@ -308,6 +317,8 @@ print(cast(Callable[[int], int], edited["fib"])(5))
 print(types.FunctionType(reads.__code__, {"__builtins__": {"len": lambda text: 7}})())
 print(types.FunctionType(reads.__code__, {"__builtins__": Missing()})())
 print(helper.scale(4), helper.scale(2**62), helper.tag("x"))
+logging.basicConfig(stream=sys.stdout, format="%(levelname)s %(name)s: %(message)s")
+print(warn("careful"))
 COUNT = 42
 GREETING = "bye"
 print(greet("again"), label())
