@@ -16,7 +16,7 @@ use pyo3::{
 fn main() -> std::process::ExitCode {
     ferropy_host::main(&FUNCTIONS)
 }
-static FUNCTIONS: [ferropy_host::Function; 12usize] = [
+static FUNCTIONS: [ferropy_host::Function; 14usize] = [
     ferropy_host::Function {
         file: "__main__.py",
         qualname: "arithmetic",
@@ -112,11 +112,30 @@ static FUNCTIONS: [ferropy_host::Function; 12usize] = [
         args: 3u32,
         reference: include_bytes!("references/5"),
         entry: m0::e_keywords,
+    },
+    ferropy_host::Function {
+        file: "__main__.py",
+        qualname: "raises",
+        line: 51u32,
+        args: 1u32,
+        reference: include_bytes!("references/6"),
+        entry: m0::e_raises,
+    },
+    ferropy_host::Function {
+        file: "input.py",
+        qualname: "raises",
+        line: 51u32,
+        args: 1u32,
+        reference: include_bytes!("references/6"),
+        entry: m0::e_raises,
     },
 ];
 mod m0 {
     use super::*;
+    static G_KeyError: Global = Global::new("KeyError");
     static G_LIMIT: Global = Global::new("LIMIT");
+    static G_RuntimeError: Global = Global::new("RuntimeError");
+    static G_ValueError: Global = Global::new("ValueError");
     static G_len: Global = Global::new("len");
     static G_math: Global = Global::new("math");
     static G_print: Global = Global::new("print");
@@ -600,6 +619,63 @@ mod m0 {
             })
                 .into_object(py),
         );
+        #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+    }
+    pub(super) unsafe extern "C" fn e_raises(
+        func: *mut ffi::PyObject,
+        args: *const *mut ffi::PyObject,
+        nargsf: usize,
+        kwnames: *mut ffi::PyObject,
+    ) -> *mut ffi::PyObject {
+        const SIGNATURE: entry::Signature = entry::Signature {
+            positional: 1usize,
+            posonly: 0usize,
+            names: &["kind"],
+        };
+        unsafe { entry::call(func, args, nargsf, kwnames, &SIGNATURE, f_raises) }
+    }
+    fn f_raises<'py>(
+        py: Python<'py>,
+        frame: &Frame<'py>,
+        args: &[Bound<'py, PyAny>],
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let mut l_kind: Option<Int<'py>> = Some(Int::Obj(args[0usize].clone()));
+        if {
+            let c1 = l_kind.clone().ok_or_else(|| errors::unbound_local(py, "kind"))?;
+            let c2 = Int::Small(0i64);
+            (c1).eq(py, &c2)?
+        } {
+            return Err(
+                errors::raise(
+                    py,
+                    &({
+                        let f = G_ValueError.load(&frame.globals, &frame.builtins)?;
+                        let x3 = intern!(py, "value").clone().into_any();
+                        f.call1(PyTuple::new(py, [x3])?)?
+                    }),
+                ),
+            );
+        }
+        if {
+            let c4 = l_kind.clone().ok_or_else(|| errors::unbound_local(py, "kind"))?;
+            let c5 = Int::Small(1i64);
+            (c4).eq(py, &c5)?
+        } {
+            {
+                let exc = {
+                    let f = G_RuntimeError.load(&frame.globals, &frame.builtins)?;
+                    let x6 = intern!(py, "chained").clone().into_any();
+                    f.call1(PyTuple::new(py, [x6])?)?
+                };
+                let cause = {
+                    let f = G_KeyError.load(&frame.globals, &frame.builtins)?;
+                    let x7 = intern!(py, "cause").clone().into_any();
+                    f.call1(PyTuple::new(py, [x7])?)?
+                };
+                return Err(errors::raise_from(py, &exc, &cause));
+            }
+        }
+        return Err(errors::reraise(py));
         #[allow(unreachable_code)] Ok(py.None().into_bound(py))
     }
 }
