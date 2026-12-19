@@ -58,12 +58,14 @@ static FUNCTIONS: [Function; 2] = [
         filename: "body.py",
         qualname: "f",
         line: 1,
+        args: 2,
         entry: body,
     },
     Function {
         filename: "recurse.py",
         qualname: "f",
         line: 1,
+        args: 2,
         entry: recurse,
     },
 ];
