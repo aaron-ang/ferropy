@@ -67,8 +67,9 @@ pub(crate) struct StandardLibrary {
 /// import the archive cannot serve that runs as the program starts, such as
 /// one of a standard library package in `missing`. `target` describes the
 /// interpreter that runs the program, which only an extension module needs.
-/// Return the files the archive needs, with their archive names; a name
-/// ending in a slash is a directory.
+/// `stdlib` describes its standard library, which only an include of a
+/// standard library module needs. Return the files the archive needs, with
+/// their archive names; a name ending in a slash is a directory.
 ///
 /// # Errors
 ///

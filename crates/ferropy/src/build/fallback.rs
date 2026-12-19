@@ -74,7 +74,9 @@ fn metadata(python: &Python) -> Result<Value> {
 ///
 /// # Errors
 ///
-/// Returns an error if the build or its metadata cannot be read.
+/// Returns an error if the build cannot be downloaded, its metadata cannot be
+/// read or names no standard library directory or extension modules, or the
+/// directory is not valid UTF-8.
 pub(super) fn stdlib(release: Release) -> Result<StandardLibrary> {
     let python = distribution::fetch(release)?;
     let metadata = metadata(&python)?;
