@@ -10,7 +10,7 @@ use ruff_text_size::{TextRange, TextSize};
 
 use super::Mode;
 use crate::analysis::{self, Purpose};
-use crate::codegen::Crate;
+use crate::codegen::{self, Crate};
 use crate::diagnostics::{OutputFormat, Report};
 use crate::program::Program;
 use crate::{testing, validation};
@@ -939,4 +939,14 @@ fn units_are_top_level_functions_and_top_levels() {
     let (units, _) = super::classify(&program, &report, &[], |_| true);
     assert_eq!(super::count(&program), 6);
     assert_eq!(super::count(&program), units.len());
+}
+
+// The local typing_extensions shadows a vendored stub and imports helper.
+#[test]
+fn counts_shadowing_modules_from_a_relative_entry() {
+    let path = SystemPath::new("tests/fixtures/local_typing_extensions/app.py");
+    assert_eq!(
+        codegen::count_units(path, Some(PythonVersion::PY312)).unwrap(),
+        3
+    );
 }

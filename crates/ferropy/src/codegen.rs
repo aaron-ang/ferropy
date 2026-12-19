@@ -125,8 +125,12 @@ pub fn count_units(path: &SystemPath, python: Option<PythonVersion>) -> Result<u
     let (db, file) = analysis::open(path, python, analysis::Purpose::Emit)?;
     // Load from the entry's directory as a fallback build does, so local
     // files that shadow vendored stubs count too.
-    let root = path.parent().context("the entry file has no directory")?;
-    let program = Program::load(&db, file, path, "__main__", Some(root));
+    let entry = file
+        .path(&db)
+        .as_system_path()
+        .context("the entry file is not on disk")?;
+    let root = entry.parent().context("the entry file has no directory")?;
+    let program = Program::load(&db, file, entry, "__main__", Some(root));
     Ok(units::count(&program))
 }
 
