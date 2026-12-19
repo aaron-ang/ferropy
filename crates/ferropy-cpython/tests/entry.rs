@@ -10,14 +10,14 @@ use std::thread;
 use indoc::indoc;
 use pyo3::{
     Bound, PyAny, PyErr, PyResult, Python,
-    exceptions::{PyRecursionError, PyValueError},
+    exceptions::{PyRecursionError, PyValueError, PyZeroDivisionError},
     ffi,
     sync::PyOnceLock,
     types::{PyAnyMethods as _, PyBool, PyDict, PyDictMethods as _, PyTuple, PyType},
 };
 
 use ferropy_cpython::{
-    Global, define, entry, eval,
+    Global, Site, define, entry, eval,
     functions::{self, Function},
 };
 
@@ -52,6 +52,7 @@ unsafe extern "C" fn body(
             nargsf,
             kwnames,
             &F_SIGNATURE,
+            &[],
             |py, frame, args| {
                 let g = G.load(&frame.globals, &frame.builtins)?;
                 Ok(PyTuple::new(py, [args[0].clone(), args[1].clone(), g])?.into_any())
@@ -68,10 +69,18 @@ unsafe extern "C" fn recurse(
     kwnames: *mut ffi::PyObject,
 ) -> *mut ffi::PyObject {
     unsafe {
-        entry::call(func, args, nargsf, kwnames, &NO_SIGNATURE, |py, _, _| {
-            let func = Bound::from_borrowed_ptr(py, func);
-            func.call0()
-        })
+        entry::call(
+            func,
+            args,
+            nargsf,
+            kwnames,
+            &NO_SIGNATURE,
+            &[],
+            |py, _, _| {
+                let func = Bound::from_borrowed_ptr(py, func);
+                func.call0()
+            },
+        )
     }
 }
 
@@ -83,21 +92,52 @@ unsafe extern "C" fn drops(
     kwnames: *mut ffi::PyObject,
 ) -> *mut ffi::PyObject {
     unsafe {
-        entry::call(func, args, nargsf, kwnames, &F_SIGNATURE, |py, _, _| {
-            // Instances of a subclass, unlike those of `ValueError`, take
-            // weak references.
-            let problem = py.get_type::<PyType>().call1((
-                "Problem",
-                (py.get_type::<PyValueError>(),),
-                PyDict::new(py),
-            ))?;
-            let exception = problem.call0()?;
-            let weak = py.import("weakref")?.call_method1("ref", (&exception,))?;
-            drop(PyErr::from_value(exception));
-            Ok(PyBool::new(py, weak.call0()?.is_none())
-                .to_owned()
-                .into_any())
-        })
+        entry::call(
+            func,
+            args,
+            nargsf,
+            kwnames,
+            &F_SIGNATURE,
+            &[],
+            |py, _, _| {
+                // Instances of a subclass, unlike those of `ValueError`, take
+                // weak references.
+                let problem = py.get_type::<PyType>().call1((
+                    "Problem",
+                    (py.get_type::<PyValueError>(),),
+                    PyDict::new(py),
+                ))?;
+                let exception = problem.call0()?;
+                let weak = py.import("weakref")?.call_method1("ref", (&exception,))?;
+                drop(PyErr::from_value(exception));
+                Ok(PyBool::new(py, weak.call0()?.is_none())
+                    .to_owned()
+                    .into_any())
+            },
+        )
+    }
+}
+
+// Where `raises` raises: an instruction on the line of `F`'s body.
+static RAISES_SITES: [Site; 1] = [Site { lasti: 4, line: 2 }];
+
+// The body raises at its one site.
+unsafe extern "C" fn raises(
+    func: *mut ffi::PyObject,
+    args: *const *mut ffi::PyObject,
+    nargsf: usize,
+    kwnames: *mut ffi::PyObject,
+) -> *mut ffi::PyObject {
+    unsafe {
+        entry::call(
+            func,
+            args,
+            nargsf,
+            kwnames,
+            &F_SIGNATURE,
+            &RAISES_SITES,
+            |_, frame, _| frame.at(Err(PyZeroDivisionError::new_err("raised")), 0),
+        )
     }
 }
 
@@ -127,6 +167,7 @@ unsafe extern "C" fn keywords(
             nargsf,
             kwnames,
             &KEYWORDS_SIGNATURE,
+            &[],
             |py, _, args| Ok(PyTuple::new(py, args)?.into_any()),
         )
     }
@@ -156,12 +197,13 @@ unsafe extern "C" fn kwonly(
             nargsf,
             kwnames,
             &KWONLY_SIGNATURE,
+            &[],
             |py, _, args| Ok(PyTuple::new(py, args)?.into_any()),
         )
     }
 }
 
-static FUNCTIONS: PyOnceLock<[Function; 5]> = PyOnceLock::new();
+static FUNCTIONS: PyOnceLock<[Function; 6]> = PyOnceLock::new();
 
 // Give the functions their entries once, with the code their definitions
 // compile to, and return whether calls from Python reach them.
@@ -208,6 +250,14 @@ fn attach(py: Python<'_>) -> bool {
                 args: 2,
                 reference,
                 entry: drops,
+            },
+            Function {
+                filename: "raises.py",
+                qualname: "f",
+                line: 1,
+                args: 2,
+                reference,
+                entry: raises,
             },
         ]
     });
@@ -260,6 +310,37 @@ fn calls_run_the_body_or_the_source() {
              'f() takes from 1 to 2 positional arguments but 3 were given', \
              \"f() missing 1 required positional argument: 'x'\"]"
         );
+    });
+}
+
+// An exception that leaves a native body gets the traceback entry of the
+// site it was raised at, in a frame of the function, as `CPython` adds one
+// for the instruction that raised.
+#[test]
+fn raising_bodies_add_traceback_entries() {
+    support::python(|py| {
+        let globals = PyDict::new(py);
+        if function(py, &globals, "raises.py").unwrap().is_none() {
+            return;
+        }
+        let result = support::run(
+            py,
+            &globals,
+            indoc! {"
+                try:
+                    f(1)
+                except ZeroDivisionError as e:
+                    tb = e.__traceback__.tb_next
+                    result = (
+                        tb.tb_lineno,
+                        tb.tb_lasti,
+                        tb.tb_frame.f_code is f.__code__,
+                        tb.tb_frame.f_globals is globals(),
+                        tb.tb_next,
+                    )
+            "},
+        );
+        assert_eq!(result.to_string(), "(2, 4, True, True, None)");
     });
 }
 
