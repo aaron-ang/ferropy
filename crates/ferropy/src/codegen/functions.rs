@@ -3,7 +3,10 @@
 use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprCall, Stmt, StmtFunctionDef};
+use ruff_python_ast::{
+    Expr, ExprCall, Stmt, StmtFunctionDef,
+    visitor::{self, Visitor},
+};
 use ruff_text_size::{Ranged, TextSize};
 use ty_python_semantic::{HasType, types::Type};
 
@@ -42,13 +45,37 @@ fn call_free(stmt: &Stmt) -> bool {
                     .all(syntax::constant)
         }
         Stmt::Pass(_) | Stmt::Import(_) | Stmt::ImportFrom(_) => true,
-        Stmt::Expr(s) => s.value.is_string_literal_expr(),
-        Stmt::Assign(s) => s.targets.iter().all(Expr::is_name_expr) && syntax::constant(&s.value),
+        Stmt::Expr(s) => literal_display(&s.value),
+        Stmt::Assign(s) => s.targets.iter().all(Expr::is_name_expr) && literal_display(&s.value),
         Stmt::AnnAssign(s) => {
-            s.target.is_name_expr() && s.value.as_deref().is_none_or(syntax::constant)
+            s.target.is_name_expr() && s.value.as_deref().is_none_or(literal_display)
         }
         _ => false,
     }
+}
+
+// Report whether an expression holds only literals and displays of them,
+// which build builtin objects without calling any function. Hashing a
+// literal set element or dict key runs no user code either.
+fn literal_display(expr: &Expr) -> bool {
+    struct Literals(bool);
+
+    impl Visitor<'_> for Literals {
+        fn visit_expr(&mut self, expr: &Expr) {
+            match expr {
+                Expr::List(_) | Expr::Tuple(_) | Expr::Set(_) | Expr::Dict(_) => {
+                    visitor::walk_expr(self, expr);
+                }
+                _ if syntax::constant(expr) => {}
+                Expr::BytesLiteral(_) | Expr::EllipsisLiteral(_) => {}
+                _ => self.0 = false,
+            }
+        }
+    }
+
+    let mut literals = Literals(true);
+    literals.visit_expr(expr);
+    literals.0
 }
 
 impl Emitter<'_, '_> {
