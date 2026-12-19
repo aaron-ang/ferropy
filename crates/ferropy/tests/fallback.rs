@@ -248,6 +248,7 @@ fn assert_same(python: &str, native: &Output, expected: &Output) {
 per_release!(free_threaded:
     runs_like_cpython,
     imports_like_cpython,
+    keeps_the_working_directory_off_a_safe_path,
     imports_an_entry_by_any_name,
     exports_the_c_api,
     exits_like_cpython,
@@ -319,10 +320,39 @@ fn imports_like_cpython(python: &str) {
     let binary = build(&dir, &program, python);
     let expected = cpython(python, &dir, program.entry(), &[]);
     assert_same(python, &run(&mut native(&binary)), &expected);
-    // The bundled modules belong to the application even when CPython
-    // would omit a script's directory from its search path.
+    // Under `PYTHONSAFEPATH`, `python layout.py` leaves the script's
+    // directory off `sys.path` and fails to import `utils`. The binary
+    // diverges on purpose: its bundled modules belong to the application, so
+    // they stay importable and it matches CPython run without the variable.
     let safe = run(native(&binary).env("PYTHONSAFEPATH", "1"));
     assert_same(python, &safe, &expected);
+}
+
+// Under `PYTHONSAFEPATH`, the binary puts only its bundled `program/`
+// directory first on `sys.path`, never the working directory, so a module
+// planted there stays hidden.
+fn keeps_the_working_directory_off_a_safe_path(python: &str) {
+    let dir = support::test_dir();
+    let probe: &[(&str, &str)] = &[(
+        "probe.py",
+        indoc! {"
+            import importlib.util, os, sys
+            print(
+                sys.path[0] == os.path.dirname(__file__),
+                sys.path[0] == os.path.join(sys.prefix, 'program'),
+                importlib.util.find_spec('planted') is None,
+            )
+        "},
+    )];
+    let binary = build(&dir, probe, python);
+    fs::write(dir.join("planted.py"), "").unwrap();
+    let output = run(native(&binary).current_dir(&dir).env("PYTHONSAFEPATH", "1"));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+        "True True True\n",
+        "{python}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 // A call into the C API through `ctypes.pythonapi`, which looks the function
