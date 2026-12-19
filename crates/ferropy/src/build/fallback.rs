@@ -9,13 +9,15 @@
 //! that run natively instead builds its own crate, which links the host
 //! library and `CPython` and builds in the host's target directory, so it
 //! reuses the host's compiled dependencies but links again. Its archive goes
-//! in a section too. Where `CPython` cannot
-//! link statically, libpython and the C runtime go beside the binary, and
-//! extension modules go in the archive.
+//! in a section too, and the build runs the distribution's interpreter to
+//! compile the code that the binary compares each new function's code with.
+//! Where `CPython` cannot link statically, libpython and the C runtime go
+//! beside the binary, and extension modules go in the archive.
 
 mod bundle;
 mod distribution;
 mod libraries;
+mod references;
 mod section;
 
 pub(super) use self::{bundle::MISSING, libraries::copy_all};
@@ -38,6 +40,7 @@ use self::distribution::Python;
 use super::{Profile, cargo, embedded, package};
 use crate::{
     codegen::Sources,
+    cpython::{Module, Reference},
     python_version::Release,
     third_party::{StandardLibrary, Target},
 };
@@ -51,6 +54,10 @@ pub(super) struct Native<'a> {
     pub(super) name: &'a str,
     /// The crate's `main.rs`.
     pub(super) code: &'a str,
+    /// The modules that define native functions.
+    pub(super) modules: &'a [Module],
+    /// The definitions whose code the crate reads from `src/references`.
+    pub(super) references: &'a [Reference],
 }
 
 /// Write the program `sources` describes to `output`, as a copy of the host
@@ -67,7 +74,18 @@ pub(super) fn build(
 ) -> Result<Vec<PathBuf>> {
     let python = distribution::fetch(sources.python)?;
     let metadata = metadata(&python)?;
-    let host = host(&python, &metadata, target, native)?;
+    let native = native
+        .map(|native| {
+            let references = references::compile(
+                &executable(&python, &metadata)?,
+                sources.python,
+                native.modules,
+                native.references,
+            )?;
+            Ok::<_, anyhow::Error>((native, references))
+        })
+        .transpose()?;
+    let host = host(&python, &metadata, target, native.as_ref())?;
     let libraries = libraries::list(&python.dir, &metadata, &sources.files)?;
     libraries::place(&libraries, output.parent().unwrap_or(Path::new("")))?;
     let archive = bundle::archive(sources, bundle::stdlib(&python, &metadata)?)?;
@@ -83,6 +101,14 @@ pub(super) fn build(
     })
     .with_context(|| format!("cannot write {}", output.display()))?;
     Ok(libraries.into_iter().map(|library| library.path).collect())
+}
+
+fn executable(python: &Python, metadata: &Value) -> Result<PathBuf> {
+    Ok(python.dir.join(
+        metadata["python_exe"]
+            .as_str()
+            .context("PYTHON.json names no interpreter")?,
+    ))
 }
 
 fn metadata(python: &Python) -> Result<Value> {
@@ -127,11 +153,7 @@ pub(super) fn stdlib(release: Release) -> Result<StandardLibrary> {
 pub(super) fn target(release: Release) -> Result<Target> {
     let python = distribution::fetch(release)?;
     let metadata = metadata(&python)?;
-    let executable = python.dir.join(
-        metadata["python_exe"]
-            .as_str()
-            .context("PYTHON.json names no interpreter")?,
-    );
+    let executable = executable(&python, &metadata)?;
     let output = Command::new(&executable)
         .args([
             "-I",
@@ -171,7 +193,7 @@ fn host(
     python: &Python,
     metadata: &Value,
     target: &Path,
-    native: Option<&Native>,
+    native: Option<&(&Native, Vec<Vec<u8>>)>,
 ) -> Result<Vec<u8>> {
     llvm(python, metadata)?;
     let parent = target.join("ferropy");
@@ -209,9 +231,16 @@ fn host(
     record(&crate_dir, &host_target, &host)?;
     let host = match native {
         None => host,
-        Some(native) => {
+        Some((native, references)) => {
             let cpython = embedded::CPYTHON.install(&parent)?;
-            package::write_mixed(native.dir, native.name, native.code, &crate_dir, &cpython)?;
+            package::write_mixed(
+                native.dir,
+                native.name,
+                native.code,
+                references,
+                &crate_dir,
+                &cpython,
+            )?;
             cargo::build(native.dir, &host_target, Profile::Release, &variables)?
                 .context("Cargo did not report the program's executable")?
         }

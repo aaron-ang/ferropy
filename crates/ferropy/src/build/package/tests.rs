@@ -14,7 +14,15 @@ fn mixed_programs_build_with_the_hosts_build_dependencies() {
     let dir = tempfile::tempdir().unwrap();
     let host = dir.path().join("host");
     let cpython = dir.path().join("cpython");
-    super::write_mixed(dir.path(), "program", "fn main() {}\n", &host, &cpython).unwrap();
+    super::write_mixed(
+        dir.path(),
+        "program",
+        "fn main() {}\n",
+        &[],
+        &host,
+        &cpython,
+    )
+    .unwrap();
     let manifest = fs::read_to_string(dir.path().join("Cargo.toml")).unwrap();
     let manifest: toml::Table = manifest.parse().unwrap();
     let host_manifest: toml::Table = include_str!("../../../host/Cargo.toml.in").parse().unwrap();
@@ -30,4 +38,33 @@ fn mixed_programs_build_with_the_hosts_build_dependencies() {
         manifest["package"]["build"].as_str().unwrap(),
         host.join("build.rs").to_str().unwrap()
     );
+}
+
+// Each build writes its program's references and removes those of an
+// earlier build that had more.
+#[test]
+fn mixed_programs_keep_only_their_references() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, cpython) = (dir.path().join("host"), dir.path().join("cpython"));
+    let write = |references: &[Vec<u8>]| {
+        super::write_mixed(
+            dir.path(),
+            "program",
+            "fn main() {}\n",
+            references,
+            &host,
+            &cpython,
+        )
+        .unwrap();
+    };
+    write(&[b"first".to_vec(), b"second".to_vec()]);
+    write(&[b"only".to_vec()]);
+    let references = dir.path().join("src").join("references");
+    let mut names: Vec<_> = fs::read_dir(&references)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["0"]);
+    assert_eq!(fs::read(references.join("0")).unwrap(), b"only");
 }

@@ -42,6 +42,7 @@ pub(super) fn write_mixed(
     dir: &Path,
     name: &str,
     code: &str,
+    references: &[Vec<u8>],
     host: &Path,
     cpython: &Path,
 ) -> Result<()> {
@@ -83,6 +84,27 @@ panic = \"unwind\"
 "
     );
     write_if_changed(&dir.join("Cargo.toml"), &manifest)?;
+    let references_dir = src.join("references");
+    fs::create_dir_all(&references_dir)
+        .with_context(|| format!("cannot create {}", references_dir.display()))?;
+    for (index, reference) in references.iter().enumerate() {
+        write_if_changed(&references_dir.join(index.to_string()), reference)?;
+    }
+    // An earlier build of the program may have had more.
+    let entries = fs::read_dir(&references_dir)
+        .with_context(|| format!("cannot read {}", references_dir.display()))?;
+    for entry in entries {
+        let entry = entry.with_context(|| format!("cannot read {}", references_dir.display()))?;
+        let stale = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<usize>().ok())
+            .is_none_or(|index| index >= references.len());
+        if stale {
+            fs::remove_file(entry.path())
+                .with_context(|| format!("cannot remove {}", entry.path().display()))?;
+        }
+    }
     write_if_changed(&src.join("main.rs"), code)
 }
 
@@ -176,11 +198,12 @@ pub(super) fn fnv1a(bytes: &[u8]) -> u64 {
 
 // Leave unchanged files alone, so Cargo sees nothing new to rebuild. Write
 // through a temporary file, so a concurrent build never reads half a file.
-pub(super) fn write_if_changed(path: &Path, contents: &str) -> Result<()> {
-    if fs::read_to_string(path).is_ok_and(|current| current == contents) {
+pub(super) fn write_if_changed(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
+    let contents = contents.as_ref();
+    if fs::read(path).is_ok_and(|current| current == contents) {
         return Ok(());
     }
-    super::replace::file(path, |temporary| temporary.write_all(contents.as_bytes()))
+    super::replace::file(path, |temporary| temporary.write_all(contents))
         .with_context(|| format!("cannot write {}", path.display()))
 }
 
