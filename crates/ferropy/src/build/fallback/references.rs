@@ -38,7 +38,8 @@ use crate::{
 // takes the instruction whose positions most closely enclose its fallback,
 // or else no instruction, which a traceback shows as the line alone. `dis`
 // writes each constant's `repr`, which the limit on an `int`'s digits
-// would stop for a long literal.
+// would stop for a long literal. A method's code is in its class body's
+// code, so the search descends into every nested code object.
 const SCRIPT: &str = "\
 import dis, json, marshal, sys, sysconfig
 sys.set_int_max_str_digits(0)
@@ -79,6 +80,12 @@ def place(code, sites):
             placed.append([found.offset, found.positions.lineno])
     return placed
 
+def codes(code):
+    for const in code.co_consts:
+        if isinstance(const, type(code)):
+            yield const
+            yield from codes(const)
+
 sources, requested = json.loads(sys.stdin.buffer.read())
 modules = [
     compile(source.encode(), path, 'exec', dont_inherit=True, optimize=0)
@@ -87,9 +94,8 @@ modules = [
 references = []
 for module, qualname, line, sites in requested:
     found = [
-        code for code in modules[module].co_consts
-        if isinstance(code, type(modules[module]))
-        and code.co_qualname == qualname and code.co_firstlineno == line
+        code for code in codes(modules[module])
+        if code.co_qualname == qualname and code.co_firstlineno == line
     ]
     if len(found) == 1:
         references.append([list(marshal.dumps(found[0])), place(found[0], sites)])
