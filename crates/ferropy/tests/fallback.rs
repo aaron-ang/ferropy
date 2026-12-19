@@ -1652,7 +1652,11 @@ fn includes_named_modules(python: &str) {
         ("plugins/first.py", "import helper\n"),
         ("helper.py", "print('helper')\n"),
     ];
-    let without = run(&mut native(&build(&dir, program, python)));
+    // Windows can still hold the first executable open when the second
+    // build starts. Give it its own name before running it.
+    let without = dir.join(support::exe("without_includes"));
+    fs::rename(build(&dir, program, python), &without).unwrap();
+    let without = run(&mut native(&without));
     // The traceback holds paths in the cache, so check its last line.
     let error = String::from_utf8_lossy(&without.stderr);
     assert!(
