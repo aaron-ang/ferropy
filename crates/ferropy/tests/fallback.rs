@@ -888,6 +888,7 @@ fn runs_from_paths(python: &str, cache: &OsStr, binary: &OsStr) {
     let dir = support::test_dir();
     let source = indoc! {"
         import multiprocessing, os, sys
+        import helper
 
         def probe(prefix):
             paths = (sys.executable, sys._base_executable, __file__)
@@ -899,8 +900,11 @@ fn runs_from_paths(python: &str, cache: &OsStr, binary: &OsStr) {
             os.environ.pop('FERROPY_CACHE_DIR', None)
             with multiprocessing.get_context('spawn').Pool(1) as pool:
                 print(pool.apply(probe, (sys.prefix,)))
+            if sys.flags.safe_path:
+                print(sys.path[0] == os.path.join(sys.prefix, 'program'), helper.NAME)
     "};
-    let built = build(&dir, [("paths.py", source)], python);
+    let program = [("paths.py", source), ("helper.py", "NAME = 'helper'\n")];
+    let built = build(&dir, program, python);
     let cache = dir.join(cache);
     let expected = cpython(python, &dir, "paths.py", &[]);
     let output = run(native(&built).env("FERROPY_CACHE_DIR", &cache));
@@ -911,6 +915,21 @@ fn runs_from_paths(python: &str, cache: &OsStr, binary: &OsStr) {
     fs::rename(built, &renamed).unwrap();
     let output = run(native(&renamed).env("FERROPY_CACHE_DIR", &cache));
     assert_same(python, &output, &expected);
+
+    // Under `PYTHONSAFEPATH`, the binary still puts its bundled `program/`
+    // directory first on `sys.path`, which holds the cache path. `python
+    // paths.py` cannot import `helper` under the variable, so there is no
+    // CPython run to compare with.
+    let output = run(native(&renamed)
+        .env("FERROPY_CACHE_DIR", &cache)
+        .env("PYTHONSAFEPATH", "1"));
+    let stdout = |output: &Output| String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+    assert_eq!(
+        stdout(&output),
+        format!("{}True helper\n", stdout(&expected)),
+        "{python}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 // The first run unpacks the program, and later runs reuse its files. A
