@@ -4,9 +4,11 @@ use super::*;
 fn normalizes_paths_that_differ() {
     let binary = Path::new("/c/sorts/.ferropy/bubble/bubble.py");
     let unpacked = Path::new("/c/sorts/.ferropy/bubble/cache/run/ab12");
+    let home = Path::new("/c/sorts/.ferropy/bubble/cache/stdlib/cd34");
     let paths = paths(
         binary,
         Some(unpacked),
+        Some(home),
         "3.14",
         Path::new("/c"),
         "sorts/bubble.py",
@@ -26,7 +28,7 @@ fn normalizes_paths_that_differ() {
             "<library>/requests/api.py",
         ),
         (
-            format!("{run}/lib/python3.14/json/decoder.py"),
+            format!("{}/lib/python3.14/json/decoder.py", home.display()),
             "<library>/json/decoder.py",
         ),
         (
@@ -63,11 +65,11 @@ fn settles_runs_that_agree_or_both_time_out() {
 #[test]
 fn finds_the_unpacked_archive() {
     let cache = tempfile::tempdir().unwrap();
-    assert_eq!(unpacked(cache.path()).unwrap(), None);
     let run = cache.path().join("run");
+    assert_eq!(unpacked(&run).unwrap(), None);
     fs::create_dir_all(run.join(".tmpab12")).unwrap();
     fs::write(run.join("ab12.lock"), "").unwrap();
-    assert_eq!(unpacked(cache.path()).unwrap(), None);
+    assert_eq!(unpacked(&run).unwrap(), None);
     fs::create_dir(run.join("ab12")).unwrap();
-    assert_eq!(unpacked(cache.path()).unwrap(), Some(run.join("ab12")));
+    assert_eq!(unpacked(&run).unwrap(), Some(run.join("ab12")));
 }
