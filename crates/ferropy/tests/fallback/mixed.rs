@@ -48,7 +48,7 @@ fn runs_like_cpython(python: &str) {
     // The count proves that the other units run natively. Update it when
     // the fixture's functions change.
     let expected = if python == "3.11" {
-        "so it runs in the embedded CPython interpreter"
+        "so all 55 of its 55 units run from source in the embedded CPython interpreter"
     } else {
         "so 11 of its 55 units run from source in the embedded CPython interpreter"
     };
@@ -88,7 +88,7 @@ fn warns_like_cpython(python: &str) {
     let program = Program::fixture("warnings", "program.py");
     let (binary, warning) = build(&dir, &program, python);
     let expected = if python == "3.11" {
-        "so it runs in the embedded CPython interpreter"
+        "so all 5 of its 5 units run from source in the embedded CPython interpreter"
     } else {
         "so 3 of its 5 units run from source in the embedded CPython interpreter"
     };
@@ -158,7 +158,7 @@ fn tracebacks_like_cpython(python: &str) {
     let program = Program::from(include_str!("../fixtures/tracebacks.py"));
     let (binary, warning) = build(&dir, &program, python);
     let expected = if python == "3.11" {
-        "so it runs in the embedded CPython interpreter"
+        "so all 25 of its 25 units run from source in the embedded CPython interpreter"
     } else {
         "so 2 of its 25 units run from source in the embedded CPython interpreter"
     };
@@ -220,7 +220,7 @@ fn runs_free_threaded_from_source(python: &str) {
     "});
     let (_, warning) = build(&dir, &program, python);
     assert!(
-        warning.contains("so it runs in the embedded CPython interpreter"),
+        warning.contains("so all 3 of its 3 units run from source in the embedded CPython"),
         "{warning}"
     );
 }

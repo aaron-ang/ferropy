@@ -178,11 +178,20 @@ fn try_build(
     args: &[&str],
 ) -> Result<PathBuf, String> {
     let (binary, warning) = try_build_with(dir, program, python, &["--backend", "source"], args)?;
-    assert!(
-        warning.contains("so it runs in the embedded CPython interpreter"),
-        "{warning}"
-    );
+    assert!(all_from_source(&warning), "{warning}");
     Ok(binary)
+}
+
+// Whether the build's warning says that every unit runs from source, as
+// "all 4 of its 4 units" does.
+fn all_from_source(warning: &str) -> bool {
+    warning
+        .split_once("so all ")
+        .and_then(|(_, rest)| {
+            rest.split_once(" units run from source in the embedded CPython interpreter")
+        })
+        .and_then(|(counts, _)| counts.split_once(" of its "))
+        .is_some_and(|(source, total)| source == total)
 }
 
 // Build `program` as `try_build` does, but with the typed functions native,
@@ -192,7 +201,8 @@ fn build_natively(dir: &Path, program: impl Into<Program>, python: &str, units: 
     let (binary, warning) = try_build_with(dir, program, python, &["--backend", "auto"], &[])
         .unwrap_or_else(|error| panic!("{error}"));
     let expected = if python == "3.11" {
-        "so it runs in the embedded CPython interpreter".to_owned()
+        let (_, total) = units.split_once(" of its ").unwrap();
+        format!("so all {total} of its {total} units run from source in the embedded CPython")
     } else {
         format!("so {units} units run from source in the embedded CPython interpreter")
     };
@@ -790,8 +800,8 @@ fn reports_only_why_a_build_falls_back(python: &str) {
     assert!(!error.contains("error"), "{error}");
     assert!(
         error.contains(&format!(
-            "warning: the strict gate rejected my app.py, so it runs in the embedded CPython \
-                 interpreter; run `ferropy check --python-version {python} 'my app.py'` for the \
+            "warning: the strict gate rejected my app.py, so all 2 of its 2 units run from \
+                 source in the embedded CPython interpreter; run `ferropy check --python-version {python} 'my app.py'` for the \
                  reasons. Pass `--strict` to fail instead"
         )),
         "{error}"

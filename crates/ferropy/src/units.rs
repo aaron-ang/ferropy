@@ -52,6 +52,22 @@ pub(crate) fn report(program: &Program, report: &mut Report, silenced: &[(usize,
     }
 }
 
+/// How many units the program has: one for each top-level function and one
+/// for each module's other top-level statements.
+pub(crate) fn count(program: &Program) -> usize {
+    program
+        .modules
+        .iter()
+        .map(|module| {
+            let suite = module.parsed.suite();
+            1 + suite
+                .iter()
+                .filter(|stmt| matches!(stmt, Stmt::FunctionDef(_)))
+                .count()
+        })
+        .sum()
+}
+
 // Split the program into units, with the errors whose code `seeds` accepts
 // and the references between them.
 fn classify<'a>(
