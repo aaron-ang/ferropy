@@ -27,12 +27,13 @@ pub struct Frame<'py> {
 /// filling missing ones from `__defaults__`, runs `body`. Any other call,
 /// such as one with keyword arguments or too many arguments, runs the
 /// function's source, which binds the arguments or raises `CPython`'s own
-/// `TypeError`. The call counts as a recursive call of C code, so runaway
-/// native recursion raises `RecursionError` instead of overflowing the
-/// stack. That check is `CPython`'s C recursion limit before 3.14 and its
-/// stack check after, not `sys.getrecursionlimit()`, so native recursion
-/// goes deeper than Python's before it raises. A panic in `body` stops the
-/// process, as [`guard`] describes.
+/// `TypeError`. So does a call of a function whose globals or builtins are
+/// not exact dicts. The call counts as a recursive call of C code, so
+/// runaway native recursion raises `RecursionError` instead of overflowing
+/// the stack. That check is `CPython`'s C recursion limit before 3.14 and
+/// its stack check after, not `sys.getrecursionlimit()`, so the depth at
+/// which native recursion raises differs from Python's. A panic in `body`
+/// stops the process, as [`guard`] describes.
 ///
 /// # Safety
 ///
@@ -65,7 +66,15 @@ pub unsafe fn call(
         let defaults = unsafe { Bound::from_borrowed_ptr_or_opt(py, function.func_defaults) };
         let defaults = defaults.and_then(|defaults| defaults.cast_into::<PyTuple>().ok());
         let available = defaults.as_ref().map_or(0, PyTupleMethods::len);
-        if keywords || given > params || missing > available {
+        // `LOAD_GLOBAL` reads exact dicts directly and anything else, such
+        // as a dict subclass with `__missing__` or a non-dict `__builtins__`,
+        // through the mapping protocol, which the source runs.
+        // SAFETY: the function owns its globals and builtins.
+        let exact = unsafe {
+            ffi::PyDict_CheckExact(function.func_globals) != 0
+                && ffi::PyDict_CheckExact(function.func_builtins) != 0
+        };
+        if keywords || given > params || missing > available || !exact {
             // SAFETY: as the caller promises.
             return unsafe { functions::call_source(func, args, nargsf, kwnames) };
         }
@@ -85,7 +94,7 @@ pub unsafe fn call(
             }
         }
         // SAFETY: the function owns its globals and builtins, which are
-        // dicts.
+        // exact dicts, as checked above.
         let frame = unsafe {
             Frame {
                 globals: Bound::from_borrowed_ptr(py, function.func_globals).cast_into_unchecked(),
