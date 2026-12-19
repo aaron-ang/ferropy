@@ -24,7 +24,7 @@ use std::{
 use anyhow::{Context as _, Result};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_db::source;
+use ruff_db::{source, system::SystemPathBuf};
 use ruff_python_ast::{PythonVersion, Stmt};
 use ruff_text_size::{Ranged as _, TextRange, TextSize};
 
@@ -60,6 +60,33 @@ pub(crate) struct Mixed {
     pub(crate) code: String,
     /// How each unit runs, in program order.
     pub(crate) modes: Vec<(String, Mode)>,
+    /// The modules that define native functions.
+    pub(crate) modules: Vec<Module>,
+    /// The definitions whose code the build compiles, so that the crate
+    /// reads the code of the one at index `i` from `src/references/i`.
+    pub(crate) references: Vec<Reference>,
+}
+
+/// A module that defines native functions.
+#[derive(Debug)]
+pub(crate) struct Module {
+    /// The module's file.
+    pub(crate) path: SystemPathBuf,
+    /// The source that ty checked and the native code follows, which the
+    /// build compiles rather than the file, since the file may have changed.
+    pub(crate) source: String,
+}
+
+/// A definition in a module's body, whose code the watcher compares with
+/// the code of each new function.
+#[derive(Debug)]
+pub(crate) struct Reference {
+    /// The index of the module in [`Mixed::modules`].
+    pub(crate) module: usize,
+    /// The code's `co_qualname`.
+    pub(crate) qualname: String,
+    /// The code's `co_firstlineno`.
+    pub(crate) line: u32,
 }
 
 impl Mixed {
@@ -108,6 +135,9 @@ pub(crate) fn emit(
         .collect();
     let mut modules: Vec<Vec<TokenStream>> = vec![Vec::new(); program.modules.len()];
     let mut functions = Vec::new();
+    let mut sources: Vec<Module> = Vec::new();
+    let mut indices: HashMap<usize, usize> = HashMap::new();
+    let mut references = Vec::new();
     let mut globals: Vec<BTreeSet<String>> = vec![BTreeSet::new(); program.modules.len()];
     for (placement, (_, mode)) in placements.iter().zip(&modes) {
         let (Some(def), Mode::Native) = (placement.function, mode) else {
@@ -130,7 +160,26 @@ pub(crate) fn emit(
         let line = u32::try_from(line).context("internal error: a line number overflows")?;
         let args = def.parameters.posonlyargs.len() + def.parameters.args.len();
         let args = u32::try_from(args).context("internal error: a parameter count overflows")?;
-        let source = &source::source_text(module_model.db(), module_model.file())[def.range()];
+        let source_index = if let Some(&index) = indices.get(&placement.module) {
+            index
+        } else {
+            let path = module_model
+                .file()
+                .path(module_model.db())
+                .as_system_path()
+                .context("internal error: a native module is not on disk")?
+                .to_path_buf();
+            let source = source::source_text(module_model.db(), module_model.file()).to_string();
+            sources.push(Module { path, source });
+            indices.insert(placement.module, sources.len() - 1);
+            sources.len() - 1
+        };
+        let reference = format!("references/{}", references.len());
+        references.push(Reference {
+            module: source_index,
+            qualname: qualname.to_owned(),
+            line,
+        });
         for file in &files[placement.module] {
             functions.push(quote! {
                 ferropy_host::Function {
@@ -138,7 +187,7 @@ pub(crate) fn emit(
                     qualname: #qualname,
                     line: #line,
                     args: #args,
-                    source: #source,
+                    reference: include_bytes!(#reference),
                     entry: #module::#entry,
                 }
             });
@@ -172,6 +221,8 @@ pub(crate) fn emit(
     Ok(Some(Mixed {
         code: prettyplease::unparse(&file),
         modes,
+        modules: sources,
+        references,
     }))
 }
 

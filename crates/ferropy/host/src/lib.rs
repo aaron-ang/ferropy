@@ -45,8 +45,9 @@ pub struct Function {
     pub line: u32,
     /// The code's `co_argcount`, which the entry takes.
     pub args: u32,
-    /// The source of the definition, which starts on line `line`.
-    pub source: &'static str,
+    /// The code that the module's source compiles the definition to, as
+    /// `marshal.dumps` writes it with the interpreter of this release.
+    pub reference: &'static [u8],
     /// The vectorcall entry that runs the body.
     pub entry: ffi::vectorcallfunc,
 }
@@ -116,7 +117,7 @@ unsafe fn attach(dir: &Path, functions: &[Function]) {
                     qualname: function.qualname,
                     line: function.line,
                     args: function.args,
-                    source: function.source,
+                    reference: function.reference,
                     entry: function.entry,
                 }
             })

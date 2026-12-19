@@ -13,6 +13,7 @@ use std::{
 use indoc::indoc;
 use pyo3::{
     Borrowed, Bound, PyAny, Python, ffi,
+    sync::PyOnceLock,
     types::{PyAnyMethods as _, PyDict, PyDictMethods as _},
 };
 
@@ -79,41 +80,55 @@ unsafe extern "C" fn nested(
     unsafe { negate(&NESTED, func, args, nargsf, kwnames) }
 }
 
-static FUNCTIONS: [Function; 4] = [
-    Function {
-        filename: "defined.py",
-        qualname: "f",
-        line: 1,
-        args: 2,
-        source: F,
-        entry: defined,
-    },
-    Function {
-        filename: "source.py",
-        qualname: "f",
-        line: 1,
-        args: 2,
-        source: F,
-        entry: source,
-    },
-    Function {
-        filename: "nested.py",
-        qualname: "f",
-        line: 1,
-        args: 2,
-        source: G,
-        entry: nested,
-    },
-    // A source that does not compile, as a bug in ferropy could emit.
-    Function {
-        filename: "broken.py",
-        qualname: "f",
-        line: 1,
-        args: 2,
-        source: "def f(x, y=1:\n",
-        entry: nested,
-    },
-];
+static FUNCTIONS: PyOnceLock<[Function; 4]> = PyOnceLock::new();
+
+// Give the functions their entries once, with the code their definitions
+// compile to.
+fn attach(py: Python<'_>) -> bool {
+    let functions = FUNCTIONS.get_or_init(py, || {
+        let (f, g) = (
+            support::reference(py, F, "f"),
+            support::reference(py, G, "f"),
+        );
+        [
+            Function {
+                filename: "defined.py",
+                qualname: "f",
+                line: 1,
+                args: 2,
+                reference: f,
+                entry: defined,
+            },
+            Function {
+                filename: "source.py",
+                qualname: "f",
+                line: 1,
+                args: 2,
+                reference: f,
+                entry: source,
+            },
+            Function {
+                filename: "nested.py",
+                qualname: "f",
+                line: 1,
+                args: 2,
+                reference: g,
+                entry: nested,
+            },
+            // A reference that does not read back, as a bug in ferropy
+            // could write.
+            Function {
+                filename: "broken.py",
+                qualname: "f",
+                line: 1,
+                args: 2,
+                reference: b"",
+                entry: nested,
+            },
+        ]
+    });
+    functions::attach(py, functions)
+}
 
 const F: &str = indoc! {"
     def f(x, y=1):
@@ -149,7 +164,7 @@ fn define_f(globals: &Bound<'_, PyDict>) {
 #[test]
 fn python_calls_reach_a_natively_defined_function() {
     support::python(|py| {
-        let attached = functions::attach(py, &FUNCTIONS);
+        let attached = attach(py);
         assert_eq!(attached, cfg!(Py_3_12));
         let globals = PyDict::new(py);
         define_f(&globals);
@@ -210,7 +225,7 @@ fn python_calls_reach_a_natively_defined_function() {
 #[test]
 fn python_calls_reach_a_function_that_source_defines() {
     support::python(|py| {
-        let attached = functions::attach(py, &FUNCTIONS);
+        let attached = attach(py);
         let globals = PyDict::new(py);
         let builtins = py.import("builtins").unwrap();
         let code = builtins
@@ -243,7 +258,7 @@ fn python_calls_reach_a_function_that_source_defines() {
 #[test]
 fn edited_source_runs_its_own_code() {
     support::python(|py| {
-        let attached = functions::attach(py, &FUNCTIONS);
+        let attached = attach(py);
         assert_eq!(attached, cfg!(Py_3_12));
         let globals = PyDict::new(py);
         let edited = F.replace("x + y", "x - y");
@@ -256,13 +271,13 @@ fn edited_source_runs_its_own_code() {
     });
 }
 
-// The reference compiles the definition as the module did, with its
-// docstring and nested code. A module compiled at another optimization
-// level than the interpreter's, here without its docstring, runs its source.
+// The reference holds the definition's docstring and nested code. A module
+// compiled at another optimization level, here without its docstring, runs
+// its source.
 #[test]
 fn nested_code_and_docstrings_match_at_the_same_optimization_level() {
     support::python(|py| {
-        let attached = functions::attach(py, &FUNCTIONS);
+        let attached = attach(py);
         assert_eq!(attached, cfg!(Py_3_12));
         let globals = PyDict::new(py);
         define(&globals, "nested.py", 1, G, 0).unwrap();
@@ -302,12 +317,12 @@ fn nested_code_and_docstrings_match_at_the_same_optimization_level() {
     });
 }
 
-// A reference that fails to compile is reported once, and every function
+// A reference that fails to read back is reported once, and every function
 // from that code runs its source.
 #[test]
 fn a_reference_that_fails_is_reported_once() {
     support::python(|py| {
-        let attached = functions::attach(py, &FUNCTIONS);
+        let attached = attach(py);
         let globals = PyDict::new(py);
         support::run(
             py,
@@ -325,7 +340,7 @@ fn a_reference_that_fails_is_reported_once() {
             functions::attach_to(&f).unwrap();
         }
         let reports = support::run(py, &globals, "result = [t.__name__ for t in reports]");
-        let expected: &[&str] = if attached { &["SyntaxError"] } else { &[] };
+        let expected: &[&str] = if attached { &["EOFError"] } else { &[] };
         assert_eq!(reports.extract::<Vec<String>>().unwrap(), expected);
         assert_eq!(native(&support::run(py, &globals, CALLS)), 0);
     });
