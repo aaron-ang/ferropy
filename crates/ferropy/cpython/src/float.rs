@@ -2,7 +2,8 @@
 
 use pyo3::{
     Bound, IntoPyObject as _, PyAny, PyResult, Python,
-    types::{PyAnyMethods, PyFloat, PyFloatMethods},
+    basic::CompareOp,
+    types::{PyAnyMethods, PyBool, PyFloat, PyFloatMethods},
 };
 
 use crate::{int::Int, number};
@@ -309,7 +310,7 @@ binary! {
 }
 
 macro_rules! compare {
-    ($($name:ident $python:literal: $op:tt, $generic:path;)*) => {
+    ($($name:ident $value:ident $python:literal: $op:tt, $generic:path, $compare:ident;)*) => {
         impl<'py> Float<'py> {$(
             #[doc = concat!("`x ", $python, " y` as a condition.")]
             ///
@@ -324,15 +325,31 @@ macro_rules! compare {
                 }
                 self.compare_generic(py, other, |a, b| $generic(a, b))
             }
+
+            #[doc = concat!("`x ", $python, " y` as a value, which a subclass's")]
+            /// rich comparison may make any object.
+            ///
+            /// # Errors
+            ///
+            /// Returns the error that the comparison raises.
+            #[inline]
+            #[allow(clippy::float_cmp, reason = "Python compares floats exactly")]
+            pub fn $value(&self, py: Python<'py>, other: &Self) -> PyResult<Bound<'py, PyAny>> {
+                if let (Some(x), Some(y)) = (self.fast(), other.fast()) {
+                    return Ok(PyBool::new(py, x $op y).to_owned().into_any());
+                }
+                self.to_object(py)
+                    .rich_compare(other.to_object(py), CompareOp::$compare)
+            }
         )*}
     };
 }
 
 compare! {
-    lt "<": <, PyAnyMethods::lt;
-    le "<=": <=, PyAnyMethods::le;
-    gt ">": >, PyAnyMethods::gt;
-    ge ">=": >=, PyAnyMethods::ge;
-    eq "==": ==, PyAnyMethods::eq;
-    ne "!=": !=, PyAnyMethods::ne;
+    lt lt_value "<": <, PyAnyMethods::lt, Lt;
+    le le_value "<=": <=, PyAnyMethods::le, Le;
+    gt gt_value ">": >, PyAnyMethods::gt, Gt;
+    ge ge_value ">=": >=, PyAnyMethods::ge, Ge;
+    eq eq_value "==": ==, PyAnyMethods::eq, Eq;
+    ne ne_value "!=": !=, PyAnyMethods::ne, Ne;
 }
