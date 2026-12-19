@@ -13,6 +13,7 @@ use std::{
     time::Duration,
 };
 
+use etcetera::BaseStrategy as _;
 use indoc::{formatdoc, indoc};
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
@@ -263,6 +264,7 @@ per_release!(free_threaded:
     includes_named_modules,
     bundles_local_typing_extensions,
     unpacks_once,
+    archives_the_standard_library_reproducibly,
 );
 // Free-threaded CPython cannot run modules built for the stable ABI.
 per_release!(runs_stable_abi_extension_modules);
@@ -641,6 +643,107 @@ const HELLO: &str = indoc! {"
 
     print(untyped('hello'))
 "};
+
+// The archives of the standard library that this version of ferropy keeps
+// beside the `CPython` build of `python`, in the cache that builds in `dir`
+// share, as ferropy finds it.
+fn stdlib_archives(dir: &Path, python: &str) -> Vec<PathBuf> {
+    let cache = env::var_os("FERROPY_CACHE_DIR")
+        .filter(|cache| !cache.is_empty())
+        .map_or_else(
+            || {
+                etcetera::choose_base_strategy()
+                    .unwrap()
+                    .cache_dir()
+                    .join("ferropy")
+            },
+            |cache| dir.join(cache),
+        );
+    let Ok(builds) = fs::read_dir(cache.join("python")) else {
+        return Vec::new();
+    };
+    let prefix = format!("stdlib-{}-", env!("CARGO_PKG_VERSION"));
+    let (version, free_threaded) = python
+        .strip_suffix('t')
+        .map_or((python, false), |version| (version, true));
+    let mut archives = Vec::new();
+    for build in builds {
+        let build = build.unwrap().path();
+        let name = build.file_name().unwrap().to_string_lossy().into_owned();
+        if !build.is_dir()
+            || !name.starts_with(&format!("cpython-{version}."))
+            || name.contains("freethreaded") != free_threaded
+        {
+            continue;
+        }
+        for file in fs::read_dir(&build).unwrap() {
+            let file = file.unwrap().path();
+            let name = file.file_name().unwrap().to_string_lossy();
+            if name.starts_with(&prefix) && name.ends_with(".zip") {
+                archives.push(file);
+            }
+        }
+    }
+    archives
+}
+
+// A file that the test removes from a shared directory even if it fails.
+// Tests of one release may run at once, so another may remove it first.
+struct Stray(PathBuf);
+
+impl Drop for Stray {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+// The standard library's archive depends only on the `CPython` build, not
+// on the pycs that runs of its interpreter leave in it.
+fn archives_the_standard_library_reproducibly(python: &str) {
+    let dir = support::test_dir();
+    let write = || {
+        for archive in stdlib_archives(&dir, python) {
+            // A concurrent build may have removed it first.
+            let _ = fs::remove_file(archive);
+        }
+        build(&dir, [("hello.py", HELLO)], python);
+        // Another checkout's ferropy may keep its own archive there, and
+        // its test may remove one at any time, but this build wrote the
+        // newest. One that the other checkout writes just after this build
+        // makes the test fail falsely, which is rare enough to accept.
+        let archive = stdlib_archives(&dir, python)
+            .into_iter()
+            .filter_map(|archive| {
+                let modified = fs::metadata(&archive).ok()?.modified().ok()?;
+                Some((modified, archive))
+            })
+            .max()
+            .expect("the build keeps no standard library archive")
+            .1;
+        let bytes = fs::read(&archive).unwrap();
+        (bytes, archive)
+    };
+    let (first, archive) = write();
+    let build = archive.parent().unwrap();
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&fs::read(build.join("python/PYTHON.json")).unwrap()).unwrap();
+    let cache = build
+        .join("python")
+        .join(metadata["python_paths"]["stdlib"].as_str().unwrap())
+        .join("__pycache__");
+    fs::create_dir_all(&cache).unwrap();
+    let tag = metadata["python_implementation_cache_tag"]
+        .as_str()
+        .unwrap();
+    let stray = Stray(cache.join(format!("ferropy_test_stray.{tag}.pyc")));
+    fs::write(&stray.0, b"stray").unwrap();
+    let second = write().0;
+    drop(stray);
+    assert!(
+        second == first,
+        "{python}: the standard library archives differ"
+    );
+}
 
 // The first run unpacks the program, and later runs reuse its files. A
 // directory that a cache cleaner emptied, keeping its subdirectories, as

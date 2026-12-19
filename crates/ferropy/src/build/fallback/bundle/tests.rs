@@ -6,7 +6,8 @@ use zip::ZipArchive;
 
 use crate::{build::fallback::distribution::Python, codegen::Sources};
 
-// Lay out a static `CPython` build with one standard library module.
+// Lay out a static `CPython` build with one standard library module and a
+// pyc that a run of its interpreter left.
 fn python(dir: &Path) -> Python {
     let python = dir.join("build/python");
     let lib = python.join("install/lib/python3.14");
@@ -30,15 +31,15 @@ fn names(archive: &[u8]) -> Vec<String> {
 }
 
 // The standard library is written beside the build once, and again only if
-// that copy is damaged. A program's archive comes out the same whether it
-// was written or read back, with the program's entries first.
+// that copy is damaged, without the build's pycs. A program's archive comes
+// out the same whether it was written or read back, with the program's
+// entries first.
 #[test]
 fn archives_the_cached_standard_library_after_the_program() {
     let dir = tempfile::tempdir().unwrap();
     let python = python(dir.path());
     let metadata = json!({
         "python_paths": {"data": "install", "stdlib": "install/lib/python3.14"},
-        "python_implementation_cache_tag": "cpython-314",
         "build_info": {"core": {"static_lib": "libpython3.14.a"}},
     });
     let root = dir.path().join("program");
@@ -67,7 +68,6 @@ fn archives_the_cached_standard_library_after_the_program() {
     fs::write(&cached, "truncated").unwrap();
     assert_eq!(build(), written);
     let stdlib = [
-        "lib/python3.14/__pycache__/os.cpython-314.pyc",
         "lib/python3.14/os.py",
         "lib/python3.14/lib-dynload/",
         "ferropy-licenses/LICENSE.txt",
