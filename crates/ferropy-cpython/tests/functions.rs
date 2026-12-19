@@ -74,12 +74,14 @@ static FUNCTIONS: [Function; 2] = [
         filename: "defined.py",
         qualname: "f",
         line: 1,
+        args: 2,
         entry: defined,
     },
     Function {
         filename: "source.py",
         qualname: "f",
         line: 1,
+        args: 2,
         entry: source,
     },
 ];

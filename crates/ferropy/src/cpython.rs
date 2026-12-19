@@ -128,12 +128,15 @@ pub(crate) fn emit(
             .line_index(def.start())
             .get();
         let line = u32::try_from(line).context("internal error: a line number overflows")?;
+        let args = def.parameters.posonlyargs.len() + def.parameters.args.len();
+        let args = u32::try_from(args).context("internal error: a parameter count overflows")?;
         for file in &files[placement.module] {
             functions.push(quote! {
                 ferropy_host::Function {
                     file: #file,
                     qualname: #qualname,
                     line: #line,
+                    args: #args,
                     entry: #module::#entry,
                 }
             });
