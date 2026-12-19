@@ -109,6 +109,27 @@ pub fn emit_rust(
     }
 }
 
+/// Count the units of a program, given its entry file: one for each
+/// top-level function and one for each module's other top-level statements,
+/// across every first-party module the entry file imports. A fallback build
+/// runs each unit natively or from source.
+///
+/// The program follows `python` when given. Otherwise ferropy infers the
+/// release as [`emit_rust`] does.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be loaded or the Python release cannot
+/// be resolved or is unsupported.
+pub fn count_units(path: &SystemPath, python: Option<PythonVersion>) -> Result<usize> {
+    let (db, file) = analysis::open(path, python, analysis::Purpose::Emit)?;
+    // Load from the entry's directory as a fallback build does, so local
+    // files that shadow vendored stubs count too.
+    let root = path.parent().context("the entry file has no directory")?;
+    let program = Program::load(&db, file, path, "__main__", Some(root));
+    Ok(units::count(&program))
+}
+
 /// What the strict gate and the emitter make of a program.
 enum Checked {
     /// The code of a program both accept.
