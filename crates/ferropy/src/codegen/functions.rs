@@ -29,10 +29,19 @@ pub(super) fn boundary(ty: RustType) -> RustType {
 
 // Report whether running a top-level statement cannot call any function.
 // An imported module cannot reach this one, for the reasons `finals::inert`
-// gives. A subscript target can call a function even with a literal value.
+// gives. A def runs its decorators and defaults, and a subscript target can
+// call a function even with a literal value.
 fn call_free(stmt: &Stmt) -> bool {
     match stmt {
-        Stmt::FunctionDef(_) | Stmt::Pass(_) | Stmt::Import(_) | Stmt::ImportFrom(_) => true,
+        Stmt::FunctionDef(def) => {
+            def.decorator_list.is_empty()
+                && def
+                    .parameters
+                    .iter_non_variadic_params()
+                    .filter_map(|param| param.default.as_deref())
+                    .all(syntax::constant)
+        }
+        Stmt::Pass(_) | Stmt::Import(_) | Stmt::ImportFrom(_) => true,
         Stmt::Expr(s) => s.value.is_string_literal_expr(),
         Stmt::Assign(s) => s.targets.iter().all(Expr::is_name_expr) && syntax::constant(&s.value),
         Stmt::AnnAssign(s) => {
