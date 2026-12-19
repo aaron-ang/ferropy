@@ -746,9 +746,10 @@ fn unreachable_imports_depend_on_nothing() {
 }
 
 // How each unit of a one-file program runs in a mixed build, given the
-// program's errors and the `(text, len, construct)` spans where the native
-// emitter cannot emit a construct.
-fn modes(source: &str, blocked: &[(&str, usize, &str)]) -> Vec<String> {
+// program's errors, the `(text, len)` spans where the native emitter cannot
+// prove a type and the `(text, len, construct)` spans where it cannot emit
+// a construct.
+fn modes(source: &str, dynamic: &[(&str, usize)], blocked: &[(&str, usize, &str)]) -> Vec<String> {
     let directory = tempfile::tempdir().unwrap();
     let root = dunce::canonicalize(directory.path()).unwrap();
     testing::write(&root, &[("input.py", source)]);
@@ -764,11 +765,15 @@ fn modes(source: &str, blocked: &[(&str, usize, &str)]) -> Vec<String> {
         let start = TextSize::try_from(source.find(text).unwrap()).unwrap();
         TextRange::at(start, TextSize::try_from(len).unwrap())
     };
+    let dynamic: Vec<_> = dynamic
+        .iter()
+        .map(|&(text, len)| (0, at(text, len)))
+        .collect();
     let blocked: Vec<_> = blocked
         .iter()
         .map(|&(text, len, construct)| (0, at(text, len), construct.to_owned()))
         .collect();
-    super::mixed(&program, &report, &[], &[], &blocked)
+    super::mixed(&program, &report, &dynamic, &blocked)
         .into_iter()
         .map(|placement| {
             let name = placement
@@ -816,7 +821,7 @@ fn mixed_units_run_natively_unless_unproven_or_blocked() {
         print(make(), calls_blocked())
     "};
     assert_eq!(
-        modes(source, &[("n + 1", 5, "the operation")]),
+        modes(source, &[], &[("n + 1", 5, "the operation")]),
         [
             "make: native",
             "blocked: proven: the operation",
@@ -852,7 +857,7 @@ fn mixed_reads_do_not_spread() {
             return total
     "};
     assert_eq!(
-        modes(source, &[]),
+        modes(source, &[], &[]),
         [
             "count: unproven: ty cannot prove its types",
             "read_limit: native",
@@ -878,7 +883,7 @@ fn mixed_writes_do_not_spread() {
             total = 0
     "};
     assert_eq!(
-        modes(source, &[]),
+        modes(source, &[], &[]),
         [
             "add: unproven: ty cannot prove its types",
             "reset: native",
@@ -948,5 +953,27 @@ fn counts_shadowing_modules_from_a_relative_entry() {
     assert_eq!(
         codegen::count_units(path, Some(PythonVersion::PY312)).unwrap(),
         3
+    );
+}
+
+// A type the native emitter cannot prove sends its unit to source, and
+// that spreads to callers, as an error from ty does.
+#[test]
+fn mixed_units_run_from_source_where_the_native_emitter_cannot_prove_a_type() {
+    let source = indoc! {"
+        def shaped(n: int) -> int:
+            return n
+
+
+        def calls_shaped() -> int:
+            return shaped(1)
+    "};
+    assert_eq!(
+        modes(source, &[("return n", 8)], &[]),
+        [
+            "shaped: unproven: the emitter cannot prove its types",
+            "calls_shaped: unproven: it calls `shaped`, which needs the interpreter",
+            "<top>: native",
+        ]
     );
 }

@@ -352,7 +352,7 @@ pub(crate) fn mixed(
     root: &SystemPath,
     version: PythonVersion,
 ) -> Result<Option<cpython::Mixed>> {
-    let Checked::Rejected(report, Some(silenced)) = check(program, db, Crate::Binary)? else {
+    let Checked::Rejected(report, Some(_)) = check(program, db, Crate::Binary)? else {
         return Ok(None);
     };
     let files: Vec<Vec<String>> = program
@@ -376,7 +376,7 @@ pub(crate) fn mixed(
             }
         })
         .collect();
-    cpython::emit(program, &report, &silenced, &files, version)
+    cpython::emit(program, &report, &files, version)
 }
 
 // The program, then each module of its own that `include` names and the

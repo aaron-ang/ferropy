@@ -39,8 +39,9 @@ fn build(dir: &Path, program: &Program, python: &str) -> (PathBuf, String) {
 
 // Native arithmetic, comparisons, f-strings, collections, attributes,
 // recursion and loops, the errors they raise, keyword arguments, `raise`
-// and `try` statements, and functions of other modules. Python 3.11 has no
-// function watchers, so the whole program runs from source there.
+// and `try` statements, methods of standard library objects, and functions
+// of other modules. Python 3.11 has no function watchers, so the whole
+// program runs from source there.
 fn runs_like_cpython(python: &str) {
     let dir = support::test_dir();
     let program = Program::fixture("mixed", "program.py");
@@ -48,9 +49,9 @@ fn runs_like_cpython(python: &str) {
     // The count proves that the other units run natively. Update it when
     // the fixture's functions change.
     let expected = if python == "3.11" {
-        "so all 55 of its 55 units run from source in the embedded CPython interpreter"
+        "so all 56 of its 56 units run from source in the embedded CPython interpreter"
     } else {
-        "so 11 of its 55 units run from source in the embedded CPython interpreter"
+        "so 8 of its 56 units run from source in the embedded CPython interpreter"
     };
     assert!(warning.contains(expected), "{warning}");
     let native = support::run_within(&mut Command::new(&binary), DEADLINE)
