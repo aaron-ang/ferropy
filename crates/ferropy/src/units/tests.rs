@@ -886,3 +886,57 @@ fn mixed_writes_do_not_spread() {
         ]
     );
 }
+
+#[test]
+fn units_are_top_level_functions_and_top_levels() {
+    let files = [
+        (
+            "input.py",
+            indoc! {"
+                import helper
+
+
+                def f() -> int:
+                    def inner() -> int:
+                        return 1
+
+                    return inner()
+
+
+                class C:
+                    def method(self) -> int:
+                        return 2
+
+
+                if helper.g() > 0:
+                    def h() -> int:
+                        return 3
+
+
+                def k() -> int:
+                    return f()
+            "},
+        ),
+        (
+            "helper.py",
+            indoc! {"
+                import other
+
+
+                def g() -> int:
+                    return other.VALUE
+            "},
+        ),
+        ("other.py", "VALUE = 1\n"),
+    ];
+    let directory = tempfile::tempdir().unwrap();
+    testing::write(directory.path(), &files);
+    let path = directory.path().join("input.py");
+    let path = SystemPath::from_std_path(&path).unwrap();
+    let (db, file) = analysis::open(path, Some(PythonVersion::PY312), Purpose::Inspect).unwrap();
+    let program = Program::load(&db, file, path, "__main__", None);
+    let report = Report::default();
+    let (units, _) = super::classify(&program, &report, &[], |_| true);
+    assert_eq!(super::count(&program), 6);
+    assert_eq!(super::count(&program), units.len());
+}

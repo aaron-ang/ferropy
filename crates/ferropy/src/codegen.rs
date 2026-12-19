@@ -185,6 +185,8 @@ pub struct Sources {
     pub files: Vec<(PathBuf, String)>,
     /// The native code that runs part of the program, if any does.
     pub(crate) native: Option<cpython::Mixed>,
+    /// How many units the program has.
+    pub(crate) units: usize,
 }
 
 /// Find the modules the program at `path` imports from its own directory
@@ -306,12 +308,14 @@ pub(crate) fn sources(
     } else {
         None
     };
+    let units = units::count(&programs[0]);
     Ok(Sources {
         python: release,
         root,
         modules,
         files,
         native,
+        units,
     })
 }
 
