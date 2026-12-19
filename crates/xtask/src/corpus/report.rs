@@ -38,7 +38,7 @@ pub(super) struct Report {
     /// Vendored programs `--sync` no longer vendors.
     stale: Vec<String>,
     failures: BTreeMap<String, String>,
-    /// Programs `ferropy build --fallback` builds.
+    /// Programs `ferropy build` builds.
     built: usize,
     /// Each construct with the fallback builds it stops first.
     build_rejections: Vec<((String, String), usize)>,
@@ -151,7 +151,7 @@ impl Report {
     pub(super) fn summary(&self) -> String {
         format!(
             "Accepted {} of {} programs ({}) for Python {}, {} ({}) for every supported \
-             release; built {} ({}) with --fallback, {} ({}) identical to CPython",
+             release; built {} ({}) with fallback, {} ({}) identical to CPython",
             self.accepted,
             self.programs,
             percent(self.accepted, self.programs),
@@ -237,7 +237,7 @@ impl Report {
         let _ = write!(
             md,
             "\n## Fallback builds\n\n\
-             `ferropy build --fallback` built the programs in a virtual environment with the \
+             `ferropy build` built the programs in a virtual environment with the \
              corpus's dependencies, then each ran as the binary and under CPython, both with \
              empty stdin. Identical: exit code, stdout and stderr match after path \
              normalization. Nondeterministic: CPython's two runs differ. Programs the strict \

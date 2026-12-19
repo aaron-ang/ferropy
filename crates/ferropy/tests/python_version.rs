@@ -242,7 +242,7 @@ fn rejects_a_free_threaded_environment_too_old_to_follow() {
     let output = support::ferropy(dir)
         .env_remove("VIRTUAL_ENV")
         .env_remove("CONDA_PREFIX")
-        .args(["build", "--fallback", "main.py"])
+        .args(["build", "main.py"])
         .output()
         .unwrap();
     assert!(!output.status.success());

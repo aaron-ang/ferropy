@@ -26,13 +26,7 @@ fn build(dir: &Path, program: &Program, python: &str) -> (PathBuf, String) {
     let output = support::ferropy(dir)
         .env_remove("VIRTUAL_ENV")
         .env_remove("CONDA_PREFIX")
-        .args([
-            "build",
-            "--fallback",
-            "--python-version",
-            python,
-            program.entry(),
-        ])
+        .args(["build", "--python-version", python, program.entry()])
         .output()
         .unwrap();
     let error = String::from_utf8_lossy(&output.stderr).into_owned();
