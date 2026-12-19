@@ -1,9 +1,9 @@
 //! The host for programs that run in the embedded `CPython` interpreter.
 //!
 //! ferropy stores two zip archives in a section of the program's binary. The
-//! first holds the program's entry file as `program/__main__.py`, its
-//! other modules and installed distributions. The second holds the standard
-//! library laid out as in a `CPython` installation. The host unpacks both
+//! first holds the standard library laid out as in a `CPython` installation.
+//! The second holds the program's entry file as `program/__main__.py`, its
+//! other modules and installed distributions. The host unpacks both
 //! archives into the cache and starts `CPython` there. It runs
 //! `program/__main__.py` as `python <file>` runs a script, or runs a
 //! `multiprocessing` worker as `python -c` does.
@@ -14,6 +14,7 @@
 
 #![allow(unsafe_code)]
 
+mod cache;
 mod inittab;
 mod unpack;
 mod worker;
@@ -67,7 +68,7 @@ pub fn main(functions: &[Function]) -> ExitCode {
     let args = argv();
     // SAFETY: the host has not started any other thread.
     let (worker, inherited) = unsafe { worker::take(&exe, &args) };
-    let cache = match inherited.map_or_else(unpack::cache, Ok) {
+    let cache = match inherited.map_or_else(cache::root, Ok) {
         Ok(cache) => cache,
         Err(error) => return fatal(&error),
     };

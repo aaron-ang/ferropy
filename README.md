@@ -72,6 +72,7 @@ ferropy run app.py -- ARGS       # build, then run with arguments
 ferropy check app.py             # report diagnostics and write the package, without compiling
 ferropy build --lib util.py      # build a Rust library crate from a module
 ferropy build --strict app.py    # fail if the program needs CPython
+ferropy clean                    # remove unused unpacked programs and standard libraries
 ```
 
 Run `ferropy --help` for every option.
@@ -200,6 +201,11 @@ Builds download each CPython once into `python/`; put an archive at
 packages into `run/<hash>/`. Binaries with the same standard library share
 one copy under `stdlib/<hash>/`. Each binary can restore either directory
 from its embedded archives.
+
+Run `ferropy clean` to remove unused unpacked programs and standard libraries.
+It skips entries in use and keeps downloaded interpreters, Cargo build
+artifacts and the lock files that coordinate cache access. Directories from
+older binaries that cannot signal active use are left alone.
 
 </details>
 

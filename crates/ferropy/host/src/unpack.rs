@@ -6,27 +6,28 @@
 //! reuses the same interpreter home.
 
 use std::{
-    env,
     error::Error,
     fs::{self, File},
     io::Cursor,
-    path::{self, Path, PathBuf},
+    path::{Path, PathBuf},
     str,
 };
 
-use etcetera::BaseStrategy as _;
 use tempfile::TempDir;
 use zip::ZipArchive;
 
+use crate::cache::{COMPLETE, HASH, MARKER};
+
 const SECTION: &str = "ferropy";
-const HASH: usize = 64;
-const COMPLETE: &str = ".complete";
 /// The separator of the list that `CPython` reads its home as.
 const DELIMITER: char = if cfg!(windows) { ';' } else { ':' };
 
 pub(crate) struct Directories {
     pub(crate) run: PathBuf,
     pub(crate) home: PathBuf,
+    // Keep both shared locks until the interpreter exits, including while
+    // workers start or import modules after the program has changed directory.
+    _locks: [File; 2],
 }
 
 fn hex(bytes: &[u8], len: usize) -> Option<(&str, &[u8])> {
@@ -60,55 +61,53 @@ pub(crate) fn directories(cache: &Path) -> Result<Directories, String> {
     }
     let run = cache.join("run");
     let home = cache.join("stdlib");
+    let (run, program_lock) = unpack(program, &run, run_key)
+        .map_err(|error| format!("cannot unpack the program into {}: {error}", run.display()))?;
+    let (home, stdlib_lock) = unpack(stdlib, &home, home_key).map_err(|error| {
+        format!(
+            "cannot unpack the standard library into {}: {error}",
+            home.display()
+        )
+    })?;
     Ok(Directories {
-        run: unpack(program, &run, run_key).map_err(|error| {
-            format!("cannot unpack the program into {}: {error}", run.display())
-        })?,
-        home: unpack(stdlib, &home, home_key).map_err(|error| {
-            format!(
-                "cannot unpack the standard library into {}: {error}",
-                home.display()
-            )
-        })?,
+        run,
+        home,
+        _locks: [program_lock, stdlib_lock],
     })
-}
-
-/// Resolve the cache directory before the program starts.
-///
-/// # Errors
-///
-/// Returns a message if the configured path or user cache cannot be resolved.
-pub(crate) fn cache() -> Result<PathBuf, String> {
-    if let Some(dir) = env::var_os("FERROPY_CACHE_DIR").filter(|dir| !dir.is_empty()) {
-        return path::absolute(dir)
-            .map_err(|error| format!("cannot resolve FERROPY_CACHE_DIR: {error}"));
-    }
-    let strategy = etcetera::choose_base_strategy()
-        .map_err(|error| format!("cannot find the cache directory: {error}"))?;
-    Ok(strategy.cache_dir().join("ferropy"))
 }
 
 // Unpack into a temporary directory beside the final one, then rename it
 // into place, holding the archive's lock. A directory without the marker,
 // such as one a cache cleaner emptied, is replaced.
-fn unpack(archive: &[u8], run: &Path, hash: &str) -> Result<PathBuf, Box<dyn Error>> {
+fn unpack(archive: &[u8], run: &Path, hash: &str) -> Result<(PathBuf, File), Box<dyn Error>> {
     let dir = run.join(hash);
-    if dir.join(COMPLETE).is_file() {
-        return Ok(dir);
-    }
     fs::create_dir_all(run)?;
-    let _lock = File::create(run.join(format!("{hash}.lock")))
-        .and_then(|file| file.lock().map(|()| file))?;
-    if dir.join(COMPLETE).is_file() {
-        return Ok(dir);
+    // The short exclusive lock covers the handoff to the shared marker
+    // lock. Cleanup cannot remove a directory between discovery and use.
+    let gate = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.with_extension("lock"))?;
+    gate.lock()?;
+    let marker = dir.join(COMPLETE);
+    if !marker.is_file() {
+        extract(archive, run, &dir)?;
     }
+    let lease = File::open(marker)?;
+    lease.lock_shared()?;
+    Ok((dir, lease))
+}
+
+fn extract(archive: &[u8], run: &Path, dir: &Path) -> Result<(), Box<dyn Error>> {
     let temporary = TempDir::new_in(run)?;
     ZipArchive::new(Cursor::new(archive))?.extract(temporary.path())?;
-    fs::write(temporary.path().join(COMPLETE), "")?;
+    fs::write(temporary.path().join(COMPLETE), MARKER)?;
     if dir.exists() {
-        fs::remove_dir_all(&dir)?;
+        fs::remove_dir_all(dir)?;
     }
-    fs::rename(temporary.path(), &dir)?;
+    fs::rename(temporary.path(), dir)?;
     let _ = temporary.keep();
-    Ok(dir)
+    Ok(())
 }

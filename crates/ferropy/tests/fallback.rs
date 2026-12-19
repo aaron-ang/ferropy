@@ -154,6 +154,7 @@ fn unpacked(cache: &Path) -> Vec<(PathBuf, Vec<String>)> {
         .map(|dir| {
             let mut files = Vec::new();
             walk(&dir, "", &mut files);
+            files.sort();
             (dir, files)
         })
         .collect();
@@ -307,6 +308,7 @@ per_release!(free_threaded:
     bundles_local_typing_extensions,
     unpacks_once,
     shares_the_standard_library,
+    cleans_only_inactive_entries,
     archives_the_standard_library_reproducibly,
     builds_one_program_concurrently,
 );
@@ -1076,11 +1078,11 @@ fn shares_the_standard_library(python: &str) {
         (
             "two.py",
             indoc! {"
-        def untyped(value):
-            return value
+                def untyped(value):
+                    return value
 
-        print(untyped(2))
-    "},
+                print(untyped(2))
+            "},
         ),
     ];
     let runs = programs.map(|entry| {
@@ -1118,6 +1120,92 @@ fn shares_the_standard_library(python: &str) {
         assert!(home.join(".complete").is_file());
     }
     assert_eq!(unpacked(&cache), programs);
+}
+
+// An older host may still be running without holding a shared lock.
+#[test]
+fn clean_preserves_unmanaged_entries() {
+    #[cfg(unix)]
+    use std::os::unix::fs as unix_fs;
+
+    let dir = support::test_dir();
+    let legacy = dir.join("run").join("a".repeat(64));
+    fs::create_dir_all(&legacy).unwrap();
+    fs::write(legacy.with_extension("lock"), "").unwrap();
+    fs::write(legacy.join(".complete"), "").unwrap();
+    let unrelated = dir.join("stdlib").join("b".repeat(64));
+    fs::create_dir_all(&unrelated).unwrap();
+    fs::write(unrelated.join(".complete"), "ferropy-1").unwrap();
+    #[cfg(unix)]
+    unix_fs::symlink(
+        legacy.with_extension("lock"),
+        unrelated.with_extension("lock"),
+    )
+    .unwrap();
+    let result = support::stdout(
+        support::ferropy(&dir)
+            .env("FERROPY_CACHE_DIR", ".")
+            .arg("clean"),
+    );
+    assert_eq!(result.trim(), "Removed 0 cache entries");
+    assert!(legacy.join(".complete").is_file());
+    assert!(unrelated.join(".complete").is_file());
+}
+
+// An active binary still needs its program and its shared interpreter for
+// late imports. Another program using that interpreter can be cleaned.
+fn cleans_only_inactive_entries(python: &str) {
+    use std::io::{BufRead as _, BufReader};
+
+    let dir = support::test_dir();
+    let cache = dir.join("cache");
+    let clean = || {
+        support::stdout(
+            support::ferropy(&dir)
+                .env("FERROPY_CACHE_DIR", &cache)
+                .arg("clean"),
+        )
+    };
+    assert_eq!(clean().trim(), "Removed 0 cache entries");
+    for name in ["python", "target", "run/unrelated"] {
+        fs::create_dir_all(cache.join(name)).unwrap();
+    }
+    let idle = build(&dir, [("hello.py", HELLO)], python);
+    let run_idle = || run(native(&idle).env("FERROPY_CACHE_DIR", &cache));
+    let expected = cpython(python, &dir, "hello.py", &[]);
+    assert_same(python, &run_idle(), &expected);
+    let program = [
+        (
+            "waits.py",
+            indoc! {"
+                import sys
+                print('ready', flush=True)
+                sys.stdin.read()
+                import fractions, later
+                print(fractions.Fraction(later.VALUE, 2))
+            "},
+        ),
+        ("later.py", "VALUE = 3\n"),
+    ];
+    let active = build(&dir, program, python);
+    let mut child = native(&active)
+        .env("FERROPY_CACHE_DIR", &cache)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    assert_eq!(lines.next().unwrap().unwrap(), "ready");
+    assert_eq!(clean().trim(), "Removed 1 cache entry");
+    drop(child.stdin.take());
+    assert_eq!(lines.next().unwrap().unwrap(), "3/2");
+    assert!(child.wait().unwrap().success());
+    assert_eq!(clean().trim(), "Removed 2 cache entries");
+    assert_eq!(clean().trim(), "Removed 0 cache entries");
+    for name in ["python", "target", "run/unrelated"] {
+        assert!(cache.join(name).is_dir());
+    }
+    assert_same(python, &run_idle(), &expected);
 }
 
 // Builds that run together each copy out the binary of the source they
