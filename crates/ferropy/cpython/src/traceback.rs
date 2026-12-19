@@ -4,9 +4,14 @@
 
 use std::{cell::OnceCell, ptr};
 
-use pyo3::{Bound, PyAny, PyErr, Python, ffi, types::PyAnyMethods as _};
+use pyo3::{
+    Bound, PyAny, PyErr, Python, ffi,
+    types::{PyAnyMethods as _, PyTuple},
+};
 
 use crate::errors;
+#[cfg(all(Py_3_12, not(Py_3_13), not(Py_GIL_DISABLED)))]
+use crate::layout;
 
 /// Where an operation of a native body is in the function's code: the
 /// instruction that runs it in `CPython` and its line, as a traceback
@@ -21,9 +26,9 @@ pub struct Site {
 }
 
 /// `err` with a traceback entry for `site` of the function whose code is
-/// `code` and whose globals are `globals`, in `frame`, a frame object made
-/// on the first call and kept for later ones, as `CPython` keeps one frame
-/// object for each run of a function.
+/// `code`, whose globals are `globals` and whose closure is `closure`, in
+/// `frame`, a frame object made on the first call and kept for later ones,
+/// as `CPython` keeps one frame object for each run of a function.
 ///
 /// The entry's frame has the function's code and globals, as the frame
 /// that runs the source would, but no locals, no `f_back`, and the first
@@ -34,6 +39,7 @@ pub(crate) fn add<'py>(
     err: PyErr,
     code: &Bound<'py, PyAny>,
     globals: &Bound<'py, PyAny>,
+    closure: Option<&Bound<'py, PyTuple>>,
     frame: &OnceCell<Bound<'py, PyAny>>,
     site: Site,
 ) -> PyErr {
@@ -41,7 +47,7 @@ pub(crate) fn add<'py>(
     // deferred that. `CPython` creates it as the operation fails, too.
     let err = errors::normalize(py, err);
     if frame.get().is_none() {
-        let Some(created) = object(py, code, globals) else {
+        let Some(created) = object(py, code, globals, closure) else {
             return err;
         };
         frame.get_or_init(|| created);
@@ -67,13 +73,14 @@ pub(crate) fn add<'py>(
     err
 }
 
-// A new frame object for the function whose code is `code` and whose
-// globals are `globals`, or `None`, with no exception set, if Python cannot
-// make one.
+// A new frame object for the function whose code is `code`, whose globals
+// are `globals` and whose closure is `closure`, or `None`, with no
+// exception set, if Python cannot make one.
 fn object<'py>(
     py: Python<'py>,
     code: &Bound<'py, PyAny>,
     globals: &Bound<'py, PyAny>,
+    closure: Option<&Bound<'py, PyTuple>>,
 ) -> Option<Bound<'py, PyAny>> {
     // SAFETY: the GIL is held, `code` is a code object and `globals` a
     // dict. The call returns a new reference, or null with an exception
@@ -90,9 +97,22 @@ fn object<'py>(
             .cast(),
         )
     };
-    if created.is_none() {
+    let Some(created) = created else {
         // SAFETY: the GIL is held.
         unsafe { ffi::PyErr_Clear() };
+        return None;
+    };
+    give_closure(&created, closure);
+    Some(created)
+}
+
+// Give `frame` the cells of `closure`, the closure of the function it
+// stands for, where 3.12 leaves them out.
+fn give_closure(frame: &Bound<'_, PyAny>, closure: Option<&Bound<'_, PyTuple>>) {
+    #[cfg(all(Py_3_12, not(Py_3_13), not(Py_GIL_DISABLED)))]
+    if let Some(closure) = closure {
+        layout::copy_free_vars(frame, closure);
     }
-    created
+    #[cfg(not(all(Py_3_12, not(Py_3_13), not(Py_GIL_DISABLED))))]
+    let _ = (frame, closure);
 }

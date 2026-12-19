@@ -11,7 +11,7 @@ use std::ptr;
 
 use pyo3::{
     Bound, PyAny, PyErr, PyResult, PyTypeInfo as _, Python,
-    exceptions::{PyBaseException, PyRuntimeError, PyTypeError, PyUnboundLocalError},
+    exceptions::{PyBaseException, PyNameError, PyRuntimeError, PyTypeError, PyUnboundLocalError},
     ffi,
     types::{PyAnyMethods as _, PyString, PyTuple, PyTupleMethods as _},
 };
@@ -95,6 +95,22 @@ pub fn unbound_local(py: Python<'_>, name: &str) -> PyErr {
         );
     }
     PyErr::fetch(py)
+}
+
+/// The `NameError` that reading the free variable `name` raises while its
+/// cell is empty, with the name in `name`, as `LOAD_DEREF` raises it.
+#[must_use]
+pub fn unbound_free(py: Python<'_>, name: &str) -> PyErr {
+    let message = format!(
+        "cannot access free variable '{name}' where it is not associated with a value in \
+         enclosing scope"
+    );
+    let exc = (|| {
+        let exc = py.get_type::<PyNameError>().call1((message,))?;
+        exc.setattr("name", name)?;
+        Ok(raise(py, &exc))
+    })();
+    exc.unwrap_or_else(|err: PyErr| err)
 }
 
 /// `err` with its exception created, if `PyO3` had deferred that, as

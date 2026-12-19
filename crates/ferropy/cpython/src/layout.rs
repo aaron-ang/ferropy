@@ -9,8 +9,10 @@
 #[cfg(all(Py_3_12, not(Py_3_14)))]
 use std::ffi::c_int;
 #[cfg(all(Py_3_12, not(Py_3_13), not(Py_GIL_DISABLED)))]
-use std::ffi::{c_long, c_void};
+use std::ffi::{c_char, c_long, c_void};
 
+#[cfg(all(Py_3_12, not(Py_3_13), not(Py_GIL_DISABLED)))]
+use pyo3::types::{PyTuple, PyTupleMethods as _};
 use pyo3::{Bound, PyAny, ffi};
 
 /// The value of an exact `int` with at most one digit, as
@@ -65,6 +67,57 @@ struct Long {
 struct Long {
     header: ffi::PyVarObject,
     digit: u32,
+}
+
+/// Put the cells of `closure` in the free variable slots of `frame`, a
+/// frame object that `PyFrame_New` just made for code whose free variables
+/// they are, as `COPY_FREE_VARS` does as the code starts. The 3.12
+/// `PyFrame_New` marks the frame as past that instruction but leaves the
+/// slots empty, which reading the frame's locals then dereferences.
+///
+/// The caller must have checked that `frame` is such a frame object.
+#[cfg(all(Py_3_12, not(Py_3_13), not(Py_GIL_DISABLED)))]
+pub(crate) fn copy_free_vars(frame: &Bound<'_, PyAny>, closure: &Bound<'_, PyTuple>) {
+    // SAFETY: a frame object points at its frame data, which holds a slot
+    // for each local, cell and free variable, the free variables last, and
+    // which `PyFrame_New` left empty and the frame clears as it goes.
+    unsafe {
+        let data = (&raw const (*frame.as_ptr().cast::<FrameObject>()).frame).read();
+        // A new frame's stack is empty, so its top is the number of slots.
+        let slots = usize::try_from((&raw const (*data).stacktop).read()).unwrap_or_default();
+        let first = slots.saturating_sub(closure.len());
+        let base = (&raw mut (*data).localsplus).cast::<*mut ffi::PyObject>();
+        for (index, cell) in closure.iter().enumerate() {
+            base.add(first + index).write(cell.into_ptr());
+        }
+    }
+}
+
+/// A 3.12 `PyFrameObject` up to `f_frame`, from `internal/pycore_frame.h`.
+#[cfg(all(Py_3_12, not(Py_3_13), not(Py_GIL_DISABLED)))]
+#[repr(C)]
+struct FrameObject {
+    header: ffi::PyObject,
+    back: *mut ffi::PyObject,
+    frame: *mut InterpreterFrame,
+}
+
+/// A 3.12 `_PyInterpreterFrame` up to its first slot.
+#[cfg(all(Py_3_12, not(Py_3_13), not(Py_GIL_DISABLED)))]
+#[repr(C)]
+struct InterpreterFrame {
+    code: *mut ffi::PyObject,
+    previous: *mut InterpreterFrame,
+    function: *mut ffi::PyObject,
+    globals: *mut ffi::PyObject,
+    builtins: *mut ffi::PyObject,
+    locals: *mut ffi::PyObject,
+    frame_obj: *mut ffi::PyObject,
+    prev_instr: *mut u16,
+    stacktop: c_int,
+    return_offset: u16,
+    owner: c_char,
+    localsplus: [*mut ffi::PyObject; 1],
 }
 
 /// Whether another thread has asked the running thread, which holds the

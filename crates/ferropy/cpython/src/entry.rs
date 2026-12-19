@@ -11,7 +11,7 @@ use pyo3::{
 };
 
 use crate::{
-    functions, guard,
+    errors, functions, guard,
     traceback::{self, Site},
 };
 
@@ -26,13 +26,15 @@ pub struct Frame<'py> {
     pub builtins: Bound<'py, PyDict>,
     // The function's `__code__`.
     code: Bound<'py, PyAny>,
+    // The function's `__closure__`, the cells of its free variables.
+    closure: Option<Bound<'py, PyTuple>>,
     // Where each of the body's operations is in `code`.
     sites: &'static [Site],
     // The frame object of the traceback entries of this run.
     object: OnceCell<Bound<'py, PyAny>>,
 }
 
-impl Frame<'_> {
+impl<'py> Frame<'py> {
     /// `result`, with a traceback entry for site `site` added to its error,
     /// as `CPython` adds one for the instruction that raised as the
     /// exception leaves it. An error that only passes through the
@@ -47,6 +49,36 @@ impl Frame<'_> {
         result.map_err(|err| self.place(err, site))
     }
 
+    /// The value of the free variable `name`, which the function's closure
+    /// holds at `index`, as `LOAD_DEREF` reads it.
+    ///
+    /// # Errors
+    ///
+    /// Returns `CPython`'s `NameError` if the cell is empty.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the closure has no cell at `index`, which only code
+    /// without that free variable has.
+    pub fn free(&self, index: usize, name: &str) -> PyResult<Bound<'py, PyAny>> {
+        let py = self.globals.py();
+        // The emitter reads a free variable only of code whose closure holds
+        // it, and `FunctionType` gives such code a closure of cells.
+        let cell = self
+            .closure
+            .as_ref()
+            .and_then(|closure| closure.get_item(index).ok())
+            .expect("the closure holds the free variable's cell");
+        // SAFETY: the GIL is held, and `cell` is a live cell. The call
+        // returns a new reference, or null with no exception set.
+        let value = unsafe { ffi::PyCell_Get(cell.as_ptr()) };
+        if value.is_null() {
+            return Err(errors::unbound_free(py, name));
+        }
+        // SAFETY: a new reference.
+        Ok(unsafe { Bound::from_owned_ptr(py, value) })
+    }
+
     /// `err` with a traceback entry for site `site` added, as for
     /// [`Frame::at`], for an error that the body raises itself.
     #[cold]
@@ -59,6 +91,7 @@ impl Frame<'_> {
             err,
             &self.code,
             self.globals.as_any(),
+            self.closure.as_ref(),
             &self.object,
             self.sites[site],
         )
@@ -155,12 +188,16 @@ pub unsafe fn call(
             return unsafe { functions::call_source(func, args, nargsf, kwnames) };
         };
         // SAFETY: the function owns its globals and builtins, which are
-        // exact dicts, as checked above.
+        // exact dicts, as checked above, and its closure, which is null or
+        // a tuple and never changes.
         let frame = unsafe {
+            let closure = (*function).func_closure;
             Frame {
                 globals: Bound::from_borrowed_ptr(py, globals).cast_into_unchecked(),
                 builtins: Bound::from_borrowed_ptr(py, builtins).cast_into_unchecked(),
                 code,
+                closure: (!closure.is_null())
+                    .then(|| Bound::from_borrowed_ptr(py, closure).cast_into_unchecked()),
                 sites,
                 object: OnceCell::new(),
             }
