@@ -29,6 +29,7 @@ mod int;
 mod layout;
 mod number;
 pub mod object;
+pub mod supers;
 mod traceback;
 
 pub use boxing::int as box_int;
