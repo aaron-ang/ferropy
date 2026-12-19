@@ -10,7 +10,7 @@ use std::{
 use anyhow::Result;
 
 use super::{
-    Program, RELEASES,
+    Backend, Program, RELEASES, Results,
     check::Verdict,
     compare::{Behavior, Mismatch},
     fallback::Build,
@@ -83,7 +83,7 @@ impl Report {
         let mut differing = BTreeMap::new();
         for program in programs {
             match &program.build {
-                Build::Built(behavior) => {
+                Build::Built { behavior, .. } => {
                     built += 1;
                     match behavior {
                         Behavior::Identical => identical += 1,
@@ -364,4 +364,43 @@ fn list(md: &mut String, title: &str, items: impl IntoIterator<Item = impl Displ
     for item in items {
         let _ = writeln!(md, "- {item}");
     }
+}
+
+/// Keep every path visible, including programs that never produced a binary.
+pub(super) fn units(md: &mut String, results: &Results) {
+    let backend = match results.backend {
+        Backend::Source => "Source",
+        Backend::Mixed => "Mixed",
+    };
+    let _ = writeln!(md, "\n## {backend} fallback by program\n");
+    md.push_str(
+        "Counts describe the compiled program and its local imports, not how often each unit runs. \
+         A strict build runs entirely natively. A dash means the build produced no counts.\n\n\
+         <details><summary>All programs</summary>\n\n\
+         | Program | Native | Source | Result |\n\
+         | --- | ---: | ---: | --- |\n",
+    );
+    for program in &results.programs {
+        let path = program.path.replace('|', "\\|");
+        let (counts, result) = match &program.build {
+            Build::Built { behavior, fallback } => {
+                let result = match behavior {
+                    Behavior::Identical => "identical",
+                    Behavior::Nondeterministic => "nondeterministic CPython",
+                    Behavior::TimedOut => "both timed out",
+                    Behavior::Mismatch(mismatch) => mismatch.label(),
+                };
+                let counts = match (fallback, program.units) {
+                    (Some(units), _) => format!("{} | {}", units.native, units.source),
+                    (None, Some(native)) => format!("{native} | 0"),
+                    (None, None) => "- | -".to_owned(),
+                };
+                (counts, result)
+            }
+            Build::Rejected(_) => ("- | -".to_owned(), "build rejected"),
+            Build::Failed(_) => ("- | -".to_owned(), "build failed"),
+        };
+        let _ = writeln!(md, "| `{path}` | {counts} | {result} |");
+    }
+    md.push_str("\n</details>\n");
 }

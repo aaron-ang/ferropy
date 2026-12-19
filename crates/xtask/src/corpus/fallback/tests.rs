@@ -20,3 +20,30 @@ fn names_the_first_error_of_the_fallback_build() {
         );
     }
 }
+
+#[test]
+fn reads_strict_mixed_and_source_counts() {
+    assert_eq!(units("").unwrap(), None);
+    let warning = |counts: &str| {
+        format!(
+            "{FALLBACK}file of its own.py, so {counts} units run from source in the embedded CPython interpreter; run `ferropy check`"
+        )
+    };
+    assert_eq!(
+        units(&warning("2 of its 5")).unwrap(),
+        Some(Units {
+            native: 3,
+            source: 2
+        })
+    );
+    assert_eq!(
+        units(&warning("all 4 of its 4")).unwrap(),
+        Some(Units {
+            native: 0,
+            source: 4
+        })
+    );
+    for invalid in ["5 of its 2", "many", "2 of its x"] {
+        assert!(units(&warning(invalid)).is_err());
+    }
+}
