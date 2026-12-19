@@ -41,7 +41,7 @@ class Doubling(Counter):
         return self.describe()
 
 
-# Private names, `super()` and decorators run from source.
+# Private names and `super()` run from source.
 class Hidden:
     def __init__(self) -> None:
         self.__secret = 1
@@ -55,10 +55,15 @@ class Child(Counter):
         super().__init__(10)
 
 
+# A builtin method decorator runs natively.
 class Tools:
     @staticmethod
     def double(x: int) -> int:
         return 2 * x
+
+    @classmethod
+    def make(cls) -> "Tools":
+        return cls()
 
 
 def main() -> None:
@@ -66,7 +71,7 @@ def main() -> None:
     print(c.twice(3), c.describe(), Counter.add(c, 1))
     d = Doubling(0)
     print(d.twice(2), repr(d), d.step, type(d).__name__)
-    print(Hidden().reveal(), Child().count, Tools.double(4))
+    print(Hidden().reveal(), Child().count, Tools.double(4), type(Tools.make()).__name__)
     c.boost()
     print(c.add(1), Counter.step)
     total = 0
