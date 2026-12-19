@@ -3,7 +3,27 @@ use std::{
     path::{self, Path},
 };
 
-use super::{Program, Results, Shard, Verdict, fallback::Build, merge, profile::Profile};
+use super::{
+    Program, Results, Shard, Verdict, count_units, fallback::Build, merge, profile::Profile,
+};
+
+// ferropy counts the units of the program and of the modules it imports.
+#[test]
+fn counts_units_with_ferropy() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("pkg")).unwrap();
+    fs::write(
+        dir.path().join("pkg/a.py"),
+        "import b\n\n\ndef f() -> int:\n    return b.g()\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("pkg/b.py"),
+        "def g() -> int:\n    return 1\n",
+    )
+    .unwrap();
+    assert_eq!(count_units(dir.path(), "pkg/a.py", 14).unwrap(), 4);
+}
 
 #[test]
 fn shards_cover_every_program_once() {
@@ -36,6 +56,7 @@ fn program(path: &str) -> Program {
         everywhere: true,
         build: Build::Failed(String::new()),
         profile: Profile::default(),
+        units: Some(1),
     }
 }
 
