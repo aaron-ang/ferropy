@@ -263,6 +263,12 @@ print(signed_zero(0.0), signed_zero(-0.0), signed_zero(float("nan")), signed_zer
 print(order([1]))
 print(repr(less(MyInt(1), 2)), repr(equal(MyFloat(1.0), 1.0)), repr(chain(MyInt(1), 0, 5)))
 print(repr(ratio(MyInt(6), 2)), ascii(surrogate()))
+# Edited source at the same place as a native body runs as edited.
+edited: dict[str, object] = {}
+code = fib.__code__
+text = "\n" * (code.co_firstlineno - 1) + "def fib(n: int) -> int:\n    return -n\n"
+exec(compile(text, code.co_filename, "exec"), edited)
+print(cast(Callable[[int], int], edited["fib"])(5))
 # Functions that Python creates from a native body's code, with their own
 # builtins.
 print(types.FunctionType(reads.__code__, {"__builtins__": {"len": lambda text: 7}})())
