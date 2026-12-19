@@ -50,6 +50,22 @@ You need:
 cargo install --locked cargo-nextest cargo-insta cargo-machete
 ```
 
+### Faster local builds
+
+Development and test builds keep file names and line numbers in backtraces.
+To inspect local variables in a debugger, use
+`CARGO_PROFILE_DEV_DEBUG=full cargo build -p ferropy`.
+
+On x86-64 GNU/Linux, Rust already tries LLD by default. On ARM64 GNU/Linux
+with rustup and GCC, use the following command to speed up the final link.
+It selects Rust's bundled LLD for the Ferropy CLI only.
+
+```bash
+cargo rustc --locked -p ferropy --bin ferropy -- \
+  -C "link-arg=-B$(rustc --print target-libdir)/../bin/gcc-ld" \
+  -C link-arg=-fuse-ld=lld
+```
+
 ## Repository layout
 
 - `crates/ferropy` is the compiler: the command-line tool, the strict gate,
