@@ -52,7 +52,7 @@ fn runs_like_cpython(python: &str) {
     let expected = if python == "3.11" {
         "so it runs in the embedded CPython interpreter"
     } else {
-        "so 9 of its 24 units run from source in the embedded CPython interpreter"
+        "so 8 of its 25 units run from source in the embedded CPython interpreter"
     };
     assert!(warning.contains(expected), "{warning}");
     let native = support::run_within(&mut Command::new(&binary), DEADLINE)

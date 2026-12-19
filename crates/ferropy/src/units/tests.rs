@@ -828,6 +828,40 @@ fn mixed_units_run_natively_unless_unproven_or_blocked() {
     );
 }
 
+// A global that unproven code binds is still read from the live dict, so
+// reading it keeps native code native.
+#[test]
+fn mixed_reads_do_not_spread() {
+    let source = indoc! {"
+        LIMIT = 10
+        total = 0
+        missing()
+
+
+        def count(n: int) -> None:
+            global total
+            total = n
+            missing()
+
+
+        def read_limit() -> int:
+            return LIMIT + 1
+
+
+        def read_total() -> int:
+            return total
+    "};
+    assert_eq!(
+        modes(source, &[]),
+        [
+            "count: unproven: ty cannot prove its types",
+            "read_limit: native",
+            "read_total: native",
+            "<top>: unproven: ty cannot prove its types",
+        ]
+    );
+}
+
 #[test]
 fn mixed_writes_do_not_spread() {
     let source = indoc! {"
