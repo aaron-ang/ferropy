@@ -13,6 +13,7 @@ use ruff_python_ast::{
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::{HasType, SemanticModel};
 
+use super::sites::{Check, Site};
 use super::values::{self, Repr, Shape, Value};
 use super::{Blocked, ident};
 use crate::program::Program;
@@ -23,6 +24,11 @@ pub(super) struct Code {
     pub(super) body: TokenStream,
     /// The entry's name.
     pub(super) entry: Ident,
+    /// The name of the static that places the body's operations, which
+    /// the module defines from the build's [`Code::sites`].
+    pub(super) places: Ident,
+    /// Where the body's operations are in the function's code.
+    pub(super) sites: Vec<Site>,
     /// The global names the body reads.
     pub(super) globals: BTreeSet<String>,
 }
@@ -51,17 +57,9 @@ pub(super) fn emit(
         labels: Vec::new(),
         depth: 0,
         next: 0,
+        sites: Vec::new(),
     };
-    let mut params = Vec::new();
-    for param in def.parameters.iter_non_variadic_params() {
-        let annotation = param
-            .parameter
-            .annotation
-            .as_deref()
-            .ok_or_else(|| Blocked::Dynamic(param.range()))?;
-        let repr = emitter.shape(annotation)?.incoming();
-        params.push((param.name().to_string(), repr));
-    }
+    let params = emitter.params(def)?;
     // A local's holding joins every value stored in it. Each pass widens
     // at least one local up a finite lattice, or ends.
     let body = loop {
@@ -84,6 +82,7 @@ pub(super) fn emit(
         let before = emitter.stores.clone();
         emitter.globals.clear();
         emitter.next = 0;
+        emitter.sites.clear();
         let body = emitter.suite(&def.body)?;
         if emitter.stores == before {
             break body;
@@ -106,6 +105,7 @@ pub(super) fn emit(
     };
     let name = ident(&prefix("f"), def.name.as_str());
     let entry = ident(&prefix("e"), def.name.as_str());
+    let places = ident(&prefix("s"), def.name.as_str());
     let positional = def.parameters.posonlyargs.len() + def.parameters.args.len();
     let posonly = def.parameters.posonlyargs.len();
     let names = params.iter().map(|(name, _)| name);
@@ -121,7 +121,7 @@ pub(super) fn emit(
                 posonly: #posonly,
                 names: &[#(#names),*],
             };
-            unsafe { entry::call(func, args, nargsf, kwnames, &SIGNATURE, #name) }
+            unsafe { entry::call(func, args, nargsf, kwnames, &SIGNATURE, &#places, #name) }
         }
 
         fn #name<'py>(
@@ -138,6 +138,8 @@ pub(super) fn emit(
     Ok(Code {
         body,
         entry,
+        places,
+        sites: emitter.sites,
         globals: emitter.globals,
     })
 }
@@ -252,6 +254,8 @@ pub(super) struct Emitter<'a, 'db> {
     /// of a `try` statement it is in.
     pub(super) depth: usize,
     pub(super) next: usize,
+    /// Where each operation emitted so far is in the function's code.
+    pub(super) sites: Vec<Site>,
 }
 
 /// A loop that `break` and `continue` can leave.
@@ -265,10 +269,28 @@ pub(super) struct Label {
     pub(super) id: u32,
     /// The [`Emitter::depth`] of the loop.
     pub(super) depth: usize,
+    /// Where the loop jumps back, which checks for signals.
+    pub(super) back: Check,
 }
 
 impl Emitter<'_, '_> {
     /// The shape ty proves for a node's value.
+    // Each parameter's name and the holding its annotation gives an
+    // argument, in the order of the signature.
+    fn params(&self, def: &StmtFunctionDef) -> Result<Vec<(String, Repr)>> {
+        def.parameters
+            .iter_non_variadic_params()
+            .map(|param| {
+                let annotation = param
+                    .parameter
+                    .annotation
+                    .as_deref()
+                    .ok_or_else(|| Blocked::Dynamic(param.range()))?;
+                Ok((param.name().to_string(), self.shape(annotation)?.incoming()))
+            })
+            .collect()
+    }
+
     pub(super) fn shape(&self, node: &(impl HasType + Ranged)) -> Result<Shape> {
         let db = self.model.db();
         let environment = self.model.program_environment();
@@ -291,15 +313,23 @@ impl Emitter<'_, '_> {
         )
     }
 
-    /// Enter a loop, which [`Emitter::labels`] names until it is popped.
-    pub(super) fn enter_loop(&mut self) -> (syn::Lifetime, syn::Lifetime) {
+    /// Enter the loop at `range`, whose body is `body`, which
+    /// [`Emitter::labels`] names until it is popped.
+    pub(super) fn enter_loop(
+        &mut self,
+        range: TextRange,
+        body: &[Stmt],
+    ) -> (syn::Lifetime, syn::Lifetime) {
         let (exit, repeat) = (self.lifetime("exit"), self.lifetime("repeat"));
         let id = u32::try_from(self.next).expect("a function has fewer than 2^32 names");
+        let body_end = body.last().map_or(range.end(), Ranged::end);
+        let back = self.back_edge_site(range, body_end);
         self.labels.push(Label {
             exit: exit.clone(),
             repeat: repeat.clone(),
             id,
             depth: self.depth,
+            back,
         });
         (exit, repeat)
     }

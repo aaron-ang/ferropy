@@ -15,6 +15,7 @@ use quote::quote;
 use ruff_python_ast::{ExceptHandler, Stmt, StmtTry};
 
 use super::function::{Emitter, local_ident};
+use super::sites;
 use super::values::Value;
 
 impl Emitter<'_, '_> {
@@ -96,7 +97,8 @@ impl Emitter<'_, '_> {
         let ExceptHandler::ExceptHandler(handler) = handler;
         let matched = if let Some(class) = &handler.type_ {
             let class = self.expr(class)?.into_object();
-            quote!(errors::matches(py, &err, &(#class))?)
+            let site = self.site(handler.range, sites::MATCH);
+            site.on(&quote!(errors::matches(py, &err, &(#class))))
         } else {
             quote!(true)
         };
@@ -151,10 +153,14 @@ impl Emitter<'_, '_> {
         let mut arms = TokenStream::new();
         for label in self.labels.iter().filter(|label| label.depth == self.depth) {
             let (exit, repeat, id) = (&label.exit, &label.repeat, label.id);
+            // A `continue` in a block jumps back once the block has run its
+            // `finally` clauses; the check takes the loop's own jump's
+            // place, as the release may place the `continue`'s anywhere.
+            let back = label.back.on(&quote!(eval::back_edge(py)));
             arms.extend(quote! {
                 Flow::Break(#id) => break #exit,
                 Flow::Continue(#id) => {
-                    eval::back_edge(py)?;
+                    #back;
                     continue #repeat;
                 }
             });

@@ -8,17 +8,22 @@
 //! which runs its source. Compiling at run time would repeat the compiler's
 //! warnings about the source. `marshal` writes a format that only the same
 //! release reads, and the build embeds the very interpreter that runs here.
+//!
+//! The same run finds each native body's operations in its code, where the
+//! traceback entry of an exception that one raises points.
 
 use std::{
+    fmt::Write as _,
     io::Write as _,
     path::Path,
     process::{Command, Stdio},
 };
 
 use anyhow::{Context as _, Result, bail};
+use serde_json::{Value, json};
 
 use crate::{
-    cpython::{Module, Reference},
+    cpython::{Candidate, Module, Reference, Site, Span},
     python_version::Release,
 };
 
@@ -26,31 +31,91 @@ use crate::{
 // unless the environment or a flag asks for another. Code compiled at
 // another level differs and runs its source. Warnings go unreported: the
 // program reports them when it runs.
+//
+// A site's instruction gives the offset and the line of its traceback entry.
+// An instruction's positions are `(line, column, end line, end column)`
+// here, as the emitter sends spans. With no candidate to name one, the site
+// takes the instruction whose positions most closely enclose its fallback,
+// or else no instruction, which a traceback shows as the line alone. `dis`
+// writes each constant's `repr`, which the limit on an `int`'s digits
+// would stop for a long literal.
 const SCRIPT: &str = "\
-import json, marshal, sys, sysconfig
+import dis, json, marshal, sys, sysconfig
+sys.set_int_max_str_digits(0)
+
+def positions(instruction):
+    p = instruction.positions
+    return [p.lineno, p.col_offset, p.end_lineno, p.end_col_offset]
+
+def find(instructions, candidate):
+    if candidate[0] == 'at':
+        _, span, family, nth = candidate
+        found = [i for i in instructions if i.opname in family and positions(i) == span]
+        return found[nth] if nth < len(found) else None
+    _, first, last = candidate
+    found = [
+        i for i in instructions
+        if i.opname == 'JUMP_BACKWARD' and i.positions.lineno is not None
+        and first <= i.positions.lineno <= last
+    ]
+    return found[-1] if found else None
+
+def encloses(instruction, span):
+    p = positions(instruction)
+    return None not in p and p[:2] <= span[:2] and p[2:] >= span[2:]
+
+def place(code, sites):
+    instructions = list(dis.get_instructions(code))
+    placed = []
+    for candidates, fallback in sites:
+        found = next(filter(None, (find(instructions, c) for c in candidates)), None)
+        if found is None:
+            enclosing = [i for i in instructions if encloses(i, fallback)]
+            if enclosing:
+                found = max(enclosing, key=lambda i: (positions(i)[:2], [-x for x in positions(i)[2:]]))
+        if found is None:
+            placed.append([-1, fallback[0]])
+        else:
+            placed.append([found.offset, found.positions.lineno])
+    return placed
+
 sources, requested = json.loads(sys.stdin.buffer.read())
 modules = [
     compile(source.encode(), path, 'exec', dont_inherit=True, optimize=0)
     for path, source in sources
 ]
 references = []
-for module, qualname, line in requested:
+for module, qualname, line, sites in requested:
     found = [
         code for code in modules[module].co_consts
         if isinstance(code, type(modules[module]))
         and code.co_qualname == qualname and code.co_firstlineno == line
     ]
-    references.append(list(marshal.dumps(found[0])) if len(found) == 1 else None)
+    if len(found) == 1:
+        references.append([list(marshal.dumps(found[0])), place(found[0], sites)])
+    else:
+        references.append(None)
 release = [*sys.version_info[:2], sysconfig.get_config_var('Py_GIL_DISABLED') == 1]
 print(json.dumps([release, references]))
 ";
 
 // The interpreter's release and whether it is free-threaded, then the code
-// of each reference, or `None` where its module defines no single code.
-type Report = ((u8, u8, bool), Vec<Option<Vec<u8>>>);
+// of each reference and the offset and line of each of its sites, or `None`
+// where its module defines no single code.
+type Report = ((u8, u8, bool), Vec<Option<(Vec<u8>, Vec<(i32, i32)>)>>);
+
+/// What the build compiles for the references of a mixed program.
+pub(super) struct Compiled {
+    /// The code of each reference, as `marshal.dumps` writes it.
+    pub(super) codes: Vec<Vec<u8>>,
+    /// Each reference's sites, as the Rust expression of an array of
+    /// `ferropy_cpython::Site`.
+    pub(super) sites: Vec<String>,
+}
 
 /// The code of each of `references` to `modules`, as `marshal.dumps`
-/// writes it with `executable`, the interpreter of `release`.
+/// writes it with `executable`, the interpreter of `release`, and where
+/// each of its sites is in it.
 ///
 /// # Errors
 ///
@@ -62,14 +127,17 @@ pub(super) fn compile(
     release: Release,
     modules: &[Module],
     references: &[Reference],
-) -> Result<Vec<Vec<u8>>> {
+) -> Result<Compiled> {
     let sources: Vec<_> = modules
         .iter()
         .map(|module| (module.path.as_str(), &module.source))
         .collect();
     let requested: Vec<_> = references
         .iter()
-        .map(|reference| (reference.module, &reference.qualname, reference.line))
+        .map(|reference| {
+            let sites: Vec<_> = reference.sites.iter().map(site).collect();
+            (reference.module, &reference.qualname, reference.line, sites)
+        })
         .collect();
     let request = (sources, requested);
     let mut child = Command::new(executable)
@@ -108,16 +176,47 @@ pub(super) fn compile(
             executable.display()
         );
     }
-    references
+    let mut result = Compiled {
+        codes: Vec::new(),
+        sites: Vec::new(),
+    };
+    for (reference, compiled) in references.iter().zip(compiled) {
+        let (code, places) = compiled.with_context(|| {
+            format!(
+                "internal error: {} defines no single `{}` on line {}",
+                modules[reference.module].path, reference.qualname, reference.line
+            )
+        })?;
+        result.codes.push(code);
+        result.sites.push(array(&places));
+    }
+    Ok(result)
+}
+
+// A site as the script reads it.
+fn site(site: &Site) -> Value {
+    let candidates: Vec<_> = site
+        .candidates
         .iter()
-        .zip(compiled)
-        .map(|(reference, code)| {
-            code.with_context(|| {
-                format!(
-                    "internal error: {} defines no single `{}` on line {}",
-                    modules[reference.module].path, reference.qualname, reference.line
-                )
-            })
+        .map(|candidate| match candidate {
+            Candidate::At { span, family, nth } => json!(["at", span_value(*span), family, nth]),
+            Candidate::BackEdge { first, last } => json!(["back", first, last]),
         })
-        .collect()
+        .collect();
+    json!([candidates, span_value(site.fallback)])
+}
+
+fn span_value(span: Span) -> Value {
+    json!([span.line, span.column, span.end_line, span.end_column])
+}
+
+// The Rust expression of the sites at `places`.
+fn array(places: &[(i32, i32)]) -> String {
+    let mut array = String::from("[");
+    for (lasti, line) in places {
+        write!(array, "Site {{ lasti: {lasti}, line: {line} }}, ")
+            .expect("a `String` takes any write");
+    }
+    array.push(']');
+    array
 }

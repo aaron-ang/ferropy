@@ -7,6 +7,7 @@ use ty_python_semantic::{
     types::{KnownClass, ProgramEnvironment, Type, UnionType},
 };
 
+use super::sites::Check;
 use crate::rust_type;
 
 /// How generated code holds a value.
@@ -94,13 +95,13 @@ impl Value {
     }
 
     /// The value's truth, as a Rust `bool` expression that may return an
-    /// error with `?`.
-    pub(super) fn truth(self) -> TokenStream {
+    /// error, placed at `site`, with `?`.
+    pub(super) fn truth(self, site: Check) -> TokenStream {
         let code = self.code;
         match self.repr {
             Repr::Bool => code,
-            Repr::Int | Repr::Float => quote!((#code).truthy()?),
-            Repr::Obj => quote!((#code).is_truthy()?),
+            Repr::Int | Repr::Float => site.on(&quote!((#code).truthy())),
+            Repr::Obj => site.on(&quote!((#code).is_truthy())),
         }
     }
 }
