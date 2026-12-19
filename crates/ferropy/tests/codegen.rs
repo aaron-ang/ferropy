@@ -12,7 +12,11 @@ mod native;
 mod repr;
 mod support;
 
-use std::{fs, process::Command};
+use std::{
+    fs::{self, File},
+    io::{BufRead as _, BufReader, Read as _},
+    process::{Command, Stdio},
+};
 
 use indoc::{formatdoc, indoc};
 
@@ -2714,6 +2718,34 @@ fn concurrent_builds_keep_their_own_outputs() {
             support::text_mode(&format!("{name}\n"))
         );
     }
+}
+
+// `check` writes the package a build compiles, so it waits for a build of
+// the same program and says so. The test holds the build's lock itself, so
+// it names the lock file the build uses.
+#[test]
+fn check_waits_for_a_build_of_its_program() {
+    let dir = support::test_dir();
+    fs::write(dir.join("app.py"), "print(42)\n").unwrap();
+    let package = dir.join(".ferropy").join("app");
+    fs::create_dir_all(&package).unwrap();
+    let lock = File::create(package.join(".ferropy.lock")).unwrap();
+    lock.lock().unwrap();
+    let mut check = differential::ferropy(&dir, "check")
+        .arg("app.py")
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(check.stderr.take().unwrap());
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    assert_eq!(line.trim_end(), "waiting for another build of app");
+    assert!(!package.join("src").exists());
+    drop(lock);
+    let mut rest = String::new();
+    stderr.read_to_string(&mut rest).unwrap();
+    assert!(check.wait().unwrap().success(), "{rest}");
+    assert!(package.join("src").join("main.rs").exists());
 }
 
 // `-o` into a missing directory fails before writing anything there.
