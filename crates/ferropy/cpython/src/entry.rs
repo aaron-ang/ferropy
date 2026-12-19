@@ -25,13 +25,16 @@ pub struct Frame<'py> {
     /// The function's builtins.
     pub builtins: Bound<'py, PyDict>,
     // The function's `__code__`.
-    code: Bound<'py, PyAny>,
+    pub(crate) code: Bound<'py, PyAny>,
     // The function's `__closure__`, the cells of its free variables.
-    closure: Option<Bound<'py, PyTuple>>,
+    pub(crate) closure: Option<Bound<'py, PyTuple>>,
+    // The arguments the parameters bound, in the order of `code`'s
+    // variable names.
+    pub(crate) arguments: Vec<Bound<'py, PyAny>>,
     // Where each of the body's operations is in `code`.
     sites: &'static [Site],
     // The frame object of the traceback entries of this run.
-    object: OnceCell<Bound<'py, PyAny>>,
+    pub(crate) object: OnceCell<Bound<'py, PyAny>>,
 }
 
 impl<'py> Frame<'py> {
@@ -86,15 +89,7 @@ impl<'py> Frame<'py> {
     #[must_use]
     pub fn place(&self, err: PyErr, site: usize) -> PyErr {
         let py = self.globals.py();
-        traceback::add(
-            py,
-            err,
-            &self.code,
-            self.globals.as_any(),
-            self.closure.as_ref(),
-            &self.object,
-            self.sites[site],
-        )
+        traceback::add(py, err, self, self.sites[site])
     }
 }
 
@@ -198,6 +193,7 @@ pub unsafe fn call(
                 code,
                 closure: (!closure.is_null())
                     .then(|| Bound::from_borrowed_ptr(py, closure).cast_into_unchecked()),
+                arguments,
                 sites,
                 object: OnceCell::new(),
             }
@@ -206,7 +202,7 @@ pub unsafe fn call(
         if unsafe { ffi::Py_EnterRecursiveCall(c"".as_ptr()) } != 0 {
             return ptr::null_mut();
         }
-        let result = body(py, &frame, &arguments);
+        let result = body(py, &frame, &frame.arguments);
         // SAFETY: matches the call above.
         unsafe { ffi::Py_LeaveRecursiveCall() };
         match result {

@@ -69,24 +69,37 @@ struct Long {
     digit: u32,
 }
 
-/// Put the cells of `closure` in the free variable slots of `frame`, a
-/// frame object that `PyFrame_New` just made for code whose free variables
-/// they are, as `COPY_FREE_VARS` does as the code starts. The 3.12
-/// `PyFrame_New` marks the frame as past that instruction but leaves the
-/// slots empty, which reading the frame's locals then dereferences.
+/// Put `arguments` in the first slots of `frame`, and the cells of
+/// `closure` in its free variable slots, the last ones, as the eval loop
+/// binds the arguments and `COPY_FREE_VARS` copies the cells as the code
+/// starts. `frame` is a frame object that `PyFrame_New` just made for code
+/// whose first local variables are the parameters the arguments bind and
+/// whose free variables the cells are. The 3.12 `PyFrame_New` marks the
+/// frame as past `COPY_FREE_VARS` but leaves every slot empty, which
+/// reading the frame's free variables then dereferences.
 ///
 /// The caller must have checked that `frame` is such a frame object.
 #[cfg(all(Py_3_12, not(Py_3_13), not(Py_GIL_DISABLED)))]
-pub(crate) fn copy_free_vars(frame: &Bound<'_, PyAny>, closure: &Bound<'_, PyTuple>) {
+pub(crate) fn fill_locals(
+    frame: &Bound<'_, PyAny>,
+    arguments: &[Bound<'_, PyAny>],
+    closure: Option<&Bound<'_, PyTuple>>,
+) {
     // SAFETY: a frame object points at its frame data, which holds a slot
-    // for each local, cell and free variable, the free variables last, and
-    // which `PyFrame_New` left empty and the frame clears as it goes.
+    // for each local, cell and free variable, the parameters first and the
+    // free variables last, and which `PyFrame_New` left empty and the frame
+    // clears as it goes.
     unsafe {
         let data = (&raw const (*frame.as_ptr().cast::<FrameObject>()).frame).read();
         // A new frame's stack is empty, so its top is the number of slots.
         let slots = usize::try_from((&raw const (*data).stacktop).read()).unwrap_or_default();
-        let first = slots.saturating_sub(closure.len());
+        debug_assert!(arguments.len() <= slots, "each parameter has a slot");
         let base = (&raw mut (*data).localsplus).cast::<*mut ffi::PyObject>();
+        for (index, argument) in arguments.iter().enumerate() {
+            base.add(index).write(argument.clone().into_ptr());
+        }
+        let Some(closure) = closure else { return };
+        let first = slots.saturating_sub(closure.len());
         for (index, cell) in closure.iter().enumerate() {
             base.add(first + index).write(cell.into_ptr());
         }
