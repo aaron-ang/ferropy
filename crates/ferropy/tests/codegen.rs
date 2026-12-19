@@ -1563,6 +1563,37 @@ fn rejects_call_before_definition() {
     input.py:2:12: error[possibly-unbound] calling `g` where its `def` may not have run is not supported
     input.py:5:16: error[unsupported-syntax] default other than a literal constant is not supported yet
     ");
+    // Before Python 3.14, a def and an annotated assignment evaluate their
+    // annotations.
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import Annotated
+
+
+        def f() -> int:
+            return g()
+
+
+        def h(x: Annotated[int, f()]) -> int:
+            return x
+
+
+        def g() -> int:
+            return 99
+    "}), @"input.py:5:12: error[possibly-unbound] calling `g` where its `def` may not have run is not supported");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import Annotated
+
+
+        def f() -> int:
+            return g()
+
+
+        X: Annotated[int, f()] = 1
+
+
+        def g() -> int:
+            return 99
+    "}), @"input.py:5:12: error[possibly-unbound] calling `g` where its `def` may not have run is not supported");
 }
 
 #[test]
