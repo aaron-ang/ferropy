@@ -377,7 +377,8 @@ fn keeps_the_working_directory_off_a_safe_path(python: &str) {
 }
 
 // Settings the interpreter reads from the environment. With `PYTHONINSPECT`
-// it enters its prompt after the script, and the closed stdin ends it.
+// it enters its prompt after the script, and the closed stdin ends it,
+// except on Windows under 3.13, as the loop below explains.
 fn follows_interpreter_settings(python: &str) {
     let dir = support::test_dir();
     let probe: &[(&str, &str)] = &[(
@@ -401,6 +402,16 @@ fn follows_interpreter_settings(python: &str) {
         expected.current_dir(&dir).arg("settings.py");
         for command in [&mut native, &mut expected] {
             command.envs(env);
+            // Windows reports the null device that stands in for stdin as a
+            // console, so CPython 3.13 starts its new prompt, fails to read
+            // the console's size and retries forever. Neither side can match
+            // a hang, so both run the basic prompt there, and the new prompt
+            // goes untested on Windows 3.13. 3.11 and 3.12 have no new
+            // prompt, and later releases end at the closed stdin.
+            let inspect = matches!(env, Some(("PYTHONINSPECT", _)));
+            if cfg!(windows) && inspect && python.trim_end_matches('t') == "3.13" {
+                command.env("PYTHON_BASIC_REPL", "1");
+            }
         }
         assert_same(
             &format!("{python} {env:?}"),
