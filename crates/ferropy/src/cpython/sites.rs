@@ -37,6 +37,11 @@ pub(super) const SUBSCRIPT: &[&str] = &["BINARY_SUBSCR", "BINARY_SLICE", "BINARY
 pub(super) const STORE_SUBSCRIPT: &[&str] = &["STORE_SUBSCR", "STORE_SLICE"];
 pub(super) const SLICE: &[&str] = &["BUILD_SLICE"];
 pub(super) const GLOBAL: &[&str] = &["LOAD_GLOBAL"];
+/// A free variable, such as a method's `__class__`.
+pub(super) const DEREF: &[&str] = &["LOAD_DEREF"];
+/// The attribute of `super()` or `super(class, instance)`, which also runs
+/// the call.
+pub(super) const SUPER_ATTR: &[&str] = &["LOAD_SUPER_ATTR"];
 /// A local that may be unbound.
 pub(super) const LOCAL: &[&str] = &["LOAD_FAST_CHECK"];
 pub(super) const CONSTANT: &[&str] = &["LOAD_CONST"];

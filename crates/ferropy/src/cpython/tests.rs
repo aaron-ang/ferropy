@@ -226,9 +226,16 @@ fn places_methods() {
     __main__.Doubling.__repr__: native
     __main__.Hidden.__init__: proven, a private name in a method
     __main__.Hidden.reveal: proven, a private name in a method
-    __main__.Child.__init__: proven, `super()` or `__class__` in a method
+    __main__.Child.__init__: native
+    __main__.Child.add: native
+    __main__.Child.name: native
+    __main__.Child.make: native
+    __main__.Child.missing: native
     __main__.Tools.double: native
     __main__.Tools.make: native
+    __main__.Tools.early: native
+    __main__.Tools.early_super: native
+    __main__.Odd.bump: native
     __main__.main: native
     __main__.finish: native
     the top level of `__main__`: proven, a module's top level
@@ -339,6 +346,92 @@ fn places_uses_of_frame_builtins() {
     __main__.called: proven, a builtin that reads the calling frame
     __main__.aliased: proven, a builtin that reads the calling frame
     __main__.shadowed: native
+    __main__.untyped: unproven, ty cannot prove its types
+    the top level of `__main__`: proven, a module's top level
+    ");
+}
+
+// `super()` runs natively where `CPython` compiles it to read the
+// method's `__class__` cell and first argument. `super()` alone reads the
+// calling frame.
+#[test]
+fn places_super_and_class_cells() {
+    let source = indoc! {"
+        class Base:
+            def size(self) -> int:
+                return 1
+
+
+        class Tools(Base):
+            def chained(self) -> int:
+                return super().size() + super(Tools, self).size()
+
+            def named(self) -> str:
+                return __class__.__name__
+
+            def bare(self) -> object:
+                return super()
+
+            def aliased(self) -> object:
+                s = super
+                return s()
+
+            def unbound(self) -> int:
+                del self
+                return super().size()
+
+            def rebinds(self) -> int:
+                __class__ = 1
+                return __class__
+
+
+        def untyped(x):
+            return x
+    "};
+    let mixed = mixed(source, PythonVersion::PY314).unwrap();
+    insta::assert_snapshot!(modes(&mixed), @"
+    __main__.Base.size: native
+    __main__.Tools.chained: native
+    __main__.Tools.named: native
+    __main__.Tools.bare: proven, a builtin that reads the calling frame
+    __main__.Tools.aliased: proven, a builtin that reads the calling frame
+    __main__.Tools.unbound: proven, unbinding the first parameter of a method that calls `super()`
+    __main__.Tools.rebinds: proven, a binding of `super` or `__class__` in a method
+    __main__.untyped: unproven, ty cannot prove its types
+    the top level of `__main__`: proven, a module's top level
+    ");
+}
+
+// A module whose own scope names `super` compiles `super().attr` to a call
+// that reads the frame, and `super(class, instance).attr` to a call and an
+// attribute.
+#[test]
+fn places_super_where_the_module_names_it() {
+    let source = indoc! {"
+        class Base:
+            def size(self) -> int:
+                return 1
+
+
+        class Tools(Base):
+            def bare(self) -> int:
+                return super().size()
+
+            def explicit(self) -> int:
+                return super(Tools, self).size()
+
+
+        def untyped(x):
+            return x
+
+
+        print(isinstance(Tools(), super))
+    "};
+    let mixed = mixed(source, PythonVersion::PY314).unwrap();
+    insta::assert_snapshot!(modes(&mixed), @"
+    __main__.Base.size: native
+    __main__.Tools.bare: proven, a builtin that reads the calling frame
+    __main__.Tools.explicit: native
     __main__.untyped: unproven, ty cannot prove its types
     the top level of `__main__`: proven, a module's top level
     ");

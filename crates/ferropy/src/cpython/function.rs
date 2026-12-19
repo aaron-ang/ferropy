@@ -65,16 +65,8 @@ pub(super) fn emit(
         method(def, class)?;
     }
     let locals = locals(def)?;
-    let mut emitter = Emitter {
-        model,
-        storage: BTreeMap::new(),
-        stores: BTreeMap::new(),
-        globals: BTreeSet::new(),
-        labels: Vec::new(),
-        depth: 0,
-        next: 0,
-        sites: Vec::new(),
-    };
+    let super_attr = !names_super(program.modules[module].parsed.suite());
+    let mut emitter = Emitter::new(model, def, class.is_some(), super_attr);
     let params = emitter.params(def, implicit)?;
     // A local's holding joins every value stored in it. Each pass widens
     // at least one local up a finite lattice, or ends.
@@ -214,33 +206,72 @@ fn signature(
     }
 }
 
+/// The name of `def`'s first positional parameter, if any.
+fn first(def: &StmtFunctionDef) -> Option<String> {
+    let parameters = &def.parameters;
+    parameters
+        .posonlyargs
+        .iter()
+        .chain(&parameters.args)
+        .next()
+        .map(|param| param.name().to_string())
+}
+
 // A method's body runs as the class's code compiled it, which the emitter
-// does not reproduce where the compiler treats a class's code apart: the
-// `__class__` cell that `super()` reads, private names, which it mangles
-// with the class's name, and the scope of a generic class's type
-// parameters, which its methods read as free variables.
+// does not reproduce where the compiler treats a class's code apart:
+// bindings of `__class__`, the cell that `super()` reads, or of `super`,
+// private names, which it mangles with the class's name, and the scope of
+// a generic class's type parameters, which its methods read as free
+// variables. `super()` reads the method's first argument, which therefore
+// stays bound.
 fn method(def: &StmtFunctionDef, class: &StmtClassDef) -> Result<()> {
-    struct Find(Option<Blocked>);
+    struct Find {
+        first: Option<String>,
+        blocked: Option<Blocked>,
+        // Where the body unbinds its first parameter, and where it calls
+        // `super()` without arguments.
+        unbinds: Option<TextRange>,
+        supers: bool,
+    }
 
     impl Find {
-        fn name(&mut self, name: &str, range: TextRange) {
-            let construct = if matches!(name, "super" | "__class__") {
-                "`super()` or `__class__` in a method"
-            } else if name.starts_with("__") && !name.ends_with("__") {
-                "a private name in a method"
-            } else {
-                return;
-            };
-            self.0
+        fn block(&mut self, range: TextRange, construct: &str) {
+            self.blocked
                 .get_or_insert(Blocked::Proven(range, construct.to_owned()));
+        }
+
+        fn private(&mut self, name: &str, range: TextRange) {
+            if name.starts_with("__") && !name.ends_with("__") {
+                self.block(range, "a private name in a method");
+            }
+        }
+
+        fn binding(&mut self, name: &str, range: TextRange, unbinds: bool) {
+            self.private(name, range);
+            if matches!(name, "super" | "__class__") {
+                self.block(range, "a binding of `super` or `__class__` in a method");
+            }
+            if unbinds && self.first.as_deref() == Some(name) {
+                self.unbinds.get_or_insert(range);
+            }
         }
     }
 
     impl<'a> Visitor<'a> for Find {
         fn visit_expr(&mut self, expr: &'a Expr) {
             match expr {
-                Expr::Name(name) => self.name(&name.id, name.range),
-                Expr::Attribute(attribute) => self.name(&attribute.attr, attribute.attr.range),
+                Expr::Name(name) => match name.ctx {
+                    ExprContext::Load => self.private(&name.id, name.range),
+                    ExprContext::Del => self.binding(&name.id, name.range, true),
+                    _ => self.binding(&name.id, name.range, false),
+                },
+                Expr::Attribute(attribute) => self.private(&attribute.attr, attribute.attr.range),
+                Expr::Call(call)
+                    if call.arguments.is_empty()
+                        && matches!(&*call.func, Expr::Name(name) if name.id == "super") =>
+                {
+                    self.supers = true;
+                }
                 _ => {}
             }
             visitor::walk_expr(self, expr);
@@ -248,20 +279,21 @@ fn method(def: &StmtFunctionDef, class: &StmtClassDef) -> Result<()> {
 
         fn visit_keyword(&mut self, keyword: &'a Keyword) {
             if let Some(arg) = &keyword.arg {
-                self.name(arg, arg.range);
+                self.private(arg, arg.range);
             }
             visitor::walk_keyword(self, keyword);
         }
 
         fn visit_parameter(&mut self, parameter: &'a Parameter) {
-            self.name(&parameter.name, parameter.name.range);
+            self.binding(&parameter.name, parameter.name.range, false);
             visitor::walk_parameter(self, parameter);
         }
 
         fn visit_except_handler(&mut self, handler: &'a ExceptHandler) {
             let ExceptHandler::ExceptHandler(clause) = handler;
             if let Some(name) = &clause.name {
-                self.name(name, name.range);
+                // The clause unbinds its name as it ends.
+                self.binding(name, name.range, true);
             }
             visitor::walk_except_handler(self, handler);
         }
@@ -271,13 +303,87 @@ fn method(def: &StmtFunctionDef, class: &StmtClassDef) -> Result<()> {
         let construct = "a method of a generic class".to_owned();
         return Err(Blocked::Proven(def.name.range(), construct).into());
     }
-    let mut find = Find(None);
+    let mut find = Find {
+        first: first(def),
+        blocked: None,
+        unbinds: None,
+        supers: false,
+    };
     visitor::walk_parameters(&mut find, &def.parameters);
     find.visit_body(&def.body);
-    match find.0 {
+    if let (None, Some(range), true) = (&find.blocked, find.unbinds, find.supers) {
+        find.block(
+            range,
+            "unbinding the first parameter of a method that calls `super()`",
+        );
+    }
+    match find.blocked {
         Some(blocked) => Err(blocked.into()),
         None => Ok(()),
     }
+}
+
+/// Whether the module's own scope names `super`, which keeps `CPython` from
+/// compiling `super(...).attr` to `LOAD_SUPER_ATTR` anywhere in it, as
+/// `can_optimize_super_call` checks: a use of `super` outside every
+/// function's body, or a `global super` statement. A class body, a
+/// comprehension or an annotation counts as the module's scope here, which
+/// may refuse more than `CPython` does but never less.
+fn names_super(suite: &[Stmt]) -> bool {
+    #[derive(Default)]
+    struct Find {
+        depth: usize,
+        found: bool,
+    }
+
+    impl<'a> Visitor<'a> for Find {
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            match stmt {
+                Stmt::Global(global) if global.names.iter().any(|name| name == "super") => {
+                    self.found = true;
+                }
+                Stmt::FunctionDef(def) => {
+                    for decorator in &def.decorator_list {
+                        self.visit_decorator(decorator);
+                    }
+                    if let Some(type_params) = &def.type_params {
+                        self.visit_type_params(type_params);
+                    }
+                    self.visit_parameters(&def.parameters);
+                    if let Some(returns) = &def.returns {
+                        self.visit_annotation(returns);
+                    }
+                    self.depth += 1;
+                    self.visit_body(&def.body);
+                    self.depth -= 1;
+                    return;
+                }
+                _ => {}
+            }
+            visitor::walk_stmt(self, stmt);
+        }
+
+        fn visit_expr(&mut self, expr: &'a Expr) {
+            match expr {
+                Expr::Name(name) if self.depth == 0 && name.id == "super" => self.found = true,
+                Expr::Lambda(lambda) => {
+                    if let Some(parameters) = &lambda.parameters {
+                        self.visit_parameters(parameters);
+                    }
+                    self.depth += 1;
+                    self.visit_expr(&lambda.body);
+                    self.depth -= 1;
+                    return;
+                }
+                _ => {}
+            }
+            visitor::walk_expr(self, expr);
+        }
+    }
+
+    let mut find = Find::default();
+    find.visit_body(suite);
+    find.found
 }
 
 /// The names the function binds, which are its locals, in order.
@@ -372,6 +478,14 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) next: usize,
     /// Where each operation emitted so far is in the function's code.
     pub(super) sites: Vec<Site>,
+    /// Whether the function is a method, whose closure holds the
+    /// `__class__` cell first if its body reads `__class__` or `super`.
+    pub(super) method: bool,
+    /// A method's first positional parameter, which `super()` passes.
+    pub(super) first: Option<String>,
+    /// Whether `CPython` compiles `super(...).attr` in the module to
+    /// `LOAD_SUPER_ATTR`.
+    pub(super) super_attr: bool,
 }
 
 /// A loop that `break` and `continue` can leave.
@@ -387,6 +501,31 @@ pub(super) struct Label {
     pub(super) depth: usize,
     /// Where the loop jumps back, which checks for signals.
     pub(super) back: Check,
+}
+
+impl<'a, 'db> Emitter<'a, 'db> {
+    // The state before emitting `def`, a method if `method`, in a module
+    // where `super(...).attr` compiles to `LOAD_SUPER_ATTR` if `super_attr`.
+    fn new(
+        model: &'a SemanticModel<'db>,
+        def: &StmtFunctionDef,
+        method: bool,
+        super_attr: bool,
+    ) -> Self {
+        Emitter {
+            model,
+            storage: BTreeMap::new(),
+            stores: BTreeMap::new(),
+            globals: BTreeSet::new(),
+            labels: Vec::new(),
+            depth: 0,
+            next: 0,
+            sites: Vec::new(),
+            method,
+            first: if method { first(def) } else { None },
+            super_attr,
+        }
+    }
 }
 
 impl Emitter<'_, '_> {
