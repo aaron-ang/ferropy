@@ -207,3 +207,59 @@ fn places_units_the_runtime_emitter_cannot_emit() {
     the top level of `__main__`: proven, a module's top level
     ");
 }
+
+#[test]
+fn places_methods() {
+    let mixed = mixed(
+        include_str!("../../tests/fixtures/classes.py"),
+        PythonVersion::PY314,
+    )
+    .unwrap();
+    insta::assert_snapshot!(modes(&mixed), @"
+    __main__.Counter.__init__: native
+    __main__.Counter.add: native
+    __main__.Counter.twice: native
+    __main__.Counter.ratio: native
+    __main__.Counter.describe: native
+    __main__.Counter.boost: native
+    __main__.Doubling.add: native
+    __main__.Doubling.__repr__: native
+    __main__.Hidden.__init__: proven, a private name in a method
+    __main__.Hidden.reveal: proven, a private name in a method
+    __main__.Child.__init__: proven, `super()` or `__class__` in a method
+    __main__.Tools.double: proven, a decorated function
+    __main__.main: native
+    __main__.finish: native
+    the top level of `__main__`: proven, a module's top level
+    ");
+}
+
+// A generic class's methods read its type parameters from a scope of
+// their own, which native code does not have.
+#[test]
+fn places_methods_of_generic_classes() {
+    let source = indoc! {"
+        class Box[T]:
+            def kind(self) -> object:
+                return T
+
+
+        class Plain:
+            def kind(self) -> int:
+                return 1
+
+
+        def untyped(x):
+            return x
+
+
+        print(Box().kind(), Plain().kind())
+    "};
+    let mixed = mixed(source, PythonVersion::PY314).unwrap();
+    insta::assert_snapshot!(modes(&mixed), @"
+    __main__.Box.kind: proven, a method of a generic class
+    __main__.Plain.kind: native
+    __main__.untyped: unproven, ty cannot prove its types
+    the top level of `__main__`: proven, a module's top level
+    ");
+}

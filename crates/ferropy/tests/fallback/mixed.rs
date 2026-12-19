@@ -19,6 +19,7 @@ const DEADLINE: Duration = Duration::from_mins(2);
 per_release!(runs_like_cpython);
 per_release!(warns_like_cpython);
 per_release!(tracebacks_like_cpython);
+per_release!(classes_like_cpython);
 per_release!(["3.14t" python_3_14t]: runs_free_threaded_from_source);
 
 // Build `program` in `dir` and return the binary and the build's warning.
@@ -49,9 +50,9 @@ fn runs_like_cpython(python: &str) {
     // The count proves that the other units run natively. Update it when
     // the fixture's functions change.
     let expected = if python == "3.11" {
-        "so all 56 of its 56 units run from source in the embedded CPython interpreter"
+        "so all 61 of its 61 units run from source in the embedded CPython interpreter"
     } else {
-        "so 8 of its 56 units run from source in the embedded CPython interpreter"
+        "so 12 of its 61 units run from source in the embedded CPython interpreter"
     };
     assert!(warning.contains(expected), "{warning}");
     let native = support::run_within(&mut Command::new(&binary), DEADLINE)
@@ -159,16 +160,42 @@ fn tracebacks_like_cpython(python: &str) {
     let program = Program::from(include_str!("../fixtures/tracebacks.py"));
     let (binary, warning) = build(&dir, &program, python);
     let expected = if python == "3.11" {
-        "so all 25 of its 25 units run from source in the embedded CPython interpreter"
+        "so all 30 of its 30 units run from source in the embedded CPython interpreter"
     } else {
-        "so 2 of its 25 units run from source in the embedded CPython interpreter"
+        "so 2 of its 30 units run from source in the embedded CPython interpreter"
     };
     assert!(warning.contains(expected), "{warning}");
-    let native = support::run_within(&mut Command::new(&binary), DEADLINE)
+    same_output(&dir, &binary, &program, python);
+}
+
+// Methods of top-level classes run natively: they read and write their
+// instance's attributes, call each other and the methods they override,
+// and see a method that the top level replaces later. The program ends
+// with an uncaught error from a native method, after a caught one whose
+// traceback it prints, so this compares the whole stdout and stderr. 3.11
+// runs nothing natively.
+fn classes_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::from(include_str!("../fixtures/classes.py"));
+    let (binary, warning) = build(&dir, &program, python);
+    let expected = if python == "3.11" {
+        "so all 15 of its 15 units run from source in the embedded CPython interpreter"
+    } else {
+        "so 5 of its 15 units run from source in the embedded CPython interpreter"
+    };
+    assert!(warning.contains(expected), "{warning}");
+    same_output(&dir, &binary, &program, python);
+}
+
+// Run `binary` and `program`'s source under CPython from `dir`, and
+// compare their exit codes and their whole stdout and stderr, with files
+// in tracebacks named alike.
+fn same_output(dir: &Path, binary: &Path, program: &Program, python: &str) {
+    let native = support::run_within(&mut Command::new(binary), DEADLINE)
         .unwrap_or_else(|stderr| panic!("{stderr}"));
     let cpython = support::run_within(
         support::cpython(python)
-            .current_dir(&dir)
+            .current_dir(dir)
             .arg(program.entry()),
         DEADLINE,
     )
