@@ -41,6 +41,8 @@ pub struct Function {
     pub qualname: &'static str,
     /// The code's `co_firstlineno`.
     pub line: u32,
+    /// The code's `co_argcount`, which the entry takes.
+    pub args: u32,
     /// The vectorcall entry that runs the body.
     pub entry: ffi::vectorcallfunc,
 }
@@ -114,6 +116,7 @@ unsafe fn attach(dir: &str, functions: &[Function]) {
                     filename,
                     qualname: function.qualname,
                     line: function.line,
+                    args: function.args,
                     entry: function.entry,
                 }
             })
