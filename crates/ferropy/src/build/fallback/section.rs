@@ -21,13 +21,30 @@ const NAME: &str = "ferropy";
 /// temporary files that only the process ID names.
 static MACHO: Mutex<()> = Mutex::new(());
 
-/// Write `host` to `output` with `archive` in its section, after the
-/// archive's SHA-256 in hexadecimal, which names the directory the host
-/// unpacks it into. A Mach-O binary is signed ad hoc again, as Apple silicon
-/// runs only signed code.
-pub(super) fn write(host: &[u8], archive: &[u8], output: &mut impl io::Write) -> Result<()> {
-    let mut data = hex::encode(Sha256::digest(archive)).into_bytes();
-    data.extend_from_slice(archive);
+/// Write the two extraction keys and the length of the first zip before
+/// the archives. Include the interpreter in the program key so releases
+/// never share a program directory. Sign Mach-O binaries again after writing.
+pub(super) fn write(
+    host: &[u8],
+    stdlib: &[u8],
+    program: &[u8],
+    output: &mut impl io::Write,
+) -> Result<()> {
+    let home = Sha256::digest(stdlib);
+    let run = Sha256::new()
+        .chain_update(home)
+        .chain_update(program)
+        .finalize();
+    let mut data = format!(
+        "{}{}{:016x}",
+        hex::encode(home),
+        hex::encode(run),
+        stdlib.len()
+    )
+    .into_bytes();
+    data.reserve(stdlib.len() + program.len());
+    data.extend_from_slice(stdlib);
+    data.extend_from_slice(program);
     if utils::is_elf(host) {
         check_note(data.len())?;
         Elf::new(host).append(NAME, &data, output)?;

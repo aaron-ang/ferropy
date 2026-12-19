@@ -31,11 +31,9 @@ fn names(archive: &[u8]) -> Vec<String> {
 }
 
 // The standard library is written beside the build once, and again only if
-// that copy is damaged, without the build's pycs. A program's archive comes
-// out the same whether it was written or read back, with the program's
-// entries first.
+// that copy is damaged, without the build's pycs. The program has its own archive.
 #[test]
-fn archives_the_cached_standard_library_after_the_program() {
+fn archives_the_standard_library_separately() {
     let dir = tempfile::tempdir().unwrap();
     let python = python(dir.path());
     let metadata = json!({
@@ -54,7 +52,7 @@ fn archives_the_cached_standard_library_after_the_program() {
         native: None,
         units: 1,
     };
-    let build = || super::archive(&sources, super::stdlib(&python, &metadata).unwrap()).unwrap();
+    let build = || super::stdlib(&python, &metadata).unwrap();
 
     let written = build();
     let cached: Vec<_> = fs::read_dir(dir.path().join("build"))
@@ -76,5 +74,6 @@ fn archives_the_cached_standard_library_after_the_program() {
     ];
     assert_eq!(names(&fs::read(&cached).unwrap()), stdlib);
     let program = ["program/__main__.py", "program/main.py", "program/"];
-    assert_eq!(names(&written), [&program[..], &stdlib[..]].concat());
+    assert_eq!(names(&written), stdlib);
+    assert_eq!(names(&super::archive(&sources).unwrap()), program);
 }

@@ -3,8 +3,8 @@
 //!
 //! The host, a small Rust binary that links `CPython`, is built once per
 //! `CPython` build and cached, as is the compressed standard library. Each
-//! program then copies the host with a zip archive of its modules and the
-//! standard library in a section, which the binary unpacks into a cache on
+//! program then copies the host with separate zip archives for its modules
+//! and the standard library, which the binary unpacks into a cache on
 //! its first run, so the program compiles no Rust. A program with functions
 //! that run natively instead builds its own crate, which links the host
 //! library and `CPython` and builds in the host's target directory, so it
@@ -91,9 +91,10 @@ pub(super) fn build(
     let host = host(&python, &metadata, target, native.as_ref())?;
     let libraries = libraries::list(&python.dir, &metadata, &sources.files)?;
     libraries::place(&libraries, output.parent().unwrap_or(Path::new("")))?;
-    let archive = bundle::archive(sources, bundle::stdlib(&python, &metadata)?)?;
+    let archive = bundle::archive(sources)?;
+    let stdlib = bundle::stdlib(&python, &metadata)?;
     super::replace::file(output, |temporary| {
-        section::write(&host, &archive, temporary).map_err(io::Error::other)?;
+        section::write(&host, &stdlib, &archive, temporary).map_err(io::Error::other)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
