@@ -30,6 +30,8 @@ pub struct Function {
     pub qualname: &'static str,
     /// The code's `co_firstlineno`.
     pub line: u32,
+    /// The code's `co_argcount`, which the entry takes.
+    pub args: u32,
     /// The vectorcall entry that runs the body.
     pub entry: ffi::vectorcallfunc,
 }
@@ -219,10 +221,10 @@ mod watcher {
         let (Ok(filename), Ok(qualname)) = (filename.to_str(), qualname.to_str()) else {
             return Ok(());
         };
-        let Some(function) = candidates
-            .iter()
-            .find(|function| function.filename == filename && function.qualname == qualname)
-        else {
+        let args: u32 = code.getattr("co_argcount")?.extract()?;
+        let Some(function) = candidates.iter().find(|function| {
+            function.filename == filename && function.qualname == qualname && function.args == args
+        }) else {
             return Ok(());
         };
         // SAFETY: the GIL is held and `func` is a live function.
