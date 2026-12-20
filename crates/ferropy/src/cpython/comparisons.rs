@@ -180,17 +180,26 @@ impl Emitter<'_, '_> {
             _ => None,
         };
         if let Some(repr) = fast {
+            let fast = format_ident!("fast_{method}");
             if condition {
-                let code = values::native_op(left, right, (repr, repr), |a, b| {
-                    site.on(&quote!((#a).#method(py, &#b)))
-                });
+                let code = values::native_op(
+                    left,
+                    right,
+                    (repr, repr),
+                    |a, b| quote!((#a).#fast(&#b)),
+                    |a, b| site.on(&quote!((#a).#method(py, &#b))),
+                );
                 return Ok(Value::new(code, Repr::Bool));
             }
             // A subclass's rich comparison may return any object.
             let method = format_ident!("{method}_value");
-            let code = values::native_op(left, right, (repr, repr), |a, b| {
-                site.on(&quote!((#a).#method(py, &#b)))
-            });
+            let code = values::native_op(
+                left,
+                right,
+                (repr, repr),
+                |a, b| quote!((#a).#fast(&#b).map(|value| PyBool::new(py, value).to_owned().into_any())),
+                |a, b| site.on(&quote!((#a).#method(py, &#b))),
+            );
             return Ok(Value::object(code));
         }
         let (a, b) = (left.into_object(), right.into_object());

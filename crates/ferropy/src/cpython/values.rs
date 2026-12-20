@@ -90,8 +90,6 @@ pub(super) struct Value {
     reshare: Option<Reshare>,
     // For an item of a native list, how to read it with its slot.
     slot: Option<Slot>,
-    // Whether the value is an exact `int` or `float`, as a literal is.
-    exact: bool,
 }
 
 /// How a native operand gives up its native value for the object it shares
@@ -207,23 +205,6 @@ impl Value {
             escapes: None,
             reshare: None,
             slot: None,
-            exact: false,
-        }
-    }
-
-    /// A literal number, an exact `int` or `float`.
-    pub(super) fn literal(code: TokenStream, repr: Repr) -> Self {
-        Self {
-            exact: true,
-            ..Self::new(code, repr)
-        }
-    }
-
-    /// The same value as `code` gives, which is exact if this one is.
-    pub(super) fn with_code(&self, code: TokenStream) -> Self {
-        Self {
-            exact: self.exact,
-            ..Self::new(code, self.repr)
         }
     }
 
@@ -455,36 +436,31 @@ impl Value {
 }
 
 /// The code of the native operation that `op` gives on two operands, with
-/// `left` and `right` held as `reprs`. If either operand is not an exact
-/// number, the operation may call Python code with the other, so an
-/// operand that a local or a list holds natively is first boxed where it
-/// is held, as `CPython` passes the object it holds.
+/// `left` and `right` held as `reprs`, where `fast` gives the operation as
+/// an `Option` that is `None` unless both operands are exact numbers. If
+/// `fast` misses, the operation may call Python code with the other
+/// operand, so an operand that a local or a list holds natively is first
+/// boxed where it is held, as `CPython` passes the object it holds.
 pub(super) fn native_op(
     left: Value,
     right: Value,
     (left_repr, right_repr): (Repr, Repr),
+    fast: impl FnOnce(&TokenStream, &TokenStream) -> TokenStream,
     op: impl FnOnce(&TokenStream, &TokenStream) -> TokenStream,
 ) -> TokenStream {
     let take = |value: Value, repr: Repr| {
-        let exact = value.exact;
         if value.repr == repr {
-            (value.code, value.reshare, exact)
+            (value.code, value.reshare)
         } else {
-            (value.into_repr(repr), None, exact)
+            (value.into_repr(repr), None)
         }
     };
-    let (a, left_reshare, left_exact) = take(left, left_repr);
-    let (b, right_reshare, right_exact) = take(right, right_repr);
+    let (a, left_reshare) = take(left, left_repr);
+    let (b, right_reshare) = take(right, right_repr);
     if left_reshare.is_none() && right_reshare.is_none() {
         return op(&a, &b);
     }
     let (x, y) = (quote!(left_operand), quote!(right_operand));
-    // A literal never calls Python code, so only the other operand's type
-    // decides.
-    let tests = [(left_exact, &x), (right_exact, &y)]
-        .into_iter()
-        .filter(|(exact, _)| !exact)
-        .map(|(_, operand)| quote!(#operand.exact()));
     let binding = |name: &TokenStream, reshare: &Option<Reshare>| match reshare {
         Some(_) => quote!(mut #name),
         None => name.clone(),
@@ -492,15 +468,19 @@ pub(super) fn native_op(
     let (x_binding, y_binding) = (binding(&x, &left_reshare), binding(&y, &right_reshare));
     let left_reshare = left_reshare.map(|reshare| reshare.statement(&x));
     let right_reshare = right_reshare.map(|reshare| reshare.statement(&y));
+    let fast = fast(&x, &y);
     let code = op(&x, &y);
     quote!({
         let #x_binding = #a;
         let #y_binding = #b;
-        if !(#(#tests)&&*) {
-            #left_reshare
-            #right_reshare
+        match #fast {
+            Some(value) => value,
+            None => {
+                #left_reshare
+                #right_reshare
+                #code
+            }
         }
-        #code
     })
 }
 

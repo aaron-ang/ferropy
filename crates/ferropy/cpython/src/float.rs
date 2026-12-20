@@ -1,7 +1,7 @@
 use pyo3::{
     Bound, IntoPyObject as _, PyAny, PyResult, Python,
     basic::CompareOp,
-    types::{PyAnyMethods, PyBool, PyFloat, PyFloatMethods, PyInt},
+    types::{PyAnyMethods, PyBool, PyFloat, PyFloatMethods},
 };
 
 use crate::{int::Int, number};
@@ -49,22 +49,6 @@ impl<'py> Float<'py> {
     #[must_use]
     pub fn is_native(&self) -> bool {
         matches!(self, Self::F(_))
-    }
-
-    /// Whether operations on the value never call Python code: a native
-    /// value, or an exact `float`, `int` or a `bool`, whose methods are
-    /// `CPython`'s.
-    #[inline]
-    #[must_use]
-    pub fn exact(&self) -> bool {
-        match self {
-            Self::F(_) => true,
-            Self::Obj(object) => {
-                object.is_exact_instance_of::<PyFloat>()
-                    || object.is_exact_instance_of::<PyInt>()
-                    || object.is_exact_instance_of::<PyBool>()
-            }
-        }
     }
 
     /// The value as an object, boxing a native value.

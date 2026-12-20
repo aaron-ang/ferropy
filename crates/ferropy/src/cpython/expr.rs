@@ -183,13 +183,16 @@ impl Emitter<'_, '_> {
                 unreachable!("helper constants are handled by their construction")
             }
         };
-        let code = &value.code;
-        value.with_code(quote!({
-            match frame.constant(#index)? {
-                Some(value) => #cached,
-                None => #code,
-            }
-        }))
+        let code = value.code;
+        Value::new(
+            quote!({
+                match frame.constant(#index)? {
+                    Some(value) => #cached,
+                    None => #code,
+                }
+            }),
+            value.repr,
+        )
     }
 
     // A binary operation evaluates both operands before it runs.
@@ -215,7 +218,7 @@ impl Emitter<'_, '_> {
         Ok(match number {
             Number::Int(int) => {
                 if let Some(value) = int.as_i64() {
-                    Value::literal(quote!(Int::from(#value)), Repr::Int)
+                    Value::new(quote!(Int::from(#value)), Repr::Int)
                 } else {
                     // The literal as written: `int` converts a power-of-two
                     // base without the limit on decimal digits.
@@ -224,12 +227,12 @@ impl Emitter<'_, '_> {
                     let int = self
                         .site(expr.range(), sites::CONSTANT)
                         .on(&quote!(object::int(py, #literal)));
-                    Value::literal(quote!(Int::from(#int)), Repr::Int)
+                    Value::new(quote!(Int::from(#int)), Repr::Int)
                 }
             }
             Number::Float(value) => {
                 let bits = value.to_bits();
-                Value::literal(quote!(Float::F(f64::from_bits(#bits))), Repr::Float)
+                Value::new(quote!(Float::F(f64::from_bits(#bits))), Repr::Float)
             }
             Number::Complex { .. } => {
                 return Err(Self::block(expr.range(), "a complex literal"));
@@ -403,19 +406,28 @@ impl Emitter<'_, '_> {
         let (left_shape, right_shape) = shapes;
         if left_shape.integral() && right_shape.integral() {
             if let Some(method) = int_method {
+                let fast = format_ident!("fast_{}", method.0);
                 let method = pick(method);
-                let code = values::native_op(left, right, (Repr::Int, Repr::Int), |a, b| {
-                    site.on(&quote!((#a).#method(py, &#b)))
-                });
+                let code = values::native_op(
+                    left,
+                    right,
+                    (Repr::Int, Repr::Int),
+                    |a, b| quote!((#a).#fast(&#b)),
+                    |a, b| site.on(&quote!((#a).#method(py, &#b))),
+                );
                 return Value::new(code, Repr::Int);
             }
             // `int / int` makes a float in place too, since `int` has no
             // `__itruediv__`, though a subclass may.
             if op == Operator::Div {
                 let method = pick(("true_div", "itrue_div"));
-                let code = values::native_op(left, right, (Repr::Int, Repr::Int), |a, b| {
-                    site.on(&quote!((#a).#method(py, &#b)))
-                });
+                let code = values::native_op(
+                    left,
+                    right,
+                    (Repr::Int, Repr::Int),
+                    |a, b| quote!((#a).fast_true_div(&#b)),
+                    |a, b| site.on(&quote!((#a).#method(py, &#b))),
+                );
                 return Value::new(code, Repr::Float);
             }
         }
@@ -434,16 +446,26 @@ impl Emitter<'_, '_> {
             let reprs = (repr(&left), repr(&right));
             if reprs.0 == Repr::Int || reprs.1 == Repr::Int {
                 let (name, inplace_name) = method;
+                let fast = format_ident!("fast_{name}_mixed");
                 let method = format_ident!("{}_mixed", if inplace { inplace_name } else { name });
-                let code = values::native_op(left, right, reprs, |a, b| {
-                    site.on(&quote!(Float::#method(py, &#a, &#b)))
-                });
+                let code = values::native_op(
+                    left,
+                    right,
+                    reprs,
+                    |a, b| quote!(Float::#fast(&#a, &#b)),
+                    |a, b| site.on(&quote!(Float::#method(py, &#a, &#b))),
+                );
                 return Value::new(code, Repr::Float);
             }
+            let fast = format_ident!("fast_{}", method.0);
             let method = pick(method);
-            let code = values::native_op(left, right, reprs, |a, b| {
-                site.on(&quote!((#a).#method(py, &#b)))
-            });
+            let code = values::native_op(
+                left,
+                right,
+                reprs,
+                |a, b| quote!((#a).#fast(&#b)),
+                |a, b| site.on(&quote!((#a).#method(py, &#b))),
+            );
             return Value::new(code, Repr::Float);
         }
         Self::generic_binary(&left.into_object(), &right.into_object(), op, inplace, site)
