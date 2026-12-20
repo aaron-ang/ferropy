@@ -87,7 +87,9 @@ cargo test --workspace --doc --all-features --locked
 ```
 
 Set `FERROPY_OPTIMIZED=1` to compile test programs with optimizations, as one
-CI job does.
+CI job does. The C ABI integration test also needs the platform C compiler,
+located through the `cc` crate, to compile a client against the generated header
+and shared library.
 
 ### Snapshots
 

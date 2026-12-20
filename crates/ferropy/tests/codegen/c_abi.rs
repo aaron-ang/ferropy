@@ -7,7 +7,7 @@ use std::{
 
 use cc::Build;
 use indoc::indoc;
-use object::{File, Object as _, read::macho::LoadCommandVariant};
+use object::{BinaryFormat, File, Object as _, read::macho::LoadCommandVariant};
 
 use super::native;
 use crate::support::{self, Program, per_release};
@@ -41,6 +41,11 @@ fn c_client_matches_python(python: &str) {
     let bytes = fs::read(&library).unwrap();
     let object = File::parse(bytes.as_slice()).unwrap();
     assert_relocatable_install_name(&object);
+    let prefix = if object.format() == BinaryFormat::MachO {
+        "_"
+    } else {
+        ""
+    };
     let exports: Vec<_> = object
         .exports()
         .unwrap()
@@ -56,12 +61,12 @@ fn c_client_matches_python(python: &str) {
     assert!(
         exports
             .iter()
-            .any(|name| name == "ferropy_finance_calculate_tax")
+            .any(|name| name == &format!("{prefix}ferropy_finance_calculate_tax"))
     );
     assert!(
         exports
             .iter()
-            .all(|name| name != "ferropy_finance_unselected")
+            .all(|name| name != &format!("{prefix}ferropy_finance_unselected"))
     );
     let client = compile_client(&dir);
     let standalone = dir.join("standalone");
