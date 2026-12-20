@@ -3,7 +3,7 @@
 
 use pyo3::{
     Bound, PyAny, PyResult,
-    types::{PyAnyMethods as _, PyIterator, PyRange},
+    types::{PyAnyMethods as _, PyIterator, PyList, PyListMethods as _, PyRange},
 };
 
 use crate::int::Int;
@@ -79,6 +79,57 @@ impl<'py> Iterator for Range<'py> {
                 Some(Ok(Int::from(item)))
             }
             Steps::Iter(iterator) => Some(iterator.next()?.map(Int::from)),
+        }
+    }
+}
+
+/// The items of an iterable that ty proves is a `list`: read by index, as
+/// `list`'s own iterator reads them, if it is an exact `list`, or else
+/// taken from its iterator, since a subclass may override `__iter__`.
+pub struct Items<'py>(Source<'py>);
+
+enum Source<'py> {
+    // The list and the index of its next item.
+    List(Bound<'py, PyList>, usize),
+    Iter(Bound<'py, PyIterator>),
+}
+
+impl<'py> Items<'py> {
+    /// Step through `iterable`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error that `iter(iterable)` raises.
+    #[inline]
+    pub fn new(iterable: Bound<'py, PyAny>) -> PyResult<Self> {
+        Ok(Self(match iterable.cast_into_exact::<PyList>() {
+            Ok(list) => Source::List(list, 0),
+            Err(error) => Source::Iter(error.into_inner().try_iter()?),
+        }))
+    }
+}
+
+impl<'py> Iterator for Items<'py> {
+    type Item = PyResult<Bound<'py, PyAny>>;
+
+    // The body may change the list, so each step reads its length again.
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        match &mut self.0 {
+            Source::List(list, index) => {
+                if *index >= list.len() {
+                    return None;
+                }
+                // SAFETY: the index is below the length, and with the GIL
+                // held no other code changes the list before the read.
+                #[cfg(not(Py_GIL_DISABLED))]
+                let item = Ok(unsafe { list.get_item_unchecked(*index) });
+                #[cfg(Py_GIL_DISABLED)]
+                let item = list.get_item(*index);
+                *index += 1;
+                Some(item)
+            }
+            Source::Iter(iterator) => iterator.next(),
         }
     }
 }
