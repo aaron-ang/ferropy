@@ -139,5 +139,7 @@ When you send a pull request:
 
 ## License
 
-By contributing, you agree that your contributions are licensed under the
-[Apache License 2.0](LICENSE).
+Unless you explicitly state otherwise, contributions intentionally submitted
+for inclusion in Ferropy are licensed under [MIT](LICENSE-MIT) or
+[Apache License 2.0](LICENSE-APACHE), at the recipient's option, without additional
+terms or conditions. Third-party materials retain their existing licenses.

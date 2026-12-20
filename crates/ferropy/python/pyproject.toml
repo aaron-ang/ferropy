@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,6 +7,8 @@ name = "ferropy"
 version = "0.1.0"
 requires-python = ">=3.11"
 description = "Export markers for Ferropy native libraries"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 
 [tool.setuptools.package-data]
 ferropy = ["py.typed", "*.pyi"]
