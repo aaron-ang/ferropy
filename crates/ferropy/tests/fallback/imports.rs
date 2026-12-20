@@ -14,6 +14,7 @@ per_release!(free_threaded:
     includes_named_modules,
     bundles_doctest_imports,
     ignores_doctests_the_program_never_runs,
+    skips_doctest_imports_of_absent_modules,
     checks_standard_library_includes,
     bundles_local_typing_extensions,
     bundles_the_export_marker,
@@ -214,6 +215,34 @@ fn ignores_doctests_the_program_never_runs(python: &str) {
 
 
         print(untyped(1))
+    "#};
+    let binary = build(&dir, [("app.py", program)], python);
+    let expected = cpython(python, &dir, "app.py", &[]);
+    assert_same(python, &run(&mut native(&binary)), &expected);
+}
+
+// A doctest example that imports a module nowhere to be found builds, and
+// fails as the example does in CPython. The report names the file, so only
+// its exception line is compared.
+fn skips_doctest_imports_of_absent_modules(python: &str) {
+    let dir = support::test_dir();
+    let program = indoc! {r#"
+        import contextlib
+        import doctest
+        import io
+
+
+        def untyped(x):
+            """
+            >>> import absent_module
+            """
+            return x
+
+
+        with contextlib.redirect_stdout(io.StringIO()) as report:
+            results = doctest.testmod()
+        print(untyped(results))
+        print([line for line in report.getvalue().splitlines() if "Error:" in line])
     "#};
     let binary = build(&dir, [("app.py", program)], python);
     let expected = cpython(python, &dir, "app.py", &[]);

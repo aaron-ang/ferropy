@@ -278,7 +278,6 @@ pub(crate) fn sources(
         .map(|name| ModuleName::new(name).with_context(|| format!("`{name}` is not a module name")))
         .collect::<Result<Vec<_>>>()?;
     let programs = programs(&db, file, path, &root, &include)?;
-    let doctests = runs_doctests(&programs).then_some(version);
     let mut report = Report::default();
     let mut modules = vec![entry];
     let mut own = Vec::new();
@@ -294,7 +293,35 @@ pub(crate) fn sources(
             modules.push(module_path.to_path_buf());
         }
         own.push((module.model.file(), &module.parsed.suite()[..]));
-        reject_missing(module, missing, doctests, &mut report);
+        for stmt in program::import_statements(module.parsed.suite(), program::Reach::Runtime) {
+            let names: Vec<(&str, TextRange)> = match stmt {
+                Stmt::Import(import) => import
+                    .names
+                    .iter()
+                    .map(|alias| (alias.name.as_str(), alias.range()))
+                    .collect(),
+                Stmt::ImportFrom(import) if import.level == 0 => import
+                    .module
+                    .iter()
+                    .map(|name| (name.as_str(), name.range()))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            for (name, range) in names {
+                let package = name.split('.').next().unwrap_or(name);
+                if missing.contains(&package) {
+                    let construct = format!(
+                        "importing `{package}` in a program that runs in the embedded interpreter"
+                    );
+                    report.add(
+                        module.model.file(),
+                        range,
+                        "unsupported-syntax",
+                        syntax::Unsupported::new(construct, false).message(),
+                    );
+                }
+            }
+        }
     }
     let release = Release {
         version,
@@ -306,7 +333,7 @@ pub(crate) fn sources(
         &root,
         &embedded.roots,
         &own,
-        doctests.is_some(),
+        runs_doctests(&programs),
         version,
         missing,
         &include,
@@ -333,47 +360,6 @@ pub(crate) fn sources(
         native,
         units,
     })
-}
-
-// Report the imports in `module` of a package in `missing`, which the
-// embedded interpreter lacks, with those of its doctest examples on the
-// release `doctests` gives if the program runs them.
-fn reject_missing(
-    module: &program::Module,
-    missing: &[&str],
-    doctests: Option<PythonVersion>,
-    report: &mut Report,
-) {
-    // A doctest example is reported at its docstring.
-    for (stmt, docstring) in program::imports_with_doctests(module.parsed.suite(), doctests) {
-        let names: Vec<(&str, TextRange)> = match &*stmt {
-            Stmt::Import(import) => import
-                .names
-                .iter()
-                .map(|alias| (alias.name.as_str(), docstring.unwrap_or(alias.range())))
-                .collect(),
-            Stmt::ImportFrom(import) if import.level == 0 => import
-                .module
-                .iter()
-                .map(|name| (name.as_str(), docstring.unwrap_or(name.range())))
-                .collect(),
-            _ => Vec::new(),
-        };
-        for (name, range) in names {
-            let package = name.split('.').next().unwrap_or(name);
-            if missing.contains(&package) {
-                let construct = format!(
-                    "importing `{package}` in a program that runs in the embedded interpreter"
-                );
-                report.add(
-                    module.model.file(),
-                    range,
-                    "unsupported-syntax",
-                    syntax::Unsupported::new(construct, false).message(),
-                );
-            }
-        }
-    }
 }
 
 /// The native code of the program loaded from `root`, given that the strict

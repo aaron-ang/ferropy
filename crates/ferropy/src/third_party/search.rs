@@ -222,7 +222,8 @@ struct Import {
     file: File,
     origin: usize,
     installed: bool,
-    // Whether only imports in functions of installed modules lead to it.
+    // Whether only imports in functions of installed modules or in doctest
+    // examples lead to it.
     deferred: bool,
 }
 
@@ -237,10 +238,13 @@ impl Search<'_> {
         include: &[ModuleName],
     ) -> Result<()> {
         for &(file, body) in program {
-            // A doctest example is reported at its docstring.
+            // A doctest example runs only when `doctest` runs it, and a
+            // module it cannot import fails only that example, as an import
+            // in a function of an installed module does.
             for (stmt, docstring) in program::imports_with_doctests(body, doctests) {
+                let deferred = docstring.is_some();
                 for (name, range) in self.candidates(file, &stmt) {
-                    if self.queues(&name, false) {
+                    if self.queues(&name, deferred) {
                         self.origins.push(Origin {
                             site: Some((file, docstring.unwrap_or(range))),
                             name: name.to_string(),
@@ -250,7 +254,7 @@ impl Search<'_> {
                             file,
                             origin: self.origins.len() - 1,
                             installed: false,
-                            deferred: false,
+                            deferred,
                         });
                     }
                 }

@@ -15,6 +15,7 @@ per_release!(free_threaded:
 
 per_release!(["3.14" python_3_14]:
     rejects_packages_left_out,
+    builds_past_doctest_imports_left_out,
     rejects_modules_without_source,
     rejects_packages_of_another_release,
     rejects_source_it_cannot_read,
@@ -40,8 +41,7 @@ const PACKAGE: &[(&str, &str)] = &[(
 )];
 
 // An import of a standard library package the archive leaves out, by the
-// program, a doctest example of a program that imports `doctest` or an
-// installed module, fails the build instead of the program.
+// program or an installed module, fails the build instead of the program.
 fn rejects_packages_left_out(python: &str) {
     let dir = support::test_dir();
     fs::write(dir.join("gui.py"), "import tkinter\n").unwrap();
@@ -73,39 +73,40 @@ fn rejects_packages_left_out(python: &str) {
         "{error}"
     );
 
-    let (_, build) = rejected(
-        &dir,
-        "doctest",
-        python,
-        python,
-        "import doctest\n\ndef g():\n    \">>> import tkinter\"",
-    );
+    let (site, build) = rejected(&dir, "installed", python, python, "import gui");
+    fs::write(site.join("gui.py"), "import tkinter\n").unwrap();
     let error = build();
     assert!(
         error.contains(
-            "importing `tkinter` in a program that runs in the embedded interpreter is not supported"
+            "importing `gui`, which imports `tkinter`, in a program that runs in the embedded \
+             interpreter is not supported"
         ),
         "{error}"
     );
+}
 
-    for (name, program) in [
-        ("installed", "import gui"),
-        (
-            "installed-doctest",
-            "import doctest\n\ndef g():\n    \">>> import gui\"",
-        ),
-    ] {
-        let (site, build) = rejected(&dir, name, python, python, program);
-        fs::write(site.join("gui.py"), "import tkinter\n").unwrap();
-        let error = build();
-        assert!(
-            error.contains(
-                "importing `gui`, which imports `tkinter`, in a program that runs in the \
-                 embedded interpreter is not supported"
-            ),
-            "{error}"
-        );
-    }
+// A doctest example runs only when `doctest` runs it, so an example that
+// imports a package the archive leaves out, directly or through an installed
+// module, builds and fails only that example.
+fn builds_past_doctest_imports_left_out(python: &str) {
+    let dir = support::test_dir();
+    let site = venv(&dir, python);
+    fs::write(site.join("gui.py"), "import tkinter\n").unwrap();
+    let program = indoc! {r#"
+        import doctest
+
+
+        def untyped(x):
+            """
+            >>> import tkinter
+            >>> import gui
+            """
+            return x
+
+
+        print(untyped(1))
+    "#};
+    build(&dir, [("app.py", program)], python);
 }
 
 // A program runs the installed distributions it imports, and only those, as
