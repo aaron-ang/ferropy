@@ -106,7 +106,10 @@ pub(super) fn emit_module(
         });
     }
     if root {
+        // Libraries leave the global allocator to the program linking them.
         items.extend(quote! {
+            #[global_allocator]
+            static ALLOCATOR: rt::Allocator = rt::Allocator;
             fn main() {
                 if let Err(error) = run() {
                     rt::eprintln!("{error}");

@@ -145,6 +145,19 @@ panic = \"unwind\"
 "
     );
     write_if_changed(&dir.join("Cargo.toml"), &manifest)?;
+    write_native(&src, code, references, sites)
+}
+
+/// Write the sources of a mixed program's crate to `src`: `code` is its
+/// `main.rs`, `references` the code of each native definition, and `sites`
+/// the traceback sites of each definition's native body.
+pub(super) fn write_native(
+    src: &Path,
+    code: &str,
+    references: &[Vec<u8>],
+    sites: &[String],
+) -> Result<()> {
+    fs::create_dir_all(src).with_context(|| format!("cannot create {}", src.display()))?;
     write_numbered(&src.join("references"), references)?;
     write_numbered(&src.join("sites"), sites)?;
     write_if_changed(&src.join("main.rs"), code)

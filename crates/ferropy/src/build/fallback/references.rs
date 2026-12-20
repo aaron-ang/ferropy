@@ -150,7 +150,7 @@ pub(in crate::build) struct Compiled {
 /// Returns an error if the interpreter cannot run, is not `release`, or
 /// cannot compile a module, or if a module defines no single code object
 /// for a reference.
-pub(super) fn compile(
+pub(in crate::build) fn compile(
     executable: &Path,
     release: Release,
     modules: &[Module],

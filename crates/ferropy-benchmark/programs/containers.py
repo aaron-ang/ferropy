@@ -8,5 +8,6 @@ def histogram(n: int) -> dict[int, int]:
     return counts
 
 
-counts = histogram(8000000)
-print(len(counts), counts[0], counts[999])
+if __name__ == "__main__":
+    counts = histogram(8000000)
+    print(len(counts), counts[0], counts[999])

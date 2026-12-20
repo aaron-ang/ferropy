@@ -19,7 +19,8 @@ num-traits = "0.2"
 ryu = "1"
 unicode-general-category = "1"
 
-# Programs use mimalloc as the global allocator. Libraries turn it off.
+# Programs install `Allocator`, which needs mimalloc. Libraries turn it off and
+# leave the global allocator to the program that links them.
 [features]
 default = ["mimalloc"]
 mimalloc = ["dep:mimalloc"]

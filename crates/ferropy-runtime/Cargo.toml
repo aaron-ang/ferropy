@@ -24,19 +24,11 @@ num-traits = "0.2"
 ryu = "1"
 unicode-general-category = "1"
 
-# Programs use mimalloc as the global allocator. Libraries turn it off.
+# Programs install `Allocator`, which needs mimalloc. Libraries turn it off and
+# leave the global allocator to the program that links them.
 [features]
 default = ["mimalloc"]
 mimalloc = ["dep:mimalloc"]
-
-# CodSpeed's drop-in for divan: plain divan under `cargo bench`, measured
-# under `cargo codspeed`.
-[dev-dependencies]
-divan = { package = "codspeed-divan-compat", version = "6.1.0" }
-
-[[bench]]
-name = "runtime"
-harness = false
 
 [lints]
 workspace = true

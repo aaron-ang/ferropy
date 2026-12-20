@@ -1,4 +1,4 @@
-//! Match `PyO3`'s `Py_3_*` cfgs and linked interpreter for tests and benchmarks.
+//! Match `PyO3`'s `Py_3_*` cfgs and linked interpreter for tests.
 //! On Windows, match `pyo3-ffi`'s raw-dylib name through `python_dll`.
 //! `FERROPY_TEST_PYTHON=none` disables interpreter tests.
 

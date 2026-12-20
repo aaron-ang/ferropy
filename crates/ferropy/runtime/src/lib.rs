@@ -33,8 +33,7 @@ pub use range::{Range, range};
 pub use tuple::{PyTuple, TupleIter};
 pub use value::{Class, Value};
 
-// Benchmarks favored mimalloc for small allocations. Library consumers
-// choose their own allocator.
+/// The global allocator that generated programs install. Benchmarks favored
+/// mimalloc for small allocations.
 #[cfg(feature = "mimalloc")]
-#[global_allocator]
-static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+pub use mimalloc::MiMalloc as Allocator;
