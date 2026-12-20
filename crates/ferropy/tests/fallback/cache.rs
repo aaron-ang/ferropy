@@ -1,5 +1,6 @@
 use std::{
-    env, fs,
+    env,
+    fs::{self, File},
     path::{Path, PathBuf},
     process::Stdio,
     thread,
@@ -248,6 +249,38 @@ fn clean_preserves_unmanaged_entries() {
     assert_eq!(result.trim(), "Removed 0 cache entries");
     assert!(legacy.join(".complete").is_file());
     assert!(unrelated.join(".complete").is_file());
+}
+
+// A run that was killed leaves its temporary executable and an unlocked
+// lock file. One that is still running holds its lock.
+#[test]
+fn clean_removes_abandoned_temporary_executables() {
+    let dir = support::test_dir();
+    let leave = |dir: &Path, name: &str| {
+        fs::create_dir_all(dir.join(name)).unwrap();
+        fs::write(dir.join(name).join("app"), "").unwrap();
+        fs::write(dir.join(format!("{name}.lock")), "app").unwrap();
+    };
+    let tmp = dir.join("tmp");
+    leave(&tmp, "killed");
+    leave(&tmp, "running");
+    fs::create_dir(tmp.join("unlocked")).unwrap();
+    leave(&dir.join("other"), "killed");
+    let running = File::open(tmp.join("running.lock")).unwrap();
+    running.lock().unwrap();
+    let result = support::stdout(
+        support::ferropy(&dir)
+            .env("FERROPY_CACHE_DIR", ".")
+            .arg("clean"),
+    );
+    assert_eq!(result.trim(), "Removed 1 cache entry");
+    assert!(!tmp.join("killed").exists());
+    assert!(!tmp.join("killed.lock").exists());
+    assert!(tmp.join("running/app").is_file());
+    assert!(tmp.join("unlocked").is_dir());
+    assert!(dir.join("other/killed/app").is_file());
+    assert!(dir.join("other/killed.lock").is_file());
+    drop(running);
 }
 
 // An active binary still needs its program and its shared interpreter for

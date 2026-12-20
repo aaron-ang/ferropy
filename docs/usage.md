@@ -15,13 +15,15 @@ is a subcommand, use the explicit form, such as `ferropy build build`.
 | `ferropy build --python util.py` | Build an importable CPython extension. |
 | `ferropy build --c-abi finance.py` | Build a native shared library and C header. |
 | `ferropy build --strict app.py` | Fail if the program needs CPython. |
-| `ferropy clean` | Remove unused unpacked programs and standard libraries. |
+| `ferropy clean` | Remove unused files from the cache. |
 
 `ferropy run` executes a private temporary copy of the binary and its companion
 libraries, then removes the copy when the program exits. Later builds cannot
-replace it, and no build lock is held while it runs. The Rust build interface
-returns an artifact handle that keeps temporary files alive until dropped;
-explicit outputs written with `-o` remain on disk.
+replace it, and no build lock is held while it runs. If `ferropy` is killed
+first, the first run or `ferropy clean` after the program exits removes the
+copy. The Rust build interface returns an artifact handle that keeps
+temporary files alive until dropped; explicit outputs written with `-o` remain
+on disk.
 
 Run `ferropy --help` for every option. See [exports](exports.md) for library
 targets and [distribution](distribution.md) for deploying an executable.
@@ -84,12 +86,14 @@ Builds download each CPython once into `python/`; put an archive at
 `python/<name>.tar.zst` to build offline. A binary's first run unpacks its program and
 packages into `run/<hash>/`. Binaries with the same standard library share
 one copy under `stdlib/<hash>/`. Each binary can restore either directory
-from its embedded archives.
+from its embedded archives. `ferropy run` copies the binary it runs into
+`tmp/`.
 
 Cargo build artifacts use `CARGO_TARGET_DIR`, or `ferropy/target/` under the
 default user cache directory. `FERROPY_CACHE_DIR` does not relocate them.
 
-Run `ferropy clean` to remove unused unpacked programs and standard libraries.
-It skips entries in use and keeps downloaded interpreters, Cargo build
-artifacts and the lock files that coordinate cache access. Directories from
+Run `ferropy clean` to remove unused unpacked programs and standard libraries,
+and the copies in `tmp/` that killed runs left behind. It skips entries in use
+and keeps downloaded interpreters, Cargo build artifacts and the lock files
+that coordinate access to `run/` and `stdlib/`. Directories from
 older binaries that cannot signal active use are left alone.

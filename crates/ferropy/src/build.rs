@@ -27,6 +27,11 @@
 
 mod artifact;
 mod c_abi;
+// The binaries resolve the same directory. Only `ferropy clean` reads the
+// layout of their entries.
+#[expect(dead_code, reason = "builds use only the cache directory")]
+#[path = "../host/src/cache.rs"]
+mod cache;
 mod cargo;
 mod embedded;
 mod fallback;
@@ -35,7 +40,7 @@ mod package;
 mod python;
 mod replace;
 
-pub use artifact::Artifact;
+pub use artifact::{Artifact, remove_abandoned_executables};
 
 use std::{
     env,

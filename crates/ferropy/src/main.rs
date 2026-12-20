@@ -38,7 +38,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Mode {
-    /// Remove unused unpacked programs and standard libraries from the cache
+    /// Remove unused unpacked programs, standard libraries and temporary executables from the cache
     Clean,
     /// Check, emit and compile a native binary (the default)
     Build(BuildArgs),

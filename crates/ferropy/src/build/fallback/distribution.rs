@@ -8,17 +8,14 @@
 mod platform;
 
 use std::{
-    env,
-    ffi::OsString,
     fs::{self, File},
     io::{self, BufReader, Read as _, Write as _},
-    path::{self, Path, PathBuf},
+    path::{Path, PathBuf},
     time::Duration,
 };
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Error, Result, anyhow, bail};
 use backon::{BlockingRetryable as _, ExponentialBuilder};
-use etcetera::BaseStrategy;
 use ruzstd::decoding::StreamingDecoder;
 use sha2::{Digest, Sha256};
 use tempfile::{NamedTempFile, TempDir};
@@ -28,7 +25,10 @@ use ureq::{
 };
 
 use self::platform::{Distribution, TAG};
-use crate::{Release, build::package};
+use crate::{
+    Release,
+    build::{self, package},
+};
 
 /// An unpacked `CPython` build.
 pub(super) struct Python {
@@ -95,7 +95,7 @@ impl Python {
 pub(super) fn fetch(release: Release) -> Result<Python> {
     let distribution = platform::find(release)?;
     let name = distribution.name();
-    let cache = cache_dir(env::var_os("FERROPY_CACHE_DIR"))?;
+    let cache = build::cache::root().map_err(Error::msg)?.join("python");
     let dir = cache.join(&name);
     let python = Python {
         dir: dir.join("python"),
@@ -122,19 +122,6 @@ pub(super) fn fetch(release: Release) -> Result<Python> {
     unpack(&archive, &dir)
         .with_context(|| format!("cannot unpack {} into {}", archive.display(), dir.display()))?;
     Ok(python)
-}
-
-// `variable` is `FERROPY_CACHE_DIR`, which replaces `ferropy` in the user's
-// cache directory, as it does for the binaries' `run` directory.
-fn cache_dir(variable: Option<OsString>) -> Result<PathBuf> {
-    let root = match variable.filter(|dir| !dir.is_empty()) {
-        Some(dir) => path::absolute(dir).context("cannot resolve FERROPY_CACHE_DIR")?,
-        None => etcetera::choose_base_strategy()
-            .map_err(|error| anyhow!("cannot find the cache directory: {error}"))?
-            .cache_dir()
-            .join("ferropy"),
-    };
-    Ok(root.join("python"))
 }
 
 // Retry, as CI runners now and then fail to resolve GitHub's name.

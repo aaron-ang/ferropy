@@ -1,6 +1,7 @@
 //! Remove only complete cache entries managed by hosts that take shared
 //! locks. Leave the lock files in place so a waiting process and a new one
-//! always agree on the same lock.
+//! always agree on the same lock. Remove the temporary executables that
+//! killed runs left too.
 
 use std::{
     fs::{self, File, TryLockError},
@@ -9,6 +10,8 @@ use std::{
 };
 
 use anyhow::{Context, Error, Result};
+
+use ferropy::build;
 
 use crate::cache::{self, COMPLETE, HASH, MARKER};
 
@@ -19,6 +22,7 @@ pub(super) fn run() -> Result<()> {
         let dir = root.join(kind);
         removed += clean(&dir).with_context(|| format!("cannot clean {}", dir.display()))?;
     }
+    removed += build::remove_abandoned_executables()?;
     println!(
         "Removed {removed} cache {}",
         if removed == 1 { "entry" } else { "entries" }

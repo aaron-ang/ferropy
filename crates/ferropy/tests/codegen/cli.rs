@@ -321,3 +321,65 @@ fn interrupted_runs_remove_temporary_files(release: &str) {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), "verified");
 }
+
+#[cfg(unix)]
+support::per_release!(["3.14" python_3_14]: next_run_removes_the_files_of_a_killed_run);
+
+// A killed `ferropy run` cannot remove its temporary files. The program it
+// started keeps them while it runs, and the next run removes them after.
+#[cfg(unix)]
+fn next_run_removes_the_files_of_a_killed_run(release: &str) {
+    let dir = support::test_dir();
+    support::lock(&dir, "app");
+    fs::write(
+        dir.join("app.py"),
+        indoc! {"
+            import sys
+
+            print(sys.executable, flush=True)
+            sys.stdin.readline()
+        "},
+    )
+    .unwrap();
+    let run = || {
+        let mut command = support::ferropy(&dir);
+        command.env("FERROPY_CACHE_DIR", support::cache()).args([
+            "run",
+            "--backend",
+            "source",
+            "--debug",
+            "--python-version",
+            release,
+            "app.py",
+        ]);
+        command
+    };
+    let mut killed = run()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(killed.stdout.take().unwrap());
+    let mut executable = String::new();
+    stdout.read_line(&mut executable).unwrap();
+    let executable = Path::new(executable.trim_end());
+    let lock = executable.parent().unwrap().with_extension("lock");
+    // Waiting closes the child's stdin, which the program still reads.
+    let stdin = killed.stdin.take();
+    killed.kill().unwrap();
+    killed.wait().unwrap();
+
+    let output = run().stdin(Stdio::null()).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(executable.is_file());
+
+    drop(stdin);
+    stdout.read_to_string(&mut String::new()).unwrap();
+    // The program closes its output before the lock as it exits.
+    File::open(&lock).unwrap().lock().unwrap();
+    let output = run().stdin(Stdio::null()).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(!executable.parent().unwrap().exists());
+    assert!(!lock.exists());
+}

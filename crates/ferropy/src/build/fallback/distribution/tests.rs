@@ -1,6 +1,4 @@
 use std::{
-    env,
-    ffi::OsString,
     fs,
     io::{self, BufRead as _, BufReader, Write as _},
     net::TcpListener,
@@ -55,20 +53,4 @@ fn deletes_an_archive_with_another_hash() {
     let error = super::verify(&archive, "0").unwrap_err().to_string();
     assert!(error.ends_with("; it was deleted"), "{error}");
     assert!(!archive.exists());
-}
-
-#[test]
-fn caches_builds_in_ferropy_cache_dir() {
-    let cache = super::cache_dir(Some(OsString::from("cache"))).unwrap();
-    assert_eq!(
-        cache,
-        env::current_dir().unwrap().join("cache").join("python")
-    );
-}
-
-#[test]
-fn caches_builds_in_the_user_cache_without_ferropy_cache_dir() {
-    let unset = super::cache_dir(None).unwrap();
-    assert!(unset.ends_with("ferropy/python"), "{}", unset.display());
-    assert_eq!(super::cache_dir(Some(OsString::new())).unwrap(), unset);
 }
