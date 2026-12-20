@@ -149,14 +149,14 @@ mod m0 {
                                 py,
                                 vec![
                                     {
-                                        let v = (frame
+                                        let v = frame
                                             .at(
                                                 l_index
-                                                    .clone()
+                                                    .as_mut()
+                                                    .map(|value| value.share(py))
                                                     .ok_or_else(|| errors::unbound_local(py, "index")),
                                                 13usize,
-                                            )?)
-                                            .into_object(py);
+                                            )?;
                                         frame.at(object::format(&v, None), 15usize)?
                                     },
                                     intern!(py, ":").clone().into_any(),

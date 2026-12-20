@@ -76,12 +76,14 @@ mod m0 {
         let mut l_n: Option<Int<'py>> = Some(Int::from(args[0usize].clone()));
         return Ok({
             let items: [Bound<'py, PyAny>; 1usize] = [
-                (frame
+                frame
                     .at(
-                        l_n.clone().ok_or_else(|| errors::unbound_local(py, "n")),
+                        l_n
+                            .as_mut()
+                            .map(|value| value.share(py))
+                            .ok_or_else(|| errors::unbound_local(py, "n")),
                         0usize,
-                    )?)
-                    .into_object(py),
+                    )?,
             ];
             frame.at(PyList::new(py, items), 1usize)?.into_any()
         });
@@ -121,12 +123,14 @@ mod m0 {
                     iter::Items::new({
                         let f = frame
                             .at(G_range.load(&frame.globals, &frame.builtins), 1usize)?;
-                        let x4 = (frame
+                        let x4 = frame
                             .at(
-                                l_n.clone().ok_or_else(|| errors::unbound_local(py, "n")),
+                                l_n
+                                    .as_mut()
+                                    .map(|value| value.share(py))
+                                    .ok_or_else(|| errors::unbound_local(py, "n")),
                                 2usize,
-                            )?)
-                            .into_object(py);
+                            )?;
                         frame
                             .at(
                                 f.call1(frame.at(PyTuple::new(py, [x4]), 3usize)?),
@@ -160,12 +164,14 @@ mod m0 {
             }
         }
         return Ok(
-            (frame
+            frame
                 .at(
-                    l_total.clone().ok_or_else(|| errors::unbound_local(py, "total")),
+                    l_total
+                        .as_mut()
+                        .map(|value| value.share(py))
+                        .ok_or_else(|| errors::unbound_local(py, "total")),
                     9usize,
-                )?)
-                .into_object(py),
+                )?,
         );
         #[allow(unreachable_code)] Ok(py.None().into_bound(py))
     }

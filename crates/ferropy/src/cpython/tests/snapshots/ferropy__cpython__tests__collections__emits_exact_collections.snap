@@ -89,9 +89,14 @@ mod m0 {
                     ),
                     1usize,
                 )?;
-            let x1 = (frame
-                .at(l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")), 2usize)?)
-                .into_object(py);
+            let x1 = frame
+                .at(
+                    l_i
+                        .as_mut()
+                        .map(|value| value.share(py))
+                        .ok_or_else(|| errors::unbound_local(py, "i")),
+                    2usize,
+                )?;
             frame.at(m.call(x1), 3usize)?
         };
         {

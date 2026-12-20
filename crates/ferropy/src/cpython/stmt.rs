@@ -1,7 +1,7 @@
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{Expr, Stmt, StmtAugAssign, StmtIf};
+use ruff_python_ast::{Expr, Stmt, StmtAssign, StmtAugAssign, StmtIf};
 use ruff_text_size::Ranged as _;
 
 use super::function::{Emitter, local_ident};
@@ -36,24 +36,14 @@ impl Emitter<'_, '_> {
                     quote!(return Ok(#value);)
                 }
             }
-            Stmt::Assign(assign) => {
-                let value = self.expr(&assign.value)?;
-                let temporary = self.fresh("v");
-                let repr = value.repr;
-                let code = value.code;
-                let mut stores = TokenStream::new();
-                for target in &assign.targets {
-                    let value = Value::new(quote!(#temporary.clone()), repr);
-                    stores.extend(self.store(target, value)?);
-                }
-                quote!({ let #temporary = #code; #stores })
-            }
+            Stmt::Assign(assign) => self.assign(assign)?,
             Stmt::AnnAssign(assign) => match &assign.value {
                 // Python evaluates the value before the target's parts.
                 Some(value) => {
                     let value = self.expr(value)?;
                     let temporary = self.fresh("v");
-                    let (repr, code) = (value.repr, value.code);
+                    let repr = value.repr;
+                    let code = value.into_binding(repr);
                     let store = self.store(&assign.target, Value::new(quote!(#temporary), repr))?;
                     quote!({ let #temporary = #code; #store })
                 }
@@ -162,9 +152,26 @@ impl Emitter<'_, '_> {
         let code = if repr == Repr::Bool && value.repr != Repr::Bool {
             quote!(unreachable!())
         } else {
-            value.into_repr(repr)
+            value.into_binding(repr)
         };
         quote!(#local = Some(#code);)
+    }
+
+    fn assign(&mut self, assign: &StmtAssign) -> Result<TokenStream> {
+        let value = self.expr(&assign.value)?;
+        let temporary = self.fresh("v");
+        let repr = value.repr;
+        let code = if assign.targets.len() > 1 {
+            value.into_shared()
+        } else {
+            value.into_binding(repr)
+        };
+        let mut stores = TokenStream::new();
+        for target in &assign.targets {
+            let value = Value::new(quote!(#temporary.clone()), repr);
+            stores.extend(self.store(target, value)?);
+        }
+        Ok(quote!({ let #temporary = #code; #stores }))
     }
 
     fn aug_assign(&mut self, assign: &StmtAugAssign) -> Result<TokenStream> {
@@ -181,8 +188,8 @@ impl Emitter<'_, '_> {
                 // The operation has the statement's positions.
                 let site = self.site(assign.range, sites::BINARY);
                 let result = Self::binary(
-                    Value::new(quote!(#left), current.repr),
-                    Value::new(quote!(#right), operand.repr),
+                    current.bound_to(quote!(#left)),
+                    operand.bound_to(quote!(#right)),
                     shapes,
                     op,
                     true,
@@ -201,7 +208,7 @@ impl Emitter<'_, '_> {
                 let site = self.site(assign.range, sites::BINARY);
                 let result = Self::binary(
                     Value::object(quote!(current)),
-                    Value::new(quote!(#right), operand.repr),
+                    operand.bound_to(quote!(#right)),
                     shapes,
                     op,
                     true,
@@ -229,7 +236,7 @@ impl Emitter<'_, '_> {
                 let site = self.site(assign.range, sites::BINARY);
                 let result = Self::binary(
                     Value::object(quote!(current)),
-                    Value::new(quote!(#right), operand.repr),
+                    operand.bound_to(quote!(#right)),
                     shapes,
                     op,
                     true,

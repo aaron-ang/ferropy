@@ -24,12 +24,12 @@ impl Emitter<'_, '_> {
         // Bind both operands in source order first, since the test of
         // `a in b` names `b` before `a`.
         let (a, b) = (self.fresh("c"), self.fresh("c"));
-        let (left_code, right_code) = (left.code, right.code);
+        let (left_code, right_code) = (left.code.clone(), right.code.clone());
         // From 3.13 the comparison tests its result's truth itself.
         let site = self.site(compare.range, sites::COMPARE);
         let truth = Self::pair(
-            Value::new(quote!(#a), left.repr),
-            Value::new(quote!(#b), right.repr),
+            left.bound_to(quote!(#a)),
+            right.bound_to(quote!(#b)),
             shapes,
             compare.ops[0],
             true,
@@ -55,8 +55,8 @@ impl Emitter<'_, '_> {
         let mut results = Vec::new();
         for (index, op) in compare.ops.iter().enumerate() {
             let (a, b) = (&names[index], &names[index + 1]);
-            let left = Value::new(quote!(#a.clone()), operands[index].1.repr);
-            let right = Value::new(quote!(#b.clone()), operands[index + 1].1.repr);
+            let left = operands[index].1.bound_to(quote!(#a.clone()));
+            let right = operands[index + 1].1.bound_to(quote!(#b.clone()));
             let shapes = (shapes[index], shapes[index + 1]);
             // `is` and `is not` run as `IS_OP`, which cannot fail.
             let nth = compare.ops[..index]
