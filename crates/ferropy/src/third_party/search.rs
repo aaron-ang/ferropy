@@ -429,6 +429,7 @@ impl Search<'_> {
             && search_path.is_some_and(SearchPath::is_first_party)
         {
             if installed
+                && !deferred
                 && module
                     .file(db)
                     .is_some_and(|file| !self.program.contains(&file))
@@ -489,13 +490,15 @@ impl Search<'_> {
                     }
                 }
             }
-            Err(encoding) => self.rejected.push((
+            Err(encoding) if !deferred => self.rejected.push((
                 origin,
                 format!(
                     "{what}, which runs `{name}` from source that declares the `{encoding}` \
                      encoding, {EMBEDDED}"
                 ),
             )),
+            // Keep the raw source for CPython to decode when the deferred import runs.
+            Err(_) => {}
         }
         Ok(())
     }
