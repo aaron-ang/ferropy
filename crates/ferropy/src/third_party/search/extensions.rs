@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
-    path::PathBuf,
+    ffi::OsStr,
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result};
@@ -257,6 +258,54 @@ impl Search<'_> {
         Ok(())
     }
 
+    fn shadowed(&self, index: &Index, owner: usize, name: &str) -> Result<bool> {
+        let Some(&entry) = self.program.iter().next() else {
+            return Ok(false);
+        };
+        let mut parts: Vec<_> = name.split('/').collect();
+        let Some(filename) = parts.pop() else {
+            return Ok(false);
+        };
+        if matches!(
+            Path::new(filename).extension().and_then(OsStr::to_str),
+            Some("py" | "so" | "pyd")
+        ) {
+            let stem = filename.split('.').next().unwrap_or_default();
+            if stem != "__init__" {
+                parts.push(stem);
+            }
+        }
+        for length in 1..=parts.len() {
+            let Some(module_name) = ModuleName::new(&parts[..length].join(".")) else {
+                break;
+            };
+            let source = resolve(self.db, self.resolver, self.root, entry, &module_name).and_then(
+                |module| {
+                    Some((
+                        module.file(self.db)?.path(self.db).as_system_path()?,
+                        module.search_path(self.db)?.as_system_path()?,
+                    ))
+                },
+            );
+            let extension = match source {
+                Some((path, root)) => self.beside(entry, &module_name, path, root)?,
+                None => self.absent(entry, &module_name)?,
+            };
+            let winner = match &extension {
+                Some(Absent::Extension(_, _, root)) => Some(root.as_std_path()),
+                Some(Absent::Needs(_)) => None,
+                None => source.map(|(_, root)| root.as_std_path()),
+            };
+            if let Some(winner) = winner
+                && let Ok(root) = dunce::canonicalize(winner)
+                && root != index.root(owner)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     // Keep ty's resolved file when distributions record conflicting archive paths.
     pub(super) fn files(&self, index: &Index) -> Result<BTreeMap<String, PathBuf>> {
         let mut files = BTreeMap::new();
@@ -271,9 +320,14 @@ impl Search<'_> {
         }
         for owner in owners {
             for (path, name) in index.files(owner)? {
-                files.entry(name).or_insert(path);
+                if !self.shadowed(index, owner, &name)? {
+                    files.entry(name).or_insert(path);
+                }
             }
         }
         Ok(files)
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,6 +1,6 @@
-use std::fs;
+use std::{env, fs};
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 use crate::support::{self, per_release};
@@ -10,6 +10,7 @@ use super::common::{assert_same, build, native, rejected, run, suffix, unpacked,
 per_release!(free_threaded:
     bundles_installed_packages,
     imports_only_what_runs,
+    preserves_site_packages_order,
 );
 
 per_release!(["3.14" python_3_14]:
@@ -340,4 +341,81 @@ fn rejects_installed_imports_of_program_modules(python: &str) {
         ),
         "{error}"
     );
+}
+
+fn preserves_site_packages_order(python: &str) {
+    let dir = support::test_dir();
+    let early = venv(&dir, python);
+    let base = dir.join("base");
+    let home = if cfg!(windows) {
+        base.clone()
+    } else {
+        base.join("bin")
+    };
+    let late = if cfg!(windows) {
+        base.join("Lib/site-packages")
+    } else {
+        base.join(format!("lib/python{python}/site-packages"))
+    };
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(late.join("trigger-1.dist-info")).unwrap();
+    fs::create_dir_all(late.join("pkg")).unwrap();
+    fs::create_dir_all(early.join("pkg")).unwrap();
+    fs::create_dir_all(early.join("ns")).unwrap();
+    fs::create_dir_all(late.join("ns")).unwrap();
+    fs::write(early.join("ns/first.py"), "VALUE = 20\n").unwrap();
+    fs::write(late.join("ns/second.py"), "VALUE = 22\n").unwrap();
+    fs::write(early.join("mod.py"), "VALUE = 42\n").unwrap();
+    fs::write(early.join("pkg/__init__.py"), "").unwrap();
+    fs::write(
+        late.join("trigger.py"),
+        indoc! {"
+        VALUE = 1
+
+        def extra():
+            try:
+                import pkg.extra
+            except ImportError:
+                return 'hidden'
+            return 'visible'
+    "},
+    )
+    .unwrap();
+    fs::write(late.join("pkg/extra.py"), "VALUE = 99\n").unwrap();
+    let extension = format!("mod{}", suffix(python));
+    fs::write(
+        late.join(&extension),
+        b"invalid extension must remain shadowed",
+    )
+    .unwrap();
+    fs::write(
+        late.join("trigger-1.dist-info/RECORD"),
+        format!("trigger.py,,\n{extension},,\npkg/extra.py,,\nns/second.py,,\n"),
+    )
+    .unwrap();
+    fs::write(
+        dir.join(".venv/pyvenv.cfg"),
+        formatdoc! {"
+        home = {}
+        version = {}.0
+        include-system-site-packages = true
+    ", home.display(), python.trim_end_matches('t')},
+    )
+    .unwrap();
+    let source = indoc! {"
+        import trigger
+        import mod
+        import ns.first
+        import ns.second
+        print(trigger.VALUE, mod.VALUE)
+        print(ns.first.VALUE + ns.second.VALUE)
+        print(trigger.extra())
+    "};
+    let binary = build(&dir, source, python);
+    let actual = run(&mut native(&binary));
+    let expected = run(support::cpython(python)
+        .current_dir(&dir)
+        .env("PYTHONPATH", env::join_paths([&early, &late]).unwrap())
+        .arg("input.py"));
+    assert_same(python, &actual, &expected);
 }
