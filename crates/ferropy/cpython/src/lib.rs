@@ -16,6 +16,7 @@ pub mod functions;
 mod globals;
 mod guard;
 mod int;
+pub mod iter;
 mod layout;
 mod number;
 pub mod object;

@@ -1,0 +1,174 @@
+---
+source: crates/ferropy/src/cpython/tests/loops.rs
+expression: mixed.code
+---
+use ferropy_cpython::{
+    Float, Flow, Global, Int, Site, classes, entry::{self, Frame},
+    errors, eval, iter, object, supers,
+};
+use pyo3::{
+    Bound, PyAny, PyResult, Python, ffi, intern,
+    types::{
+        PyAnyMethods as _, PyBool, PyBytes, PyDict, PyDictMethods as _, PyList, PySet,
+        PyTuple,
+    },
+};
+fn main() -> std::process::ExitCode {
+    ferropy_host::main(&FUNCTIONS)
+}
+static FUNCTIONS: [ferropy_host::Function; 4usize] = [
+    ferropy_host::Function {
+        file: "__main__.py",
+        qualname: "range",
+        line: 1u32,
+        args: 1u32,
+        reference: include_bytes!("references/0"),
+        entry: m0::e_range,
+    },
+    ferropy_host::Function {
+        file: "input.py",
+        qualname: "range",
+        line: 1u32,
+        args: 1u32,
+        reference: include_bytes!("references/0"),
+        entry: m0::e_range,
+    },
+    ferropy_host::Function {
+        file: "__main__.py",
+        qualname: "shadowed",
+        line: 5u32,
+        args: 1u32,
+        reference: include_bytes!("references/1"),
+        entry: m0::e_shadowed,
+    },
+    ferropy_host::Function {
+        file: "input.py",
+        qualname: "shadowed",
+        line: 5u32,
+        args: 1u32,
+        reference: include_bytes!("references/1"),
+        entry: m0::e_shadowed,
+    },
+];
+mod m0 {
+    use super::*;
+    static G_range: Global = Global::new("range");
+    pub(super) unsafe extern "C" fn e_range(
+        func: *mut ffi::PyObject,
+        args: *const *mut ffi::PyObject,
+        nargsf: usize,
+        kwnames: *mut ffi::PyObject,
+    ) -> *mut ffi::PyObject {
+        const SIGNATURE: entry::Signature = entry::Signature {
+            positional: 1usize,
+            posonly: 0usize,
+            names: &["n"],
+        };
+        unsafe {
+            entry::call(func, args, nargsf, kwnames, &SIGNATURE, &s_range, f_range)
+        }
+    }
+    fn f_range<'py>(
+        py: Python<'py>,
+        frame: &Frame<'py>,
+        args: &[Bound<'py, PyAny>],
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let mut l_n: Option<Int<'py>> = Some(Int::from(args[0usize].clone()));
+        return Ok({
+            let items: [Bound<'py, PyAny>; 1usize] = [
+                (frame
+                    .at(
+                        l_n.clone().ok_or_else(|| errors::unbound_local(py, "n")),
+                        0usize,
+                    )?)
+                    .into_object(py),
+            ];
+            frame.at(PyList::new(py, items), 1usize)?.into_any()
+        });
+        #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+    }
+    static s_range: [Site; 2usize] = include!("sites/0");
+    pub(super) unsafe extern "C" fn e_shadowed(
+        func: *mut ffi::PyObject,
+        args: *const *mut ffi::PyObject,
+        nargsf: usize,
+        kwnames: *mut ffi::PyObject,
+    ) -> *mut ffi::PyObject {
+        const SIGNATURE: entry::Signature = entry::Signature {
+            positional: 1usize,
+            posonly: 0usize,
+            names: &["n"],
+        };
+        unsafe {
+            entry::call(func, args, nargsf, kwnames, &SIGNATURE, &s_shadowed, f_shadowed)
+        }
+    }
+    fn f_shadowed<'py>(
+        py: Python<'py>,
+        frame: &Frame<'py>,
+        args: &[Bound<'py, PyAny>],
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let mut l_i: Option<Bound<'py, PyAny>> = None;
+        let mut l_n: Option<Int<'py>> = Some(Int::from(args[0usize].clone()));
+        let mut l_total: Option<Int<'py>> = None;
+        {
+            let v1 = Int::from(0i64);
+            l_total = Some(v1.clone());
+        }
+        'exit2: {
+            let mut iterator = frame
+                .at(
+                    ({
+                        let f = frame
+                            .at(G_range.load(&frame.globals, &frame.builtins), 1usize)?;
+                        let x4 = (frame
+                            .at(
+                                l_n.clone().ok_or_else(|| errors::unbound_local(py, "n")),
+                                2usize,
+                            )?)
+                            .into_object(py);
+                        frame
+                            .at(
+                                f.call1(frame.at(PyTuple::new(py, [x4]), 3usize)?),
+                                3usize,
+                            )?
+                    })
+                        .try_iter(),
+                    4usize,
+                )?;
+            'repeat3: loop {
+                let item5 = match iterator.next() {
+                    Some(item) => frame.at(item, 5usize)?,
+                    None => break 'repeat3,
+                };
+                l_i = Some(item5);
+                {
+                    let a6 = frame
+                        .at(
+                            l_total
+                                .clone()
+                                .ok_or_else(|| errors::unbound_local(py, "total")),
+                            6usize,
+                        )?;
+                    let b7 = frame
+                        .at(
+                            l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
+                            7usize,
+                        )?;
+                    l_total = Some(frame.at((a6).iadd(py, &Int::from(b7)), 8usize)?);
+                }
+                frame.at(eval::back_edge(py), 0usize)?;
+            }
+        }
+        return Ok(
+            (frame
+                .at(
+                    l_total.clone().ok_or_else(|| errors::unbound_local(py, "total")),
+                    9usize,
+                )?)
+                .into_object(py),
+        );
+        #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+    }
+    static s_shadowed: [Site; 10usize] = include!("sites/1");
+}

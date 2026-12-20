@@ -1,0 +1,458 @@
+---
+source: crates/ferropy/src/cpython/tests/loops.rs
+expression: mixed.code
+---
+use ferropy_cpython::{
+    Float, Flow, Global, Int, Site, classes, entry::{self, Frame},
+    errors, eval, iter, object, supers,
+};
+use pyo3::{
+    Bound, PyAny, PyResult, Python, ffi, intern,
+    types::{
+        PyAnyMethods as _, PyBool, PyBytes, PyDict, PyDictMethods as _, PyList, PySet,
+        PyTuple,
+    },
+};
+fn main() -> std::process::ExitCode {
+    ferropy_host::main(&FUNCTIONS)
+}
+static FUNCTIONS: [ferropy_host::Function; 6usize] = [
+    ferropy_host::Function {
+        file: "__main__.py",
+        qualname: "counts",
+        line: 1u32,
+        args: 2u32,
+        reference: include_bytes!("references/0"),
+        entry: m0::e_counts,
+    },
+    ferropy_host::Function {
+        file: "input.py",
+        qualname: "counts",
+        line: 1u32,
+        args: 2u32,
+        reference: include_bytes!("references/0"),
+        entry: m0::e_counts,
+    },
+    ferropy_host::Function {
+        file: "__main__.py",
+        qualname: "rebinds",
+        line: 17u32,
+        args: 1u32,
+        reference: include_bytes!("references/1"),
+        entry: m0::e_rebinds,
+    },
+    ferropy_host::Function {
+        file: "input.py",
+        qualname: "rebinds",
+        line: 17u32,
+        args: 1u32,
+        reference: include_bytes!("references/1"),
+        entry: m0::e_rebinds,
+    },
+    ferropy_host::Function {
+        file: "__main__.py",
+        qualname: "flags",
+        line: 25u32,
+        args: 1u32,
+        reference: include_bytes!("references/2"),
+        entry: m0::e_flags,
+    },
+    ferropy_host::Function {
+        file: "input.py",
+        qualname: "flags",
+        line: 25u32,
+        args: 1u32,
+        reference: include_bytes!("references/2"),
+        entry: m0::e_flags,
+    },
+];
+mod m0 {
+    use super::*;
+    static G_range: Global = Global::new("range");
+    static G_str: Global = Global::new("str");
+    pub(super) unsafe extern "C" fn e_counts(
+        func: *mut ffi::PyObject,
+        args: *const *mut ffi::PyObject,
+        nargsf: usize,
+        kwnames: *mut ffi::PyObject,
+    ) -> *mut ffi::PyObject {
+        const SIGNATURE: entry::Signature = entry::Signature {
+            positional: 2usize,
+            posonly: 0usize,
+            names: &["n", "step"],
+        };
+        unsafe {
+            entry::call(func, args, nargsf, kwnames, &SIGNATURE, &s_counts, f_counts)
+        }
+    }
+    fn f_counts<'py>(
+        py: Python<'py>,
+        frame: &Frame<'py>,
+        args: &[Bound<'py, PyAny>],
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let mut l_i: Option<Int<'py>> = None;
+        let mut l_n: Option<Int<'py>> = Some(Int::from(args[0usize].clone()));
+        let mut l_step: Option<Int<'py>> = Some(Int::from(args[1usize].clone()));
+        let mut l_total: Option<Int<'py>> = None;
+        {
+            let v1 = Int::from(0i64);
+            l_total = Some(v1.clone());
+        }
+        'exit2: {
+            let mut iterator = {
+                let f = frame.at(G_range.load(&frame.globals, &frame.builtins), 1usize)?;
+                let x4 = frame
+                    .at(
+                        l_n.clone().ok_or_else(|| errors::unbound_local(py, "n")),
+                        2usize,
+                    )?;
+                match iter::Range::count(&f, &[&x4]) {
+                    Some(range) => range,
+                    None => {
+                        let range = frame
+                            .at(
+                                f
+                                    .call1(
+                                        frame.at(PyTuple::new(py, [x4.into_object(py)]), 3usize)?,
+                                    ),
+                                3usize,
+                            )?;
+                        iter::Range::iterate(frame.at(range.try_iter(), 4usize)?)
+                    }
+                }
+            };
+            'repeat3: loop {
+                let item5 = match iterator.next() {
+                    Some(item) => frame.at(item, 5usize)?,
+                    None => break 'repeat3,
+                };
+                l_i = Some(item5);
+                {
+                    let a6 = frame
+                        .at(
+                            l_total
+                                .clone()
+                                .ok_or_else(|| errors::unbound_local(py, "total")),
+                            6usize,
+                        )?;
+                    let b7 = frame
+                        .at(
+                            l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
+                            7usize,
+                        )?;
+                    l_total = Some(frame.at((a6).iadd(py, &b7), 8usize)?);
+                }
+                frame.at(eval::back_edge(py), 0usize)?;
+            }
+        }
+        'exit8: {
+            let mut iterator = {
+                let f = frame
+                    .at(G_range.load(&frame.globals, &frame.builtins), 10usize)?;
+                let x10 = Int::from(1i64);
+                let x11 = frame
+                    .at(
+                        l_n.clone().ok_or_else(|| errors::unbound_local(py, "n")),
+                        11usize,
+                    )?;
+                match iter::Range::count(&f, &[&x10, &x11]) {
+                    Some(range) => range,
+                    None => {
+                        let range = frame
+                            .at(
+                                f
+                                    .call1(
+                                        frame
+                                            .at(
+                                                PyTuple::new(
+                                                    py,
+                                                    [x10.into_object(py), x11.into_object(py)],
+                                                ),
+                                                12usize,
+                                            )?,
+                                    ),
+                                12usize,
+                            )?;
+                        iter::Range::iterate(frame.at(range.try_iter(), 13usize)?)
+                    }
+                }
+            };
+            'repeat9: loop {
+                let item12 = match iterator.next() {
+                    Some(item) => frame.at(item, 14usize)?,
+                    None => break 'repeat9,
+                };
+                l_i = Some(item12);
+                if {
+                    let c13 = frame
+                        .at(
+                            l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
+                            15usize,
+                        )?;
+                    let c14 = frame
+                        .at(
+                            l_step
+                                .clone()
+                                .ok_or_else(|| errors::unbound_local(py, "step")),
+                            16usize,
+                        )?;
+                    frame.at((c13).eq(py, &c14), 17usize)?
+                } {
+                    {
+                        frame.at(eval::back_edge(py), 18usize)?;
+                        continue 'repeat9;
+                    }
+                }
+                {
+                    let a15 = frame
+                        .at(
+                            l_total
+                                .clone()
+                                .ok_or_else(|| errors::unbound_local(py, "total")),
+                            19usize,
+                        )?;
+                    let b16 = frame
+                        .at(
+                            l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
+                            20usize,
+                        )?;
+                    l_total = Some(frame.at((a15).isub(py, &b16), 21usize)?);
+                }
+                frame.at(eval::back_edge(py), 9usize)?;
+            }
+        }
+        'exit17: {
+            let mut iterator = {
+                let f = frame
+                    .at(G_range.load(&frame.globals, &frame.builtins), 23usize)?;
+                let x19 = frame
+                    .at(
+                        l_n.clone().ok_or_else(|| errors::unbound_local(py, "n")),
+                        24usize,
+                    )?;
+                let x20 = Int::from(0i64);
+                let x21 = frame
+                    .at(
+                        (frame
+                            .at(
+                                l_step
+                                    .clone()
+                                    .ok_or_else(|| errors::unbound_local(py, "step")),
+                                26usize,
+                            )?)
+                            .neg(py),
+                        25usize,
+                    )?;
+                match iter::Range::count(&f, &[&x19, &x20, &x21]) {
+                    Some(range) => range,
+                    None => {
+                        let range = frame
+                            .at(
+                                f
+                                    .call1(
+                                        frame
+                                            .at(
+                                                PyTuple::new(
+                                                    py,
+                                                    [
+                                                        x19.into_object(py),
+                                                        x20.into_object(py),
+                                                        x21.into_object(py),
+                                                    ],
+                                                ),
+                                                27usize,
+                                            )?,
+                                    ),
+                                27usize,
+                            )?;
+                        iter::Range::iterate(frame.at(range.try_iter(), 28usize)?)
+                    }
+                }
+            };
+            'repeat18: loop {
+                let item22 = match iterator.next() {
+                    Some(item) => frame.at(item, 29usize)?,
+                    None => break 'repeat18,
+                };
+                l_i = Some(item22);
+                if {
+                    let c23 = frame
+                        .at(
+                            l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
+                            30usize,
+                        )?;
+                    let c24 = Int::from(0i64);
+                    frame.at((c23).lt(py, &c24), 31usize)?
+                } {
+                    break 'exit17;
+                }
+                frame.at(eval::back_edge(py), 22usize)?;
+            }
+            {
+                let v25 = Int::from(0i64);
+                l_total = Some(v25.clone());
+            }
+        }
+        return Ok(
+            (frame
+                .at(
+                    l_total.clone().ok_or_else(|| errors::unbound_local(py, "total")),
+                    32usize,
+                )?)
+                .into_object(py),
+        );
+        #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+    }
+    static s_counts: [Site; 33usize] = include!("sites/0");
+    pub(super) unsafe extern "C" fn e_rebinds(
+        func: *mut ffi::PyObject,
+        args: *const *mut ffi::PyObject,
+        nargsf: usize,
+        kwnames: *mut ffi::PyObject,
+    ) -> *mut ffi::PyObject {
+        const SIGNATURE: entry::Signature = entry::Signature {
+            positional: 1usize,
+            posonly: 0usize,
+            names: &["n"],
+        };
+        unsafe {
+            entry::call(func, args, nargsf, kwnames, &SIGNATURE, &s_rebinds, f_rebinds)
+        }
+    }
+    fn f_rebinds<'py>(
+        py: Python<'py>,
+        frame: &Frame<'py>,
+        args: &[Bound<'py, PyAny>],
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let mut l_n: Option<Int<'py>> = Some(Int::from(args[0usize].clone()));
+        let mut l_x: Option<Bound<'py, PyAny>> = None;
+        {
+            let v1 = intern!(py, "none").clone().into_any();
+            l_x = Some(v1.clone());
+        }
+        'exit2: {
+            let mut iterator = {
+                let f = frame.at(G_range.load(&frame.globals, &frame.builtins), 1usize)?;
+                let x4 = frame
+                    .at(
+                        l_n.clone().ok_or_else(|| errors::unbound_local(py, "n")),
+                        2usize,
+                    )?;
+                match iter::Range::count(&f, &[&x4]) {
+                    Some(range) => range,
+                    None => {
+                        let range = frame
+                            .at(
+                                f
+                                    .call1(
+                                        frame.at(PyTuple::new(py, [x4.into_object(py)]), 3usize)?,
+                                    ),
+                                3usize,
+                            )?;
+                        iter::Range::iterate(frame.at(range.try_iter(), 4usize)?)
+                    }
+                }
+            };
+            'repeat3: loop {
+                let item5 = match iterator.next() {
+                    Some(item) => frame.at(item, 5usize)?,
+                    None => break 'repeat3,
+                };
+                l_x = Some((item5).into_object(py));
+                frame.at(eval::back_edge(py), 0usize)?;
+            }
+        }
+        return Ok({
+            let f = frame.at(G_str.load(&frame.globals, &frame.builtins), 6usize)?;
+            let x6 = frame
+                .at(l_x.clone().ok_or_else(|| errors::unbound_local(py, "x")), 7usize)?;
+            frame.at(f.call1(frame.at(PyTuple::new(py, [x6]), 8usize)?), 8usize)?
+        });
+        #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+    }
+    static s_rebinds: [Site; 9usize] = include!("sites/1");
+    pub(super) unsafe extern "C" fn e_flags(
+        func: *mut ffi::PyObject,
+        args: *const *mut ffi::PyObject,
+        nargsf: usize,
+        kwnames: *mut ffi::PyObject,
+    ) -> *mut ffi::PyObject {
+        const SIGNATURE: entry::Signature = entry::Signature {
+            positional: 1usize,
+            posonly: 0usize,
+            names: &["flag"],
+        };
+        unsafe {
+            entry::call(func, args, nargsf, kwnames, &SIGNATURE, &s_flags, f_flags)
+        }
+    }
+    fn f_flags<'py>(
+        py: Python<'py>,
+        frame: &Frame<'py>,
+        args: &[Bound<'py, PyAny>],
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let mut l_flag: Option<Bound<'py, PyAny>> = Some(args[0usize].clone());
+        let mut l_i: Option<Bound<'py, PyAny>> = None;
+        let mut l_total: Option<Int<'py>> = None;
+        {
+            let v1 = Int::from(0i64);
+            l_total = Some(v1.clone());
+        }
+        'exit2: {
+            let mut iterator = frame
+                .at(
+                    ({
+                        let f = frame
+                            .at(G_range.load(&frame.globals, &frame.builtins), 1usize)?;
+                        let x4 = frame
+                            .at(
+                                l_flag
+                                    .clone()
+                                    .ok_or_else(|| errors::unbound_local(py, "flag")),
+                                2usize,
+                            )?;
+                        frame
+                            .at(
+                                f.call1(frame.at(PyTuple::new(py, [x4]), 3usize)?),
+                                3usize,
+                            )?
+                    })
+                        .try_iter(),
+                    4usize,
+                )?;
+            'repeat3: loop {
+                let item5 = match iterator.next() {
+                    Some(item) => frame.at(item, 5usize)?,
+                    None => break 'repeat3,
+                };
+                l_i = Some(item5);
+                {
+                    let a6 = frame
+                        .at(
+                            l_total
+                                .clone()
+                                .ok_or_else(|| errors::unbound_local(py, "total")),
+                            6usize,
+                        )?;
+                    let b7 = frame
+                        .at(
+                            l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
+                            7usize,
+                        )?;
+                    l_total = Some(frame.at((a6).iadd(py, &Int::from(b7)), 8usize)?);
+                }
+                frame.at(eval::back_edge(py), 0usize)?;
+            }
+        }
+        return Ok(
+            (frame
+                .at(
+                    l_total.clone().ok_or_else(|| errors::unbound_local(py, "total")),
+                    9usize,
+                )?)
+                .into_object(py),
+        );
+        #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+    }
+    static s_flags: [Site; 10usize] = include!("sites/2");
+}
