@@ -1,0 +1,269 @@
+use super::expr::unbox;
+use anyhow::{Result, bail};
+use proc_macro2::TokenStream;
+use quote::{format_ident, quote};
+use ruff_python_ast::{Expr, ExprAttribute, ExprCall};
+use ruff_text_size::Ranged;
+
+use super::expr::Typed;
+use super::{Emitter, Unsupported, imports, scope::Access};
+use crate::analysis;
+use crate::program::Binding;
+use crate::rust_type::RustType::{self, Bool, Complex, Dict, List, Tuple};
+
+impl Emitter<'_, '_> {
+    pub(super) fn call(&mut self, call: &ExprCall, inferred: RustType) -> Result<Typed> {
+        if !call.arguments.keywords.is_empty() {
+            bail!("{}: keyword arguments", self.location(call.start()))
+        }
+        let args = call.arguments.args.as_ref();
+        if let Expr::Attribute(attr) = call.func.as_ref() {
+            if let Some(module) = self.program.module_of(self.module, &attr.value) {
+                let binding = self.program.binding(module, &attr.attr);
+                let found = match binding {
+                    Binding::Function(source, def) => self.shared.signatures[source]
+                        .get(def.name.as_str())
+                        .cloned(),
+                    _ => None,
+                };
+                let Some(sig) = found else {
+                    let construct = match binding {
+                        Binding::Function(..) => {
+                            bail!("{}: undeclared function", self.location(call.start()))
+                        }
+                        Binding::Block(owner) => format!(
+                            "calling `{}`, which `{}` binds in a block",
+                            attr.attr, self.program.modules[owner].name
+                        ),
+                        _ => format!("calling `{}`, which is not a function", attr.attr),
+                    };
+                    return Err(Unsupported::error(
+                        call,
+                        "unsupported-operation",
+                        construct,
+                        false,
+                    ));
+                };
+                let mut guard = self.guard_module(&attr.value)?;
+                if self.program.modules[module].cyclic {
+                    let (check, _) = self.read_global(
+                        module,
+                        attr.attr.as_str(),
+                        RustType::None,
+                        Access::Attribute,
+                    );
+                    guard = Some(quote! { #guard #check; });
+                }
+                return Ok(imports::guarded(guard, self.invoke(call, sig, &attr.attr)?));
+            }
+            return self.method(attr, args, inferred);
+        }
+        let Expr::Name(name) = call.func.as_ref() else {
+            bail!("{}: expected direct call", self.location(call.start()))
+        };
+        if analysis::builtin(&self.model, &call.func, name.id.as_str()) {
+            return self.builtin(call, name.id.as_str(), args);
+        }
+        // A rejected statement bound this name, so the program is already
+        // rejected. Go on with ty's type, as reads of such names do.
+        if self.poisoned.contains(name.id.as_str()) {
+            return Ok((quote!(unreachable!()), inferred));
+        }
+        let (sig, guard) = if let Some(found) = self.imported_function(call, name)? {
+            found
+        } else {
+            let Some(sig) = self.functions.get(name.id.as_str()).cloned() else {
+                if analysis::module_level(&self.model, name)
+                    && let Binding::Function(..) = self.program.binding(self.module, &name.id)
+                {
+                    bail!("{}: undeclared function", self.location(call.start()));
+                }
+                return Err(Unsupported::error(
+                    call,
+                    "unsupported-operation",
+                    format!("calling `{}`, which this module does not define", name.id),
+                    false,
+                ));
+            };
+            // A callback during initialization can precede a later def.
+            let guard = if self.program.modules[self.module].cyclic {
+                self.guard(name)?
+            } else {
+                if self.returns.is_some() && analysis::module_level(&self.model, name) {
+                    self.check_builtin_fallback(name)?;
+                    // A caller cannot run before its own def. A forward
+                    // call is safe too if nothing between the two defs can
+                    // invoke the caller, even indirectly.
+                    if name.start() < sig.last_effect {
+                        return Err(Unsupported::error(
+                            name,
+                            "possibly-unbound",
+                            format!("calling `{}` where its `def` may not have run", name.id),
+                            false,
+                        ));
+                    }
+                }
+                None
+            };
+            (sig, guard)
+        };
+        if self.locals.contains_key(name.id.as_str()) {
+            return Err(Unsupported::error(
+                call,
+                "unsupported-operation",
+                format!("calling `{}` where a local variable shadows it", name.id),
+                false,
+            ));
+        }
+        Ok(imports::guarded(guard, self.invoke(call, sig, &name.id)?))
+    }
+
+    pub(super) fn method(
+        &mut self,
+        attr: &ExprAttribute,
+        args: &[Expr],
+        inferred: RustType,
+    ) -> Result<Typed> {
+        let receiver = self.ty(attr.value.as_ref())?;
+        let name = attr.attr.as_str();
+        if receiver.is_numeric() && name == "conjugate" && args.is_empty() {
+            let value = self.numeric(&attr.value)?;
+            return Ok((quote!(#value.conjugate()), RustType::Number));
+        }
+        // Methods borrow the receiver, so a local is used without cloning.
+        let (value, _) = self.borrowed(&attr.value)?;
+        let code = match (receiver, name, args) {
+            (List, "append", [item]) => {
+                let item = self.boxed(item)?;
+                return Ok((quote!(#value.append(#item)), RustType::None));
+            }
+            (List, "pop", []) => quote!(#value.pop(None)?),
+            (List, "pop", [index]) => {
+                let index = self.index(index)?;
+                quote!(#value.pop(Some(#index))?)
+            }
+            (Dict, "get", [key]) => {
+                let key = self.boxed(key)?;
+                quote!(#value.get_or(#key, Value::None)?)
+            }
+            (Dict, "get", [key, default]) => {
+                let key = self.boxed(key)?;
+                let default = self.boxed(default)?;
+                quote!(#value.get_or(#key, #default)?)
+            }
+            (RustType::String, "split", []) => {
+                return Ok((quote!(rt::strings::split(&#value, None)?), List));
+            }
+            (RustType::String, "split", [separator]) => {
+                let separator = self.string(separator)?;
+                return Ok((
+                    quote!(rt::strings::split(&#value, Some(&#separator))?),
+                    List,
+                ));
+            }
+            (Dict, "keys" | "values" | "items", []) => {
+                return Err(Unsupported::error(
+                    attr,
+                    "unsupported-operation",
+                    format!("`dict.{name}()` outside a `for` loop iterable"),
+                    false,
+                ));
+            }
+            _ => {
+                return Err(Unsupported::error(
+                    attr,
+                    "unsupported-operation",
+                    format!("method `{name}` of `{}`", self.python_type(&attr.value)),
+                    false,
+                ));
+            }
+        };
+        Ok(unbox(code, inferred))
+    }
+
+    pub(super) fn builtin(&mut self, call: &ExprCall, name: &str, args: &[Expr]) -> Result<Typed> {
+        let result = match (name, args) {
+            ("len", [arg]) => {
+                let (value, ty) = self.borrowed(arg)?;
+                let code = match ty {
+                    RustType::String => quote!(rt::strings::length(&#value)),
+                    List | Dict | Tuple => quote!(#value.length()),
+                    _ => bail!("{}: unsupported len argument", self.location(arg.start())),
+                };
+                (code, RustType::Int)
+            }
+            ("isinstance", [value, classes]) => {
+                let value = self.tagged(value)?;
+                let classes = self.classes(classes)?;
+                (quote!(#value.is_instance(&[#(#classes),*])), Bool)
+            }
+            ("repr", [arg]) => {
+                let value = self.tagged(arg)?;
+                (quote!(#value.repr(PYTHON)?), RustType::String)
+            }
+            ("str", [arg]) => {
+                let value = self.tagged(arg)?;
+                (quote!(#value.to_str(PYTHON)?), RustType::String)
+            }
+            ("complex", []) => (quote!(Complex64::default()), Complex),
+            ("complex", [arg]) => {
+                let value = self.numeric(arg)?;
+                (quote!(#value.complex()?), Complex)
+            }
+            ("complex", [a, b]) => {
+                let (a, b) = (self.numeric(a)?, self.numeric(b)?);
+                (quote!(#a.pair(&#b)?), Complex)
+            }
+            ("abs", [arg]) => {
+                let value = self.numeric(arg)?;
+                (quote!(#value.absolute()?), RustType::Number)
+            }
+            ("round", [arg] | [arg, _]) => {
+                let n = self.numeric(arg)?;
+                let digits = if let Some(d) = args.get(1) {
+                    let digits = self.expected(d, RustType::Int)?;
+                    quote!(Some(#digits))
+                } else {
+                    quote!(None)
+                };
+                (quote!(#n.round(#digits)?), RustType::Number)
+            }
+            ("print", _) => {
+                return Err(Unsupported::error(
+                    call,
+                    "unsupported-operation",
+                    "`print` as a value",
+                    false,
+                ));
+            }
+            _ => {
+                return Err(Unsupported::error(
+                    call,
+                    "unsupported-operation",
+                    format!("builtin `{name}`"),
+                    true,
+                ));
+            }
+        };
+        Ok(result)
+    }
+
+    pub(super) fn classes(&self, expr: &Expr) -> Result<Vec<TokenStream>> {
+        let names = match expr {
+            Expr::Tuple(tuple) => tuple.elts.iter().collect(),
+            _ => vec![expr],
+        };
+        let mut classes = Vec::new();
+        for name in names {
+            let Some(class) = analysis::builtin_class(&self.model, name) else {
+                bail!(
+                    "{}: isinstance needs builtin classes",
+                    self.location(name.start())
+                );
+            };
+            let class = format_ident!("{class}");
+            classes.push(quote!(rt::Class::#class));
+        }
+        Ok(classes)
+    }
+}

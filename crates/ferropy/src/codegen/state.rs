@@ -1,0 +1,187 @@
+use std::{
+    collections::{HashMap, HashSet},
+    mem,
+};
+
+use anyhow::{Context, Result, anyhow};
+use proc_macro2::{Ident, TokenStream};
+use quote::{format_ident, quote};
+use ruff_python_ast::{Expr, PythonVersion};
+use ruff_text_size::{Ranged, TextRange, TextSize};
+use ty_python_semantic::{HasType, SemanticModel};
+
+use super::expr::Typed;
+use super::scope::Local;
+use super::{Crate, Unsupported, finals, functions};
+use crate::diagnostics;
+use crate::program::Program;
+use crate::rust_type::{self, RustType};
+
+pub(super) struct Shared {
+    pub(super) signatures: Vec<HashMap<String, Signature>>,
+    pub(super) constants: HashMap<(usize, String), finals::Constant>,
+    pub(super) globals: HashMap<(usize, String), (usize, RustType)>,
+    pub(super) slots: HashMap<usize, usize>,
+    // Whether a global's storage or a signature widened, which changes code
+    // already emitted for other modules.
+    pub(super) retry: bool,
+    pub(super) gated: Vec<Vec<TextRange>>,
+    // The names of functions that did not declare in a rejected program,
+    // by module. Their bodies are only checked.
+    pub(super) undeclared: Vec<(usize, TextRange)>,
+    pub(super) kind: Crate,
+}
+
+impl Shared {
+    pub(super) fn rejected(&self) -> bool {
+        self.gated.iter().any(|ranges| !ranges.is_empty())
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Signature {
+    pub(super) module: usize,
+    pub(super) name: String,
+    // End of the last statement before this def that could call a function.
+    pub(super) last_effect: TextSize,
+    pub(super) index: usize,
+    pub(super) params: Vec<RustType>,
+    pub(super) defaults: Vec<Option<Typed>>,
+    pub(super) returns: RustType,
+    // A library wrapper or another wide body can call this function with
+    // an argument outside the narrow signature.
+    pub(super) needs_wide: bool,
+}
+
+impl Signature {
+    pub(super) fn id(&self) -> Ident {
+        format_ident!("f{}", self.index)
+    }
+
+    pub(super) fn path(&self, from: usize, wide: bool) -> TokenStream {
+        let id = if wide {
+            functions::wide_id(self)
+        } else {
+            self.id()
+        };
+        if from == self.module {
+            quote!(#id)
+        } else {
+            let module = format_ident!("m{}", self.module);
+            quote!(crate::#module::#id)
+        }
+    }
+}
+
+pub(super) struct Emitter<'a, 'db> {
+    pub(super) program: &'a Program<'db>,
+    pub(super) module: usize,
+    pub(super) model: SemanticModel<'db>,
+    pub(super) shared: &'a mut Shared,
+    pub(super) site: u32,
+    pub(super) functions: HashMap<String, Signature>,
+    pub(super) returns: Option<RustType>,
+    // The function whose signature the scope's parameters follow, while
+    // they can still widen.
+    pub(super) function: Option<String>,
+    pub(super) wide_body: bool,
+    pub(super) locals: HashMap<String, Local>,
+    pub(super) widened: HashMap<String, RustType>,
+    pub(super) retry: bool,
+    pub(super) bound: HashSet<String>,
+    pub(super) output: TokenStream,
+    pub(super) loop_depth: usize,
+    // Set while emitting a constant expression that `CPython` folds, whose
+    // operations create no objects at runtime.
+    pub(super) folding: bool,
+    pub(super) rejected: Vec<Unsupported>,
+    // Statements in a rejected program that the emitter failed on without a
+    // rejection, so their units fall back.
+    pub(super) silenced: Vec<TextRange>,
+    // Names that rejected statements assign, until another assignment
+    // binds them. Reads of them take ty's type and emit a placeholder.
+    pub(super) poisoned: HashSet<String>,
+    // Names that the module binds before it runs any code that could call
+    // its functions.
+    pub(super) early: HashSet<String>,
+    pub(super) early_modules: HashMap<String, Vec<String>>,
+}
+
+impl<'a, 'db> Emitter<'a, 'db> {
+    pub(super) fn new(
+        program: &'a Program<'db>,
+        module: usize,
+        shared: &'a mut Shared,
+        functions: HashMap<String, Signature>,
+        site: u32,
+    ) -> Self {
+        let model = &program.modules[module].model;
+        Self {
+            program,
+            module,
+            model: SemanticModel::new(model.db(), model.program_file()),
+            shared,
+            site,
+            functions,
+            returns: None,
+            function: None,
+            wide_body: false,
+            locals: HashMap::new(),
+            widened: HashMap::new(),
+            retry: false,
+            bound: HashSet::new(),
+            output: TokenStream::new(),
+            loop_depth: 0,
+            folding: false,
+            rejected: Vec::new(),
+            silenced: Vec::new(),
+            poisoned: HashSet::new(),
+            early: HashSet::new(),
+            early_modules: HashMap::new(),
+        }
+    }
+}
+
+impl Emitter<'_, '_> {
+    pub(super) fn location(&self, offset: TextSize) -> String {
+        let position = diagnostics::position(self.model.db(), self.model.file(), offset);
+        format!("{}:{position}", self.program.modules[self.module].path)
+    }
+
+    pub(super) fn python(&self) -> PythonVersion {
+        let db = self.model.db();
+        self.model.program_file().program(db).python_version(db)
+    }
+
+    pub(super) fn python_type(&self, expr: &Expr) -> String {
+        expr.inferred_type(&self.model).map_or_else(
+            || "unknown".to_owned(),
+            |ty| {
+                ty.display(self.model.db(), &self.model.program_environment())
+                    .to_string()
+            },
+        )
+    }
+
+    pub(super) fn push(&mut self, statement: TokenStream) {
+        self.output.extend(statement);
+    }
+
+    pub(super) fn capture(
+        &mut self,
+        emit: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<TokenStream> {
+        let outer = mem::take(&mut self.output);
+        let result = emit(self);
+        let block = mem::replace(&mut self.output, outer);
+        result.map(|()| block)
+    }
+
+    pub(super) fn ty(&self, node: &(impl HasType + Ranged)) -> Result<RustType> {
+        let ty = node
+            .inferred_type(&self.model)
+            .ok_or_else(|| anyhow!("{}: missing type", self.location(node.start())))?;
+        rust_type::to_rust_type(self.model.db(), &self.model.program_environment(), ty)
+            .with_context(|| self.location(node.start()))
+    }
+}

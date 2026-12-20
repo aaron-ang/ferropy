@@ -1,5 +1,8 @@
 //! Emit a Rust program linked with ferropy-runtime from ty's typed syntax tree.
 
+mod calls;
+mod collections;
+mod comparisons;
 mod expr;
 mod finals;
 mod fstring;
@@ -7,37 +10,37 @@ mod functions;
 mod imports;
 mod library;
 mod loops;
+mod module;
 mod scope;
+mod state;
 mod stmt;
 
 use std::{
     collections::{HashMap, HashSet},
     error::Error,
-    fmt, mem,
+    fmt,
     path::PathBuf,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use proc_macro2::{Ident, Span, TokenStream, TokenTree};
+use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use ruff_db::{
     files::File,
     source,
     system::{SystemPath, SystemPathBuf},
 };
-use ruff_python_ast::{Expr, PythonVersion, Stmt};
+use ruff_python_ast::{PythonVersion, Stmt};
 use ruff_python_stdlib::identifiers;
-use ruff_text_size::{Ranged, TextRange, TextSize};
+use ruff_text_size::{Ranged, TextRange};
 use ty_module_resolver::ModuleName;
-use ty_python_semantic::{HasType, SemanticModel};
 
-use self::expr::Typed;
-use self::scope::Local;
+use self::module::{declare_globals, emit_module, identifiers, runtime_imports};
+use self::state::{Emitter, Shared, Signature};
 use crate::db::TranspilerDb;
-use crate::diagnostics::{self, OutputFormat, Report};
+use crate::diagnostics::{OutputFormat, Report};
 use crate::program::{self, Program};
 use crate::python_version::Environment;
-use crate::rust_type::{self, RustType};
 use crate::{Release, analysis, cpython, syntax, third_party, units, validation};
 
 /// The kind of crate to generate.
@@ -474,37 +477,10 @@ impl fmt::Display for Unsupported {
 
 impl Error for Unsupported {}
 
-struct Shared {
-    signatures: Vec<HashMap<String, Signature>>,
-    constants: HashMap<(usize, String), finals::Constant>,
-    globals: HashMap<(usize, String), (usize, RustType)>,
-    slots: HashMap<usize, usize>,
-    // Whether a global's storage or a signature widened, which changes code
-    // already emitted for other modules.
-    retry: bool,
-    gated: Vec<Vec<TextRange>>,
-    // The names of functions that did not declare in a rejected program,
-    // by module. Their bodies are only checked.
-    undeclared: Vec<(usize, TextRange)>,
-    kind: Crate,
-}
-
-impl Shared {
-    fn rejected(&self) -> bool {
-        self.gated.iter().any(|ranges| !ranges.is_empty())
-    }
-}
-
 struct Emission {
     code: TokenStream,
     rejected: Vec<(usize, Unsupported)>,
     silenced: Vec<(usize, TextRange)>,
-}
-
-struct Emitted {
-    items: TokenStream,
-    rejected: Vec<Unsupported>,
-    silenced: Vec<TextRange>,
 }
 
 fn pretty(code: TokenStream) -> Result<String> {
@@ -626,319 +602,4 @@ fn emit(
         rejected,
         silenced,
     })
-}
-
-fn emit_module(program: &Program, index: usize, shared: &mut Shared, base: u32) -> Result<Emitted> {
-    let functions = shared.signatures[index].clone();
-    let root = index == 0 && shared.kind == Crate::Binary;
-    let library = index == 0 && !root;
-    let mut emitter = Emitter::new(program, index, shared, functions, base);
-    let suite = analysis::reachable(&emitter.model, program.modules[index].parsed.suite());
-    let cyclic = program.modules[index].cyclic;
-    if !cyclic {
-        emitter.find_early_bindings(&suite);
-    }
-    let mut items = TokenStream::new();
-    for &stmt in &suite {
-        if let Stmt::FunctionDef(def) = stmt {
-            if emitter
-                .shared
-                .undeclared
-                .contains(&(index, def.name.range()))
-            {
-                emitter.scope(|scope| scope.check_body(def))?;
-            } else {
-                items.extend(emitter.scope(|scope| scope.function(def))?);
-                if emitter.functions[def.name.as_str()].needs_wide {
-                    items.extend(emitter.scope(|scope| scope.wide_function(def))?);
-                }
-            }
-        }
-    }
-    items.extend(emitter.scope(|scope| {
-        let body = scope.capture(|scope| {
-            for &stmt in &suite {
-                if let Stmt::FunctionDef(def) = stmt {
-                    // Calling by Rust path must not expose a function before Python's def.
-                    if cyclic {
-                        scope.bind_import(def.name.as_str());
-                    }
-                } else {
-                    scope.checked(stmt)?;
-                }
-            }
-            Ok(())
-        })?;
-        let locals = scope.finish_scope(0);
-        Ok(if root {
-            quote! {
-                fn run() -> rt::Result<()> {
-                    #locals
-                    #body
-                    Ok(())
-                }
-            }
-        } else {
-            // Python runs a module's code on first import only. Code that
-            // raised reruns on the next import, in an empty namespace.
-            quote! {
-                thread_local! { pub(crate) static MODULE: rt::Module = const { rt::Module::new() }; }
-                pub(crate) fn run() -> rt::Result<()> {
-                    if !rt::Module::start(&MODULE) {
-                        return Ok(());
-                    }
-                    let result = body();
-                    if result.is_err() {
-                        rt::Module::fail(&MODULE);
-                        reset();
-                    }
-                    result
-                }
-                fn body() -> rt::Result<()> {
-                    #locals
-                    #body
-                    rt::Module::finish(&MODULE);
-                    Ok(())
-                }
-            }
-        })
-    })?);
-    if library {
-        items.extend(quote! {
-            pub(crate) fn enter() -> rt::Result<()> {
-                static OWNER: rt::Owner = rt::Owner::new();
-                OWNER.enter()?;
-                run()
-            }
-        });
-    }
-    if root {
-        items.extend(quote! {
-            fn main() {
-                if let Err(error) = run() {
-                    rt::eprintln!("{error}");
-                    std::process::exit(1);
-                }
-            }
-        });
-    }
-    Ok(Emitted {
-        items,
-        rejected: emitter.rejected,
-        silenced: emitter.silenced,
-    })
-}
-
-// A module whose code runs on import also gets `reset`, which unbinds every
-// name.
-fn declare_globals(shared: &Shared, index: usize) -> TokenStream {
-    let mut globals = shared
-        .globals
-        .iter()
-        .filter(|((module, _), _)| *module == index)
-        .map(|((_, name), (slot, ty))| (*slot, name, *ty))
-        .collect::<Vec<_>>();
-    globals.sort_by_key(|(slot, _, _)| *slot);
-    let ids: Vec<_> = globals
-        .iter()
-        .map(|(slot, _, _)| format_ident!("G{slot}"))
-        .collect();
-    let visibility = (index != 0).then(|| quote!(pub(crate)));
-    let statics = globals.iter().zip(&ids).map(|((_, name, ty), id)| {
-        let name = format!(" {name}");
-        quote! {
-            #[doc = #name]
-            #visibility static #id: rt::Global<#ty> = const { rt::Global::new() };
-        }
-    });
-    let statics = (!globals.is_empty()).then(|| quote!(thread_local! { #(#statics)* }));
-    let reset = (index != 0 || shared.kind == Crate::Library).then(|| {
-        quote! {
-            fn reset() {
-                #(rt::Global::clear(&#ids);)*
-            }
-        }
-    });
-    quote!(#statics #reset)
-}
-
-fn runtime_imports(used: &HashSet<String>) -> TokenStream {
-    let items = [
-        "Complex64",
-        "Op",
-        "PyDict",
-        "PyInt",
-        "PyList",
-        "PyNumber",
-        "PyTuple",
-        "Value",
-    ]
-    .into_iter()
-    .filter(|item| used.contains(*item))
-    .map(|item| Ident::new(item, Span::call_site()));
-    quote!(use ferropy_runtime::{self as rt #(, #items)*};)
-}
-
-// String literals are single tokens, so Python text such as "Open" cannot
-// add an unused runtime import.
-fn identifiers(code: &TokenStream) -> HashSet<String> {
-    fn collect(code: TokenStream, found: &mut HashSet<String>) {
-        for tree in code {
-            match tree {
-                TokenTree::Ident(ident) => {
-                    found.insert(ident.to_string());
-                }
-                TokenTree::Group(group) => collect(group.stream(), found),
-                TokenTree::Punct(_) | TokenTree::Literal(_) => {}
-            }
-        }
-    }
-    let mut found = HashSet::new();
-    collect(code.clone(), &mut found);
-    found
-}
-
-#[derive(Clone)]
-struct Signature {
-    module: usize,
-    name: String,
-    // End of the last statement before this def that could call a function.
-    last_effect: TextSize,
-    index: usize,
-    params: Vec<RustType>,
-    defaults: Vec<Option<Typed>>,
-    returns: RustType,
-    // A library wrapper or another wide body can call this function with
-    // an argument outside the narrow signature.
-    needs_wide: bool,
-}
-
-impl Signature {
-    fn id(&self) -> Ident {
-        format_ident!("f{}", self.index)
-    }
-
-    fn path(&self, from: usize, wide: bool) -> TokenStream {
-        let id = if wide {
-            functions::wide_id(self)
-        } else {
-            self.id()
-        };
-        if from == self.module {
-            quote!(#id)
-        } else {
-            let module = format_ident!("m{}", self.module);
-            quote!(crate::#module::#id)
-        }
-    }
-}
-
-struct Emitter<'a, 'db> {
-    program: &'a Program<'db>,
-    module: usize,
-    model: SemanticModel<'db>,
-    shared: &'a mut Shared,
-    site: u32,
-    functions: HashMap<String, Signature>,
-    returns: Option<RustType>,
-    // The function whose signature the scope's parameters follow, while
-    // they can still widen.
-    function: Option<String>,
-    wide_body: bool,
-    locals: HashMap<String, Local>,
-    widened: HashMap<String, RustType>,
-    retry: bool,
-    bound: HashSet<String>,
-    output: TokenStream,
-    loop_depth: usize,
-    // Set while emitting a constant expression that `CPython` folds, whose
-    // operations create no objects at runtime.
-    folding: bool,
-    rejected: Vec<Unsupported>,
-    // Statements in a rejected program that the emitter failed on without a
-    // rejection, so their units fall back.
-    silenced: Vec<TextRange>,
-    // Names that rejected statements assign, until another assignment
-    // binds them. Reads of them take ty's type and emit a placeholder.
-    poisoned: HashSet<String>,
-    // Names that the module binds before it runs any code that could call
-    // its functions.
-    early: HashSet<String>,
-    early_modules: HashMap<String, Vec<String>>,
-}
-
-impl<'a, 'db> Emitter<'a, 'db> {
-    fn new(
-        program: &'a Program<'db>,
-        module: usize,
-        shared: &'a mut Shared,
-        functions: HashMap<String, Signature>,
-        site: u32,
-    ) -> Self {
-        let model = &program.modules[module].model;
-        Self {
-            program,
-            module,
-            model: SemanticModel::new(model.db(), model.program_file()),
-            shared,
-            site,
-            functions,
-            returns: None,
-            function: None,
-            wide_body: false,
-            locals: HashMap::new(),
-            widened: HashMap::new(),
-            retry: false,
-            bound: HashSet::new(),
-            output: TokenStream::new(),
-            loop_depth: 0,
-            folding: false,
-            rejected: Vec::new(),
-            silenced: Vec::new(),
-            poisoned: HashSet::new(),
-            early: HashSet::new(),
-            early_modules: HashMap::new(),
-        }
-    }
-}
-
-impl Emitter<'_, '_> {
-    fn location(&self, offset: TextSize) -> String {
-        let position = diagnostics::position(self.model.db(), self.model.file(), offset);
-        format!("{}:{position}", self.program.modules[self.module].path)
-    }
-
-    fn python(&self) -> PythonVersion {
-        let db = self.model.db();
-        self.model.program_file().program(db).python_version(db)
-    }
-
-    fn python_type(&self, expr: &Expr) -> String {
-        expr.inferred_type(&self.model).map_or_else(
-            || "unknown".to_owned(),
-            |ty| {
-                ty.display(self.model.db(), &self.model.program_environment())
-                    .to_string()
-            },
-        )
-    }
-
-    fn push(&mut self, statement: TokenStream) {
-        self.output.extend(statement);
-    }
-
-    fn capture(&mut self, emit: impl FnOnce(&mut Self) -> Result<()>) -> Result<TokenStream> {
-        let outer = mem::take(&mut self.output);
-        let result = emit(self);
-        let block = mem::replace(&mut self.output, outer);
-        result.map(|()| block)
-    }
-
-    fn ty(&self, node: &(impl HasType + Ranged)) -> Result<RustType> {
-        let ty = node
-            .inferred_type(&self.model)
-            .ok_or_else(|| anyhow!("{}: missing type", self.location(node.start())))?;
-        rust_type::to_rust_type(self.model.db(), &self.model.program_environment(), ty)
-            .with_context(|| self.location(node.start()))
-    }
 }

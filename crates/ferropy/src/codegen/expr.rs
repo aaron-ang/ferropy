@@ -2,19 +2,17 @@ use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    BoolOp, CmpOp, Expr, ExprAttribute, ExprCall, ExprCompare, ExprDict, ExprSubscript,
-    ExprUnaryOp, Int, Number, Operator, UnaryOp,
+    BoolOp, CmpOp, Expr, ExprAttribute, ExprUnaryOp, Int, Number, Operator, UnaryOp,
 };
 use ruff_text_size::{Ranged, TextSize};
 
 use super::{Emitter, Unsupported, imports, scope::Access, stmt};
-use crate::program::Binding;
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, F64, List, Tuple};
 use crate::{analysis, syntax};
 
 pub(super) type Typed = (TokenStream, RustType);
 
-fn number((code, ty): Typed) -> TokenStream {
+pub(super) fn number((code, ty): Typed) -> TokenStream {
     if ty == RustType::Number {
         code
     } else {
@@ -133,7 +131,7 @@ fn supports_binary(left: RustType, op: Operator, right: RustType) -> bool {
 
 // Report whether the emitter translates an equality or ordering comparison
 // between operands of these types. Unions only test equality.
-fn supports_comparison(op: CmpOp, left: RustType, right: RustType) -> bool {
+pub(super) fn supports_comparison(op: CmpOp, left: RustType, right: RustType) -> bool {
     let union = |ty| matches!(ty, RustType::Optional(_) | RustType::Value);
     let numeric = left.is_numeric() && right.is_numeric();
     if matches!(op, CmpOp::Eq | CmpOp::NotEq) {
@@ -223,7 +221,7 @@ fn operator(op: Operator) -> TokenStream {
     }
 }
 
-fn comparator(op: CmpOp) -> TokenStream {
+pub(super) fn comparator(op: CmpOp) -> TokenStream {
     match op {
         CmpOp::Eq => quote!(==),
         CmpOp::NotEq => quote!(!=),
@@ -280,7 +278,7 @@ impl Emitter<'_, '_> {
     }
 
     // Produce a tagged value for a runtime test, borrowing a tagged local.
-    fn tagged(&mut self, expr: &Expr) -> Result<TokenStream> {
+    pub(super) fn tagged(&mut self, expr: &Expr) -> Result<TokenStream> {
         if let Expr::Name(name) = expr
             && let Some((place, RustType::Value)) = self.stored(name)
         {
@@ -293,7 +291,7 @@ impl Emitter<'_, '_> {
         }
     }
 
-    fn numeric(&mut self, expr: &Expr) -> Result<TokenStream> {
+    pub(super) fn numeric(&mut self, expr: &Expr) -> Result<TokenStream> {
         self.expected(expr, RustType::Number)
     }
 
@@ -307,7 +305,7 @@ impl Emitter<'_, '_> {
         }
     }
 
-    fn string(&mut self, expr: &Expr) -> Result<TokenStream> {
+    pub(super) fn string(&mut self, expr: &Expr) -> Result<TokenStream> {
         let (value, ty) = self.borrowed(expr)?;
         if ty != RustType::String {
             bail!("{}: expected a string", self.location(expr.start()));
@@ -327,39 +325,6 @@ impl Emitter<'_, '_> {
 
     pub(super) fn boxed(&mut self, expr: &Expr) -> Result<TokenStream> {
         Ok(boxed(self.expr(expr)?))
-    }
-
-    // An index borrows an int local instead of cloning it.
-    fn index(&mut self, expr: &Expr) -> Result<TokenStream> {
-        if let Expr::Name(name) = expr {
-            let (value, ty) = self.read(name, false)?;
-            if ty == RustType::Int {
-                return Ok(quote!(&#value));
-            }
-        }
-        let value = self.expected(expr, RustType::Int)?;
-        Ok(quote!(&#value))
-    }
-
-    // Evaluate the container, then the key, as Python does.
-    pub(super) fn subscript(
-        &mut self,
-        sub: &ExprSubscript,
-    ) -> Result<(TokenStream, RustType, TokenStream)> {
-        if matches!(*sub.slice, Expr::Slice(_)) {
-            bail!("{}: slicing is unsupported", self.location(sub.start()));
-        }
-        let (container, ty) = self.borrowed(&sub.value)?;
-        let key = match ty {
-            RustType::String | List | Tuple => self.index(&sub.slice)?,
-            Dict => self.boxed(&sub.slice)?,
-            _ => bail!(
-                "{}: unsupported subscript of {}",
-                self.location(sub.start()),
-                ty
-            ),
-        };
-        Ok((container, ty, key))
     }
 
     pub(super) fn expr(&mut self, expr: &Expr) -> Result<Typed> {
@@ -502,433 +467,6 @@ impl Emitter<'_, '_> {
         } else {
             (code, ty)
         })
-    }
-
-    // Python evaluates each key before its value.
-    fn dict(&mut self, dict: &ExprDict) -> Result<TokenStream> {
-        if dict.items.is_empty() {
-            return Ok(quote!(PyDict::new()));
-        }
-        let mut pairs = Vec::new();
-        for item in &dict.items {
-            let Some(key) = &item.key else {
-                bail!(
-                    "{}: dict unpacking is unsupported",
-                    self.location(dict.start())
-                )
-            };
-            let key = self.boxed(key)?;
-            let value = self.boxed(&item.value)?;
-            pairs.push(quote!((#key, #value)));
-        }
-        Ok(quote!(PyDict::from_pairs(vec![#(#pairs),*])?))
-    }
-
-    fn elements(&mut self, elements: &[Expr]) -> Result<Vec<TokenStream>> {
-        let mut values = Vec::new();
-        for element in elements {
-            if element.is_starred_expr() {
-                bail!(
-                    "{}: unpacking is unsupported",
-                    self.location(element.start())
-                );
-            }
-            values.push(self.boxed(element)?);
-        }
-        Ok(values)
-    }
-
-    fn comparison(&mut self, cmp: &ExprCompare) -> Result<TokenStream> {
-        let ([op], [left, right]) = (cmp.ops.as_ref(), cmp.operands.as_ref()) else {
-            bail!(
-                "{}: chained comparisons are unsupported",
-                self.location(cmp.start())
-            )
-        };
-        if matches!(op, CmpOp::Is | CmpOp::IsNot) {
-            let test = self.is_none(cmp, left, right)?;
-            return Ok(if *op == CmpOp::Is {
-                test
-            } else {
-                quote!((!#test))
-            });
-        }
-        if matches!(op, CmpOp::In | CmpOp::NotIn) {
-            let test = self.membership(cmp, left, right)?;
-            return Ok(if *op == CmpOp::In {
-                test
-            } else {
-                quote!((!#test))
-            });
-        }
-        if !matches!(
-            op,
-            CmpOp::Eq | CmpOp::NotEq | CmpOp::Lt | CmpOp::LtE | CmpOp::Gt | CmpOp::GtE
-        ) {
-            bail!(
-                "{}: unsupported comparison {}",
-                self.location(cmp.start()),
-                op.as_str()
-            );
-        }
-        let ordering = !matches!(op, CmpOp::Eq | CmpOp::NotEq);
-        let union = |ty| matches!(ty, RustType::Optional(_) | RustType::Value);
-        if !ordering && (union(self.ty(left)?) || union(self.ty(right)?)) {
-            let a = self.tagged(left)?;
-            let b = self.tagged(right)?;
-            let test = quote!(#a.equals(&#b)?);
-            return Ok(if *op == CmpOp::Eq {
-                test
-            } else {
-                quote!((!#test))
-            });
-        }
-        let (a, l) = self.borrowed(left)?;
-        let (b, r) = self.borrowed(right)?;
-        if l == r && !ordering && matches!(l, List | Dict | Tuple) {
-            let test = quote!(#a.equals(&#b)?);
-            return Ok(if *op == CmpOp::Eq {
-                test
-            } else {
-                quote!((!#test))
-            });
-        }
-        if !supports_comparison(*op, l, r) {
-            // Ordering containers is planned.
-            let planned = ordering && [l, r].iter().any(|ty| matches!(ty, List | Dict | Tuple));
-            return Err(Unsupported::error(
-                cmp,
-                "unsupported-operation",
-                format!(
-                    "comparing `{}` with `{}` using `{}`",
-                    self.python_type(left),
-                    self.python_type(right),
-                    op.as_str()
-                ),
-                planned,
-            ));
-        }
-        let op = comparator(*op);
-        if l == r && !(ordering && matches!(l, List | Dict | Tuple | RustType::None)) {
-            return Ok(quote!((#a #op #b)));
-        }
-        // Mixed comparisons convert owned temporaries without moving a local.
-        let owned = |expr: &Expr, code: TokenStream, ty| {
-            if matches!(expr, Expr::Name(_)) && ty == RustType::Int {
-                quote!(#code.clone())
-            } else {
-                code
-            }
-        };
-        let a = number((owned(left, a, l), l));
-        let b = number((owned(right, b, r), r));
-        Ok(quote!((#a #op #b)))
-    }
-
-    // Identity between objects other than `None` waits for classes.
-    fn is_none(&mut self, cmp: &ExprCompare, left: &Expr, right: &Expr) -> Result<TokenStream> {
-        let ((operand, Expr::NoneLiteral(_)) | (Expr::NoneLiteral(_), operand)) = (left, right)
-        else {
-            bail!(
-                "{}: identity is only supported with None",
-                self.location(cmp.start())
-            )
-        };
-        if let Expr::Name(name) = operand
-            && let Some((place, RustType::Optional(_) | RustType::Value)) = self.stored(name)
-        {
-            return Ok(quote!(#place.is_none()));
-        }
-        let (code, ty) = self.borrowed(operand)?;
-        Ok(match ty {
-            RustType::Optional(_) | RustType::Value => quote!(#code.is_none()),
-            RustType::None => discard(&code, quote!(true)),
-            // Reading a local has no effect; a global read can raise.
-            _ if matches!(operand, Expr::Name(name) if self.stored(name).is_some()) => {
-                quote!(false)
-            }
-            _ => quote!({ #code; false }),
-        })
-    }
-
-    // Python evaluates the needle before the container.
-    fn membership(&mut self, cmp: &ExprCompare, left: &Expr, right: &Expr) -> Result<TokenStream> {
-        let haystack = self.ty(right)?;
-        if haystack == RustType::String {
-            let needle = self.string(left)?;
-            let haystack = self.string(right)?;
-            return Ok(quote!(rt::strings::contains(&#needle, &#haystack)));
-        }
-        if !matches!(haystack, List | Dict | Tuple) {
-            bail!(
-                "{}: unsupported membership test",
-                self.location(cmp.start())
-            );
-        }
-        let needle = self.boxed(left)?;
-        // Reading a local in place has no side effects, so it can follow the
-        // needle directly. Unwrapping or unboxing it can fail, so it cannot.
-        if let Expr::Name(name) = right {
-            let (haystack, _) = self.read(name, false)?;
-            if self
-                .stored(name)
-                .is_some_and(|(place, _)| place.to_string() == haystack.to_string())
-            {
-                return Ok(quote!(#haystack.contains(&#needle)?));
-            }
-        }
-        let (haystack, _) = self.expr(right)?;
-        Ok(quote!(({ let needle = #needle; #haystack.contains(&needle)? })))
-    }
-
-    fn call(&mut self, call: &ExprCall, inferred: RustType) -> Result<Typed> {
-        if !call.arguments.keywords.is_empty() {
-            bail!("{}: keyword arguments", self.location(call.start()))
-        }
-        let args = call.arguments.args.as_ref();
-        if let Expr::Attribute(attr) = call.func.as_ref() {
-            if let Some(module) = self.program.module_of(self.module, &attr.value) {
-                let binding = self.program.binding(module, &attr.attr);
-                let found = match binding {
-                    Binding::Function(source, def) => self.shared.signatures[source]
-                        .get(def.name.as_str())
-                        .cloned(),
-                    _ => None,
-                };
-                let Some(sig) = found else {
-                    let construct = match binding {
-                        Binding::Function(..) => {
-                            bail!("{}: undeclared function", self.location(call.start()))
-                        }
-                        Binding::Block(owner) => format!(
-                            "calling `{}`, which `{}` binds in a block",
-                            attr.attr, self.program.modules[owner].name
-                        ),
-                        _ => format!("calling `{}`, which is not a function", attr.attr),
-                    };
-                    return Err(Unsupported::error(
-                        call,
-                        "unsupported-operation",
-                        construct,
-                        false,
-                    ));
-                };
-                let mut guard = self.guard_module(&attr.value)?;
-                if self.program.modules[module].cyclic {
-                    let (check, _) = self.read_global(
-                        module,
-                        attr.attr.as_str(),
-                        RustType::None,
-                        Access::Attribute,
-                    );
-                    guard = Some(quote! { #guard #check; });
-                }
-                return Ok(imports::guarded(guard, self.invoke(call, sig, &attr.attr)?));
-            }
-            return self.method(attr, args, inferred);
-        }
-        let Expr::Name(name) = call.func.as_ref() else {
-            bail!("{}: expected direct call", self.location(call.start()))
-        };
-        if analysis::builtin(&self.model, &call.func, name.id.as_str()) {
-            return self.builtin(call, name.id.as_str(), args);
-        }
-        // A rejected statement bound this name, so the program is already
-        // rejected. Go on with ty's type, as reads of such names do.
-        if self.poisoned.contains(name.id.as_str()) {
-            return Ok((quote!(unreachable!()), inferred));
-        }
-        let (sig, guard) = if let Some(found) = self.imported_function(call, name)? {
-            found
-        } else {
-            let Some(sig) = self.functions.get(name.id.as_str()).cloned() else {
-                if analysis::module_level(&self.model, name)
-                    && let Binding::Function(..) = self.program.binding(self.module, &name.id)
-                {
-                    bail!("{}: undeclared function", self.location(call.start()));
-                }
-                return Err(Unsupported::error(
-                    call,
-                    "unsupported-operation",
-                    format!("calling `{}`, which this module does not define", name.id),
-                    false,
-                ));
-            };
-            // A callback during initialization can precede a later def.
-            let guard = if self.program.modules[self.module].cyclic {
-                self.guard(name)?
-            } else {
-                if self.returns.is_some() && analysis::module_level(&self.model, name) {
-                    self.check_builtin_fallback(name)?;
-                    // A caller cannot run before its own def. A forward
-                    // call is safe too if nothing between the two defs can
-                    // invoke the caller, even indirectly.
-                    if name.start() < sig.last_effect {
-                        return Err(Unsupported::error(
-                            name,
-                            "possibly-unbound",
-                            format!("calling `{}` where its `def` may not have run", name.id),
-                            false,
-                        ));
-                    }
-                }
-                None
-            };
-            (sig, guard)
-        };
-        if self.locals.contains_key(name.id.as_str()) {
-            return Err(Unsupported::error(
-                call,
-                "unsupported-operation",
-                format!("calling `{}` where a local variable shadows it", name.id),
-                false,
-            ));
-        }
-        Ok(imports::guarded(guard, self.invoke(call, sig, &name.id)?))
-    }
-
-    fn method(&mut self, attr: &ExprAttribute, args: &[Expr], inferred: RustType) -> Result<Typed> {
-        let receiver = self.ty(attr.value.as_ref())?;
-        let name = attr.attr.as_str();
-        if receiver.is_numeric() && name == "conjugate" && args.is_empty() {
-            let value = self.numeric(&attr.value)?;
-            return Ok((quote!(#value.conjugate()), RustType::Number));
-        }
-        // Methods borrow the receiver, so a local is used without cloning.
-        let (value, _) = self.borrowed(&attr.value)?;
-        let code = match (receiver, name, args) {
-            (List, "append", [item]) => {
-                let item = self.boxed(item)?;
-                return Ok((quote!(#value.append(#item)), RustType::None));
-            }
-            (List, "pop", []) => quote!(#value.pop(None)?),
-            (List, "pop", [index]) => {
-                let index = self.index(index)?;
-                quote!(#value.pop(Some(#index))?)
-            }
-            (Dict, "get", [key]) => {
-                let key = self.boxed(key)?;
-                quote!(#value.get_or(#key, Value::None)?)
-            }
-            (Dict, "get", [key, default]) => {
-                let key = self.boxed(key)?;
-                let default = self.boxed(default)?;
-                quote!(#value.get_or(#key, #default)?)
-            }
-            (RustType::String, "split", []) => {
-                return Ok((quote!(rt::strings::split(&#value, None)?), List));
-            }
-            (RustType::String, "split", [separator]) => {
-                let separator = self.string(separator)?;
-                return Ok((
-                    quote!(rt::strings::split(&#value, Some(&#separator))?),
-                    List,
-                ));
-            }
-            (Dict, "keys" | "values" | "items", []) => {
-                return Err(Unsupported::error(
-                    attr,
-                    "unsupported-operation",
-                    format!("`dict.{name}()` outside a `for` loop iterable"),
-                    false,
-                ));
-            }
-            _ => {
-                return Err(Unsupported::error(
-                    attr,
-                    "unsupported-operation",
-                    format!("method `{name}` of `{}`", self.python_type(&attr.value)),
-                    false,
-                ));
-            }
-        };
-        Ok(unbox(code, inferred))
-    }
-
-    fn builtin(&mut self, call: &ExprCall, name: &str, args: &[Expr]) -> Result<Typed> {
-        let result = match (name, args) {
-            ("len", [arg]) => {
-                let (value, ty) = self.borrowed(arg)?;
-                let code = match ty {
-                    RustType::String => quote!(rt::strings::length(&#value)),
-                    List | Dict | Tuple => quote!(#value.length()),
-                    _ => bail!("{}: unsupported len argument", self.location(arg.start())),
-                };
-                (code, RustType::Int)
-            }
-            ("isinstance", [value, classes]) => {
-                let value = self.tagged(value)?;
-                let classes = self.classes(classes)?;
-                (quote!(#value.is_instance(&[#(#classes),*])), Bool)
-            }
-            ("repr", [arg]) => {
-                let value = self.tagged(arg)?;
-                (quote!(#value.repr(PYTHON)?), RustType::String)
-            }
-            ("str", [arg]) => {
-                let value = self.tagged(arg)?;
-                (quote!(#value.to_str(PYTHON)?), RustType::String)
-            }
-            ("complex", []) => (quote!(Complex64::default()), Complex),
-            ("complex", [arg]) => {
-                let value = self.numeric(arg)?;
-                (quote!(#value.complex()?), Complex)
-            }
-            ("complex", [a, b]) => {
-                let (a, b) = (self.numeric(a)?, self.numeric(b)?);
-                (quote!(#a.pair(&#b)?), Complex)
-            }
-            ("abs", [arg]) => {
-                let value = self.numeric(arg)?;
-                (quote!(#value.absolute()?), RustType::Number)
-            }
-            ("round", [arg] | [arg, _]) => {
-                let n = self.numeric(arg)?;
-                let digits = if let Some(d) = args.get(1) {
-                    let digits = self.expected(d, RustType::Int)?;
-                    quote!(Some(#digits))
-                } else {
-                    quote!(None)
-                };
-                (quote!(#n.round(#digits)?), RustType::Number)
-            }
-            ("print", _) => {
-                return Err(Unsupported::error(
-                    call,
-                    "unsupported-operation",
-                    "`print` as a value",
-                    false,
-                ));
-            }
-            _ => {
-                return Err(Unsupported::error(
-                    call,
-                    "unsupported-operation",
-                    format!("builtin `{name}`"),
-                    true,
-                ));
-            }
-        };
-        Ok(result)
-    }
-
-    fn classes(&self, expr: &Expr) -> Result<Vec<TokenStream>> {
-        let names = match expr {
-            Expr::Tuple(tuple) => tuple.elts.iter().collect(),
-            _ => vec![expr],
-        };
-        let mut classes = Vec::new();
-        for name in names {
-            let Some(class) = analysis::builtin_class(&self.model, name) else {
-                bail!(
-                    "{}: isinstance needs builtin classes",
-                    self.location(name.start())
-                );
-            };
-            let class = format_ident!("{class}");
-            classes.push(quote!(rt::Class::#class));
-        }
-        Ok(classes)
     }
 
     // Mark a native float or complex result as a new object, as `CPython`
