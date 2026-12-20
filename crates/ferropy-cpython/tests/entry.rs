@@ -5,7 +5,7 @@
 
 mod support;
 
-use std::thread;
+use std::{env, process::Command, thread};
 
 use indoc::indoc;
 use pyo3::{
@@ -427,6 +427,17 @@ fn back_edges_let_waiting_threads_run() {
 // A pending signal raises at the next back edge, as in a Python loop.
 #[test]
 fn back_edges_raise_pending_signals() {
+    const CHILD: &str = "FERROPY_SIGNAL_TEST_CHILD";
+    if env::var_os(CHILD).is_none() {
+        // Signal handlers belong to the thread that initialized the interpreter.
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "back_edges_raise_pending_signals", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        return;
+    }
     support::python(|py| {
         let globals = PyDict::new(py);
         let handler =
