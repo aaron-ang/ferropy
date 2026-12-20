@@ -7,6 +7,8 @@
 use std::ffi::c_int;
 #[cfg(all(Py_3_12, not(Py_3_13), not(Py_GIL_DISABLED)))]
 use std::ffi::{c_char, c_long, c_void};
+#[cfg(Py_3_13)]
+use std::sync::atomic::AtomicUsize;
 
 #[cfg(all(Py_3_12, not(Py_3_13), not(Py_GIL_DISABLED)))]
 use pyo3::types::{PyTuple, PyTupleMethods as _};
@@ -130,42 +132,95 @@ struct InterpreterFrame {
     localsplus: [*mut ffi::PyObject; 1],
 }
 
-/// Whether another thread has asked the running thread, which holds the
-/// GIL, to drop it, as the eval loop checks at each backward jump: bit 0 of
-/// the thread's `eval_breaker` from 3.13, and the interpreter's
-/// `ceval.gil_drop_request` in 3.12.
-#[cfg(all(Py_3_12, not(Py_GIL_DISABLED)))]
+/// What the eval loop's breaker asks of the running thread at a backward
+/// jump, as `_Py_HandlePending` reads it.
+#[cfg(Py_3_12)]
+#[derive(Clone, Copy)]
+pub(crate) struct Breaker(usize);
+
+#[cfg(Py_3_12)]
+impl Breaker {
+    /// Whether the breaker asks for anything. When it does not, no signal,
+    /// GIL request or stop is pending, and the eval loop goes on.
+    pub(crate) fn is_set(self) -> bool {
+        self.0 != 0
+    }
+}
+
+// The request bits of `pycore_ceval.h`.
+#[cfg(all(Py_3_13, not(Py_GIL_DISABLED)))]
+const GIL_DROP_REQUEST: usize = 1 << 0;
+#[cfg(Py_3_13)]
+const EVENTS: usize = (1 << 8) - 1;
+
+/// Read the running thread's eval breaker: the request bits of the
+/// thread's `eval_breaker` from 3.13, below the instrumentation version
+/// that shares the word, and the interpreter's `ceval.eval_breaker` in
+/// 3.12.
+#[cfg(Py_3_12)]
 #[inline]
-pub(crate) fn gil_drop_requested() -> bool {
+pub(crate) fn breaker() -> Breaker {
     use std::sync::atomic::Ordering;
     #[cfg(Py_3_13)]
     {
-        use std::sync::atomic::AtomicUsize;
-        // `_PY_GIL_DROP_REQUEST_BIT` in `pycore_ceval.h`.
-        const GIL_DROP_REQUEST: usize = 1;
-        // SAFETY: the running thread holds the GIL, so its state is live,
-        // and other threads set `eval_breaker` atomically.
-        unsafe {
-            let state = ffi::PyThreadState_Get().cast::<ThreadState>();
-            let breaker = AtomicUsize::from_ptr(&raw mut (*state).eval_breaker);
-            breaker.load(Ordering::Relaxed) & GIL_DROP_REQUEST != 0
-        }
+        // SAFETY: the running thread is attached, so its state is live, and
+        // other threads set `eval_breaker` atomically.
+        let word = unsafe { thread_breaker() }.load(Ordering::Relaxed);
+        Breaker(word & EVENTS)
     }
     #[cfg(not(Py_3_13))]
     {
         use std::sync::atomic::AtomicI32;
         // SAFETY: the running thread holds the GIL, so its interpreter is
-        // live, and other threads set the request atomically.
+        // live, and other threads set the breaker atomically.
+        let set = unsafe {
+            let interpreter = ffi::PyInterpreterState_Get().cast::<Interpreter>();
+            AtomicI32::from_ptr(&raw mut (*interpreter).ceval.eval_breaker).load(Ordering::Relaxed)
+        };
+        Breaker(usize::from(set != 0))
+    }
+}
+
+/// Whether another thread has asked the running thread, which holds the
+/// GIL, to drop it: bit 0 of the breaker from 3.13, and the interpreter's
+/// `ceval.gil_drop_request` in 3.12.
+#[cfg(all(Py_3_12, not(Py_GIL_DISABLED)))]
+#[inline]
+pub(crate) fn gil_drop_requested(breaker: Breaker) -> bool {
+    #[cfg(Py_3_13)]
+    {
+        breaker.0 & GIL_DROP_REQUEST != 0
+    }
+    #[cfg(not(Py_3_13))]
+    {
+        use std::sync::atomic::{AtomicI32, Ordering};
+        let _ = breaker;
+        // SAFETY: as in `breaker`.
         unsafe {
             let interpreter = ffi::PyInterpreterState_Get().cast::<Interpreter>();
-            let request = AtomicI32::from_ptr(&raw mut (*interpreter).ceval.gil_drop_request);
-            request.load(Ordering::Relaxed) != 0
+            AtomicI32::from_ptr(&raw mut (*interpreter).ceval.gil_drop_request)
+                .load(Ordering::Relaxed)
+                != 0
         }
     }
 }
 
-/// A `PyThreadState` up to `eval_breaker`, from `cpython/pystate.h`.
-#[cfg(all(Py_3_13, not(Py_GIL_DISABLED)))]
+/// The running thread's `eval_breaker`.
+///
+/// The caller must be attached.
+#[cfg(Py_3_13)]
+unsafe fn thread_breaker() -> &'static AtomicUsize {
+    // SAFETY: the caller is attached, so its state is live for as long as
+    // it runs, and the word is only accessed atomically.
+    unsafe {
+        let state = ffi::PyThreadState_Get().cast::<ThreadState>();
+        AtomicUsize::from_ptr(&raw mut (*state).eval_breaker)
+    }
+}
+
+/// A `PyThreadState` up to `eval_breaker`, from `cpython/pystate.h`, the
+/// same on free-threaded builds.
+#[cfg(Py_3_13)]
 #[repr(C)]
 struct ThreadState {
     prev: *mut ThreadState,

@@ -10,7 +10,7 @@ use std::thread;
 use indoc::indoc;
 use pyo3::{
     Bound, PyAny, PyErr, PyResult, Python,
-    exceptions::{PyRecursionError, PyValueError, PyZeroDivisionError},
+    exceptions::{PyKeyboardInterrupt, PyRecursionError, PyValueError, PyZeroDivisionError},
     ffi,
     sync::PyOnceLock,
     types::{PyAnyMethods as _, PyBool, PyDict, PyDictMethods as _, PyTuple, PyType},
@@ -417,6 +417,29 @@ fn back_edges_let_waiting_threads_run() {
             eval::back_edge(py).unwrap();
         }
         support::run(py, &globals, "ticker.join()\nresult = None\n");
+    });
+}
+
+// A pending signal raises at the next back edge, as in a Python loop.
+#[test]
+fn back_edges_raise_pending_signals() {
+    support::python(|py| {
+        let globals = PyDict::new(py);
+        let handler =
+            "import signal\nresult = signal.signal(signal.SIGINT, signal.default_int_handler)\n";
+        let previous = support::run(py, &globals, handler);
+        eval::back_edge(py).unwrap();
+        // SAFETY: the thread is attached.
+        unsafe { ffi::PyErr_SetInterrupt() };
+        let error = eval::back_edge(py).unwrap_err();
+        assert!(error.is_instance_of::<PyKeyboardInterrupt>(py), "{error}");
+        eval::back_edge(py).unwrap();
+        globals.set_item("previous", previous).unwrap();
+        support::run(
+            py,
+            &globals,
+            "signal.signal(signal.SIGINT, previous)\nresult = None\n",
+        );
     });
 }
 
