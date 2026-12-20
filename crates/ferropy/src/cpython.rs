@@ -205,17 +205,9 @@ pub(crate) fn emit(
     }
     let modules = rust_modules(modules, globals);
     let count = functions.len();
+    let imports = runtime_imports();
     let code = quote! {
-        use ferropy_cpython::{
-            Float, Flow, Global, Int, Site, classes, dict, entry::{self, Frame}, errors, eval, iter, list, object, supers,
-        };
-        use pyo3::{
-            Bound, PyAny, PyResult, Python, ffi, intern,
-            types::{
-                PyAnyMethods as _, PyBool, PyBytes, PyDict, PyDictMethods as _, PyList,
-                PySet, PyString, PyTuple,
-            },
-        };
+        #imports
 
         fn main() -> std::process::ExitCode {
             ferropy_host::main(&FUNCTIONS)
@@ -233,6 +225,21 @@ pub(crate) fn emit(
         modules: sources,
         references,
     }))
+}
+
+fn runtime_imports() -> TokenStream {
+    quote! {
+        use ferropy_cpython::{
+            Float, Flow, Global, Int, Site, classes, dict, entry::{self, Frame}, errors, eval, iter, list, object, supers,
+        };
+        use pyo3::{
+            Bound, PyAny, PyResult, Python, ffi, intern,
+            types::{
+                PyAnyMethods as _, PyBool, PyBytes, PyDict, PyDictMethods as _, PyList,
+                PySet, PyString, PyTuple,
+            },
+        };
+    }
 }
 
 // The index in `sources` of the source of `module`, which is added the first
