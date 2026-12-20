@@ -1,0 +1,192 @@
+use std::collections::HashSet;
+
+use anyhow::Result;
+use proc_macro2::{Ident, Span, TokenStream, TokenTree};
+use quote::{format_ident, quote};
+use ruff_python_ast::Stmt;
+use ruff_text_size::{Ranged, TextRange};
+
+use super::{Crate, Emitter, Shared, Unsupported};
+use crate::analysis;
+use crate::program::Program;
+
+pub(super) struct Emitted {
+    pub(super) items: TokenStream,
+    pub(super) rejected: Vec<Unsupported>,
+    pub(super) silenced: Vec<TextRange>,
+}
+
+pub(super) fn emit_module(
+    program: &Program,
+    index: usize,
+    shared: &mut Shared,
+    base: u32,
+) -> Result<Emitted> {
+    let functions = shared.signatures[index].clone();
+    let root = index == 0 && shared.kind == Crate::Binary;
+    let library = index == 0 && !root;
+    let mut emitter = Emitter::new(program, index, shared, functions, base);
+    let suite = analysis::reachable(&emitter.model, program.modules[index].parsed.suite());
+    let cyclic = program.modules[index].cyclic;
+    if !cyclic {
+        emitter.find_early_bindings(&suite);
+    }
+    let mut items = TokenStream::new();
+    for &stmt in &suite {
+        if let Stmt::FunctionDef(def) = stmt {
+            if emitter
+                .shared
+                .undeclared
+                .contains(&(index, def.name.range()))
+            {
+                emitter.scope(|scope| scope.check_body(def))?;
+            } else {
+                items.extend(emitter.scope(|scope| scope.function(def))?);
+                if emitter.functions[def.name.as_str()].needs_wide {
+                    items.extend(emitter.scope(|scope| scope.wide_function(def))?);
+                }
+            }
+        }
+    }
+    items.extend(emitter.scope(|scope| {
+        let body = scope.capture(|scope| {
+            for &stmt in &suite {
+                if let Stmt::FunctionDef(def) = stmt {
+                    // Calling by Rust path must not expose a function before Python's def.
+                    if cyclic {
+                        scope.bind_import(def.name.as_str());
+                    }
+                } else {
+                    scope.checked(stmt)?;
+                }
+            }
+            Ok(())
+        })?;
+        let locals = scope.finish_scope(0);
+        Ok(if root {
+            quote! {
+                fn run() -> rt::Result<()> {
+                    #locals
+                    #body
+                    Ok(())
+                }
+            }
+        } else {
+            // Python runs a module's code on first import only. Code that
+            // raised reruns on the next import, in an empty namespace.
+            quote! {
+                thread_local! { pub(crate) static MODULE: rt::Module = const { rt::Module::new() }; }
+                pub(crate) fn run() -> rt::Result<()> {
+                    if !rt::Module::start(&MODULE) {
+                        return Ok(());
+                    }
+                    let result = body();
+                    if result.is_err() {
+                        rt::Module::fail(&MODULE);
+                        reset();
+                    }
+                    result
+                }
+                fn body() -> rt::Result<()> {
+                    #locals
+                    #body
+                    rt::Module::finish(&MODULE);
+                    Ok(())
+                }
+            }
+        })
+    })?);
+    if library {
+        items.extend(quote! {
+            pub(crate) fn enter() -> rt::Result<()> {
+                static OWNER: rt::Owner = rt::Owner::new();
+                OWNER.enter()?;
+                run()
+            }
+        });
+    }
+    if root {
+        items.extend(quote! {
+            fn main() {
+                if let Err(error) = run() {
+                    rt::eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            }
+        });
+    }
+    Ok(Emitted {
+        items,
+        rejected: emitter.rejected,
+        silenced: emitter.silenced,
+    })
+}
+
+// A module whose code runs on import also gets `reset`, which unbinds every
+// name.
+pub(super) fn declare_globals(shared: &Shared, index: usize) -> TokenStream {
+    let mut globals = shared
+        .globals
+        .iter()
+        .filter(|((module, _), _)| *module == index)
+        .map(|((_, name), (slot, ty))| (*slot, name, *ty))
+        .collect::<Vec<_>>();
+    globals.sort_by_key(|(slot, _, _)| *slot);
+    let ids: Vec<_> = globals
+        .iter()
+        .map(|(slot, _, _)| format_ident!("G{slot}"))
+        .collect();
+    let visibility = (index != 0).then(|| quote!(pub(crate)));
+    let statics = globals.iter().zip(&ids).map(|((_, name, ty), id)| {
+        let name = format!(" {name}");
+        quote! {
+            #[doc = #name]
+            #visibility static #id: rt::Global<#ty> = const { rt::Global::new() };
+        }
+    });
+    let statics = (!globals.is_empty()).then(|| quote!(thread_local! { #(#statics)* }));
+    let reset = (index != 0 || shared.kind == Crate::Library).then(|| {
+        quote! {
+            fn reset() {
+                #(rt::Global::clear(&#ids);)*
+            }
+        }
+    });
+    quote!(#statics #reset)
+}
+
+pub(super) fn runtime_imports(used: &HashSet<String>) -> TokenStream {
+    let items = [
+        "Complex64",
+        "Op",
+        "PyDict",
+        "PyInt",
+        "PyList",
+        "PyNumber",
+        "PyTuple",
+        "Value",
+    ]
+    .into_iter()
+    .filter(|item| used.contains(*item))
+    .map(|item| Ident::new(item, Span::call_site()));
+    quote!(use ferropy_runtime::{self as rt #(, #items)*};)
+}
+
+// String literals are single tokens, so Python text such as "Open" cannot
+// add an unused runtime import.
+pub(super) fn identifiers(code: &TokenStream) -> HashSet<String> {
+    fn collect(code: TokenStream, found: &mut HashSet<String>) {
+        for tree in code {
+            match tree {
+                TokenTree::Ident(ident) => {
+                    found.insert(ident.to_string());
+                }
+                TokenTree::Group(group) => collect(group.stream(), found),
+                TokenTree::Punct(_) | TokenTree::Literal(_) => {}
+            }
+        }
+    }
+    let mut found = HashSet::new();
+    collect(code.clone(), &mut found);
+    found
+}
