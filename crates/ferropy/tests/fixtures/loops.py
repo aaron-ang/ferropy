@@ -43,6 +43,13 @@ def edges(base: int) -> list[int]:
     return seen
 
 
+# Every use of one item is the same object, as in CPython.
+def twice(start: int) -> list[int]:
+    for i in range(start, start + 1):
+        return [i, i]
+    return []
+
+
 def last(stop: int) -> int:
     for i in range(stop):
         pass
@@ -192,6 +199,8 @@ report(lambda: count(Small(0), Small(5), Small(2)))
 report(lambda: count(True, 4, True))
 report(lambda: count(0, 3, 0))
 report(lambda: edges(2**15))
+pair = twice(1000)
+report(lambda: (pair, pair[0] is pair[1]))
 report(lambda: last(4))
 report(lambda: last(0))
 report(lambda: search(10, 7))
