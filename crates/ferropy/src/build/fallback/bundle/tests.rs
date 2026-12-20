@@ -49,6 +49,7 @@ fn archives_the_standard_library_separately() {
         modules: vec![root.join("main.py")],
         root,
         files: Vec::new(),
+        embedded: Vec::new(),
         native: None,
         units: 1,
     };

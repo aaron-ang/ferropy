@@ -8,6 +8,7 @@ pub mod codegen;
 mod cpython;
 pub mod db;
 pub mod diagnostics;
+mod exports;
 mod program;
 mod python_version;
 pub mod rust_type;

@@ -1,5 +1,5 @@
 use super::common::START_METHODS;
-use std::fs;
+use std::{fs, path::Path};
 
 use indoc::{formatdoc, indoc};
 
@@ -14,6 +14,8 @@ per_release!(free_threaded:
     includes_named_modules,
     checks_standard_library_includes,
     bundles_local_typing_extensions,
+    bundles_the_export_marker,
+    preserves_a_local_export_marker,
 );
 
 per_release!(["3.14" python_3_14]:
@@ -261,4 +263,56 @@ fn rejects_unknown_includes(python: &str) {
     insta::assert_snapshot!(rejection("nosuch"), @"error[unresolved-import]: `--include nosuch` without such a module in the program, its Python environment or the standard library is not supported");
     insta::assert_snapshot!(rejection("nosuch.module"), @"error[unresolved-import]: `--include nosuch.module` without such a module in the program, its Python environment or the standard library is not supported");
     insta::assert_snapshot!(rejection("tkinter"), @"error[unsupported-syntax]: `--include tkinter` in a program that runs in the embedded interpreter is not supported");
+}
+
+fn bundles_the_export_marker(python: &str) {
+    let dir = support::test_dir();
+    let source = indoc! {"
+        from ferropy import export as mark
+
+        @mark
+        def greet(name):
+            return 'Hello, ' + name
+
+        print(greet('Ada'))
+    "};
+    let program: &[(&str, &str)] = &[("main.py", source)];
+    let binary = build(&dir, program, python);
+    let expected = run(support::cpython(python)
+        .current_dir(&dir)
+        .env(
+            "PYTHONPATH",
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("python"),
+        )
+        .arg("main.py"));
+    assert_same(python, &run(&mut native(&binary)), &expected);
+}
+
+fn preserves_a_local_export_marker(python: &str) {
+    let dir = support::test_dir();
+    let program: &[(&str, &str)] = &[
+        (
+            "main.py",
+            indoc! {"
+                import ferropy
+
+                @ferropy.export
+                def greet(name):
+                    return 'Hello, ' + name
+
+                print(greet('Ada'))
+            "},
+        ),
+        (
+            "ferropy.py",
+            indoc! {"
+                def export(function):
+                    print('local decorator')
+                    return function
+            "},
+        ),
+    ];
+    let binary = build(&dir, program, python);
+    let expected = cpython(python, &dir, "main.py", &[]);
+    assert_same(python, &run(&mut native(&binary)), &expected);
 }

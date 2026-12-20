@@ -17,14 +17,14 @@ use ruff_python_ast::{
     Alias, Expr, Stmt, StmtFunctionDef, StmtImportFrom,
     visitor::{self, Visitor},
 };
-use ruff_text_size::{Ranged, TextRange};
+use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_module_resolver::{Module as ResolvedModule, ModuleName, SearchPath};
 use ty_python_semantic::{Db as _, HasType, SemanticModel, types::Type};
 
 use crate::db::TranspilerDb;
 use crate::diagnostics::Report;
 use crate::syntax::Unsupported;
-use crate::{analysis, third_party};
+use crate::{analysis, exports, third_party};
 
 pub(crate) struct Module<'db> {
     pub(crate) model: SemanticModel<'db>,
@@ -42,13 +42,15 @@ pub(crate) struct Module<'db> {
 /// import runs in source order.
 pub(crate) struct Program<'db> {
     pub(crate) modules: Vec<Module<'db>>,
+    pub(crate) export_stub: File,
+    pub(crate) explicit_exports: HashSet<TextSize>,
     index: HashMap<File, usize>,
     cycles: Vec<(usize, TextRange, String)>,
 }
 
 /// Where an import statement finds a module.
 pub(crate) enum Source {
-    /// `typing` or `__future__`, which have no effect a program can observe.
+    /// A type-checking or compiler marker module with no native runtime effects.
     Inert,
     /// A module the program transpiles.
     FirstParty,
@@ -88,6 +90,8 @@ impl<'db> Program<'db> {
     ) -> Self {
         let mut program = Self {
             modules: Vec::new(),
+            export_stub: db.export_file(),
+            explicit_exports: HashSet::new(),
             index: HashMap::new(),
             cycles: Vec::new(),
         };
@@ -101,6 +105,17 @@ impl<'db> Program<'db> {
             &mut graph,
         );
         graph.analyze(&mut program);
+        program.explicit_exports = program.modules[0]
+            .parsed
+            .suite()
+            .iter()
+            .filter_map(|stmt| {
+                let Stmt::FunctionDef(def) = stmt else {
+                    return None;
+                };
+                exports::marked(&program, 0, def).then(|| def.name.range().start())
+            })
+            .collect();
         program
     }
 
@@ -239,6 +254,9 @@ impl<'db> Program<'db> {
         let Some(resolved) = model.resolve_module(name, level) else {
             return Source::Unresolved;
         };
+        if resolved.file(db) == Some(self.export_stub) {
+            return Source::Inert;
+        }
         if !first_party(db, resolved) {
             return Source::External(resolved.name(db).to_string());
         }

@@ -1,15 +1,15 @@
 //! Salsa database that ty needs before it can answer type questions.
 
-use std::path;
-use std::sync::Arc;
+use std::{fs, path, sync::Arc};
 
 use anyhow::{Context, Result, anyhow};
 use ruff_db::Db as SourceDb;
 use ruff_db::diagnostic::Diagnostic;
-use ruff_db::files::{File, Files};
+use ruff_db::files::{self, File, Files};
 use ruff_db::system::{OsSystem, System, SystemPath, SystemPathBuf};
 use ruff_db::vendored::VendoredFileSystem;
 use salsa::Storage;
+use tempfile::TempDir;
 use ty_module_resolver::{Db as ModuleResolverDb, FallibleStrategy, SearchPathSettings};
 use ty_python_core::platform::PythonPlatform;
 use ty_python_core::program::ProgramSettings;
@@ -18,11 +18,14 @@ use ty_python_semantic::dependency::DependencyMetadata;
 use ty_python_semantic::lint::{LintRegistry, RuleSelection};
 use ty_python_semantic::{AnalysisSettings, PythonVersionWithSource};
 
+use crate::exports;
+
 /// Salsa database for a source root and its Python type-checking settings.
 #[salsa::db]
 #[derive(Clone)]
 pub struct TranspilerDb {
     storage: Storage<Self>,
+    marker_root: Arc<TempDir>,
     files: Files,
     system: OsSystem,
     vendored: VendoredFileSystem,
@@ -37,14 +40,25 @@ impl TranspilerDb {
     ///
     /// # Errors
     ///
-    /// Returns an error if the absolute source root cannot be resolved as UTF-8
-    /// or ty cannot configure its import search paths.
+    /// Returns an error if the absolute source root cannot be resolved as UTF-8,
+    /// the embedded marker package cannot be written or ty cannot configure
+    /// its import search paths.
     pub fn new(src_root: SystemPathBuf, python_version: PythonVersionWithSource) -> Result<Self> {
         let src_root = SystemPathBuf::from_path_buf(path::absolute(src_root)?)
             .map_err(|path| anyhow!("Source root is not valid UTF-8: {}", path.display()))?;
         let system = OsSystem::new(&src_root);
         let vendored = ty_vendored::file_system().clone();
-        let search_paths = SearchPathSettings::new(vec![src_root])
+        let marker_root = tempfile::tempdir().context("Cannot create marker stub directory")?;
+        let marker_package = marker_root.path().join("ferropy");
+        fs::create_dir(&marker_package)?;
+        fs::write(marker_package.join("__init__.py"), exports::SOURCE)?;
+        fs::write(
+            marker_package.join("__init__.pyi"),
+            include_str!("../python/ferropy/__init__.pyi"),
+        )?;
+        let marker_path = SystemPathBuf::from_path_buf(marker_root.path().to_path_buf())
+            .map_err(|_| anyhow!("Marker stub path is not UTF-8"))?;
+        let search_paths = SearchPathSettings::new(vec![src_root, marker_path])
             .to_search_paths(&system, &vendored, &FallibleStrategy)
             .context("Invalid search path settings")?;
 
@@ -57,6 +71,7 @@ impl TranspilerDb {
 
         let db = Self {
             storage: Storage::new(None),
+            marker_root: Arc::new(marker_root),
             files: Files::default(),
             system,
             vendored,
@@ -71,6 +86,17 @@ impl TranspilerDb {
             .try_register_static_roots(&db);
 
         Ok(db)
+    }
+
+    pub(crate) fn embedded_root(&self) -> SystemPathBuf {
+        SystemPathBuf::from_path_buf(self.marker_root.path().to_path_buf())
+            .expect("marker path is UTF-8")
+    }
+
+    pub(crate) fn export_file(&self) -> File {
+        let path = self.marker_root.path().join("ferropy/__init__.pyi");
+        let path = SystemPath::from_std_path(&path).expect("marker path is UTF-8");
+        files::system_path_to_file(self, path).expect("embedded marker stub exists")
     }
 
     /// Program is interned, so repeated calls with the same settings return the same value.
