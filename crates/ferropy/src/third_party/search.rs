@@ -23,13 +23,14 @@ use ty_module_resolver::{
 use super::{EMBEDDED, StandardLibrary, Target, archive, archived, disk, resolve, source, top};
 use super::{archive::Archive, native::Extension, record::Index};
 use crate::diagnostics::Report;
-use crate::program::{self, Reach};
+use crate::program;
 use crate::python_version::Environment;
 use crate::syntax;
 
 /// Find the installed modules that the program in the directory `root`,
 /// given as each of its modules with its statements, imports when it runs
-/// on Python `python`, with the modules `include` names, and report each
+/// on Python `python`, with the modules `include` names and, if `doctests`,
+/// those its doctest examples import, and report each
 /// import the archive cannot serve that runs as the program starts, such as
 /// one of a standard library package in `missing`. `target` describes the
 /// interpreter that runs the program, which only an extension module needs.
@@ -51,6 +52,7 @@ pub(crate) fn installed(
     root: &SystemPath,
     embedded_roots: &[SystemPathBuf],
     program: &[(File, &[Stmt])],
+    doctests: bool,
     python: PythonVersion,
     missing: &[&str],
     include: &[ModuleName],
@@ -121,7 +123,7 @@ pub(crate) fn installed(
         rejected: Vec::new(),
         unknown: Vec::new(),
     };
-    search.run(program, include)?;
+    search.run(program, doctests.then_some(python), include)?;
     let first = search.reached.iter().map(|(_, _, origin)| *origin).min();
     if let Some(origin) = first
         && let Some(environment) = &environment
@@ -225,15 +227,22 @@ struct Import {
 }
 
 impl Search<'_> {
-    // Follow the imports of the program's modules and the modules `include`
-    // names, which resolve as imports in the entry file do.
-    fn run(&mut self, program: &[(File, &[Stmt])], include: &[ModuleName]) -> Result<()> {
+    // Follow the imports of the program's modules, of their doctest examples
+    // on the release `doctests` gives if the program runs them, and of the
+    // modules `include` names, which resolve as imports in the entry file do.
+    fn run(
+        &mut self,
+        program: &[(File, &[Stmt])],
+        doctests: Option<PythonVersion>,
+        include: &[ModuleName],
+    ) -> Result<()> {
         for &(file, body) in program {
-            for stmt in program::import_statements(body, Reach::Runtime) {
-                for (name, range) in self.candidates(file, stmt) {
+            // A doctest example is reported at its docstring.
+            for (stmt, docstring) in program::imports_with_doctests(body, doctests) {
+                for (name, range) in self.candidates(file, &stmt) {
                     if self.queues(&name, false) {
                         self.origins.push(Origin {
-                            site: Some((file, range)),
+                            site: Some((file, docstring.unwrap_or(range))),
                             name: name.to_string(),
                         });
                         self.queue.push_back(Import {

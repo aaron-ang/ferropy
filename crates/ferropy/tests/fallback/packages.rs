@@ -40,7 +40,8 @@ const PACKAGE: &[(&str, &str)] = &[(
 )];
 
 // An import of a standard library package the archive leaves out, by the
-// program or an installed module, fails the build instead of the program.
+// program, a doctest example of a program that imports `doctest` or an
+// installed module, fails the build instead of the program.
 fn rejects_packages_left_out(python: &str) {
     let dir = support::test_dir();
     fs::write(dir.join("gui.py"), "import tkinter\n").unwrap();
@@ -72,16 +73,39 @@ fn rejects_packages_left_out(python: &str) {
         "{error}"
     );
 
-    let (site, build) = rejected(&dir, "installed", python, python, "import gui");
-    fs::write(site.join("gui.py"), "import tkinter\n").unwrap();
+    let (_, build) = rejected(
+        &dir,
+        "doctest",
+        python,
+        python,
+        "import doctest\n\ndef g():\n    \">>> import tkinter\"",
+    );
     let error = build();
     assert!(
         error.contains(
-            "importing `gui`, which imports `tkinter`, in a program that runs in the embedded \
-             interpreter is not supported"
+            "importing `tkinter` in a program that runs in the embedded interpreter is not supported"
         ),
         "{error}"
     );
+
+    for (name, program) in [
+        ("installed", "import gui"),
+        (
+            "installed-doctest",
+            "import doctest\n\ndef g():\n    \">>> import gui\"",
+        ),
+    ] {
+        let (site, build) = rejected(&dir, name, python, python, program);
+        fs::write(site.join("gui.py"), "import tkinter\n").unwrap();
+        let error = build();
+        assert!(
+            error.contains(
+                "importing `gui`, which imports `tkinter`, in a program that runs in the \
+                 embedded interpreter is not supported"
+            ),
+            "{error}"
+        );
+    }
 }
 
 // A program runs the installed distributions it imports, and only those, as

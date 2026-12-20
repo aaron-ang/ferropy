@@ -12,6 +12,8 @@ per_release!(free_threaded:
     keeps_the_working_directory_off_a_safe_path,
     imports_an_entry_by_any_name,
     includes_named_modules,
+    bundles_doctest_imports,
+    ignores_doctests_the_program_never_runs,
     checks_standard_library_includes,
     bundles_local_typing_extensions,
     bundles_the_export_marker,
@@ -142,6 +144,80 @@ fn includes_named_modules(python: &str) {
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .arg(program[0].0));
     assert_same(python, &native, &expected);
+}
+
+// The examples in docstrings import modules when `doctest` runs them: an
+// installed module and a module of the program's own, with its package and
+// the module it imports, and a package's module that an example of the
+// package imports relatively, none of which anything else imports.
+fn bundles_doctest_imports(python: &str) {
+    let dir = support::test_dir();
+    venv(&dir, python);
+    let program: &[(&str, &str)] = &[
+        (
+            "examples.py",
+            indoc! {r#"
+                import doctest
+
+
+                def untyped(x):
+                    """
+                    >>> import unused
+                    never imported
+                    >>> if True:
+                    ...     from plugins import first
+                    plugins
+                    helper
+                    """
+                    return x
+
+
+                print(untyped(doctest.testmod()))
+                import plugins
+                print(doctest.testmod(plugins))
+            "#},
+        ),
+        (
+            "plugins/__init__.py",
+            indoc! {r#"
+                """
+                >>> from .second import NAME
+                second
+                """
+                print('plugins')
+            "#},
+        ),
+        ("plugins/first.py", "import helper\n"),
+        ("plugins/second.py", "print('second')\nNAME = 1\n"),
+        ("helper.py", "print('helper')\n"),
+    ];
+    let native = run(&mut native(&build(&dir, program, python)));
+    // The fixture stays free of bytecode.
+    let expected = run(support::cpython(python)
+        .current_dir(&dir)
+        .env("PYTHONPATH", support::fixture("packages/site"))
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .arg(program[0].0));
+    assert_same(python, &native, &expected);
+}
+
+// A program that never imports `doctest` never runs its examples, so their
+// imports neither join the build nor fail it.
+fn ignores_doctests_the_program_never_runs(python: &str) {
+    let dir = support::test_dir();
+    let program = indoc! {r#"
+        def untyped(x):
+            """
+            >>> import tkinter
+            """
+            return x
+
+
+        print(untyped(1))
+    "#};
+    let binary = build(&dir, [("app.py", program)], python);
+    let expected = cpython(python, &dir, "app.py", &[]);
+    assert_same(python, &run(&mut native(&binary)), &expected);
 }
 
 // Check the actual interpreter's standard library, including a source

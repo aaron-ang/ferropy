@@ -160,6 +160,21 @@ fn finds_imports_in_module_test_dictionaries() {
 }
 
 #[test]
+fn finds_imports_of_doctest_that_run() {
+    let runs = |code| runs(ruff_python_parser::parse_module(code).unwrap().suite());
+    assert!(runs("def main():\n    import doctest\n"));
+    assert!(runs("from doctest import testmod\n"));
+    assert!(runs("import os, doctest.x\n"));
+    assert!(!runs("import doctests\n"));
+    assert!(!runs("from .doctest import testmod\n"));
+    assert!(!runs(indoc! {"
+        from typing import TYPE_CHECKING
+        if TYPE_CHECKING:
+            import doctest
+    "}));
+}
+
+#[test]
 fn skips_examples_that_do_not_parse() {
     let code = indoc! {r#"
         def f():

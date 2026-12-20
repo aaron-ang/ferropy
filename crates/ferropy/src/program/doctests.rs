@@ -9,6 +9,21 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange};
 
+/// Whether `body` imports `doctest` where it runs, which a program needs to
+/// run its doctest examples.
+pub(crate) fn runs(body: &[Stmt]) -> bool {
+    let doctest = |name: &str| name.split('.').next() == Some("doctest");
+    super::import_statements(body, super::Reach::Runtime)
+        .into_iter()
+        .any(|stmt| match stmt {
+            Stmt::Import(import) => import.names.iter().any(|alias| doctest(&alias.name)),
+            Stmt::ImportFrom(import) => {
+                import.level == 0 && import.module.as_deref().is_some_and(doctest)
+            }
+            _ => false,
+        })
+}
+
 /// Return the import statements of the doctest examples in the docstrings
 /// that `doctest` finds from `body` on Python `version`: the module's, those
 /// of the functions and classes in its namespace and, recursively, in theirs,

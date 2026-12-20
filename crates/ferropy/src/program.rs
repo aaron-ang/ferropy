@@ -5,6 +5,7 @@ mod cycles;
 pub(crate) mod doctests;
 
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     mem, slice,
 };
@@ -15,7 +16,7 @@ use ruff_db::{
     system::{SystemPath, SystemPathBuf},
 };
 use ruff_python_ast::{
-    Alias, Expr, Stmt, StmtFunctionDef, StmtImportFrom,
+    Alias, Expr, PythonVersion, Stmt, StmtFunctionDef, StmtImportFrom,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
@@ -387,6 +388,28 @@ pub(crate) fn import_statements(body: &[Stmt], reach: Reach) -> Vec<&Stmt> {
     walk_imports(body, reach)
         .into_iter()
         .map(|(stmt, _)| stmt)
+        .collect()
+}
+
+/// Return the import statements in `body` that [`Reach::Runtime`] reaches,
+/// then those of the doctest examples in its docstrings if the program runs
+/// them, on the release `doctests` gives, each with the range of its
+/// docstring.
+pub(crate) fn imports_with_doctests(
+    body: &[Stmt],
+    doctests: Option<PythonVersion>,
+) -> Vec<(Cow<'_, Stmt>, Option<TextRange>)> {
+    let doctests = match doctests {
+        Some(version) => doctests::imports(body, version),
+        None => Vec::new(),
+    };
+    let doctests = doctests
+        .into_iter()
+        .map(|(stmt, range)| (Cow::Owned(stmt), Some(range)));
+    import_statements(body, Reach::Runtime)
+        .into_iter()
+        .map(|stmt| (Cow::Borrowed(stmt), None))
+        .chain(doctests)
         .collect()
 }
 
