@@ -18,10 +18,10 @@ use ruff_python_ast::{Stmt, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextRange};
 
 use super::{Signature, functions};
-use crate::analysis;
 use crate::db::TranspilerDb;
 use crate::program::Program;
 use crate::rust_type::RustType;
+use crate::{analysis, exports};
 
 /// The library's root items. The strict gate rejects the functions Rust
 /// cannot name.
@@ -38,7 +38,7 @@ pub(super) fn root(
             continue;
         };
         let name = def.name.as_str();
-        if !exported(name) || analysis::unreachable(&module.model, stmt.range()) {
+        if !exports::selected(program, def) || analysis::unreachable(&module.model, stmt.range()) {
             continue;
         }
         let (Some(signature), Some(id)) = (signatures.get(name), rust_name(name)) else {
@@ -63,11 +63,6 @@ pub(super) fn root(
             m0::enter()
         }
     }
-}
-
-/// Whether the root exports a function of the entry module.
-pub(super) fn exported(name: &str) -> bool {
-    !name.starts_with('_')
 }
 
 fn header(def: &StmtFunctionDef) -> Range<usize> {

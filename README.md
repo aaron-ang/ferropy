@@ -277,6 +277,38 @@ top-level function as a Rust function. Add the crate as
 a path dependency, and if your project is a Cargo workspace, list `.ferropy` in
 its `workspace.exclude`.
 
+Install the Python identity decorator with `python -m pip install ./crates/ferropy/python`.
+The decorator returns the original callable without compiling it. For
+`greetings.py`:
+
+```python
+import ferropy
+
+
+def prefix() -> str:
+    return "Hello, "
+
+
+@ferropy.export
+def greet(name: str) -> str:
+    return prefix() + name
+```
+
+Build with `ferropy build --lib greetings.py` and add the generated crate:
+
+```toml
+[dependencies]
+greetings = { path = ".ferropy/greetings.lib" }
+```
+
+Rust callers can use `greetings::greet("Ada".into())?`; `prefix` stays internal.
+
+When any top-level function is marked, only marked functions get public Rust
+wrappers. A marker can export a leading-underscore name. Without markers, the
+existing convention exports every top-level function whose name does not start
+with an underscore. Import aliases are supported. Other decorators remain
+subject to the strict gate.
+
 </details>
 
 <details>

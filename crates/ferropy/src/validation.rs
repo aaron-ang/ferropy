@@ -20,6 +20,7 @@ use crate::{
     analysis,
     codegen::Crate,
     diagnostics::Report,
+    exports,
     program::{self, Module, Program, Source},
     rust_type::{self, RustType, UnsupportedType},
     syntax::{self, Unsupported},
@@ -39,13 +40,18 @@ pub(crate) fn validate(program: &Program, kind: Crate) -> Result<(), Report> {
     report.check()
 }
 
-// Rust has no spelling for these function names. A failed import leaves the
-// partial module alive for its cycle, while a library resets its state.
+// Rust cannot spell some Python names, and `__import__` is the initializer.
+// A failed import leaves the partial module alive for its cycle, while a
+// library resets its state.
 fn check_library(program: &Program, report: &mut Report) {
     let entry = &program.modules[0];
     for stmt in entry.parsed.suite() {
         if let Stmt::FunctionDef(def) = stmt
-            && matches!(def.name.as_str(), "self" | "super" | "crate" | "Self")
+            && exports::selected(program, def)
+            && matches!(
+                def.name.as_str(),
+                "_" | "self" | "super" | "crate" | "Self" | "__import__"
+            )
             && !analysis::unreachable(&entry.model, stmt.range())
         {
             let construct = format!("a library function named `{}`", def.name);
@@ -428,6 +434,7 @@ impl<'a> Validator<'a, '_> {
         };
         if let Type::ModuleLiteral(literal) = ty
             && program::stub(db, literal.module(db))
+            && literal.module(db).file(db) != Some(self.program.export_stub)
         {
             let name = literal.module(db).name(db);
             let construct = format!("importing `{name}` from a stub file");
@@ -451,9 +458,9 @@ impl<'a> Validator<'a, '_> {
         );
     }
 
-    // The emitter binds no value for a name that `typing` or `__future__`
-    // imports, other than `TYPE_CHECKING`, so only a type, a function or a
-    // name the strict gate rejects by its type can be imported from them.
+    // An inert import binds no native value other than `TYPE_CHECKING`, so
+    // only a type, a function or a name the strict gate rejects by its type
+    // can be imported.
     fn check_inert(&mut self, import: &StmtImportFrom, alias: &Alias) {
         if program::imports_type_checking(import, alias) {
             return;
@@ -487,7 +494,12 @@ impl<'a> Validator<'a, '_> {
     }
 
     fn function(&mut self, stmt: &'a Stmt, def: &'a StmtFunctionDef, top_level: bool) {
-        if let Some(unsupported) = syntax::statement(stmt) {
+        let unsupported = if exports::marked(self.program, self.module, def) {
+            syntax::method(def)
+        } else {
+            syntax::statement(stmt)
+        };
+        if let Some(unsupported) = unsupported {
             self.unsupported(def.name.range(), &unsupported);
         }
         if !top_level {
@@ -811,6 +823,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
         if let Expr::Attribute(attr) = expr
             && let Some(Type::ModuleLiteral(literal)) = attr.value.inferred_type(self.model)
             && program::stubbed(self.model, literal.module(self.model.db()))
+            && !exports::module(self.program, self.model, &attr.value)
         {
             return;
         }
@@ -818,7 +831,8 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
         // the module's own code assigns it, which keeps ty's narrowing of
         // module state sound.
         if let Expr::Attribute(attr) = expr
-            && self.program.module_of(self.module, &attr.value).is_some()
+            && (self.program.module_of(self.module, &attr.value).is_some()
+                || exports::module(self.program, self.model, &attr.value))
         {
             if attr.ctx.is_load() {
                 self.check_type(expr);

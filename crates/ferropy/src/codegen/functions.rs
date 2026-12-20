@@ -13,9 +13,9 @@ use ty_python_semantic::{HasType, types::Type};
 use super::{
     Crate, Emitter, Signature,
     expr::{self, Typed},
-    library,
 };
 use crate::analysis::{self, flow};
+use crate::exports;
 use crate::rust_type::RustType;
 use crate::syntax;
 
@@ -35,10 +35,10 @@ pub(super) fn boundary(ty: RustType) -> RustType {
 // gives. A def runs its decorators and defaults, and before Python 3.14 its
 // annotations and those of annotated assignments, while a subscript target
 // can call a function even with a literal value.
-fn call_free(stmt: &Stmt) -> bool {
+fn call_free(stmt: &Stmt, marker: bool) -> bool {
     match stmt {
         Stmt::FunctionDef(def) => {
-            def.decorator_list.is_empty()
+            (def.decorator_list.is_empty() || marker)
                 && def
                     .parameters
                     .iter_non_variadic_params()
@@ -118,7 +118,8 @@ impl Emitter<'_, '_> {
     pub(super) fn declare_all(&mut self, suite: &[&Stmt]) -> Result<()> {
         let mut last_effect = TextSize::default();
         for stmt in suite {
-            if !call_free(stmt) {
+            let marker = matches!(stmt, Stmt::FunctionDef(def) if exports::marked(self.program, self.module, def));
+            if !call_free(stmt, marker) {
                 last_effect = stmt.end();
             }
             if let Stmt::FunctionDef(def) = stmt
@@ -136,7 +137,7 @@ impl Emitter<'_, '_> {
     fn declare(&mut self, def: &StmtFunctionDef, last_effect: TextSize) -> Result<()> {
         let args = &def.parameters;
         if def.is_async
-            || !def.decorator_list.is_empty()
+            || (!def.decorator_list.is_empty() && !exports::marked(self.program, self.module, def))
             || def.type_params.is_some()
             || args.vararg.is_some()
             || args.kwarg.is_some()
@@ -192,7 +193,7 @@ impl Emitter<'_, '_> {
             returns: self.ty(annotation)?,
             needs_wide: self.shared.kind == Crate::Library
                 && self.module == 0
-                && library::exported(def.name.as_str()),
+                && exports::selected(self.program, def),
         };
         self.functions.insert(def.name.to_string(), signature);
         Ok(())

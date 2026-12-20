@@ -1,0 +1,90 @@
+use ruff_db::system::SystemPathBuf;
+use ruff_python_ast::{Expr, Stmt, StmtFunctionDef};
+use ruff_text_size::Ranged;
+use ty_python_semantic::{HasType, SemanticModel, types::Type};
+
+use crate::db::TranspilerDb;
+use crate::program::{self, Program, Reach};
+
+pub(crate) const SOURCE: &str = include_str!("../python/ferropy/__init__.py");
+
+#[derive(Default)]
+pub(crate) struct Embedded {
+    pub(crate) roots: Vec<SystemPathBuf>,
+    pub(crate) files: Vec<(&'static str, &'static str)>,
+}
+
+pub(crate) fn embedded(db: &TranspilerDb, programs: &[Program]) -> Embedded {
+    if programs.iter().any(imported) {
+        Embedded {
+            roots: vec![db.embedded_root()],
+            files: vec![("ferropy/__init__.py", SOURCE)],
+        }
+    } else {
+        Embedded::default()
+    }
+}
+
+fn marker(program: &Program, model: &SemanticModel, expr: &Expr) -> bool {
+    let db = model.db();
+    expr.inferred_type(model)
+        .and_then(|ty| ty.definition(db, &model.program_environment()))
+        .and_then(|definition| definition.definition())
+        .is_some_and(|definition| {
+            definition.file(db) == program.export_stub
+                && definition.name(db).as_deref() == Some("export")
+        })
+}
+
+pub(crate) fn module(program: &Program, model: &SemanticModel, expr: &Expr) -> bool {
+    matches!(
+        expr.inferred_type(model),
+        Some(Type::ModuleLiteral(literal))
+            if literal.module(model.db()).file(model.db()) == Some(program.export_stub)
+    )
+}
+
+pub(crate) fn marked(program: &Program, module: usize, def: &StmtFunctionDef) -> bool {
+    def.decorator_list.len() == 1
+        && marker(
+            program,
+            &program.modules[module].model,
+            &def.decorator_list[0].expression,
+        )
+}
+
+pub(crate) fn selected(program: &Program, def: &StmtFunctionDef) -> bool {
+    if program.explicit_exports.is_empty() {
+        !def.name.starts_with('_')
+    } else {
+        program.explicit_exports.contains(&def.name.range().start())
+    }
+}
+
+fn imported(program: &Program) -> bool {
+    program.modules.iter().any(|module| {
+        program::import_statements(module.parsed.suite(), Reach::Runtime)
+            .into_iter()
+            .any(|stmt| {
+                let resolves = |name: Option<&str>, level| {
+                    module
+                        .model
+                        .resolve_module(name, level)
+                        .is_some_and(|resolved| {
+                            resolved.file(module.model.db()) == Some(program.export_stub)
+                        })
+                };
+                match stmt {
+                    Stmt::Import(import) => import
+                        .names
+                        .iter()
+                        .any(|alias| resolves(Some(&alias.name), 0)),
+                    Stmt::ImportFrom(import) => resolves(import.module.as_deref(), import.level),
+                    _ => false,
+                }
+            })
+    })
+}
+
+#[cfg(test)]
+mod tests;
