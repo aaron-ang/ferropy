@@ -4,14 +4,17 @@ Ferropy translates supported Python into Rust and builds the generated Cargo
 package. Its goal is to preserve CPython's observable behavior while moving
 supported operations into native code.
 
-Compilation pipeline:
+Compilation pipeline and `ferropy build` targets:
 
 ```mermaid
 flowchart LR
     source["Python source"] --> analysis["Ruff and ty"]
     analysis --> rust["Ferropy<br/>Generated Rust"]
     rust --> build["Cargo and rustc"]
-    build --> output["Executable<br/>or library"]
+    build -->|"default"| executable["Executable<br/>Run directly"]
+    build -->|"--lib"| library["Rust crate<br/>Call from Rust"]
+    build -->|"--python"| python["Python extension<br/>Import from CPython"]
+    build -->|"--c-abi"| c["C ABI shared library<br/>and C header"]
 ```
 
 ## Analysis and generated Rust
