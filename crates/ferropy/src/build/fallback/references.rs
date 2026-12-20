@@ -23,7 +23,7 @@ use anyhow::{Context as _, Result, bail};
 use serde_json::{Value, json};
 
 use crate::{
-    cpython::{Candidate, Module, Reference, Site, Span},
+    cpython::{Candidate, ConstantUse, Module, Reference, Site, Span},
     python_version::Release,
 };
 
@@ -65,19 +65,41 @@ def encloses(instruction, span):
     p = positions(instruction)
     return None not in p and p[:2] <= span[:2] and p[2:] >= span[2:]
 
+def constant_index(instructions, span, usage):
+    if usage is None:
+        return None
+    exact = [i for i in instructions if positions(i) == span]
+    constants = {'LOAD_CONST', 'RETURN_CONST'}
+    if usage[0] == 'text':
+        found = {
+            i.arg for i in instructions if i.opname in constants
+            and type(i.argval) is str and i.argval == usage[1] and encloses(i, span)
+        }
+        return found.pop() if len(found) == 1 else None
+    if usage[0] == 'value':
+        values = [i for i in exact if i.opname not in {'RETURN_VALUE', 'NOP', 'RESUME', 'EXTENDED_ARG'}]
+        return values[-1].arg if values and values[-1].opname in constants else None
+    kind = frozenset if usage[0] == 'set' else tuple
+    found = [
+        i for i in exact if i.opname in constants and type(i.argval) is kind
+        and (usage[0] != 'keys' or len(i.argval) == usage[1])
+    ]
+    return found[0].arg if len(found) == 1 else None
+
 def place(code, sites):
     instructions = list(dis.get_instructions(code))
     placed = []
-    for candidates, fallback in sites:
+    for candidates, fallback, usage in sites:
         found = next(filter(None, (find(instructions, c) for c in candidates)), None)
         if found is None:
             enclosing = [i for i in instructions if encloses(i, fallback)]
             if enclosing:
                 found = max(enclosing, key=lambda i: (positions(i)[:2], [-x for x in positions(i)[2:]]))
+        constant = constant_index(instructions, fallback, usage)
         if found is None:
-            placed.append([-1, fallback[0]])
+            placed.append([-1, fallback[0], constant])
         else:
-            placed.append([found.offset, found.positions.lineno])
+            placed.append([found.offset, found.positions.lineno, constant])
     return placed
 
 def codes(code):
@@ -86,9 +108,9 @@ def codes(code):
             yield const
             yield from codes(const)
 
-sources, requested = json.loads(sys.stdin.buffer.read())
+sources, requested, optimize = json.loads(sys.stdin.buffer.read())
 modules = [
-    compile(source.encode(), path, 'exec', dont_inherit=True, optimize=0)
+    compile(source.encode(), path, 'exec', dont_inherit=True, optimize=optimize)
     for path, source in sources
 ]
 references = []
@@ -105,15 +127,18 @@ release = [*sys.version_info[:2], sysconfig.get_config_var('Py_GIL_DISABLED') ==
 print(json.dumps([release, references]))
 ";
 
-type Report = ((u8, u8, bool), Vec<Option<(Vec<u8>, Vec<(i32, i32)>)>>);
+type Report = (
+    (u8, u8, bool),
+    Vec<Option<(Vec<u8>, Vec<(i32, i32, Option<usize>)>)>>,
+);
 
 /// What the build compiles for the references of a mixed program.
-pub(super) struct Compiled {
+pub(in crate::build) struct Compiled {
     /// The code of each reference, as `marshal.dumps` writes it.
-    pub(super) codes: Vec<Vec<u8>>,
+    pub(in crate::build) codes: Vec<Vec<u8>>,
     /// Each reference's sites, as the Rust expression of an array of
     /// `ferropy_cpython::Site`.
-    pub(super) sites: Vec<String>,
+    pub(in crate::build) sites: Vec<String>,
 }
 
 /// The code of each of `references` to `modules`, as `marshal.dumps`
@@ -131,6 +156,16 @@ pub(super) fn compile(
     modules: &[Module],
     references: &[Reference],
 ) -> Result<Compiled> {
+    compile_optimized(executable, release, modules, references, 0)
+}
+
+pub(in crate::build) fn compile_optimized(
+    executable: &Path,
+    release: Release,
+    modules: &[Module],
+    references: &[Reference],
+    optimize: u8,
+) -> Result<Compiled> {
     let sources: Vec<_> = modules
         .iter()
         .map(|module| (module.path.as_str(), &module.source))
@@ -142,7 +177,7 @@ pub(super) fn compile(
             (reference.module, &reference.qualname, reference.line, sites)
         })
         .collect();
-    let request = (sources, requested);
+    let request = (sources, requested, optimize);
     let mut child = Command::new(executable)
         .args(["-I", "-S", "-W", "ignore", "-c", SCRIPT])
         .stdin(Stdio::piped())
@@ -205,18 +240,28 @@ fn site(site: &Site) -> Value {
             Candidate::BackEdge { first, last } => json!(["back", first, last]),
         })
         .collect();
-    json!([candidates, span_value(site.fallback)])
+    let constant = site.constant.as_ref().map(|usage| match usage {
+        ConstantUse::Value => json!(["value"]),
+        ConstantUse::List => json!(["list"]),
+        ConstantUse::Set => json!(["set"]),
+        ConstantUse::DictKeys(count) => json!(["keys", count]),
+        ConstantUse::Text(text) => json!(["text", text]),
+    });
+    json!([candidates, span_value(site.fallback), constant])
 }
 
 fn span_value(span: Span) -> Value {
     json!([span.line, span.column, span.end_line, span.end_column])
 }
 
-fn array(places: &[(i32, i32)]) -> String {
+fn array(places: &[(i32, i32, Option<usize>)]) -> String {
     let mut array = String::from("[");
-    for (lasti, line) in places {
-        write!(array, "Site {{ lasti: {lasti}, line: {line} }}, ")
-            .expect("a `String` takes any write");
+    for (lasti, line, constant) in places {
+        write!(
+            array,
+            "Site {{ lasti: {lasti}, line: {line}, constant: {constant:?} }}, "
+        )
+        .expect("a `String` takes any write");
     }
     array.push(']');
     array

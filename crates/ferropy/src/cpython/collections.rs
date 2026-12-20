@@ -5,7 +5,7 @@ use ruff_python_ast::{Expr, ExprCall, ExprDict, ExprSubscript};
 use ruff_text_size::{Ranged as _, TextRange};
 
 use super::function::Emitter;
-use super::sites;
+use super::sites::{self, ConstantUse};
 use super::values::{Repr, Shape, Value};
 use crate::analysis;
 
@@ -168,12 +168,21 @@ impl Emitter<'_, '_> {
     }
 
     pub(super) fn dict(&mut self, dict: &ExprDict) -> Result<Value> {
+        let constant = self.constant_site(dict.range, ConstantUse::DictKeys(dict.items.len()));
+        let constant = constant.index();
+        let saved_keys = self.fresh("keys");
         let mut entries = Vec::new();
-        for item in &dict.items {
+        for (index, item) in dict.items.iter().enumerate() {
             let Some(key) = &item.key else {
                 return Err(Self::block(item.value.range(), "a `**` entry"));
             };
-            let key = self.expr(key)?.into_object();
+            let original = self.expr(key)?.into_object();
+            let key = quote!({
+                match &#saved_keys {
+                    Some(keys) => keys.get_item(#index)?,
+                    None => #original,
+                }
+            });
             let value = self.expr(&item.value)?.into_object();
             entries.push((key, value));
         }
@@ -191,6 +200,7 @@ impl Emitter<'_, '_> {
             .map(|(key, value)| site.on(&quote!(d.set_item(#key, #value))));
         // `BUILD_MAP` evaluates every entry before it inserts any.
         Ok(Value::object(quote!({
+            let #saved_keys = frame.constant(#constant)?;
             #(let #key_names = #keys; let #value_names = #values;)*
             let d = PyDict::new(py);
             #(#inserts;)*

@@ -13,6 +13,26 @@ pub use crate::number::{
     inplace_pow, inplace_rem, inplace_rshift, inplace_sub, inplace_true_div, inplace_xor, pow,
 };
 
+/// A fresh list containing the objects in a compiled constant tuple.
+///
+/// # Errors
+///
+/// Returns the error that `PySequence_List` raises.
+pub fn copy_list<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    // SAFETY: the pointer is a live reference and the GIL is held.
+    unsafe { Bound::from_owned_ptr_or_err(value.py(), ffi::PySequence_List(value.as_ptr())) }
+}
+
+/// A fresh set containing the objects in a compiled constant frozenset.
+///
+/// # Errors
+///
+/// Returns the error that `PySet_New` raises.
+pub fn copy_set<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    // SAFETY: the pointer is a live reference and the GIL is held.
+    unsafe { Bound::from_owned_ptr_or_err(value.py(), ffi::PySet_New(value.as_ptr())) }
+}
+
 /// `x @ y`.
 ///
 /// # Errors

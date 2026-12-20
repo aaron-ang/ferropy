@@ -28,6 +28,7 @@ pub struct Frame<'py> {
     pub(crate) arguments: Vec<Bound<'py, PyAny>>,
     sites: &'static [Site],
     pub(crate) object: OnceCell<Bound<'py, PyAny>>,
+    constants: OnceCell<Bound<'py, PyTuple>>,
 }
 
 impl<'py> Frame<'py> {
@@ -43,6 +44,27 @@ impl<'py> Frame<'py> {
     #[inline]
     pub fn at<T>(&self, result: PyResult<T>, site: usize) -> PyResult<T> {
         result.map_err(|err| self.place(err, site))
+    }
+
+    /// The object the function's code loads at `site`, when it loads a constant.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the code's constants cannot be read.
+    pub fn constant(&self, site: usize) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let Some(index) = self.sites[site].constant else {
+            return Ok(None);
+        };
+        let constants = if let Some(constants) = self.constants.get() {
+            constants
+        } else {
+            let constants = self
+                .code
+                .getattr(pyo3::intern!(self.code.py(), "co_consts"))?
+                .cast_into::<PyTuple>()?;
+            self.constants.get_or_init(|| constants)
+        };
+        constants.get_item(index).map(Some)
     }
 
     /// The value of the free variable `name`, which the function's closure
@@ -189,6 +211,7 @@ pub unsafe fn call(
                 arguments,
                 sites,
                 object: OnceCell::new(),
+                constants: OnceCell::new(),
             }
         };
         // SAFETY: the GIL is held; the message is NUL-terminated.

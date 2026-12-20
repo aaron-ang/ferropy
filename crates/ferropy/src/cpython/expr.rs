@@ -7,7 +7,7 @@ use ruff_text_size::{Ranged as _, TextRange};
 
 use super::function::{Emitter, local_ident};
 use super::global_ident;
-use super::sites::{self, Check};
+use super::sites::{self, Check, ConstantUse};
 use super::values::{Repr, Shape, Value};
 
 /// Builtins that read or change the calling frame, which a native body
@@ -56,7 +56,7 @@ impl Emitter<'_, '_> {
     }
 
     pub(super) fn expr(&mut self, expr: &Expr) -> Result<Value> {
-        Ok(match expr {
+        let value = match expr {
             Expr::NoneLiteral(_) => Value::object(quote!(py.None().into_bound(py))),
             Expr::BooleanLiteral(literal) => {
                 let value = literal.value;
@@ -67,7 +67,7 @@ impl Emitter<'_, '_> {
             Expr::StringLiteral(literal) => {
                 let text = literal.value.to_str();
                 self.check_text(expr.range(), text)?;
-                Value::object(quote!(intern!(py, #text).clone().into_any()))
+                Value::object(quote!(PyString::new(py, #text).into_any()))
             }
             Expr::BytesLiteral(literal) => {
                 let bytes: Vec<u8> = literal.value.bytes().collect();
@@ -149,7 +149,47 @@ impl Emitter<'_, '_> {
             Expr::Set(set) => self.display(set.range, &set.elts, &quote!(PySet))?,
             Expr::Dict(dict) => self.dict(dict)?,
             _ => return Err(Self::block(expr.range(), "this expression")),
-        })
+        };
+        Ok(self.constant(expr, value))
+    }
+
+    fn constant(&mut self, expr: &Expr, value: Value) -> Value {
+        if value.repr == Repr::Bool {
+            return value;
+        }
+        let usage = match expr {
+            Expr::List(_) => ConstantUse::List,
+            Expr::Set(_) => ConstantUse::Set,
+            Expr::NumberLiteral(_)
+            | Expr::StringLiteral(_)
+            | Expr::BytesLiteral(_)
+            | Expr::UnaryOp(_)
+            | Expr::BinOp(_)
+            | Expr::Subscript(_)
+            | Expr::Tuple(_)
+            | Expr::FString(_) => ConstantUse::Value,
+            _ => return value,
+        };
+        let site = self.constant_site(expr.range(), usage.clone());
+        let index = site.index();
+        let cached = match usage {
+            ConstantUse::List => site.on(&quote!(object::copy_list(&value))),
+            ConstantUse::Set => site.on(&quote!(object::copy_set(&value))),
+            ConstantUse::Value => Value::object(quote!(value)).into_repr(value.repr),
+            ConstantUse::DictKeys(_) | ConstantUse::Text(_) => {
+                unreachable!("helper constants are handled by their construction")
+            }
+        };
+        let code = value.code;
+        Value::new(
+            quote!({
+                match frame.constant(#index)? {
+                    Some(value) => #cached,
+                    None => #code,
+                }
+            }),
+            value.repr,
+        )
     }
 
     // A binary operation evaluates both operands before it runs.
