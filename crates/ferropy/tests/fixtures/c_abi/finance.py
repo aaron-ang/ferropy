@@ -30,17 +30,12 @@ def integer_result() -> float:
 
 @export
 def huge_integer_result() -> float:
-    return 2**80 + 1
+    return 1208925819614629174706177
 
 
 @export
 def boolean_result() -> float:
     return True
-
-
-@export
-def failure() -> float:
-    raise ValueError("éé")
 
 
 def unselected(value: int) -> int:

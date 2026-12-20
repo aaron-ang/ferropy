@@ -72,6 +72,8 @@ ferropy run app.py -- ARGS       # build, then run with arguments
 ferropy check app.py             # report diagnostics and write the package, without compiling
 ferropy build --lib util.py      # build a Rust library crate from a module
 ferropy build --python util.py   # build an importable CPython extension
+
+ferropy build --c-abi finance.py # build a native shared library and C header
 ferropy build --strict app.py    # fail if the program needs CPython
 ferropy clean                    # remove unused unpacked programs and standard libraries
 ```
@@ -344,6 +346,43 @@ attribute changes the public binding without rebinding another function's
 private global. Classes, first-party module imports and free-threaded CPython
 are currently rejected. Other unsupported functions and signatures produce
 strict-gate diagnostics. Wheel distribution is not included.
+
+
+</details>
+
+<details>
+<summary>Can C or C++ call the generated code without Python?</summary>
+
+`ferropy build --c-abi finance.py` builds a native shared library and `finance.h`
+in the current directory. Use `-o existing-directory` to choose their destination.
+The library keeps its original platform filename so native linkers can locate it.
+The C ABI uses the same export selection as `--lib`, requires native compilation,
+and never includes CPython or an interpreter fallback.
+
+The initial interface accepts builtin `float` and `bool` annotations on all
+parameters and returns. They map to C `double` and `bool`; defaults still require
+an argument from C. Names must use portable ASCII identifiers. Integer, string,
+container, optional and ownership interfaces are not supported yet.
+
+For `calculate_tax(amount: float) -> float` in `finance.py`, the header declares
+`ferropy_finance_calculate_tax(double amount, double *result,
+Ferropy_finance_Error *error)`. Status zero writes `result`. Other statuses leave
+it untouched: 1 reports a Python exception, 2 a caught Rust panic, 3 an invalid
+null output or error buffer, and 4 a return kind incompatible with the declared
+ABI. Python permits a float-annotated function to return an integer or boolean;
+Ferropy reports status 4 instead of coercing or narrowing that value. Function
+side effects may already have happened when a call fails.
+
+The optional error structure accepts a caller-owned UTF-8 buffer and its byte
+capacity. Its `required` output gives the full message size including the final
+NUL; shorter buffers receive a complete UTF-8 prefix and a NUL when capacity is
+nonzero. The header documents pointer validity and disjointness requirements.
+No runtime-owned value or allocation crosses the interface.
+
+The first calling thread owns the module's state. Calls from another thread
+return status 1, even after the owner exits. Keep the library loaded while
+threads that called it remain alive. A future ownership interface can broaden
+this restriction without exposing the current runtime representation.
 
 </details>
 

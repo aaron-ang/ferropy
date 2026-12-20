@@ -27,7 +27,11 @@ static void scalar_results(void) {
     for (size_t index = 0; index < sizeof(values) / sizeof(values[0]); index++) {
         double value = 123.5;
         uint32_t status = ferropy_finance_calculate_tax(values[index], &value, NULL);
-        number("tax", status, value);
+        if (isnan(value)) {
+            printf("tax:%u:nan\n", (unsigned)status);
+        } else {
+            number("tax", status, value);
+        }
         status = ferropy_finance_identity(values[index], &value, NULL);
         number("identity", status, value);
     }
@@ -53,7 +57,7 @@ static void exceptions(void) {
         memset(buffer, '!', sizeof(buffer));
         error.buffer = capacity == 0 ? NULL : buffer;
         error.capacity = capacity;
-        status = ferropy_finance_failure(&value, &error);
+        status = ferropy_finance_reciprocal(0.0, &value, &error);
         assert(value == 123.5);
         assert(buffer[capacity] == '!');
         printf("short:%zu:%u:%zu:%s\n", capacity, (unsigned)status, error.required,

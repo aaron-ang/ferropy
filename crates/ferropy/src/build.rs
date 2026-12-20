@@ -24,6 +24,7 @@
 //! their crate, in the build directory, links the host and is compiled
 //! instead.
 
+mod c_abi;
 mod cargo;
 mod embedded;
 mod fallback;
@@ -102,13 +103,15 @@ pub enum Target {
     RustLibrary,
     /// An extension imported by the target `CPython` interpreter.
     PythonExtension,
+    /// A standalone native C ABI shared library with a generated C header.
+    CAbi,
 }
 
 impl Target {
     fn crate_kind(self) -> Crate {
         match self {
             Self::Binary => Crate::Binary,
-            Self::RustLibrary | Self::PythonExtension => Crate::Library,
+            Self::RustLibrary | Self::PythonExtension | Self::CAbi => Crate::Library,
         }
     }
 }
@@ -168,6 +171,7 @@ impl Program {
             Target::Binary => parent.join(".ferropy").join(&name),
             Target::RustLibrary => parent.join(".ferropy").join(format!("{name}.lib")),
             Target::PythonExtension => parent.join(".ferropy").join(format!("{name}.python")),
+            Target::CAbi => parent.join(".ferropy").join(format!("{name}.c-abi")),
         };
         Ok(Self {
             input: input.to_path_buf(),
@@ -203,6 +207,9 @@ impl Program {
 /// the errors of [`codegen::emit_rust`]. Returns an error if the package or
 /// the runtime crate cannot be written.
 pub fn emit(program: &Program, options: &Options) -> Result<()> {
+    if program.target == Target::CAbi {
+        return c_abi::emit(program, options);
+    }
     if program.target == Target::PythonExtension {
         return python::emit(program, options);
     }
@@ -254,6 +261,9 @@ fn package(program: &Program, options: &Options) -> Result<(PathBuf, File)> {
 /// Returns an error if `cargo` cannot be run, the build fails, or the
 /// binary cannot be copied to `output`.
 pub fn build(program: &Program, output: Option<&Path>, options: &Options) -> Result<PathBuf> {
+    if program.target == Target::CAbi {
+        return c_abi::build(program, output, options);
+    }
     if program.target == Target::PythonExtension {
         return python::build(program, output, options);
     }

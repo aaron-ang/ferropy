@@ -89,6 +89,9 @@ struct BuildArgs {
     /// Build an extension imported by the target `CPython` interpreter
     #[arg(long, conflicts_with_all = ["lib", "include", "backend"])]
     python: bool,
+    /// Build a standalone C ABI shared library and C header from float/bool exports
+    #[arg(long, conflicts_with_all = ["lib", "python", "include", "backend"])]
+    c_abi: bool,
     #[command(flatten)]
     execution: Execution,
 }
@@ -126,6 +129,9 @@ struct CheckArgs {
     /// Write the Cargo package for an importable `CPython` extension
     #[arg(long, conflicts_with_all = ["lib", "dump_types"])]
     python: bool,
+    /// Write a strict native C ABI package and header without compiling
+    #[arg(long, conflicts_with_all = ["lib", "python", "dump_types"])]
+    c_abi: bool,
 }
 
 #[derive(Args)]
@@ -142,11 +148,13 @@ struct RunArgs {
     args: Vec<OsString>,
 }
 
-fn target(lib: bool, python: bool) -> Target {
+fn target(lib: bool, python: bool, c_abi: bool) -> Target {
     if lib {
         Target::RustLibrary
     } else if python {
         Target::PythonExtension
+    } else if c_abi {
+        Target::CAbi
     } else {
         Target::Binary
     }
@@ -200,7 +208,10 @@ fn main() -> Result<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         }
         Mode::Check(args) => {
-            let program = Program::resolve(&args.input.path()?, target(args.lib, args.python))?;
+            let program = Program::resolve(
+                &args.input.path()?,
+                target(args.lib, args.python, args.c_abi),
+            )?;
             let options = args.input.options(false);
             if args.dump_types {
                 dump_types(
@@ -230,6 +241,15 @@ fn main() -> Result<ExitCode> {
                 println!("{}", extension.display());
                 None
             })
+        }
+        Mode::Build(args) if args.c_abi => {
+            let program = Program::resolve(&args.input.path()?, Target::CAbi)?;
+            build::build(
+                &program,
+                args.output.as_deref(),
+                &args.input.options(args.debug),
+            )
+            .map(|_| None)
         }
         Mode::Build(args) => {
             let program = Program::resolve(&args.input.path()?, Target::Binary)?;

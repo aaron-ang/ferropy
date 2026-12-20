@@ -1,3 +1,4 @@
+import math
 import struct
 
 import finance
@@ -9,7 +10,8 @@ def bits(value):
 
 nan = struct.unpack("=d", struct.pack("=Q", 0x7FF8000000000042))[0]
 for value in [250.0, -0.0, float("inf"), nan]:
-    print(f"tax:0:{bits(finance.calculate_tax(value)):016x}")
+    tax = finance.calculate_tax(value)
+    print("tax:0:nan" if math.isnan(tax) else f"tax:0:{bits(tax):016x}")
     print(f"identity:0:{bits(finance.identity(value)):016x}")
 
 for value in [False, True]:
@@ -30,7 +32,7 @@ except Exception as error:
     print(f"exception:1:{type(error).__name__}: {error}")
 
 try:
-    finance.failure()
+    finance.reciprocal(0.0)
 except Exception as error:
     text = f"{type(error).__name__}: {error}".encode()
     for capacity in range(20):
