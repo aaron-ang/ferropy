@@ -3,6 +3,7 @@
 // Each binary uses only some of the helpers.
 #![allow(dead_code)]
 
+mod c;
 mod cli;
 mod cpython;
 mod dirs;
@@ -14,6 +15,7 @@ mod release;
 // warn about its re-export.
 #[allow(unused_imports)]
 pub use self::{
+    c::compile_c_client,
     cli::{errors, ferropy, generated_rust, lock, rejection},
     cpython::cpython,
     dirs::{cache, target, tempdir, test_dir},
