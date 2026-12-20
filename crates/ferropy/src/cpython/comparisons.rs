@@ -1,0 +1,178 @@
+use anyhow::Result;
+use proc_macro2::TokenStream;
+use quote::{format_ident, quote};
+use ruff_python_ast::{CmpOp, ExprCompare};
+
+use super::function::Emitter;
+use super::sites::{self, Check};
+use super::values::{Repr, Shape, Value};
+
+impl Emitter<'_, '_> {
+    // A comparison as a condition, where its parts allow a Rust `bool`.
+    pub(super) fn compare_condition(
+        &mut self,
+        compare: &ExprCompare,
+    ) -> Result<Option<TokenStream>> {
+        if compare.ops.len() != 1 {
+            return Ok(None);
+        }
+        let [left, right] = compare.operands.as_ref() else {
+            return Ok(None);
+        };
+        let shapes = (self.shape(left)?, self.shape(right)?);
+        let (left, right) = (self.expr(left)?, self.expr(right)?);
+        // Bind both operands in source order first, since the test of
+        // `a in b` names `b` before `a`.
+        let (a, b) = (self.fresh("c"), self.fresh("c"));
+        let (left_code, right_code) = (left.code, right.code);
+        // From 3.13 the comparison tests its result's truth itself.
+        let site = self.site(compare.range, sites::COMPARE);
+        let truth = Self::pair(
+            Value::new(quote!(#a), left.repr),
+            Value::new(quote!(#b), right.repr),
+            shapes,
+            compare.ops[0],
+            true,
+            compare,
+            site,
+        )?
+        .truth(site);
+        Ok(Some(
+            quote!({ let #a = #left_code; let #b = #right_code; #truth }),
+        ))
+    }
+
+    pub(super) fn compare(&mut self, compare: &ExprCompare) -> Result<Value> {
+        let mut operands = Vec::new();
+        for operand in &compare.operands {
+            operands.push((operand, self.expr(operand)?));
+        }
+        let shapes = operands
+            .iter()
+            .map(|(expr, _)| self.shape(*expr))
+            .collect::<Result<Vec<_>>>()?;
+        let names: Vec<_> = (0..operands.len()).map(|_| self.fresh("c")).collect();
+        let mut results = Vec::new();
+        for (index, op) in compare.ops.iter().enumerate() {
+            let (a, b) = (&names[index], &names[index + 1]);
+            let left = Value::new(quote!(#a.clone()), operands[index].1.repr);
+            let right = Value::new(quote!(#b.clone()), operands[index + 1].1.repr);
+            let shapes = (shapes[index], shapes[index + 1]);
+            // `is` and `is not` run as `IS_OP`, which cannot fail.
+            let nth = compare.ops[..index]
+                .iter()
+                .filter(|op| !matches!(op, CmpOp::Is | CmpOp::IsNot))
+                .count();
+            let site = self.site_nth(compare.range, sites::COMPARE, nth);
+            results.push(Self::pair(left, right, shapes, *op, false, compare, site)?);
+        }
+        // Each comparison but the last tests its result's truth, at the
+        // chain's positions.
+        let tests: Vec<_> = (0..compare.ops.len() - 1)
+            .map(|nth| self.truth_site(compare.range, nth))
+            .collect();
+        // A chain evaluates each operand once, and stops at the first false
+        // comparison, whose result it returns.
+        let all_bool = results.iter().all(|result| result.repr == Repr::Bool);
+        let repr = if all_bool { Repr::Bool } else { Repr::Obj };
+        let mut results = results.into_iter().rev();
+        let last = results.next().expect("a comparison compares");
+        let mut code = last.into_repr(repr);
+        let count = results.len();
+        let operand_codes: Vec<_> = operands.into_iter().map(|(_, value)| value.code).collect();
+        for (index, result) in results.enumerate() {
+            let position = count - index;
+            let next = &names[position + 1];
+            let next_code = &operand_codes[position + 1];
+            let result = result.into_repr(repr);
+            code = if all_bool {
+                quote!({ let r = #result; if !r { r } else { let #next = #next_code; #code } })
+            } else {
+                let truth = tests[position - 1].on(&quote!(r.is_truthy()));
+                quote!({ let r = #result; if !#truth { r } else { let #next = #next_code; #code } })
+            };
+        }
+        let (first, second) = (&names[0], &names[1]);
+        let (first_code, second_code) = (&operand_codes[0], &operand_codes[1]);
+        Ok(Value::new(
+            quote!({ let #first = #first_code; let #second = #second_code; #code }),
+            repr,
+        ))
+    }
+
+    // One comparison of evaluated operands. As a condition, a comparison
+    // without a native arm takes its result's truth; as a value it keeps
+    // the result.
+    pub(super) fn pair(
+        left: Value,
+        right: Value,
+        shapes: (Shape, Shape),
+        op: CmpOp,
+        condition: bool,
+        compare: &ExprCompare,
+        site: Check,
+    ) -> Result<Value> {
+        let method = match op {
+            CmpOp::Lt => "lt",
+            CmpOp::LtE => "le",
+            CmpOp::Gt => "gt",
+            CmpOp::GtE => "ge",
+            CmpOp::Eq => "eq",
+            CmpOp::NotEq => "ne",
+            CmpOp::In | CmpOp::NotIn => {
+                let (a, b) = (left.into_object(), right.into_object());
+                let not = (op == CmpOp::NotIn).then(|| quote!(!));
+                let contains = site.on(&quote!((#b).contains(&#a)));
+                return Ok(Value::new(quote!(#not #contains), Repr::Bool));
+            }
+            CmpOp::Is | CmpOp::IsNot => {
+                // A native number has no identity of its own.
+                if [&left, &right]
+                    .iter()
+                    .any(|value| matches!(value.repr, Repr::Int | Repr::Float))
+                {
+                    return Err(Self::block(compare.range, "an identity test of a number"));
+                }
+                let (a, b) = (left.into_object(), right.into_object());
+                let not = (op == CmpOp::IsNot).then(|| quote!(!));
+                return Ok(Value::new(quote!(#not (#a).is(&#b)), Repr::Bool));
+            }
+        };
+        let method = format_ident!("{method}");
+        let fast = match shapes {
+            (Shape::Int, Shape::Int) => Some(Repr::Int),
+            (Shape::Float, Shape::Float) => Some(Repr::Float),
+            _ => None,
+        };
+        if let Some(repr) = fast {
+            let (a, b) = (left.into_repr(repr), right.into_repr(repr));
+            if condition {
+                return Ok(Value::new(
+                    site.on(&quote!((#a).#method(py, &#b))),
+                    Repr::Bool,
+                ));
+            }
+            // A subclass's rich comparison may return any object.
+            let method = format_ident!("{method}_value");
+            return Ok(Value::object(site.on(&quote!((#a).#method(py, &#b)))));
+        }
+        let (a, b) = (left.into_object(), right.into_object());
+        if condition {
+            return Ok(Value::new(site.on(&quote!((#a).#method(&#b))), Repr::Bool));
+        }
+        let op = format_ident!(
+            "{}",
+            match op {
+                CmpOp::Lt => "Lt",
+                CmpOp::LtE => "Le",
+                CmpOp::Gt => "Gt",
+                CmpOp::GtE => "Ge",
+                CmpOp::Eq => "Eq",
+                _ => "Ne",
+            }
+        );
+        Ok(Value::object(site.on(&quote!(
+            (#a).rich_compare(&#b, pyo3::basic::CompareOp::#op)
+        ))))
+    }
+}
