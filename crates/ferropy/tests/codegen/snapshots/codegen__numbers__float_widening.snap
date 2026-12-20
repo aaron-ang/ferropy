@@ -1,0 +1,34 @@
+---
+source: crates/ferropy/tests/codegen/numbers.rs
+expression: translation
+---
+```python
+def half(x: float) -> float:
+    return x / 2
+print(half(5))
+print(3 / 2)
+```
+
+```output
+2.5
+1.5
+```
+
+```rust
+use ferropy_runtime::{self as rt, Op, PyInt, PyNumber};
+const PYTHON: rt::Python = rt::Python::V3_12;
+fn f0(v0: PyNumber) -> rt::Result<PyNumber> {
+    return Ok(v0.clone().binary(Op::Div, PyNumber::from(PyInt::from(2i64)), PYTHON)?);
+}
+fn run() -> rt::Result<()> {
+    rt::println!("{}", f0(PyNumber::from(PyInt::from(5i64)))?.to_str()?);
+    rt::println!("{}", PyNumber::from(PyInt::from(3i64).true_div(PyInt::from(2i64))?));
+    Ok(())
+}
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

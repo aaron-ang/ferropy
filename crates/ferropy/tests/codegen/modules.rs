@@ -1,0 +1,510 @@
+use indoc::indoc;
+
+use crate::differential::{self, assert_translation};
+use crate::support::Program;
+
+#[test]
+fn module_global() {
+    assert_translation!(indoc! {"
+        LIMIT: int | None = None
+        ITEMS: list[int] = []
+
+
+        def limit() -> int:
+            if LIMIT is None:
+                return -1
+            return LIMIT
+
+
+        def add(n: int) -> None:
+            ITEMS.append(n)
+
+
+        print(limit())
+        LIMIT = 5
+        add(limit())
+        add(2)
+        print(ITEMS)
+    "});
+}
+
+#[test]
+fn rejects_call_before_definition() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def f() -> int:
+            return g()
+
+
+        print(f())
+
+
+        def g() -> int:
+            return 99
+    "}), @"input.py:2:12: error[possibly-unbound] calling `g` where its `def` may not have run is not supported");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        items = [0]
+
+
+        def index() -> int:
+            return later()
+
+
+        items[index()] = 1
+
+
+        def later() -> int:
+            return 0
+    "}), @"input.py:5:12: error[possibly-unbound] calling `later` where its `def` may not have run is not supported");
+    // ty rejects a call at the top level before the def.
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        print(g())
+
+
+        def g() -> int:
+            return 99
+    "}), @"
+    input.py:1:7: error[unresolved-reference] Name `g` used when not defined
+    input.py:1:7: error[dynamic-type] `g()` has type Unknown
+    ");
+    // An effect between `h` and `g` can run `f` and so `h` before `g`
+    // exists, though no effect separates `f` from `h`.
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def f() -> int:
+            return h()
+
+
+        def h() -> int:
+            return g()
+
+
+        print(f())
+
+
+        def g() -> int:
+            return 1
+    "}), @"input.py:6:12: error[possibly-unbound] calling `g` where its `def` may not have run is not supported");
+    // A def runs its decorators and defaults, which can call `f` before `g`
+    // exists.
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def f() -> int:
+            return g()
+
+
+        def deco(fn):
+            print(f())
+            return fn
+
+
+        @deco
+        def h() -> None:
+            pass
+
+
+        def g() -> int:
+            return 1
+    "}), @"
+    input.py:2:12: error[possibly-unbound] calling `g` where its `def` may not have run is not supported
+    input.py:5:5: error[missing-annotation] unannotated return for `deco`
+    input.py:5:10: error[missing-annotation] unannotated parameter `fn`
+    input.py:11:5: error[unsupported-syntax] decorator is not supported yet
+    ");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def f() -> int:
+            return g()
+
+
+        def h(x: int = f()) -> None:
+            pass
+
+
+        def g() -> int:
+            return 1
+    "}), @"
+    input.py:2:12: error[possibly-unbound] calling `g` where its `def` may not have run is not supported
+    input.py:5:16: error[unsupported-syntax] default other than a literal constant is not supported yet
+    ");
+    // Before Python 3.14, a def and an annotated assignment evaluate their
+    // annotations.
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import Annotated
+
+
+        def f() -> int:
+            return g()
+
+
+        def h(x: Annotated[int, f()]) -> int:
+            return x
+
+
+        def g() -> int:
+            return 99
+    "}), @"input.py:5:12: error[possibly-unbound] calling `g` where its `def` may not have run is not supported");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import Annotated
+
+
+        def f() -> int:
+            return g()
+
+
+        X: Annotated[int, f()] = 1
+
+
+        def g() -> int:
+            return 99
+    "}), @"input.py:5:12: error[possibly-unbound] calling `g` where its `def` may not have run is not supported");
+}
+
+#[test]
+fn forward_call_across_a_constant() {
+    assert_translation!(indoc! {"
+        def main() -> None:
+            print(helper())
+
+
+        LIMIT = 3
+        SCALE: float = -1.5
+
+
+        def helper() -> int:
+            return LIMIT
+
+
+        main()
+        print(SCALE)
+    "});
+}
+
+#[test]
+fn forward_call_across_a_display() {
+    assert_translation!(indoc! {"
+        def main() -> None:
+            print(helper())
+
+
+        TABLE = [1, 2, (3, 4)]
+        NAMES = {'a': [-2, None], 'b': ('x', 1.5)}
+
+
+        def helper() -> int:
+            return 7
+
+
+        main()
+        print(TABLE, NAMES['a'])
+    "});
+}
+
+#[test]
+fn call_after_definition() {
+    assert_translation!(indoc! {"
+        print('starting')
+
+
+        def f() -> int:
+            return g()
+
+
+        def g() -> int:
+            return 99
+
+
+        print(f())
+
+
+        def countdown(n: int) -> int:
+            if n:
+                return countdown(n - 1)
+            return f()
+
+
+        print(countdown(2))
+    "});
+}
+
+#[test]
+fn global_reads_before_assignment_raise() {
+    differential::compare_error(
+        indoc! {"
+            def later() -> int:
+                return LATER
+
+
+            print(1)
+            print(later())
+            LATER = 2
+        "},
+        "NameError",
+    );
+    // Reading a global can raise, so it runs in Python's order.
+    differential::compare_error(
+        indoc! {"
+            def unset() -> bool:
+                return LATER is None
+
+
+            def side() -> int:
+                print('side')
+                return 1
+
+
+            def show() -> None:
+                print(LATER, side())
+
+
+            print(1)
+            print(unset())
+            LATER = 2
+        "},
+        "NameError",
+    );
+    differential::compare_error(
+        indoc! {"
+            def side() -> int:
+                print('side')
+                return 1
+
+
+            def show() -> None:
+                print(LATER, side())
+
+
+            show()
+            LATER = 2
+        "},
+        "NameError",
+    );
+}
+
+// Python looks a global up in the module and then in `builtins`. A
+// function reads a global that shares a builtin's name when the module binds
+// it before any code that could call the function.
+#[test]
+fn early_globals_shadow_builtins() {
+    assert_translation!([
+        (
+            "input.py",
+            indoc! {"
+                from helper import abs
+
+                len = 5
+                id: int = 7
+
+
+                def sum(x: int) -> int:
+                    return x + 1
+
+
+                def f() -> int:
+                    return len + id + sum(1) + abs(-3)
+
+
+                print(f())
+            "},
+        ),
+        (
+            "helper.py",
+            indoc! {"
+                def abs(x: int) -> int:
+                    return 99
+            "},
+        ),
+    ]);
+}
+
+// A function that runs while the module has not bound such a global reads
+// the builtin, which the native program cannot.
+#[test]
+fn rejects_builtin_shadows_that_functions_can_read_unbound() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def no() -> bool:
+            return False
+
+
+        if no():
+            len = 5
+
+
+        def f() -> int:
+            return len
+
+
+        print(f())
+    "}), @"input.py:10:12: error[possibly-unbound] reading `len`, which shadows a builtin, in a function that can run before the module binds it is not supported");
+    insta::assert_snapshot!(differential::rejected([
+        (
+            "input.py",
+            indoc! {"
+                def no() -> bool:
+                    return False
+
+
+                if no():
+                    from helper import abs
+
+
+                def f() -> int:
+                    return abs(-3)
+
+
+                print(f())
+            "},
+        ),
+        (
+            "helper.py",
+            indoc! {"
+                def abs(x: int) -> int:
+                    return 99
+            "},
+        ),
+    ]), @"input.py:10:12: error[possibly-unbound] reading `abs`, which shadows a builtin, in a function that can run before the module binds it is not supported");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def f() -> int:
+            return len + abs(-3)
+
+
+        print(f())
+        len = 5
+
+
+        def abs(x: int) -> int:
+            return 99
+    "}), @"input.py:2:12: error[possibly-unbound] reading `len`, which shadows a builtin, in a function that can run before the module binds it is not supported");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        len = 5
+
+
+        def f() -> int:
+            return len
+
+
+        del len
+        print(f())
+    "}), @"input.py:8:1: error[unsupported-syntax] `del` statement is not supported yet");
+}
+
+#[test]
+fn final_constant() {
+    assert_translation!([
+        (
+            "input.py",
+            indoc! {"
+                from typing import Final
+
+                import limits
+                from limits import TAG
+
+                STEP: Final = 3
+                LOW: Final[int] = -9223372036854775808
+                RATE: Final = 2.5
+                HUGE: Final = 1e400
+                ON: Final = True
+                NAME: Final[str] = 'é'
+                WIDE: Final[float] = 1
+                BIG: Final = 99999999999999999999
+                EITHER: Final[int | str] = 5
+                LOOSE: Final[object] = 's'
+
+
+                def either() -> bool:
+                    return isinstance(EITHER, int) and EITHER == 5
+
+
+                def total(n: int) -> int:
+                    t = 0
+                    for i in range(n):
+                        t += STEP
+                    return t
+
+
+                def scaled() -> float:
+                    k: Final = 2
+                    return RATE * k
+
+
+                LATE: Final = 7
+                print(total(4), LOW, RATE, HUGE, ON, NAME, WIDE, BIG, LATE)
+                print(scaled(), WIDE / 2, NAME + TAG, limits.LIMIT, limits.label())
+                DERIVED: Final = STEP * 2
+                AFTER: Final = 'after'
+                print(DERIVED, AFTER)
+                print(either(), isinstance(EITHER, str), LOOSE, isinstance(limits.CHOICE, str))
+            "},
+        ),
+        (
+            "limits.py",
+            indoc! {"
+                from typing import Final
+
+                LIMIT: Final = 10
+                TAG: Final = '!'
+                CHOICE: Final[int | str] = 'c'
+
+
+                def label() -> str:
+                    return TAG + TAG
+            "},
+        ),
+    ]);
+}
+
+#[test]
+fn final_names_bound_after_their_readers_stay_module_state() {
+    // A `Final` name bound after code that reads it stays module state.
+    differential::compare_error(
+        indoc! {"
+            from typing import Final
+
+
+            def later() -> int:
+                return LATER
+
+
+            print(later())
+            LATER: Final = 2
+        "},
+        "NameError",
+    );
+}
+
+// The entry imports `left` and `right`, which both import `config`, so
+// `config` runs once, first.
+#[test]
+fn diamond() {
+    assert_translation!(Program::fixture("diamond", "input.py"));
+}
+
+#[test]
+fn package() {
+    assert_translation!(Program::fixture("package", "input.py"));
+}
+
+// A `bool` that reaches an `int` parameter from another module, by an
+// alias or through the module, keeps its kind.
+#[test]
+fn imported_bool_arguments() {
+    assert_translation!([
+        (
+            "input.py",
+            indoc! {"
+                import shapes
+                from shapes import show as display
+                from shapes import twice
+
+                print(display(True), shapes.twice(False), twice(4))
+            "},
+        ),
+        (
+            "shapes.py",
+            indoc! {r#"
+                def show(x: int) -> str:
+                    return f"{x!r} {x + 1}"
+
+
+                def twice(n: int) -> str:
+                    return f"{n!r} {n * 2}"
+            "#},
+        ),
+    ]);
+}

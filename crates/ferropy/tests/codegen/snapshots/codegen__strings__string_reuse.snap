@@ -1,0 +1,33 @@
+---
+source: crates/ferropy/tests/codegen/strings.rs
+expression: translation
+---
+```python
+def echo(s: str) -> str:
+    return s
+s = 'café'
+print(echo(s) + s)
+```
+
+```output
+cafécafé
+```
+
+```rust
+use ferropy_runtime::{self as rt};
+fn f0(v0: String) -> rt::Result<String> {
+    return Ok(v0.clone());
+}
+fn run() -> rt::Result<()> {
+    let v0: String;
+    v0 = String::from("café");
+    rt::println!("{}", (f0(v0.clone())? + &v0.clone()));
+    Ok(())
+}
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

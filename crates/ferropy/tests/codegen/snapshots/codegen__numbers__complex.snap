@@ -1,0 +1,122 @@
+---
+source: crates/ferropy/tests/codegen/numbers.rs
+expression: translation
+---
+```python
+z = complex(3, 4)
+print(z.real)
+print(z.imag)
+print(z.conjugate())
+print(abs(z))
+print((1 + 2j) * (3 - 4j))
+print((1 + 2j) / (3 - 4j))
+print(2j == complex(0, 2))
+print(-0j)
+print(complex(-0.0, -0.0))
+print(complex(1e300, 1e-6))
+print(complex(1e999, 1e999 - 1e999))
+```
+
+```output
+3.0
+4.0
+(3-4j)
+5.0
+(11+2j)
+(-0.2+0.4j)
+True
+(-0-0j)
+(-0-0j)
+(1e+300+1e-06j)
+(inf+nanj)
+```
+
+```rust
+use ferropy_runtime::{self as rt, Complex64, Op, PyInt, PyNumber};
+const PYTHON: rt::Python = rt::Python::V3_12;
+fn run() -> rt::Result<()> {
+    let v0: Complex64;
+    v0 = PyNumber::from(PyInt::from(3i64)).pair(&PyNumber::from(PyInt::from(4i64)))?;
+    rt::println!("{}", PyNumber::from(v0).real().to_str()?);
+    rt::println!("{}", PyNumber::from(v0).imag().to_str()?);
+    rt::println!("{}", PyNumber::from(v0).conjugate().to_str()?);
+    rt::println!("{}", PyNumber::from(v0).absolute()?.to_str()?);
+    rt::println!(
+        "{}",
+        rt::constant(
+                PyNumber::from(PyInt::from(1i64))
+                    .binary(
+                        Op::Add,
+                        PyNumber::from(Complex64::new(0.0f64, 2.0f64)),
+                        PYTHON,
+                    )?
+                    .binary(
+                        Op::Mul,
+                        PyNumber::from(PyInt::from(3i64))
+                            .binary(
+                                Op::Sub,
+                                PyNumber::from(Complex64::new(0.0f64, 4.0f64)),
+                                PYTHON,
+                            )?,
+                        PYTHON,
+                    )?,
+                87,
+            )
+            .to_str()?,
+    );
+    rt::println!(
+        "{}",
+        rt::constant(
+                PyNumber::from(PyInt::from(1i64))
+                    .binary(
+                        Op::Add,
+                        PyNumber::from(Complex64::new(0.0f64, 2.0f64)),
+                        PYTHON,
+                    )?
+                    .binary(
+                        Op::Div,
+                        PyNumber::from(PyInt::from(3i64))
+                            .binary(
+                                Op::Sub,
+                                PyNumber::from(Complex64::new(0.0f64, 4.0f64)),
+                                PYTHON,
+                            )?,
+                        PYTHON,
+                    )?,
+                114,
+            )
+            .to_str()?,
+    );
+    rt::println!(
+        "{}",
+        PyNumber::from(
+            Complex64::new(0.0f64, 2.0f64)
+                == PyNumber::from(PyInt::from(0i64))
+                    .pair(&PyNumber::from(PyInt::from(2i64)))?,
+        ),
+    );
+    rt::println!("{}", PyNumber::from(-Complex64::new(0.0f64, 0.0f64)));
+    rt::println!(
+        "{}",
+        PyNumber::from(PyNumber::from(-0.0f64).pair(&PyNumber::from(-0.0f64))?),
+    );
+    rt::println!(
+        "{}",
+        PyNumber::from(PyNumber::from(1e300f64).pair(&PyNumber::from(1e-6f64))?),
+    );
+    rt::println!(
+        "{}",
+        PyNumber::from(
+            PyNumber::from(f64::INFINITY)
+                .pair(&PyNumber::from(rt::constant(f64::INFINITY - f64::INFINITY, 249)))?,
+        ),
+    );
+    Ok(())
+}
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

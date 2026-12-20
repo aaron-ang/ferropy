@@ -1,0 +1,51 @@
+---
+source: crates/ferropy/tests/codegen/control_flow.rs
+expression: translation
+---
+```python
+def noisy() -> bool:
+    print(42)
+    return True
+print(True or noisy())
+for i in range(2):
+    for j in range(1, 3):
+        print(i * 10 + j)
+```
+
+```output
+True
+1
+2
+11
+12
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyInt, PyNumber};
+fn f0() -> rt::Result<bool> {
+    rt::println!("{}", PyInt::from(42i64).to_str()?);
+    return Ok(true);
+}
+fn run() -> rt::Result<()> {
+    let mut v0: PyInt;
+    let mut v1: PyInt;
+    rt::println!("{}", PyNumber::from(true || unreachable!()));
+    for item in rt::range(PyInt::from(0), PyInt::from(2i64), 1) {
+        v0 = item;
+        for item in rt::range(PyInt::from(1i64), PyInt::from(3i64), 1) {
+            v1 = item;
+            rt::println!(
+                "{}",
+                ((v0.clone() * PyInt::from(10i64)) + v1.clone()).to_str()?,
+            );
+        }
+    }
+    Ok(())
+}
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```
