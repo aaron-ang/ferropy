@@ -78,6 +78,11 @@ ferropy build --strict app.py    # fail if the program needs CPython
 ferropy clean                    # remove unused unpacked programs and standard libraries
 ```
 
+`ferropy run` executes an immutable copy of the binary and its companion
+libraries under Cargo's target directory. Later builds cannot replace that copy,
+and no build lock is held while it runs. These copies are build artifacts, so
+`ferropy clean` preserves them.
+
 Run `ferropy --help` for every option.
 
 ## Getting help

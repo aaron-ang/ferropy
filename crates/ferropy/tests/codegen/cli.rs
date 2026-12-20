@@ -2,9 +2,10 @@ use std::{
     fs::{self, File},
     io::{BufRead as _, BufReader, Read as _},
     process::{Command, Stdio},
+    time::Duration,
 };
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 
 use crate::differential;
 use crate::native;
@@ -189,4 +190,73 @@ fn package_directory_builds_its_main_module() {
         fs::read(dir.join("app/__main__.py")).unwrap(),
         MAIN.as_bytes()
     );
+}
+
+support::per_release!(free_threaded: run_paths_survive_concurrent_builds);
+
+fn run_paths_survive_concurrent_builds(release: &str) {
+    let dir = support::test_dir();
+    support::lock(&dir, "app");
+    for (input, message, wait) in [("app.py", "first", true), ("app", "second", false)] {
+        fs::write(
+            dir.join(input),
+            formatdoc! {"
+                import sys
+                print({message:?}, flush=True)
+                print(sys.executable, flush=True)
+                if {wait}:
+                    sys.stdin.readline()
+                print('done')
+            ", wait = if wait { "True" } else { "False" }},
+        )
+        .unwrap();
+    }
+    let run = |input| {
+        let mut command = support::ferropy(&dir);
+        command.args([
+            "run",
+            "--backend",
+            "source",
+            "--debug",
+            "--python-version",
+            release,
+            input,
+        ]);
+        command
+    };
+    let mut first = run("app.py")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(first.stdout.take().unwrap());
+    let mut message = String::new();
+    stdout.read_line(&mut message).unwrap();
+    assert_eq!(message.trim_end(), "first");
+    let mut path = String::new();
+    stdout.read_line(&mut path).unwrap();
+    let second = support::run_within(&mut run("app"), Duration::from_secs(300));
+    drop(first.stdin.take());
+    let mut rest = String::new();
+    stdout.read_to_string(&mut rest).unwrap();
+    assert!(first.wait().unwrap().success());
+    let second = second.unwrap();
+    assert!(second.status.success(), "{second:?}");
+    let second = String::from_utf8(second.stdout).unwrap();
+    let paths = [path.trim_end(), second.lines().nth(1).unwrap()];
+    assert_ne!(paths[0], paths[1]);
+    for (input, path) in [("app.py", paths[0]), ("app", paths[1])] {
+        let expected = support::stdout(support::cpython(release).current_dir(&dir).arg(input));
+        let actual = support::stdout(&mut Command::new(path));
+        let without_executable = |output: &str| {
+            output
+                .lines()
+                .enumerate()
+                .filter(|(index, _)| *index != 1)
+                .map(|(_, line)| line.to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(without_executable(&actual), without_executable(&expected));
+    }
+    assert_eq!(rest, support::text_mode("done\n"));
 }

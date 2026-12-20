@@ -31,6 +31,7 @@ mod embedded;
 mod fallback;
 mod lock;
 mod package;
+mod published;
 mod python;
 mod replace;
 
@@ -243,7 +244,8 @@ fn package(program: &Program, options: &Options) -> Result<(PathBuf, File)> {
 /// Check the program, write its Cargo package and build its target artifact.
 ///
 /// Returns the binary: `output` if given, which receives a copy, or else the
-/// executable in Cargo's target directory. An existing directory as `output`
+/// executable in an immutable, content-addressed directory below Cargo's target
+/// directory. An existing directory as `output`
 /// receives the binary under the program's name, as with `cp`. A binary that
 /// loads `CPython`'s shared libraries, as on Windows, gets them beside it. A
 /// Rust library returns its package directory, which Rust projects depend on by
@@ -251,9 +253,9 @@ fn package(program: &Program, options: &Options) -> Result<(PathBuf, File)> {
 /// library gets its header and Windows import library beside it. A strict build
 /// writes nothing if the gate rejects the program.
 ///
-/// The build directory stays locked until the binary reaches `output`.
-/// Without `output`, the lock ends on return, so a concurrent build of the
-/// same program may replace the returned binary before it runs.
+/// The build directory stays locked until the binary and its libraries reach
+/// their destination. Without `output`, later builds cannot replace that path.
+/// Content-addressed binaries are build artifacts and survive `ferropy clean`.
 ///
 /// # Errors
 ///
@@ -311,7 +313,9 @@ pub fn build(program: &Program, output: Option<&Path>, options: &Options) -> Res
         Err(error) => return Err(error),
     };
     let Some((_, output)) = output else {
-        return Ok(executable);
+        return published::binary(&executable, &libraries, &cargo::target_dir()?).with_context(
+            || format!("cannot preserve the built program {}", executable.display()),
+        );
     };
     let beside = |path: &Path| path.parent().unwrap_or(Path::new("")).to_owned();
     let dir = beside(&output);
