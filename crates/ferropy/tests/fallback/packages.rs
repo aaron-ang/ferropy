@@ -18,6 +18,7 @@ per_release!(["3.14" python_3_14]:
     builds_past_doctest_imports_left_out,
     rejects_modules_without_source,
     rejects_packages_of_another_release,
+    builds_past_doctest_imports_of_another_release,
     rejects_source_it_cannot_read,
     rejects_installed_imports_of_program_modules,
 );
@@ -327,6 +328,31 @@ fn rejects_packages_of_another_release(python: &str) {
             )),
         "{error}"
     );
+}
+
+// Packages installed for another Python release that only doctest examples
+// import, directly or through a module of the program's own, fail only those
+// examples.
+fn builds_past_doctest_imports_of_another_release(python: &str) {
+    let dir = support::test_dir();
+    let other = if python == "3.13" { "3.14" } else { "3.13" };
+    venv(&dir, other);
+    fs::write(dir.join("helpers.py"), "import mixed\n").unwrap();
+    let program = indoc! {r#"
+        import doctest
+
+
+        def untyped(x):
+            """
+            >>> import tinypkg
+            >>> import helpers
+            """
+            return x
+
+
+        print(untyped(1))
+    "#};
+    build(&dir, [("app.py", program)], python);
 }
 
 // Installed source that CPython would read differently fails the build.

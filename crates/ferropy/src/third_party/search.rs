@@ -124,7 +124,13 @@ pub(crate) fn installed(
         unknown: Vec::new(),
     };
     search.run(program, doctests.then_some(python), include)?;
-    let first = search.reached.iter().map(|(_, _, origin)| *origin).min();
+    // A doctest example that cannot run an installed module fails alone.
+    let first = search
+        .reached
+        .iter()
+        .map(|(_, _, origin)| *origin)
+        .filter(|&origin| !search.origins[origin].doctest)
+        .min();
     if let Some(origin) = first
         && let Some(environment) = &environment
         && let Some(release) = environment.release()
@@ -206,10 +212,11 @@ struct Search<'db> {
 }
 
 // What leads to a module: an import in the program, at `site`, or an
-// `--include`, without one.
+// `--include`, without one, and whether only a doctest example runs it.
 struct Origin {
     site: Option<(File, TextRange)>,
     name: String,
+    doctest: bool,
 }
 
 impl Origin {
@@ -253,6 +260,7 @@ impl Search<'_> {
                         self.origins.push(Origin {
                             site: Some((file, docstring.unwrap_or(range))),
                             name: name.to_string(),
+                            doctest: deferred,
                         });
                         self.queue.push_back(Import {
                             name,
@@ -269,6 +277,7 @@ impl Search<'_> {
             self.origins.push(Origin {
                 site: None,
                 name: name.to_string(),
+                doctest: false,
             });
             let origin = self.origins.len() - 1;
             // The named module is found again even when an import reached
