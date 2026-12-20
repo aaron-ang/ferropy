@@ -1,0 +1,11 @@
+[package]
+name = "ferropy-rust-library-example"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+finance = { path = "../library/.ferropy/finance.lib" }
+
+[workspace]
