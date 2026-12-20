@@ -273,8 +273,28 @@ fn mixed<'py>(
 }
 
 macro_rules! binary {
-    ($($name:ident $inplace:ident $mixed:ident $inplace_mixed:ident $python:literal: $fast:path, $generic:path, $inplace_generic:path;)*) => {
+    ($($name:ident $inplace:ident $mixed:ident $inplace_mixed:ident $fast_name:ident $fast_mixed:ident $python:literal: $fast:path, $generic:path, $inplace_generic:path;)*) => {
         impl<'py> Float<'py> {$(
+            #[doc = concat!("`x ", $python, " y` and `x ", $python, "= y` where both are")]
+            /// exact `float`s and `CPython` raises no error, or `None`.
+            #[inline]
+            #[must_use]
+            pub fn $fast_name(&self, other: &Self) -> Option<Self> {
+                let (Some(x), Some(y)) = (self.fast(), other.fast()) else {
+                    return None;
+                };
+                $fast(x, y).map(Self::F)
+            }
+
+            #[doc = concat!("`x ", $python, " y` and `x ", $python, "= y` where an operand")]
+            /// is an `int`, the other is a `float` and `CPython` raises no
+            /// error, or `None`.
+            #[inline]
+            #[must_use]
+            pub fn $fast_mixed(x: &impl Operand<'py>, y: &impl Operand<'py>) -> Option<Self> {
+                mixed(x, y, $fast).map(Self::F)
+            }
+
             #[doc = concat!("`x ", $python, " y`.")]
             ///
             /// # Errors
@@ -282,10 +302,8 @@ macro_rules! binary {
             /// Returns the error that `CPython`'s C API call raises.
             #[inline]
             pub fn $name(&self, py: Python<'py>, other: &Self) -> PyResult<Self> {
-                if let (Some(x), Some(y)) = (self.fast(), other.fast())
-                    && let Some(value) = $fast(x, y)
-                {
-                    return Ok(Self::F(value));
+                if let Some(value) = self.$fast_name(other) {
+                    return Ok(value);
                 }
                 self.generic(py, other, |a, b| $generic(a, b))
             }
@@ -297,10 +315,8 @@ macro_rules! binary {
             /// Returns the error that `CPython`'s C API call raises.
             #[inline]
             pub fn $inplace(&self, py: Python<'py>, other: &Self) -> PyResult<Self> {
-                if let (Some(x), Some(y)) = (self.fast(), other.fast())
-                    && let Some(value) = $fast(x, y)
-                {
-                    return Ok(Self::F(value));
+                if let Some(value) = self.$fast_name(other) {
+                    return Ok(value);
                 }
                 self.generic(py, other, |a, b| $inplace_generic(a, b))
             }
@@ -316,8 +332,8 @@ macro_rules! binary {
                 x: &impl Operand<'py>,
                 y: &impl Operand<'py>,
             ) -> PyResult<Self> {
-                if let Some(value) = mixed(x, y, $fast) {
-                    return Ok(Self::F(value));
+                if let Some(value) = Self::$fast_mixed(x, y) {
+                    return Ok(value);
                 }
                 $generic(&x.object(py), &y.object(py)).map(Self::Obj)
             }
@@ -333,8 +349,8 @@ macro_rules! binary {
                 x: &impl Operand<'py>,
                 y: &impl Operand<'py>,
             ) -> PyResult<Self> {
-                if let Some(value) = mixed(x, y, $fast) {
-                    return Ok(Self::F(value));
+                if let Some(value) = Self::$fast_mixed(x, y) {
+                    return Ok(value);
                 }
                 $inplace_generic(&x.object(py), &y.object(py)).map(Self::Obj)
             }
@@ -343,17 +359,28 @@ macro_rules! binary {
 }
 
 binary! {
-    add iadd add_mixed iadd_mixed "+": fast::add, PyAnyMethods::add, number::inplace_add;
-    sub isub sub_mixed isub_mixed "-": fast::sub, PyAnyMethods::sub, number::inplace_sub;
-    mul imul mul_mixed imul_mixed "*": fast::mul, PyAnyMethods::mul, number::inplace_mul;
-    true_div itrue_div true_div_mixed itrue_div_mixed "/": fast::true_div, PyAnyMethods::div, number::inplace_true_div;
-    floor_div ifloor_div floor_div_mixed ifloor_div_mixed "//": fast::floor_div, PyAnyMethods::floor_div, number::inplace_floor_div;
-    rem irem rem_mixed irem_mixed "%": fast::rem, PyAnyMethods::rem, number::inplace_rem;
+    add iadd add_mixed iadd_mixed fast_add fast_add_mixed "+": fast::add, PyAnyMethods::add, number::inplace_add;
+    sub isub sub_mixed isub_mixed fast_sub fast_sub_mixed "-": fast::sub, PyAnyMethods::sub, number::inplace_sub;
+    mul imul mul_mixed imul_mixed fast_mul fast_mul_mixed "*": fast::mul, PyAnyMethods::mul, number::inplace_mul;
+    true_div itrue_div true_div_mixed itrue_div_mixed fast_true_div fast_true_div_mixed "/": fast::true_div, PyAnyMethods::div, number::inplace_true_div;
+    floor_div ifloor_div floor_div_mixed ifloor_div_mixed fast_floor_div fast_floor_div_mixed "//": fast::floor_div, PyAnyMethods::floor_div, number::inplace_floor_div;
+    rem irem rem_mixed irem_mixed fast_rem fast_rem_mixed "%": fast::rem, PyAnyMethods::rem, number::inplace_rem;
 }
 
 macro_rules! compare {
-    ($($name:ident $value:ident $python:literal: $op:tt, $generic:path, $compare:ident;)*) => {
+    ($($name:ident $value:ident $fast_name:ident $python:literal: $op:tt, $generic:path, $compare:ident;)*) => {
         impl<'py> Float<'py> {$(
+            #[doc = concat!("`x ", $python, " y` where both are exact `float`s, or `None`.")]
+            #[inline]
+            #[must_use]
+            #[allow(clippy::float_cmp, reason = "Python compares floats exactly")]
+            pub fn $fast_name(&self, other: &Self) -> Option<bool> {
+                let (Some(x), Some(y)) = (self.fast(), other.fast()) else {
+                    return None;
+                };
+                Some(x $op y)
+            }
+
             #[doc = concat!("`x ", $python, " y` as a condition.")]
             ///
             /// # Errors
@@ -362,8 +389,8 @@ macro_rules! compare {
             /// test raises.
             #[inline]
             pub fn $name(&self, py: Python<'py>, other: &Self) -> PyResult<bool> {
-                if let (Some(x), Some(y)) = (self.fast(), other.fast()) {
-                    return Ok(x $op y);
+                if let Some(value) = self.$fast_name(other) {
+                    return Ok(value);
                 }
                 self.compare_generic(py, other, |a, b| $generic(a, b))
             }
@@ -375,10 +402,9 @@ macro_rules! compare {
             ///
             /// Returns the error that the comparison raises.
             #[inline]
-            #[allow(clippy::float_cmp, reason = "Python compares floats exactly")]
             pub fn $value(&self, py: Python<'py>, other: &Self) -> PyResult<Bound<'py, PyAny>> {
-                if let (Some(x), Some(y)) = (self.fast(), other.fast()) {
-                    return Ok(PyBool::new(py, x $op y).to_owned().into_any());
+                if let Some(value) = self.$fast_name(other) {
+                    return Ok(PyBool::new(py, value).to_owned().into_any());
                 }
                 self.to_object(py)
                     .rich_compare(other.to_object(py), CompareOp::$compare)
@@ -388,10 +414,10 @@ macro_rules! compare {
 }
 
 compare! {
-    lt lt_value "<": <, PyAnyMethods::lt, Lt;
-    le le_value "<=": <=, PyAnyMethods::le, Le;
-    gt gt_value ">": >, PyAnyMethods::gt, Gt;
-    ge ge_value ">=": >=, PyAnyMethods::ge, Ge;
-    eq eq_value "==": ==, PyAnyMethods::eq, Eq;
-    ne ne_value "!=": !=, PyAnyMethods::ne, Ne;
+    lt lt_value fast_lt "<": <, PyAnyMethods::lt, Lt;
+    le le_value fast_le "<=": <=, PyAnyMethods::le, Le;
+    gt gt_value fast_gt ">": >, PyAnyMethods::gt, Gt;
+    ge ge_value fast_ge ">=": >=, PyAnyMethods::ge, Ge;
+    eq eq_value fast_eq "==": ==, PyAnyMethods::eq, Eq;
+    ne ne_value fast_ne "!=": !=, PyAnyMethods::ne, Ne;
 }
