@@ -1,13 +1,14 @@
-//! Compile a Python program into a native binary: check and emit it with
-//! [`codegen::emit_rust`], then build the Rust as a Cargo package.
+//! Compile Python into executables, Rust library crates, `CPython` extensions
+//! or standalone C ABI libraries.
 //!
-//! Each program's package lives in its build directory, `.ferropy/<name>/`
-//! next to the input file or inside the package directory, with `Cargo.toml`
-//! and `src/main.rs`. A library's package is `.ferropy/<name>.lib/`, with
-//! `src/lib.rs`, so a program built from the same file leaves it alone.
-//! Cargo runs in the package directory, so the project's Cargo configuration
-//! applies. Programs share one target directory, `CARGO_TARGET_DIR` or
-//! ferropy's cache directory, so the runtime is compiled once per profile.
+//! Generated Cargo packages live beside the entry module: `.ferropy/<name>/` for an
+//! executable, with `src/main.rs`; `.ferropy/<name>.lib/`,
+//! `.ferropy/<name>.python/` or `.ferropy/<name>.c-abi/` for the corresponding
+//! library target, with `src/lib.rs`.
+//! Cargo runs in that package directory, so the project's Cargo configuration
+//! applies. Builds share intermediate artifacts in `CARGO_TARGET_DIR` or
+//! ferropy's cache directory. Shared-library outputs stay inside each package
+//! so equal module names do not overwrite another package's linker inputs.
 //!
 //! Builds of one program share its build directory, so each holds a lock on
 //! it from the first write until the result is copied to its destination.
@@ -17,7 +18,7 @@
 //! `ferropy/runtime-<version>-<hash>/` in the target directory, which every
 //! program depends on by path.
 //!
-//! Unless [`Options::strict`] is set, a program the strict gate rejects runs
+//! Unless [`Options::strict`] is set, an executable the strict gate rejects runs
 //! in an embedded `CPython` interpreter. Its binary is a prebuilt host with
 //! the program's sources in a section. The functions that ty proves and the
 //! native emitter supports run as native code on the interpreter's objects:
@@ -245,8 +246,10 @@ fn package(program: &Program, options: &Options) -> Result<(PathBuf, File)> {
 /// executable in Cargo's target directory. An existing directory as `output`
 /// receives the binary under the program's name, as with `cp`. A binary that
 /// loads `CPython`'s shared libraries, as on Windows, gets them beside it. A
-/// library returns its package directory, which Rust projects depend on by
-/// path. A strict build writes nothing if the gate rejects the program.
+/// Rust library returns its package directory, which Rust projects depend on by
+/// path. Extension and C ABI targets return the shared-library path; a C ABI
+/// library gets its header and Windows import library beside it. A strict build
+/// writes nothing if the gate rejects the program.
 ///
 /// The build directory stays locked until the binary reaches `output`.
 /// Without `output`, the lock ends on return, so a concurrent build of the
@@ -256,7 +259,7 @@ fn package(program: &Program, options: &Options) -> Result<(PathBuf, File)> {
 ///
 /// A library or strict build returns a [`Rejection`] on gate failure. Other
 /// builds may fail to download, link or bundle the interpreter. Returns
-/// an error if `output` is the input itself, is given for a library, is in a
+/// an error if `output` is the input itself, is given for a Rust library, is in a
 /// missing directory, or would have a library replace the input or itself.
 /// Returns an error if `cargo` cannot be run, the build fails, or the
 /// binary cannot be copied to `output`.
