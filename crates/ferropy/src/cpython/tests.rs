@@ -1,3 +1,9 @@
+mod arithmetic;
+mod collections;
+mod constants;
+mod exceptions;
+mod functions;
+
 use indoc::indoc;
 use ruff_db::system::SystemPath;
 use ruff_python_ast::PythonVersion;
@@ -29,111 +35,6 @@ fn modes(mixed: &Mixed) -> String {
             Mode::Unproven(_, reason) => format!("{name}: unproven, {reason}\n"),
         })
         .collect()
-}
-
-// `untyped` makes the strict gate reject the program, so it falls back.
-const CONSTRUCTS: &str = indoc! {r#"
-    import math
-
-    LIMIT = 10
-
-
-    def arithmetic(n: int, x: float) -> float:
-        total = 0
-        i = 0
-        while i < n:
-            if i % 3 == 0 and i != 6:
-                total += i * 2
-            elif not i > 7:
-                total -= 1
-            else:
-                break
-            i += 1
-        else:
-            total = -total
-        return total / 2 + x ** 2 - math.sqrt(x)
-
-
-    def objects(items: list[str], table: dict[str, int]) -> str:
-        parts = []
-        index = 0
-        for item in items:
-            index += 1
-            if item in table:
-                continue
-            parts.append(f"{index}:{item!r:>6}")
-            table[item] = len(parts)
-        pair = (items[0], items[-1], items[1:3])
-        return ", ".join(parts) + str(pair) + str({1, 2}) + str(0 < len(items) <= LIMIT)
-
-
-    def none() -> None:
-        print(10**30, b"bytes", ...)
-
-
-    def twice() -> int:
-        return 1
-
-
-    def twice() -> int:
-        return 2
-
-
-    def keywords(a: int, /, b: int, c: int = 3, *, d: int, e: int = 5) -> int:
-        return a + b + c + d + e
-
-
-    def raises(kind: int) -> None:
-        if kind == 0:
-            raise ValueError("value")
-        if kind == 1:
-            raise RuntimeError("chained") from KeyError("cause")
-        raise
-
-
-    def handles(items: list[int]) -> int:
-        total = 0
-        for item in items:
-            try:
-                total += 10 // item
-                if item > 5:
-                    break
-            except (ZeroDivisionError, KeyError) as error:
-                print(error)
-                continue
-            else:
-                total += 1
-            finally:
-                total -= 1
-        return total
-
-
-    def unpacks(items: list[str]) -> None:
-        for index, item in enumerate(items):
-            print(index, item)
-
-
-    def untyped(x):
-        return x
-"#};
-
-#[test]
-fn emits_native_bodies() {
-    let mixed = mixed(CONSTRUCTS, PythonVersion::PY314).unwrap();
-    insta::assert_snapshot!(mixed.code);
-    insta::assert_snapshot!(modes(&mixed), @"
-    __main__.arithmetic: native
-    __main__.objects: native
-    __main__.none: native
-    __main__.twice: native
-    __main__.twice: native
-    __main__.keywords: native
-    __main__.raises: native
-    __main__.handles: native
-    __main__.unpacks: proven, a loop target other than a name
-    __main__.untyped: unproven, ty cannot prove its types
-    the top level of `__main__`: proven, a module's top level
-    ");
 }
 
 #[test]

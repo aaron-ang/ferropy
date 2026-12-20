@@ -1,0 +1,187 @@
+---
+source: crates/ferropy/src/cpython/tests/functions.rs
+expression: mixed.code
+---
+use ferropy_cpython::{
+    Float, Flow, Global, Int, Site, classes, entry::{self, Frame},
+    errors, eval, object, supers,
+};
+use pyo3::{
+    Bound, PyAny, PyResult, Python, ffi, intern,
+    types::{
+        PyAnyMethods as _, PyBool, PyBytes, PyDict, PyDictMethods as _, PyList, PySet,
+        PyTuple,
+    },
+};
+fn main() -> std::process::ExitCode {
+    ferropy_host::main(&FUNCTIONS)
+}
+static FUNCTIONS: [ferropy_host::Function; 6usize] = [
+    ferropy_host::Function {
+        file: "__main__.py",
+        qualname: "twice",
+        line: 1u32,
+        args: 0u32,
+        reference: include_bytes!("references/0"),
+        entry: m0::e_twice,
+    },
+    ferropy_host::Function {
+        file: "input.py",
+        qualname: "twice",
+        line: 1u32,
+        args: 0u32,
+        reference: include_bytes!("references/0"),
+        entry: m0::e_twice,
+    },
+    ferropy_host::Function {
+        file: "__main__.py",
+        qualname: "twice",
+        line: 4u32,
+        args: 0u32,
+        reference: include_bytes!("references/1"),
+        entry: m0::e1_twice,
+    },
+    ferropy_host::Function {
+        file: "input.py",
+        qualname: "twice",
+        line: 4u32,
+        args: 0u32,
+        reference: include_bytes!("references/1"),
+        entry: m0::e1_twice,
+    },
+    ferropy_host::Function {
+        file: "__main__.py",
+        qualname: "keywords",
+        line: 7u32,
+        args: 3u32,
+        reference: include_bytes!("references/2"),
+        entry: m0::e_keywords,
+    },
+    ferropy_host::Function {
+        file: "input.py",
+        qualname: "keywords",
+        line: 7u32,
+        args: 3u32,
+        reference: include_bytes!("references/2"),
+        entry: m0::e_keywords,
+    },
+];
+mod m0 {
+    use super::*;
+    pub(super) unsafe extern "C" fn e_twice(
+        func: *mut ffi::PyObject,
+        args: *const *mut ffi::PyObject,
+        nargsf: usize,
+        kwnames: *mut ffi::PyObject,
+    ) -> *mut ffi::PyObject {
+        const SIGNATURE: entry::Signature = entry::Signature {
+            positional: 0usize,
+            posonly: 0usize,
+            names: &[],
+        };
+        unsafe {
+            entry::call(func, args, nargsf, kwnames, &SIGNATURE, &s_twice, f_twice)
+        }
+    }
+    fn f_twice<'py>(
+        py: Python<'py>,
+        frame: &Frame<'py>,
+        args: &[Bound<'py, PyAny>],
+    ) -> PyResult<Bound<'py, PyAny>> {
+        return Ok((Int::from(1i64)).into_object(py));
+        #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+    }
+    static s_twice: [Site; 0usize] = include!("sites/0");
+    pub(super) unsafe extern "C" fn e1_twice(
+        func: *mut ffi::PyObject,
+        args: *const *mut ffi::PyObject,
+        nargsf: usize,
+        kwnames: *mut ffi::PyObject,
+    ) -> *mut ffi::PyObject {
+        const SIGNATURE: entry::Signature = entry::Signature {
+            positional: 0usize,
+            posonly: 0usize,
+            names: &[],
+        };
+        unsafe {
+            entry::call(func, args, nargsf, kwnames, &SIGNATURE, &s1_twice, f1_twice)
+        }
+    }
+    fn f1_twice<'py>(
+        py: Python<'py>,
+        frame: &Frame<'py>,
+        args: &[Bound<'py, PyAny>],
+    ) -> PyResult<Bound<'py, PyAny>> {
+        return Ok((Int::from(2i64)).into_object(py));
+        #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+    }
+    static s1_twice: [Site; 0usize] = include!("sites/1");
+    pub(super) unsafe extern "C" fn e_keywords(
+        func: *mut ffi::PyObject,
+        args: *const *mut ffi::PyObject,
+        nargsf: usize,
+        kwnames: *mut ffi::PyObject,
+    ) -> *mut ffi::PyObject {
+        const SIGNATURE: entry::Signature = entry::Signature {
+            positional: 3usize,
+            posonly: 1usize,
+            names: &["a", "b", "c", "d", "e"],
+        };
+        unsafe {
+            entry::call(func, args, nargsf, kwnames, &SIGNATURE, &s_keywords, f_keywords)
+        }
+    }
+    fn f_keywords<'py>(
+        py: Python<'py>,
+        frame: &Frame<'py>,
+        args: &[Bound<'py, PyAny>],
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let mut l_a: Option<Int<'py>> = Some(Int::from(args[0usize].clone()));
+        let mut l_b: Option<Int<'py>> = Some(Int::from(args[1usize].clone()));
+        let mut l_c: Option<Int<'py>> = Some(Int::from(args[2usize].clone()));
+        let mut l_d: Option<Int<'py>> = Some(Int::from(args[3usize].clone()));
+        let mut l_e: Option<Int<'py>> = Some(Int::from(args[4usize].clone()));
+        return Ok(
+            ({
+                let a7 = {
+                    let a5 = {
+                        let a3 = {
+                            let a1 = frame
+                                .at(
+                                    l_a.clone().ok_or_else(|| errors::unbound_local(py, "a")),
+                                    0usize,
+                                )?;
+                            let b2 = frame
+                                .at(
+                                    l_b.clone().ok_or_else(|| errors::unbound_local(py, "b")),
+                                    1usize,
+                                )?;
+                            frame.at((a1).add(py, &b2), 2usize)?
+                        };
+                        let b4 = frame
+                            .at(
+                                l_c.clone().ok_or_else(|| errors::unbound_local(py, "c")),
+                                3usize,
+                            )?;
+                        frame.at((a3).add(py, &b4), 4usize)?
+                    };
+                    let b6 = frame
+                        .at(
+                            l_d.clone().ok_or_else(|| errors::unbound_local(py, "d")),
+                            5usize,
+                        )?;
+                    frame.at((a5).add(py, &b6), 6usize)?
+                };
+                let b8 = frame
+                    .at(
+                        l_e.clone().ok_or_else(|| errors::unbound_local(py, "e")),
+                        7usize,
+                    )?;
+                frame.at((a7).add(py, &b8), 8usize)?
+            })
+                .into_object(py),
+        );
+        #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+    }
+    static s_keywords: [Site; 9usize] = include!("sites/2");
+}

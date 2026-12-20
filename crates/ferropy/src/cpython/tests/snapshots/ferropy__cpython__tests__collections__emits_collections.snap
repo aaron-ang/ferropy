@@ -1,0 +1,412 @@
+---
+source: crates/ferropy/src/cpython/tests/collections.rs
+expression: mixed.code
+---
+use ferropy_cpython::{
+    Float, Flow, Global, Int, Site, classes, entry::{self, Frame},
+    errors, eval, object, supers,
+};
+use pyo3::{
+    Bound, PyAny, PyResult, Python, ffi, intern,
+    types::{
+        PyAnyMethods as _, PyBool, PyBytes, PyDict, PyDictMethods as _, PyList, PySet,
+        PyTuple,
+    },
+};
+fn main() -> std::process::ExitCode {
+    ferropy_host::main(&FUNCTIONS)
+}
+static FUNCTIONS: [ferropy_host::Function; 2usize] = [
+    ferropy_host::Function {
+        file: "__main__.py",
+        qualname: "objects",
+        line: 3u32,
+        args: 2u32,
+        reference: include_bytes!("references/0"),
+        entry: m0::e_objects,
+    },
+    ferropy_host::Function {
+        file: "input.py",
+        qualname: "objects",
+        line: 3u32,
+        args: 2u32,
+        reference: include_bytes!("references/0"),
+        entry: m0::e_objects,
+    },
+];
+mod m0 {
+    use super::*;
+    static G_LIMIT: Global = Global::new("LIMIT");
+    static G_len: Global = Global::new("len");
+    static G_str: Global = Global::new("str");
+    pub(super) unsafe extern "C" fn e_objects(
+        func: *mut ffi::PyObject,
+        args: *const *mut ffi::PyObject,
+        nargsf: usize,
+        kwnames: *mut ffi::PyObject,
+    ) -> *mut ffi::PyObject {
+        const SIGNATURE: entry::Signature = entry::Signature {
+            positional: 2usize,
+            posonly: 0usize,
+            names: &["items", "table"],
+        };
+        unsafe {
+            entry::call(func, args, nargsf, kwnames, &SIGNATURE, &s_objects, f_objects)
+        }
+    }
+    fn f_objects<'py>(
+        py: Python<'py>,
+        frame: &Frame<'py>,
+        args: &[Bound<'py, PyAny>],
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let mut l_index: Option<Int<'py>> = None;
+        let mut l_item: Option<Bound<'py, PyAny>> = None;
+        let mut l_items: Option<Bound<'py, PyAny>> = Some(args[0usize].clone());
+        let mut l_pair: Option<Bound<'py, PyAny>> = None;
+        let mut l_parts: Option<Bound<'py, PyAny>> = None;
+        let mut l_table: Option<Bound<'py, PyAny>> = Some(args[1usize].clone());
+        {
+            let v1 = {
+                let items: [Bound<'py, PyAny>; 0usize] = [];
+                frame.at(PyList::new(py, items), 0usize)?.into_any()
+            };
+            l_parts = Some(v1.clone());
+        }
+        {
+            let v2 = Int::from(0i64);
+            l_index = Some(v2.clone());
+        }
+        'exit3: {
+            let mut iterator = frame
+                .at(
+                    (frame
+                        .at(
+                            l_items
+                                .clone()
+                                .ok_or_else(|| errors::unbound_local(py, "items")),
+                            2usize,
+                        )?)
+                        .try_iter(),
+                    3usize,
+                )?;
+            'repeat4: loop {
+                let item5 = match iterator.next() {
+                    Some(item) => frame.at(item, 4usize)?,
+                    None => break 'repeat4,
+                };
+                l_item = Some(item5);
+                {
+                    let a6 = frame
+                        .at(
+                            l_index
+                                .clone()
+                                .ok_or_else(|| errors::unbound_local(py, "index")),
+                            5usize,
+                        )?;
+                    let b7 = Int::from(1i64);
+                    l_index = Some(frame.at((a6).iadd(py, &b7), 6usize)?);
+                }
+                if {
+                    let c8 = frame
+                        .at(
+                            l_item
+                                .clone()
+                                .ok_or_else(|| errors::unbound_local(py, "item")),
+                            7usize,
+                        )?;
+                    let c9 = frame
+                        .at(
+                            l_table
+                                .clone()
+                                .ok_or_else(|| errors::unbound_local(py, "table")),
+                            8usize,
+                        )?;
+                    frame.at((c9).contains(&c8), 9usize)?
+                } {
+                    {
+                        frame.at(eval::back_edge(py), 10usize)?;
+                        continue 'repeat4;
+                    }
+                }
+                let _ = {
+                    let f = frame
+                        .at(
+                            (frame
+                                .at(
+                                    l_parts
+                                        .clone()
+                                        .ok_or_else(|| errors::unbound_local(py, "parts")),
+                                    11usize,
+                                )?)
+                                .getattr(intern!(py, "append")),
+                            12usize,
+                        )?;
+                    let x10 = frame
+                        .at(
+                            object::join(
+                                py,
+                                vec![
+                                    {
+                                        let v = (frame
+                                            .at(
+                                                l_index
+                                                    .clone()
+                                                    .ok_or_else(|| errors::unbound_local(py, "index")),
+                                                13usize,
+                                            )?)
+                                            .into_object(py);
+                                        frame.at(object::format(&v, None), 15usize)?
+                                    },
+                                    intern!(py, ":").clone().into_any(),
+                                    {
+                                        let v = frame
+                                            .at(
+                                                (frame
+                                                    .at(
+                                                        l_item
+                                                            .clone()
+                                                            .ok_or_else(|| errors::unbound_local(py, "item")),
+                                                        16usize,
+                                                    )?)
+                                                    .repr(),
+                                                17usize,
+                                            )?
+                                            .into_any();
+                                        frame
+                                            .at(
+                                                object::format(
+                                                    &v,
+                                                    Some(
+                                                        &frame
+                                                            .at(
+                                                                object::join(
+                                                                    py,
+                                                                    vec![intern!(py, ">6").clone().into_any()],
+                                                                ),
+                                                                18usize,
+                                                            )?,
+                                                    ),
+                                                ),
+                                                19usize,
+                                            )?
+                                    },
+                                ],
+                            ),
+                            20usize,
+                        )?;
+                    frame
+                        .at(
+                            f.call1(frame.at(PyTuple::new(py, [x10]), 21usize)?),
+                            21usize,
+                        )?
+                };
+                {
+                    let v12 = {
+                        let f = frame
+                            .at(G_len.load(&frame.globals, &frame.builtins), 22usize)?;
+                        let x11 = frame
+                            .at(
+                                l_parts
+                                    .clone()
+                                    .ok_or_else(|| errors::unbound_local(py, "parts")),
+                                23usize,
+                            )?;
+                        frame
+                            .at(
+                                f.call1(frame.at(PyTuple::new(py, [x11]), 24usize)?),
+                                24usize,
+                            )?
+                    };
+                    {
+                        let o = frame
+                            .at(
+                                l_table
+                                    .clone()
+                                    .ok_or_else(|| errors::unbound_local(py, "table")),
+                                25usize,
+                            )?;
+                        let k = frame
+                            .at(
+                                l_item
+                                    .clone()
+                                    .ok_or_else(|| errors::unbound_local(py, "item")),
+                                26usize,
+                            )?;
+                        frame.at(o.set_item(k, v12.clone()), 27usize)?;
+                    }
+                }
+                frame.at(eval::back_edge(py), 1usize)?;
+            }
+        }
+        {
+            let v13 = {
+                let items: [Bound<'py, PyAny>; 3usize] = [
+                    {
+                        let o = frame
+                            .at(
+                                l_items
+                                    .clone()
+                                    .ok_or_else(|| errors::unbound_local(py, "items")),
+                                28usize,
+                            )?;
+                        frame.at(o.get_item((Int::from(0i64)).into_object(py)), 29usize)?
+                    },
+                    {
+                        let o = frame
+                            .at(
+                                l_items
+                                    .clone()
+                                    .ok_or_else(|| errors::unbound_local(py, "items")),
+                                30usize,
+                            )?;
+                        frame
+                            .at(
+                                o
+                                    .get_item(
+                                        (frame.at((Int::from(1i64)).neg(py), 31usize)?)
+                                            .into_object(py),
+                                    ),
+                                32usize,
+                            )?
+                    },
+                    {
+                        let o = frame
+                            .at(
+                                l_items
+                                    .clone()
+                                    .ok_or_else(|| errors::unbound_local(py, "items")),
+                                33usize,
+                            )?;
+                        frame
+                            .at(
+                                o
+                                    .get_item(
+                                        frame
+                                            .at(
+                                                object::slice(
+                                                    py,
+                                                    Some(&(Int::from(1i64)).into_object(py)),
+                                                    Some(&(Int::from(3i64)).into_object(py)),
+                                                    None,
+                                                ),
+                                                34usize,
+                                            )?,
+                                    ),
+                                35usize,
+                            )?
+                    },
+                ];
+                frame.at(PyTuple::new(py, items), 36usize)?.into_any()
+            };
+            l_pair = Some(v13.clone());
+        }
+        return Ok({
+            let a26 = {
+                let a19 = {
+                    let a16 = {
+                        let f = frame
+                            .at(
+                                (intern!(py, ", ").clone().into_any())
+                                    .getattr(intern!(py, "join")),
+                                37usize,
+                            )?;
+                        let x14 = frame
+                            .at(
+                                l_parts
+                                    .clone()
+                                    .ok_or_else(|| errors::unbound_local(py, "parts")),
+                                38usize,
+                            )?;
+                        frame
+                            .at(
+                                f.call1(frame.at(PyTuple::new(py, [x14]), 39usize)?),
+                                39usize,
+                            )?
+                    };
+                    let b17 = {
+                        let f = frame
+                            .at(G_str.load(&frame.globals, &frame.builtins), 40usize)?;
+                        let x15 = frame
+                            .at(
+                                l_pair
+                                    .clone()
+                                    .ok_or_else(|| errors::unbound_local(py, "pair")),
+                                41usize,
+                            )?;
+                        frame
+                            .at(
+                                f.call1(frame.at(PyTuple::new(py, [x15]), 42usize)?),
+                                42usize,
+                            )?
+                    };
+                    frame.at((a16).add(&b17), 43usize)?
+                };
+                let b20 = {
+                    let f = frame
+                        .at(G_str.load(&frame.globals, &frame.builtins), 44usize)?;
+                    let x18 = {
+                        let items: [Bound<'py, PyAny>; 2usize] = [
+                            (Int::from(1i64)).into_object(py),
+                            (Int::from(2i64)).into_object(py),
+                        ];
+                        frame.at(PySet::new(py, items), 45usize)?.into_any()
+                    };
+                    frame
+                        .at(
+                            f.call1(frame.at(PyTuple::new(py, [x18]), 46usize)?),
+                            46usize,
+                        )?
+                };
+                frame.at((a19).add(&b20), 47usize)?
+            };
+            let b27 = {
+                let f = frame.at(G_str.load(&frame.globals, &frame.builtins), 48usize)?;
+                let x25 = {
+                    let c22 = Int::from(0i64);
+                    let c23 = {
+                        let f = frame
+                            .at(G_len.load(&frame.globals, &frame.builtins), 49usize)?;
+                        let x21 = frame
+                            .at(
+                                l_items
+                                    .clone()
+                                    .ok_or_else(|| errors::unbound_local(py, "items")),
+                                50usize,
+                            )?;
+                        frame
+                            .at(
+                                f.call1(frame.at(PyTuple::new(py, [x21]), 51usize)?),
+                                51usize,
+                            )?
+                    };
+                    {
+                        let r = frame
+                            .at(
+                                (c22.clone()).lt_value(py, &Int::from(c23.clone())),
+                                53usize,
+                            )?;
+                        if !frame.at(r.is_truthy(), 55usize)? {
+                            r
+                        } else {
+                            let c24 = frame
+                                .at(
+                                    G_LIMIT.load(&frame.globals, &frame.builtins),
+                                    52usize,
+                                )?;
+                            frame
+                                .at(
+                                    (Int::from(c23.clone()))
+                                        .le_value(py, &Int::from(c24.clone())),
+                                    54usize,
+                                )?
+                        }
+                    }
+                };
+                frame.at(f.call1(frame.at(PyTuple::new(py, [x25]), 56usize)?), 56usize)?
+            };
+            frame.at((a26).add(&b27), 57usize)?
+        });
+        #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+    }
+    static s_objects: [Site; 58usize] = include!("sites/0");
+}
