@@ -6,6 +6,7 @@ mod boxing;
 mod capi;
 pub mod classes;
 mod define;
+pub mod dict;
 pub mod entry;
 pub mod errors;
 pub mod eval;

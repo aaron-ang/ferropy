@@ -12,7 +12,7 @@ use pyo3::{
     types::{PyAnyMethods as _, PyDict},
 };
 
-use ferropy_cpython::list;
+use ferropy_cpython::{dict, list};
 
 const OBJECTS: &str = r"
 import builtins
@@ -85,5 +85,33 @@ fn lists_append_like_python() {
             outcome(py, result),
             "raised <class 'AttributeError'> (\"'NoneType' object has no attribute 'append'\",)"
         );
+    });
+}
+
+#[test]
+fn dicts_like_python() {
+    support::python(|py| {
+        let globals = objects(py);
+        let keys = ["'a'", "'b'", "(1, 2)", "(3, 4)", "()", "None", "[1]"];
+        for container in ["{'a': 1, (1, 2): 3}", "Default(a=1)", "Missing(a=1)"] {
+            for key in keys {
+                let case = |code: &str| code.replace('D', container).replace('K', key);
+                let expected = |code: &str| outcome(py, eval(&globals, &case(code)));
+                let d = eval(&globals, container).unwrap();
+                let k = eval(&globals, key).unwrap();
+                let get = dict::Get::load(d.clone()).unwrap();
+                let result = get.call(k.clone(), None);
+                assert_eq!(
+                    outcome(py, result),
+                    expected("D.get(K)"),
+                    "{}",
+                    case("D.get(K)")
+                );
+                let default = 0i64.into_pyobject(py).unwrap().into_any();
+                let result = get.call(k.clone(), Some(default));
+                let code = "D.get(K, 0)";
+                assert_eq!(outcome(py, result), expected(code), "{}", case(code));
+            }
+        }
     });
 }

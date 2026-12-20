@@ -3,7 +3,7 @@ source: crates/ferropy/src/cpython/tests/collections.rs
 expression: mixed.code
 ---
 use ferropy_cpython::{
-    Float, Flow, Global, Int, Site, classes, entry::{self, Frame},
+    Float, Flow, Global, Int, Site, classes, dict, entry::{self, Frame},
     errors, eval, list, object, supers,
 };
 use pyo3::{
@@ -228,16 +228,17 @@ mod m0 {
         {
             let v5 = {
                 let a3 = {
-                    let f = frame
+                    let m = frame
                         .at(
-                            (frame
-                                .at(
-                                    l_table
-                                        .clone()
-                                        .ok_or_else(|| errors::unbound_local(py, "table")),
-                                    0usize,
-                                )?)
-                                .getattr(intern!(py, "get")),
+                            dict::Get::load(
+                                frame
+                                    .at(
+                                        l_table
+                                            .clone()
+                                            .ok_or_else(|| errors::unbound_local(py, "table")),
+                                        0usize,
+                                    )?,
+                            ),
                             1usize,
                         )?;
                     let x1 = frame
@@ -248,11 +249,7 @@ mod m0 {
                             2usize,
                         )?;
                     let x2 = (Int::from(0i64)).into_object(py);
-                    frame
-                        .at(
-                            f.call1(frame.at(PyTuple::new(py, [x1, x2]), 3usize)?),
-                            3usize,
-                        )?
+                    frame.at(m.call(x1, Some(x2)), 3usize)?
                 };
                 let b4 = Int::from(1i64);
                 frame.at((Int::from(a3)).add(py, &b4), 4usize)?
@@ -291,16 +288,17 @@ mod m0 {
             frame.at(o.set_item(k, result), 12usize)?;
         }
         return Ok({
-            let f = frame
+            let m = frame
                 .at(
-                    (frame
-                        .at(
-                            l_table
-                                .clone()
-                                .ok_or_else(|| errors::unbound_local(py, "table")),
-                            13usize,
-                        )?)
-                        .getattr(intern!(py, "get")),
+                    dict::Get::load(
+                        frame
+                            .at(
+                                l_table
+                                    .clone()
+                                    .ok_or_else(|| errors::unbound_local(py, "table")),
+                                13usize,
+                            )?,
+                    ),
                     14usize,
                 )?;
             let x7 = frame
@@ -308,7 +306,7 @@ mod m0 {
                     l_key.clone().ok_or_else(|| errors::unbound_local(py, "key")),
                     15usize,
                 )?;
-            frame.at(f.call1(frame.at(PyTuple::new(py, [x7]), 16usize)?), 16usize)?
+            frame.at(m.call(x7, None), 16usize)?
         });
         #[allow(unreachable_code)] Ok(py.None().into_bound(py))
     }

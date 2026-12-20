@@ -9,8 +9,9 @@ use super::sites;
 use super::values::{Shape, Value};
 
 impl Emitter<'_, '_> {
-    /// `xs.append(item)` on a `list`, which loads the method as a runtime
-    /// function that calls an exact `list`'s own, or `None` for another
+    /// `xs.append(item)` on a `list`, or `d.get(key)` or `d.get(key,
+    /// default)` on a `dict`, which load the method as a runtime function
+    /// that calls an exact `list`'s or `dict`'s own, or `None` for another
     /// call.
     pub(super) fn collection_method(&mut self, call: &ExprCall) -> Result<Option<Value>> {
         let Expr::Attribute(attribute) = &*call.func else {
@@ -21,8 +22,9 @@ impl Emitter<'_, '_> {
             return Ok(None);
         }
         let shape = self.shape(&*attribute.value).ok();
-        let method = match (shape, attribute.attr.as_str(), args.len()) {
-            (Some(Shape::List), "append", 1) => quote!(list::Append),
+        let (method, append) = match (shape, attribute.attr.as_str(), args.len()) {
+            (Some(Shape::List), "append", 1) => (quote!(list::Append), true),
+            (Some(Shape::Dict), "get", 1 | 2) => (quote!(dict::Get), false),
             _ => return Ok(None),
         };
         let object = self.expr(&attribute.value)?.into_object();
@@ -34,7 +36,13 @@ impl Emitter<'_, '_> {
             .collect::<Result<Vec<_>>>()?;
         let names: Vec<_> = (0..values.len()).map(|_| self.fresh("x")).collect();
         let site = self.attribute_site(call.range(), attribute, sites::CALL);
-        let call = site.on(&quote!(m.call(#(#names),*)));
+        let call = match (append, &*names) {
+            (true, [item]) => quote!(m.call(#item)),
+            (false, [key]) => quote!(m.call(#key, None)),
+            (false, [key, default]) => quote!(m.call(#key, Some(#default))),
+            _ => unreachable!("`append` takes one argument and `get` one or two"),
+        };
+        let call = site.on(&call);
         // The method loads before the arguments are evaluated.
         Ok(Some(Value::object(
             quote!({ let m = #load; #(let #names = #values;)* #call }),
