@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use cargo_metadata::{Artifact, Message};
+use cargo_metadata::{Artifact, CrateType, Message};
 use etcetera::BaseStrategy;
 
 use super::Profile;
@@ -18,12 +18,82 @@ pub(super) fn build(
     profile: Profile,
     variables: &[(&str, &OsStr)],
 ) -> Result<Option<PathBuf>> {
+    Ok(artifacts(dir, target, profile, variables, None)?
+        .into_iter()
+        .rev()
+        .find_map(|artifact| artifact.executable.map(|path| path.into_std_path_buf())))
+}
+
+pub(super) struct SharedLibrary {
+    pub(super) library: PathBuf,
+    pub(super) import_library: Option<PathBuf>,
+}
+
+pub(super) fn shared_library(
+    dir: &Path,
+    target: &Path,
+    profile: Profile,
+    variables: &[(&str, &OsStr)],
+) -> Result<SharedLibrary> {
+    let output = path::absolute(dir.join("artifacts"))
+        .context("cannot resolve the shared-library artifact directory")?;
+    let artifact = artifacts(dir, &output, profile, variables, Some(target))?
+        .into_iter()
+        .rev()
+        .find(|artifact| artifact.target.crate_types.contains(&CrateType::CDyLib))
+        .context("Cargo did not report the shared library")?;
+    let library = artifact
+        .filenames
+        .iter()
+        .find(|path| {
+            path.extension()
+                .is_some_and(|extension| matches!(extension, "so" | "dylib" | "dll"))
+        })
+        .context("Cargo did not report a shared-library file")?
+        .clone()
+        .into_std_path_buf();
+    let import_library = artifact
+        .filenames
+        .into_iter()
+        .find(|path| path.extension() == Some("lib") || path.as_str().ends_with(".dll.a"))
+        .map(|path| path.into_std_path_buf())
+        .or_else(|| {
+            if !cfg!(windows) {
+                return None;
+            }
+            let stem = library.file_stem()?.to_str()?;
+            [
+                library.with_added_extension("lib"),
+                library.with_added_extension("a"),
+                library.with_file_name(format!("lib{stem}.dll.a")),
+            ]
+            .into_iter()
+            .find(|path| path.is_file())
+        });
+    Ok(SharedLibrary {
+        library,
+        import_library,
+    })
+}
+
+fn artifacts(
+    dir: &Path,
+    target: &Path,
+    profile: Profile,
+    variables: &[(&str, &OsStr)],
+    intermediates: Option<&Path>,
+) -> Result<Vec<Artifact>> {
     let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     cargo
         .current_dir(dir)
         .args(["build", "--message-format=json-render-diagnostics"])
         .env("CARGO_TARGET_DIR", target)
         .envs(variables.iter().copied());
+    if let Some(intermediates) = intermediates
+        && env::var_os("CARGO_BUILD_BUILD_DIR").is_none_or(|path| path.is_empty())
+    {
+        cargo.env("CARGO_BUILD_BUILD_DIR", intermediates);
+    }
     if profile == Profile::Release {
         cargo.arg("--release");
     }
@@ -35,17 +105,13 @@ pub(super) fn build(
         bail!("cargo failed to build {}", dir.display());
     }
 
-    let mut executable = None;
-    for message in Message::parse_stream(output.stdout.as_slice()) {
-        if let Message::CompilerArtifact(Artifact {
-            executable: Some(path),
-            ..
-        }) = message.context("cannot read Cargo's build messages")?
-        {
-            executable = Some(path.into_std_path_buf());
-        }
-    }
-    Ok(executable)
+    Message::parse_stream(output.stdout.as_slice())
+        .filter_map(|message| match message {
+            Ok(Message::CompilerArtifact(artifact)) => Some(Ok(artifact)),
+            Err(error) => Some(Err(error).context("cannot read Cargo's build messages")),
+            _ => None,
+        })
+        .collect()
 }
 
 /// `CARGO_TARGET_DIR`, or ferropy's cache directory. Cargo runs in the

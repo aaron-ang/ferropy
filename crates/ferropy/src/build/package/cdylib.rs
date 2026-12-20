@@ -1,0 +1,37 @@
+use std::path::Path;
+
+use anyhow::{Context, Result};
+
+use super::{crate_name, package_name};
+
+pub(super) fn manifest(dir: &Path, name: &str, dependencies: &toml::Table) -> Result<String> {
+    let package = package_name(dir, name)?;
+    let library = crate_name(name);
+    let mut manifest = toml::toml! {
+        [package]
+        name = (package)
+        version = "0.0.0"
+        edition = "2024"
+        publish = false
+
+        [lib]
+        name = (library)
+        "crate-type" = ["cdylib"]
+
+        [lints.rust]
+        warnings = "allow"
+
+        [profile.dev]
+        panic = "unwind"
+
+        [profile.release]
+        panic = "unwind"
+
+        [workspace]
+    };
+    manifest.insert(
+        "dependencies".to_owned(),
+        toml::Value::Table(dependencies.clone()),
+    );
+    toml::to_string(&manifest).context("cannot serialize the shared-library manifest")
+}

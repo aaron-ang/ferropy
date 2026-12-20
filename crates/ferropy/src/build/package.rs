@@ -1,4 +1,10 @@
-use std::{fs, io::Write as _, path::Path};
+mod cdylib;
+
+use std::{
+    fs,
+    io::Write as _,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result};
 use syn::Ident;
@@ -6,6 +12,28 @@ use syn::Ident;
 use crate::codegen::Crate;
 
 pub(super) fn write(dir: &Path, name: &str, code: &str, runtime: &Path, kind: Crate) -> Result<()> {
+    let src = prepare(dir)?;
+    let (manifest, root) = match kind {
+        Crate::Binary => (binary_manifest(dir, name, runtime)?, "main.rs"),
+        Crate::Library => (library_manifest(name, runtime)?, "lib.rs"),
+    };
+    write_if_changed(&dir.join("Cargo.toml"), &manifest)?;
+    write_if_changed(&src.join(root), code)
+}
+
+pub(super) fn write_cdylib(
+    dir: &Path,
+    name: &str,
+    code: &str,
+    dependencies: &toml::Table,
+) -> Result<()> {
+    let src = prepare(dir)?;
+    let manifest = cdylib::manifest(dir, name, dependencies)?;
+    write_if_changed(&dir.join("Cargo.toml"), manifest)?;
+    write_if_changed(&src.join("lib.rs"), code)
+}
+
+fn prepare(dir: &Path) -> Result<PathBuf> {
     let src = dir.join("src");
     fs::create_dir_all(&src)
         .with_context(|| format!("cannot create the build directory {}", dir.display()))?;
@@ -18,12 +46,7 @@ pub(super) fn write(dir: &Path, name: &str, code: &str, runtime: &Path, kind: Cr
                 .with_context(|| format!("cannot write {}", ignore.display()))?;
         }
     }
-    let (manifest, root) = match kind {
-        Crate::Binary => (binary_manifest(dir, name, runtime)?, "main.rs"),
-        Crate::Library => (library_manifest(name, runtime)?, "lib.rs"),
-    };
-    write_if_changed(&dir.join("Cargo.toml"), &manifest)?;
-    write_if_changed(&src.join(root), code)
+    Ok(src)
 }
 
 fn runtime_path(runtime: &Path) -> Result<toml::Value> {
@@ -161,17 +184,7 @@ panic = \"abort\"
 // linking program chooses the global allocator. The runtime path points into
 // ferropy's target directory, which must stay in place.
 fn library_manifest(name: &str, runtime: &Path) -> Result<String> {
-    let mut crate_name: String = name
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
-    let reserved = matches!(
-        crate_name.as_str(),
-        "std" | "core" | "alloc" | "test" | "proc_macro" | "gen"
-    );
-    if reserved || syn::parse_str::<Ident>(&crate_name).is_err() {
-        crate_name.push('_');
-    }
+    let crate_name = crate_name(name);
     let runtime = runtime_path(runtime)?;
     Ok(format!(
         "[package]
@@ -189,6 +202,21 @@ warnings = \"allow\"
 [workspace]
 "
     ))
+}
+
+fn crate_name(name: &str) -> String {
+    let mut crate_name: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let reserved = matches!(
+        crate_name.as_str(),
+        "std" | "core" | "alloc" | "test" | "proc_macro" | "gen"
+    );
+    if reserved || syn::parse_str::<Ident>(&crate_name).is_err() {
+        crate_name.push('_');
+    }
+    crate_name
 }
 
 /// The 64-bit FNV-1a hash. Unlike `DefaultHasher`, it stays the same across
