@@ -3,6 +3,7 @@
 - Never commit planning documents or scratch files.
 - Review the change and fix findings before every push.
 - Split work into commits that each make one logical change. Review the branch diff instead of squashing commits for review.
+- Use comments and docstrings only to explain what the code cannot express or to satisfy tooling requirements.
 
 ## Design principles
 
