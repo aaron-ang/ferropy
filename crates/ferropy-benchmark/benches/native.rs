@@ -16,6 +16,7 @@ program!(numeric);
 program!(strings);
 program!(containers);
 program!(lists);
+program!(arguments);
 
 // The allocator that strict binaries install.
 #[global_allocator]
@@ -59,4 +60,12 @@ fn lists(bencher: divan::Bencher) {
             .collect(),
     );
     bencher.bench_local(|| lists::total(divan::black_box(xs.clone()), int(3)).unwrap());
+}
+
+/// `pass_containers` in `arguments.py`: building a list, a dict and a tuple
+/// and passing each to a function that reads one element and drops its
+/// shared handle.
+#[divan::bench]
+fn arguments() -> PyNumber {
+    arguments::pass_containers(divan::black_box(int(1000))).unwrap()
 }
