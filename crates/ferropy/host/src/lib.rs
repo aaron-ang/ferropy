@@ -53,6 +53,24 @@ pub struct Function {
     pub entry: ffi::vectorcallfunc,
 }
 
+impl Function {
+    /// The function as calls from Python find it once the program's
+    /// directory is `root`. The table lives as long as the process, so the
+    /// filename is leaked.
+    #[must_use]
+    pub fn under(&self, root: &str) -> functions::Function {
+        let file = self.file.replace('/', MAIN_SEPARATOR_STR);
+        functions::Function {
+            filename: Box::leak(format!("{root}{MAIN_SEPARATOR}{file}").into_boxed_str()),
+            qualname: self.qualname,
+            line: self.line,
+            args: self.args,
+            reference: self.reference,
+            entry: self.entry,
+        }
+    }
+}
+
 /// Run the program in the archive, with `functions` running natively, and
 /// return its exit status. This never returns once `CPython` starts: the
 /// process exits with the program.
@@ -104,21 +122,7 @@ unsafe fn attach(dir: &Path, functions: &[Function]) {
     let table: Vec<_> = roots
         .iter()
         .filter_map(|root| root.to_str())
-        .flat_map(|root| {
-            functions.iter().map(move |function| {
-                let file = function.file.replace('/', MAIN_SEPARATOR_STR);
-                let filename: &'static str =
-                    Box::leak(format!("{root}{MAIN_SEPARATOR}{file}").into_boxed_str());
-                functions::Function {
-                    filename,
-                    qualname: function.qualname,
-                    line: function.line,
-                    args: function.args,
-                    reference: function.reference,
-                    entry: function.entry,
-                }
-            })
-        })
+        .flat_map(|root| functions.iter().map(move |function| function.under(root)))
         .collect();
     // SAFETY: the interpreter has started on this thread, which holds the
     // GIL.

@@ -24,6 +24,7 @@ divan = { package = "codspeed-divan-compat", version = "6.1.0" }
 escargot = "1"
 ferropy = { path = "../ferropy" }
 ferropy-cpython = { path = "../ferropy-cpython" }
+ferropy-host = { path = "../ferropy-host" }
 ferropy-runtime = { path = "../ferropy-runtime" }
 ruff_db = "=0.0.24"
 ruff_python_ast = "=0.0.24"
@@ -31,6 +32,10 @@ tempfile = "3"
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "mixed"
+harness = false
 
 [[bench]]
 name = "native"

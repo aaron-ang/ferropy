@@ -2,7 +2,8 @@
 //! library that `PyO3` links, and emit the benchmarked programs with ferropy
 //! into `OUT_DIR`, so the benchmarks run the code that ferropy emits today.
 //! Programs are emitted for Python 3.12 as libraries, whose `__main__`
-//! blocks do not run.
+//! blocks do not run. The mixed program is emitted for the release of the
+//! interpreter that `PyO3` links, which compiles its references.
 
 use std::{
     env, fs,
@@ -12,7 +13,7 @@ use std::{
 use ruff_db::system::SystemPath;
 
 use ferropy::{
-    Release,
+    Release, build,
     codegen::{self, Crate},
     diagnostics::OutputFormat,
 };
@@ -39,6 +40,28 @@ fn main() {
         .unwrap();
         fs::write(out.join(format!("{name}.rs")), code).unwrap();
     }
+
+    let python = pyo3_build_config::get();
+    let interpreter = python
+        .executable()
+        .expect("PyO3 found no interpreter to emit the mixed program for");
+    assert!(
+        !python.is_free_threaded(),
+        "the mixed benchmark needs a CPython with the GIL"
+    );
+    let version = python.version();
+    let release: Release = format!("{}.{}", version.major, version.minor)
+        .parse()
+        .unwrap();
+    let path = manifest.join("benches/mixed.py");
+    println!("cargo::rerun-if-changed={}", path.display());
+    build::emit_mixed(
+        system(&path),
+        release,
+        Path::new(interpreter),
+        &out.join("mixed"),
+    )
+    .unwrap();
 }
 
 fn system(path: &Path) -> &SystemPath {

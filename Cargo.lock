@@ -836,6 +836,7 @@ dependencies = [
  "escargot",
  "ferropy",
  "ferropy-cpython",
+ "ferropy-host",
  "ferropy-runtime",
  "pyo3",
  "pyo3-build-config",
