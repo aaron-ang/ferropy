@@ -676,7 +676,7 @@ fn emit(
     };
     let mut rejected = Vec::new();
     // A function whose signature the gate rejected, as it rejects a
-    // keyword-only parameter, failed with an error; its body is still checked.
+    // `*args` parameter, failed with an error; its body is still checked.
     let mut silenced: Vec<_> = shared
         .undeclared
         .iter()

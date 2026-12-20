@@ -2,7 +2,7 @@
 //! types, and whether a milestone plans each one.
 
 use ruff_python_ast::{
-    CmpOp, Comprehension, Expr, ExprGenerator, ExprListComp, ExprSetComp, Operator, Stmt,
+    CmpOp, Comprehension, Expr, ExprGenerator, ExprListComp, ExprSetComp, Keyword, Operator, Stmt,
     StmtFunctionDef, UnaryOp,
 };
 
@@ -89,16 +89,19 @@ pub(crate) fn method(def: &StmtFunctionDef) -> Option<Unsupported> {
         unsupported("type parameter list", UNPLANNED)
     } else if def.parameters.vararg.is_some() || def.parameters.kwarg.is_some() {
         unsupported("`*args` or `**kwargs` parameter", UNPLANNED)
-    } else if !def.parameters.kwonlyargs.is_empty() {
-        unsupported("keyword-only parameter", PLANNED)
     } else {
         None
     }
 }
 
-// Every keyword argument, reported at the keyword rather than its call.
-pub(crate) fn keyword_argument() -> Unsupported {
-    Unsupported::new("keyword argument", PLANNED)
+// A keyword argument the emitter does not pass, reported at the keyword
+// rather than its call.
+pub(crate) fn keyword_argument(keyword: &Keyword) -> Unsupported {
+    if keyword.arg.is_some() {
+        Unsupported::new("keyword argument", PLANNED)
+    } else {
+        Unsupported::new("`**` unpacking in a call", UNPLANNED)
+    }
 }
 
 // Every starred argument, reported at the argument rather than its call.

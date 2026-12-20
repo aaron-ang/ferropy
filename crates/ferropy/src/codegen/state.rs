@@ -50,6 +50,9 @@ pub(super) struct Signature {
     pub(super) index: usize,
     pub(super) params: Vec<RustType>,
     pub(super) borrowed: Vec<bool>,
+    // The names keyword arguments bind, which positional-only parameters
+    // lack.
+    pub(super) names: Vec<Option<String>>,
     pub(super) defaults: Vec<Option<Typed>>,
     pub(super) returns: RustType,
     // A library wrapper or another wide body can call this function with
@@ -60,6 +63,13 @@ pub(super) struct Signature {
 impl Signature {
     pub(super) fn id(&self) -> Ident {
         format_ident!("f{}", self.index)
+    }
+
+    // The index of the parameter a keyword argument binds.
+    pub(super) fn keyword(&self, arg: &str) -> Option<usize> {
+        self.names
+            .iter()
+            .position(|name| name.as_deref() == Some(arg))
     }
 
     pub(super) fn path(&self, from: usize, wide: bool) -> TokenStream {

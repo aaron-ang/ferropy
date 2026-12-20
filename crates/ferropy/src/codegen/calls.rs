@@ -17,9 +17,6 @@ impl Emitter<'_, '_> {
         inferred: RustType,
         consumption: Consumption,
     ) -> Result<Typed> {
-        if !call.arguments.keywords.is_empty() {
-            bail!("{}: keyword arguments", self.location(call.start()))
-        }
         let args = call.arguments.args.as_ref();
         if let Expr::Attribute(attr) = call.func.as_ref() {
             if let Some(module) = self.program.module_of(self.module, &attr.value) {
@@ -60,12 +57,14 @@ impl Emitter<'_, '_> {
                 }
                 return Ok(imports::guarded(guard, self.invoke(call, sig, &attr.attr)?));
             }
+            self.check_no_keywords(call)?;
             return self.method(attr, args, inferred, consumption);
         }
         let Expr::Name(name) = call.func.as_ref() else {
             bail!("{}: expected direct call", self.location(call.start()))
         };
         if analysis::builtin(&self.model, &call.func, name.id.as_str()) {
+            self.check_no_keywords(call)?;
             return self.builtin(call, name.id.as_str(), args);
         }
         // A rejected statement bound this name, so the program is already
@@ -122,6 +121,16 @@ impl Emitter<'_, '_> {
             ));
         }
         Ok(imports::guarded(guard, self.invoke(call, sig, &name.id)?))
+    }
+
+    // Only the program's own functions take keyword arguments. The strict
+    // gate reports the others.
+    fn check_no_keywords(&self, call: &ExprCall) -> Result<()> {
+        if call.arguments.keywords.is_empty() {
+            Ok(())
+        } else {
+            bail!("{}: keyword arguments", self.location(call.start()))
+        }
     }
 
     pub(super) fn method(

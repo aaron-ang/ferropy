@@ -241,10 +241,10 @@ impl Emitter<'_, '_> {
                 self.push(quote!(return Ok(#value);));
             }
             Stmt::Expr(s) if let Expr::Call(call) = s.value.as_ref() => {
-                if !call.arguments.keywords.is_empty() {
-                    bail!("{}: keyword arguments", self.location(stmt.start()))
-                }
                 if analysis::builtin(&self.model, &call.func, "print") {
+                    if !call.arguments.keywords.is_empty() {
+                        bail!("{}: print keywords", self.location(stmt.start()))
+                    }
                     self.print(&call.arguments.args)?;
                 } else {
                     let (value, _) = self.expr(&s.value)?;
@@ -296,9 +296,8 @@ impl Emitter<'_, '_> {
     }
 
     // Python evaluates every argument before it converts any to text, so a
-    // later argument can mutate an earlier container. Locals, `__name__` and
-    // literals cannot change or raise while arguments run, so only other
-    // expressions, including global reads, need temporaries.
+    // later argument can mutate an earlier container. Only arguments that
+    // are not stable, including global reads, need temporaries.
     fn print(&mut self, args: &[Expr]) -> Result<()> {
         if args.iter().any(Expr::is_starred_expr) {
             let values = self.elements(args)?;
@@ -310,13 +309,7 @@ impl Emitter<'_, '_> {
         let mut temporaries = Vec::new();
         let mut printables = Vec::new();
         for (i, arg) in args.iter().enumerate() {
-            let stable = match arg {
-                Expr::Name(name) => {
-                    self.stored(name).is_some() || analysis::implicit(&self.model, name)
-                }
-                _ => is_literal(arg),
-            };
-            let (value, ty) = if args.len() > 1 && !stable {
+            let (value, ty) = if args.len() > 1 && !self.stable(arg) {
                 let (code, ty) = self.observed(arg)?;
                 let (temporary, code) = (format_ident!("p{i}"), ungroup(code));
                 temporaries.push(quote!(let #temporary = #code;));
@@ -357,6 +350,18 @@ impl Emitter<'_, '_> {
             format!("{action} a slice of `{}`", self.python_type(&sub.value)),
             false,
         ))
+    }
+
+    // Report whether evaluating `expr` neither raises nor changes its value
+    // when other arguments of the same call run. Calls cannot rebind a
+    // function's locals, and `__name__` and literals are fixed.
+    pub(super) fn stable(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Name(name) => {
+                self.stored(name).is_some() || analysis::implicit(&self.model, name)
+            }
+            _ => is_literal(expr),
+        }
     }
 
     fn store(&mut self, sub: &ExprSubscript, value: &TokenStream) -> Result<()> {

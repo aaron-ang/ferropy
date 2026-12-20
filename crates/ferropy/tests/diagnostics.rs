@@ -508,7 +508,6 @@ fn class_bodies_report_type_errors() {
     input.py:29:17: error[unsupported-syntax] nested function is not supported yet
     input.py:35:15: error[unsupported-syntax] `async` function is not supported
     input.py:38:9: error[unsupported-syntax] `*args` or `**kwargs` parameter is not supported
-    input.py:41:9: error[unsupported-syntax] keyword-only parameter is not supported yet
     input.py:45:9: error[unsupported-syntax] `*args` or `**kwargs` parameter is not supported
     ");
 }

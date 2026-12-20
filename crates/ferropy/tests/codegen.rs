@@ -20,6 +20,8 @@ mod deletion;
 mod differential;
 #[path = "codegen/examples.rs"]
 mod examples;
+#[path = "codegen/functions.rs"]
+mod functions;
 #[path = "codegen/imports.rs"]
 mod imports;
 #[path = "codegen/library.rs"]
