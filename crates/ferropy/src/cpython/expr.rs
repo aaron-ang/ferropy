@@ -121,7 +121,9 @@ impl Emitter<'_, '_> {
                 } else {
                     Repr::Obj
                 };
-                let (body, orelse) = (body.into_repr(repr), orelse.into_repr(repr));
+                // A variable's number is shared, so the choice's value is
+                // the same object as the variable's.
+                let (body, orelse) = (body.into_binding(repr), orelse.into_binding(repr));
                 Value::new(quote!(if #test { #body } else { #orelse }), repr)
             }
             Expr::Call(call) => self.call(call)?,
@@ -158,8 +160,8 @@ impl Emitter<'_, '_> {
         let (a, b) = (self.fresh("a"), self.fresh("b"));
         let site = self.site(binop.range, sites::BINARY);
         let result = Self::binary(
-            Value::new(quote!(#a), left.repr),
-            Value::new(quote!(#b), right.repr),
+            left.bound_to(quote!(#a)),
+            right.bound_to(quote!(#b)),
             shapes,
             binop.op,
             false,
@@ -264,9 +266,11 @@ impl Emitter<'_, '_> {
         if let Some(&repr) = self.storage.get(name) {
             let local = local_ident(name);
             let site = self.site(range, sites::LOCAL);
-            return Value::new(
-                site.on(&quote!(#local.clone().ok_or_else(|| errors::unbound_local(py, #name)))),
+            let unbound = quote!(ok_or_else(|| errors::unbound_local(py, #name)));
+            return Value::held(
+                site.on(&quote!(#local.clone().#unbound)),
                 repr,
+                site.on(&quote!(#local.as_mut().map(|value| value.share(py)).#unbound)),
             );
         }
         self.globals.insert(name.to_owned());

@@ -215,7 +215,17 @@ mod m0 {
                         let b27 = Int::from(2i64);
                         frame
                             .at(
-                                object::pow(&(a26).into_object(py), &(b27).into_object(py)),
+                                object::pow(
+                                    &frame
+                                        .at(
+                                            l_x
+                                                .as_mut()
+                                                .map(|value| value.share(py))
+                                                .ok_or_else(|| errors::unbound_local(py, "x")),
+                                            23usize,
+                                        )?,
+                                    &(b27).into_object(py),
+                                ),
                                 24usize,
                             )?
                     };
@@ -229,12 +239,14 @@ mod m0 {
                                 .getattr(intern!(py, "sqrt")),
                             27usize,
                         )?;
-                    let x30 = (frame
+                    let x30 = frame
                         .at(
-                            l_x.clone().ok_or_else(|| errors::unbound_local(py, "x")),
+                            l_x
+                                .as_mut()
+                                .map(|value| value.share(py))
+                                .ok_or_else(|| errors::unbound_local(py, "x")),
                             28usize,
-                        )?)
-                        .into_object(py);
+                        )?;
                     frame
                         .at(
                             f.call1(frame.at(PyTuple::new(py, [x30]), 29usize)?),

@@ -60,6 +60,20 @@ impl<'py> Int<'py> {
         }
     }
 
+    /// The value as an object that every later use shares: a native value
+    /// is boxed once and from then on held as that object, as `CPython`
+    /// holds one object for each value a variable names.
+    #[inline]
+    pub fn share(&mut self, py: Python<'py>) -> Bound<'py, PyAny> {
+        if let IntRepr::Small(value) = self.0 {
+            self.0 = IntRepr::Other(Self::from(value).into_object(py));
+        }
+        match &self.0 {
+            IntRepr::Other(object) => object.clone(),
+            IntRepr::Small(_) => unreachable!("the value was just boxed"),
+        }
+    }
+
     /// The value as an object, boxing a native value.
     #[must_use]
     pub fn into_object(self, py: Python<'py>) -> Bound<'py, PyAny> {

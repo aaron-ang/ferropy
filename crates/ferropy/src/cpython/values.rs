@@ -49,21 +49,50 @@ impl Repr {
 pub(super) struct Value {
     pub(super) code: TokenStream,
     pub(super) repr: Repr,
+    // For a native number that a variable holds, code that boxes the
+    // variable's value in place and gives that object, so every use of the
+    // value as an object is the same object.
+    share: Option<TokenStream>,
 }
 
 impl Value {
     pub(super) fn new(code: TokenStream, repr: Repr) -> Self {
-        Self { code, repr }
+        Self {
+            code,
+            repr,
+            share: None,
+        }
+    }
+
+    /// A value that a variable holds, which `share` gives as an object
+    /// that every use shares.
+    pub(super) fn held(code: TokenStream, repr: Repr, share: TokenStream) -> Self {
+        let share = matches!(repr, Repr::Int | Repr::Float).then_some(share);
+        Self { code, repr, share }
     }
 
     pub(super) fn object(code: TokenStream) -> Self {
         Self::new(code, Repr::Obj)
     }
 
-    /// The value as an object. A native number becomes a new object, so
-    /// identity only holds for values read from Python, as for `CPython`'s
-    /// computed results.
+    /// The same value, read from the temporary that `code` names. Nothing
+    /// can rebind a variable while its value sits in a temporary, so the
+    /// value still shares the variable's object.
+    pub(super) fn bound_to(&self, code: TokenStream) -> Self {
+        Self {
+            code,
+            repr: self.repr,
+            share: self.share.clone(),
+        }
+    }
+
+    /// The value as an object. A native number that a variable holds is
+    /// boxed in place, so later uses share the object; any other native
+    /// number becomes a new object, as `CPython`'s computed results do.
     pub(super) fn into_object(self) -> TokenStream {
+        if let Some(share) = self.share {
+            return share;
+        }
         let code = self.code;
         match self.repr {
             Repr::Bool => quote!(PyBool::new(py, #code).to_owned().into_any()),
@@ -89,6 +118,33 @@ impl Value {
                 quote!(Float::Obj(#object))
             }
             Repr::Bool => unreachable!("only `bool` values are held as `bool`"),
+        }
+    }
+
+    /// The value held as `repr` in another variable. A native number that a
+    /// variable holds is boxed in place first, so both variables name one
+    /// object, as in `CPython`.
+    pub(super) fn into_binding(self, repr: Repr) -> TokenStream {
+        match (&self.share, repr) {
+            (Some(share), Repr::Int) if self.repr == Repr::Int => quote!(Int::from(#share)),
+            (Some(share), Repr::Float) if self.repr == Repr::Float => quote!(Float::Obj(#share)),
+            _ => self.into_repr(repr),
+        }
+    }
+
+    /// The value in its own representation, with a native number boxed
+    /// once so that every name it is bound to shares the object.
+    pub(super) fn into_shared(self) -> TokenStream {
+        match self.repr {
+            Repr::Int => {
+                let object = self.into_object();
+                quote!(Int::from(#object))
+            }
+            Repr::Float => {
+                let object = self.into_object();
+                quote!(Float::Obj(#object))
+            }
+            repr => self.into_repr(repr),
         }
     }
 

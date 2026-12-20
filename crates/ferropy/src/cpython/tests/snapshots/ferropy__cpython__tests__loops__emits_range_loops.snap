@@ -295,12 +295,14 @@ mod m0 {
             }
         }
         return Ok(
-            (frame
+            frame
                 .at(
-                    l_total.clone().ok_or_else(|| errors::unbound_local(py, "total")),
+                    l_total
+                        .as_mut()
+                        .map(|value| value.share(py))
+                        .ok_or_else(|| errors::unbound_local(py, "total")),
                     32usize,
-                )?)
-                .into_object(py),
+                )?,
         );
         #[allow(unreachable_code)] Ok(py.None().into_bound(py))
     }
@@ -446,12 +448,14 @@ mod m0 {
             }
         }
         return Ok(
-            (frame
+            frame
                 .at(
-                    l_total.clone().ok_or_else(|| errors::unbound_local(py, "total")),
+                    l_total
+                        .as_mut()
+                        .map(|value| value.share(py))
+                        .ok_or_else(|| errors::unbound_local(py, "total")),
                     9usize,
-                )?)
-                .into_object(py),
+                )?,
         );
         #[allow(unreachable_code)] Ok(py.None().into_bound(py))
     }
