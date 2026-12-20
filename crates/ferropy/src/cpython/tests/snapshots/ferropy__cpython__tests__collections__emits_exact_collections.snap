@@ -267,7 +267,7 @@ mod m0 {
                         l_key.clone().ok_or_else(|| errors::unbound_local(py, "key")),
                         6usize,
                     )?;
-                frame.at(o.set_item(k, (v5.clone()).into_object(py)), 7usize)?;
+                frame.at(dict::set_item(&o, k, (v5.clone()).into_object(py)), 7usize)?;
             }
         }
         {
@@ -285,7 +285,7 @@ mod m0 {
             let b6 = Int::from(1i64);
             let result = (frame.at((Int::from(current)).iadd(py, &b6), 11usize)?)
                 .into_object(py);
-            frame.at(o.set_item(k, result), 12usize)?;
+            frame.at(dict::set_item(&o, k, result), 12usize)?;
         }
         return Ok({
             let m = frame

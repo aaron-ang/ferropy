@@ -136,11 +136,12 @@ impl Emitter<'_, '_> {
                 quote!(#store;)
             }
             Expr::Subscript(subscript) => {
+                let item = self.item(subscript);
                 let object = self.expr(&subscript.value)?.into_object();
                 let key = self.expr(&subscript.slice)?.into_object();
                 let value = value.into_object();
                 let site = self.site(subscript.range, sites::STORE_SUBSCRIPT);
-                let store = site.on(&quote!(o.set_item(k, #value)));
+                let store = site.on(&item.store(&value));
                 // The value was evaluated first, then the container and the
                 // key, as `STORE_SUBSCR` expects.
                 quote!({ let o = #object; let k = #key; #store; })
@@ -219,6 +220,7 @@ impl Emitter<'_, '_> {
                 }))
             }
             Expr::Subscript(subscript) => {
+                let item = self.item(subscript);
                 let object = self.expr(&subscript.value)?.into_object();
                 let key = self.expr(&subscript.slice)?.into_object();
                 let load = self.site(subscript.range, sites::SUBSCRIPT);
@@ -236,7 +238,7 @@ impl Emitter<'_, '_> {
                 let store = self.site(subscript.range, sites::STORE_SUBSCRIPT);
                 let (operand, result) = (operand.code, result.into_object());
                 let current = load.on(&quote!(o.get_item(&k)));
-                let store = store.on(&quote!(o.set_item(k, result)));
+                let store = store.on(&item.store(&quote!(result)));
                 Ok(quote!({
                     let o = #object;
                     let k = #key;
