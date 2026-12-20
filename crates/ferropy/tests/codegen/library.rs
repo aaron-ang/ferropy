@@ -7,6 +7,45 @@ use indoc::indoc;
 use super::{differential, native};
 use crate::support::{self, RELEASES, SNAPSHOT_RELEASE};
 
+support::per_release!(rejects_type_only_marker);
+
+fn rejects_type_only_marker(python: &str) {
+    let source = indoc! {"
+        from typing import TYPE_CHECKING
+        if TYPE_CHECKING:
+            from ferropy import export
+        @export
+        def chosen() -> int:
+            return 1
+    "};
+    let dir = support::test_dir();
+    fs::write(dir.join("input.py"), source).unwrap();
+    let cpython = support::cpython(python)
+        .current_dir(&dir)
+        .arg("input.py")
+        .output()
+        .unwrap();
+    assert!(!cpython.status.success());
+    // Tracebacks contain the temporary program path.
+    assert!(
+        String::from_utf8_lossy(&cpython.stderr)
+            .contains("NameError: name 'export' is not defined")
+    );
+    let report = support::rejection(
+        source,
+        &[
+            "--lib",
+            "--python-version",
+            python,
+            "--output-format",
+            "concise",
+        ],
+    );
+    insta::allow_duplicates! {
+        insta::assert_snapshot!(support::errors(&report), @"input.py:5:5: error[unsupported-syntax] decorator is not supported yet");
+    }
+}
+
 // Copy the library module `libt` and the module `state` that it imports into
 // `dir`. The module's code raises on its first import, so the next import
 // runs it again, and `state`, which imported cleanly, keeps its list.
