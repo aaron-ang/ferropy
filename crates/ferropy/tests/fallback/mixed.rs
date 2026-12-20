@@ -14,6 +14,7 @@ use crate::support::{self, Program, per_release};
 const DEADLINE: Duration = Duration::from_mins(2);
 
 per_release!(runs_like_cpython);
+per_release!(recursive_errors_like_cpython);
 per_release!(warns_like_cpython);
 per_release!(tracebacks_like_cpython);
 per_release!(classes_like_cpython);
@@ -304,4 +305,49 @@ fn identity_like_cpython(python: &str) {
     };
     assert!(warning.contains(expected), "{warning}");
     same_output(&dir, &binary, &program, python);
+}
+
+fn recursive_errors_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::from(include_str!("../fixtures/recursion_errors.py"));
+    let (binary, warning) = build(&dir, &program, python);
+    // Only module initialization runs from source when watchers are available.
+    let expected_units = if python == "3.11" {
+        "so all 4 of its 4 units run from source"
+    } else {
+        "so 1 of its 4 units run from source"
+    };
+    assert!(warning.contains(expected_units), "{warning}");
+    let native = run_binary(&dir, &binary);
+    let expected = support::stdout(
+        support::cpython(python)
+            .current_dir(&dir)
+            .arg(program.entry()),
+    );
+    assert_eq!(native, expected, "{python}");
+    let output = support::ferropy(&dir)
+        .args([
+            "build",
+            "--backend",
+            "source",
+            "--python-version",
+            python,
+            program.entry(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(run_binary(&dir, &binary), expected, "{python}");
+}
+
+fn run_binary(dir: &Path, binary: &Path) -> String {
+    support::stdout(
+        Command::new(binary)
+            .current_dir(dir)
+            .env("FERROPY_CACHE_DIR", support::cache()),
+    )
 }
