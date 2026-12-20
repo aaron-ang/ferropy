@@ -246,13 +246,6 @@ signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /a app.exe
 </details>
 
 <details>
-<summary>How does a fallback build differ from <code>python app.py</code>?</summary>
-
-See [How a fallback build differs from CPython](docs/differences.md).
-
-</details>
-
-<details>
 <summary>When do I build a library instead of an executable?</summary>
 
 Build a library when Rust code needs to call your Python. `ferropy build --lib
