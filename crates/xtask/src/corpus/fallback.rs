@@ -8,7 +8,6 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Backend,
     check::{self, Rejection},
     compare::{self, Behavior},
 };
@@ -166,7 +165,6 @@ pub(super) fn build(
     path: &str,
     python: &str,
     environment: &Environment,
-    backend: Backend,
 ) -> Result<Build> {
     let source = Path::new(path);
     let (Some(dir), Some(name), Some(stem)) =
@@ -182,11 +180,6 @@ pub(super) fn build(
         .args([
             "build",
             "--output-format=concise",
-            "--backend",
-            match backend {
-                Backend::Source => "source",
-                Backend::Mixed => "auto",
-            },
             "--python-version",
             python,
             "-o",
