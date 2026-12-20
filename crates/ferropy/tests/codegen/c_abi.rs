@@ -41,6 +41,11 @@ fn c_client_matches_python(python: &str) {
     let bytes = fs::read(&library).unwrap();
     let object = File::parse(bytes.as_slice()).unwrap();
     assert_relocatable_install_name(&object);
+    for dependency in object.import_libraries().unwrap() {
+        let dependency = dependency.unwrap();
+        let name = String::from_utf8_lossy(dependency.name());
+        assert!(!name.to_ascii_lowercase().contains("python"), "{name}");
+    }
     let prefix = if object.format() == BinaryFormat::MachO {
         "_"
     } else {
