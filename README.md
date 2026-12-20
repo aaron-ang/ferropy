@@ -153,21 +153,9 @@ name, as mypyc builds ship. Since compiled code can import modules that no
 source names, a package with extension modules comes with every module it
 has and the packages those import.
 
-Ferropy rejects an extension module that an import reaches and that cannot
-load in the binary: one for another Python release or platform, one that
-defines no function to initialize it, one that calls C API the release
-lacks, or one that loads a shared library its package does not ship and not
-every system has. It does not check an extension module that only imports
-inside functions of installed packages reach, nor one that comes only with
-its package, as each fails only if it runs. Ferropy also rejects modules
-installed only as bytecode and modules in zip archives. The binary does not
-run the packages' `.pth` files.
-
-The build does not search user site-packages (`pip install --user`) or
-`PYTHONPATH`. It follows only `import` statements, so modules that a package
-loads with `importlib.import_module`, `__import__` or entry points from
-another distribution are left out. Name such modules with `--include`, as in
-`ferropy build --include plugins.csv app.py`.
+[How a fallback build differs from CPython](docs/differences.md) lists the
+packages and modules a build rejects or leaves out, and how to bundle modules
+that only `importlib` names.
 
 </details>
 
@@ -197,9 +185,8 @@ release it targets. Windows environments
 do not show their build, so there the `t` suffix selects it. Free-threaded
 builds start at 3.14t.
 
-Free-threaded targets currently use source fallback. The internal CPython support
-crate requires 3.14.11 or 3.15.3 and later to honor native-loop GC stop requests;
-earlier patch releases keep running from source.
+Free-threaded targets currently run every function from source. See
+[How a fallback build differs from CPython](docs/differences.md).
 
 </details>
 
@@ -261,24 +248,7 @@ signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /a app.exe
 <details>
 <summary>How does a fallback build differ from <code>python app.py</code>?</summary>
 
-It runs like `python app.py` from the unpacked directory, except:
-
-- `__file__` names its copy of the entry file, `program/__main__.py`,
-  `sys.path[0]` the `program/` directory, and `sys.prefix` the shared
-  standard library directory.
-- `sys.argv[0]` and `sys.executable` are the binary. Running it with `-c` or
-  `-m` starts the program again, except for `multiprocessing` workers.
-- The binary uses its own home, standard library and bundled packages.
-  It ignores `PYTHONHOME`, `PYTHONPLATLIBDIR`, `PYTHONPATH` and user
-  site-packages. With `PYTHONSAFEPATH=1`, the bundled `program/` directory
-  still comes first. The working directory stays off the search path.
-- Child processes inherit `FERROPY_WORKER`.
-
-Other interpreter settings, including `PYTHONOPTIMIZE`, `PYTHONWARNINGS`,
-`PYTHONDONTWRITEBYTECODE`, `PYTHONUTF8` and `PYTHONINSPECT`, follow CPython.
-
-The standard library leaves out `tkinter`, `_tkinter`, `turtle`, `turtledemo`,
-`idlelib` and `test`, and a build that imports one fails.
+See [How a fallback build differs from CPython](docs/differences.md).
 
 </details>
 
