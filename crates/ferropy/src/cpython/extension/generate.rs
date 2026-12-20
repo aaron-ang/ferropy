@@ -9,7 +9,7 @@ use ruff_text_size::Ranged as _;
 
 use super::source as embedded;
 use crate::{
-    cpython::{Emitted, Reference, function::Code, global_ident},
+    cpython::{self, Emitted, Reference, function::Code, global_ident},
     exports,
     program::Program,
 };
@@ -98,9 +98,11 @@ impl Emitter {
             });
             quote!(mod #name { use super::*; #(#globals)* #(#bodies)* })
         });
+        let imports = cpython::runtime_imports();
         let code = quote! {
-            use ferropy_cpython::{Float, Flow, Global, Int, Site, classes, entry::{self, Frame}, errors, eval, extension, list, object, supers};
-            use pyo3::{Bound, PyAny, PyResult, Python, ffi, intern, types::{PyAnyMethods as _, PyBool, PyBytes, PyDict, PyDictMethods as _, PyList, PyModule, PyModuleMethods as _, PySet, PyString, PyTuple}};
+            #imports
+            use ferropy_cpython::extension;
+            use pyo3::types::{PyModule, PyModuleMethods as _};
             #(#modules)*
             #[pyo3::pymodule(name = #name)]
             fn module_init(module: &Bound<'_, PyModule>) -> PyResult<()> {
