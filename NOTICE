@@ -14,7 +14,7 @@ Objects/floatobject.c, Python/formatter_unicode.c and Python/errors.c.
 
 Copyright (c) 2001 Python Software Foundation; All Rights Reserved.
 The upstream license is retained in LICENSE-PYTHON, from:
-https://raw.githubusercontent.com/python/cpython/e5cf105dfe9ebcfa7a5504eeb10206027fc8fcf6/LICENSE
+https://raw.githubusercontent.com/python/cpython/main/LICENSE
 
 Ferropy translates these operations into Rust, uses its own value and error
 types, and selects behavior for the target Python release. The CPython support
