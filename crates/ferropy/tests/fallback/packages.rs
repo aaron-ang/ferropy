@@ -1,0 +1,343 @@
+use std::fs;
+
+use indoc::indoc;
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+use crate::support::{self, per_release};
+
+use super::common::{assert_same, build, native, rejected, run, suffix, unpacked, venv};
+
+per_release!(free_threaded:
+    bundles_installed_packages,
+    imports_only_what_runs,
+);
+
+per_release!(["3.14" python_3_14]:
+    rejects_packages_left_out,
+    rejects_modules_without_source,
+    rejects_packages_of_another_release,
+    rejects_source_it_cannot_read,
+    rejects_installed_imports_of_program_modules,
+);
+
+const PACKAGE: &[(&str, &str)] = &[(
+    "package.py",
+    indoc! {r#"
+        import importlib.metadata
+        import tinypkg
+        from tinypkg import core
+        import tinyns.a
+        from mixed import mod
+
+        def untyped(x):
+            return x
+
+        print(tinypkg.greet("world"), untyped(tinypkg.banner()))
+        print(core.lazy(), importlib.metadata.version("tinypkg"), tinyns.a.VALUE)
+        print(mod.answer(), tinypkg.extra(), tinypkg.beside())
+    "#},
+)];
+
+// An import of a standard library package the archive leaves out, by the
+// program or an installed module, fails the build instead of the program.
+fn rejects_packages_left_out(python: &str) {
+    let dir = support::test_dir();
+    fs::write(dir.join("gui.py"), "import tkinter\n").unwrap();
+    let output = support::ferropy(&dir)
+        .args(["build", "--python-version", python, "gui.py"])
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{error}");
+    assert!(
+        error.contains(
+            "importing `tkinter` in a program that runs in the embedded interpreter is not supported"
+        ),
+        "{error}"
+    );
+
+    let (_, build) = rejected(
+        &dir,
+        "function",
+        python,
+        python,
+        "def g():\n    import tkinter",
+    );
+    let error = build();
+    assert!(
+        error.contains(
+            "importing `tkinter` in a program that runs in the embedded interpreter is not supported"
+        ),
+        "{error}"
+    );
+
+    let (site, build) = rejected(&dir, "installed", python, python, "import gui");
+    fs::write(site.join("gui.py"), "import tkinter\n").unwrap();
+    let error = build();
+    assert!(
+        error.contains(
+            "importing `gui`, which imports `tkinter`, in a program that runs in the embedded \
+             interpreter is not supported"
+        ),
+        "{error}"
+    );
+}
+
+// A program runs the installed distributions it imports, and only those, as
+// CPython runs them from site-packages.
+fn bundles_installed_packages(python: &str) {
+    let dir = support::test_dir();
+    venv(&dir, python);
+    let binary = build(&dir, PACKAGE, python);
+    let cache = dir.join("cache");
+    let native = run(native(&binary).env("FERROPY_CACHE_DIR", &cache));
+    let expected = run(support::cpython(python)
+        .current_dir(&dir)
+        .env("PYTHONPATH", support::fixture("packages/site"))
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .arg(PACKAGE[0].0));
+    assert_same(python, &native, &expected);
+    let [(_, archived)] = &unpacked(&cache)[..] else {
+        panic!("{python}: the binary unpacks into more than one directory");
+    };
+    for entry in [
+        "ferropy-licenses/tinypkg/LICENSE",
+        "ferropy-licenses/tinydep/LICENSE",
+        &format!("program/mixed/mod{}", suffix("3.10")),
+    ] {
+        assert!(archived.iter().any(|name| name == entry), "{entry}");
+    }
+    for entry in ["program/unused.py", "program/tinyns/b.py"] {
+        assert!(!archived.iter().any(|name| name == entry), "{entry}");
+    }
+}
+
+// An import that runs only for type checkers, or only when a function of an
+// installed module is called, needs no module the archive can serve until
+// it runs: here a compiled extension module for another release, one that
+// cannot load and a standard library package the archive leaves out.
+// Installed source that such an import reaches is bundled.
+fn imports_only_what_runs(python: &str) {
+    let dir = support::test_dir();
+    let site = venv(&dir, python);
+    for name in [
+        format!("fastext{}", suffix("3.10")),
+        format!("brokenext{}", suffix(python)),
+    ] {
+        fs::write(site.join(name), b"\x7fgarbage").unwrap();
+    }
+    fs::write(site.join("heavy.py"), "import fastext, brokenext\n").unwrap();
+    fs::write(
+        site.join("lazylib.py"),
+        indoc! {"
+            import typing
+
+            if typing.TYPE_CHECKING:
+                import fastext
+
+            def speed():
+                import heavy, tkinter
+                return heavy.fastext.run()
+
+            def answer():
+                return 42
+        "},
+    )
+    .unwrap();
+    let program: &[(&str, &str)] = &[(
+        "lazy.py",
+        indoc! {"
+            import typing
+
+            import lazylib
+
+            if typing.TYPE_CHECKING:
+                import fastext
+
+            class Tool:
+                def speed(self):
+                    import lazylib
+                    return lazylib.speed()
+
+            def untyped(x):
+                return x
+
+            print(untyped(lazylib.answer()))
+        "},
+    )];
+    let binary = build(&dir, program, python);
+    let cache = dir.join("cache");
+    let native = run(native(&binary).env("FERROPY_CACHE_DIR", &cache));
+    let expected = run(support::cpython(python)
+        .current_dir(&dir)
+        .env("PYTHONPATH", &site)
+        .arg(program[0].0));
+    assert_same(python, &native, &expected);
+    let [(_, archived)] = &unpacked(&cache)[..] else {
+        panic!("{python}: the binary unpacks into more than one directory");
+    };
+    assert!(archived.iter().any(|name| name == "program/heavy.py"));
+}
+
+// An import of a module with no Python source to run, as a compiled
+// extension, bytecode or a zip archive provides, fails the build.
+fn rejects_modules_without_source(python: &str) {
+    let dir = support::test_dir();
+    let (site, build) = rejected(&dir, "compiled", python, python, "import fastpkg");
+    fs::create_dir_all(site.join("fastpkg")).unwrap();
+    fs::write(
+        site.join("fastpkg/__init__.py"),
+        "from ._speedups import run\n",
+    )
+    .unwrap();
+    let other = format!("_speedups{}", suffix("3.10"));
+    fs::write(site.join("fastpkg").join(&other), "").unwrap();
+    let error = build();
+    assert!(
+        error.contains(&format!(
+            "importing `fastpkg`, which needs `{other}`, a compiled extension module for \
+             another Python release or platform, in a program that runs in the embedded \
+             interpreter is not supported"
+        )),
+        "{error}"
+    );
+
+    // The program's own imports in functions must be served too.
+    let (site, build) = rejected(
+        &dir,
+        "function",
+        python,
+        python,
+        "def g():\n    import fastpkg",
+    );
+    fs::create_dir_all(site.join("fastpkg")).unwrap();
+    fs::write(
+        site.join("fastpkg/__init__.py"),
+        "from ._speedups import run\n",
+    )
+    .unwrap();
+    fs::write(site.join("fastpkg").join(&other), "").unwrap();
+    let error = build();
+    assert!(
+        error.contains(&format!(
+            "importing `fastpkg`, which needs `{other}`, a compiled extension module for \
+             another Python release or platform, in a program that runs in the embedded \
+             interpreter is not supported"
+        )),
+        "{error}"
+    );
+
+    // A module that one installed module imports in a function and another
+    // imports as it runs is needed.
+    let (site, build) = rejected(&dir, "eager", python, python, "import wrap, eager");
+    fs::write(site.join("wrap.py"), "def f():\n    import fastext\n").unwrap();
+    fs::write(site.join("eager.py"), "import fastext\n").unwrap();
+    let other = format!("fastext{}", suffix("3.10"));
+    fs::write(site.join(&other), "").unwrap();
+    let error = build();
+    assert!(
+        error.contains(&format!(
+            "importing `eager`, which needs `{other}`, a compiled extension module for another \
+             Python release or platform, in a program that runs in the embedded interpreter is \
+             not supported"
+        )),
+        "{error}"
+    );
+
+    let (site, build) = rejected(&dir, "bytecode", python, python, "import oldbyte");
+    fs::write(site.join("oldbyte.pyc"), "").unwrap();
+    let error = build();
+    assert!(
+        error.contains(
+            "importing `oldbyte`, which needs the module `oldbyte` that is installed only as \
+             bytecode, in a program that runs in the embedded interpreter is not supported"
+        ),
+        "{error}"
+    );
+
+    let (site, build) = rejected(&dir, "archive", python, python, "import oldpkg");
+    // Archives are recognized by their content, whatever their names.
+    let mut egg = ZipWriter::new(fs::File::create(site.join("old.data")).unwrap());
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    egg.start_file("oldpkg/__init__.py", options).unwrap();
+    egg.finish().unwrap();
+    fs::write(site.join("notes.txt"), "oldpkg\n").unwrap();
+    fs::write(
+        site.join("old.pth"),
+        indoc! {"
+            notes.txt
+            old.data
+        "},
+    )
+    .unwrap();
+    let error = build();
+    assert!(
+        error.contains(
+            "importing `oldpkg`, which needs the module `oldpkg` that is installed in the \
+             archive `"
+        ) && error.contains(
+            "old.data`, in a program that runs in the embedded interpreter is not supported"
+        ),
+        "{error}"
+    );
+}
+
+// Packages installed for another Python release fail the build.
+fn rejects_packages_of_another_release(python: &str) {
+    let dir = support::test_dir();
+    let other = if python == "3.13" { "3.14" } else { "3.13" };
+    let (_, build) = rejected(&dir, "release", other, python, "import tinypkg");
+    let error = build();
+    assert!(
+        error.contains("importing `tinypkg` from the Python environment at ")
+            && error.contains(&format!(
+                ", which has Python {other}, in a program that targets Python {python} is not \
+                 supported"
+            )),
+        "{error}"
+    );
+}
+
+// Installed source that CPython would read differently fails the build.
+fn rejects_source_it_cannot_read(python: &str) {
+    let dir = support::test_dir();
+    let (site, build) = rejected(&dir, "encoding", python, python, "import latin");
+    fs::write(site.join("latin.py"), b"# coding: latin-1\nNAME = '\xe9'\n").unwrap();
+    let error = build();
+    assert!(
+        error.contains(
+            "importing `latin`, which runs `latin` from source that declares the `latin-1` \
+             encoding, in a program that runs in the embedded interpreter is not supported"
+        ),
+        "{error}"
+    );
+}
+
+// An installed module that imports a module from the program's directory
+// fails the build.
+fn rejects_installed_imports_of_program_modules(python: &str) {
+    let dir = support::test_dir();
+    let (_, build) = rejected(&dir, "shadowed", python, python, "import tinypkg");
+    fs::write(dir.join("shadowed/tinydep.py"), "").unwrap();
+    let error = build();
+    assert!(
+        error.contains(
+            "importing `tinypkg`, which imports `tinydep` from the program's directory, in a \
+             program that runs in the embedded interpreter is not supported"
+        ),
+        "{error}"
+    );
+
+    // ty's runtime mode never resolves `typing_extensions` to the program's
+    // directory, which comes first on `sys.path`.
+    let (site, build) = rejected(&dir, "typing", python, python, "import lib2");
+    fs::write(site.join("lib2.py"), "import typing_extensions\n").unwrap();
+    fs::write(dir.join("typing/typing_extensions.py"), "").unwrap();
+    let error = build();
+    assert!(
+        error.contains(
+            "importing `lib2`, which imports `typing_extensions` from the program's directory"
+        ),
+        "{error}"
+    );
+}

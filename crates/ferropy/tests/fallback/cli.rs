@@ -1,0 +1,200 @@
+use std::fs;
+
+use indoc::indoc;
+
+use crate::support::{self, per_release};
+
+use super::common::{HELLO, assert_same, build, cpython, native, run};
+
+per_release!(["3.14" python_3_14]:
+    ignores_files_beside_the_binary,
+    reports_only_why_a_build_falls_back,
+);
+
+#[cfg(unix)]
+per_release!(["3.14" python_3_14]:
+    rebuilds_a_running_binary,
+);
+
+#[cfg(target_os = "linux")]
+per_release!(["3.14" python_3_14]:
+    strips_the_host,
+);
+
+fn ignores_files_beside_the_binary(python: &str) {
+    let dir = support::test_dir();
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let probe: &[(&str, &str)] = &[(
+        "probe.py",
+        indoc! {"
+            import os, sqlite3, sys
+            print(
+                sys.path[0] == os.path.dirname(__file__),
+                all(path.startswith(sys.prefix) for path in sys.path[1:]),
+            )
+        "},
+    )];
+    let binary = build(&bin, probe, python);
+    let unix_packages = format!("lib/python{python}/site-packages");
+    for packages in [unix_packages.as_str(), "Lib/site-packages"] {
+        let packages = dir.join(packages);
+        fs::create_dir_all(&packages).unwrap();
+        fs::write(
+            packages.join("planted.pth"),
+            "import sys; print('planted')\n",
+        )
+        .unwrap();
+    }
+    for venv in [&*dir, &*bin] {
+        fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+    }
+    let pth = format!("python{}._pth", python.replace('.', ""));
+    for pth in ["probe._pth", pth.as_str()] {
+        fs::write(bin.join(pth), "/tmp\n").unwrap();
+    }
+    let output = native(&binary)
+        .env("PYTHONPATH", &*dir)
+        .env("PYTHONPLATLIBDIR", "lib64")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+        "True True\n",
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn reports_only_why_a_build_falls_back(python: &str) {
+    let dir = support::test_dir();
+    let build = |source: &str| {
+        fs::write(dir.join("my app.py"), source).unwrap();
+        let output = support::ferropy(&dir)
+            .args(["--python-version", python, "my app.py"])
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.success(), error)
+    };
+    let (succeeded, error) = build(indoc! {"
+        def f(x):
+            return x
+    "});
+    assert!(succeeded, "{error}");
+    assert!(!error.contains("error"), "{error}");
+    assert!(
+        error.contains(&format!(
+            "warning: the strict gate rejected my app.py, so all 2 of its 2 units run from \
+                 source in the embedded CPython interpreter; run `ferropy check --python-version {python} 'my app.py'` for the \
+                 reasons. Pass `--strict` to fail instead"
+        )),
+        "{error}"
+    );
+    let (succeeded, error) = build(indoc! {"
+        def f(x):
+            return x
+        import tkinter
+    "});
+    assert!(!succeeded, "{error}");
+    assert_eq!(error.matches("error[").count(), 1, "{error}");
+}
+
+#[test]
+fn strict_invocations_report_the_same_rejection_as_check() {
+    let dir = support::test_dir();
+    fs::write(dir.join("hello.py"), HELLO).unwrap();
+    let report = |args: &[&str]| {
+        let output = support::ferropy(&dir)
+            .args(args)
+            .arg("hello.py")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        output.stderr
+    };
+    let check = report(&["check"]);
+    assert_eq!(report(&["--strict"]), check);
+    assert_eq!(report(&["run", "--strict"]), check);
+    assert_eq!(report(&["build", "--lib"]), report(&["check", "--lib"]));
+    assert!(!dir.join(".ferropy").exists());
+}
+
+// The host drops its symbol table but keeps the dynamic symbols that
+// extension modules link against, and still finds its archive.
+#[cfg(target_os = "linux")]
+fn strips_the_host(python: &str) {
+    use object::{Object as _, ObjectSymbol as _};
+
+    let dir = support::test_dir();
+    let binary = build(&dir, [("hello.py", HELLO)], python);
+    let bytes = fs::read(&binary).unwrap();
+    let file = object::File::parse(bytes.as_slice()).unwrap();
+    assert!(file.section_by_name(".symtab").is_none(), "{python}");
+    let exported = file
+        .dynamic_symbols()
+        .any(|symbol| symbol.name() == Ok("PyLong_FromLong"));
+    assert!(exported, "{python}");
+    let native = run(&mut native(&binary));
+    assert_same(python, &native, &cpython(python, &dir, "hello.py", &[]));
+}
+
+// A build replaces the binary that `ferropy run` is still running, which
+// still imports the modules it was built with. Windows cannot replace a
+// running executable.
+#[cfg(unix)]
+fn rebuilds_a_running_binary(python: &str) {
+    use std::{
+        io::{BufRead as _, BufReader},
+        process::Stdio,
+    };
+
+    let dir = support::test_dir();
+    let waits: &[(&str, &str)] = &[
+        (
+            "waits.py",
+            indoc! {"
+                import sys
+                print('ready', flush=True)
+                sys.stdin.read()
+                import later
+            "},
+        ),
+        ("later.py", "print('first')\n"),
+    ];
+    build(&dir, waits, python);
+    // `run` also builds. Keep the same interpreter path as the other
+    // builds sharing this target, or it needs a second prelinked object.
+    let mut running = support::ferropy(&dir)
+        .args(["run", "--python-version", python, "waits.py"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(running.stdout.take().unwrap());
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    assert_eq!(line, "ready\n");
+
+    let rebuilt: &[(&str, &str)] = &[
+        (
+            "waits.py",
+            indoc! {"
+                def untyped(x):
+                    return x
+
+                import later
+            "},
+        ),
+        ("later.py", "print('second')\n"),
+    ];
+    let output = native(&build(&dir, rebuilt, python)).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "second\n");
+    drop(running.stdin.take());
+    line.clear();
+    stdout.read_line(&mut line).unwrap();
+    assert_eq!(line, "first\n");
+    assert!(running.wait().unwrap().success());
+}
