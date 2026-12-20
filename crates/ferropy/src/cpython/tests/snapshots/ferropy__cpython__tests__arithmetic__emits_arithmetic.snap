@@ -76,7 +76,7 @@ mod m0 {
                     None => Int::from(0i64),
                 }
             };
-            l_total = Some((v1.clone()).into_object(py));
+            l_total = Some((v1).into_object(py));
         }
         {
             let v2 = {
@@ -85,7 +85,7 @@ mod m0 {
                     None => Int::from(0i64),
                 }
             };
-            l_i = Some(v2.clone());
+            l_i = Some(v2);
         }
         'exit3: {
             'repeat4: loop {
@@ -251,7 +251,7 @@ mod m0 {
                         }
                     }
                 };
-                l_total = Some(v23.clone());
+                l_total = Some(v23);
             }
         }
         return Ok(

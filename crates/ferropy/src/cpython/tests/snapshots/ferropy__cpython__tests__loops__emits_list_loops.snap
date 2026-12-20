@@ -69,7 +69,7 @@ mod m0 {
                     None => Int::from(0i64),
                 }
             };
-            l_total = Some(v1.clone());
+            l_total = Some(v1);
         }
         'exit2: {
             let mut iterator = frame

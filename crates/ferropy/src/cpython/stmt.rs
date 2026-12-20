@@ -174,14 +174,14 @@ impl Emitter<'_, '_> {
         let value = self.expr(&assign.value)?;
         let temporary = self.fresh("v");
         let repr = value.repr;
-        let code = if assign.targets.len() > 1 {
-            value.into_shared()
+        let (code, read) = if assign.targets.len() > 1 {
+            (value.into_shared(), quote!(#temporary.clone()))
         } else {
-            value.into_binding(repr)
+            (value.into_binding(repr), quote!(#temporary))
         };
         let mut stores = TokenStream::new();
         for target in &assign.targets {
-            let value = Value::new(quote!(#temporary.clone()), repr);
+            let value = Value::new(read.clone(), repr);
             stores.extend(self.store(target, value)?);
         }
         Ok(quote!({ let #temporary = #code; #stores }))
