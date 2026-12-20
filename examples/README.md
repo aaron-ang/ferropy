@@ -9,107 +9,103 @@ Build a local CLI:
 ```sh
 cargo build --locked -p ferropy --bin ferropy
 cp target/debug/ferropy ./ferropy
-export PYO3_PYTHON="$(command -v python3)"
-export PYTHON_VERSION="$("$PYO3_PYTHON" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
 ```
 
-Commands use `--debug` for shorter builds. Omit it for optimized programs. The
-first fallback build can download CPython. Set `PYO3_PYTHON` to another interpreter
-and rerun the `PYTHON_VERSION` assignment to select its release. Native executable,
-Rust and C builds do not need an installed Python; they can use an explicit
-`--python-version` instead of the interpreter-selection commands above.
+Ferropy selects the Python release from script metadata, project settings, or
+the discovered Python environment. Use `--python-version` to override it.
+Native builds use release mode by default; `--debug` selects the development
+profile. `-o` chooses an output file or an existing directory; it is unavailable
+with `--lib`.
+See [Python targets and build profiles](../docs/usage.md#python-target).
 
 ## Native executable
 
-[Fibonacci](native/fibonacci.py) uses typed functions, lists, loops and integers
-larger than 64 bits. Strict mode requires native compilation:
+`run` builds a temporary executable and removes it after execution. Add
+`--strict` to reject code that needs CPython:
 
 ```sh
-./ferropy run --debug --strict --python-version "$PYTHON_VERSION" examples/native/fibonacci.py
+./ferropy run --strict examples/native/fibonacci.py
 ```
 
-To keep the executable:
+`build` keeps the executable. By default, it writes to the current directory
+using the input's name:
 
 ```sh
 mkdir -p target/examples/native
-./ferropy build --debug --strict --python-version "$PYTHON_VERSION" \
-  -o target/examples/native/fibonacci examples/native/fibonacci.py
+./ferropy build --strict examples/native/fibonacci.py -o target/examples/native/fibonacci
+
 ./target/examples/native/fibonacci
 ```
 
-The program prints the first twelve Fibonacci numbers, their total (`232`), and
-an integer too large for `i64`.
-
 ## Executable with fallback
 
-[The report](fallback/report.py) combines a typed function with an unannotated
-helper and the standard library. Arguments after `--` reach the program:
+Without `--strict`, unsupported code runs in embedded CPython. The first such
+build can download CPython. Arguments after `--` go to the program:
 
 ```sh
-./ferropy run --debug --python-version "$PYTHON_VERSION" examples/fallback/report.py -- hello world
+./ferropy run examples/fallback/report.py -- hello world
 ```
-
-It prints JSON containing the arguments and squares from `0` through `25`.
 
 ## Rust library
 
-All three library workflows share [finance.py](library/finance.py). Its public
-functions are exported without decorators. Build a Rust crate, then run the
-[Rust caller](rust-library/src/main.rs):
+The library workflows share [finance.py](library/finance.py), using
+`@ferropy.export` to select functions for all three interfaces. Without markers,
+Ferropy exports public top-level functions by default.
+
+`--lib` builds a Rust crate for other crates to depend on. It always uses strict
+mode and writes to `.ferropy/<name>.lib/` beside the input:
 
 ```sh
-./ferropy build --lib --debug --python-version "$PYTHON_VERSION" examples/library/finance.py
+./ferropy build --lib examples/library/finance.py
+
 cargo run --manifest-path examples/rust-library/Cargo.toml \
   --target-dir target/examples/rust-client
 ```
 
 ## Python extension
 
-Build an importable extension and run the [Python caller](python-extension/caller.py)
-with the matching interpreter:
+`--python` builds a module imported by an existing CPython interpreter. It does
+not bundle an interpreter. `PYTHONPATH` lets the caller find the output directory:
 
 ```sh
 mkdir -p target/examples/python-extension
-./ferropy build --python --debug --python-version "$PYTHON_VERSION" \
-  -o target/examples/python-extension examples/library/finance.py
+./ferropy build --python examples/library/finance.py -o target/examples/python-extension
+
 PYTHONPATH=target/examples/python-extension \
-  "$PYO3_PYTHON" examples/python-extension/caller.py
+  python3 examples/python-extension/caller.py
 ```
 
-The caller imports the compiled module from the output directory. To run the
-same caller against the original Python module:
+These commands assume Ferropy discovers your `python3` environment. If project
+settings select another release, use its interpreter instead of `python3`.
+To run the original source, also put the checkout's export marker package on
+`PYTHONPATH`. The compiled extension does not need it:
 
 ```sh
-PYTHONPATH=examples/library "$PYO3_PYTHON" examples/python-extension/caller.py
+PYTHONPATH=examples/library:crates/ferropy/python python3 examples/python-extension/caller.py
 ```
 
 ## C ABI library
 
-Build a shared library and its header, then compile the [C caller](c-abi/caller.c).
-The following commands use a Linux C compiler:
+`--c-abi` builds a native shared library and C header. The following commands
+use a Linux C compiler:
 
 ```sh
 mkdir -p target/examples/c-abi
-./ferropy build --c-abi --debug --python-version "$PYTHON_VERSION" \
-  -o target/examples/c-abi examples/library/finance.py
-cc -std=c11 -Wall -Wextra -Werror examples/c-abi/caller.c \
+./ferropy build --c-abi examples/library/finance.py -o target/examples/c-abi
+
+cc -std=c11 examples/c-abi/caller.c \
   -I target/examples/c-abi -L target/examples/c-abi -lfinance \
   -Wl,-rpath,'$ORIGIN' -o target/examples/c-abi/caller
 ./target/examples/c-abi/caller
 ```
 
-On macOS, replace `-Wl,-rpath,'$ORIGIN'` with `-Wl,-rpath,@loader_path`. On Windows,
-link the generated import library with the platform C compiler and keep the DLL
-beside the caller.
+`-I` locates the header; `-L` and `-lfinance` locate and link the library.
+The rpath option finds the shared library beside the executable when it runs.
+On macOS, replace `-Wl,-rpath,'$ORIGIN'` with `-Wl,-rpath,@loader_path`.
+On Windows, link the generated import library and keep the DLL beside the caller.
 
-Each library caller prints:
-
-```text
-Tax: 25.0
-Eligible: yes
-```
-
-Python callers can omit the default tax rate; Rust and C callers supply every
-argument. The C example uses `float` and `bool`, the supported C ABI boundary types.
-Generated Cargo packages stay beside the source under `.ferropy/`; executables,
-extensions and C build products go under `target/examples/`.
+The library flags `--lib`, `--python` and `--c-abi` are mutually exclusive and
+reject unsupported inputs instead of producing fallback executables. See
+[library interfaces](../docs/exports.md) for export selection and supported types.
+Generated Cargo packages stay beside the source under `.ferropy/`; the commands
+above place executables, extensions and C build products under `target/examples/`.

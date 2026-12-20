@@ -1,4 +1,4 @@
-use std::{fs, path::Path, process::Command};
+use std::{env, fs, path::Path, process::Command};
 
 use super::differential;
 use crate::support::{self, per_release};
@@ -76,7 +76,14 @@ fn libraries(dir: &Path, python: &str) {
     let expected = support::stdout(
         support::cpython(python)
             .current_dir(dir)
-            .env("PYTHONPATH", dir.join("library"))
+            .env(
+                "PYTHONPATH",
+                env::join_paths([
+                    dir.join("library"),
+                    Path::new(env!("CARGO_MANIFEST_DIR")).join("python"),
+                ])
+                .unwrap(),
+            )
             .arg("python-extension/caller.py"),
     );
     rust_library(dir, python, &expected);
