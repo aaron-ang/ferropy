@@ -15,6 +15,7 @@ use ty_python_semantic::{HasType, types::Type};
 use super::{
     Crate, Emitter, Signature,
     expr::{self, Typed},
+    state::Fallback,
     stmt,
 };
 use crate::analysis::{self, flow};
@@ -42,11 +43,7 @@ fn call_free(stmt: &Stmt, marker: bool) -> bool {
     match stmt {
         Stmt::FunctionDef(def) => {
             (def.decorator_list.is_empty() || marker)
-                && def
-                    .parameters
-                    .iter_non_variadic_params()
-                    .filter_map(|param| param.default.as_deref())
-                    .all(syntax::constant)
+                && literal_defaults(def)
                 && def
                     .parameters
                     .iter()
@@ -64,6 +61,15 @@ fn call_free(stmt: &Stmt, marker: bool) -> bool {
         }
         _ => false,
     }
+}
+
+// Report whether a def's defaults hold only literals and displays of them,
+// which neither call a function nor read a name.
+pub(super) fn literal_defaults(def: &StmtFunctionDef) -> bool {
+    def.parameters
+        .iter_non_variadic_params()
+        .filter_map(|param| param.default.as_deref())
+        .all(literal_display)
 }
 
 // Report whether an expression holds only literals and displays of them,
@@ -117,6 +123,9 @@ impl Visitor<'_> for CallFree {
     }
 }
 
+// The index of the parameter that an argument binds, and the argument.
+type Bound<'e> = (usize, &'e Expr);
+
 impl Emitter<'_, '_> {
     pub(super) fn declare_all(&mut self, suite: &[&Stmt]) -> Result<()> {
         let mut last_effect = TextSize::default();
@@ -167,12 +176,14 @@ impl Emitter<'_, '_> {
                         ty = boundary(ty);
                     }
                     self.converted(value.clone(), ty, default.start())?;
-                    Some(value)
+                    Some(Fallback::Constant(value))
                 }
-                Some(default) => bail!(
-                    "{}: only literal constant defaults are supported",
-                    self.location(default.start())
-                ),
+                Some(default) => {
+                    if ty.join(self.ty(default)?) != ty {
+                        ty = boundary(ty);
+                    }
+                    Some(Fallback::Stored(default_key(def, param.name())))
+                }
                 None => None,
             };
             params.push(ty);
@@ -377,16 +388,32 @@ impl Emitter<'_, '_> {
         Some(wide)
     }
 
-    // Call a first-party function, filling in defaults for missing arguments.
-    pub(super) fn invoke(
-        &mut self,
-        call: &ExprCall,
-        mut sig: Signature,
+    // Store the defaults that a def evaluates, in order, for calls to read.
+    pub(super) fn store_defaults(&mut self, def: &StmtFunctionDef) -> Result<()> {
+        // A def the gate rejected has no signature.
+        let Some(sig) = self.functions.get(def.name.as_str()).cloned() else {
+            return Ok(());
+        };
+        for (param, fallback) in def.parameters.iter_non_variadic_params().zip(&sig.defaults) {
+            let (Some(Fallback::Stored(key)), Some(default)) = (fallback, &param.default) else {
+                continue;
+            };
+            let (value, ty) = self.expr(default)?;
+            self.global(self.module, key, ty);
+            self.bind(key, default.range(), value, ty)?;
+        }
+        Ok(())
+    }
+
+    // The parameter each argument of `call` binds, in the order Python
+    // evaluates the arguments, and which parameters the call gives.
+    fn bind_arguments<'e>(
+        &self,
+        call: &'e ExprCall,
+        sig: &Signature,
         name: &str,
-    ) -> Result<Typed> {
+    ) -> Result<(Vec<Bound<'e>>, Vec<bool>)> {
         let invalid = || anyhow!("{}: invalid call to {name}", self.location(call.start()));
-        // The parameter each argument binds, in the order Python evaluates
-        // the arguments.
         let mut bound = Vec::with_capacity(call.arguments.len());
         bound.extend(call.arguments.args.iter().enumerate());
         for keyword in &call.arguments.keywords {
@@ -410,6 +437,17 @@ impl Emitter<'_, '_> {
         {
             return Err(invalid());
         }
+        Ok((bound, given))
+    }
+
+    // Call a first-party function, filling in defaults for missing arguments.
+    pub(super) fn invoke(
+        &mut self,
+        call: &ExprCall,
+        mut sig: Signature,
+        name: &str,
+    ) -> Result<Typed> {
+        let (bound, given) = self.bind_arguments(call, &sig, name)?;
         // Arguments that run out of parameter order go to temporaries first,
         // unless they are stable.
         let ordered = bound
@@ -443,7 +481,14 @@ impl Emitter<'_, '_> {
         for (index, default) in sig.defaults.iter().enumerate() {
             match default {
                 _ if given[index] => {}
-                Some(value) => arguments[index] = Some((call.start(), value.clone())),
+                Some(Fallback::Stored(key)) => {
+                    let (path, storage) = self.global(sig.module, key, sig.params[index]);
+                    let value = (quote!(rt::Global::get(&#path)), storage);
+                    arguments[index] = Some((call.start(), value));
+                }
+                Some(Fallback::Constant(value)) => {
+                    arguments[index] = Some((call.start(), value.clone()));
+                }
                 None => unreachable!("every missing argument has a default"),
             }
         }
@@ -516,6 +561,12 @@ impl Emitter<'_, '_> {
         );
         self.shared.retry = true;
     }
+}
+
+// The module state that holds the default a def evaluated for a parameter,
+// under a name that no Python name can spell.
+fn default_key(def: &StmtFunctionDef, param: &str) -> String {
+    format!("the default of `{param}` in `{}`", def.name)
 }
 
 pub(super) fn wide_id(sig: &Signature) -> Ident {

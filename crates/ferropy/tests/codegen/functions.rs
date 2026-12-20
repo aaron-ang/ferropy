@@ -136,6 +136,157 @@ fn print_end_before_an_error() {
 }
 
 #[test]
+fn computed_defaults() {
+    assert_translation!(indoc! {"
+        def trace(tag: str, value: int) -> int:
+            print('default', tag)
+            return value
+
+
+        N = 4
+
+
+        def scaled(x: int = N * 2, *, y: int = trace('y', 3)) -> int:
+            return x + y
+
+
+        print('before')
+
+
+        def offset(a: int = trace('a', 1), b: int = 0, *, c: int = trace('c', 2)) -> int:
+            return a + b + c
+
+
+        print('after')
+        N = 100
+        print(offset(), offset(10), offset(c=20), offset(b=5))
+        print(scaled(), scaled(y=1))
+
+
+        def pair(p: tuple[int, int] = (1, 2), q: float = 0.5 * 3) -> tuple[int, int]:
+            print(q)
+            return p
+
+
+        print(pair(), pair((3, 4), 1))
+    "});
+}
+
+#[test]
+fn computed_defaults_widen_parameters() {
+    assert_translation!(indoc! {"
+        def flag() -> bool:
+            return True
+
+
+        n = 3
+
+
+        def scale(x: int = flag(), q: float = n) -> float:
+            return x * q
+
+
+        print(scale(), scale(2), scale(q=1.5))
+    "});
+}
+
+#[test]
+fn default_raises_when_the_def_runs() {
+    differential::compare_error(
+        indoc! {"
+            def divide(n: int) -> int:
+                return 1 // n
+
+
+            print('before')
+
+
+            def f(x: int = divide(0)) -> int:
+                return x
+
+
+            print(f())
+        "},
+        "ZeroDivisionError",
+    );
+}
+
+#[test]
+fn mutable_defaults_are_shared() {
+    assert_translation!(indoc! {"
+        def first() -> list[int]:
+            return later()
+
+
+        def later(xs: list[int] = []) -> list[int]:
+            xs.append(len(xs))
+            return xs
+
+
+        def append(item: int, items: list[int] = []) -> list[int]:
+            items.append(item)
+            return items
+
+
+        def tally(word: str, counts: dict[str, int] = {}) -> int:
+            counts[word] = counts.get(word, 0) + 1
+            return counts[word]
+
+
+        def optional(xs: list[int] | None = [5]) -> int:
+            if xs is None:
+                return 0
+            xs.append(1)
+            return len(xs)
+
+
+        print(first(), first())
+        print(append(1), append(2), append(3, [0]))
+        print(tally('a'), tally('b'), tally('a'), tally('a', {}))
+        print(optional(), optional(), optional(None))
+    "});
+}
+
+#[test]
+fn defaults_across_modules() {
+    assert_translation!([
+        (
+            "main.py",
+            indoc! {"
+                import shapes
+                from shapes import grow
+
+                print(shapes.grow(), grow(), shapes.grow(step=10))
+                print(shapes.area(2), shapes.area(width=3, height=4), shapes.SIZES)
+                print(shapes.area(height=len(shapes.SIZES), width=grow()))
+            "},
+        ),
+        (
+            "shapes.py",
+            indoc! {"
+                def sum_of(xs: list[int]) -> int:
+                    total = 0
+                    for x in xs:
+                        total = total + x
+                    return total
+
+
+                SIZES: list[int] = []
+
+
+                def grow(sizes: list[int] = SIZES, *, step: int = 1) -> int:
+                    sizes.append(step)
+                    return sum_of(sizes)
+
+
+                def area(width: int, height: int = len('ab')) -> int:
+                    return width * height
+            "},
+        ),
+    ]);
+}
+
+#[test]
 fn rejects_keyword_arguments_to_other_callables() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         def f(a: int) -> int:

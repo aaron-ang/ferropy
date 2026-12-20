@@ -1,0 +1,145 @@
+---
+source: crates/ferropy/tests/codegen/functions.rs
+expression: translation
+---
+```python
+def trace(tag: str, value: int) -> int:
+    print('default', tag)
+    return value
+
+
+N = 4
+
+
+def scaled(x: int = N * 2, *, y: int = trace('y', 3)) -> int:
+    return x + y
+
+
+print('before')
+
+
+def offset(a: int = trace('a', 1), b: int = 0, *, c: int = trace('c', 2)) -> int:
+    return a + b + c
+
+
+print('after')
+N = 100
+print(offset(), offset(10), offset(c=20), offset(b=5))
+print(scaled(), scaled(y=1))
+
+
+def pair(p: tuple[int, int] = (1, 2), q: float = 0.5 * 3) -> tuple[int, int]:
+    print(q)
+    return p
+
+
+print(pair(), pair((3, 4), 1))
+```
+
+```output
+default y
+before
+default a
+default c
+after
+3 12 21 8
+11 9
+1.5
+1
+(1, 2) (3, 4)
+```
+
+```rust
+use ferropy_runtime::{self as rt, Op, PyInt, PyNumber, PyTuple, Value};
+const PYTHON: rt::Python = rt::Python::V3_14;
+thread_local! {
+    /// the default of `x` in `scaled`
+    static G0: rt::Global<PyInt> = const { rt::Global::new() };
+    /// the default of `y` in `scaled`
+    static G1: rt::Global<PyInt> = const { rt::Global::new() };
+    /// the default of `a` in `offset`
+    static G2: rt::Global<PyInt> = const { rt::Global::new() };
+    /// the default of `c` in `offset`
+    static G3: rt::Global<PyInt> = const { rt::Global::new() };
+    /// the default of `p` in `pair`
+    static G4: rt::Global<PyTuple> = const { rt::Global::new() };
+    /// the default of `q` in `pair`
+    static G5: rt::Global<PyNumber> = const { rt::Global::new() };
+}
+fn f0(v0: &String, v1: PyInt) -> rt::Result<PyInt> {
+    rt::println!("{} {}", String::from("default"), (*v0));
+    return Ok(v1);
+}
+fn f1(v0: PyInt, v1: PyInt) -> rt::Result<PyInt> {
+    return Ok((v0 + v1));
+}
+fn f2(v0: PyInt, v1: PyInt, v2: PyInt) -> rt::Result<PyInt> {
+    return Ok(((v0 + v1) + v2));
+}
+fn f3(v0: PyTuple, v1: &PyNumber) -> rt::Result<PyTuple> {
+    rt::println!("{}", (*v1).to_str()?);
+    return Ok(v0);
+}
+fn run() -> rt::Result<()> {
+    let mut v0: PyInt;
+    v0 = PyInt::from(4i64);
+    rt::Global::store(&G0, v0 * PyInt::from(2i64));
+    rt::Global::store(&G1, f0(&String::from("y"), PyInt::from(3i64))?);
+    rt::println!("{}", String::from("before"));
+    rt::Global::store(&G2, f0(&String::from("a"), PyInt::from(1i64))?);
+    rt::Global::store(&G3, f0(&String::from("c"), PyInt::from(2i64))?);
+    rt::println!("{}", String::from("after"));
+    v0 = PyInt::from(100i64);
+    {
+        let p0 = f2(rt::Global::get(&G2), PyInt::from(0i64), rt::Global::get(&G3))?;
+        let p1 = f2(PyInt::from(10i64), PyInt::from(0i64), rt::Global::get(&G3))?;
+        let p2 = f2(rt::Global::get(&G2), PyInt::from(0i64), PyInt::from(20i64))?;
+        let p3 = f2(rt::Global::get(&G2), PyInt::from(5i64), rt::Global::get(&G3))?;
+        rt::println!(
+            "{} {} {} {}",
+            p0.to_str()?,
+            p1.to_str()?,
+            p2.to_str()?,
+            p3.to_str()?,
+        );
+    }
+    {
+        let p0 = f1(rt::Global::get(&G0), rt::Global::get(&G1))?;
+        let p1 = f1(rt::Global::get(&G0), PyInt::from(1i64))?;
+        rt::println!("{} {}", p0.to_str()?, p1.to_str()?);
+    }
+    rt::Global::store(
+        &G4,
+        PyTuple::new(
+            vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))],
+        ),
+    );
+    rt::Global::store(
+        &G5,
+        rt::constant(
+            PyNumber::from(0.5f64)
+                .binary(Op::Mul, PyNumber::from(PyInt::from(3i64)), PYTHON)?,
+            455,
+        ),
+    );
+    {
+        let p0 = f3(rt::Global::get(&G4), &rt::Global::get(&G5))?;
+        let p1 = f3(
+            PyTuple::new(
+                vec![Value::from(PyInt::from(3i64)), Value::from(PyInt::from(4i64))],
+            ),
+            &PyNumber::from(PyInt::from(1i64)),
+        )?;
+        rt::println!("{} {}", p0.to_str(PYTHON)?, p1.to_str(PYTHON)?);
+    }
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

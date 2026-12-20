@@ -33,6 +33,7 @@ fn globals_raise_python_errors_until_bound() {
     );
     Global::store(&VALUE, 3);
     assert_eq!(Global::name(&VALUE, "x").unwrap(), 3);
+    assert_eq!(Global::get(&VALUE), 3);
 }
 
 #[test]

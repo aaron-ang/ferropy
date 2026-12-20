@@ -848,14 +848,6 @@ impl<'a> Validator<'a, '_> {
             if annotation.is_none_or(|annotation| self.type_error(annotation).is_some()) {
                 self.tainted.insert(param.parameter.name.range());
             }
-            if let Some(default) = param.default.as_deref()
-                && !syntax::constant(default)
-            {
-                self.unsupported(
-                    default.range(),
-                    &Unsupported::new("default other than a literal constant", true),
-                );
-            }
         }
         // Variadic parameters are already reported, so reading them repeats it.
         for param in [&def.parameters.vararg, &def.parameters.kwarg]

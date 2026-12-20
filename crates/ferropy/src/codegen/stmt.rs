@@ -67,6 +67,10 @@ impl Emitter<'_, '_> {
                 (self.loop_depth, self.folding, self.bound) = (loop_depth, folding, bound);
             }
         }
+        // A def's defaults assign no names, and its body binds its own.
+        if stmt.is_function_def_stmt() {
+            return Ok(());
+        }
         for name in analysis::stored_names(stmt) {
             self.poison(name);
         }
@@ -186,6 +190,7 @@ impl Emitter<'_, '_> {
                 });
             }
             Stmt::Pass(_) => {}
+            Stmt::FunctionDef(def) if self.returns.is_none() => self.store_defaults(def)?,
             // CPython keeps a docstring in `__doc__`, which reads reject, and
             // discards any other string literal statement.
             Stmt::Expr(s) if s.value.is_string_literal_expr() => {}

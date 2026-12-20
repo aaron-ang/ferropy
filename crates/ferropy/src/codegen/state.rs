@@ -53,11 +53,21 @@ pub(super) struct Signature {
     // The names keyword arguments bind, which positional-only parameters
     // lack.
     pub(super) names: Vec<Option<String>>,
-    pub(super) defaults: Vec<Option<Typed>>,
+    pub(super) defaults: Vec<Option<Fallback>>,
     pub(super) returns: RustType,
     // A library wrapper or another wide body can call this function with
     // an argument outside the narrow signature.
     pub(super) needs_wide: bool,
+}
+
+// The value a call passes for a parameter it gives no argument.
+#[derive(Clone)]
+pub(super) enum Fallback {
+    // A literal constant, which evaluates to an equal value every time.
+    Constant(Typed),
+    // The value the def evaluated, which it stores in the module state that
+    // this key names.
+    Stored(String),
 }
 
 impl Signature {
