@@ -3,6 +3,11 @@
 //! `pyo3-build-config` select the interpreter layout. Use exported C API
 //! functions through `PyO3` elsewhere.
 
+#[cfg(all(Py_3_12, not(Py_GIL_DISABLED)))]
+mod recursion;
+#[cfg(all(Py_3_12, not(Py_GIL_DISABLED)))]
+pub(crate) use recursion::PythonCall;
+
 #[cfg(all(Py_3_12, not(Py_3_14)))]
 use std::ffi::c_int;
 #[cfg(all(Py_3_12, not(Py_3_13), not(Py_GIL_DISABLED)))]

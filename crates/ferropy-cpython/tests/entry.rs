@@ -345,9 +345,7 @@ fn raising_bodies_add_traceback_entries() {
     });
 }
 
-// Before 3.14, native calls count against the C recursion limit, 10000
-// calls on most platforms, which needs more stack than a test thread has
-// in a debug build.
+// Native debug frames need more stack than the default test thread has.
 #[test]
 fn native_recursion_raises_recursion_error() {
     const STACK: usize = 1 << 30;
@@ -361,6 +359,26 @@ fn native_recursion_raises_recursion_error() {
                 };
                 let err = f.call0().unwrap_err();
                 assert!(err.is_instance_of::<PyRecursionError>(py));
+                assert_eq!(
+                    err.value(py).to_string(),
+                    "maximum recursion depth exceeded"
+                );
+                let sys = py.import("sys").unwrap();
+                let limit: usize = sys
+                    .call_method0("getrecursionlimit")
+                    .unwrap()
+                    .extract()
+                    .unwrap();
+                sys.call_method1("setrecursionlimit", (100,)).unwrap();
+                for _ in 0..3 {
+                    let err = f.call0().unwrap_err();
+                    assert!(err.is_instance_of::<PyRecursionError>(py));
+                    assert_eq!(
+                        err.value(py).to_string(),
+                        "maximum recursion depth exceeded"
+                    );
+                }
+                sys.call_method1("setrecursionlimit", (limit,)).unwrap();
             });
         })
         .unwrap()

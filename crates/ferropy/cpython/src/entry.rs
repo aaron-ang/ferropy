@@ -138,9 +138,10 @@ pub struct Signature {
 /// The call counts as a recursive call of C code, so runaway native
 /// recursion raises `RecursionError` instead of overflowing the stack. That
 /// check is `CPython`'s C recursion limit before 3.14 and its stack check
-/// after, not `sys.getrecursionlimit()`, so the depth at which native
-/// recursion raises differs from Python's. A panic in `body` stops the
-/// process, as [`guard`] describes.
+/// after. Native bodies also consume Python's recursion budget on GIL
+/// builds, so source and native calls share the configured limit. The C
+/// stack guard can stop native recursion earlier. A panic in `body` stops
+/// the process, as [`guard`] describes.
 ///
 /// `sites` places each of `body`'s operations in the function's code, for
 /// [`Frame::at`].
@@ -217,9 +218,24 @@ pub unsafe fn call(
         };
         // SAFETY: the GIL is held; the message is NUL-terminated.
         if unsafe { ffi::Py_EnterRecursiveCall(c"".as_ptr()) } != 0 {
+            // Native frames still need the C stack guard, but expose Python's
+            // recursive-function error instead of its C stack-usage diagnostic.
+            // SAFETY: the GIL is held and both exception objects are builtins.
+            unsafe {
+                if ffi::PyErr_ExceptionMatches(ffi::PyExc_RecursionError) != 0 {
+                    ffi::PyErr_SetString(
+                        ffi::PyExc_RecursionError,
+                        c"maximum recursion depth exceeded".as_ptr(),
+                    );
+                }
+            }
             return ptr::null_mut();
         }
-        let result = body(py, &frame, &frame.arguments);
+        let result = (|| {
+            #[cfg(all(Py_3_12, not(Py_GIL_DISABLED)))]
+            let _recursion = crate::layout::PythonCall::enter(py)?;
+            body(py, &frame, &frame.arguments)
+        })();
         // SAFETY: matches the call above.
         unsafe { ffi::Py_LeaveRecursiveCall() };
         match result {
