@@ -58,6 +58,10 @@ impl Index {
         Ok(index)
     }
 
+    pub(super) fn root(&self, number: usize) -> &Path {
+        &self.distributions[number].root
+    }
+
     pub(super) fn owner(&self, path: &Path) -> Option<usize> {
         self.owners.get(path).copied()
     }
