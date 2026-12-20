@@ -106,6 +106,7 @@ fn rejects_cargo_override(dir: &Path, python: &str, executable: &str, artifact: 
         .output()
         .unwrap();
     assert!(!output.status.success());
+    // Cargo's diagnostics include temporary package paths.
     assert!(
         String::from_utf8_lossy(&output.stderr)
             .contains("Cargo changed the selected Python interpreter"),
