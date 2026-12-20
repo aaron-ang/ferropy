@@ -5,6 +5,7 @@ use ruff_python_ast::{Expr, Stmt, StmtFunctionDef};
 use ruff_text_size::Ranged;
 use ty_python_semantic::{HasType, SemanticModel, types::Type};
 
+use crate::analysis;
 use crate::db::TranspilerDb;
 use crate::program::{self, Program, Reach};
 
@@ -54,6 +55,17 @@ pub(crate) fn marked(program: &Program, module: usize, def: &StmtFunctionDef) ->
             &def.decorator_list[0].expression,
         )
         && runtime::available(program, module, &def.decorator_list[0].expression)
+}
+
+pub(crate) fn functions<'a>(program: &'a Program) -> impl Iterator<Item = &'a StmtFunctionDef> {
+    let module = &program.modules[0];
+    module.parsed.suite().iter().filter_map(move |stmt| {
+        let Stmt::FunctionDef(def) = stmt else {
+            return None;
+        };
+        (selected(program, def) && !analysis::unreachable(&module.model, stmt.range()))
+            .then_some(def)
+    })
 }
 
 pub(crate) fn selected(program: &Program, def: &StmtFunctionDef) -> bool {
