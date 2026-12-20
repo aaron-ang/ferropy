@@ -26,14 +26,12 @@ fn c_client_matches_python(python: &str) {
             .env("PYTHONPATH", markers)
             .arg("reference.py"),
     );
-    support::stdout(support::ferropy(&dir).args([
-        "build",
-        "--c-abi",
-        "--debug",
-        "--python-version",
-        python,
-        "finance.py",
-    ]));
+    let mut build = support::ferropy(&dir);
+    build.args(["build", "--c-abi", "--python-version", python, "finance.py"]);
+    if !native::optimized() {
+        build.arg("--debug");
+    }
+    support::stdout(&mut build);
     let library = dir.join(format!(
         "{}finance{}",
         env::consts::DLL_PREFIX,
@@ -47,7 +45,13 @@ fn c_client_matches_python(python: &str) {
         .exports()
         .unwrap()
         .into_iter()
-        .map(|export| String::from_utf8_lossy(export.name()).into_owned())
+        .filter_map(|export| {
+            export
+                .unwrap()
+                .name()
+                .name()
+                .map(|name| String::from_utf8_lossy(name).into_owned())
+        })
         .collect();
     assert!(
         exports
@@ -130,12 +134,19 @@ fn compile_client(dir: &Path) -> PathBuf {
         .arg(support::fixture("c_abi/client.c"));
     if compiler.is_like_msvc() {
         command
-            .args(["/nologo", "/std:c11", "/W4", "/WX"])
+            .args(["/nologo", "/std:c11", "/W4", "/WX", "/UNDEBUG"])
             .arg(format!("/I{}", dir.display()))
             .arg(format!("/Fe:{}", executable.display()));
     } else {
         command
-            .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic"])
+            .args([
+                "-std=c11",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-pedantic",
+                "-UNDEBUG",
+            ])
             .arg("-I")
             .arg(dir)
             .arg("-o")
@@ -201,7 +212,31 @@ fn unsupported_signatures_are_rejected_before_writing() {
         )]),
         &["--c-abi"],
     );
-    insta::assert_snapshot!(error, @"");
+    insta::assert_snapshot!(error, @r"
+    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `float` or `bool` is not supported
+     --> finance.py:1:22
+      |
+    1 | def calculate(value: int, text: str) -> int:
+      |                      ^^^
+    2 |     return value
+      |
+
+    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `float` or `bool` is not supported
+     --> finance.py:1:33
+      |
+    1 | def calculate(value: int, text: str) -> int:
+      |                                 ^^^
+    2 |     return value
+      |
+
+    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `float` or `bool` is not supported
+     --> finance.py:1:41
+      |
+    1 | def calculate(value: int, text: str) -> int:
+      |                                         ^^^
+    2 |     return value
+      |
+    ");
 }
 
 #[test]

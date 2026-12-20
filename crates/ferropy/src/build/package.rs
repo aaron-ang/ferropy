@@ -28,8 +28,19 @@ pub(super) fn write_cdylib(
     dependencies: &toml::Table,
     build_dependencies: Option<&toml::Table>,
 ) -> Result<()> {
+    write_shared(dir, name, code, dependencies, build_dependencies, false)
+}
+
+fn write_shared(
+    dir: &Path,
+    name: &str,
+    code: &str,
+    dependencies: &toml::Table,
+    build_dependencies: Option<&toml::Table>,
+    rpath: bool,
+) -> Result<()> {
     let src = prepare(dir)?;
-    let manifest = cdylib::manifest(dir, name, dependencies, build_dependencies)?;
+    let manifest = cdylib::manifest(dir, name, dependencies, build_dependencies, rpath)?;
     write_if_changed(&dir.join("Cargo.toml"), manifest)?;
     write_if_changed(&src.join("lib.rs"), code)
 }
@@ -49,6 +60,14 @@ pub(super) fn write_python(
     let build_dependencies = toml::toml! { "pyo3-build-config" = "=0.30.1" };
     write_cdylib(dir, name, code, &dependencies, Some(&build_dependencies))?;
     write_if_changed(&dir.join("build.rs"), build_script)
+}
+
+pub(super) fn write_c_abi(dir: &Path, name: &str, code: &str, runtime: &Path) -> Result<()> {
+    let runtime = runtime_path(runtime)?;
+    let dependencies = toml::toml! {
+        "ferropy-runtime" = { path = (runtime), "default-features" = false }
+    };
+    write_shared(dir, name, code, &dependencies, None, true)
 }
 
 fn prepare(dir: &Path) -> Result<PathBuf> {

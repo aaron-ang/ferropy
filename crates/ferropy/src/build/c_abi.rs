@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 
-use super::{Backend, Options, Program, cargo, embedded, lock, package, replace};
+use super::{Backend, Options, Program, cargo, embedded, lock, replace};
 use crate::analysis::{self, Purpose};
 use crate::codegen;
 use crate::program::Program as PythonProgram;
@@ -100,10 +100,10 @@ fn package(program: &Program, options: &Options) -> Result<(PathBuf, File)> {
     fs::create_dir_all(&parent).with_context(|| format!("cannot create {}", parent.display()))?;
     let runtime = embedded::RUNTIME.install(&parent)?;
     let lock = lock::acquire(&program.build_dir, &program.name)?;
-    package::write_c_abi(&program.build_dir, &program.name, &code, &runtime)?;
+    super::package::write_c_abi(&program.build_dir, &program.name, &code, &runtime)?;
     let source = program.build_dir.join("src/lib.rs");
     let header = header::generate(&source, &program.name)?;
-    package::write_if_changed(
+    super::package::write_if_changed(
         &program.build_dir.join(format!("{}.h", program.name)),
         header,
     )?;

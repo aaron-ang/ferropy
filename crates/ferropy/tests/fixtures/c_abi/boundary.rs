@@ -7,6 +7,10 @@ mod ffi {
         unsafe { invoke(result, error, || panic!("native panic")) }
     }
 
+    pub unsafe extern "C" fn unicode(result: *mut f64, error: *mut AbiError) -> u32 {
+        unsafe { invoke(result, error, || Err(Failure::Conversion("éé"))) }
+    }
+
     pub unsafe extern "C" fn succeed(result: *mut f64, error: *mut AbiError) -> u32 {
         unsafe { invoke(result, error, || Ok(42.0)) }
     }
@@ -70,4 +74,22 @@ fn invalid_outputs_do_not_call_native_code() {
         ffi::ABI_INVALID_ARGUMENT
     );
     assert_eq!(value, 123.5);
+}
+
+#[test]
+fn error_truncation_preserves_utf8() {
+    for capacity in 0..=6 {
+        let mut buffer: [c_char; 8] = [33; 8];
+        let mut error = ffi::AbiError { buffer: buffer.as_mut_ptr(), capacity, required: 0 };
+        let mut value = 123.5;
+        assert_eq!(unsafe { ffi::unicode(&mut value, &mut error) }, ffi::ABI_CONVERSION_ERROR);
+        assert_eq!(value, 123.5);
+        assert_eq!(error.required, 5);
+        assert_eq!(buffer[capacity], 33);
+        if capacity > 0 {
+            let bytes = unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_bytes();
+            let length = "éé".floor_char_boundary(capacity - 1);
+            assert_eq!(bytes, &"éé".as_bytes()[..length]);
+        }
+    }
 }
