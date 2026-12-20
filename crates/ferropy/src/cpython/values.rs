@@ -84,7 +84,7 @@ impl Value {
             Repr::Obj => self.into_object(),
             Repr::Int => {
                 let object = self.into_object();
-                quote!(Int::Obj(#object))
+                quote!(Int::from(#object))
             }
             Repr::Float => {
                 let object = self.into_object();

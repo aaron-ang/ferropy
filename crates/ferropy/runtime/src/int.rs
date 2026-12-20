@@ -10,23 +10,26 @@ use num_integer::Integer;
 use num_rational::BigRational;
 use num_traits::{FromPrimitive, ToPrimitive, Zero};
 
-use crate::{Op, Python, Result, RuntimeError, error::Operands};
+use crate::{Op, Python, Result, RuntimeError, error::Operands, small_int};
 
 /// An integer with inline storage for signed 64-bit values.
 // Values that fit in i64 always use `Small`, so the derived `Hash` agrees with `Eq`.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
-pub struct PyInt(Repr);
+pub struct PyInt(IntRepr<Box<BigInt>>);
 
+/// Integer storage shared by the strict and mixed backends.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
-enum Repr {
+pub enum IntRepr<T> {
+    /// An integer computed without allocating.
     Small(i64),
-    Big(BigInt),
+    /// A big integer or a Python object whose identity must be preserved.
+    Other(T),
 }
 
 impl From<i64> for PyInt {
     #[inline]
     fn from(value: i64) -> Self {
-        Self(Repr::Small(value))
+        Self(IntRepr::Small(value))
     }
 }
 
@@ -34,7 +37,7 @@ impl From<BigInt> for PyInt {
     fn from(value: BigInt) -> Self {
         value
             .to_i64()
-            .map_or_else(|| Self(Repr::Big(value)), Self::from)
+            .map_or_else(|| Self(IntRepr::Other(Box::new(value))), Self::from)
     }
 }
 
@@ -67,7 +70,7 @@ impl PyInt {
     pub fn to_str(&self) -> Result<String> {
         // Reject from the bit length first, as CPython does, so huge values
         // fail before an expensive decimal conversion.
-        if let Repr::Big(n) = &self.0
+        if let IntRepr::Other(n) = &self.0
             && n.bits() >= MAX_STR_BITS
         {
             return Err(RuntimeError::STR_DIGITS);
@@ -84,8 +87,8 @@ impl PyInt {
 impl fmt::Display for PyInt {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.0 {
-            Repr::Small(n) => n.fmt(f),
-            Repr::Big(n) => n.fmt(f),
+            IntRepr::Small(n) => n.fmt(f),
+            IntRepr::Other(n) => n.fmt(f),
         }
     }
 }
@@ -94,10 +97,10 @@ impl Ord for PyInt {
     #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
         match (&self.0, &other.0) {
-            (Repr::Small(a), Repr::Small(b)) => a.cmp(b),
-            (Repr::Big(a), Repr::Big(b)) => a.cmp(b),
-            (Repr::Small(_), Repr::Big(b)) => b.cmp(&BigInt::ZERO).reverse(),
-            (Repr::Big(a), Repr::Small(_)) => a.cmp(&BigInt::ZERO),
+            (IntRepr::Small(a), IntRepr::Small(b)) => a.cmp(b),
+            (IntRepr::Other(a), IntRepr::Other(b)) => a.cmp(b),
+            (IntRepr::Small(_), IntRepr::Other(b)) => b.as_ref().cmp(&BigInt::ZERO).reverse(),
+            (IntRepr::Other(a), IntRepr::Small(_)) => a.as_ref().cmp(&BigInt::ZERO),
         }
     }
 }
@@ -114,7 +117,7 @@ macro_rules! arithmetic {
             type Output = Self;
             #[inline]
             fn $method(self, rhs: Self) -> Self {
-                if let (Repr::Small(a), Repr::Small(b)) = (&self.0, &rhs.0)
+                if let (IntRepr::Small(a), IntRepr::Small(b)) = (&self.0, &rhs.0)
                     && let Some(value) = a.$checked(*b)
                 {
                     return Self::from(value);
@@ -144,15 +147,15 @@ impl Neg for PyInt {
 impl PyInt {
     pub(crate) fn into_big(self) -> BigInt {
         match self.0 {
-            Repr::Small(n) => n.into(),
-            Repr::Big(n) => n,
+            IntRepr::Small(n) => n.into(),
+            IntRepr::Other(n) => *n,
         }
     }
 
     // The digits of the absolute value in base 2, 8 or 16, in lowercase.
     pub(crate) fn magnitude_radix(&self, radix: u32) -> String {
         match &self.0 {
-            Repr::Small(n) => {
+            IntRepr::Small(n) => {
                 let n = n.unsigned_abs();
                 match radix {
                     2 => format!("{n:b}"),
@@ -160,7 +163,7 @@ impl PyInt {
                     _ => format!("{n:x}"),
                 }
             }
-            Repr::Big(n) => n.magnitude().to_str_radix(radix),
+            IntRepr::Other(n) => n.magnitude().to_str_radix(radix),
         }
     }
 
@@ -169,8 +172,8 @@ impl PyInt {
     #[must_use]
     pub fn small(&self) -> Option<i64> {
         match self.0 {
-            Repr::Small(n) => Some(n),
-            Repr::Big(_) => None,
+            IntRepr::Small(n) => Some(n),
+            IntRepr::Other(_) => None,
         }
     }
 
@@ -178,15 +181,15 @@ impl PyInt {
     #[must_use]
     pub fn big(&self) -> Option<&BigInt> {
         match &self.0 {
-            Repr::Small(_) => None,
-            Repr::Big(n) => Some(n),
+            IntRepr::Small(_) => None,
+            IntRepr::Other(n) => Some(n),
         }
     }
 
     pub(crate) fn float(&self) -> Result<f64> {
         match &self.0 {
-            Repr::Small(n) => n.to_f64(),
-            Repr::Big(n) => n.to_f64(),
+            IntRepr::Small(n) => n.to_f64(),
+            IntRepr::Other(n) => n.to_f64(),
         }
         .filter(|f| f.is_finite())
         .ok_or(RuntimeError::OVERFLOW)
@@ -208,7 +211,18 @@ impl PyInt {
     ///
     /// # Errors
     /// Raises zero division or overflow when no finite result is possible.
+    #[inline]
     pub fn true_div(self, divisor: Self) -> Result<f64> {
+        if let (Some(x), Some(y)) = (self.small(), divisor.small())
+            && let Some(value) = small_int::true_div(x, y)
+        {
+            return Ok(value);
+        }
+        self.true_div_big(divisor)
+    }
+
+    #[inline(never)]
+    fn true_div_big(self, divisor: Self) -> Result<f64> {
         let denominator = divisor.into_big();
         if denominator.is_zero() {
             return Err(RuntimeError::ZERO);
@@ -224,21 +238,20 @@ impl PyInt {
     ///
     /// # Errors
     /// Raises zero division for a zero divisor, with `python`'s message.
+    #[inline]
     pub fn modulo(self, divisor: Self, python: Python) -> Result<Self> {
+        if let (Some(x), Some(y)) = (self.small(), divisor.small())
+            && let Some(value) = small_int::modulo(x, y)
+        {
+            return Ok(value.into());
+        }
+        self.modulo_big(divisor, python)
+    }
+
+    #[inline(never)]
+    fn modulo_big(self, divisor: Self, python: Python) -> Result<Self> {
         if divisor.small() == Some(0) {
             return Err(RuntimeError::zero_division(Op::Mod, Operands::Int, python));
-        }
-        if let (Some(a), Some(b)) = (self.small(), divisor.small()) {
-            // `i64::MIN % -1` wraps to the exact remainder, 0. A nonzero
-            // remainder takes the dividend's sign, and adding the divisor
-            // gives it the divisor's sign without overflow.
-            let r = a.wrapping_rem(b);
-            let r = if r != 0 && (r < 0) != (b < 0) {
-                r + b
-            } else {
-                r
-            };
-            return Ok(r.into());
         }
         Ok(self.into_big().mod_floor(&divisor.into_big()).into())
     }
@@ -251,10 +264,8 @@ impl PyInt {
     #[inline]
     pub fn divmod(self, divisor: Self, python: Python) -> Result<(Self, Self)> {
         if let (Some(a), Some(b)) = (self.small(), divisor.small())
-            && b != 0
-            && (a, b) != (i64::MIN, -1)
+            && let Some((q, r)) = small_int::divmod(a, b)
         {
-            let (q, r) = a.div_mod_floor(&b);
             return Ok((q.into(), r.into()));
         }
         self.divmod_big(divisor, python)

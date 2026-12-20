@@ -64,7 +64,7 @@ mod read_ints {
             bencher.bench_local(|| {
                 let mut sum = 0i64;
                 for item in xs.iter() {
-                    sum = sum.wrapping_add(Int::Obj(item).fast().unwrap());
+                    sum = sum.wrapping_add(Int::from(item).fast().unwrap());
                 }
                 sum
             });
@@ -101,7 +101,7 @@ mod list_items {
                 let mut index = 0;
                 while index < xs.len() {
                     let item = xs.get_item(index).unwrap();
-                    sum = sum.wrapping_add(Int::Obj(item).fast().unwrap());
+                    sum = sum.wrapping_add(Int::from(item).fast().unwrap());
                     index += 1;
                 }
                 sum
@@ -117,7 +117,7 @@ mod list_items {
             bencher.bench_local(|| {
                 let mut sum = 0i64;
                 for item in xs.iter() {
-                    sum = sum.wrapping_add(Int::Obj(item).fast().unwrap());
+                    sum = sum.wrapping_add(Int::from(item).fast().unwrap());
                 }
                 sum
             });
@@ -135,7 +135,7 @@ mod list_items {
                 let mut index = 0;
                 while index < xs.len() {
                     let item = unsafe { xs.get_item_unchecked(index) };
-                    sum = sum.wrapping_add(Int::Obj(item).fast().unwrap());
+                    sum = sum.wrapping_add(Int::from(item).fast().unwrap());
                     index += 1;
                 }
                 sum
@@ -155,7 +155,7 @@ mod list_items {
                 while index < ffi::PyList_GET_SIZE(raw) {
                     let item = ffi::PyList_GET_ITEM(raw, index);
                     // A borrowed reference: no increment, and no decrement.
-                    let item = ManuallyDrop::new(Int::Obj(Bound::from_owned_ptr(py, item)));
+                    let item = ManuallyDrop::new(Int::from(Bound::from_owned_ptr(py, item)));
                     sum = sum.wrapping_add(item.fast().unwrap());
                     index += 1;
                 }
@@ -171,9 +171,9 @@ mod total {
     use super::*;
 
     fn total<'py>(py: Python<'py>, xs: &Bound<'py, PyList>, k: &Int<'py>) -> PyResult<Int<'py>> {
-        let mut s = Int::Small(0);
+        let mut s = Int::from(0);
         for x in xs.iter() {
-            s = s.iadd(py, &Int::Obj(x).mul(py, k)?)?;
+            s = s.iadd(py, &Int::from(x).mul(py, k)?)?;
         }
         Ok(s)
     }
@@ -183,7 +183,7 @@ mod total {
     fn pyo3_result(bencher: Bencher) {
         python(|py| {
             let xs = list(py);
-            let k = Int::Small(3);
+            let k = Int::from(3);
             bencher.bench_local(|| total(py, &xs, &k).unwrap().fast());
         });
     }
@@ -202,7 +202,7 @@ mod total {
     fn total_raw(xs: &Bound<'_, PyList>, k: i64) -> Result<i64, Raised> {
         let mut s = 0;
         for x in xs.iter() {
-            s = add(s, mul(Int::Obj(x).fast().ok_or(Raised)?, k)?)?;
+            s = add(s, mul(Int::from(x).fast().ok_or(Raised)?, k)?)?;
         }
         Ok(s)
     }
@@ -226,7 +226,7 @@ mod total {
     fn total_pyo3_i64(xs: &Bound<'_, PyList>, k: i64) -> PyResult<i64> {
         let mut s = 0;
         for x in xs.iter() {
-            s = add_pyo3(s, mul_pyo3(Int::Obj(x).fast().ok_or_else(overflow)?, k)?)?;
+            s = add_pyo3(s, mul_pyo3(Int::from(x).fast().ok_or_else(overflow)?, k)?)?;
         }
         Ok(s)
     }

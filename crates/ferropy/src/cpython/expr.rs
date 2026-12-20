@@ -190,7 +190,7 @@ impl Emitter<'_, '_> {
         Ok(match number {
             Number::Int(int) => {
                 if let Some(value) = int.as_i64() {
-                    Value::new(quote!(Int::Small(#value)), Repr::Int)
+                    Value::new(quote!(Int::from(#value)), Repr::Int)
                 } else {
                     // The literal as written: `int` converts a power-of-two
                     // base without the limit on decimal digits.
@@ -199,7 +199,7 @@ impl Emitter<'_, '_> {
                     let int = self
                         .site(expr.range(), sites::CONSTANT)
                         .on(&quote!(object::int(py, #literal)));
-                    Value::new(quote!(Int::Obj(#int)), Repr::Int)
+                    Value::new(quote!(Int::from(#int)), Repr::Int)
                 }
             }
             Number::Float(value) => {
