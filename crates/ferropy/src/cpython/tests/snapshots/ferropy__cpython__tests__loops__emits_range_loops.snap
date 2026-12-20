@@ -10,7 +10,7 @@ use pyo3::{
     Bound, PyAny, PyResult, Python, ffi, intern,
     types::{
         PyAnyMethods as _, PyBool, PyBytes, PyDict, PyDictMethods as _, PyList, PySet,
-        PyTuple,
+        PyString, PyTuple,
     },
 };
 fn main() -> std::process::ExitCode {
@@ -95,16 +95,21 @@ mod m0 {
         let mut l_step: Option<Int<'py>> = Some(Int::from(args[1usize].clone()));
         let mut l_total: Option<Int<'py>> = None;
         {
-            let v1 = Int::from(0i64);
+            let v1 = {
+                match frame.constant(0usize)? {
+                    Some(value) => Int::from(value),
+                    None => Int::from(0i64),
+                }
+            };
             l_total = Some(v1.clone());
         }
         'exit2: {
             let mut iterator = {
-                let f = frame.at(G_range.load(&frame.globals, &frame.builtins), 1usize)?;
+                let f = frame.at(G_range.load(&frame.globals, &frame.builtins), 2usize)?;
                 let x4 = frame
                     .at(
                         l_n.clone().ok_or_else(|| errors::unbound_local(py, "n")),
-                        2usize,
+                        3usize,
                     )?;
                 match iter::Range::count(&f, &[&x4]) {
                     Some(range) => range,
@@ -113,17 +118,17 @@ mod m0 {
                             .at(
                                 f
                                     .call1(
-                                        frame.at(PyTuple::new(py, [x4.into_object(py)]), 3usize)?,
+                                        frame.at(PyTuple::new(py, [x4.into_object(py)]), 4usize)?,
                                     ),
-                                3usize,
+                                4usize,
                             )?;
-                        iter::Range::iterate(frame.at(range.try_iter(), 4usize)?)
+                        iter::Range::iterate(frame.at(range.try_iter(), 5usize)?)
                     }
                 }
             };
             'repeat3: loop {
                 let item5 = match iterator.next() {
-                    Some(item) => frame.at(item, 5usize)?,
+                    Some(item) => frame.at(item, 6usize)?,
                     None => break 'repeat3,
                 };
                 l_i = Some(item5);
@@ -133,27 +138,32 @@ mod m0 {
                             l_total
                                 .clone()
                                 .ok_or_else(|| errors::unbound_local(py, "total")),
-                            6usize,
+                            7usize,
                         )?;
                     let b7 = frame
                         .at(
                             l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
-                            7usize,
+                            8usize,
                         )?;
-                    l_total = Some(frame.at((a6).iadd(py, &b7), 8usize)?);
+                    l_total = Some(frame.at((a6).iadd(py, &b7), 9usize)?);
                 }
-                frame.at(eval::back_edge(py), 0usize)?;
+                frame.at(eval::back_edge(py), 1usize)?;
             }
         }
         'exit8: {
             let mut iterator = {
                 let f = frame
-                    .at(G_range.load(&frame.globals, &frame.builtins), 10usize)?;
-                let x10 = Int::from(1i64);
+                    .at(G_range.load(&frame.globals, &frame.builtins), 11usize)?;
+                let x10 = {
+                    match frame.constant(12usize)? {
+                        Some(value) => Int::from(value),
+                        None => Int::from(1i64),
+                    }
+                };
                 let x11 = frame
                     .at(
                         l_n.clone().ok_or_else(|| errors::unbound_local(py, "n")),
-                        11usize,
+                        13usize,
                     )?;
                 match iter::Range::count(&f, &[&x10, &x11]) {
                     Some(range) => range,
@@ -168,18 +178,18 @@ mod m0 {
                                                     py,
                                                     [x10.into_object(py), x11.into_object(py)],
                                                 ),
-                                                12usize,
+                                                14usize,
                                             )?,
                                     ),
-                                12usize,
+                                14usize,
                             )?;
-                        iter::Range::iterate(frame.at(range.try_iter(), 13usize)?)
+                        iter::Range::iterate(frame.at(range.try_iter(), 15usize)?)
                     }
                 }
             };
             'repeat9: loop {
                 let item12 = match iterator.next() {
-                    Some(item) => frame.at(item, 14usize)?,
+                    Some(item) => frame.at(item, 16usize)?,
                     None => break 'repeat9,
                 };
                 l_i = Some(item12);
@@ -187,19 +197,19 @@ mod m0 {
                     let c13 = frame
                         .at(
                             l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
-                            15usize,
+                            17usize,
                         )?;
                     let c14 = frame
                         .at(
                             l_step
                                 .clone()
                                 .ok_or_else(|| errors::unbound_local(py, "step")),
-                            16usize,
+                            18usize,
                         )?;
-                    frame.at((c13).eq(py, &c14), 17usize)?
+                    frame.at((c13).eq(py, &c14), 19usize)?
                 } {
                     {
-                        frame.at(eval::back_edge(py), 18usize)?;
+                        frame.at(eval::back_edge(py), 20usize)?;
                         continue 'repeat9;
                     }
                 }
@@ -209,40 +219,52 @@ mod m0 {
                             l_total
                                 .clone()
                                 .ok_or_else(|| errors::unbound_local(py, "total")),
-                            19usize,
+                            21usize,
                         )?;
                     let b16 = frame
                         .at(
                             l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
-                            20usize,
+                            22usize,
                         )?;
-                    l_total = Some(frame.at((a15).isub(py, &b16), 21usize)?);
+                    l_total = Some(frame.at((a15).isub(py, &b16), 23usize)?);
                 }
-                frame.at(eval::back_edge(py), 9usize)?;
+                frame.at(eval::back_edge(py), 10usize)?;
             }
         }
         'exit17: {
             let mut iterator = {
                 let f = frame
-                    .at(G_range.load(&frame.globals, &frame.builtins), 23usize)?;
+                    .at(G_range.load(&frame.globals, &frame.builtins), 25usize)?;
                 let x19 = frame
                     .at(
                         l_n.clone().ok_or_else(|| errors::unbound_local(py, "n")),
-                        24usize,
+                        26usize,
                     )?;
-                let x20 = Int::from(0i64);
-                let x21 = frame
-                    .at(
-                        (frame
-                            .at(
-                                l_step
-                                    .clone()
-                                    .ok_or_else(|| errors::unbound_local(py, "step")),
-                                26usize,
-                            )?)
-                            .neg(py),
-                        25usize,
-                    )?;
+                let x20 = {
+                    match frame.constant(27usize)? {
+                        Some(value) => Int::from(value),
+                        None => Int::from(0i64),
+                    }
+                };
+                let x21 = {
+                    match frame.constant(30usize)? {
+                        Some(value) => Int::from(value),
+                        None => {
+                            frame
+                                .at(
+                                    (frame
+                                        .at(
+                                            l_step
+                                                .clone()
+                                                .ok_or_else(|| errors::unbound_local(py, "step")),
+                                            29usize,
+                                        )?)
+                                        .neg(py),
+                                    28usize,
+                                )?
+                        }
+                    }
+                };
                 match iter::Range::count(&f, &[&x19, &x20, &x21]) {
                     Some(range) => range,
                     None => {
@@ -260,18 +282,18 @@ mod m0 {
                                                         x21.into_object(py),
                                                     ],
                                                 ),
-                                                27usize,
+                                                31usize,
                                             )?,
                                     ),
-                                27usize,
+                                31usize,
                             )?;
-                        iter::Range::iterate(frame.at(range.try_iter(), 28usize)?)
+                        iter::Range::iterate(frame.at(range.try_iter(), 32usize)?)
                     }
                 }
             };
             'repeat18: loop {
                 let item22 = match iterator.next() {
-                    Some(item) => frame.at(item, 29usize)?,
+                    Some(item) => frame.at(item, 33usize)?,
                     None => break 'repeat18,
                 };
                 l_i = Some(item22);
@@ -279,18 +301,28 @@ mod m0 {
                     let c23 = frame
                         .at(
                             l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
-                            30usize,
+                            34usize,
                         )?;
-                    let c24 = Int::from(0i64);
-                    frame.at((c23).lt(py, &c24), 31usize)?
+                    let c24 = {
+                        match frame.constant(35usize)? {
+                            Some(value) => Int::from(value),
+                            None => Int::from(0i64),
+                        }
+                    };
+                    frame.at((c23).lt(py, &c24), 36usize)?
                 } {
                     break 'exit17;
                 }
-                frame.at(eval::back_edge(py), 22usize)?;
+                frame.at(eval::back_edge(py), 24usize)?;
             }
             drop(iterator);
             {
-                let v25 = Int::from(0i64);
+                let v25 = {
+                    match frame.constant(37usize)? {
+                        Some(value) => Int::from(value),
+                        None => Int::from(0i64),
+                    }
+                };
                 l_total = Some(v25.clone());
             }
         }
@@ -301,12 +333,12 @@ mod m0 {
                         .as_mut()
                         .map(|value| value.share(py))
                         .ok_or_else(|| errors::unbound_local(py, "total")),
-                    32usize,
+                    38usize,
                 )?,
         );
         #[allow(unreachable_code)] Ok(py.None().into_bound(py))
     }
-    static s_counts: [Site; 33usize] = include!("sites/0");
+    static s_counts: [Site; 39usize] = include!("sites/0");
     pub(super) unsafe extern "C" fn e_rebinds(
         func: *mut ffi::PyObject,
         args: *const *mut ffi::PyObject,
@@ -330,16 +362,21 @@ mod m0 {
         let mut l_n: Option<Int<'py>> = Some(Int::from(args[0usize].clone()));
         let mut l_x: Option<Bound<'py, PyAny>> = None;
         {
-            let v1 = intern!(py, "none").clone().into_any();
+            let v1 = {
+                match frame.constant(0usize)? {
+                    Some(value) => value,
+                    None => PyString::new(py, "none").into_any(),
+                }
+            };
             l_x = Some(v1.clone());
         }
         'exit2: {
             let mut iterator = {
-                let f = frame.at(G_range.load(&frame.globals, &frame.builtins), 1usize)?;
+                let f = frame.at(G_range.load(&frame.globals, &frame.builtins), 2usize)?;
                 let x4 = frame
                     .at(
                         l_n.clone().ok_or_else(|| errors::unbound_local(py, "n")),
-                        2usize,
+                        3usize,
                     )?;
                 match iter::Range::count(&f, &[&x4]) {
                     Some(range) => range,
@@ -348,32 +385,32 @@ mod m0 {
                             .at(
                                 f
                                     .call1(
-                                        frame.at(PyTuple::new(py, [x4.into_object(py)]), 3usize)?,
+                                        frame.at(PyTuple::new(py, [x4.into_object(py)]), 4usize)?,
                                     ),
-                                3usize,
+                                4usize,
                             )?;
-                        iter::Range::iterate(frame.at(range.try_iter(), 4usize)?)
+                        iter::Range::iterate(frame.at(range.try_iter(), 5usize)?)
                     }
                 }
             };
             'repeat3: loop {
                 let item5 = match iterator.next() {
-                    Some(item) => frame.at(item, 5usize)?,
+                    Some(item) => frame.at(item, 6usize)?,
                     None => break 'repeat3,
                 };
                 l_x = Some((item5).into_object(py));
-                frame.at(eval::back_edge(py), 0usize)?;
+                frame.at(eval::back_edge(py), 1usize)?;
             }
         }
         return Ok({
-            let f = frame.at(G_str.load(&frame.globals, &frame.builtins), 6usize)?;
+            let f = frame.at(G_str.load(&frame.globals, &frame.builtins), 7usize)?;
             let x6 = frame
-                .at(l_x.clone().ok_or_else(|| errors::unbound_local(py, "x")), 7usize)?;
-            frame.at(f.call1(frame.at(PyTuple::new(py, [x6]), 8usize)?), 8usize)?
+                .at(l_x.clone().ok_or_else(|| errors::unbound_local(py, "x")), 8usize)?;
+            frame.at(f.call1(frame.at(PyTuple::new(py, [x6]), 9usize)?), 9usize)?
         });
         #[allow(unreachable_code)] Ok(py.None().into_bound(py))
     }
-    static s_rebinds: [Site; 9usize] = include!("sites/1");
+    static s_rebinds: [Site; 10usize] = include!("sites/1");
     pub(super) unsafe extern "C" fn e_flags(
         func: *mut ffi::PyObject,
         args: *const *mut ffi::PyObject,
@@ -398,7 +435,12 @@ mod m0 {
         let mut l_i: Option<Bound<'py, PyAny>> = None;
         let mut l_total: Option<Int<'py>> = None;
         {
-            let v1 = Int::from(0i64);
+            let v1 = {
+                match frame.constant(0usize)? {
+                    Some(value) => Int::from(value),
+                    None => Int::from(0i64),
+                }
+            };
             l_total = Some(v1.clone());
         }
         'exit2: {
@@ -406,26 +448,26 @@ mod m0 {
                 .at(
                     ({
                         let f = frame
-                            .at(G_range.load(&frame.globals, &frame.builtins), 1usize)?;
+                            .at(G_range.load(&frame.globals, &frame.builtins), 2usize)?;
                         let x4 = frame
                             .at(
                                 l_flag
                                     .clone()
                                     .ok_or_else(|| errors::unbound_local(py, "flag")),
-                                2usize,
+                                3usize,
                             )?;
                         frame
                             .at(
-                                f.call1(frame.at(PyTuple::new(py, [x4]), 3usize)?),
-                                3usize,
+                                f.call1(frame.at(PyTuple::new(py, [x4]), 4usize)?),
+                                4usize,
                             )?
                     })
                         .try_iter(),
-                    4usize,
+                    5usize,
                 )?;
             'repeat3: loop {
                 let item5 = match iterator.next() {
-                    Some(item) => frame.at(item, 5usize)?,
+                    Some(item) => frame.at(item, 6usize)?,
                     None => break 'repeat3,
                 };
                 l_i = Some(item5);
@@ -435,16 +477,16 @@ mod m0 {
                             l_total
                                 .clone()
                                 .ok_or_else(|| errors::unbound_local(py, "total")),
-                            6usize,
+                            7usize,
                         )?;
                     let b7 = frame
                         .at(
                             l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
-                            7usize,
+                            8usize,
                         )?;
-                    l_total = Some(frame.at((a6).iadd(py, &Int::from(b7)), 8usize)?);
+                    l_total = Some(frame.at((a6).iadd(py, &Int::from(b7)), 9usize)?);
                 }
-                frame.at(eval::back_edge(py), 0usize)?;
+                frame.at(eval::back_edge(py), 1usize)?;
             }
         }
         return Ok(
@@ -454,10 +496,10 @@ mod m0 {
                         .as_mut()
                         .map(|value| value.share(py))
                         .ok_or_else(|| errors::unbound_local(py, "total")),
-                    9usize,
+                    10usize,
                 )?,
         );
         #[allow(unreachable_code)] Ok(py.None().into_bound(py))
     }
-    static s_flags: [Site; 10usize] = include!("sites/2");
+    static s_flags: [Site; 11usize] = include!("sites/2");
 }

@@ -10,7 +10,7 @@ use pyo3::{
     Bound, PyAny, PyResult, Python, ffi, intern,
     types::{
         PyAnyMethods as _, PyBool, PyBytes, PyDict, PyDictMethods as _, PyList, PySet,
-        PyTuple,
+        PyString, PyTuple,
     },
 };
 fn main() -> std::process::ExitCode {
@@ -75,21 +75,26 @@ mod m0 {
     ) -> PyResult<Bound<'py, PyAny>> {
         let mut l_n: Option<Int<'py>> = Some(Int::from(args[0usize].clone()));
         return Ok({
-            let items: [Bound<'py, PyAny>; 1usize] = [
-                frame
-                    .at(
-                        l_n
-                            .as_mut()
-                            .map(|value| value.share(py))
-                            .ok_or_else(|| errors::unbound_local(py, "n")),
-                        0usize,
-                    )?,
-            ];
-            frame.at(PyList::new(py, items), 1usize)?.into_any()
+            match frame.constant(2usize)? {
+                Some(value) => frame.at(object::copy_list(&value), 2usize)?,
+                None => {
+                    let items: [Bound<'py, PyAny>; 1usize] = [
+                        frame
+                            .at(
+                                l_n
+                                    .as_mut()
+                                    .map(|value| value.share(py))
+                                    .ok_or_else(|| errors::unbound_local(py, "n")),
+                                0usize,
+                            )?,
+                    ];
+                    frame.at(PyList::new(py, items), 1usize)?.into_any()
+                }
+            }
         });
         #[allow(unreachable_code)] Ok(py.None().into_bound(py))
     }
-    static s_range: [Site; 2usize] = include!("sites/0");
+    static s_range: [Site; 3usize] = include!("sites/0");
     pub(super) unsafe extern "C" fn e_shadowed(
         func: *mut ffi::PyObject,
         args: *const *mut ffi::PyObject,
@@ -114,7 +119,12 @@ mod m0 {
         let mut l_n: Option<Int<'py>> = Some(Int::from(args[0usize].clone()));
         let mut l_total: Option<Int<'py>> = None;
         {
-            let v1 = Int::from(0i64);
+            let v1 = {
+                match frame.constant(0usize)? {
+                    Some(value) => Int::from(value),
+                    None => Int::from(0i64),
+                }
+            };
             l_total = Some(v1.clone());
         }
         'exit2: {
@@ -122,26 +132,26 @@ mod m0 {
                 .at(
                     iter::Items::new({
                         let f = frame
-                            .at(G_range.load(&frame.globals, &frame.builtins), 1usize)?;
+                            .at(G_range.load(&frame.globals, &frame.builtins), 2usize)?;
                         let x4 = frame
                             .at(
                                 l_n
                                     .as_mut()
                                     .map(|value| value.share(py))
                                     .ok_or_else(|| errors::unbound_local(py, "n")),
-                                2usize,
+                                3usize,
                             )?;
                         frame
                             .at(
-                                f.call1(frame.at(PyTuple::new(py, [x4]), 3usize)?),
-                                3usize,
+                                f.call1(frame.at(PyTuple::new(py, [x4]), 4usize)?),
+                                4usize,
                             )?
                     }),
-                    4usize,
+                    5usize,
                 )?;
             'repeat3: loop {
                 let item5 = match iterator.next() {
-                    Some(item) => frame.at(item, 5usize)?,
+                    Some(item) => frame.at(item, 6usize)?,
                     None => break 'repeat3,
                 };
                 l_i = Some(item5);
@@ -151,16 +161,16 @@ mod m0 {
                             l_total
                                 .clone()
                                 .ok_or_else(|| errors::unbound_local(py, "total")),
-                            6usize,
+                            7usize,
                         )?;
                     let b7 = frame
                         .at(
                             l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
-                            7usize,
+                            8usize,
                         )?;
-                    l_total = Some(frame.at((a6).iadd(py, &Int::from(b7)), 8usize)?);
+                    l_total = Some(frame.at((a6).iadd(py, &Int::from(b7)), 9usize)?);
                 }
-                frame.at(eval::back_edge(py), 0usize)?;
+                frame.at(eval::back_edge(py), 1usize)?;
             }
         }
         return Ok(
@@ -170,10 +180,10 @@ mod m0 {
                         .as_mut()
                         .map(|value| value.share(py))
                         .ok_or_else(|| errors::unbound_local(py, "total")),
-                    9usize,
+                    10usize,
                 )?,
         );
         #[allow(unreachable_code)] Ok(py.None().into_bound(py))
     }
-    static s_shadowed: [Site; 10usize] = include!("sites/1");
+    static s_shadowed: [Site; 11usize] = include!("sites/1");
 }
