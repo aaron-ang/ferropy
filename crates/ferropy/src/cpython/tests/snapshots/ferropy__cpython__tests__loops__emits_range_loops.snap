@@ -101,7 +101,7 @@ mod m0 {
                     None => Int::from(0i64),
                 }
             };
-            l_total = Some(v1.clone());
+            l_total = Some(v1);
         }
         'exit2: {
             let mut iterator = {
@@ -145,7 +145,32 @@ mod m0 {
                             l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
                             8usize,
                         )?;
-                    l_total = Some(frame.at((a6).iadd(py, &b7), 9usize)?);
+                    l_total = Some({
+                        let mut left_operand = a6;
+                        let mut right_operand = b7;
+                        match (left_operand).fast_add(&right_operand) {
+                            Some(value) => value,
+                            None => {
+                                left_operand = list::share_held(
+                                    py,
+                                    l_total.clone(),
+                                    left_operand,
+                                    None,
+                                    usize::MAX,
+                                );
+                                l_total = Some(left_operand.clone());
+                                right_operand = list::share_held(
+                                    py,
+                                    l_i.clone(),
+                                    right_operand,
+                                    None,
+                                    usize::MAX,
+                                );
+                                l_i = Some(right_operand.clone());
+                                frame.at((left_operand).iadd(py, &right_operand), 9usize)?
+                            }
+                        }
+                    });
                 }
                 frame.at(eval::back_edge(py), 1usize)?;
             }
@@ -206,7 +231,32 @@ mod m0 {
                                 .ok_or_else(|| errors::unbound_local(py, "step")),
                             18usize,
                         )?;
-                    frame.at((c13).eq(py, &c14), 19usize)?
+                    {
+                        let mut left_operand = c13;
+                        let mut right_operand = c14;
+                        match (left_operand).fast_eq(&right_operand) {
+                            Some(value) => value,
+                            None => {
+                                left_operand = list::share_held(
+                                    py,
+                                    l_i.clone(),
+                                    left_operand,
+                                    None,
+                                    usize::MAX,
+                                );
+                                l_i = Some(left_operand.clone());
+                                right_operand = list::share_held(
+                                    py,
+                                    l_step.clone(),
+                                    right_operand,
+                                    None,
+                                    usize::MAX,
+                                );
+                                l_step = Some(right_operand.clone());
+                                frame.at((left_operand).eq(py, &right_operand), 19usize)?
+                            }
+                        }
+                    }
                 } {
                     {
                         frame.at(eval::back_edge(py), 20usize)?;
@@ -226,7 +276,32 @@ mod m0 {
                             l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
                             22usize,
                         )?;
-                    l_total = Some(frame.at((a15).isub(py, &b16), 23usize)?);
+                    l_total = Some({
+                        let mut left_operand = a15;
+                        let mut right_operand = b16;
+                        match (left_operand).fast_sub(&right_operand) {
+                            Some(value) => value,
+                            None => {
+                                left_operand = list::share_held(
+                                    py,
+                                    l_total.clone(),
+                                    left_operand,
+                                    None,
+                                    usize::MAX,
+                                );
+                                l_total = Some(left_operand.clone());
+                                right_operand = list::share_held(
+                                    py,
+                                    l_i.clone(),
+                                    right_operand,
+                                    None,
+                                    usize::MAX,
+                                );
+                                l_i = Some(right_operand.clone());
+                                frame.at((left_operand).isub(py, &right_operand), 23usize)?
+                            }
+                        }
+                    });
                 }
                 frame.at(eval::back_edge(py), 10usize)?;
             }
@@ -309,7 +384,24 @@ mod m0 {
                             None => Int::from(0i64),
                         }
                     };
-                    frame.at((c23).lt(py, &c24), 36usize)?
+                    {
+                        let mut left_operand = c23;
+                        let right_operand = c24;
+                        match (left_operand).fast_lt(&right_operand) {
+                            Some(value) => value,
+                            None => {
+                                left_operand = list::share_held(
+                                    py,
+                                    l_i.clone(),
+                                    left_operand,
+                                    None,
+                                    usize::MAX,
+                                );
+                                l_i = Some(left_operand.clone());
+                                frame.at((left_operand).lt(py, &right_operand), 36usize)?
+                            }
+                        }
+                    }
                 } {
                     break 'exit17;
                 }
@@ -323,7 +415,7 @@ mod m0 {
                         None => Int::from(0i64),
                     }
                 };
-                l_total = Some(v25.clone());
+                l_total = Some(v25);
             }
         }
         return Ok(
@@ -368,7 +460,7 @@ mod m0 {
                     None => PyString::new(py, "none").into_any(),
                 }
             };
-            l_x = Some(v1.clone());
+            l_x = Some(v1);
         }
         'exit2: {
             let mut iterator = {
@@ -441,7 +533,7 @@ mod m0 {
                     None => Int::from(0i64),
                 }
             };
-            l_total = Some(v1.clone());
+            l_total = Some(v1);
         }
         'exit2: {
             let mut iterator = frame
@@ -484,7 +576,24 @@ mod m0 {
                             l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
                             8usize,
                         )?;
-                    l_total = Some(frame.at((a6).iadd(py, &Int::from(b7)), 9usize)?);
+                    l_total = Some({
+                        let mut left_operand = a6;
+                        let right_operand = Int::from(b7);
+                        match (left_operand).fast_add(&right_operand) {
+                            Some(value) => value,
+                            None => {
+                                left_operand = list::share_held(
+                                    py,
+                                    l_total.clone(),
+                                    left_operand,
+                                    None,
+                                    usize::MAX,
+                                );
+                                l_total = Some(left_operand.clone());
+                                frame.at((left_operand).iadd(py, &right_operand), 9usize)?
+                            }
+                        }
+                    });
                 }
                 frame.at(eval::back_edge(py), 1usize)?;
             }

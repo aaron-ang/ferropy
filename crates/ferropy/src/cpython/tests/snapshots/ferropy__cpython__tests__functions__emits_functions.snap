@@ -184,7 +184,32 @@ mod m0 {
                                                                     l_b.clone().ok_or_else(|| errors::unbound_local(py, "b")),
                                                                     1usize,
                                                                 )?;
-                                                            frame.at((a1).add(py, &b2), 2usize)?
+                                                            {
+                                                                let mut left_operand = a1;
+                                                                let mut right_operand = b2;
+                                                                match (left_operand).fast_add(&right_operand) {
+                                                                    Some(value) => value,
+                                                                    None => {
+                                                                        left_operand = list::share_held(
+                                                                            py,
+                                                                            l_a.clone(),
+                                                                            left_operand,
+                                                                            None,
+                                                                            usize::MAX,
+                                                                        );
+                                                                        l_a = Some(left_operand.clone());
+                                                                        right_operand = list::share_held(
+                                                                            py,
+                                                                            l_b.clone(),
+                                                                            right_operand,
+                                                                            None,
+                                                                            usize::MAX,
+                                                                        );
+                                                                        l_b = Some(right_operand.clone());
+                                                                        frame.at((left_operand).add(py, &right_operand), 2usize)?
+                                                                    }
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 };
@@ -193,7 +218,24 @@ mod m0 {
                                                         l_c.clone().ok_or_else(|| errors::unbound_local(py, "c")),
                                                         4usize,
                                                     )?;
-                                                frame.at((a3).add(py, &b4), 5usize)?
+                                                {
+                                                    let left_operand = a3;
+                                                    let mut right_operand = b4;
+                                                    match (left_operand).fast_add(&right_operand) {
+                                                        Some(value) => value,
+                                                        None => {
+                                                            right_operand = list::share_held(
+                                                                py,
+                                                                l_c.clone(),
+                                                                right_operand,
+                                                                None,
+                                                                usize::MAX,
+                                                            );
+                                                            l_c = Some(right_operand.clone());
+                                                            frame.at((left_operand).add(py, &right_operand), 5usize)?
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     };
@@ -202,7 +244,24 @@ mod m0 {
                                             l_d.clone().ok_or_else(|| errors::unbound_local(py, "d")),
                                             7usize,
                                         )?;
-                                    frame.at((a5).add(py, &b6), 8usize)?
+                                    {
+                                        let left_operand = a5;
+                                        let mut right_operand = b6;
+                                        match (left_operand).fast_add(&right_operand) {
+                                            Some(value) => value,
+                                            None => {
+                                                right_operand = list::share_held(
+                                                    py,
+                                                    l_d.clone(),
+                                                    right_operand,
+                                                    None,
+                                                    usize::MAX,
+                                                );
+                                                l_d = Some(right_operand.clone());
+                                                frame.at((left_operand).add(py, &right_operand), 8usize)?
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         };
@@ -211,7 +270,24 @@ mod m0 {
                                 l_e.clone().ok_or_else(|| errors::unbound_local(py, "e")),
                                 10usize,
                             )?;
-                        frame.at((a7).add(py, &b8), 11usize)?
+                        {
+                            let left_operand = a7;
+                            let mut right_operand = b8;
+                            match (left_operand).fast_add(&right_operand) {
+                                Some(value) => value,
+                                None => {
+                                    right_operand = list::share_held(
+                                        py,
+                                        l_e.clone(),
+                                        right_operand,
+                                        None,
+                                        usize::MAX,
+                                    );
+                                    l_e = Some(right_operand.clone());
+                                    frame.at((left_operand).add(py, &right_operand), 11usize)?
+                                }
+                            }
+                        }
                     }
                 }
             })

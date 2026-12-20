@@ -48,6 +48,13 @@ impl<'py> Int<'py> {
         }
     }
 
+    /// Whether the value is native, with no object of its own yet.
+    #[inline]
+    #[must_use]
+    pub fn is_native(&self) -> bool {
+        matches!(self.0, IntRepr::Small(_))
+    }
+
     /// The value as an object, boxing a native value.
     #[must_use]
     pub fn to_object(&self, py: Python<'py>) -> Bound<'py, PyAny> {
@@ -160,12 +167,21 @@ impl<'py> Int<'py> {
     /// Returns the error that `PyNumber_TrueDivide` raises.
     #[inline]
     pub fn true_div(&self, py: Python<'py>, other: &Self) -> PyResult<Float<'py>> {
-        if let (Some(x), Some(y)) = (self.fast(), other.fast())
-            && let Some(value) = small_int::true_div(x, y)
-        {
-            return Ok(Float::F(value));
+        if let Some(value) = self.fast_true_div(other) {
+            return Ok(value);
         }
         self.true_div_generic(py, other)
+    }
+
+    /// `x / y` and `x /= y` where both are small exact `int`s of magnitude
+    /// at most 2**53 and `y` is not zero, or `None`.
+    #[inline]
+    #[must_use]
+    pub fn fast_true_div(&self, other: &Self) -> Option<Float<'py>> {
+        let (Some(x), Some(y)) = (self.fast(), other.fast()) else {
+            return None;
+        };
+        small_int::true_div(x, y).map(Float::F)
     }
 
     #[cold]
@@ -229,8 +245,19 @@ mod fast {
 }
 
 macro_rules! binary {
-    ($($name:ident $inplace:ident $python:literal: $fast:expr, $generic:path, $inplace_generic:path;)*) => {
+    ($($name:ident $inplace:ident $fast_name:ident $python:literal: $fast:expr, $generic:path, $inplace_generic:path;)*) => {
         impl<'py> Int<'py> {$(
+            #[doc = concat!("`x ", $python, " y` and `x ", $python, "= y` where both are")]
+            /// small exact `int`s and the result is one too, or `None`.
+            #[inline]
+            #[must_use]
+            pub fn $fast_name(&self, other: &Self) -> Option<Self> {
+                let (Some(x), Some(y)) = (self.fast(), other.fast()) else {
+                    return None;
+                };
+                $fast(x, y).map(Self::from)
+            }
+
             #[doc = concat!("`x ", $python, " y`.")]
             ///
             /// # Errors
@@ -238,10 +265,8 @@ macro_rules! binary {
             /// Returns the error that `CPython`'s C API call raises.
             #[inline]
             pub fn $name(&self, py: Python<'py>, other: &Self) -> PyResult<Self> {
-                if let (Some(x), Some(y)) = (self.fast(), other.fast())
-                    && let Some(value) = $fast(x, y)
-                {
-                    return Ok(Self::from(value));
+                if let Some(value) = self.$fast_name(other) {
+                    return Ok(value);
                 }
                 self.generic(py, other, |a, b| $generic(a, b))
             }
@@ -253,10 +278,8 @@ macro_rules! binary {
             /// Returns the error that `CPython`'s C API call raises.
             #[inline]
             pub fn $inplace(&self, py: Python<'py>, other: &Self) -> PyResult<Self> {
-                if let (Some(x), Some(y)) = (self.fast(), other.fast())
-                    && let Some(value) = $fast(x, y)
-                {
-                    return Ok(Self::from(value));
+                if let Some(value) = self.$fast_name(other) {
+                    return Ok(value);
                 }
                 self.generic(py, other, |a, b| $inplace_generic(a, b))
             }
@@ -265,22 +288,32 @@ macro_rules! binary {
 }
 
 binary! {
-    add iadd "+": i64::checked_add, PyAnyMethods::add, number::inplace_add;
-    sub isub "-": i64::checked_sub, PyAnyMethods::sub, number::inplace_sub;
-    mul imul "*": i64::checked_mul, PyAnyMethods::mul, number::inplace_mul;
-    floor_div ifloor_div "//": small_int::floor_div, PyAnyMethods::floor_div, number::inplace_floor_div;
-    rem irem "%": small_int::modulo, PyAnyMethods::rem, number::inplace_rem;
-    pow ipow "**": fast::pow, number::pow, number::inplace_pow;
-    lshift ilshift "<<": fast::lshift, PyAnyMethods::lshift, number::inplace_lshift;
-    rshift irshift ">>": fast::rshift, PyAnyMethods::rshift, number::inplace_rshift;
-    bitand ibitand "&": fast::bitand, PyAnyMethods::bitand, number::inplace_and;
-    bitor ibitor "|": fast::bitor, PyAnyMethods::bitor, number::inplace_or;
-    bitxor ibitxor "^": fast::bitxor, PyAnyMethods::bitxor, number::inplace_xor;
+    add iadd fast_add "+": i64::checked_add, PyAnyMethods::add, number::inplace_add;
+    sub isub fast_sub "-": i64::checked_sub, PyAnyMethods::sub, number::inplace_sub;
+    mul imul fast_mul "*": i64::checked_mul, PyAnyMethods::mul, number::inplace_mul;
+    floor_div ifloor_div fast_floor_div "//": small_int::floor_div, PyAnyMethods::floor_div, number::inplace_floor_div;
+    rem irem fast_rem "%": small_int::modulo, PyAnyMethods::rem, number::inplace_rem;
+    pow ipow fast_pow "**": fast::pow, number::pow, number::inplace_pow;
+    lshift ilshift fast_lshift "<<": fast::lshift, PyAnyMethods::lshift, number::inplace_lshift;
+    rshift irshift fast_rshift ">>": fast::rshift, PyAnyMethods::rshift, number::inplace_rshift;
+    bitand ibitand fast_bitand "&": fast::bitand, PyAnyMethods::bitand, number::inplace_and;
+    bitor ibitor fast_bitor "|": fast::bitor, PyAnyMethods::bitor, number::inplace_or;
+    bitxor ibitxor fast_bitxor "^": fast::bitxor, PyAnyMethods::bitxor, number::inplace_xor;
 }
 
 macro_rules! compare {
-    ($($name:ident $value:ident $python:literal: $op:tt, $generic:path, $compare:ident;)*) => {
+    ($($name:ident $value:ident $fast_name:ident $python:literal: $op:tt, $generic:path, $compare:ident;)*) => {
         impl<'py> Int<'py> {$(
+            #[doc = concat!("`x ", $python, " y` where both are small exact `int`s, or `None`.")]
+            #[inline]
+            #[must_use]
+            pub fn $fast_name(&self, other: &Self) -> Option<bool> {
+                let (Some(x), Some(y)) = (self.fast(), other.fast()) else {
+                    return None;
+                };
+                Some(x $op y)
+            }
+
             #[doc = concat!("`x ", $python, " y` as a condition.")]
             ///
             /// # Errors
@@ -289,8 +322,8 @@ macro_rules! compare {
             /// test raises.
             #[inline]
             pub fn $name(&self, py: Python<'py>, other: &Self) -> PyResult<bool> {
-                if let (Some(x), Some(y)) = (self.fast(), other.fast()) {
-                    return Ok(x $op y);
+                if let Some(value) = self.$fast_name(other) {
+                    return Ok(value);
                 }
                 self.compare_generic(py, other, |a, b| $generic(a, b))
             }
@@ -303,8 +336,8 @@ macro_rules! compare {
             /// Returns the error that the comparison raises.
             #[inline]
             pub fn $value(&self, py: Python<'py>, other: &Self) -> PyResult<Bound<'py, PyAny>> {
-                if let (Some(x), Some(y)) = (self.fast(), other.fast()) {
-                    return Ok(PyBool::new(py, x $op y).to_owned().into_any());
+                if let Some(value) = self.$fast_name(other) {
+                    return Ok(PyBool::new(py, value).to_owned().into_any());
                 }
                 self.to_object(py)
                     .rich_compare(other.to_object(py), CompareOp::$compare)
@@ -314,10 +347,10 @@ macro_rules! compare {
 }
 
 compare! {
-    lt lt_value "<": <, PyAnyMethods::lt, Lt;
-    le le_value "<=": <=, PyAnyMethods::le, Le;
-    gt gt_value ">": >, PyAnyMethods::gt, Gt;
-    ge ge_value ">=": >=, PyAnyMethods::ge, Ge;
-    eq eq_value "==": ==, PyAnyMethods::eq, Eq;
-    ne ne_value "!=": !=, PyAnyMethods::ne, Ne;
+    lt lt_value fast_lt "<": <, PyAnyMethods::lt, Lt;
+    le le_value fast_le "<=": <=, PyAnyMethods::le, Le;
+    gt gt_value fast_gt ">": >, PyAnyMethods::gt, Gt;
+    ge ge_value fast_ge ">=": >=, PyAnyMethods::ge, Ge;
+    eq eq_value fast_eq "==": ==, PyAnyMethods::eq, Eq;
+    ne ne_value fast_ne "!=": !=, PyAnyMethods::ne, Ne;
 }

@@ -21,6 +21,7 @@ per_release!(classes_like_cpython);
 per_release!(loops_like_cpython);
 per_release!(collections_like_cpython);
 per_release!(identity_like_cpython);
+per_release!(native_lists_like_cpython);
 per_release!(["3.14t" python_3_14t]: runs_free_threaded_from_source);
 
 fn build(dir: &Path, program: &Program, python: &str) -> (PathBuf, String) {
@@ -299,9 +300,9 @@ fn identity_like_cpython(python: &str) {
     let program = Program::from(include_str!("../fixtures/identity.py"));
     let (binary, warning) = build(&dir, &program, python);
     let expected = if python == "3.11" {
-        "so all 22 of its 22 units run from source in the embedded CPython interpreter"
+        "so all 36 of its 36 units run from source in the embedded CPython interpreter"
     } else {
-        "so 3 of its 22 units run from source in the embedded CPython interpreter"
+        "so 4 of its 36 units run from source in the embedded CPython interpreter"
     };
     assert!(warning.contains(expected), "{warning}");
     same_output(&dir, &binary, &program, python);
@@ -350,4 +351,23 @@ fn run_binary(dir: &Path, binary: &Path) -> String {
             .current_dir(dir)
             .env("FERROPY_CACHE_DIR", support::cache()),
     )
+}
+
+// Lists of numbers that native functions build in locals hold their items
+// natively until the list leaves native code: appended, indexed, stored,
+// measured and looped over, changed while a loop runs, rebound, passed to
+// functions that change them, aliased and printed. Items keep one identity
+// however they leave. The program prints results and caught tracebacks, so
+// this compares the whole stdout and stderr. 3.11 runs nothing natively.
+fn native_lists_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::from(include_str!("../fixtures/hybrid_lists.py"));
+    let (binary, warning) = build(&dir, &program, python);
+    let expected = if python == "3.11" {
+        "so all 87 of its 87 units run from source in the embedded CPython interpreter"
+    } else {
+        "so 6 of its 87 units run from source in the embedded CPython interpreter"
+    };
+    assert!(warning.contains(expected), "{warning}");
+    same_output(&dir, &binary, &program, python);
 }

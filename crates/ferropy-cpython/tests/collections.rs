@@ -9,7 +9,7 @@ use std::ffi::CString;
 
 use pyo3::{
     Bound, IntoPyObject as _, PyAny, PyResult, Python,
-    types::{PyAnyMethods as _, PyDict},
+    types::{PyAnyMethods as _, PyDict, PyDictMethods as _},
 };
 
 use ferropy_cpython::{Int, dict, list};
@@ -169,5 +169,150 @@ fn len_calls_only_the_builtin_natively() {
         value("setattr(builtins, 'len', fake_len)");
         assert_eq!(int(py, list::len(&len, value("[1, 2]"))), "2");
         assert_eq!(int(py, list::len(&fake, value("[1, 2]"))), "-1");
+    });
+}
+
+// A native list of `[1, 2, 3]`, the third item boxed as an object.
+fn numbers(py: Python<'_>) -> list::Numbers<'_, Int<'_>> {
+    let three = 3i64.into_pyobject(py).unwrap().into_any();
+    list::Numbers::new(vec![Int::from(1), Int::from(2), Int::from(three)])
+}
+
+#[test]
+fn native_lists_index_like_python() {
+    support::python(|py| {
+        let globals = objects(py);
+        let indexes = [
+            "0", "2", "-1", "-3", "3", "-4", "2**40", "-(2**40)", "2**70", "True",
+        ];
+        for index in indexes {
+            let key = Int::from(eval(&globals, index).unwrap());
+            let read = format!("[1, 2, 3][{index}]");
+            let expected = outcome(py, eval(&globals, &read));
+            assert_eq!(int(py, numbers(py).get(py, &key)), expected, "{read}");
+            let result = numbers(py).get_shared(py, &key);
+            assert_eq!(outcome(py, result), expected, "{read}");
+            let item = Int::from(7);
+            let mut xs = numbers(py);
+            let result = xs.set(py, &key, item).map(|()| xs.share(py));
+            let store = format!("(xs := [1, 2, 3], xs.__setitem__({index}, 7), xs)[2]");
+            assert_eq!(
+                outcome(py, result),
+                outcome(py, eval(&globals, &store)),
+                "{store}"
+            );
+        }
+    });
+}
+
+#[test]
+fn native_lists_share_items_once() {
+    support::python(|py| {
+        let mut xs = list::Numbers::new(vec![Int::from(1000), Int::from(2000)]);
+        let first = xs.get_shared(py, &Int::from(0)).unwrap();
+        let again = xs.get_shared(py, &Int::from(-2)).unwrap();
+        assert!(first.is(&again));
+        let mut position = 1;
+        let second = xs.next(py, &mut position, true).unwrap().into_object(py);
+        let list = xs.share(py);
+        assert!(list.is(xs.share(py)));
+        assert!(list.get_item(0).unwrap().is(&first));
+        assert!(list.get_item(1).unwrap().is(&second));
+    });
+}
+
+#[test]
+fn native_lists_share_a_copy_with_its_slot() {
+    support::python(|py| {
+        let mut xs = list::Numbers::new(vec![Int::from(1000), Int::from(2000)]);
+        let (mut copy, slot) = xs.get_slot(py, &Int::from(-1)).unwrap();
+        assert_eq!(slot, 1);
+        let object = list::share_item(py, Some(&mut xs), &mut copy, slot);
+        assert!(object.is(xs.get_shared(py, &Int::from(1)).unwrap()));
+        assert!(copy.into_object(py).is(&object));
+        // A store elsewhere keeps the copy native; one into its slot shares it.
+        let (mut copy, slot) = xs.get_slot(py, &Int::from(0)).unwrap();
+        xs.guard(py, &Int::from(1), &mut copy, slot);
+        assert!(copy.is_native());
+        xs.guard(py, &Int::from(-2), &mut copy, slot);
+        let first = xs.get_shared(py, &Int::from(0)).unwrap();
+        assert!(copy.clone().into_object(py).is(&first));
+        // With no list, a copy gets its own object.
+        let mut own = Int::from(3000);
+        let object = list::share_item::<Int>(py, None, &mut own, 0);
+        assert!(own.into_object(py).is(&object));
+    });
+}
+
+#[test]
+fn native_lists_share_a_copy_that_a_variable_holds() {
+    support::python(|py| {
+        let mut xs = list::Numbers::new(vec![Int::from(1000), Int::from(2000)]);
+        let (copy, slot) = xs.get_slot(py, &Int::from(1)).unwrap();
+        let shared = list::share_held(py, Some(copy.clone()), copy, Some(&mut xs), slot);
+        assert!(
+            shared
+                .clone()
+                .into_object(py)
+                .is(xs.get_shared(py, &Int::from(1)).unwrap())
+        );
+        // A variable that already holds an object keeps it.
+        let held = list::share_held::<Int>(py, Some(shared.clone()), Int::from(2000), None, 0);
+        assert!(held.into_object(py).is(shared.into_object(py)));
+    });
+}
+
+#[test]
+fn native_lists_copy_a_constant_tuples_items() {
+    support::python(|py| {
+        let globals = objects(py);
+        let constant = eval(&globals, "(1000, 2.5)").unwrap();
+        let mut xs = list::Numbers::<Int>::copy(&constant).unwrap();
+        let first = xs.get_shared(py, &Int::from(0)).unwrap();
+        assert!(first.is(constant.get_item(0).unwrap()));
+        let list = xs.share(py);
+        assert!(list.get_item(1).unwrap().is(constant.get_item(1).unwrap()));
+    });
+}
+
+#[test]
+fn native_lists_step_through_changes() {
+    support::python(|py| {
+        let globals = objects(py);
+        let mut xs = numbers(py);
+        let mut position = 0;
+        let mut seen = Vec::new();
+        while let Some(item) = xs.next(py, &mut position, false) {
+            let item = item.into_object(py).extract::<i64>().unwrap();
+            seen.push(item);
+            match item {
+                1 => {
+                    xs.append(py, Int::from(4)).unwrap();
+                }
+                // Code that takes the list as an object changes it.
+                2 => {
+                    let list = xs.share(py);
+                    globals.set_item("xs", list).unwrap();
+                    eval(&globals, "xs.append(5)").unwrap();
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(seen, [1, 2, 3, 4, 5]);
+    });
+}
+
+#[test]
+fn native_lists_measure_with_the_builtin_only() {
+    support::python(|py| {
+        let globals = objects(py);
+        let value = |code: &str| eval(&globals, code).unwrap();
+        let mut xs = numbers(py);
+        assert_eq!(int(py, xs.len(&value("builtins.len"))), "3");
+        assert!(xs.truthy().unwrap());
+        assert_eq!(int(py, xs.len(&value("fake_len"))), "-1");
+        assert_eq!(int(py, xs.len(&value("builtins.len"))), "3");
+        let empty = list::Numbers::<Int>::new(Vec::new());
+        assert!(!empty.truthy().unwrap());
     });
 }

@@ -69,7 +69,7 @@ mod m0 {
                     None => Int::from(0i64),
                 }
             };
-            l_total = Some(v1.clone());
+            l_total = Some(v1);
         }
         'exit2: {
             let mut iterator = frame
@@ -106,7 +106,24 @@ mod m0 {
                                 .ok_or_else(|| errors::unbound_local(py, "item")),
                             6usize,
                         )?;
-                    l_total = Some(frame.at((a5).iadd(py, &Int::from(b6)), 7usize)?);
+                    l_total = Some({
+                        let mut left_operand = a5;
+                        let right_operand = Int::from(b6);
+                        match (left_operand).fast_add(&right_operand) {
+                            Some(value) => value,
+                            None => {
+                                left_operand = list::share_held(
+                                    py,
+                                    l_total.clone(),
+                                    left_operand,
+                                    None,
+                                    usize::MAX,
+                                );
+                                l_total = Some(left_operand.clone());
+                                frame.at((left_operand).iadd(py, &right_operand), 7usize)?
+                            }
+                        }
+                    });
                 }
                 frame.at(eval::back_edge(py), 1usize)?;
             }
@@ -154,7 +171,24 @@ mod m0 {
                                 15usize,
                             )?
                     };
-                    l_total = Some(frame.at((a11).iadd(py, &Int::from(b12)), 16usize)?);
+                    l_total = Some({
+                        let mut left_operand = a11;
+                        let right_operand = Int::from(b12);
+                        match (left_operand).fast_add(&right_operand) {
+                            Some(value) => value,
+                            None => {
+                                left_operand = list::share_held(
+                                    py,
+                                    l_total.clone(),
+                                    left_operand,
+                                    None,
+                                    usize::MAX,
+                                );
+                                l_total = Some(left_operand.clone());
+                                frame.at((left_operand).iadd(py, &right_operand), 16usize)?
+                            }
+                        }
+                    });
                 }
                 frame.at(eval::back_edge(py), 8usize)?;
             }

@@ -99,7 +99,7 @@ impl Emitter {
             quote!(mod #name { use super::*; #(#globals)* #(#bodies)* })
         });
         let code = quote! {
-            use ferropy_cpython::{Float, Flow, Global, Int, Site, classes, entry::{self, Frame}, errors, eval, extension, object, supers};
+            use ferropy_cpython::{Float, Flow, Global, Int, Site, classes, entry::{self, Frame}, errors, eval, extension, list, object, supers};
             use pyo3::{Bound, PyAny, PyResult, Python, ffi, intern, types::{PyAnyMethods as _, PyBool, PyBytes, PyDict, PyDictMethods as _, PyList, PyModule, PyModuleMethods as _, PySet, PyString, PyTuple}};
             #(#modules)*
             #[pyo3::pymodule(name = #name)]

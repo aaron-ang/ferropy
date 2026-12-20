@@ -63,6 +63,9 @@ impl Emitter<'_, '_> {
     }
 
     pub(super) fn subscript(&mut self, subscript: &ExprSubscript) -> Result<Value> {
+        if let Some(value) = self.native_subscript(subscript)? {
+            return Ok(value);
+        }
         let item = self.item(subscript);
         let object = self.expr(&subscript.value)?.into_object();
         let key = item.key(self.expr(&subscript.slice)?);
@@ -87,6 +90,12 @@ impl Emitter<'_, '_> {
             return Ok(None);
         }
         let shape = self.shape(&*attribute.value).ok();
+        if shape == Some(Shape::List)
+            && attribute.attr.as_str() == "append"
+            && let Some(value) = self.native_append(&attribute.value, args, call.range())?
+        {
+            return Ok(Some(value));
+        }
         let (method, append) = match (shape, attribute.attr.as_str(), args.len()) {
             (Some(Shape::List), "append", 1) => (quote!(list::Append), true),
             (Some(Shape::Dict), "get", 1 | 2) => (quote!(dict::Get), false),
@@ -132,6 +141,9 @@ impl Emitter<'_, '_> {
             _ => return Ok(None),
         };
         let len = self.name("len", call.func.range()).into_object();
+        if let Some(value) = self.native_len(&len, arg, call.range()) {
+            return Ok(Some(value));
+        }
         let value = self.expr(arg)?.into_object();
         let call = self
             .site(call.range(), sites::CALL)

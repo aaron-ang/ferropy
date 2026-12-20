@@ -4,8 +4,9 @@ use quote::{format_ident, quote};
 use ruff_python_ast::{CmpOp, ExprCompare};
 
 use super::function::Emitter;
+use super::numbers::binds_in;
 use super::sites::{self, Check};
-use super::values::{Repr, Shape, Value};
+use super::values::{self, Repr, Shape, Value};
 
 impl Emitter<'_, '_> {
     // A comparison as a condition, where its parts allow a Rust `bool`.
@@ -20,43 +21,72 @@ impl Emitter<'_, '_> {
             return Ok(None);
         };
         let shapes = (self.shape(left)?, self.shape(right)?);
-        let (left, right) = (self.expr(left)?, self.expr(right)?);
+        let object = !Self::native_pair(shapes, compare.ops[0]);
+        let left_value = self.expr(left)?;
+        let a = self.fresh("c");
+        let pended = self.pend(&left_value, &a, object);
+        let right_value = self.expr(right)?;
+        let shared = self.unpend(pended);
+        let left_value = left_value.rebinding(|local| binds_in(right, local));
         // Bind both operands in source order first, since the test of
         // `a in b` names `b` before `a`.
-        let (a, b) = (self.fresh("c"), self.fresh("c"));
-        let (left_code, right_code) = (left.code.clone(), right.code.clone());
+        let b = self.fresh("c");
+        let (left_code, left) = left_value.into_temporary(&a, object, shared);
+        let (right_code, right) = right_value.into_temporary(&b, object, false);
         // From 3.13 the comparison tests its result's truth itself.
         let site = self.site(compare.range, sites::COMPARE);
-        let truth = Self::pair(
-            left.bound_to(quote!(#a)),
-            right.bound_to(quote!(#b)),
-            shapes,
-            compare.ops[0],
-            true,
-            compare,
-            site,
-        )?
-        .truth(site);
-        Ok(Some(
-            quote!({ let #a = #left_code; let #b = #right_code; #truth }),
-        ))
+        let truth =
+            Self::pair(left, right, shapes, compare.ops[0], true, compare, site)?.truth(site);
+        Ok(Some(quote!({ #left_code #right_code #truth })))
     }
 
     pub(super) fn compare(&mut self, compare: &ExprCompare) -> Result<Value> {
-        let mut operands = Vec::new();
-        for operand in &compare.operands {
-            operands.push((operand, self.expr(operand)?));
-        }
-        let shapes = operands
+        let shapes = compare
+            .operands
             .iter()
-            .map(|(expr, _)| self.shape(*expr))
+            .map(|expr| self.shape(expr))
             .collect::<Result<Vec<_>>>()?;
-        let names: Vec<_> = (0..operands.len()).map(|_| self.fresh("c")).collect();
+        // An operand that either of its comparisons takes as an object is
+        // shared before it is bound.
+        let objects: Vec<_> = (0..compare.operands.len())
+            .map(|index| {
+                let pair =
+                    |at: usize| !Self::native_pair((shapes[at], shapes[at + 1]), compare.ops[at]);
+                (index > 0 && pair(index - 1)) || (index < compare.ops.len() && pair(index))
+            })
+            .collect();
+        // Later operands run before the comparisons that take an operand.
+        let mut operands = Vec::new();
+        let mut pended = Vec::new();
+        let mut names = Vec::new();
+        for (index, operand) in compare.operands.iter().enumerate() {
+            let later = &compare.operands[index + 1..];
+            let value = self
+                .expr(operand)?
+                .rebinding(|local| later.iter().any(|expr| binds_in(expr, local)));
+            let name = self.fresh("c");
+            pended.push(self.pend(&value, &name, objects[index]));
+            operands.push(value);
+            names.push(name);
+        }
+        let mut shared: Vec<_> = pended
+            .into_iter()
+            .rev()
+            .map(|pended| self.unpend(pended))
+            .collect();
+        shared.reverse();
+        let (operand_codes, operands): (Vec<_>, Vec<_>) = operands
+            .into_iter()
+            .zip(&names)
+            .zip(objects)
+            .zip(shared)
+            .map(|(((value, name), object), shared)| value.into_temporary(name, object, shared))
+            .unzip();
         let mut results = Vec::new();
         for (index, op) in compare.ops.iter().enumerate() {
             let (a, b) = (&names[index], &names[index + 1]);
-            let left = operands[index].1.bound_to(quote!(#a.clone()));
-            let right = operands[index + 1].1.bound_to(quote!(#b.clone()));
+            let left = operands[index].bound_to(quote!(#a.clone()));
+            let right = operands[index + 1].bound_to(quote!(#b.clone()));
             let shapes = (shapes[index], shapes[index + 1]);
             // `is` and `is not` run as `IS_OP`, which cannot fail.
             let nth = compare.ops[..index]
@@ -79,25 +109,30 @@ impl Emitter<'_, '_> {
         let last = results.next().expect("a comparison compares");
         let mut code = last.into_repr(repr);
         let count = results.len();
-        let operand_codes: Vec<_> = operands.into_iter().map(|(_, value)| value.code).collect();
         for (index, result) in results.enumerate() {
             let position = count - index;
-            let next = &names[position + 1];
             let next_code = &operand_codes[position + 1];
             let result = result.into_repr(repr);
             code = if all_bool {
-                quote!({ let r = #result; if !r { r } else { let #next = #next_code; #code } })
+                quote!({ let r = #result; if !r { r } else { #next_code #code } })
             } else {
                 let truth = tests[position - 1].on(&quote!(r.is_truthy()));
-                quote!({ let r = #result; if !#truth { r } else { let #next = #next_code; #code } })
+                quote!({ let r = #result; if !#truth { r } else { #next_code #code } })
             };
         }
-        let (first, second) = (&names[0], &names[1]);
         let (first_code, second_code) = (&operand_codes[0], &operand_codes[1]);
-        Ok(Value::new(
-            quote!({ let #first = #first_code; let #second = #second_code; #code }),
-            repr,
-        ))
+        Ok(Value::new(quote!({ #first_code #second_code #code }), repr))
+    }
+
+    /// Whether [`Emitter::pair`] compares operands of `shapes` with `op` as
+    /// numbers, which never takes an operand as an object unless its
+    /// holding is.
+    pub(super) fn native_pair(shapes: (Shape, Shape), op: CmpOp) -> bool {
+        !matches!(op, CmpOp::In | CmpOp::NotIn | CmpOp::Is | CmpOp::IsNot)
+            && matches!(
+                shapes,
+                (Shape::Int, Shape::Int) | (Shape::Float, Shape::Float)
+            )
     }
 
     // One comparison of evaluated operands. As a condition, a comparison
@@ -145,16 +180,27 @@ impl Emitter<'_, '_> {
             _ => None,
         };
         if let Some(repr) = fast {
-            let (a, b) = (left.into_repr(repr), right.into_repr(repr));
+            let fast = format_ident!("fast_{method}");
             if condition {
-                return Ok(Value::new(
-                    site.on(&quote!((#a).#method(py, &#b))),
-                    Repr::Bool,
-                ));
+                let code = values::native_op(
+                    left,
+                    right,
+                    (repr, repr),
+                    |a, b| quote!((#a).#fast(&#b)),
+                    |a, b| site.on(&quote!((#a).#method(py, &#b))),
+                );
+                return Ok(Value::new(code, Repr::Bool));
             }
             // A subclass's rich comparison may return any object.
             let method = format_ident!("{method}_value");
-            return Ok(Value::object(site.on(&quote!((#a).#method(py, &#b)))));
+            let code = values::native_op(
+                left,
+                right,
+                (repr, repr),
+                |a, b| quote!((#a).#fast(&#b).map(|value| PyBool::new(py, value).to_owned().into_any())),
+                |a, b| site.on(&quote!((#a).#method(py, &#b))),
+            );
+            return Ok(Value::object(code));
         }
         let (a, b) = (left.into_object(), right.into_object());
         if condition {

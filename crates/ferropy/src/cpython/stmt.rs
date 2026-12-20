@@ -1,3 +1,5 @@
+use std::slice;
+
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -5,6 +7,7 @@ use ruff_python_ast::{Expr, Stmt, StmtAssign, StmtAugAssign, StmtIf};
 use ruff_text_size::Ranged as _;
 
 use super::function::{Emitter, local_ident};
+use super::numbers::binds_in;
 use super::sites;
 use super::values::{Repr, Value};
 
@@ -53,7 +56,7 @@ impl Emitter<'_, '_> {
             Stmt::AnnAssign(assign) => match &assign.value {
                 // Python evaluates the value before the target's parts.
                 Some(value) => {
-                    let value = self.expr(value)?;
+                    let value = self.assigned(slice::from_ref(&assign.target), value)?;
                     let temporary = self.fresh("v");
                     let repr = value.repr;
                     let code = value.into_binding(repr);
@@ -139,6 +142,10 @@ impl Emitter<'_, '_> {
                 quote!(#store;)
             }
             Expr::Subscript(subscript) => {
+                let value = match self.native_store(subscript, value)? {
+                    Ok(store) => return Ok(store),
+                    Err(value) => value,
+                };
                 let item = self.item(subscript);
                 let object = self.expr(&subscript.value)?.into_object();
                 let key = item.key(self.expr(&subscript.slice)?);
@@ -162,29 +169,42 @@ impl Emitter<'_, '_> {
         let local = local_ident(id);
         // A pass may store a value that its storage does not hold yet; the
         // next pass widens the storage.
-        let code = if repr == Repr::Bool && value.repr != Repr::Bool {
+        let narrow = matches!(repr, Repr::Bool | Repr::List(_));
+        let code = if narrow && value.repr != repr {
             quote!(unreachable!())
         } else {
             value.into_binding(repr)
         };
-        quote!(#local = Some(#code);)
+        let forget = self.forget_slots(id);
+        quote!(#local = Some(#code); #forget)
     }
 
     fn assign(&mut self, assign: &StmtAssign) -> Result<TokenStream> {
-        let value = self.expr(&assign.value)?;
+        let value = self.assigned(&assign.targets, &assign.value)?;
         let temporary = self.fresh("v");
         let repr = value.repr;
-        let code = if assign.targets.len() > 1 {
-            value.into_shared()
+        let (code, read) = if assign.targets.len() > 1 {
+            (value.into_shared(), quote!(#temporary.clone()))
         } else {
-            value.into_binding(repr)
+            (value.into_binding(repr), quote!(#temporary))
         };
         let mut stores = TokenStream::new();
         for target in &assign.targets {
-            let value = Value::new(quote!(#temporary.clone()), repr);
+            let value = Value::new(read.clone(), repr);
             stores.extend(self.store(target, value)?);
         }
         Ok(quote!({ let #temporary = #code; #stores }))
+    }
+
+    // The value of an assignment to `targets`: a list display that the only
+    // target holds natively, or any other value.
+    fn assigned(&mut self, targets: &[Expr], value: &Expr) -> Result<Value> {
+        if let ([Expr::Name(name)], Expr::List(list)) = (targets, value)
+            && let Some(&item) = self.lists.get(name.id.as_str())
+        {
+            return self.native_display(list, item);
+        }
+        Ok(self.expr(value)?.unheld_list())
     }
 
     fn aug_assign(&mut self, assign: &StmtAugAssign) -> Result<TokenStream> {
@@ -195,51 +215,55 @@ impl Emitter<'_, '_> {
         let shapes = (self.shape(target)?, self.shape(value)?);
         match target {
             Expr::Name(_) => {
+                let object = !Self::native_binary(shapes, op);
                 let current = self.expr(target)?;
                 let operand = self.expr(value)?;
+                let current = current.rebinding(|local| binds_in(value, local));
                 let (left, right) = (self.fresh("a"), self.fresh("b"));
                 // The operation has the statement's positions.
                 let site = self.site(assign.range, sites::BINARY);
-                let result = Self::binary(
-                    current.bound_to(quote!(#left)),
-                    operand.bound_to(quote!(#right)),
-                    shapes,
-                    op,
-                    true,
-                    site,
-                );
-                let (current, operand) = (current.code, operand.code);
+                let (current, current_value) = current.into_temporary(&left, object, false);
+                let (operand, operand_value) = operand.into_temporary(&right, object, false);
+                let result = Self::binary(current_value, operand_value, shapes, op, true, site);
                 let store = self.store(target, result)?;
-                Ok(quote!({ let #left = #current; let #right = #operand; #store }))
+                Ok(quote!({ #current #operand #store }))
             }
             Expr::Attribute(attribute) => {
+                let native = Self::native_binary(shapes, op);
                 let object = self.expr(&attribute.value)?.into_object();
                 let name = attribute.attr.as_str();
                 let load = self.attribute_site(attribute.range, attribute, sites::LOAD_ATTR);
                 let operand = self.expr(value)?;
                 let right = self.fresh("b");
                 let site = self.site(assign.range, sites::BINARY);
+                let (operand, operand_value) = operand.into_temporary(&right, !native, false);
                 let result = Self::binary(
                     Value::object(quote!(current)),
-                    operand.bound_to(quote!(#right)),
+                    operand_value,
                     shapes,
                     op,
                     true,
                     site,
                 );
                 let store = self.attribute_site(attribute.range, attribute, sites::STORE_ATTR);
-                let (operand, result) = (operand.code, result.into_object());
+                let result = result.into_object();
                 let current = load.on(&quote!(o.getattr(intern!(py, #name))));
                 let store = store.on(&quote!(o.setattr(intern!(py, #name), result)));
                 Ok(quote!({
                     let o = #object;
                     let current = #current;
-                    let #right = #operand;
+                    #operand
                     let result = #result;
                     #store;
                 }))
             }
             Expr::Subscript(subscript) => {
+                if let Some(code) =
+                    self.native_aug_store(subscript, shapes, op, value, assign.range)?
+                {
+                    return Ok(code);
+                }
+                let native = Self::native_binary(shapes, op);
                 let item = self.item(subscript);
                 let object = self.expr(&subscript.value)?.into_object();
                 let key = item.key(self.expr(&subscript.slice)?);
@@ -247,23 +271,24 @@ impl Emitter<'_, '_> {
                 let operand = self.expr(value)?;
                 let right = self.fresh("b");
                 let site = self.site(assign.range, sites::BINARY);
+                let (operand, operand_value) = operand.into_temporary(&right, !native, false);
                 let result = Self::binary(
                     Value::object(quote!(current)),
-                    operand.bound_to(quote!(#right)),
+                    operand_value,
                     shapes,
                     op,
                     true,
                     site,
                 );
                 let store = self.site(subscript.range, sites::STORE_SUBSCRIPT);
-                let (operand, result) = (operand.code, result.into_object());
+                let result = result.into_object();
                 let current = load.on(&item.load());
                 let store = store.on(&item.store(&quote!(result)));
                 Ok(quote!({
                     let o = #object;
                     let k = #key;
                     let current = #current;
-                    let #right = #operand;
+                    #operand
                     let result = #result;
                     #store;
                 }))
