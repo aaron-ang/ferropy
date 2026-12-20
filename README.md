@@ -33,8 +33,9 @@ CPython instead of guessing.
 Today Ferropy compiles only part of the language. For the rest, Ferropy
 embeds CPython by default. The target machine needs no Python installation.
 On Python 3.12 and later, except on free-threaded builds, supported functions
-that ty fully types still run as native code on CPython's objects. The goal
-is to shrink that fallback until every program compiles to Rust.
+that ty fully types still run as native code on CPython's objects.
+[Why Ferropy embeds CPython](docs/fallback.md) explains what the fallback
+covers and why.
 
 ## Getting started
 
