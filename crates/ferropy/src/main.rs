@@ -1,13 +1,9 @@
 #[path = "../host/src/cache.rs"]
 mod cache;
 mod clean;
+mod run;
 
-use std::{
-    env,
-    ffi::OsString,
-    path::{Path, PathBuf},
-    process::{Command, ExitCode},
-};
+use std::{env, ffi::OsString, path::PathBuf, process::ExitCode};
 
 use anyhow::{Context, Result, anyhow};
 use clap::{ArgGroup, Args, Parser, Subcommand};
@@ -231,7 +227,7 @@ fn main() -> Result<ExitCode> {
             let program = Program::resolve(&args.input.path()?, Target::RustLibrary)?;
             let options = args.input.options(args.debug);
             build::build(&program, None, &options).map(|package| {
-                println!("{}", package.display());
+                println!("{}", package.path().display());
                 None
             })
         }
@@ -243,7 +239,7 @@ fn main() -> Result<ExitCode> {
                 &args.input.options(args.debug),
             )
             .map(|extension| {
-                println!("{}", extension.display());
+                println!("{}", extension.path().display());
                 None
             })
         }
@@ -277,7 +273,7 @@ fn main() -> Result<ExitCode> {
         }
     };
     match result {
-        Ok(Some((binary, args))) => run(&binary, &args),
+        Ok(Some((binary, args))) => run::run(binary, &args),
         Ok(None) => Ok(ExitCode::SUCCESS),
         Err(error) => {
             let rejection = error.downcast::<Rejection>()?;
@@ -299,26 +295,4 @@ fn dump_types(path: &SystemPath, python: Option<PythonVersion>) -> Result<()> {
 
 fn executable(name: &str) -> PathBuf {
     PathBuf::from(format!("{name}{}", env::consts::EXE_SUFFIX))
-}
-
-// Replace this process with the program, as `cargo run` does, so signals such
-// as Ctrl-C and the exit status are the program's own.
-#[cfg(unix)]
-fn run(binary: &Path, args: &[OsString]) -> Result<ExitCode> {
-    use std::os::unix::process::CommandExt as _;
-
-    let error = Command::new(binary).args(args).exec();
-    Err(error).with_context(|| format!("cannot run {}", binary.display()))
-}
-
-// Exit with the program's status, which on Windows can exceed a byte.
-#[cfg(not(unix))]
-fn run(binary: &Path, args: &[OsString]) -> Result<ExitCode> {
-    use std::process;
-
-    let status = Command::new(binary)
-        .args(args)
-        .status()
-        .with_context(|| format!("cannot run {}", binary.display()))?;
-    process::exit(status.code().unwrap_or(1))
 }

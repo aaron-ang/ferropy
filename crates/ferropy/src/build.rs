@@ -25,15 +25,17 @@
 //! their crate, in the build directory, links the host and is compiled
 //! instead.
 
+mod artifact;
 mod c_abi;
 mod cargo;
 mod embedded;
 mod fallback;
 mod lock;
 mod package;
-mod published;
 mod python;
 mod replace;
+
+pub use artifact::Artifact;
 
 use std::{
     env,
@@ -243,9 +245,9 @@ fn package(program: &Program, options: &Options) -> Result<(PathBuf, File)> {
 
 /// Check the program, write its Cargo package and build its target artifact.
 ///
-/// Returns the binary: `output` if given, which receives a copy, or else the
-/// executable in an immutable, content-addressed directory below Cargo's target
-/// directory. An existing directory as `output`
+/// Returns an artifact that owns the binary's temporary directory when `output`
+/// is absent. Keep the artifact alive while using its path. An explicit `output`
+/// receives a persistent copy. An existing directory as `output`
 /// receives the binary under the program's name, as with `cp`. A binary that
 /// loads `CPython`'s shared libraries, as on Windows, gets them beside it. A
 /// Rust library returns its package directory, which Rust projects depend on by
@@ -254,9 +256,8 @@ fn package(program: &Program, options: &Options) -> Result<(PathBuf, File)> {
 /// writes nothing if the gate rejects the program.
 ///
 /// The build directory stays locked until the binary and its libraries reach
-/// their destination. For executables without `output`, later builds cannot
-/// replace the returned path.
-/// Content-addressed binaries are build artifacts and survive `ferropy clean`.
+/// their destination. Executables without `output` use a private copy, which
+/// later builds cannot replace and dropping the artifact removes.
 ///
 /// # Errors
 ///
@@ -266,12 +267,12 @@ fn package(program: &Program, options: &Options) -> Result<(PathBuf, File)> {
 /// missing directory, or would have a library replace the input or itself.
 /// Returns an error if `cargo` cannot be run, the build fails, or the
 /// binary cannot be copied to `output`.
-pub fn build(program: &Program, output: Option<&Path>, options: &Options) -> Result<PathBuf> {
+pub fn build(program: &Program, output: Option<&Path>, options: &Options) -> Result<Artifact> {
     if program.target == Target::CAbi {
-        return c_abi::build(program, output, options);
+        return c_abi::build(program, output, options).map(Artifact::persistent);
     }
     if program.target == Target::PythonExtension {
-        return python::build(program, output, options);
+        return python::build(program, output, options).map(Artifact::persistent);
     }
     if program.target == Target::RustLibrary {
         if output.is_some() {
@@ -279,7 +280,7 @@ pub fn build(program: &Program, output: Option<&Path>, options: &Options) -> Res
         }
         let (target, _lock) = package(program, options)?;
         cargo::build(&program.build_dir, &target, options.profile, &[])?;
-        return Ok(program.build_dir.clone());
+        return Ok(Artifact::persistent(program.build_dir.clone()));
     }
     let output = output.map(|given| {
         let resolved = if given.is_dir() {
@@ -314,9 +315,9 @@ pub fn build(program: &Program, output: Option<&Path>, options: &Options) -> Res
         Err(error) => return Err(error),
     };
     let Some((_, output)) = output else {
-        return published::binary(&executable, &libraries, &cargo::target_dir()?).with_context(
-            || format!("cannot preserve the built program {}", executable.display()),
-        );
+        return Artifact::temporary(&executable, &libraries).with_context(|| {
+            format!("cannot preserve the built program {}", executable.display())
+        });
     };
     let beside = |path: &Path| path.parent().unwrap_or(Path::new("")).to_owned();
     let dir = beside(&output);
@@ -347,7 +348,7 @@ pub fn build(program: &Program, output: Option<&Path>, options: &Options) -> Res
             output.display()
         )
     })?;
-    Ok(output)
+    Ok(Artifact::persistent(output))
 }
 
 fn fall_back(program: &Program, options: &Options) -> Result<(PathBuf, Vec<PathBuf>, File)> {
