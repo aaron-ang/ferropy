@@ -53,7 +53,8 @@ operations at run time since 3.11.
 ## What the fallback buys
 
 With the fallback, programs that use any part of the language or any
-installed package can build, with the limits the README lists. On Python
+installed package can build, with the limits listed in
+[How a fallback build differs from CPython](differences.md). On Python
 3.12 and later, except on free-threaded builds, each function that ty fully
 types runs as native code on CPython's objects. Native coverage grows as
 Ferropy compiles more of the language and more of the standard library.
