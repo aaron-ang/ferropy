@@ -85,6 +85,38 @@ pub(super) struct Value {
     volatile: bool,
     // Set once code uses the value as an object, which shares it.
     escapes: Option<Rc<Cell<bool>>>,
+    // How an operation that may call Python code with the value shares it
+    // with where it came from.
+    reshare: Option<Reshare>,
+}
+
+/// How a native operand gives up its native value for the object it shares
+/// with where it came from, once an operation may call Python code with it.
+#[derive(Clone)]
+pub(super) struct Reshare {
+    /// The local that the operand comes from. Rebinding it before the
+    /// operation runs leaves the operand the only holder of its value, so
+    /// a new object serves.
+    pub(super) local: String,
+    // Code that boxes the local's value in place and gives that object.
+    share: TokenStream,
+}
+
+impl Reshare {
+    /// The operand read from the local `local`, which `share` boxes in
+    /// place.
+    pub(super) fn local(local: &str, share: TokenStream) -> Self {
+        Self {
+            local: local.to_owned(),
+            share,
+        }
+    }
+
+    // A statement that makes the mutable binding `operand` the object.
+    fn statement(&self, operand: &TokenStream) -> TokenStream {
+        let share = &self.share;
+        quote!(#operand = (#share).into();)
+    }
 }
 
 impl Value {
@@ -95,6 +127,7 @@ impl Value {
             share: None,
             volatile: false,
             escapes: None,
+            reshare: None,
         }
     }
 
@@ -131,6 +164,28 @@ impl Value {
         }
     }
 
+    /// The same value, which `reshare` shares when an operation may call
+    /// Python code with it.
+    pub(super) fn resharing(self, reshare: Reshare) -> Self {
+        Self {
+            reshare: Some(reshare),
+            ..self
+        }
+    }
+
+    /// The same value, unless code that `binds` says rebinds its local runs
+    /// before the operation does: then the value is no longer the local's.
+    pub(super) fn rebinding(mut self, binds: impl Fn(&str) -> bool) -> Self {
+        if self
+            .reshare
+            .as_ref()
+            .is_some_and(|reshare| binds(&reshare.local))
+        {
+            self.reshare = None;
+        }
+        self
+    }
+
     pub(super) fn object(code: TokenStream) -> Self {
         Self::new(code, Repr::Obj)
     }
@@ -140,7 +195,10 @@ impl Value {
     /// value still shares the variable's object.
     pub(super) fn bound_to(&self, code: TokenStream) -> Self {
         if self.volatile {
-            return Self::new(code, self.repr);
+            return Self {
+                reshare: self.reshare.clone(),
+                ..Self::new(code, self.repr)
+            };
         }
         Self {
             code,
@@ -262,6 +320,48 @@ impl Value {
             Repr::Obj => site.on(&quote!((#code).is_truthy())),
         }
     }
+}
+
+/// The code of the native operation that `op` gives on two operands, with
+/// `left` and `right` held as `reprs`. If either operand is not an exact
+/// number, the operation may call Python code with the other, so an
+/// operand that a local or a list holds natively is first boxed where it
+/// is held, as `CPython` passes the object it holds.
+pub(super) fn native_op(
+    left: Value,
+    right: Value,
+    (left_repr, right_repr): (Repr, Repr),
+    op: impl FnOnce(&TokenStream, &TokenStream) -> TokenStream,
+) -> TokenStream {
+    let take = |value: Value, repr: Repr| {
+        if value.repr == repr {
+            (value.code, value.reshare)
+        } else {
+            (value.into_repr(repr), None)
+        }
+    };
+    let ((a, left_reshare), (b, right_reshare)) = (take(left, left_repr), take(right, right_repr));
+    if left_reshare.is_none() && right_reshare.is_none() {
+        return op(&a, &b);
+    }
+    let (x, y) = (quote!(left_operand), quote!(right_operand));
+    let binding = |name: &TokenStream, reshare: &Option<Reshare>| match reshare {
+        Some(_) => quote!(mut #name),
+        None => name.clone(),
+    };
+    let (x_binding, y_binding) = (binding(&x, &left_reshare), binding(&y, &right_reshare));
+    let left_reshare = left_reshare.map(|reshare| reshare.statement(&x));
+    let right_reshare = right_reshare.map(|reshare| reshare.statement(&y));
+    let code = op(&x, &y);
+    quote!({
+        let #x_binding = #a;
+        let #y_binding = #b;
+        if !(#x.exact() && #y.exact()) {
+            #left_reshare
+            #right_reshare
+        }
+        #code
+    })
 }
 
 /// What ty proves about a value, as far as native code uses it.

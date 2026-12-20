@@ -100,7 +100,31 @@ mod m0 {
                             l_n.clone().ok_or_else(|| errors::unbound_local(py, "n")),
                             4usize,
                         )?;
-                    frame.at((c5).lt(py, &c6), 5usize)?
+                    {
+                        let mut left_operand = c5;
+                        let mut right_operand = c6;
+                        if !(left_operand.exact() && right_operand.exact()) {
+                            left_operand = (frame
+                                .at(
+                                    l_i
+                                        .as_mut()
+                                        .map(|value| value.share(py))
+                                        .ok_or_else(|| errors::unbound_local(py, "i")),
+                                    3usize,
+                                )?)
+                                .into();
+                            right_operand = (frame
+                                .at(
+                                    l_n
+                                        .as_mut()
+                                        .map(|value| value.share(py))
+                                        .ok_or_else(|| errors::unbound_local(py, "n")),
+                                    4usize,
+                                )?)
+                                .into();
+                        }
+                        frame.at((left_operand).lt(py, &right_operand), 5usize)?
+                    }
                 }) {
                     break 'repeat4;
                 }
@@ -120,7 +144,22 @@ mod m0 {
                                         None => Int::from(3i64),
                                     }
                                 };
-                                frame.at((a7).rem(py, &b8), 8usize)?
+                                {
+                                    let mut left_operand = a7;
+                                    let right_operand = b8;
+                                    if !(left_operand.exact() && right_operand.exact()) {
+                                        left_operand = (frame
+                                            .at(
+                                                l_i
+                                                    .as_mut()
+                                                    .map(|value| value.share(py))
+                                                    .ok_or_else(|| errors::unbound_local(py, "i")),
+                                                6usize,
+                                            )?)
+                                            .into();
+                                    }
+                                    frame.at((left_operand).rem(py, &right_operand), 8usize)?
+                                }
                             }
                         }
                     };
@@ -144,7 +183,22 @@ mod m0 {
                                 None => Int::from(6i64),
                             }
                         };
-                        frame.at((c11).ne(py, &c12), 14usize)?
+                        {
+                            let mut left_operand = c11;
+                            let right_operand = c12;
+                            if !(left_operand.exact() && right_operand.exact()) {
+                                left_operand = (frame
+                                    .at(
+                                        l_i
+                                            .as_mut()
+                                            .map(|value| value.share(py))
+                                            .ok_or_else(|| errors::unbound_local(py, "i")),
+                                        12usize,
+                                    )?)
+                                    .into();
+                            }
+                            frame.at((left_operand).ne(py, &right_operand), 14usize)?
+                        }
                     })
                 {
                     {
@@ -170,7 +224,22 @@ mod m0 {
                                             None => Int::from(2i64),
                                         }
                                     };
-                                    frame.at((a13).mul(py, &b14), 18usize)?
+                                    {
+                                        let mut left_operand = a13;
+                                        let right_operand = b14;
+                                        if !(left_operand.exact() && right_operand.exact()) {
+                                            left_operand = (frame
+                                                .at(
+                                                    l_i
+                                                        .as_mut()
+                                                        .map(|value| value.share(py))
+                                                        .ok_or_else(|| errors::unbound_local(py, "i")),
+                                                    16usize,
+                                                )?)
+                                                .into();
+                                        }
+                                        frame.at((left_operand).mul(py, &right_operand), 18usize)?
+                                    }
                                 }
                             }
                         };
@@ -191,7 +260,22 @@ mod m0 {
                             None => Int::from(7i64),
                         }
                     };
-                    frame.at((c19).gt(py, &c20), 26usize)?
+                    {
+                        let mut left_operand = c19;
+                        let right_operand = c20;
+                        if !(left_operand.exact() && right_operand.exact()) {
+                            left_operand = (frame
+                                .at(
+                                    l_i
+                                        .as_mut()
+                                        .map(|value| value.share(py))
+                                        .ok_or_else(|| errors::unbound_local(py, "i")),
+                                    24usize,
+                                )?)
+                                .into();
+                        }
+                        frame.at((left_operand).gt(py, &right_operand), 26usize)?
+                    }
                 }) {
                     {
                         let a17 = frame
@@ -227,7 +311,22 @@ mod m0 {
                             None => Int::from(1i64),
                         }
                     };
-                    l_i = Some(frame.at((a21).iadd(py, &b22), 29usize)?);
+                    l_i = Some({
+                        let mut left_operand = a21;
+                        let right_operand = b22;
+                        if !(left_operand.exact() && right_operand.exact()) {
+                            left_operand = (frame
+                                .at(
+                                    l_i
+                                        .as_mut()
+                                        .map(|value| value.share(py))
+                                        .ok_or_else(|| errors::unbound_local(py, "i")),
+                                    27usize,
+                                )?)
+                                .into();
+                        }
+                        frame.at((left_operand).iadd(py, &right_operand), 29usize)?
+                    });
                 }
                 frame.at(eval::back_edge(py), 2usize)?;
             }

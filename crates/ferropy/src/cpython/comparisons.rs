@@ -4,8 +4,9 @@ use quote::{format_ident, quote};
 use ruff_python_ast::{CmpOp, ExprCompare};
 
 use super::function::Emitter;
+use super::numbers::binds_in;
 use super::sites::{self, Check};
-use super::values::{Repr, Shape, Value};
+use super::values::{self, Repr, Shape, Value};
 
 impl Emitter<'_, '_> {
     // A comparison as a condition, where its parts allow a Rust `bool`.
@@ -21,7 +22,9 @@ impl Emitter<'_, '_> {
         };
         let shapes = (self.shape(left)?, self.shape(right)?);
         let object = !Self::native_pair(shapes, compare.ops[0]);
-        let (left, right) = (self.expr(left)?, self.expr(right)?);
+        let (left_value, right_value) = (self.expr(left)?, self.expr(right)?);
+        let left_value = left_value.rebinding(|local| binds_in(right, local));
+        let (left, right) = (left_value, right_value);
         // Bind both operands in source order first, since the test of
         // `a in b` names `b` before `a`.
         let (a, b) = (self.fresh("c"), self.fresh("c"));
@@ -38,8 +41,13 @@ impl Emitter<'_, '_> {
 
     pub(super) fn compare(&mut self, compare: &ExprCompare) -> Result<Value> {
         let mut operands = Vec::new();
-        for operand in &compare.operands {
-            operands.push((operand, self.expr(operand)?));
+        for (index, operand) in compare.operands.iter().enumerate() {
+            // Later operands run before the comparisons that take this one.
+            let later = &compare.operands[index + 1..];
+            let value = self
+                .expr(operand)?
+                .rebinding(|local| later.iter().any(|expr| binds_in(expr, local)));
+            operands.push((operand, value));
         }
         let shapes = operands
             .iter()
@@ -164,16 +172,18 @@ impl Emitter<'_, '_> {
             _ => None,
         };
         if let Some(repr) = fast {
-            let (a, b) = (left.into_repr(repr), right.into_repr(repr));
             if condition {
-                return Ok(Value::new(
-                    site.on(&quote!((#a).#method(py, &#b))),
-                    Repr::Bool,
-                ));
+                let code = values::native_op(left, right, (repr, repr), |a, b| {
+                    site.on(&quote!((#a).#method(py, &#b)))
+                });
+                return Ok(Value::new(code, Repr::Bool));
             }
             // A subclass's rich comparison may return any object.
             let method = format_ident!("{method}_value");
-            return Ok(Value::object(site.on(&quote!((#a).#method(py, &#b)))));
+            let code = values::native_op(left, right, (repr, repr), |a, b| {
+                site.on(&quote!((#a).#method(py, &#b)))
+            });
+            return Ok(Value::object(code));
         }
         let (a, b) = (left.into_object(), right.into_object());
         if condition {

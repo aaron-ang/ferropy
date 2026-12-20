@@ -277,36 +277,43 @@ impl Emitter<'_, '_> {
     }
 }
 
+/// Whether `expr` binds the local `name`.
+pub(super) fn binds_in(expr: &Expr, name: &str) -> bool {
+    let mut find = Binds { name, found: false };
+    find.visit_expr(expr);
+    find.found
+}
+
 /// Whether `body` binds the local `name`.
 fn binds(body: &[Stmt], name: &str) -> bool {
-    struct Find<'n> {
-        name: &'n str,
-        found: bool,
-    }
-
-    impl<'a> Visitor<'a> for Find<'_> {
-        fn visit_expr(&mut self, expr: &'a Expr) {
-            if let Expr::Name(found) = expr
-                && found.ctx != ExprContext::Load
-                && found.id == self.name
-            {
-                self.found = true;
-            }
-            visitor::walk_expr(self, expr);
-        }
-
-        fn visit_except_handler(&mut self, handler: &'a ExceptHandler) {
-            let ExceptHandler::ExceptHandler(clause) = handler;
-            if clause.name.as_ref().is_some_and(|found| found == self.name) {
-                self.found = true;
-            }
-            visitor::walk_except_handler(self, handler);
-        }
-    }
-
-    let mut find = Find { name, found: false };
+    let mut find = Binds { name, found: false };
     find.visit_body(body);
     find.found
+}
+
+struct Binds<'n> {
+    name: &'n str,
+    found: bool,
+}
+
+impl<'a> Visitor<'a> for Binds<'_> {
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        if let Expr::Name(found) = expr
+            && found.ctx != ExprContext::Load
+            && found.id == self.name
+        {
+            self.found = true;
+        }
+        visitor::walk_expr(self, expr);
+    }
+
+    fn visit_except_handler(&mut self, handler: &'a ExceptHandler) {
+        let ExceptHandler::ExceptHandler(clause) = handler;
+        if clause.name.as_ref().is_some_and(|found| found == self.name) {
+            self.found = true;
+        }
+        visitor::walk_except_handler(self, handler);
+    }
 }
 
 struct Find<'e, 'a, 'db> {

@@ -7,6 +7,7 @@ use ruff_python_ast::{Expr, Stmt, StmtAssign, StmtAugAssign, StmtIf};
 use ruff_text_size::Ranged as _;
 
 use super::function::{Emitter, local_ident};
+use super::numbers::binds_in;
 use super::sites;
 use super::values::{Repr, Value};
 
@@ -216,6 +217,7 @@ impl Emitter<'_, '_> {
                 let object = !Self::native_binary(shapes, op);
                 let current = self.expr(target)?;
                 let operand = self.expr(value)?;
+                let current = current.rebinding(|local| binds_in(value, local));
                 let (left, right) = (self.fresh("a"), self.fresh("b"));
                 // The operation has the statement's positions.
                 let site = self.site(assign.range, sites::BINARY);

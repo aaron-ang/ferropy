@@ -300,9 +300,9 @@ fn identity_like_cpython(python: &str) {
     let program = Program::from(include_str!("../fixtures/identity.py"));
     let (binary, warning) = build(&dir, &program, python);
     let expected = if python == "3.11" {
-        "so all 22 of its 22 units run from source in the embedded CPython interpreter"
+        "so all 36 of its 36 units run from source in the embedded CPython interpreter"
     } else {
-        "so 3 of its 22 units run from source in the embedded CPython interpreter"
+        "so 4 of its 36 units run from source in the embedded CPython interpreter"
     };
     assert!(warning.contains(expected), "{warning}");
     same_output(&dir, &binary, &program, python);

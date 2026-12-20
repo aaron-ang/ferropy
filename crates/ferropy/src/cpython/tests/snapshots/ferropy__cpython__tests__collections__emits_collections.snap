@@ -120,7 +120,22 @@ mod m0 {
                             None => Int::from(1i64),
                         }
                     };
-                    l_index = Some(frame.at((a6).iadd(py, &b7), 9usize)?);
+                    l_index = Some({
+                        let mut left_operand = a6;
+                        let right_operand = b7;
+                        if !(left_operand.exact() && right_operand.exact()) {
+                            left_operand = (frame
+                                .at(
+                                    l_index
+                                        .as_mut()
+                                        .map(|value| value.share(py))
+                                        .ok_or_else(|| errors::unbound_local(py, "index")),
+                                    7usize,
+                                )?)
+                                .into();
+                        }
+                        frame.at((left_operand).iadd(py, &right_operand), 9usize)?
+                    });
                 }
                 if {
                     let c8 = frame

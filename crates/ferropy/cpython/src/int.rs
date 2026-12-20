@@ -48,6 +48,19 @@ impl<'py> Int<'py> {
         }
     }
 
+    /// Whether operations on the value never call Python code: a native
+    /// value, or an exact `int` or a `bool`, whose methods are `CPython`'s.
+    #[inline]
+    #[must_use]
+    pub fn exact(&self) -> bool {
+        match &self.0 {
+            IntRepr::Small(_) => true,
+            IntRepr::Other(object) => {
+                object.is_exact_instance_of::<PyInt>() || object.is_exact_instance_of::<PyBool>()
+            }
+        }
+    }
+
     /// The value as an object, boxing a native value.
     #[must_use]
     pub fn to_object(&self, py: Python<'py>) -> Bound<'py, PyAny> {

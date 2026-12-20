@@ -7,8 +7,9 @@ use ruff_text_size::{Ranged as _, TextRange};
 
 use super::function::{Emitter, local_ident};
 use super::global_ident;
+use super::numbers::binds_in;
 use super::sites::{self, Check, ConstantUse};
-use super::values::{Repr, Shape, Value};
+use super::values::{self, Repr, Reshare, Shape, Value};
 
 /// Builtins that read or change the calling frame, which a native body
 /// does not have: they would act on the frame of its Python caller.
@@ -200,6 +201,7 @@ impl Emitter<'_, '_> {
         let object = !Self::native_binary(shapes, binop.op);
         let left = self.expr(&binop.left)?;
         let right = self.expr(&binop.right)?;
+        let left = left.rebinding(|local| binds_in(&binop.right, local));
         let (a, b) = (self.fresh("a"), self.fresh("b"));
         let site = self.site(binop.range, sites::BINARY);
         let (left, left_value) = left.into_temporary(quote!(#a), object);
@@ -312,12 +314,13 @@ impl Emitter<'_, '_> {
                 quote!(clone())
             };
             let escapes = self.escapes(name);
-            return Value::held(
-                site.on(&quote!(#local.#read.#unbound)),
-                repr,
-                site.on(&quote!(#local.as_mut().map(|value| value.share(py)).#unbound)),
-            )
-            .escaping(escapes);
+            let share = site.on(&quote!(#local.as_mut().map(|value| value.share(py)).#unbound));
+            let value = Value::held(site.on(&quote!(#local.#read.#unbound)), repr, share.clone())
+                .escaping(escapes);
+            if matches!(repr, Repr::Int | Repr::Float) {
+                return value.resharing(Reshare::local(name, share));
+            }
+            return value;
         }
         self.globals.insert(name.to_owned());
         let global = global_ident(name);
@@ -392,15 +395,19 @@ impl Emitter<'_, '_> {
         if left_shape.integral() && right_shape.integral() {
             if let Some(method) = int_method {
                 let method = pick(method);
-                let (a, b) = (left.into_repr(Repr::Int), right.into_repr(Repr::Int));
-                return Value::new(site.on(&quote!((#a).#method(py, &#b))), Repr::Int);
+                let code = values::native_op(left, right, (Repr::Int, Repr::Int), |a, b| {
+                    site.on(&quote!((#a).#method(py, &#b)))
+                });
+                return Value::new(code, Repr::Int);
             }
             // `int / int` makes a float in place too, since `int` has no
             // `__itruediv__`, though a subclass may.
             if op == Operator::Div {
                 let method = pick(("true_div", "itrue_div"));
-                let (a, b) = (left.into_repr(Repr::Int), right.into_repr(Repr::Int));
-                return Value::new(site.on(&quote!((#a).#method(py, &#b))), Repr::Float);
+                let code = values::native_op(left, right, (Repr::Int, Repr::Int), |a, b| {
+                    site.on(&quote!((#a).#method(py, &#b)))
+                });
+                return Value::new(code, Repr::Float);
             }
         }
         let numeric = |shape: Shape| matches!(shape, Shape::Int | Shape::Float);
@@ -411,18 +418,24 @@ impl Emitter<'_, '_> {
         {
             // An operand held as `Int` stays an `int`: only a `float`
             // makes it a double, and the other operand may hold an `int`.
-            let operand = |value: Value| match value.repr {
-                Repr::Int => (value.code, true),
-                _ => (value.into_repr(Repr::Float), false),
+            let repr = |value: &Value| match value.repr {
+                Repr::Int => Repr::Int,
+                _ => Repr::Float,
             };
-            let ((a, a_int), (b, b_int)) = (operand(left), operand(right));
-            if a_int || b_int {
+            let reprs = (repr(&left), repr(&right));
+            if reprs.0 == Repr::Int || reprs.1 == Repr::Int {
                 let (name, inplace_name) = method;
                 let method = format_ident!("{}_mixed", if inplace { inplace_name } else { name });
-                return Value::new(site.on(&quote!(Float::#method(py, &#a, &#b))), Repr::Float);
+                let code = values::native_op(left, right, reprs, |a, b| {
+                    site.on(&quote!(Float::#method(py, &#a, &#b)))
+                });
+                return Value::new(code, Repr::Float);
             }
             let method = pick(method);
-            return Value::new(site.on(&quote!((#a).#method(py, &#b))), Repr::Float);
+            let code = values::native_op(left, right, reprs, |a, b| {
+                site.on(&quote!((#a).#method(py, &#b)))
+            });
+            return Value::new(code, Repr::Float);
         }
         Self::generic_binary(&left.into_object(), &right.into_object(), op, inplace, site)
     }
