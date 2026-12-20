@@ -284,13 +284,12 @@ jobs:
 
 
   corpus:
-    name: Corpus ${{ matrix.backend }} shard ${{ matrix.shard }}
+    name: Corpus shard ${{ matrix.shard }}
     needs: corpus-build
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        backend: &corpus-backends [source, mixed]
         shard: [1, 2, 3, 4]
     env:
       FERROPY_CACHE_DIR: ${{ github.workspace }}/.ferropy-cache
@@ -320,22 +319,17 @@ jobs:
         run: >-
           target/debug/xtask corpus --ferropy target/release/ferropy
           --python-version "$CORPUS_PYTHON"
-          --backend ${{ matrix.backend }}
           --shard ${{ matrix.shard }}/4 --out corpus-shard
       - uses: actions/upload-artifact@v7
         with:
-          name: corpus-${{ matrix.backend }}-shard-${{ matrix.shard }}
+          name: corpus-shard-${{ matrix.shard }}
           path: corpus-shard/programs.json
           retention-days: 1
 
   corpus-report:
-    name: Corpus ${{ matrix.backend }} acceptance report
+    name: Corpus acceptance report
     needs: corpus
     if: ${{ !cancelled() }}
-    strategy:
-      fail-fast: false
-      matrix:
-        backend: *corpus-backends
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -347,7 +341,7 @@ jobs:
           path: ${{ runner.temp }}
       - uses: actions/download-artifact@v8
         with:
-          pattern: corpus-${{ matrix.backend }}-shard-*
+          pattern: corpus-shard-*
           path: shards
       - name: Merge the shards' results
         run: |

@@ -10,7 +10,7 @@ use std::{
 use anyhow::Result;
 
 use super::{
-    Backend, Program, RELEASES, Results,
+    Program, RELEASES, Results,
     check::Verdict,
     compare::{Behavior, Mismatch},
     fallback::Build,
@@ -357,13 +357,9 @@ fn list(md: &mut String, title: &str, items: impl IntoIterator<Item = impl Displ
 
 /// Keep every path visible, including programs that never produced a binary.
 pub(super) fn units(md: &mut String, results: &Results) {
-    let backend = match results.backend {
-        Backend::Source => "Source",
-        Backend::Mixed => "Mixed",
-    };
-    let _ = writeln!(md, "\n## {backend} fallback by program\n");
     md.push_str(
-        "Counts describe the compiled program and its local imports, not how often each unit runs. \
+        "\n## Fallback by program\n\n\
+         Counts describe the compiled program and its local imports, not how often each unit runs. \
          A strict build runs entirely natively. A dash means the build produced no counts.\n\n\
          <details><summary>All programs</summary>\n\n\
          | Program | Native | Source | Result |\n\

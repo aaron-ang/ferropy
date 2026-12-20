@@ -4,7 +4,7 @@ use std::{
 };
 
 use super::{
-    Backend, Program, Results, Shard, Verdict,
+    Program, Results, Shard, Verdict,
     compare::{Behavior, Mismatch},
     count_units,
     fallback::{Build, Units},
@@ -65,10 +65,9 @@ fn program(path: &str) -> Program {
     }
 }
 
-fn write(dir: &Path, backend: Backend, shard: &str, commit: &str, paths: &[&str]) {
+fn write(dir: &Path, shard: &str, commit: &str, paths: &[&str]) {
     fs::create_dir_all(dir).unwrap();
     let results = Results {
-        backend,
         shard: Some(shard.parse().unwrap()),
         commit: commit.to_owned(),
         python_version: "3.14".to_owned(),
@@ -88,7 +87,7 @@ fn merged(shards: &[(&str, &str, &[&str])]) -> Result<Vec<String>, String> {
         .enumerate()
         .map(|(index, (shard, commit, paths))| {
             let path = dir.path().join(index.to_string());
-            write(&path, Backend::Mixed, shard, commit, paths);
+            write(&path, shard, commit, paths);
             path
         })
         .collect();
@@ -144,17 +143,6 @@ fn rejects_incomplete_or_inconsistent_shards() {
 }
 
 #[test]
-fn rejects_shards_from_different_backends() {
-    let dir = tempfile::tempdir().unwrap();
-    let dirs = [dir.path().join("one"), dir.path().join("two")];
-    write(&dirs[0], Backend::Source, "1/2", "abc", &["a.py"]);
-    write(&dirs[1], Backend::Mixed, "2/2", "abc", &["b.py"]);
-    let error = merge(&dirs).err().unwrap();
-    // The message includes the temporary directory.
-    assert!(error.to_string().contains("different fallback backend"));
-}
-
-#[test]
 fn lists_unit_counts_and_failures_beyond_the_ranked_rows() {
     let mut programs = (0..50)
         .map(|i| program(&format!("{i}.py")))
@@ -181,7 +169,6 @@ fn lists_unit_counts_and_failures_beyond_the_ranked_rows() {
     };
     let results = Results {
         shard: None,
-        backend: Backend::Mixed,
         commit: String::new(),
         python_version: "3.14".to_owned(),
         programs,
