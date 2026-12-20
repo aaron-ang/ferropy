@@ -254,7 +254,8 @@ fn package(program: &Program, options: &Options) -> Result<(PathBuf, File)> {
 /// writes nothing if the gate rejects the program.
 ///
 /// The build directory stays locked until the binary and its libraries reach
-/// their destination. Without `output`, later builds cannot replace that path.
+/// their destination. For executables without `output`, later builds cannot
+/// replace the returned path.
 /// Content-addressed binaries are build artifacts and survive `ferropy clean`.
 ///
 /// # Errors
