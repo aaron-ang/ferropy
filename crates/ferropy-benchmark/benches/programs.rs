@@ -20,8 +20,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PROGRAMS: [&str; 8] = [
+const PROGRAMS: [&str; 9] = [
     "numeric",
+    "calls",
     "strings",
     "containers",
     "arguments",

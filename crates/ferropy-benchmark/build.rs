@@ -18,7 +18,14 @@ use ferropy::{
     diagnostics::OutputFormat,
 };
 
-const NATIVE: [&str; 5] = ["numeric", "strings", "containers", "lists", "arguments"];
+const NATIVE: [&str; 6] = [
+    "numeric",
+    "calls",
+    "strings",
+    "containers",
+    "lists",
+    "arguments",
+];
 
 fn main() {
     pyo3_build_config::use_pyo3_cfgs();

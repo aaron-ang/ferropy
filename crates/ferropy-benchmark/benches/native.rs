@@ -13,6 +13,7 @@ macro_rules! program {
 }
 
 program!(numeric);
+program!(calls);
 program!(strings);
 program!(containers);
 program!(lists);
@@ -35,6 +36,13 @@ fn int(value: i64) -> PyNumber {
 #[divan::bench]
 fn numeric() -> PyNumber {
     numeric::collatz_steps(divan::black_box(int(1000))).unwrap()
+}
+
+/// `fib` in `calls.py`: 21,891 recursive calls, half of which only compare
+/// and return.
+#[divan::bench]
+fn calls() -> PyNumber {
+    calls::fib(divan::black_box(int(20))).unwrap()
 }
 
 /// `build` in `strings.py`: concatenation, `split` and `len`.
