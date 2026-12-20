@@ -73,6 +73,10 @@ cargo rustc --locked -p ferropy --bin ferropy -- \
 - `crates/ferropy-runtime` is the runtime that compiled programs link. It must
   never depend on ty, ruff, salsa or PyO3.
 - `crates/xtask` holds repository tasks. Run them with `cargo xtask`.
+- `docs` holds user guides, compiler architecture and comparisons with other tools.
+
+See [how the compiler works](docs/architecture.md) for the analysis and runtime
+paths, and the [README](README.md#documentation) for user documentation.
 
 ## Running checks
 
