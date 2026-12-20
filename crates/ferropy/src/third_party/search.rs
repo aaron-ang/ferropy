@@ -23,15 +23,16 @@ use ty_module_resolver::{
 use super::{EMBEDDED, StandardLibrary, Target, archive, archived, disk, resolve, source, top};
 use super::{archive::Archive, native::Extension, record::Index};
 use crate::diagnostics::Report;
-use crate::program::{self, Reach};
+use crate::program;
 use crate::python_version::Environment;
 use crate::syntax;
 
 /// Find the installed modules that the program in the directory `root`,
-/// given as each of its modules with its statements, imports when it runs
-/// on Python `python`, with the modules `include` names, and report each
-/// import the archive cannot serve that runs as the program starts, such as
-/// one of a standard library package in `missing`. `target` describes the
+/// given as each of its modules with its statements and whether only doctest
+/// examples import it, imports when it runs on Python `python`, with the
+/// modules `include` names and, if `doctests`, those its doctest examples
+/// import, and report each import the archive cannot serve that runs as the
+/// program starts, such as one of a standard library package in `missing`. `target` describes the
 /// interpreter that runs the program, which only an extension module needs.
 /// `stdlib` describes its standard library, which only an include of a
 /// standard library module needs. `embedded_roots` supplies compiler-owned
@@ -50,7 +51,8 @@ pub(crate) fn installed(
     db: &dyn Db,
     root: &SystemPath,
     embedded_roots: &[SystemPathBuf],
-    program: &[(File, &[Stmt])],
+    program: &[(File, &[Stmt], bool)],
+    doctests: bool,
     python: PythonVersion,
     missing: &[&str],
     include: &[ModuleName],
@@ -109,7 +111,7 @@ pub(crate) fn installed(
         target,
         described: OnceCell::new(),
         stdlib_extensions: library.map_or_default(|library| library.extensions),
-        program: program.iter().map(|(file, _)| *file).collect(),
+        program: program.iter().map(|(file, ..)| *file).collect(),
         archives,
         origins: Vec::new(),
         queue: VecDeque::new(),
@@ -121,8 +123,14 @@ pub(crate) fn installed(
         rejected: Vec::new(),
         unknown: Vec::new(),
     };
-    search.run(program, include)?;
-    let first = search.reached.iter().map(|(_, _, origin)| *origin).min();
+    search.run(program, doctests.then_some(python), include)?;
+    // A doctest example that cannot run an installed module fails alone.
+    let first = search
+        .reached
+        .iter()
+        .map(|(_, _, origin)| *origin)
+        .filter(|&origin| !search.origins[origin].doctest)
+        .min();
     if let Some(origin) = first
         && let Some(environment) = &environment
         && let Some(release) = environment.release()
@@ -162,10 +170,14 @@ pub(crate) fn installed(
     Ok(archived(files, &search.namespaces, outside))
 }
 
-fn own_packages(db: &dyn Db, root: &SystemPath, program: &[(File, &[Stmt])]) -> BTreeSet<String> {
+fn own_packages(
+    db: &dyn Db,
+    root: &SystemPath,
+    program: &[(File, &[Stmt], bool)],
+) -> BTreeSet<String> {
     program
         .iter()
-        .filter_map(|(file, _)| {
+        .filter_map(|(file, ..)| {
             let relative = file.path(db).as_system_path()?.strip_prefix(root).ok()?;
             let top = relative.components().next()?.as_str();
             Some(top.trim_end_matches(".py").to_owned())
@@ -200,10 +212,11 @@ struct Search<'db> {
 }
 
 // What leads to a module: an import in the program, at `site`, or an
-// `--include`, without one.
+// `--include`, without one, and whether only a doctest example runs it.
 struct Origin {
     site: Option<(File, TextRange)>,
     name: String,
+    doctest: bool,
 }
 
 impl Origin {
@@ -220,28 +233,41 @@ struct Import {
     file: File,
     origin: usize,
     installed: bool,
-    // Whether only imports in functions of installed modules lead to it.
+    // Whether only imports in functions of installed modules or in doctest
+    // examples lead to it.
     deferred: bool,
 }
 
 impl Search<'_> {
-    // Follow the imports of the program's modules and the modules `include`
-    // names, which resolve as imports in the entry file do.
-    fn run(&mut self, program: &[(File, &[Stmt])], include: &[ModuleName]) -> Result<()> {
-        for &(file, body) in program {
-            for stmt in program::import_statements(body, Reach::Runtime) {
-                for (name, range) in self.candidates(file, stmt) {
-                    if self.queues(&name, false) {
+    // Follow the imports of the program's modules, of their doctest examples
+    // on the release `doctests` gives if the program runs them, and of the
+    // modules `include` names, which resolve as imports in the entry file do.
+    // Every import of a module that only doctest examples import runs in one.
+    fn run(
+        &mut self,
+        program: &[(File, &[Stmt], bool)],
+        doctests: Option<PythonVersion>,
+        include: &[ModuleName],
+    ) -> Result<()> {
+        for &(file, body, doctest) in program {
+            // A doctest example runs only when `doctest` runs it, and a
+            // module it cannot import fails only that example, as an import
+            // in a function of an installed module does.
+            for (stmt, docstring) in program::imports_with_doctests(body, doctests) {
+                let deferred = doctest || docstring.is_some();
+                for (name, range) in self.candidates(file, &stmt) {
+                    if self.queues(&name, deferred) {
                         self.origins.push(Origin {
-                            site: Some((file, range)),
+                            site: Some((file, docstring.unwrap_or(range))),
                             name: name.to_string(),
+                            doctest: deferred,
                         });
                         self.queue.push_back(Import {
                             name,
                             file,
                             origin: self.origins.len() - 1,
                             installed: false,
-                            deferred: false,
+                            deferred,
                         });
                     }
                 }
@@ -251,6 +277,7 @@ impl Search<'_> {
             self.origins.push(Origin {
                 site: None,
                 name: name.to_string(),
+                doctest: false,
             });
             let origin = self.origins.len() - 1;
             // The named module is found again even when an import reached
