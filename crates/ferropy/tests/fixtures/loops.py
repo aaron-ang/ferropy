@@ -127,6 +127,40 @@ class Doubled(list[int]):
         return iter([x * 2 for x in list.__iter__(self)])
 
 
+class Finalized:
+    def __init__(self, events: list[str]) -> None:
+        self.events = events
+
+    def __del__(self) -> None:
+        self.events.append("del")
+
+
+class Empty(Finalized):
+    def __iter__(self) -> "Empty":
+        return self
+
+    def __next__(self) -> int:
+        raise StopIteration
+
+
+# The loop lets go of its iterable once it runs out, before `else`. Each
+# holder passes the loop its only reference to the iterable.
+def release_list(holder: list[list[Finalized]], events: list[str]) -> list[str]:
+    for x in holder.pop():
+        x = None
+    else:
+        events.append("else")
+    return events
+
+
+def release_iterator(holder: list[Empty], events: list[str]) -> list[str]:
+    for _ in holder.pop():
+        pass
+    else:
+        events.append("else")
+    return events
+
+
 class Small(int):
     def __index__(self) -> int:
         return 1
@@ -174,6 +208,10 @@ report(lambda: shrink([1, 2, 3, 4, 5]))
 report(lambda: clear(["a", "b"]))
 report(lambda: first_negative([3, -1, -2]))
 report(lambda: first_negative([3]))
+events = []
+report(lambda: release_list([[Finalized(events)]], events))
+events = []
+report(lambda: release_iterator([Empty(events)], events))
 report(lambda: total([1, "two"]))  # type: ignore[list-item]
 # A native loop calls whatever `range` names when it runs, as CPython does.
 real_range = builtins.range
