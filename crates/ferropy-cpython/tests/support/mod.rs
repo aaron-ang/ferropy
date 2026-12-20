@@ -1,7 +1,13 @@
 // Each binary uses only some of the helpers.
 #![allow(dead_code)]
 
-use std::{env, ffi::CString};
+use std::{
+    env,
+    ffi::CString,
+    process::{Command, ExitStatus},
+    thread,
+    time::{Duration, Instant},
+};
 
 use pyo3::{
     Bound, PyAny, Python,
@@ -73,4 +79,34 @@ pub fn run<'py>(py: Python<'py>, globals: &Bound<'py, PyDict>, code: &str) -> Bo
     py.run(&CString::new(code).unwrap(), Some(globals), None)
         .unwrap();
     globals.get_item("result").unwrap().unwrap()
+}
+
+/// Run a child to completion, killing and reaping it if its deadline expires.
+pub fn run_within(command: &mut Command, limit: Duration) -> ExitStatus {
+    let mut child = command.spawn().unwrap();
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        if start.elapsed() > limit {
+            let _ = child.kill();
+            child.wait().unwrap();
+            panic!("{command:?} did not finish within {limit:?}");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Whether this interpreter can attach native entries when watcher slots are free.
+pub fn native_entries_supported(py: Python<'_>) -> bool {
+    #[cfg(Py_GIL_DISABLED)]
+    {
+        let version = py.version_info();
+        (version >= (3, 14, 11) && version < (3, 15)) || version >= (3, 15, 3)
+    }
+    #[cfg(not(Py_GIL_DISABLED))]
+    {
+        py.version_info() >= (3, 12)
+    }
 }

@@ -22,6 +22,9 @@
 
 use pyo3::{Python, ffi};
 
+#[cfg(Py_GIL_DISABLED)]
+use crate::eval;
+
 /// A function whose body runs natively, found by where its code starts.
 pub struct Function {
     /// The code's `co_filename`.
@@ -44,10 +47,15 @@ pub struct Function {
 /// of `functions` that function's entry.
 ///
 /// Returns whether calls from Python reach the entries: not on 3.11, nor
-/// when every function watcher slot is taken. Only the first call attaches;
+/// when every function watcher slot is taken, nor on free-threaded releases
+/// before 3.14.11 or 3.15.3. Only the first call attaches;
 /// later calls return its result.
 #[must_use]
 pub fn attach(py: Python<'_>, functions: &'static [Function]) -> bool {
+    #[cfg(Py_GIL_DISABLED)]
+    if !eval::can_suspend() {
+        return false;
+    }
     #[cfg(Py_3_12)]
     return watcher::attach(py, functions);
     #[cfg(not(Py_3_12))]

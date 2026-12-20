@@ -202,7 +202,7 @@ fn define_f(globals: &Bound<'_, PyDict>) {
 fn python_calls_reach_a_natively_defined_function() {
     support::python(|py| {
         let attached = attach(py);
-        assert_eq!(attached, cfg!(Py_3_12));
+        assert_eq!(attached, support::native_entries_supported(py));
         let globals = PyDict::new(py);
         define_f(&globals);
         let calls = native(&support::run(py, &globals, CALLS));
@@ -300,7 +300,7 @@ fn python_calls_reach_a_function_that_source_defines() {
 fn edited_source_runs_its_own_code() {
     support::python(|py| {
         let attached = attach(py);
-        assert_eq!(attached, cfg!(Py_3_12));
+        assert_eq!(attached, support::native_entries_supported(py));
         let globals = PyDict::new(py);
         let edited = F.replace("x + y", "x - y");
         define(&globals, "defined.py", 1, &edited, 0).unwrap();
@@ -315,7 +315,7 @@ fn edited_source_runs_its_own_code() {
 fn nested_code_and_docstrings_match_at_the_same_optimization_level() {
     support::python(|py| {
         let attached = attach(py);
-        assert_eq!(attached, cfg!(Py_3_12));
+        assert_eq!(attached, support::native_entries_supported(py));
         let globals = PyDict::new(py);
         define(&globals, "nested.py", 1, G, 0).unwrap();
         let calls = native(&support::run(py, &globals, CALLS));

@@ -190,6 +190,10 @@ release it targets. Windows environments
 do not show their build, so there the `t` suffix selects it. Free-threaded
 builds start at 3.14t.
 
+Free-threaded targets currently use source fallback. The internal CPython support
+crate requires 3.14.11 or 3.15.3 and later to honor native-loop GC stop requests;
+earlier patch releases keep running from source.
+
 </details>
 
 <details>
