@@ -87,11 +87,14 @@ fn rejects_packages_left_out(python: &str) {
 
 // A doctest example runs only when `doctest` runs it, so an example that
 // imports a package the archive leaves out, directly or through an installed
-// module, builds and fails only that example.
+// module or a module of the program's own that imports either, builds and
+// fails only that example.
 fn builds_past_doctest_imports_left_out(python: &str) {
     let dir = support::test_dir();
     let site = venv(&dir, python);
     fs::write(site.join("gui.py"), "import tkinter\n").unwrap();
+    fs::write(dir.join("widgets.py"), "import gui\n").unwrap();
+    fs::write(dir.join("helpers.py"), "import turtle\n").unwrap();
     let program = indoc! {r#"
         import doctest
 
@@ -100,6 +103,8 @@ fn builds_past_doctest_imports_left_out(python: &str) {
             """
             >>> import tkinter
             >>> import gui
+            >>> import widgets
+            >>> import helpers
             """
             return x
 

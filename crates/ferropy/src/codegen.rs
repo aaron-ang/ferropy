@@ -40,7 +40,7 @@ use self::module::{declare_globals, emit_module, identifiers, runtime_imports};
 use self::state::{Emitter, Shared, Signature};
 use crate::db::TranspilerDb;
 use crate::diagnostics::{OutputFormat, Report};
-use crate::program::{self, Program};
+use crate::program::{self, Module, Program};
 use crate::python_version::Environment;
 use crate::{Release, analysis, cpython, exports, syntax, third_party, units, validation};
 
@@ -277,12 +277,18 @@ pub(crate) fn sources(
         .iter()
         .map(|name| ModuleName::new(name).with_context(|| format!("`{name}` is not a module name")))
         .collect::<Result<Vec<_>>>()?;
-    let programs = programs(&db, file, path, &root, &include)?;
+    let (programs, outright) = programs(&db, file, path, &root, &include)?;
     let mut report = Report::default();
     let mut modules = vec![entry];
     let mut own = Vec::new();
     let mut loaded = HashSet::new();
-    for module in programs.iter().flat_map(|program| &program.modules) {
+    let all = programs.iter().enumerate().flat_map(|(index, program)| {
+        program
+            .modules
+            .iter()
+            .map(move |module| (module, index >= outright))
+    });
+    for (module, doctest) in all {
         let Some(module_path) = module.model.file().path(&db).as_system_path() else {
             continue;
         };
@@ -292,36 +298,12 @@ pub(crate) fn sources(
         if module.model.file() != file {
             modules.push(module_path.to_path_buf());
         }
-        own.push((module.model.file(), &module.parsed.suite()[..]));
-        for stmt in program::import_statements(module.parsed.suite(), program::Reach::Runtime) {
-            let names: Vec<(&str, TextRange)> = match stmt {
-                Stmt::Import(import) => import
-                    .names
-                    .iter()
-                    .map(|alias| (alias.name.as_str(), alias.range()))
-                    .collect(),
-                Stmt::ImportFrom(import) if import.level == 0 => import
-                    .module
-                    .iter()
-                    .map(|name| (name.as_str(), name.range()))
-                    .collect(),
-                _ => Vec::new(),
-            };
-            for (name, range) in names {
-                let package = name.split('.').next().unwrap_or(name);
-                if missing.contains(&package) {
-                    let construct = format!(
-                        "importing `{package}` in a program that runs in the embedded interpreter"
-                    );
-                    report.add(
-                        module.model.file(),
-                        range,
-                        "unsupported-syntax",
-                        syntax::Unsupported::new(construct, false).message(),
-                    );
-                }
-            }
+        own.push((module.model.file(), &module.parsed.suite()[..], doctest));
+        // A doctest example that cannot import a module fails alone.
+        if doctest {
+            continue;
         }
+        report_missing(module, missing, &mut report);
     }
     let release = Release {
         version,
@@ -362,6 +344,39 @@ pub(crate) fn sources(
     })
 }
 
+// Report each import of a package in `missing` that runs as `module` runs.
+fn report_missing(module: &Module, missing: &[&str], report: &mut Report) {
+    for stmt in program::import_statements(module.parsed.suite(), program::Reach::Runtime) {
+        let names: Vec<(&str, TextRange)> = match stmt {
+            Stmt::Import(import) => import
+                .names
+                .iter()
+                .map(|alias| (alias.name.as_str(), alias.range()))
+                .collect(),
+            Stmt::ImportFrom(import) if import.level == 0 => import
+                .module
+                .iter()
+                .map(|name| (name.as_str(), name.range()))
+                .collect(),
+            _ => Vec::new(),
+        };
+        for (name, range) in names {
+            let package = name.split('.').next().unwrap_or(name);
+            if missing.contains(&package) {
+                let construct = format!(
+                    "importing `{package}` in a program that runs in the embedded interpreter"
+                );
+                report.add(
+                    module.model.file(),
+                    range,
+                    "unsupported-syntax",
+                    syntax::Unsupported::new(construct, false).message(),
+                );
+            }
+        }
+    }
+}
+
 /// The native code of the program loaded from `root`, given that the strict
 /// gate rejects it.
 pub(crate) fn mixed(
@@ -397,13 +412,16 @@ pub(crate) fn mixed(
     cpython::emit(program, &report, &files, version)
 }
 
+// The programs the build runs: the entry's, each include's, then, after as
+// many as the build runs outright, those of the program's own modules that
+// only doctest examples import.
 fn programs<'db>(
     db: &'db TranspilerDb,
     file: File,
     path: &SystemPath,
     root: &SystemPath,
     include: &[ModuleName],
-) -> Result<Vec<Program<'db>>> {
+) -> Result<(Vec<Program<'db>>, usize)> {
     let mut programs = vec![Program::load(db, file, path, "__main__", Some(root))];
     for name in include {
         let mut names: Vec<ModuleName> = name.ancestors().collect();
@@ -427,8 +445,9 @@ fn programs<'db>(
             }
         }
     }
+    let outright = programs.len();
     if !runs_doctests(&programs) {
-        return Ok(programs);
+        return Ok((programs, outright));
     }
     let version = db.program().python_version(db);
     // The program's own modules that only doctest examples import, which
@@ -466,7 +485,7 @@ fn programs<'db>(
         }
         next += 1;
     }
-    Ok(programs)
+    Ok((programs, outright))
 }
 
 // Whether a module of `programs` imports `doctest`, which runs the examples

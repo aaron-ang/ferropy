@@ -28,11 +28,11 @@ use crate::python_version::Environment;
 use crate::syntax;
 
 /// Find the installed modules that the program in the directory `root`,
-/// given as each of its modules with its statements, imports when it runs
-/// on Python `python`, with the modules `include` names and, if `doctests`,
-/// those its doctest examples import, and report each
-/// import the archive cannot serve that runs as the program starts, such as
-/// one of a standard library package in `missing`. `target` describes the
+/// given as each of its modules with its statements and whether only doctest
+/// examples import it, imports when it runs on Python `python`, with the
+/// modules `include` names and, if `doctests`, those its doctest examples
+/// import, and report each import the archive cannot serve that runs as the
+/// program starts, such as one of a standard library package in `missing`. `target` describes the
 /// interpreter that runs the program, which only an extension module needs.
 /// `stdlib` describes its standard library, which only an include of a
 /// standard library module needs. `embedded_roots` supplies compiler-owned
@@ -51,7 +51,7 @@ pub(crate) fn installed(
     db: &dyn Db,
     root: &SystemPath,
     embedded_roots: &[SystemPathBuf],
-    program: &[(File, &[Stmt])],
+    program: &[(File, &[Stmt], bool)],
     doctests: bool,
     python: PythonVersion,
     missing: &[&str],
@@ -111,7 +111,7 @@ pub(crate) fn installed(
         target,
         described: OnceCell::new(),
         stdlib_extensions: library.map_or_default(|library| library.extensions),
-        program: program.iter().map(|(file, _)| *file).collect(),
+        program: program.iter().map(|(file, ..)| *file).collect(),
         archives,
         origins: Vec::new(),
         queue: VecDeque::new(),
@@ -164,10 +164,14 @@ pub(crate) fn installed(
     Ok(archived(files, &search.namespaces, outside))
 }
 
-fn own_packages(db: &dyn Db, root: &SystemPath, program: &[(File, &[Stmt])]) -> BTreeSet<String> {
+fn own_packages(
+    db: &dyn Db,
+    root: &SystemPath,
+    program: &[(File, &[Stmt], bool)],
+) -> BTreeSet<String> {
     program
         .iter()
-        .filter_map(|(file, _)| {
+        .filter_map(|(file, ..)| {
             let relative = file.path(db).as_system_path()?.strip_prefix(root).ok()?;
             let top = relative.components().next()?.as_str();
             Some(top.trim_end_matches(".py").to_owned())
@@ -231,18 +235,19 @@ impl Search<'_> {
     // Follow the imports of the program's modules, of their doctest examples
     // on the release `doctests` gives if the program runs them, and of the
     // modules `include` names, which resolve as imports in the entry file do.
+    // Every import of a module that only doctest examples import runs in one.
     fn run(
         &mut self,
-        program: &[(File, &[Stmt])],
+        program: &[(File, &[Stmt], bool)],
         doctests: Option<PythonVersion>,
         include: &[ModuleName],
     ) -> Result<()> {
-        for &(file, body) in program {
+        for &(file, body, doctest) in program {
             // A doctest example runs only when `doctest` runs it, and a
             // module it cannot import fails only that example, as an import
             // in a function of an installed module does.
             for (stmt, docstring) in program::imports_with_doctests(body, doctests) {
-                let deferred = docstring.is_some();
+                let deferred = doctest || docstring.is_some();
                 for (name, range) in self.candidates(file, &stmt) {
                     if self.queues(&name, deferred) {
                         self.origins.push(Origin {
