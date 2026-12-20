@@ -154,6 +154,9 @@ impl PyList {
 
 impl Drop for PyList {
     fn drop(&mut self) {
+        if Rc::strong_count(&self.0) != 1 {
+            return;
+        }
         let mut values = Vec::new();
         self.take_unique(&mut values);
         value::release(values);
