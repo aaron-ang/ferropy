@@ -110,6 +110,9 @@ fn hash_value<H: Hasher>(value: &Value, state: &mut H) {
     });
 }
 
+// Integer keys bypass the tuple walk but must hash like equal numeric keys.
+const NUMBER_TAG: u8 = 3;
+
 // Hash one value, leaving a tuple's elements to the caller.
 fn hash_one<H: Hasher>(value: &Value, state: &mut H) {
     match value {
@@ -123,7 +126,7 @@ fn hash_one<H: Hasher>(value: &Value, state: &mut H) {
             tuple.values().len().hash(state);
         }
         number => {
-            3_u8.hash(state);
+            NUMBER_TAG.hash(state);
             match number {
                 Value::Bool(b) => PyInt::from(i64::from(*b)).hash(state),
                 Value::Int(n) => n.hash(state),
@@ -141,15 +144,25 @@ fn hash_one<H: Hasher>(value: &Value, state: &mut H) {
 }
 
 impl Hash for Key {
+    #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
-        hash_value(&self.0, state);
+        if let Value::Int(n) = &self.0 {
+            NUMBER_TAG.hash(state);
+            n.hash(state);
+        } else {
+            hash_value(&self.0, state);
+        }
     }
 }
 
 // Keys match by identity or equality, as `CPython`'s dict lookup does.
 impl PartialEq for Key {
+    #[inline]
     fn eq(&self, other: &Self) -> bool {
-        compare::key_equal(&self.0, &other.0)
+        match (&self.0, &other.0) {
+            (Value::Int(x), Value::Int(y)) => x == y,
+            (a, b) => compare::key_equal(a, b),
+        }
     }
 }
 

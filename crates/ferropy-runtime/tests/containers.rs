@@ -303,6 +303,18 @@ fn dict_keys_collide_across_numeric_kinds() {
 }
 
 #[test]
+fn integer_keys_match_across_the_inline_boundary() {
+    let dict = PyDict::new();
+    let big = PyInt::from(i64::MAX) + PyInt::from(1);
+    dict.set(Value::Int(big.clone()), int(1)).unwrap();
+    dict.set(Value::Float(2.0_f64.powi(63)), int(2)).unwrap();
+    assert_eq!(dict.length(), PyInt::from(1));
+    assert_eq!(repr([dict.get(Value::Int(big.clone())).unwrap()]), ["2"]);
+    dict.set(Value::Int(big - PyInt::from(1)), int(3)).unwrap();
+    assert_eq!(repr([dict.get(int(i64::MAX)).unwrap()]), ["3"]);
+}
+
+#[test]
 fn dict_iteration_detects_size_changes() {
     let dict = PyDict::from_pairs(vec![(int(1), int(2)), (int(3), int(4))]).unwrap();
     let mut items = dict.view(View::Items);

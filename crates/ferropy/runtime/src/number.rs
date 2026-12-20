@@ -240,7 +240,12 @@ impl PyNumber {
     /// Raises zero division, overflow or an invalid operand error.
     #[inline]
     pub fn binary(self, op: Op, other: Self, python: Python) -> Result<Self> {
-        self.combine(op, other, python).map(identity::fresh)
+        match (self, other) {
+            // Keep the integer path inline in generated loops. Two integers
+            // cannot produce a NaN, so the result needs no identity tag.
+            (Self::Int(a), Self::Int(b)) => Self::integers(a, op, b, python),
+            (a, b) => a.combine(op, b, python).map(identity::fresh),
+        }
     }
 
     fn combine(self, op: Op, other: Self, python: Python) -> Result<Self> {
@@ -271,7 +276,11 @@ impl PyNumber {
             }
             .into());
         }
-        let (a, b) = (self.integer()?, other.integer()?);
+        Self::integers(self.integer()?, op, other.integer()?, python)
+    }
+
+    #[inline]
+    fn integers(a: PyInt, op: Op, b: PyInt, python: Python) -> Result<Self> {
         Ok(match op {
             Op::Add => a + b,
             Op::Sub => a - b,
