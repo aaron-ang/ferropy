@@ -1,4 +1,4 @@
-use std::{fs, path::Path};
+use std::{fs, path::Path, process::Command};
 
 use indoc::indoc;
 
@@ -48,6 +48,12 @@ fn imports_without_source(python: &str) {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    rejects_cargo_override(
+        &dir,
+        python,
+        executable.trim(),
+        &String::from_utf8(output.stdout).unwrap(),
+    );
     fs::remove_file(dir.join("fastmath.py")).unwrap();
     if dir.join("__pycache__").exists() {
         fs::remove_dir_all(dir.join("__pycache__")).unwrap();
@@ -67,6 +73,47 @@ fn imports_without_source(python: &str) {
             "{python}, optimize={optimize}"
         );
     }
+}
+
+fn rejects_cargo_override(dir: &Path, python: &str, executable: &str, artifact: &str) {
+    let before = fs::read(dir.join(artifact.trim())).unwrap();
+    let shim = dir.join(support::exe("python-probe"));
+    support::stdout(
+        Command::new("rustc")
+            .env("FERROPY_TEST_INTERPRETER", executable)
+            .arg(support::fixture("python_extension/probe.rs"))
+            .arg("-o")
+            .arg(&shim),
+    );
+    fs::create_dir(dir.join(".cargo")).unwrap();
+    let config = toml::toml! {
+        [env]
+        PYO3_PYTHON = { value = (shim.to_str().unwrap()), force = true }
+    };
+    fs::write(
+        dir.join(".cargo/config.toml"),
+        toml::to_string(&config).unwrap(),
+    )
+    .unwrap();
+    let mut compiler = support::ferropy(dir);
+    compiler.arg("build");
+    if !native::optimized() {
+        compiler.arg("--debug");
+    }
+    let output = compiler
+        .env("PYO3_PYTHON", executable)
+        .args(["--python", "--python-version", python, "fastmath.py"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("Cargo changed the selected Python interpreter"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read(dir.join(artifact.trim())).unwrap(), before);
+    fs::remove_dir_all(dir.join(".cargo")).unwrap();
 }
 
 fn rejects_free_threaded(python: &str) {

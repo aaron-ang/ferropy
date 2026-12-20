@@ -58,7 +58,21 @@ fn prepare(program: &Program, options: &Options) -> Result<Prepared> {
     let cpython = embedded::CPYTHON.install(&parent)?;
     let interpreter = interpreter::discover(&program.entry, extension.python)?;
     let lock = lock::acquire(&program.build_dir, &program.name)?;
-    package::write_python(&program.build_dir, &program.name, &extension.code, &cpython)?;
+    package::write_python(
+        &program.build_dir,
+        &program.name,
+        &extension.code,
+        &cpython,
+        include_str!("python/build.rs"),
+    )?;
+    let executable = interpreter
+        .executable
+        .to_str()
+        .context("the target interpreter path is not UTF-8")?;
+    package::write_if_changed(
+        &program.build_dir.join("src/interpreter.rs"),
+        format!("{executable:?}"),
+    )?;
     for optimize in 0..3 {
         let compiled = fallback::references::compile_optimized(
             &interpreter.executable,
