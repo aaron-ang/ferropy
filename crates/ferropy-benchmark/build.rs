@@ -1,8 +1,46 @@
-//! Match `PyO3`'s `Py_3_*` cfgs and let the benchmarks find the interpreter
-//! library that `PyO3` links.
+//! Match `PyO3`'s `Py_3_*` cfgs, let the benchmarks find the interpreter
+//! library that `PyO3` links, and emit the benchmarked programs with ferropy
+//! into `OUT_DIR`, so the benchmarks run the code that ferropy emits today.
+//! Programs are emitted for Python 3.12 as libraries, whose `__main__`
+//! blocks do not run.
+
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
+
+use ruff_db::system::SystemPath;
+
+use ferropy::{
+    Release,
+    codegen::{self, Crate},
+    diagnostics::OutputFormat,
+};
+
+const NATIVE: [&str; 4] = ["numeric", "strings", "containers", "lists"];
 
 fn main() {
     pyo3_build_config::use_pyo3_cfgs();
     pyo3_build_config::add_libpython_rpath_link_args();
     pyo3_build_config::add_python_framework_link_args();
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    let programs = manifest.join("programs");
+    let native: Release = "3.12".parse().unwrap();
+    for name in NATIVE {
+        let path = programs.join(format!("{name}.py"));
+        println!("cargo::rerun-if-changed={}", path.display());
+        let code = codegen::emit_rust(
+            system(&path),
+            Some(native.version),
+            OutputFormat::Concise,
+            Crate::Library,
+        )
+        .unwrap();
+        fs::write(out.join(format!("{name}.rs")), code).unwrap();
+    }
+}
+
+fn system(path: &Path) -> &SystemPath {
+    SystemPath::from_std_path(path).unwrap()
 }

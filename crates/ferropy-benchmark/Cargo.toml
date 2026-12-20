@@ -12,8 +12,12 @@ publish = false
 [dependencies]
 pyo3 = { version = "=0.30.1", default-features = false }
 
+# The build script emits the benchmarked programs with ferropy, which the
+# runtime crates themselves must not depend on.
 [build-dependencies]
+ferropy = { path = "../ferropy" }
 pyo3-build-config = "=0.30.1"
+ruff_db = "=0.0.24"
 
 [dev-dependencies]
 divan = { package = "codspeed-divan-compat", version = "6.1.0" }
@@ -27,6 +31,10 @@ tempfile = "3"
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "native"
+harness = false
 
 # Wall time of separate processes, which CodSpeed cannot simulate.
 [[bench]]

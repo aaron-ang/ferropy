@@ -11,4 +11,5 @@ def collatz_steps(limit: int) -> int:
     return total
 
 
-print(collatz_steps(1000000))
+if __name__ == "__main__":
+    print(collatz_steps(1000000))

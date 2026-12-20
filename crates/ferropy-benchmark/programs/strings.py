@@ -12,4 +12,5 @@ def build(rows: int) -> int:
     return total
 
 
-print(build(400000))
+if __name__ == "__main__":
+    print(build(400000))

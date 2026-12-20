@@ -50,7 +50,7 @@ jobs:
           PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
         run: >-
           cargo codspeed build -m simulation --locked -p ferropy-benchmark
-          --bench pyo3 --bench runtime --bench transpile
+          --bench native --bench pyo3 --bench runtime --bench transpile
 
       - name: Run the benchmarks
         uses: CodSpeedHQ/action@v5
