@@ -10,6 +10,8 @@ use pyo3::{
     },
 };
 
+#[cfg(all(Py_3_12, not(Py_GIL_DISABLED)))]
+use crate::layout::PythonCall;
 use crate::{
     errors, functions, guard,
     traceback::{self, Site},
@@ -231,11 +233,11 @@ pub unsafe fn call(
             }
             return ptr::null_mut();
         }
-        let result = (|| {
-            #[cfg(all(Py_3_12, not(Py_GIL_DISABLED)))]
-            let _recursion = crate::layout::PythonCall::enter(py)?;
-            body(py, &frame, &frame.arguments)
-        })();
+        #[cfg(all(Py_3_12, not(Py_GIL_DISABLED)))]
+        let result =
+            PythonCall::enter(py).and_then(|_recursion| body(py, &frame, &frame.arguments));
+        #[cfg(not(all(Py_3_12, not(Py_GIL_DISABLED))))]
+        let result = body(py, &frame, &frame.arguments);
         // SAFETY: matches the call above.
         unsafe { ffi::Py_LeaveRecursiveCall() };
         match result {
