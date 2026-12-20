@@ -277,7 +277,13 @@ top-level function as a Rust function. Add the crate as
 a path dependency, and if your project is a Cargo workspace, list `.ferropy` in
 its `workspace.exclude`.
 
-Install the Python identity decorator with `python -m pip install ./crates/ferropy/python`.
+Install the Python identity decorator from the repository:
+
+```sh
+python -m pip install "git+https://github.com/aaron-ang/ferropy.git#subdirectory=crates/ferropy/python"
+```
+
+From a Ferropy checkout, use `python -m pip install ./crates/ferropy/python`.
 The decorator returns the original callable without compiling it. For
 `greetings.py`:
 
