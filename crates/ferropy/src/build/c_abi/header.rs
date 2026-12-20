@@ -44,7 +44,12 @@ pub(super) fn generate(source: &Path, name: &str) -> Result<Vec<u8>> {
         .with_config(config)
         .with_src(source)
         .generate()
-        .with_context(|| format!("cannot generate the C header for {}", source.display()))?;
+        .with_context(|| {
+            format!(
+                "internal error: cannot generate the C header for {}",
+                source.display()
+            )
+        })?;
     let mut header = Vec::new();
     bindings.write(&mut header);
     Ok(header)
