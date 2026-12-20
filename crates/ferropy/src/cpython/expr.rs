@@ -183,16 +183,13 @@ impl Emitter<'_, '_> {
                 unreachable!("helper constants are handled by their construction")
             }
         };
-        let code = value.code;
-        Value::new(
-            quote!({
-                match frame.constant(#index)? {
-                    Some(value) => #cached,
-                    None => #code,
-                }
-            }),
-            value.repr,
-        )
+        let code = &value.code;
+        value.with_code(quote!({
+            match frame.constant(#index)? {
+                Some(value) => #cached,
+                None => #code,
+            }
+        }))
     }
 
     // A binary operation evaluates both operands before it runs.
@@ -218,7 +215,7 @@ impl Emitter<'_, '_> {
         Ok(match number {
             Number::Int(int) => {
                 if let Some(value) = int.as_i64() {
-                    Value::new(quote!(Int::from(#value)), Repr::Int)
+                    Value::literal(quote!(Int::from(#value)), Repr::Int)
                 } else {
                     // The literal as written: `int` converts a power-of-two
                     // base without the limit on decimal digits.
@@ -227,12 +224,12 @@ impl Emitter<'_, '_> {
                     let int = self
                         .site(expr.range(), sites::CONSTANT)
                         .on(&quote!(object::int(py, #literal)));
-                    Value::new(quote!(Int::from(#int)), Repr::Int)
+                    Value::literal(quote!(Int::from(#int)), Repr::Int)
                 }
             }
             Number::Float(value) => {
                 let bits = value.to_bits();
-                Value::new(quote!(Float::F(f64::from_bits(#bits))), Repr::Float)
+                Value::literal(quote!(Float::F(f64::from_bits(#bits))), Repr::Float)
             }
             Number::Complex { .. } => {
                 return Err(Self::block(expr.range(), "a complex literal"));
@@ -330,7 +327,7 @@ impl Emitter<'_, '_> {
                 return value.resharing(Reshare::slot(name, list, slot, Some(holder)));
             }
             if matches!(repr, Repr::Int | Repr::Float) {
-                return value.resharing(Reshare::local(name, share));
+                return value.resharing(Reshare::local(name, local.into_token_stream()));
             }
             return value;
         }

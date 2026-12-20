@@ -188,24 +188,26 @@ mod m0 {
                                                                 let mut left_operand = a1;
                                                                 let mut right_operand = b2;
                                                                 if !(left_operand.exact() && right_operand.exact()) {
-                                                                    left_operand = (frame
-                                                                        .at(
-                                                                            l_a
-                                                                                .as_mut()
-                                                                                .map(|value| value.share(py))
-                                                                                .ok_or_else(|| errors::unbound_local(py, "a")),
-                                                                            0usize,
-                                                                        )?)
-                                                                        .into();
-                                                                    right_operand = (frame
-                                                                        .at(
-                                                                            l_b
-                                                                                .as_mut()
-                                                                                .map(|value| value.share(py))
-                                                                                .ok_or_else(|| errors::unbound_local(py, "b")),
-                                                                            1usize,
-                                                                        )?)
-                                                                        .into();
+                                                                    match &l_a {
+                                                                        Some(value) if !value.is_native() => {
+                                                                            left_operand = value.clone();
+                                                                        }
+                                                                        _ => {
+                                                                            let object = left_operand.to_object(py);
+                                                                            l_a = Some(object.clone().into());
+                                                                            left_operand = object.into();
+                                                                        }
+                                                                    }
+                                                                    match &l_b {
+                                                                        Some(value) if !value.is_native() => {
+                                                                            right_operand = value.clone();
+                                                                        }
+                                                                        _ => {
+                                                                            let object = right_operand.to_object(py);
+                                                                            l_b = Some(object.clone().into());
+                                                                            right_operand = object.into();
+                                                                        }
+                                                                    }
                                                                 }
                                                                 frame.at((left_operand).add(py, &right_operand), 2usize)?
                                                             }
@@ -221,15 +223,16 @@ mod m0 {
                                                     let left_operand = a3;
                                                     let mut right_operand = b4;
                                                     if !(left_operand.exact() && right_operand.exact()) {
-                                                        right_operand = (frame
-                                                            .at(
-                                                                l_c
-                                                                    .as_mut()
-                                                                    .map(|value| value.share(py))
-                                                                    .ok_or_else(|| errors::unbound_local(py, "c")),
-                                                                4usize,
-                                                            )?)
-                                                            .into();
+                                                        match &l_c {
+                                                            Some(value) if !value.is_native() => {
+                                                                right_operand = value.clone();
+                                                            }
+                                                            _ => {
+                                                                let object = right_operand.to_object(py);
+                                                                l_c = Some(object.clone().into());
+                                                                right_operand = object.into();
+                                                            }
+                                                        }
                                                     }
                                                     frame.at((left_operand).add(py, &right_operand), 5usize)?
                                                 }
@@ -245,15 +248,16 @@ mod m0 {
                                         let left_operand = a5;
                                         let mut right_operand = b6;
                                         if !(left_operand.exact() && right_operand.exact()) {
-                                            right_operand = (frame
-                                                .at(
-                                                    l_d
-                                                        .as_mut()
-                                                        .map(|value| value.share(py))
-                                                        .ok_or_else(|| errors::unbound_local(py, "d")),
-                                                    7usize,
-                                                )?)
-                                                .into();
+                                            match &l_d {
+                                                Some(value) if !value.is_native() => {
+                                                    right_operand = value.clone();
+                                                }
+                                                _ => {
+                                                    let object = right_operand.to_object(py);
+                                                    l_d = Some(object.clone().into());
+                                                    right_operand = object.into();
+                                                }
+                                            }
                                         }
                                         frame.at((left_operand).add(py, &right_operand), 8usize)?
                                     }
@@ -269,15 +273,16 @@ mod m0 {
                             let left_operand = a7;
                             let mut right_operand = b8;
                             if !(left_operand.exact() && right_operand.exact()) {
-                                right_operand = (frame
-                                    .at(
-                                        l_e
-                                            .as_mut()
-                                            .map(|value| value.share(py))
-                                            .ok_or_else(|| errors::unbound_local(py, "e")),
-                                        10usize,
-                                    )?)
-                                    .into();
+                                match &l_e {
+                                    Some(value) if !value.is_native() => {
+                                        right_operand = value.clone();
+                                    }
+                                    _ => {
+                                        let object = right_operand.to_object(py);
+                                        l_e = Some(object.clone().into());
+                                        right_operand = object.into();
+                                    }
+                                }
                             }
                             frame.at((left_operand).add(py, &right_operand), 11usize)?
                         }

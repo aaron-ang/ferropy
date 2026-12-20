@@ -90,6 +90,8 @@ pub(super) struct Value {
     reshare: Option<Reshare>,
     // For an item of a native list, how to read it with its slot.
     slot: Option<Slot>,
+    // Whether the value is an exact `int` or `float`, as a literal is.
+    exact: bool,
 }
 
 /// How a native operand gives up its native value for the object it shares
@@ -105,7 +107,7 @@ pub(super) struct Reshare {
 
 #[derive(Clone)]
 enum Source {
-    /// Code that boxes a local's value in place and gives that object.
+    /// A copy of the value of the variable that holds it.
     Local(TokenStream),
     /// A copy of the item at `slot` of the native list in the variable
     /// `list`, held by the operand itself or by the variable `holder`.
@@ -119,10 +121,10 @@ enum Source {
 impl Reshare {
     /// The operand read from the local `local`, which `share` boxes in
     /// place.
-    pub(super) fn local(local: &str, share: TokenStream) -> Self {
+    pub(super) fn local(local: &str, variable: TokenStream) -> Self {
         Self {
             local: local.to_owned(),
-            source: Source::Local(share),
+            source: Source::Local(variable),
         }
     }
 
@@ -144,7 +146,18 @@ impl Reshare {
     // A statement that makes the mutable binding `operand` the object.
     fn statement(&self, operand: &TokenStream) -> TokenStream {
         match &self.source {
-            Source::Local(share) => quote!(#operand = (#share).into();),
+            // The variable is assigned rather than borrowed, so that the
+            // fast path can keep it in a register.
+            Source::Local(variable) => quote!(
+                match &#variable {
+                    Some(value) if !value.is_native() => #operand = value.clone(),
+                    _ => {
+                        let object = #operand.to_object(py);
+                        #variable = Some(object.clone().into());
+                        #operand = object.into();
+                    }
+                }
+            ),
             Source::Slot {
                 list,
                 slot,
@@ -194,6 +207,23 @@ impl Value {
             escapes: None,
             reshare: None,
             slot: None,
+            exact: false,
+        }
+    }
+
+    /// A literal number, an exact `int` or `float`.
+    pub(super) fn literal(code: TokenStream, repr: Repr) -> Self {
+        Self {
+            exact: true,
+            ..Self::new(code, repr)
+        }
+    }
+
+    /// The same value as `code` gives, which is exact if this one is.
+    pub(super) fn with_code(&self, code: TokenStream) -> Self {
+        Self {
+            exact: self.exact,
+            ..Self::new(code, self.repr)
         }
     }
 
@@ -436,17 +466,25 @@ pub(super) fn native_op(
     op: impl FnOnce(&TokenStream, &TokenStream) -> TokenStream,
 ) -> TokenStream {
     let take = |value: Value, repr: Repr| {
+        let exact = value.exact;
         if value.repr == repr {
-            (value.code, value.reshare)
+            (value.code, value.reshare, exact)
         } else {
-            (value.into_repr(repr), None)
+            (value.into_repr(repr), None, exact)
         }
     };
-    let ((a, left_reshare), (b, right_reshare)) = (take(left, left_repr), take(right, right_repr));
+    let (a, left_reshare, left_exact) = take(left, left_repr);
+    let (b, right_reshare, right_exact) = take(right, right_repr);
     if left_reshare.is_none() && right_reshare.is_none() {
         return op(&a, &b);
     }
     let (x, y) = (quote!(left_operand), quote!(right_operand));
+    // A literal never calls Python code, so only the other operand's type
+    // decides.
+    let tests = [(left_exact, &x), (right_exact, &y)]
+        .into_iter()
+        .filter(|(exact, _)| !exact)
+        .map(|(_, operand)| quote!(#operand.exact()));
     let binding = |name: &TokenStream, reshare: &Option<Reshare>| match reshare {
         Some(_) => quote!(mut #name),
         None => name.clone(),
@@ -458,7 +496,7 @@ pub(super) fn native_op(
     quote!({
         let #x_binding = #a;
         let #y_binding = #b;
-        if !(#x.exact() && #y.exact()) {
+        if !(#(#tests)&&*) {
             #left_reshare
             #right_reshare
         }

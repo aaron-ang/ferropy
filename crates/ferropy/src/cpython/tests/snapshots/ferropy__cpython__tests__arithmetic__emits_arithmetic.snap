@@ -104,24 +104,26 @@ mod m0 {
                         let mut left_operand = c5;
                         let mut right_operand = c6;
                         if !(left_operand.exact() && right_operand.exact()) {
-                            left_operand = (frame
-                                .at(
-                                    l_i
-                                        .as_mut()
-                                        .map(|value| value.share(py))
-                                        .ok_or_else(|| errors::unbound_local(py, "i")),
-                                    3usize,
-                                )?)
-                                .into();
-                            right_operand = (frame
-                                .at(
-                                    l_n
-                                        .as_mut()
-                                        .map(|value| value.share(py))
-                                        .ok_or_else(|| errors::unbound_local(py, "n")),
-                                    4usize,
-                                )?)
-                                .into();
+                            match &l_i {
+                                Some(value) if !value.is_native() => {
+                                    left_operand = value.clone();
+                                }
+                                _ => {
+                                    let object = left_operand.to_object(py);
+                                    l_i = Some(object.clone().into());
+                                    left_operand = object.into();
+                                }
+                            }
+                            match &l_n {
+                                Some(value) if !value.is_native() => {
+                                    right_operand = value.clone();
+                                }
+                                _ => {
+                                    let object = right_operand.to_object(py);
+                                    l_n = Some(object.clone().into());
+                                    right_operand = object.into();
+                                }
+                            }
                         }
                         frame.at((left_operand).lt(py, &right_operand), 5usize)?
                     }
@@ -147,16 +149,17 @@ mod m0 {
                                 {
                                     let mut left_operand = a7;
                                     let right_operand = b8;
-                                    if !(left_operand.exact() && right_operand.exact()) {
-                                        left_operand = (frame
-                                            .at(
-                                                l_i
-                                                    .as_mut()
-                                                    .map(|value| value.share(py))
-                                                    .ok_or_else(|| errors::unbound_local(py, "i")),
-                                                6usize,
-                                            )?)
-                                            .into();
+                                    if !(left_operand.exact()) {
+                                        match &l_i {
+                                            Some(value) if !value.is_native() => {
+                                                left_operand = value.clone();
+                                            }
+                                            _ => {
+                                                let object = left_operand.to_object(py);
+                                                l_i = Some(object.clone().into());
+                                                left_operand = object.into();
+                                            }
+                                        }
                                     }
                                     frame.at((left_operand).rem(py, &right_operand), 8usize)?
                                 }
@@ -186,16 +189,17 @@ mod m0 {
                         {
                             let mut left_operand = c11;
                             let right_operand = c12;
-                            if !(left_operand.exact() && right_operand.exact()) {
-                                left_operand = (frame
-                                    .at(
-                                        l_i
-                                            .as_mut()
-                                            .map(|value| value.share(py))
-                                            .ok_or_else(|| errors::unbound_local(py, "i")),
-                                        12usize,
-                                    )?)
-                                    .into();
+                            if !(left_operand.exact()) {
+                                match &l_i {
+                                    Some(value) if !value.is_native() => {
+                                        left_operand = value.clone();
+                                    }
+                                    _ => {
+                                        let object = left_operand.to_object(py);
+                                        l_i = Some(object.clone().into());
+                                        left_operand = object.into();
+                                    }
+                                }
                             }
                             frame.at((left_operand).ne(py, &right_operand), 14usize)?
                         }
@@ -227,16 +231,17 @@ mod m0 {
                                     {
                                         let mut left_operand = a13;
                                         let right_operand = b14;
-                                        if !(left_operand.exact() && right_operand.exact()) {
-                                            left_operand = (frame
-                                                .at(
-                                                    l_i
-                                                        .as_mut()
-                                                        .map(|value| value.share(py))
-                                                        .ok_or_else(|| errors::unbound_local(py, "i")),
-                                                    16usize,
-                                                )?)
-                                                .into();
+                                        if !(left_operand.exact()) {
+                                            match &l_i {
+                                                Some(value) if !value.is_native() => {
+                                                    left_operand = value.clone();
+                                                }
+                                                _ => {
+                                                    let object = left_operand.to_object(py);
+                                                    l_i = Some(object.clone().into());
+                                                    left_operand = object.into();
+                                                }
+                                            }
                                         }
                                         frame.at((left_operand).mul(py, &right_operand), 18usize)?
                                     }
@@ -263,16 +268,17 @@ mod m0 {
                     {
                         let mut left_operand = c19;
                         let right_operand = c20;
-                        if !(left_operand.exact() && right_operand.exact()) {
-                            left_operand = (frame
-                                .at(
-                                    l_i
-                                        .as_mut()
-                                        .map(|value| value.share(py))
-                                        .ok_or_else(|| errors::unbound_local(py, "i")),
-                                    24usize,
-                                )?)
-                                .into();
+                        if !(left_operand.exact()) {
+                            match &l_i {
+                                Some(value) if !value.is_native() => {
+                                    left_operand = value.clone();
+                                }
+                                _ => {
+                                    let object = left_operand.to_object(py);
+                                    l_i = Some(object.clone().into());
+                                    left_operand = object.into();
+                                }
+                            }
                         }
                         frame.at((left_operand).gt(py, &right_operand), 26usize)?
                     }
@@ -314,16 +320,17 @@ mod m0 {
                     l_i = Some({
                         let mut left_operand = a21;
                         let right_operand = b22;
-                        if !(left_operand.exact() && right_operand.exact()) {
-                            left_operand = (frame
-                                .at(
-                                    l_i
-                                        .as_mut()
-                                        .map(|value| value.share(py))
-                                        .ok_or_else(|| errors::unbound_local(py, "i")),
-                                    27usize,
-                                )?)
-                                .into();
+                        if !(left_operand.exact()) {
+                            match &l_i {
+                                Some(value) if !value.is_native() => {
+                                    left_operand = value.clone();
+                                }
+                                _ => {
+                                    let object = left_operand.to_object(py);
+                                    l_i = Some(object.clone().into());
+                                    left_operand = object.into();
+                                }
+                            }
                         }
                         frame.at((left_operand).iadd(py, &right_operand), 29usize)?
                     });
