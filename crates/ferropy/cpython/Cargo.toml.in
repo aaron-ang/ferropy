@@ -7,9 +7,15 @@ name = "ferropy-cpython"
 edition = "2024"
 publish = false
 
+[features]
+extension = ["pyo3/macros"]
+
 [dependencies]
 ferropy-runtime = { path = "@runtime@", default-features = false }
 pyo3 = { version = "=0.30.1", default-features = false, features = ["num-bigint"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
 
 [build-dependencies]
 pyo3-build-config = "=0.30.1"
