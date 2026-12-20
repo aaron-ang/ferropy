@@ -5,7 +5,7 @@ use indoc::indoc;
 use super::native;
 use crate::support::{self, Program, per_release};
 
-per_release!(imports_without_source);
+per_release!(imports_without_source, standard_operations);
 per_release!(free_threaded_only: rejects_free_threaded);
 
 fn imports_without_source(python: &str) {
@@ -33,14 +33,7 @@ fn imports_without_source(python: &str) {
     support::lock(&dir, "fastmath.python");
     let executable =
         support::stdout(support::cpython(python).args(["-c", "import sys; print(sys.executable)"]));
-    let mut compiler = support::ferropy(&dir);
-    compiler.arg("build");
-    if !native::optimized() {
-        compiler.arg("--debug");
-    }
-    let output = compiler
-        .env("PYO3_PYTHON", executable.trim())
-        .args(["--python", "--python-version", python, "fastmath.py"])
+    let output = extension_command(&dir, python, "fastmath.py", executable.trim())
         .output()
         .unwrap();
     assert!(
@@ -62,6 +55,65 @@ fn imports_without_source(python: &str) {
         let actual = support::cpython(python)
             .current_dir(&dir)
             .env_remove("PYTHONPATH")
+            .env("PYTHONOPTIMIZE", optimize)
+            .env("FERROPY_EXTENSION", "1")
+            .arg("caller.py")
+            .output()
+            .unwrap();
+        assert_eq!(
+            support::Outcome::of(&actual),
+            support::Outcome::of(&expected),
+            "{python}, optimize={optimize}"
+        );
+    }
+}
+
+fn extension_command(dir: &Path, python: &str, module: &str, executable: &str) -> Command {
+    let mut compiler = support::ferropy(dir);
+    compiler.args(["build", "--python", "--python-version", python, module]);
+    if !native::optimized() {
+        compiler.arg("--debug");
+    }
+    compiler.env("PYO3_PYTHON", executable);
+    compiler
+}
+
+fn standard_operations(python: &str) {
+    let dir = support::test_dir();
+    Program::fixture("python_extension_operations", "operations.py").write(&dir);
+    let expected: Vec<_> = ["0", "1", "2"]
+        .map(|optimize| {
+            support::cpython(python)
+                .current_dir(&dir)
+                .env("PYTHONOPTIMIZE", optimize)
+                .arg("caller.py")
+                .output()
+                .unwrap()
+        })
+        .into();
+    for output in &expected {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    support::lock(&dir, "operations.python");
+    let executable =
+        support::stdout(support::cpython(python).args(["-c", "import sys; print(sys.executable)"]));
+    support::stdout(&mut extension_command(
+        &dir,
+        python,
+        "operations.py",
+        executable.trim(),
+    ));
+    fs::remove_file(dir.join("operations.py")).unwrap();
+    if dir.join("__pycache__").exists() {
+        fs::remove_dir_all(dir.join("__pycache__")).unwrap();
+    }
+    for (optimize, expected) in ["0", "1", "2"].into_iter().zip(expected) {
+        let actual = support::cpython(python)
+            .current_dir(&dir)
             .env("PYTHONOPTIMIZE", optimize)
             .env("FERROPY_EXTENSION", "1")
             .arg("caller.py")
