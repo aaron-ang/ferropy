@@ -138,7 +138,7 @@ impl Emitter<'_, '_> {
             Expr::Subscript(subscript) => {
                 let item = self.item(subscript);
                 let object = self.expr(&subscript.value)?.into_object();
-                let key = self.expr(&subscript.slice)?.into_object();
+                let key = item.key(self.expr(&subscript.slice)?);
                 let value = value.into_object();
                 let site = self.site(subscript.range, sites::STORE_SUBSCRIPT);
                 let store = site.on(&item.store(&value));
@@ -222,7 +222,7 @@ impl Emitter<'_, '_> {
             Expr::Subscript(subscript) => {
                 let item = self.item(subscript);
                 let object = self.expr(&subscript.value)?.into_object();
-                let key = self.expr(&subscript.slice)?.into_object();
+                let key = item.key(self.expr(&subscript.slice)?);
                 let load = self.site(subscript.range, sites::SUBSCRIPT);
                 let operand = self.expr(value)?;
                 let right = self.fresh("b");

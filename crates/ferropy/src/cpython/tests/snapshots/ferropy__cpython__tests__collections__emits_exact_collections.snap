@@ -100,14 +100,13 @@ mod m0 {
                     l_items.clone().ok_or_else(|| errors::unbound_local(py, "items")),
                     4usize,
                 )?;
-            let k = (frame
-                .at(l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")), 5usize)?)
-                .into_object(py);
-            let current = frame.at(o.get_item(&k), 6usize)?;
+            let k = frame
+                .at(l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")), 5usize)?;
+            let current = frame.at(list::get_item(&o, &k), 6usize)?;
             let b2 = Int::from(1i64);
             let result = (frame.at((Int::from(current)).iadd(py, &b2), 7usize)?)
                 .into_object(py);
-            frame.at(o.set_item(k, result), 8usize)?;
+            frame.at(o.set_item(k.into_object(py), result), 8usize)?;
         }
         {
             let v5 = {
@@ -119,9 +118,8 @@ mod m0 {
                                 .ok_or_else(|| errors::unbound_local(py, "items")),
                             9usize,
                         )?;
-                    let k = (frame.at((Int::from(1i64)).neg(py), 10usize)?)
-                        .into_object(py);
-                    frame.at(o.get_item(&k), 11usize)?
+                    let k = frame.at((Int::from(1i64)).neg(py), 10usize)?;
+                    frame.at(list::get_item(&o, &k), 11usize)?
                 };
                 let b4 = {
                     let o = frame
@@ -131,14 +129,16 @@ mod m0 {
                                 .ok_or_else(|| errors::unbound_local(py, "items")),
                             12usize,
                         )?;
-                    let k = frame
-                        .at(
-                            l_flag
-                                .clone()
-                                .ok_or_else(|| errors::unbound_local(py, "flag")),
-                            13usize,
-                        )?;
-                    frame.at(o.get_item(&k), 14usize)?
+                    let k = Int::from(
+                        frame
+                            .at(
+                                l_flag
+                                    .clone()
+                                    .ok_or_else(|| errors::unbound_local(py, "flag")),
+                                13usize,
+                            )?,
+                    );
+                    frame.at(list::get_item(&o, &k), 14usize)?
                 };
                 frame.at((Int::from(a3)).add(py, &Int::from(b4)), 15usize)?
             };
@@ -150,13 +150,16 @@ mod m0 {
                             .ok_or_else(|| errors::unbound_local(py, "items")),
                         16usize,
                     )?;
-                let k = (frame
+                let k = frame
                     .at(
                         l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
                         17usize,
-                    )?)
-                    .into_object(py);
-                frame.at(o.set_item(k, (v5.clone()).into_object(py)), 18usize)?;
+                    )?;
+                frame
+                    .at(
+                        o.set_item(k.into_object(py), (v5.clone()).into_object(py)),
+                        18usize,
+                    )?;
             }
         }
         return Ok({
@@ -180,8 +183,8 @@ mod m0 {
                     )?;
                 frame.at(o.get_item(&k), 21usize)?
             };
-            let k = (Int::from(0i64)).into_object(py);
-            frame.at(o.get_item(&k), 22usize)?
+            let k = Int::from(0i64);
+            frame.at(list::get_item(&o, &k), 22usize)?
         });
         #[allow(unreachable_code)] Ok(py.None().into_bound(py))
     }

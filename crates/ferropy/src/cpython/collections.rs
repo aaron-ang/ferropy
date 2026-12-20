@@ -6,20 +6,37 @@ use ruff_text_size::{Ranged as _, TextRange};
 
 use super::function::Emitter;
 use super::sites;
-use super::values::{Shape, Value};
+use super::values::{Repr, Shape, Value};
 
-/// A subscript's container, as ty proves its shape, which picks the
-/// runtime function that runs the subscript.
+/// A subscript's container and key, as ty proves their shapes, which pick
+/// the runtime function that runs the subscript.
 #[derive(Clone, Copy)]
 pub(super) struct Item {
     container: Option<Shape>,
+    key: Option<Shape>,
 }
 
 impl Item {
+    // A `list` reads an `int` key without a lookup, held as an `Int`.
+    fn int_key(self) -> bool {
+        self.container == Some(Shape::List) && self.key.is_some_and(Shape::integral)
+    }
+
+    /// The evaluated key, held as [`Item::load`] and [`Item::store`] read
+    /// it as `k`.
+    pub(super) fn key(self, key: Value) -> TokenStream {
+        if self.int_key() {
+            key.into_repr(Repr::Int)
+        } else {
+            key.into_object()
+        }
+    }
+
     /// `o[k]`, as a `PyResult`, for the evaluated container `o` and key `k`.
     pub(super) fn load(self) -> TokenStream {
         match self.container {
             Some(Shape::Dict) => quote!(dict::get_item(&o, &k)),
+            _ if self.int_key() => quote!(list::get_item(&o, &k)),
             _ => quote!(o.get_item(&k)),
         }
     }
@@ -29,23 +46,25 @@ impl Item {
     pub(super) fn store(self, value: &TokenStream) -> TokenStream {
         match self.container {
             Some(Shape::Dict) => quote!(dict::set_item(&o, k, #value)),
+            _ if self.int_key() => quote!(o.set_item(k.into_object(py), #value)),
             _ => quote!(o.set_item(k, #value)),
         }
     }
 }
 
 impl Emitter<'_, '_> {
-    /// The shape of `subscript`'s container, where ty proves it.
+    /// The shapes of `subscript`'s container and key, where ty proves them.
     pub(super) fn item(&self, subscript: &ExprSubscript) -> Item {
         Item {
             container: self.shape(&*subscript.value).ok(),
+            key: self.shape(&*subscript.slice).ok(),
         }
     }
 
     pub(super) fn subscript(&mut self, subscript: &ExprSubscript) -> Result<Value> {
         let item = self.item(subscript);
         let object = self.expr(&subscript.value)?.into_object();
-        let key = self.expr(&subscript.slice)?.into_object();
+        let key = item.key(self.expr(&subscript.slice)?);
         let get = self
             .site(subscript.range, sites::SUBSCRIPT)
             .on(&item.load());

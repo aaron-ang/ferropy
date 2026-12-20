@@ -12,7 +12,7 @@ use pyo3::{
     types::{PyAnyMethods as _, PyDict},
 };
 
-use ferropy_cpython::{dict, list};
+use ferropy_cpython::{Int, dict, list};
 
 const OBJECTS: &str = r"
 import builtins
@@ -61,6 +61,29 @@ fn outcome(py: Python<'_>, result: PyResult<Bound<'_, PyAny>>) -> String {
             format!("raised {} {}", value.get_type(), args.repr().unwrap())
         }
     }
+}
+
+#[test]
+fn lists_index_like_python() {
+    support::python(|py| {
+        let globals = objects(py);
+        let indexes = [
+            "0", "2", "-1", "-3", "3", "-4", "2**40", "-(2**40)", "2**70", "True", "'a'",
+        ];
+        for container in ["[1, 2, 3]", "Loud([1, 2, 3])"] {
+            for index in indexes {
+                let xs = eval(&globals, container).unwrap();
+                let key = eval(&globals, index).unwrap();
+                let expected = outcome(py, eval(&globals, &format!("{container}[{index}]")));
+                let result = list::get_item(&xs, &Int::from(key));
+                assert_eq!(outcome(py, result), expected, "{container}[{index}]");
+                if let Ok(index) = index.parse::<i64>() {
+                    let result = list::get_item(&xs, &Int::from(index));
+                    assert_eq!(outcome(py, result), expected, "{container}[{index}]");
+                }
+            }
+        }
+    });
 }
 
 #[test]
