@@ -2,7 +2,7 @@ name: CI
 
 on:
   pull_request:
-    # `labeled` lets the `CI-build-full` label rerun CI on the full matrix.
+    # `CI-build-full` adds the remaining macOS jobs.
     types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
@@ -12,19 +12,19 @@ permissions:
 
 # Main runs finish so that they save their caches.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.action == 'labeled' && github.event.label.name || 'standard' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
-  MACOS_PYTHON: &macos-python "3.14"
+  DEFAULT_PYTHON: &default-python "3.14"
   RUSTUP_TOOLCHAIN: stable
   CARGO_PROFILE_DEV_DEBUG: "0"
   # Pull requests restore main's caches and save none.
   SAVE_CACHE: ${{ github.ref == 'refs/heads/main' }}
-  CORPUS_PYTHON: "3.14"
 
 jobs:
   lint:
+    if: &regular-ci github.event.action != 'labeled'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -55,6 +55,7 @@ jobs:
           ! grep -E '^(ty|ruff|salsa|pyo3)' runtime-deps.txt
 
   tests:
+    if: *regular-ci
     strategy:
       fail-fast: false
       matrix:
@@ -99,20 +100,30 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         env:
           FERROPY_OPTIMIZED: "1"
-          FERROPY_TEST_PYTHON: "3.14"
-        run: cargo nextest run -p ferropy --locked --all-features --test codegen
+          FERROPY_TEST_PYTHON: ${{ env.DEFAULT_PYTHON }}
+        run: cargo nextest run -p ferropy --locked --all-features --test codegen -E 'not test(examples::)'
 
   embedded:
+    if: github.event.action != 'labeled' || github.event.label.name == 'CI-build-full'
     strategy:
       fail-fast: false
       matrix:
         # macOS runners are scarce, so only the full matrix tests every
         # release on macOS, plus one on Intel. Otherwise macOS tests one.
-        os: ${{ fromJSON((github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'CI-build-full')) && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
+        os: >-
+          ${{ fromJSON(
+            github.event.action == 'labeled' && '["macos-latest"]' ||
+            (github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'CI-build-full')) &&
+            '["ubuntu-latest", "macos-latest", "windows-latest"]' ||
+            '["ubuntu-latest", "windows-latest"]'
+          ) }}
         python: ["3.11", "3.12", "3.13", "3.14", "3.15", "3.14t", "3.15t"]
+        exclude:
+          - os: ${{ github.event.action == 'labeled' && 'macos-latest' || '' }}
+            python: *default-python
         include:
           - os: ${{ (github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'CI-build-full')) && 'macos-15-intel' || 'macos-latest' }}
-            python: *macos-python
+            python: *default-python
     runs-on: ${{ matrix.os }}
     # Outside `target`, which rust-cache strips.
     env:
@@ -144,12 +155,12 @@ jobs:
         id: rust
         shell: bash
         run: |
-          rustup toolchain install stable --profile minimal
+          rustup toolchain install stable --profile minimal --component rustfmt
           echo "version=$(rustc --version | cut -d ' ' -f 2)" >> "$GITHUB_OUTPUT"
       # One Rust cache per OS and architecture. The crates that differ by release rebuild quickly.
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ env.SAVE_CACHE == 'true' && matrix.python == env.MACOS_PYTHON }}
+          save-if: ${{ env.SAVE_CACHE == 'true' && matrix.python == env.DEFAULT_PYTHON }}
       # Cache the CPython archive, not the directory ferropy unpacks.
       - uses: actions/cache/restore@v6
         id: cpython
@@ -172,7 +183,7 @@ jobs:
           FERROPY_TEST_PYTHON: ${{ matrix.python }}
           FERROPY_TEST_CPYTHON: ${{ steps.python.outputs.python-path || steps.free-threaded.outputs.python-path }}
         run: cargo nextest run -p ferropy --locked --all-features --test fallback
-      - name: Run the selected Python release's library tests
+      - name: Run the selected Python release's library and example tests
         env:
           FERROPY_TEST_PYTHON: ${{ matrix.python }}
           FERROPY_TEST_CPYTHON: ${{ steps.python.outputs.python-path || steps.free-threaded.outputs.python-path }}
@@ -193,13 +204,13 @@ jobs:
           rustup component add clippy
           cargo clippy -p ferropy-cpython --locked --all-targets --all-features -- -D clippy::pedantic -D warnings
       - name: Verify the macOS signature
-        if: runner.os == 'macOS' && matrix.python == env.MACOS_PYTHON
+        if: runner.os == 'macOS' && matrix.python == env.DEFAULT_PYTHON
         working-directory: ${{ runner.temp }}
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/tmp/ferropy/target
         run: |
           printf 'def untyped(x):\n    return x\n\nprint(untyped(1))\n' > signed.py
-          "$GITHUB_WORKSPACE/target/debug/ferropy" build --python-version "$MACOS_PYTHON" signed.py
+          "$GITHUB_WORKSPACE/target/debug/ferropy" build --python-version "$DEFAULT_PYTHON" signed.py
           codesign --verify --strict --verbose=2 signed
           codesign --force --sign - signed
           codesign --verify --strict --verbose=2 signed
@@ -216,6 +227,7 @@ jobs:
           key: ${{ steps.host.outputs.cache-primary-key }}
 
   corpus-build:
+    if: *regular-ci
     name: Corpus build
     runs-on: ubuntu-latest
     env:
@@ -251,7 +263,7 @@ jobs:
           cargo build --locked --release --package ferropy --bin ferropy
           cargo build --locked --package xtask
           printf 'def untyped(x):\n    return x\n\nprint(untyped(1))\n' > "$RUNNER_TEMP/host.py"
-          target/release/ferropy build --python-version "$CORPUS_PYTHON" "$RUNNER_TEMP/host.py"
+          target/release/ferropy build --python-version "$DEFAULT_PYTHON" "$RUNNER_TEMP/host.py"
       - uses: actions/cache/save@v6
         if: ${{ !cancelled() && env.SAVE_CACHE == 'true' && steps.cpython.outputs.cache-hit != 'true' }}
         with:
@@ -318,7 +330,7 @@ jobs:
       - name: Check and build this shard's programs
         run: >-
           target/debug/xtask corpus --ferropy target/release/ferropy
-          --python-version "$CORPUS_PYTHON"
+          --python-version "$DEFAULT_PYTHON"
           --shard ${{ matrix.shard }}/4 --out corpus-shard
       - uses: actions/upload-artifact@v7
         with:
@@ -329,7 +341,7 @@ jobs:
   corpus-report:
     name: Corpus acceptance report
     needs: corpus
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event.action != 'labeled' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -352,13 +364,14 @@ jobs:
 
   # The ruleset requires this job by name.
   conclusion:
+    name: ${{ github.event.action == 'labeled' && 'Full matrix conclusion' || 'conclusion' }}
     needs: [lint, tests, embedded]
-    if: always()
+    if: always() && (github.event.action != 'labeled' || github.event.label.name == 'CI-build-full')
     runs-on: ubuntu-latest
     steps:
       - name: Require every CI job to pass
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          RESULTS: ${{ github.event.action == 'labeled' && needs.embedded.result || join(needs.*.result, ' ') }}
         run: |
           for result in $RESULTS; do
             test "$result" = success

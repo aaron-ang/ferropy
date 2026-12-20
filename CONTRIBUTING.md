@@ -83,7 +83,14 @@ paths, and the [README](README.md#documentation) for user documentation.
 ## Running checks
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) is the source of truth
-for what CI runs. These commands cover most of it:
+for what CI runs. Pull requests test every supported Python release on Linux
+and Windows, plus the default release on macOS. Adding `CI-build-full` runs
+only the remaining macOS combinations, including Intel, without cancelling
+existing CI. Later commits keep the full matrix while the label is present.
+Main always runs the full matrix. Supplemental results appear under
+`Full matrix conclusion`; the required `conclusion` check still covers ordinary CI.
+
+These commands cover most of CI:
 
 ```bash
 cargo fmt --all --check
