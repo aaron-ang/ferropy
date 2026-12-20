@@ -150,13 +150,22 @@ impl Breaker {
     pub(crate) fn is_set(self) -> bool {
         self.0 != 0
     }
+
+    #[cfg(Py_GIL_DISABLED)]
+    pub(crate) fn stop_requested(self) -> bool {
+        // _PY_EVAL_PLEASE_STOP_BIT in pycore_ceval.h.
+        self.0 & (1 << 5) != 0
+    }
 }
 
-// The request bits of `pycore_ceval.h`.
+// Request bits below the instrumentation version in pycore_ceval.h;
+// 3.15 adds _PY_EVAL_PROCESS_DELAYED_BIT at bit 8.
+#[cfg(all(Py_3_13, not(Py_3_15)))]
+const EVENTS: usize = (1 << 8) - 1;
+#[cfg(Py_3_15)]
+const EVENTS: usize = (1 << 9) - 1;
 #[cfg(all(Py_3_13, not(Py_GIL_DISABLED)))]
 const GIL_DROP_REQUEST: usize = 1 << 0;
-#[cfg(Py_3_13)]
-const EVENTS: usize = (1 << 8) - 1;
 
 /// Read the running thread's eval breaker: the request bits of the
 /// thread's `eval_breaker` from 3.13, below the instrumentation version

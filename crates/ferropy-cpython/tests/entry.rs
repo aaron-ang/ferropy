@@ -10,6 +10,15 @@ mod support;
 mod extension;
 
 use std::{env, process::Command, thread};
+#[cfg(Py_GIL_DISABLED)]
+use std::{
+    ptr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
 use indoc::indoc;
 use pyo3::{
@@ -426,6 +435,10 @@ fn bodies_free_what_they_drop() {
 #[test]
 fn back_edges_let_waiting_threads_run() {
     support::python(|py| {
+        #[cfg(Py_GIL_DISABLED)]
+        if !support::native_entries_supported(py) {
+            return;
+        }
         if py.version_info() < (3, 12) {
             return;
         }
@@ -466,6 +479,10 @@ fn back_edges_raise_pending_signals() {
         return;
     }
     support::python(|py| {
+        #[cfg(Py_GIL_DISABLED)]
+        if !support::native_entries_supported(py) {
+            return;
+        }
         let globals = PyDict::new(py);
         let handler =
             "import signal\nresult = signal.signal(signal.SIGINT, signal.default_int_handler)\n";
@@ -646,5 +663,106 @@ fn keyword_defaults_bind_as_cpython_binds_them() {
         // The key's `__eq__` runs as often in both. That count depends on
         // the hash seed, since probing may meet the key more than once.
         assert_eq!(native[5], source[5]);
+    });
+}
+
+#[cfg(Py_GIL_DISABLED)]
+#[test]
+fn free_threaded_back_edges_acknowledge_collection() {
+    const CHILD: &str = "FERROPY_STOP_WORLD_CHILD";
+    if env::var_os(CHILD).is_none() {
+        let status = support::run_within(
+            Command::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "free_threaded_back_edges_acknowledge_collection",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1"),
+            Duration::from_secs(20),
+        );
+        assert!(status.success(), "{status}");
+        return;
+    }
+    support::python(|py| {
+        if !support::native_entries_supported(py) {
+            assert!(!functions::attach(py, &[]));
+            let error = eval::back_edge(py).unwrap_err();
+            assert_eq!(
+                error.value(py).to_string(),
+                "native free-threaded loops require CPython 3.14.11 or 3.15.3 or later"
+            );
+            let globals = PyDict::new(py);
+            let function = support::run(
+                py,
+                &globals,
+                indoc! {"
+                    def source():
+                        return 'source'
+                    result = source
+                "},
+            );
+            // SAFETY: the live function receives a vectorcall with no arguments.
+            let result = unsafe {
+                entry::call(
+                    function.as_ptr(),
+                    ptr::null(),
+                    0,
+                    ptr::null_mut(),
+                    &NO_SIGNATURE,
+                    &[],
+                    |py, _, _| Ok(py.None().into_bound(py)),
+                )
+            };
+            // SAFETY: the vectorcall returns a new reference or an exception.
+            let result = unsafe { Bound::from_owned_ptr_or_err(py, result) }.unwrap();
+            assert_eq!(result.extract::<String>().unwrap(), "source");
+            return;
+        }
+        assert!(functions::attach(py, &[]));
+        let sys = py.import("sys").unwrap();
+        let collect = py
+            .import("gc")
+            .unwrap()
+            .getattr("collect")
+            .unwrap()
+            .unbind();
+        let globals = PyDict::new(py);
+        let calls = support::run(
+            py,
+            &globals,
+            indoc! {"
+            import sys
+            calls = []
+            def profile(frame, event, arg):
+                if event == 'call':
+                    calls.append(frame.f_code.co_name)
+            sys.setprofile(profile)
+            result = calls
+        "},
+        );
+        let done = Arc::new(AtomicBool::new(false));
+        let worker_done = Arc::clone(&done);
+        let worker = thread::spawn(move || {
+            Python::attach(|py| {
+                collect.bind(py).call0().unwrap();
+                worker_done.store(true, Ordering::Release);
+            });
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done.load(Ordering::Acquire) && Instant::now() < deadline {
+            eval::back_edge(py).unwrap();
+        }
+        let completed = done.load(Ordering::Acquire);
+        py.detach(|| worker.join().unwrap());
+        sys.call_method1("setprofile", (py.None(),)).unwrap();
+        assert!(
+            completed,
+            "collection did not finish during the attached native loop"
+        );
+        assert_eq!(
+            calls.extract::<Vec<String>>().unwrap(),
+            Vec::<String>::new()
+        );
     });
 }

@@ -10,6 +10,8 @@ use pyo3::{
     },
 };
 
+#[cfg(Py_GIL_DISABLED)]
+use crate::eval;
 #[cfg(all(Py_3_12, not(Py_GIL_DISABLED)))]
 use crate::layout::PythonCall;
 use crate::{
@@ -137,6 +139,7 @@ pub struct Signature {
 /// does a call of a function whose globals or builtins are not exact dicts.
 /// So does a call that would look up a default in a `__kwdefaults__` with a
 /// key that is not exactly a `str`, whose `__eq__` the lookup may run.
+/// Free-threaded interpreters before 3.14.11 or 3.15.3 run every call from source.
 /// The call counts as a recursive call of C code, so runaway native
 /// recursion raises `RecursionError` instead of overflowing the stack. That
 /// check is `CPython`'s C recursion limit before 3.14 and its stack check
@@ -169,6 +172,11 @@ pub unsafe fn call(
     // PyO3 drops each object the body releases at once rather than when
     // the thread next attaches.
     let attached = |py: Python<'_>| {
+        #[cfg(Py_GIL_DISABLED)]
+        if !eval::can_suspend() {
+            // SAFETY: this entry received the function's vectorcall arguments.
+            return unsafe { functions::call_source(func, args, nargsf, kwnames) };
+        }
         // `func` is a live function. Binding may run Python code that
         // changes its fields, so they are read through the pointer.
         let function = func.cast::<ffi::PyFunctionObject>();
