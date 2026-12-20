@@ -1,3 +1,5 @@
+#[path = "python_version/cpython.rs"]
+mod cpython;
 mod support;
 
 use std::fs;

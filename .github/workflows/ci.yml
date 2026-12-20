@@ -183,11 +183,11 @@ jobs:
           FERROPY_TEST_PYTHON: ${{ matrix.python }}
           FERROPY_TEST_CPYTHON: ${{ steps.python.outputs.python-path || steps.free-threaded.outputs.python-path }}
         run: cargo nextest run -p ferropy --locked --all-features --test fallback
-      - name: Run the selected Python release's library and example tests
+      - name: Run the selected Python release's library, example and interpreter tests
         env:
           FERROPY_TEST_PYTHON: ${{ matrix.python }}
           FERROPY_TEST_CPYTHON: ${{ steps.python.outputs.python-path || steps.free-threaded.outputs.python-path }}
-        run: cargo nextest run -p ferropy --locked --all-features --test codegen -E 'test(::python_3_)'
+        run: cargo nextest run -p ferropy --locked --all-features --test codegen --test python_version -E 'test(::python_3_)'
       # PyO3 builds against each release's object layouts. Only programs
       # that fall back run on the free-threaded builds.
       - name: Run the CPython layer's tests
