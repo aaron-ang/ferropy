@@ -44,7 +44,7 @@ pub(super) const DEREF: &[&str] = &["LOAD_DEREF"];
 pub(super) const SUPER_ATTR: &[&str] = &["LOAD_SUPER_ATTR"];
 /// A local that may be unbound.
 pub(super) const LOCAL: &[&str] = &["LOAD_FAST_CHECK"];
-pub(super) const CONSTANT: &[&str] = &["LOAD_CONST"];
+pub(super) const CONSTANT: &[&str] = &["LOAD_CONST", "RETURN_CONST"];
 /// A list, tuple or set display, which may be a constant or extend an
 /// empty one with a constant.
 pub(super) const DISPLAY: &[&str] = &[
@@ -77,6 +77,16 @@ pub(super) const JUMP_BACK: &[&str] = &["JUMP_BACKWARD"];
 pub(crate) struct Site {
     pub(crate) candidates: Vec<Candidate>,
     pub(crate) fallback: Span,
+    pub(crate) constant: Option<ConstantUse>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum ConstantUse {
+    Value,
+    List,
+    Set,
+    DictKeys(usize),
+    Text(String),
 }
 
 /// A way to find an operation's instruction.
@@ -124,6 +134,12 @@ impl Check {
 }
 
 impl Emitter<'_, '_> {
+    pub(super) fn constant_site(&mut self, range: TextRange, usage: ConstantUse) -> Check {
+        let site = self.site(range, CONSTANT);
+        self.sites[site.index()].constant = Some(usage);
+        site
+    }
+
     /// The site of the first instruction at `range` named one of `family`.
     pub(super) fn site(&mut self, range: TextRange, family: &'static [&'static str]) -> Check {
         self.site_nth(range, family, 0)
@@ -157,6 +173,7 @@ impl Emitter<'_, '_> {
         self.sites.push(Site {
             candidates,
             fallback,
+            constant: None,
         });
         Check(self.sites.len() - 1)
     }

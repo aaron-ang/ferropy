@@ -45,32 +45,38 @@ fn runs_like_cpython(python: &str) {
     // The count proves that the other units run natively. Update it when
     // the fixture's functions change.
     let expected = if python == "3.11" {
-        "so all 61 of its 61 units run from source in the embedded CPython interpreter"
+        "so all 70 of its 70 units run from source in the embedded CPython interpreter"
     } else {
-        "so 12 of its 61 units run from source in the embedded CPython interpreter"
+        "so 12 of its 70 units run from source in the embedded CPython interpreter"
     };
     assert!(warning.contains(expected), "{warning}");
-    let native = support::run_within(&mut Command::new(&binary), DEADLINE)
+    for optimize in ["0", "1", "2"] {
+        let native = support::run_within(
+            Command::new(&binary).env("PYTHONOPTIMIZE", optimize),
+            DEADLINE,
+        )
         .unwrap_or_else(|stderr| panic!("{stderr}"));
-    let cpython = support::run_within(
-        support::cpython(python)
-            .current_dir(&dir)
-            .arg(program.entry()),
-        DEADLINE,
-    )
-    .unwrap_or_else(|stderr| panic!("{stderr}"));
-    assert_eq!(
-        support::Outcome::of(&native),
-        support::Outcome::of(&cpython),
-        "{python}: {}",
-        String::from_utf8_lossy(&native.stderr)
-    );
-    // The uncaught error comes from `divide`, whose native body adds the
-    // traceback entry that its source's frame adds.
-    let frame = ", in divide";
-    let native = String::from_utf8_lossy(&native.stderr);
-    assert!(native.contains(frame), "{python}: {native}");
-    assert!(String::from_utf8_lossy(&cpython.stderr).contains(frame));
+        let cpython = support::run_within(
+            support::cpython(python)
+                .current_dir(&dir)
+                .env("PYTHONOPTIMIZE", optimize)
+                .arg(program.entry()),
+            DEADLINE,
+        )
+        .unwrap_or_else(|stderr| panic!("{stderr}"));
+        assert_eq!(
+            support::Outcome::of(&native),
+            support::Outcome::of(&cpython),
+            "{python}: {}",
+            String::from_utf8_lossy(&native.stderr)
+        );
+        // The uncaught error comes from `divide`, whose native body adds the
+        // traceback entry that its source's frame adds.
+        let frame = ", in divide";
+        let native = String::from_utf8_lossy(&native.stderr);
+        assert!(native.contains(frame), "{python}: {native}");
+        assert!(String::from_utf8_lossy(&cpython.stderr).contains(frame));
+    }
 }
 
 // The module of a native function warns about its source once, as CPython
