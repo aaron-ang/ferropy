@@ -224,7 +224,7 @@ fn explicit_exports() {
                     "from libt import greet, _chosen, _aliased; print(greet('Ada')); print(_chosen()); print(_aliased())",
                 ]),
         );
-        assert_eq!(output, expected, "{version}");
+        assert_eq!(support::text_mode(&output), expected, "{version}");
         let hidden = dir.join("hidden.rs");
         fs::write(&hidden, "fn main() { libt::prefix(); }\n").unwrap();
         let output = Command::new("rustc")
@@ -272,5 +272,5 @@ fn identity_decorator(python: &str) {
             .env("PYTHONPATH", package)
             .args(["-c", source]),
     );
-    assert_eq!(output, "ok\n");
+    assert_eq!(output, support::text_mode("ok\n"));
 }
