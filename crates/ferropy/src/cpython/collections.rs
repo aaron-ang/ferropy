@@ -1,14 +1,39 @@
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprCall, ExprDict};
+use ruff_python_ast::{Expr, ExprCall, ExprDict, ExprSubscript};
 use ruff_text_size::{Ranged as _, TextRange};
 
 use super::function::Emitter;
 use super::sites;
 use super::values::{Shape, Value};
 
+/// A subscript's container, as ty proves its shape, which picks the
+/// runtime function that runs the subscript.
+#[derive(Clone, Copy)]
+pub(super) struct Item {
+    container: Option<Shape>,
+}
+
+impl Item {
+    /// `o[k] = value`, as a `PyResult`, for the evaluated container `o` and
+    /// key `k`.
+    pub(super) fn store(self, value: &TokenStream) -> TokenStream {
+        match self.container {
+            Some(Shape::Dict) => quote!(dict::set_item(&o, k, #value)),
+            _ => quote!(o.set_item(k, #value)),
+        }
+    }
+}
+
 impl Emitter<'_, '_> {
+    /// The shape of `subscript`'s container, where ty proves it.
+    pub(super) fn item(&self, subscript: &ExprSubscript) -> Item {
+        Item {
+            container: self.shape(&*subscript.value).ok(),
+        }
+    }
+
     /// `xs.append(item)` on a `list`, or `d.get(key)` or `d.get(key,
     /// default)` on a `dict`, which load the method as a runtime function
     /// that calls an exact `list`'s or `dict`'s own, or `None` for another

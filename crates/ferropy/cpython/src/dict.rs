@@ -60,3 +60,21 @@ impl<'py> Get<'py> {
         }
     }
 }
+
+/// `d[key] = value`.
+///
+/// # Errors
+///
+/// Returns the error that `CPython`'s store raises, such as `TypeError`
+/// for an unhashable key.
+#[inline]
+pub fn set_item<'py>(
+    d: &Bound<'py, PyAny>,
+    key: Bound<'py, PyAny>,
+    value: Bound<'py, PyAny>,
+) -> PyResult<()> {
+    match d.cast_exact::<PyDict>() {
+        Ok(dict) => dict.set_item(key, value),
+        Err(_) => d.set_item(key, value),
+    }
+}

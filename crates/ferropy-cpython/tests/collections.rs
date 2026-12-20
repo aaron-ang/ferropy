@@ -111,6 +111,10 @@ fn dicts_like_python() {
                 let result = get.call(k.clone(), Some(default));
                 let code = "D.get(K, 0)";
                 assert_eq!(outcome(py, result), expected(code), "{}", case(code));
+                let value = 5i64.into_pyobject(py).unwrap().into_any();
+                let result = dict::set_item(&d, k, value).map(|()| d.clone());
+                let code = "(d := D, d.__setitem__(K, 5), d)[2]";
+                assert_eq!(outcome(py, result), expected(code), "{}", case(code));
             }
         }
     });
