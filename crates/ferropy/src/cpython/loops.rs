@@ -99,6 +99,8 @@ impl Emitter<'_, '_> {
         self.labels.pop();
         let body = body?;
         let orelse = self.suite(&stmt.orelse)?;
+        // `CPython` lets go of the iterator once it runs out, before `else`.
+        let release = (!stmt.orelse.is_empty()).then(|| quote!(drop(iterator);));
         let next = next.on(&quote!(item));
         let back = back.on(&quote!(eval::back_edge(py)));
         Ok(quote! {
@@ -113,6 +115,7 @@ impl Emitter<'_, '_> {
                     #body
                     #back;
                 }
+                #release
                 #orelse
             }
         })

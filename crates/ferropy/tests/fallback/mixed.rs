@@ -182,18 +182,19 @@ fn classes_like_cpython(python: &str) {
 
 // `for` loops over `range` and lists run natively: empty, negative and
 // big-int ranges, a zero step, the loop variable after the loop, `break`
-// with `else`, lists that the body changes and a list subclass that
-// overrides `__iter__`. The program ends with an uncaught error from a
-// native loop, after caught ones whose tracebacks it prints, so this
-// compares the whole stdout and stderr. 3.11 runs nothing natively.
+// with `else`, lists that the body changes, a list subclass that
+// overrides `__iter__` and when the loop lets go of its iterable. The
+// program ends with an uncaught error from a native loop, after caught ones
+// whose tracebacks it prints, so this compares the whole stdout and stderr.
+// 3.11 runs nothing natively.
 fn loops_like_cpython(python: &str) {
     let dir = support::test_dir();
     let program = Program::from(include_str!("../fixtures/loops.py"));
     let (binary, warning) = build(&dir, &program, python);
     let expected = if python == "3.11" {
-        "so all 18 of its 18 units run from source in the embedded CPython interpreter"
+        "so all 24 of its 24 units run from source in the embedded CPython interpreter"
     } else {
-        "so 4 of its 18 units run from source in the embedded CPython interpreter"
+        "so 4 of its 24 units run from source in the embedded CPython interpreter"
     };
     assert!(warning.contains(expected), "{warning}");
     same_output(&dir, &binary, &program, python);

@@ -288,6 +288,7 @@ mod m0 {
                 }
                 frame.at(eval::back_edge(py), 22usize)?;
             }
+            drop(iterator);
             {
                 let v25 = Int::from(0i64);
                 l_total = Some(v25.clone());
