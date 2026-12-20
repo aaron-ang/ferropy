@@ -74,6 +74,8 @@ cargo rustc --locked -p ferropy --bin ferropy -- \
   never depend on ty, ruff, salsa or PyO3.
 - `crates/xtask` holds repository tasks. Run them with `cargo xtask`.
 - `docs` holds user guides, compiler architecture and comparisons with other tools.
+- `examples` holds runnable workflows. The Python 3.14 CI jobs smoke-test those
+  files directly; detailed regressions stay in the existing fixtures.
 
 See [how the compiler works](docs/architecture.md) for the analysis and runtime
 paths, and the [README](README.md#documentation) for user documentation.
@@ -81,7 +83,14 @@ paths, and the [README](README.md#documentation) for user documentation.
 ## Running checks
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) is the source of truth
-for what CI runs. These commands cover most of it:
+for what CI runs. Pull requests test every supported Python release on Linux
+and Windows, plus the default release on macOS. Adding `CI-build-full` runs
+only the remaining macOS combinations, including Intel, without cancelling
+existing CI. Later commits keep the full matrix while the label is present.
+Main always runs the full matrix. Supplemental results appear under
+`Full matrix conclusion`; the required `conclusion` check still covers ordinary CI.
+
+These commands cover most of CI:
 
 ```bash
 cargo fmt --all --check
@@ -94,6 +103,15 @@ Set `FERROPY_OPTIMIZED=1` to compile test programs with optimizations, as one
 CI job does. The C ABI integration test also needs the platform C compiler,
 located through the `cc` crate, to compile a client against the generated header
 and shared library.
+
+To run only the example workflows:
+
+```sh
+FERROPY_TEST_PYTHON=3.14 cargo nextest run -p ferropy --test codegen -E 'test(examples::)'
+```
+
+The Rust workflow also checks its caller with `cargo fmt`, using the edition
+declared in the example's manifest after its library dependency is generated.
 
 ### Snapshots
 

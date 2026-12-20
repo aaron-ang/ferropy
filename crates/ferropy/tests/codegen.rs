@@ -12,6 +12,8 @@ mod corpus;
 mod cycles;
 #[path = "codegen/differential.rs"]
 mod differential;
+#[path = "codegen/examples.rs"]
+mod examples;
 #[path = "codegen/imports.rs"]
 mod imports;
 #[path = "codegen/library.rs"]

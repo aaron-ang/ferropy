@@ -42,6 +42,7 @@ This prints `144`. Use `ferropy build square.py` to keep the executable, or
 
 ## Documentation
 
+- [Runnable example workflows](examples/README.md)
 - [Commands, Python targets and caches](docs/usage.md)
 - [Rust, Python and C/C++ libraries](docs/exports.md)
 - [Distributing and signing programs](docs/distribution.md)
