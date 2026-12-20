@@ -18,6 +18,7 @@ per_release!(warns_like_cpython);
 per_release!(tracebacks_like_cpython);
 per_release!(classes_like_cpython);
 per_release!(loops_like_cpython);
+per_release!(collections_like_cpython);
 per_release!(["3.14t" python_3_14t]: runs_free_threaded_from_source);
 
 fn build(dir: &Path, program: &Program, python: &str) -> (PathBuf, String) {
@@ -195,6 +196,24 @@ fn loops_like_cpython(python: &str) {
         "so all 25 of its 25 units run from source in the embedded CPython interpreter"
     } else {
         "so 4 of its 25 units run from source in the embedded CPython interpreter"
+    };
+    assert!(warning.contains(expected), "{warning}");
+    same_output(&dir, &binary, &program, python);
+}
+
+// Native bodies append to lists, index them, read and write dicts and
+// take their lengths, with exact lists and dicts, with subclasses that
+// override those methods, and with keys whose hashing and comparison run
+// Python code. The program prints results and caught tracebacks, so this
+// compares the whole stdout and stderr. 3.11 runs nothing natively.
+fn collections_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::from(include_str!("../fixtures/exact_collections.py"));
+    let (binary, warning) = build(&dir, &program, python);
+    let expected = if python == "3.11" {
+        "so all 26 of its 26 units run from source in the embedded CPython interpreter"
+    } else {
+        "so 7 of its 26 units run from source in the embedded CPython interpreter"
     };
     assert!(warning.contains(expected), "{warning}");
     same_output(&dir, &binary, &program, python);

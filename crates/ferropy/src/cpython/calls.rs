@@ -75,6 +75,9 @@ impl Emitter<'_, '_> {
                 "a builtin that reads the calling frame",
             ));
         }
+        if let Some(value) = self.collection_method(call)? {
+            return Ok(value);
+        }
         // Of the builtins that read the frame, only `super` reaches here,
         // called with arguments, which keep it from reading the frame.
         let callee = match &*call.func {

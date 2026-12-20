@@ -37,3 +37,21 @@ fn emits_collections() {
     the top level of `__main__`: proven, a module's top level
     ");
 }
+
+#[test]
+fn emits_exact_collections() {
+    let source = indoc! {"
+        def lists(items: list[int], i: int, flag: bool) -> int:
+            items.append(i)
+            items[i] += 1
+            items[i] = items[-1] + items[flag]
+            return items[1:2][0]
+
+        def dicts(table: dict[str, int], key: str) -> int | None:
+            table[key] = table.get(key, 0) + 1
+            table[key] += 1
+            return table.get(key)
+    "};
+    let mixed = mixed(source, PythonVersion::PY314).unwrap();
+    insta::assert_snapshot!(mixed.code);
+}

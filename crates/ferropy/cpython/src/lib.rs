@@ -18,6 +18,7 @@ mod guard;
 mod int;
 pub mod iter;
 mod layout;
+pub mod list;
 mod number;
 pub mod object;
 pub mod supers;
