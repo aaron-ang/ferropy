@@ -426,6 +426,18 @@ impl<'py, T: Item<'py>> Numbers<'py, T> {
     /// item is the object that the list's item is from then on.
     #[inline]
     pub fn next(&mut self, py: Python<'py>, position: &mut usize, shared: bool) -> Option<T> {
+        if !shared && let Items::Native(items) = &self.0 {
+            let item = items.get(*position)?.clone();
+            *position += 1;
+            return Some(item);
+        }
+        self.next_object(py, position, shared)
+    }
+
+    // A step that boxes the item or reads it from the list object, kept out
+    // of line so that a loop over native copies inlines its step.
+    #[inline(never)]
+    fn next_object(&mut self, py: Python<'py>, position: &mut usize, shared: bool) -> Option<T> {
         let item = match &mut self.0 {
             Items::Native(items) => {
                 let item = items.get_mut(*position)?;
