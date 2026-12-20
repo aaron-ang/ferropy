@@ -99,6 +99,7 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         env:
           FERROPY_OPTIMIZED: "1"
+          FERROPY_TEST_PYTHON: "3.14"
         run: cargo nextest run -p ferropy --locked --all-features --test codegen
 
   embedded:
@@ -171,6 +172,11 @@ jobs:
           FERROPY_TEST_PYTHON: ${{ matrix.python }}
           FERROPY_TEST_CPYTHON: ${{ steps.python.outputs.python-path || steps.free-threaded.outputs.python-path }}
         run: cargo nextest run -p ferropy --locked --all-features --test fallback
+      - name: Run the selected Python release's library tests
+        env:
+          FERROPY_TEST_PYTHON: ${{ matrix.python }}
+          FERROPY_TEST_CPYTHON: ${{ steps.python.outputs.python-path || steps.free-threaded.outputs.python-path }}
+        run: cargo nextest run -p ferropy --locked --all-features --test codegen -E 'test(::python_3_)'
       # PyO3 builds against each release's object layouts. Only programs
       # that fall back run on the free-threaded builds.
       - name: Run the CPython layer's tests
