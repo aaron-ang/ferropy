@@ -46,6 +46,9 @@ decorators remain subject to the strict gate.
 
 ## Python extensions
 
+A Python extension is a compiled shared library that CPython imports as a module.
+It runs inside an existing Python interpreter.
+
 `ferropy build --python greetings.py` produces `greetings` with the target
 interpreter's extension suffix. Import it normally with `from greetings import
 greet`; the source file and the Python `ferropy` package are unnecessary at run
