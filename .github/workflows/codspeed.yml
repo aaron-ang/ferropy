@@ -12,6 +12,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  # The release that the benchmarks calling into CPython link.
+  DEFAULT_PYTHON: &default-python "3.14"
   RUSTUP_TOOLCHAIN: stable
 
 jobs:
@@ -26,6 +28,10 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: actions/setup-python@v7
+        id: python
+        with:
+          python-version: *default-python
       - name: Install stable Rust
         run: rustup toolchain install stable --profile minimal
       - uses: Swatinem/rust-cache@v2
@@ -38,11 +44,13 @@ jobs:
           # Keep in step with the codspeed-divan-compat version.
           tool: cargo-codspeed@6.1.0
 
+      # Every benchmark except `programs`, which times separate processes.
       - name: Build the benchmarks
+        env:
+          PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
         run: >-
-          cargo codspeed build -m simulation --locked
-          -p ferropy-runtime --bench runtime
-          -p ferropy --bench transpile
+          cargo codspeed build -m simulation --locked -p ferropy-benchmark
+          --bench pyo3 --bench runtime --bench transpile
 
       - name: Run the benchmarks
         uses: CodSpeedHQ/action@v5

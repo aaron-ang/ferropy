@@ -1,0 +1,46 @@
+[package]
+name = "ferropy-benchmark"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# The build script asks pyo3-build-config about the interpreter that PyO3
+# links, which it answers only for a package that depends on PyO3 directly,
+# not as a dev-dependency.
+[dependencies]
+pyo3 = { version = "=0.30.1", default-features = false }
+
+[build-dependencies]
+pyo3-build-config = "=0.30.1"
+
+[dev-dependencies]
+divan = { package = "codspeed-divan-compat", version = "6.1.0" }
+escargot = "1"
+ferropy = { path = "../ferropy" }
+ferropy-cpython = { path = "../ferropy-cpython" }
+ferropy-runtime = { path = "../ferropy-runtime" }
+ruff_db = "=0.0.24"
+ruff_python_ast = "=0.0.24"
+tempfile = "3"
+
+[lints]
+workspace = true
+
+# Wall time of separate processes, which CodSpeed cannot simulate.
+[[bench]]
+name = "programs"
+harness = false
+
+[[bench]]
+name = "pyo3"
+harness = false
+
+[[bench]]
+name = "runtime"
+harness = false
+
+[[bench]]
+name = "transpile"
+harness = false

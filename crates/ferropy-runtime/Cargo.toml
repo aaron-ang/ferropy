@@ -30,14 +30,5 @@ unicode-general-category = "1"
 default = ["mimalloc"]
 mimalloc = ["dep:mimalloc"]
 
-# CodSpeed's drop-in for divan: plain divan under `cargo bench`, measured
-# under `cargo codspeed`.
-[dev-dependencies]
-divan = { package = "codspeed-divan-compat", version = "6.1.0" }
-
-[[bench]]
-name = "runtime"
-harness = false
-
 [lints]
 workspace = true

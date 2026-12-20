@@ -16,7 +16,7 @@ fn main() {
 #[divan::bench(args = ["numeric", "strings", "containers", "globals", "locals"])]
 fn emit(name: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("benches/programs")
+        .join("programs")
         .join(format!("{name}.py"));
     let path = SystemPath::from_std_path(&path).unwrap();
     codegen::emit_rust(

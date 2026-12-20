@@ -1,15 +1,14 @@
-//! Compare generated programs with `CPython` on the programs in
-//! `benches/programs`.
+//! Compare generated programs with `CPython` on the programs in `programs`.
 //!
 //! Run it with:
 //!
 //! ```text
-//! cargo bench -p ferropy --bench programs [-- [RUNS] [FILTER]]
+//! cargo bench -p ferropy-benchmark --bench programs [-- [RUNS] [FILTER]]
 //! ```
 //!
-//! The benchmark uses `python3` from `PATH`, which must be a release ferropy
-//! supports, and emits each program for that release. It checks that both
-//! outputs match, then reports the fastest of `RUNS` runs of each, along with
+//! The benchmark builds ferropy in release mode and uses `python3` from
+//! `PATH`, which must be a release ferropy supports, and emits each program
+//! for that release. It checks that both outputs match, then reports the fastest of `RUNS` runs of each, along with
 //! the time `ferropy check` takes to check and emit the program and the time
 //! `ferropy build` then takes to compile it. A `FILTER` runs only the programs
 //! whose names contain it.
@@ -47,11 +46,18 @@ fn main() {
     let python = python.trim();
     let dir = tempfile::tempdir().unwrap();
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let source = manifest.join("benches/programs");
+    let source = manifest.join("programs");
     // Reuse one target directory across runs, so the runtime compiles once.
-    let target = manifest.join("../../target/ferropy-bench");
+    let target = manifest.join("../../target/ferropy-benchmark");
+    let executable = escargot::CargoBuild::new()
+        .manifest_path(manifest.join("../../Cargo.toml"))
+        .package("ferropy")
+        .bin("ferropy")
+        .release()
+        .run()
+        .unwrap();
     let ferropy = |command: &str, name: &str| {
-        let mut ferropy = Command::new(env!("CARGO_BIN_EXE_ferropy"));
+        let mut ferropy = executable.command();
         ferropy
             .current_dir(dir.path())
             .env("CARGO_TARGET_DIR", &target)

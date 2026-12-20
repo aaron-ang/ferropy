@@ -58,7 +58,6 @@ ctrlc = "3"
 
 [dev-dependencies]
 cc = "1"
-divan = { package = "codspeed-divan-compat", version = "6.1.0" }
 indoc = "2"
 insta = { version = "1.49.0", default-features = false }
 object = { version = "0.41", default-features = false, features = ["read_core", "elf", "macho", "pe", "coff", "std", "write"] }
@@ -70,11 +69,3 @@ ignored = ["salsa-macro-rules", "salsa-macros"]
 
 [lints]
 workspace = true
-
-[[bench]]
-name = "programs"
-harness = false
-
-[[bench]]
-name = "transpile"
-harness = false

@@ -1,4 +1,4 @@
-//! Runtime loops from `crates/ferropy/benches/programs`, sized for CPU simulation.
+//! Runtime loops from `crates/ferropy-benchmark/programs`, sized for CPU simulation.
 //! Regenerate them with `ferropy check` when emission changes. They omit the
 //! `PyNumber` conversions performed once per call.
 
@@ -10,7 +10,11 @@
     clippy::needless_pass_by_value
 )]
 
-use ferropy_runtime::{self as rt, Op, PyDict, PyInt, PyList, PyNumber, Python, Value};
+use ferropy_runtime::{self as rt, Allocator, Op, PyDict, PyInt, PyList, PyNumber, Python, Value};
+
+// The allocator that strict binaries install.
+#[global_allocator]
+static ALLOCATOR: Allocator = Allocator;
 
 fn main() {
     divan::main();
