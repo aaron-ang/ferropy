@@ -1,0 +1,90 @@
+# Distributing compiled programs
+
+This page covers programs built by Ferropy. To install the compiler itself,
+see [installation](installation.md).
+
+## Executables and companion libraries
+
+On Linux and macOS, distribute the executable. On Windows, fallback builds
+also need companion DLLs because CPython cannot be linked statically.
+`ferropy build` writes these beside the executable, wherever `-o` puts it.
+For a program that targets Python 3.14:
+
+```text
+app.exe
+python314.dll          CPython, for the release the program targets
+python3.dll            the stable ABI, if a bundled extension module needs it
+vcruntime140.dll       the C runtime CPython needs
+vcruntime140_1.dll
+```
+
+The DLL's name follows the target release, such as `python311.dll` for
+3.11 and `python314t.dll` for 3.14t. Copy the files together. Programs built
+for the same release can share them. The build replaces files with the same
+names, but never the input or the executable.
+
+## Bundled packages
+
+A fallback binary bundles the installed packages the program imports, with
+their metadata, licenses, package data and shared libraries. Compiled
+extension modules run as in CPython, and win over Python source of the same
+name, as mypyc builds ship. Since compiled code can import modules that no
+source names, a package with extension modules comes with every module it
+has and the packages those import.
+
+[How a fallback build differs from CPython](differences.md) lists the
+packages and modules a build rejects or leaves out, and how to bundle modules
+that only `importlib` names.
+
+Program data files and some recorded package/standard-library resources still
+have collection gaps, tracked in
+[#179](https://github.com/aaron-ang/ferropy/issues/179). Test the distributed
+program with the files and packages it reads.
+
+## Platform compatibility
+
+A fallback program needs an OS compatible with its compiled code, embedded
+CPython and bundled extension modules. On Linux, a wheel's manylinux tag names
+the oldest glibc it needs, such as 2.28 for `manylinux_2_28`. On macOS, the
+version in a wheel's tag, such as 14.0 for `macosx_14_0_arm64`, is the oldest
+macOS it runs on. The binary needs at least the highest minimum version required by
+its native code, CPython and bundled wheels. On Windows, a wheel that needs
+the Visual C++ runtime without shipping it needs it installed, as under CPython.
+
+The binary loads extension modules from its cache, so the cache must be on
+a file system that allows running code. If the user cache directory is
+mounted `noexec`, point the binary to another with `FERROPY_CACHE_DIR`.
+
+See [cache and cleanup](usage.md#cache-and-cleanup) for the extracted layout.
+
+## Signing
+
+The bundled program lives in a section covered by the executable signature.
+macOS builds are signed ad hoc. To distribute, sign with a Developer ID
+and notarize. The hardened runtime loads only libraries that the same team
+signed, so a program with extension modules, which wheels ship signed by
+others or ad hoc, needs the `com.apple.security.cs.disable-library-validation`
+entitlement:
+
+```bash
+cat > entitlements.plist <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.cs.disable-library-validation</key>
+  <true/>
+</dict>
+</plist>
+EOF
+codesign --force --options runtime --timestamp --entitlements entitlements.plist \
+  --sign "Developer ID Application: Your Name (TEAMID)" app
+ditto -c -k --keepParent app app.zip
+xcrun notarytool submit app.zip --keychain-profile "notary" --wait
+```
+
+On Windows, sign the executable and its DLLs:
+
+```powershell
+signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /a app.exe python314.dll
+```
