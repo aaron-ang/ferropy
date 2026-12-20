@@ -205,7 +205,7 @@ pub(crate) fn emit(
     let count = functions.len();
     let code = quote! {
         use ferropy_cpython::{
-            Float, Flow, Global, Int, Site, classes, entry::{self, Frame}, errors, eval, iter, list, object, supers,
+            Float, Flow, Global, Int, Site, classes, dict, entry::{self, Frame}, errors, eval, iter, list, object, supers,
         };
         use pyo3::{
             Bound, PyAny, PyResult, Python, ffi, intern,
