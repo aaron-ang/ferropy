@@ -22,52 +22,65 @@ impl Emitter<'_, '_> {
         };
         let shapes = (self.shape(left)?, self.shape(right)?);
         let object = !Self::native_pair(shapes, compare.ops[0]);
-        let (left_value, right_value) = (self.expr(left)?, self.expr(right)?);
+        let left_value = self.expr(left)?;
+        let a = self.fresh("c");
+        let pended = self.pend(&left_value, &a, object);
+        let right_value = self.expr(right)?;
+        let shared = self.unpend(pended);
         let left_value = left_value.rebinding(|local| binds_in(right, local));
-        let (left, right) = (left_value, right_value);
         // Bind both operands in source order first, since the test of
         // `a in b` names `b` before `a`.
-        let (a, b) = (self.fresh("c"), self.fresh("c"));
-        let (left_code, left) = left.into_temporary(quote!(#a), object);
-        let (right_code, right) = right.into_temporary(quote!(#b), object);
+        let b = self.fresh("c");
+        let (left_code, left) = left_value.into_temporary(&a, object, shared);
+        let (right_code, right) = right_value.into_temporary(&b, object, false);
         // From 3.13 the comparison tests its result's truth itself.
         let site = self.site(compare.range, sites::COMPARE);
         let truth =
             Self::pair(left, right, shapes, compare.ops[0], true, compare, site)?.truth(site);
-        Ok(Some(
-            quote!({ let #a = #left_code; let #b = #right_code; #truth }),
-        ))
+        Ok(Some(quote!({ #left_code #right_code #truth })))
     }
 
     pub(super) fn compare(&mut self, compare: &ExprCompare) -> Result<Value> {
-        let mut operands = Vec::new();
-        for (index, operand) in compare.operands.iter().enumerate() {
-            // Later operands run before the comparisons that take this one.
-            let later = &compare.operands[index + 1..];
-            let value = self
-                .expr(operand)?
-                .rebinding(|local| later.iter().any(|expr| binds_in(expr, local)));
-            operands.push((operand, value));
-        }
-        let shapes = operands
+        let shapes = compare
+            .operands
             .iter()
-            .map(|(expr, _)| self.shape(*expr))
+            .map(|expr| self.shape(expr))
             .collect::<Result<Vec<_>>>()?;
-        let names: Vec<_> = (0..operands.len()).map(|_| self.fresh("c")).collect();
         // An operand that either of its comparisons takes as an object is
         // shared before it is bound.
-        let objects: Vec<_> = (0..operands.len())
+        let objects: Vec<_> = (0..compare.operands.len())
             .map(|index| {
                 let pair =
                     |at: usize| !Self::native_pair((shapes[at], shapes[at + 1]), compare.ops[at]);
                 (index > 0 && pair(index - 1)) || (index < compare.ops.len() && pair(index))
             })
             .collect();
+        // Later operands run before the comparisons that take an operand.
+        let mut operands = Vec::new();
+        let mut pended = Vec::new();
+        let mut names = Vec::new();
+        for (index, operand) in compare.operands.iter().enumerate() {
+            let later = &compare.operands[index + 1..];
+            let value = self
+                .expr(operand)?
+                .rebinding(|local| later.iter().any(|expr| binds_in(expr, local)));
+            let name = self.fresh("c");
+            pended.push(self.pend(&value, &name, objects[index]));
+            operands.push(value);
+            names.push(name);
+        }
+        let mut shared: Vec<_> = pended
+            .into_iter()
+            .rev()
+            .map(|pended| self.unpend(pended))
+            .collect();
+        shared.reverse();
         let (operand_codes, operands): (Vec<_>, Vec<_>) = operands
             .into_iter()
             .zip(&names)
             .zip(objects)
-            .map(|(((_, value), name), object)| value.into_temporary(quote!(#name), object))
+            .zip(shared)
+            .map(|(((value, name), object), shared)| value.into_temporary(name, object, shared))
             .unzip();
         let mut results = Vec::new();
         for (index, op) in compare.ops.iter().enumerate() {
@@ -98,22 +111,17 @@ impl Emitter<'_, '_> {
         let count = results.len();
         for (index, result) in results.enumerate() {
             let position = count - index;
-            let next = &names[position + 1];
             let next_code = &operand_codes[position + 1];
             let result = result.into_repr(repr);
             code = if all_bool {
-                quote!({ let r = #result; if !r { r } else { let #next = #next_code; #code } })
+                quote!({ let r = #result; if !r { r } else { #next_code #code } })
             } else {
                 let truth = tests[position - 1].on(&quote!(r.is_truthy()));
-                quote!({ let r = #result; if !#truth { r } else { let #next = #next_code; #code } })
+                quote!({ let r = #result; if !#truth { r } else { #next_code #code } })
             };
         }
-        let (first, second) = (&names[0], &names[1]);
         let (first_code, second_code) = (&operand_codes[0], &operand_codes[1]);
-        Ok(Value::new(
-            quote!({ let #first = #first_code; let #second = #second_code; #code }),
-            repr,
-        ))
+        Ok(Value::new(quote!({ #first_code #second_code #code }), repr))
     }
 
     /// Whether [`Emitter::pair`] compares operands of `shapes` with `op` as

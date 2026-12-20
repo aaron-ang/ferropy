@@ -290,6 +290,122 @@ def compare_element(n: int, keeper: Keeper, calls: list[int]) -> list[int]:
     return xs
 
 
+class Held(int):
+    def __add__(self, other: object) -> int:
+        held.append(other)
+        return 0
+
+    def __radd__(self, other: object) -> int:
+        held.append(other)
+        return 0
+
+    def __gt__(self, other: object) -> bool:
+        held.append(other)
+        return True
+
+
+class HeldFloat(float):
+    def __add__(self, other: object) -> float:
+        held.append(other)
+        return 0.0
+
+    def __radd__(self, other: object) -> float:
+        held.append(other)
+        return 0.0
+
+    def __gt__(self, other: object) -> bool:
+        held.append(other)
+        return True
+
+
+held: list[object] = []
+
+
+def item_left(n: int, rhs: int) -> list[int]:
+    xs = [n + 100000]
+    xs[0] + rhs
+    return xs
+
+
+def item_right(n: int, rhs: int) -> list[int]:
+    xs = [n + 100000]
+    rhs + xs[0]
+    return xs
+
+
+def item_condition(n: int, rhs: int) -> list[int]:
+    xs = [n + 100000]
+    if xs[0] < rhs:
+        pass
+    return xs
+
+
+def item_value(n: int, rhs: int) -> list[int]:
+    xs = [n + 100000]
+    below = xs[0] < rhs
+    return xs if below else []
+
+
+def item_chained(n: int, rhs: int) -> list[int]:
+    xs = [n + 100000]
+    if 0 < xs[0] < rhs:
+        pass
+    return xs
+
+
+def shift(values: list[int], rhs: int) -> int:
+    values.insert(0, 7)
+    return rhs
+
+
+def item_escape(n: int, rhs: int) -> list[int]:
+    xs = [n + 100000]
+    xs[0] + shift(xs, rhs)
+    return xs
+
+
+def item_len(n: int) -> list[int]:
+    xs = [n + 100000]
+    xs[0] + len(xs)
+    return xs
+
+
+def remember(values: list[int], rhs: int) -> int:
+    held.append(values[0])
+    return rhs
+
+
+def item_aug(n: int, rhs: int) -> list[int]:
+    xs = [n + 100000]
+    xs[0] += remember(xs, rhs)
+    return xs
+
+
+def float_left(f: float, rhs: float) -> list[float]:
+    xs = [f * 1000.5]
+    xs[0] + rhs
+    return xs
+
+
+def float_right(f: float, rhs: float) -> list[float]:
+    xs = [f * 1000.5]
+    rhs + xs[0]
+    return xs
+
+
+def float_condition(f: float, rhs: float) -> list[float]:
+    xs = [f * 1000.5]
+    if xs[0] < rhs:
+        pass
+    return xs
+
+
+def held_by(call, at: int) -> list[bool]:
+    held.clear()
+    xs = call()
+    return [value is xs[at] for value in held]
+
+
 def identity(value: int) -> int:
     return value
 
@@ -401,3 +517,20 @@ print(xs, keeper.kept is xs[0], calls)
 report(lambda: (passes_element(1), same(passes_element(1))))
 report(lambda: extend(1))
 report(lambda: methods(1))
+report(lambda: held_by(lambda: item_left(1, Held(5)), 0))
+report(lambda: held_by(lambda: item_right(1, Held(5)), 0))
+report(lambda: held_by(lambda: item_condition(1, Held(5)), 0))
+report(lambda: held_by(lambda: item_value(1, Held(5)), 0))
+report(lambda: held_by(lambda: item_chained(1, Held(5)), 0))
+report(lambda: held_by(lambda: item_escape(1, Held(5)), 1))
+report(
+    lambda: rebound(
+        lambda values: shift(values, Held(1)), lambda: held_by(lambda: item_len(1), 1)
+    )
+)
+held.clear()
+xs = item_aug(1, Held(5))
+print(xs, [value is held[0] for value in held])
+report(lambda: held_by(lambda: float_left(1.5, HeldFloat(2.0)), 0))
+report(lambda: held_by(lambda: float_right(1.5, HeldFloat(2.0)), 0))
+report(lambda: held_by(lambda: float_condition(1.5, HeldFloat(2.0)), 0))

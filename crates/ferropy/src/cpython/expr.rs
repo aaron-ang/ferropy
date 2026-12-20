@@ -200,18 +200,18 @@ impl Emitter<'_, '_> {
         let shapes = (self.shape(&*binop.left)?, self.shape(&*binop.right)?);
         let object = !Self::native_binary(shapes, binop.op);
         let left = self.expr(&binop.left)?;
+        let a = self.fresh("a");
+        let pended = self.pend(&left, &a, object);
         let right = self.expr(&binop.right)?;
+        let shared = self.unpend(pended);
         let left = left.rebinding(|local| binds_in(&binop.right, local));
-        let (a, b) = (self.fresh("a"), self.fresh("b"));
+        let b = self.fresh("b");
         let site = self.site(binop.range, sites::BINARY);
-        let (left, left_value) = left.into_temporary(quote!(#a), object);
-        let (right, right_value) = right.into_temporary(quote!(#b), object);
+        let (left, left_value) = left.into_temporary(&a, object, shared);
+        let (right, right_value) = right.into_temporary(&b, object, false);
         let result = Self::binary(left_value, right_value, shapes, binop.op, false, site);
         let code = result.code;
-        Ok(Value::new(
-            quote!({ let #a = #left; let #b = #right; #code }),
-            result.repr,
-        ))
+        Ok(Value::new(quote!({ #left #right #code }), result.repr))
     }
 
     fn number(&mut self, expr: &Expr, number: &Number) -> Result<Value> {
@@ -314,7 +314,12 @@ impl Emitter<'_, '_> {
                 quote!(clone())
             };
             let escapes = self.escapes(name);
-            let share = site.on(&quote!(#local.as_mut().map(|value| value.share(py)).#unbound));
+            let mut share = site.on(&quote!(#local.as_mut().map(|value| value.share(py)).#unbound));
+            // Using a native list as an object may give it to Python code.
+            if matches!(repr, Repr::List(_)) {
+                let copies = self.share_copies(name);
+                share = quote!({ #copies #share });
+            }
             let value = Value::held(site.on(&quote!(#local.#read.#unbound)), repr, share.clone())
                 .escaping(escapes);
             if matches!(repr, Repr::Int | Repr::Float) {

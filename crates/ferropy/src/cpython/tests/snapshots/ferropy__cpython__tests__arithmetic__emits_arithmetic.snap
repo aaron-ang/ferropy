@@ -358,11 +358,11 @@ mod m0 {
                 match frame.constant(48usize)? {
                     Some(value) => Float::Obj(value),
                     None => {
-                        let a31 = {
+                        let a30 = {
                             match frame.constant(42usize)? {
                                 Some(value) => Float::Obj(value),
                                 None => {
-                                    let a28 = {
+                                    let a26 = {
                                         match frame.constant(36usize)? {
                                             Some(value) => Float::Obj(value),
                                             None => {
@@ -387,12 +387,12 @@ mod m0 {
                                         match frame.constant(40usize)? {
                                             Some(value) => value,
                                             None => {
-                                                let a26 = frame
+                                                let a27 = frame
                                                     .at(
                                                         l_x.clone().ok_or_else(|| errors::unbound_local(py, "x")),
                                                         37usize,
                                                     )?;
-                                                let b27 = {
+                                                let b28 = {
                                                     match frame.constant(38usize)? {
                                                         Some(value) => Int::from(value),
                                                         None => Int::from(2i64),
@@ -409,14 +409,14 @@ mod m0 {
                                                                         .ok_or_else(|| errors::unbound_local(py, "x")),
                                                                     37usize,
                                                                 )?,
-                                                            &(b27).into_object(py),
+                                                            &(b28).into_object(py),
                                                         ),
                                                         39usize,
                                                     )?
                                             }
                                         }
                                     };
-                                    frame.at((a28).add(py, &Float::Obj(b29)), 41usize)?
+                                    frame.at((a26).add(py, &Float::Obj(b29)), 41usize)?
                                 }
                             }
                         };
@@ -428,7 +428,7 @@ mod m0 {
                                         .getattr(intern!(py, "sqrt")),
                                     44usize,
                                 )?;
-                            let x30 = frame
+                            let x31 = frame
                                 .at(
                                     l_x
                                         .as_mut()
@@ -438,11 +438,11 @@ mod m0 {
                                 )?;
                             frame
                                 .at(
-                                    f.call1(frame.at(PyTuple::new(py, [x30]), 46usize)?),
+                                    f.call1(frame.at(PyTuple::new(py, [x31]), 46usize)?),
                                     46usize,
                                 )?
                         };
-                        frame.at((a31).sub(py, &Float::Obj(b32)), 47usize)?
+                        frame.at((a30).sub(py, &Float::Obj(b32)), 47usize)?
                     }
                 }
             })

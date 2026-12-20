@@ -221,11 +221,11 @@ impl Emitter<'_, '_> {
                 let (left, right) = (self.fresh("a"), self.fresh("b"));
                 // The operation has the statement's positions.
                 let site = self.site(assign.range, sites::BINARY);
-                let (current, current_value) = current.into_temporary(quote!(#left), object);
-                let (operand, operand_value) = operand.into_temporary(quote!(#right), object);
+                let (current, current_value) = current.into_temporary(&left, object, false);
+                let (operand, operand_value) = operand.into_temporary(&right, object, false);
                 let result = Self::binary(current_value, operand_value, shapes, op, true, site);
                 let store = self.store(target, result)?;
-                Ok(quote!({ let #left = #current; let #right = #operand; #store }))
+                Ok(quote!({ #current #operand #store }))
             }
             Expr::Attribute(attribute) => {
                 let native = Self::native_binary(shapes, op);
@@ -235,7 +235,7 @@ impl Emitter<'_, '_> {
                 let operand = self.expr(value)?;
                 let right = self.fresh("b");
                 let site = self.site(assign.range, sites::BINARY);
-                let (operand, operand_value) = operand.into_temporary(quote!(#right), !native);
+                let (operand, operand_value) = operand.into_temporary(&right, !native, false);
                 let result = Self::binary(
                     Value::object(quote!(current)),
                     operand_value,
@@ -251,7 +251,7 @@ impl Emitter<'_, '_> {
                 Ok(quote!({
                     let o = #object;
                     let current = #current;
-                    let #right = #operand;
+                    #operand
                     let result = #result;
                     #store;
                 }))
@@ -270,7 +270,7 @@ impl Emitter<'_, '_> {
                 let operand = self.expr(value)?;
                 let right = self.fresh("b");
                 let site = self.site(assign.range, sites::BINARY);
-                let (operand, operand_value) = operand.into_temporary(quote!(#right), !native);
+                let (operand, operand_value) = operand.into_temporary(&right, !native, false);
                 let result = Self::binary(
                     Value::object(quote!(current)),
                     operand_value,
@@ -287,7 +287,7 @@ impl Emitter<'_, '_> {
                     let o = #object;
                     let k = #key;
                     let current = #current;
-                    let #right = #operand;
+                    #operand
                     let result = #result;
                     #store;
                 }))

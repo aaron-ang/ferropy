@@ -48,6 +48,13 @@ impl<'py> Int<'py> {
         }
     }
 
+    /// Whether the value is native, with no object of its own yet.
+    #[inline]
+    #[must_use]
+    pub fn is_native(&self) -> bool {
+        matches!(self.0, IntRepr::Small(_))
+    }
+
     /// Whether operations on the value never call Python code: a native
     /// value, or an exact `int` or a `bool`, whose methods are `CPython`'s.
     #[inline]

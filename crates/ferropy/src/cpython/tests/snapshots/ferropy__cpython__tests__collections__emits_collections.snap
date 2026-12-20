@@ -393,15 +393,15 @@ mod m0 {
             match frame.constant(80usize)? {
                 Some(value) => value,
                 None => {
-                    let a24 = {
+                    let a20 = {
                         match frame.constant(68usize)? {
                             Some(value) => value,
                             None => {
-                                let a18 = {
+                                let a17 = {
                                     match frame.constant(60usize)? {
                                         Some(value) => value,
                                         None => {
-                                            let a15 = {
+                                            let a14 = {
                                                 let f = frame
                                                     .at(
                                                         ({
@@ -429,7 +429,7 @@ mod m0 {
                                             let b16 = {
                                                 let f = frame
                                                     .at(G_str.load(&frame.globals, &frame.builtins), 56usize)?;
-                                                let x14 = frame
+                                                let x15 = frame
                                                     .at(
                                                         l_pair
                                                             .clone()
@@ -438,18 +438,18 @@ mod m0 {
                                                     )?;
                                                 frame
                                                     .at(
-                                                        f.call1(frame.at(PyTuple::new(py, [x14]), 58usize)?),
+                                                        f.call1(frame.at(PyTuple::new(py, [x15]), 58usize)?),
                                                         58usize,
                                                     )?
                                             };
-                                            frame.at((a15).add(&b16), 59usize)?
+                                            frame.at((a14).add(&b16), 59usize)?
                                         }
                                     }
                                 };
                                 let b19 = {
                                     let f = frame
                                         .at(G_str.load(&frame.globals, &frame.builtins), 61usize)?;
-                                    let x17 = {
+                                    let x18 = {
                                         match frame.constant(65usize)? {
                                             Some(value) => frame.at(object::copy_set(&value), 65usize)?,
                                             None => {
@@ -475,25 +475,25 @@ mod m0 {
                                     };
                                     frame
                                         .at(
-                                            f.call1(frame.at(PyTuple::new(py, [x17]), 66usize)?),
+                                            f.call1(frame.at(PyTuple::new(py, [x18]), 66usize)?),
                                             66usize,
                                         )?
                                 };
-                                frame.at((a18).add(&b19), 67usize)?
+                                frame.at((a17).add(&b19), 67usize)?
                             }
                         }
                     };
                     let b25 = {
                         let f = frame
                             .at(G_str.load(&frame.globals, &frame.builtins), 69usize)?;
-                        let x23 = {
-                            let c20 = {
+                        let x24 = {
+                            let c21 = {
                                 match frame.constant(70usize)? {
                                     Some(value) => Int::from(value),
                                     None => Int::from(0i64),
                                 }
                             };
-                            let c21 = {
+                            let c22 = {
                                 let f = frame
                                     .at(G_len.load(&frame.globals, &frame.builtins), 71usize)?;
                                 let x = frame
@@ -507,18 +507,18 @@ mod m0 {
                             };
                             {
                                 let r = frame
-                                    .at((c20.clone()).lt_value(py, &c21.clone()), 75usize)?;
+                                    .at((c21.clone()).lt_value(py, &c22.clone()), 75usize)?;
                                 if !frame.at(r.is_truthy(), 77usize)? {
                                     r
                                 } else {
-                                    let c22 = frame
+                                    let c23 = frame
                                         .at(
                                             G_LIMIT.load(&frame.globals, &frame.builtins),
                                             74usize,
                                         )?;
                                     frame
                                         .at(
-                                            (c21.clone()).le_value(py, &Int::from(c22.clone())),
+                                            (c22.clone()).le_value(py, &Int::from(c23.clone())),
                                             76usize,
                                         )?
                                 }
@@ -526,11 +526,11 @@ mod m0 {
                         };
                         frame
                             .at(
-                                f.call1(frame.at(PyTuple::new(py, [x23]), 78usize)?),
+                                f.call1(frame.at(PyTuple::new(py, [x24]), 78usize)?),
                                 78usize,
                             )?
                     };
-                    frame.at((a24).add(&b25), 79usize)?
+                    frame.at((a20).add(&b25), 79usize)?
                 }
             }
         });

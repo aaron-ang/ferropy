@@ -1,10 +1,11 @@
 //! Lists of numbers that a local builds from a display and holds natively,
 //! as `list::Numbers`, until code needs the list as an object.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
-use proc_macro2::TokenStream;
+use proc_macro2::{Ident, TokenStream};
 use quote::quote;
 use ruff_python_ast::{
     ExceptHandler, Expr, ExprContext, ExprList, ExprSubscript, Operator, Stmt, StmtFunctionDef,
@@ -14,7 +15,7 @@ use ruff_text_size::{Ranged as _, TextRange};
 
 use super::function::{Emitter, local_ident};
 use super::sites::{self, ConstantUse};
-use super::values::{Item, Repr, Shape, Value};
+use super::values::{self, Item, Repr, Reshare, Shape, Slot, Value};
 
 impl Emitter<'_, '_> {
     /// The locals of `def` that hold their lists natively, and how each
@@ -146,9 +147,12 @@ impl Emitter<'_, '_> {
     ) -> Option<Value> {
         let (name, _, check) = self.native_list(arg)?;
         let list = Self::list(name);
+        // Any `len` but the builtin takes the list as an object.
+        let copies = self.share_copies(name);
+        let copies = (!copies.is_empty()).then(|| quote!(if !list::is_len(&f) { #copies }));
         let call = self.site(range, sites::CALL).on(&quote!(#list.len(&f)));
         Some(Value::new(
-            quote!({ let f = #len; #check #call }),
+            quote!({ let f = #len; #check #copies #call }),
             Repr::Int,
         ))
     }
@@ -180,10 +184,17 @@ impl Emitter<'_, '_> {
         let site = self.site(subscript.range, sites::SUBSCRIPT);
         let get = site.on(&quote!(#list.get(py, &k)));
         let share = site.on(&quote!(#list.get_shared(py, &k)));
+        let load = site.on(&quote!(#list.get_slot(py, &k)));
+        let slot = Slot {
+            load: quote!({ #check let k = #key; #load }),
+            local: name,
+            list,
+        };
         Ok(Some(Value::item(
             quote!({ #check let k = #key; #get }),
             item.repr(),
             quote!({ #check let k = #key; #share }),
+            slot,
         )))
     }
 
@@ -221,18 +232,38 @@ impl Emitter<'_, '_> {
         let load = self.site(subscript.range, sites::SUBSCRIPT);
         let native = Self::native_binary(shapes, op);
         // A list's item that the operation takes as an object is shared, as
-        // `CPython` passes the list's own object.
-        let (current, left) = if native {
-            let current = load.on(&quote!(#list.get(py, &k)));
-            (current, Value::new(quote!(current), item.repr()))
+        // `CPython` passes the list's own object. Any other is read with its
+        // slot, to share it if the operation may call Python code with it.
+        let (current, left, shared) = if native {
+            let current = load.on(&quote!(#list.get_slot(py, &k)));
+            let reshare = Reshare::slot(&name, list.clone(), quote!(current_slot), None);
+            let left = Value::new(quote!(current), item.repr()).resharing(reshare);
+            self.pending.push(Pending::new(
+                &name,
+                quote!(&mut current),
+                quote!(current_slot),
+            ));
+            let operand = self.expr(value)?;
+            let shared = self.unpend(true);
+            (current, left, Some((operand, shared)))
         } else {
             let current = load.on(&quote!(#list.get_shared(py, &k)));
-            (current, Value::object(quote!(current)))
+            (current, Value::object(quote!(current)), None)
         };
-        let operand = self.expr(value)?;
+        let (operand, current) = match shared {
+            Some((operand, shared)) => {
+                let binding = if shared {
+                    quote!(mut current)
+                } else {
+                    quote!(current)
+                };
+                (operand, quote!(let (#binding, current_slot) = #current;))
+            }
+            None => (self.expr(value)?, quote!(let current = #current;)),
+        };
         let right = self.fresh("b");
         let site = self.site(range, sites::BINARY);
-        let (operand, operand_value) = operand.into_temporary(quote!(#right), !native);
+        let (operand, operand_value) = operand.into_temporary(&right, !native, false);
         let result = Self::binary(left, operand_value, shapes, op, true, site);
         let store = self.site(subscript.range, sites::STORE_SUBSCRIPT);
         let result = result.into_repr(item.repr());
@@ -240,8 +271,8 @@ impl Emitter<'_, '_> {
         Ok(Some(quote!({
             #check
             let k = #key;
-            let current = #current;
-            let #right = #operand;
+            #current
+            #operand
             let result = #result;
             #store;
         })))
@@ -274,6 +305,70 @@ impl Emitter<'_, '_> {
             quote!(#list.next(py, &mut iterator, #shared)),
             item.repr(),
         ))
+    }
+}
+
+/// A native copy of an item of a native list, which code that runs before
+/// the copy's consumer shares with the list first if it may give the list
+/// to Python code.
+pub(super) struct Pending {
+    // The local that holds the list.
+    list: String,
+    // Code that gives the place that holds the copy mutably.
+    holder: TokenStream,
+    // Code that gives the slot of the item.
+    slot: TokenStream,
+    // Whether any code shares the copy before its consumer.
+    shared: Cell<bool>,
+}
+
+impl Pending {
+    fn new(list: &str, holder: TokenStream, slot: TokenStream) -> Self {
+        Self {
+            list: list.to_owned(),
+            holder,
+            slot,
+            shared: Cell::new(false),
+        }
+    }
+}
+
+impl Emitter<'_, '_> {
+    /// Registers `value`, if it is an item that [`Value::into_temporary`]
+    /// binds to `name` with its slot rather than as an `object`, as pending
+    /// while code that runs before its consumer is emitted. Gives whether
+    /// it did, for [`Emitter::unpend`].
+    pub(super) fn pend(&mut self, value: &Value, name: &Ident, object: bool) -> bool {
+        let Some(list) = value.slot_local().filter(|_| !object) else {
+            return false;
+        };
+        let slot = values::slot_ident(name);
+        let pending = Pending::new(list, quote!(&mut #name), quote!(#slot));
+        self.pending.push(pending);
+        true
+    }
+
+    /// Ends what [`Emitter::pend`] registered, if it did, and gives whether
+    /// code shares the copy before its consumer.
+    pub(super) fn unpend(&mut self, pended: bool) -> bool {
+        pended && self.pending.pop().expect("a copy is pending").shared.get()
+    }
+
+    /// Code that shares each pending copy of an item of the native list of
+    /// `local` with the list, before code that may give the list to Python
+    /// code, which may move its items.
+    pub(super) fn share_copies(&self, local: &str) -> TokenStream {
+        let list = Self::list(local);
+        let shares = self
+            .pending
+            .iter()
+            .filter(|pending| pending.list == local)
+            .map(|pending| {
+                pending.shared.set(true);
+                let (holder, slot) = (&pending.holder, &pending.slot);
+                quote!(#list.share_at(py, #holder, #slot);)
+            });
+        quote!(#(#shares)*)
     }
 }
 

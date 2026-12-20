@@ -15,6 +15,7 @@ use ruff_python_ast::{
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::{HasType, SemanticModel};
 
+use super::numbers::Pending;
 use super::sites::{Check, Site};
 use super::values::{self, Item, Repr, Shape, Value};
 use super::{Blocked, ident};
@@ -483,6 +484,9 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) lists: BTreeMap<String, Item>,
     /// Whether code uses each local's value as an object, over every pass.
     pub(super) escapes: BTreeMap<String, Rc<Cell<bool>>>,
+    /// The native copies of native lists' items that code being emitted
+    /// may still pass to Python code, innermost last.
+    pub(super) pending: Vec<Pending>,
     /// The global names the body reads.
     pub(super) globals: BTreeSet<String>,
     /// The enclosing loops, innermost last.
@@ -533,6 +537,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             stores: BTreeMap::new(),
             lists: BTreeMap::new(),
             escapes: BTreeMap::new(),
+            pending: Vec::new(),
             globals: BTreeSet::new(),
             labels: Vec::new(),
             depth: 0,

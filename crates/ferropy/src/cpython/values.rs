@@ -1,8 +1,8 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use proc_macro2::TokenStream;
-use quote::quote;
+use proc_macro2::{Ident, TokenStream};
+use quote::{format_ident, quote};
 use ty_python_semantic::{
     Db,
     types::{KnownClass, ProgramEnvironment, Type, UnionType},
@@ -88,18 +88,33 @@ pub(super) struct Value {
     // How an operation that may call Python code with the value shares it
     // with where it came from.
     reshare: Option<Reshare>,
+    // For an item of a native list, how to read it with its slot.
+    slot: Option<Slot>,
 }
 
 /// How a native operand gives up its native value for the object it shares
 /// with where it came from, once an operation may call Python code with it.
 #[derive(Clone)]
 pub(super) struct Reshare {
-    /// The local that the operand comes from. Rebinding it before the
-    /// operation runs leaves the operand the only holder of its value, so
-    /// a new object serves.
+    /// The local that the operand comes from, or whose list it comes from.
+    /// Rebinding it before the operation runs leaves the operand the only
+    /// holder of its value, so a new object serves.
     pub(super) local: String,
-    // Code that boxes the local's value in place and gives that object.
-    share: TokenStream,
+    source: Source,
+}
+
+#[derive(Clone)]
+enum Source {
+    /// Code that boxes a local's value in place and gives that object.
+    Local(TokenStream),
+    /// A copy of the item at `slot` of the native list that `list` gives
+    /// mutably, held by the operand itself or by the place that `holder`
+    /// gives mutably.
+    Slot {
+        list: TokenStream,
+        slot: TokenStream,
+        holder: Option<TokenStream>,
+    },
 }
 
 impl Reshare {
@@ -108,15 +123,58 @@ impl Reshare {
     pub(super) fn local(local: &str, share: TokenStream) -> Self {
         Self {
             local: local.to_owned(),
-            share,
+            source: Source::Local(share),
+        }
+    }
+
+    /// A copy of the item at `slot` of the native list of the local
+    /// `local`, which `list` gives mutably, held by the operand itself or
+    /// by the place that `holder` gives mutably.
+    pub(super) fn slot(
+        local: &str,
+        list: TokenStream,
+        slot: TokenStream,
+        holder: Option<TokenStream>,
+    ) -> Self {
+        Self {
+            local: local.to_owned(),
+            source: Source::Slot { list, slot, holder },
         }
     }
 
     // A statement that makes the mutable binding `operand` the object.
     fn statement(&self, operand: &TokenStream) -> TokenStream {
-        let share = &self.share;
-        quote!(#operand = (#share).into();)
+        match &self.source {
+            Source::Local(share) => quote!(#operand = (#share).into();),
+            Source::Slot {
+                list,
+                slot,
+                holder: None,
+            } => quote!(#list.share_at(py, &mut #operand, #slot);),
+            Source::Slot {
+                list,
+                slot,
+                holder: Some(holder),
+            } => quote!(#operand = #list.share_at(py, #holder, #slot).into();),
+        }
     }
+}
+
+/// The name of the slot of the item that [`Value::into_temporary`] binds
+/// to `name`.
+pub(super) fn slot_ident(name: &Ident) -> Ident {
+    format_ident!("{name}_slot")
+}
+
+/// How to read an item of a native list together with its slot.
+#[derive(Clone)]
+pub(super) struct Slot {
+    /// Code that gives the item, as `list::Numbers::get_slot` does.
+    pub(super) load: TokenStream,
+    /// The local that holds the list.
+    pub(super) local: String,
+    /// Code that gives the list mutably.
+    pub(super) list: TokenStream,
 }
 
 impl Value {
@@ -128,6 +186,7 @@ impl Value {
             volatile: false,
             escapes: None,
             reshare: None,
+            slot: None,
         }
     }
 
@@ -144,11 +203,18 @@ impl Value {
     /// An item of a list that a variable holds natively, which `share`
     /// boxes in place in the list. `share` evaluates the item again, so it
     /// runs in place of `code`, never after it.
-    pub(super) fn item(code: TokenStream, repr: Repr, share: TokenStream) -> Self {
+    pub(super) fn item(code: TokenStream, repr: Repr, share: TokenStream, slot: Slot) -> Self {
         Self {
             volatile: true,
+            slot: Some(slot),
             ..Self::held(code, repr, share)
         }
+    }
+
+    /// The local whose native list holds the value, if it is a copy of an
+    /// item that [`Value::into_temporary`] binds with its slot.
+    pub(super) fn slot_local(&self) -> Option<&str> {
+        self.slot.as_ref().map(|slot| slot.local.as_str())
     }
 
     /// Whether a variable holds the value, so that uses share its object.
@@ -183,6 +249,9 @@ impl Value {
         {
             self.reshare = None;
         }
+        if self.slot.as_ref().is_some_and(|slot| binds(&slot.local)) {
+            self.slot = None;
+        }
         self
     }
 
@@ -206,17 +275,43 @@ impl Value {
         }
     }
 
-    /// Code that evaluates the value into the temporary `name`, and the
-    /// value read from it. A list's item that its consumer uses as an
+    /// A statement that evaluates the value into the temporary `name`, and
+    /// the value read from it. A list's item that its consumer uses as an
     /// object, as `object` says, is shared before it is bound, since the
-    /// list may change before the consumer runs.
-    pub(super) fn into_temporary(self, name: TokenStream, object: bool) -> (TokenStream, Self) {
+    /// list may change before the consumer runs. Any other item is bound
+    /// with its slot, so that the consumer can share it then; `mutable`
+    /// lets code that runs before the consumer share it sooner.
+    pub(super) fn into_temporary(
+        self,
+        name: &Ident,
+        object: bool,
+        mutable: bool,
+    ) -> (TokenStream, Self) {
         if self.volatile && object {
             let repr = self.repr;
-            return (self.into_shared(), Self::new(name, repr));
+            let code = self.into_shared();
+            return (quote!(let #name = #code;), Self::new(quote!(#name), repr));
         }
-        let value = self.bound_to(name);
-        (self.code, value)
+        if self.volatile
+            && let Some(slot) = &self.slot
+        {
+            let index = slot_ident(name);
+            let binding = if mutable {
+                quote!(mut #name)
+            } else {
+                quote!(#name)
+            };
+            let load = &slot.load;
+            let statement = quote!(let (#binding, #index) = #load;);
+            let reshare = Reshare::slot(&slot.local, slot.list.clone(), quote!(#index), None);
+            return (
+                statement,
+                Self::new(quote!(#name), self.repr).resharing(reshare),
+            );
+        }
+        let value = self.bound_to(quote!(#name));
+        let code = self.code;
+        (quote!(let #name = #code;), value)
     }
 
     // The code that shares the value's object, if a variable holds it.
