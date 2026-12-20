@@ -13,7 +13,7 @@ use ruff_python_ast::{
 use ruff_text_size::{Ranged as _, TextRange};
 
 use super::function::{Emitter, local_ident};
-use super::sites;
+use super::sites::{self, ConstantUse};
 use super::values::{Item, Repr, Shape, Value};
 
 impl Emitter<'_, '_> {
@@ -95,8 +95,18 @@ impl Emitter<'_, '_> {
             }
             items.push(self.expr(element)?.into_binding(item.repr()));
         }
+        // `CPython` folds a display of enough constants into one constant
+        // tuple, whose items the list then shares.
+        let site = self.constant_site(list.range, ConstantUse::List);
+        let index = site.index();
+        let copy = site.on(&quote!(list::Numbers::copy(&value)));
         Ok(Value::new(
-            quote!(list::Numbers::new(vec![#(#items),*])),
+            quote!({
+                match frame.constant(#index)? {
+                    Some(value) => #copy,
+                    None => list::Numbers::new(vec![#(#items),*]),
+                }
+            }),
             Repr::List(item),
         ))
     }

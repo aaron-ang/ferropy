@@ -127,6 +127,19 @@ def floats_shared(f: float) -> list[float]:
     return [a, xs[0], xs[1], xs[2]]
 
 
+# CPython folds a display of three or more constants into one constant
+# tuple, so equal items are one object.
+def folded() -> list[int]:
+    xs = [1000, 1000, 1000]
+    return [xs[0], xs[1], xs[2]]
+
+
+def folded_floats() -> list[float]:
+    xs: list[float] = [2.5, 2.5, 1000, 1000]
+    xs.append(xs[0])
+    return xs
+
+
 def loop_items(n: int) -> tuple[list[int], list[int]]:
     xs = [n + 100000, n + 200000]
     out = []
@@ -351,6 +364,8 @@ report(lambda: chained(1))
 report(lambda: (elements(1), same(elements(1))))
 report(lambda: (stores(1), same(stores(1))))
 report(lambda: (floats_shared(1.5), same(floats_shared(1.5))))
+report(lambda: (folded(), same(folded())))
+report(lambda: (folded_floats(), same(folded_floats())))
 out, xs = loop_items(1)
 print(out, xs, [a is b for a, b in zip(out, xs)])
 seen = []

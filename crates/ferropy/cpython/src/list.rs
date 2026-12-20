@@ -158,6 +158,22 @@ impl<'py, T: Item<'py>> Numbers<'py, T> {
         Self(Items::Native(items))
     }
 
+    /// The list that a display of constants builds from the tuple
+    /// `constant`, which `CPython` folds the display into, so each item is
+    /// the tuple's object.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error that iterating `constant` raises.
+    #[inline]
+    pub fn copy(constant: &Bound<'py, PyAny>) -> PyResult<Self> {
+        constant
+            .try_iter()?
+            .map(|item| item.map(T::from))
+            .collect::<PyResult<_>>()
+            .map(Self::new)
+    }
+
     /// The list as an object, which from then on holds its items.
     #[inline]
     pub fn share(&mut self, py: Python<'py>) -> Bound<'py, PyAny> {

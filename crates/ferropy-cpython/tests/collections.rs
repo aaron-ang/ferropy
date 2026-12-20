@@ -222,6 +222,19 @@ fn native_lists_share_items_once() {
 }
 
 #[test]
+fn native_lists_copy_a_constant_tuples_items() {
+    support::python(|py| {
+        let globals = objects(py);
+        let constant = eval(&globals, "(1000, 2.5)").unwrap();
+        let mut xs = list::Numbers::<Int>::copy(&constant).unwrap();
+        let first = xs.get_shared(py, &Int::from(0)).unwrap();
+        assert!(first.is(constant.get_item(0).unwrap()));
+        let list = xs.share(py);
+        assert!(list.get_item(1).unwrap().is(constant.get_item(1).unwrap()));
+    });
+}
+
+#[test]
 fn native_lists_step_through_changes() {
     support::python(|py| {
         let globals = objects(py);
