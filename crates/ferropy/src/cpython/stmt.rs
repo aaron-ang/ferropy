@@ -237,7 +237,7 @@ impl Emitter<'_, '_> {
                 );
                 let store = self.site(subscript.range, sites::STORE_SUBSCRIPT);
                 let (operand, result) = (operand.code, result.into_object());
-                let current = load.on(&quote!(o.get_item(&k)));
+                let current = load.on(&item.load());
                 let store = store.on(&item.store(&quote!(result)));
                 Ok(quote!({
                     let o = #object;

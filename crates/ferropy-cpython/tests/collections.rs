@@ -99,6 +99,8 @@ fn dicts_like_python() {
                 let expected = |code: &str| outcome(py, eval(&globals, &case(code)));
                 let d = eval(&globals, container).unwrap();
                 let k = eval(&globals, key).unwrap();
+                let result = dict::get_item(&d, &k);
+                assert_eq!(outcome(py, result), expected("D[K]"), "{}", case("D[K]"));
                 let get = dict::Get::load(d.clone()).unwrap();
                 let result = get.call(k.clone(), None);
                 assert_eq!(

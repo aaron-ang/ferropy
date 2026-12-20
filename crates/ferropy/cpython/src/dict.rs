@@ -1,10 +1,13 @@
 //! Operations on values that ty types as `dict`. An exact `dict` takes the
 //! C API's dict functions; any other object, such as a subclass that
-//! overrides a method, takes the operation's generic path.
+//! overrides a method or defines `__missing__`, takes the operation's
+//! generic path.
 
 use pyo3::{
-    Bound, PyAny, PyResult, intern,
-    types::{PyAnyMethods as _, PyDict, PyDictMethods as _},
+    Bound, PyAny, PyErr, PyResult, PyTypeInfo as _,
+    exceptions::PyKeyError,
+    ffi, intern,
+    types::{PyAnyMethods as _, PyDict, PyDictMethods as _, PyTuple},
 };
 
 /// `d.get`, loaded before its arguments are evaluated, as `CPython` loads
@@ -61,6 +64,23 @@ impl<'py> Get<'py> {
     }
 }
 
+/// `d[key]`.
+///
+/// # Errors
+///
+/// Returns the error that `CPython`'s subscript raises, such as
+/// `KeyError(key)` for a missing key.
+#[inline]
+pub fn get_item<'py>(
+    d: &Bound<'py, PyAny>,
+    key: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    match d.cast_exact::<PyDict>() {
+        Ok(dict) => dict.get_item(key)?.ok_or_else(|| key_error(key)),
+        Err(_) => d.get_item(key),
+    }
+}
+
 /// `d[key] = value`.
 ///
 /// # Errors
@@ -76,5 +96,21 @@ pub fn set_item<'py>(
     match d.cast_exact::<PyDict>() {
         Ok(dict) => dict.set_item(key, value),
         Err(_) => d.set_item(key, value),
+    }
+}
+
+// `_PyErr_SetKeyError`: `KeyError(key)`, even when `key` is a tuple, which
+// `PyErr_SetObject` would take as the arguments. `PyErr_SetObject` also
+// sets `__context__` from the handled exception.
+#[cold]
+fn key_error(key: &Bound<'_, PyAny>) -> PyErr {
+    let py = key.py();
+    match PyTuple::new(py, [key]) {
+        // SAFETY: the GIL is held and both arguments are live references.
+        Ok(args) => unsafe {
+            ffi::PyErr_SetObject(PyKeyError::type_object_raw(py).cast(), args.as_ptr());
+            PyErr::fetch(py)
+        },
+        Err(err) => err,
     }
 }
