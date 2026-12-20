@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use cargo_metadata::{Artifact, CrateType, Message};
+use cargo_metadata::{Artifact, CrateType, Message, camino::Utf8PathBuf};
 use etcetera::BaseStrategy;
 
 use super::Profile;
@@ -21,7 +21,7 @@ pub(super) fn build(
     Ok(artifacts(dir, target, profile, variables, None)?
         .into_iter()
         .rev()
-        .find_map(|artifact| artifact.executable.map(|path| path.into_std_path_buf())))
+        .find_map(|artifact| artifact.executable.map(Utf8PathBuf::into_std_path_buf)))
 }
 
 pub(super) struct SharedLibrary {
@@ -56,7 +56,7 @@ pub(super) fn shared_library(
         .filenames
         .into_iter()
         .find(|path| path.extension() == Some("lib") || path.as_str().ends_with(".dll.a"))
-        .map(|path| path.into_std_path_buf())
+        .map(Utf8PathBuf::into_std_path_buf)
         .or_else(|| {
             if !cfg!(windows) {
                 return None;

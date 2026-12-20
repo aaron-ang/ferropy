@@ -86,6 +86,9 @@ struct BuildArgs {
     /// Library builds always use strict mode.
     #[arg(long, conflicts_with_all = ["include", "backend"])]
     lib: bool,
+    /// Build an extension imported by the target `CPython` interpreter
+    #[arg(long, conflicts_with_all = ["lib", "include", "backend"])]
+    python: bool,
     #[command(flatten)]
     execution: Execution,
 }
@@ -120,6 +123,9 @@ struct CheckArgs {
     /// Write a Rust library crate in .ferropy/<name>.lib/ instead of a program
     #[arg(long, conflicts_with = "dump_types")]
     lib: bool,
+    /// Write the Cargo package for an importable `CPython` extension
+    #[arg(long, conflicts_with_all = ["lib", "dump_types"])]
+    python: bool,
 }
 
 #[derive(Args)]
@@ -136,9 +142,11 @@ struct RunArgs {
     args: Vec<OsString>,
 }
 
-fn target(lib: bool) -> Target {
+fn target(lib: bool, python: bool) -> Target {
     if lib {
         Target::RustLibrary
+    } else if python {
+        Target::PythonExtension
     } else {
         Target::Binary
     }
@@ -192,7 +200,7 @@ fn main() -> Result<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         }
         Mode::Check(args) => {
-            let program = Program::resolve(&args.input.path()?, target(args.lib))?;
+            let program = Program::resolve(&args.input.path()?, target(args.lib, args.python))?;
             let options = args.input.options(false);
             if args.dump_types {
                 dump_types(
@@ -208,6 +216,18 @@ fn main() -> Result<ExitCode> {
             let options = args.input.options(args.debug);
             build::build(&program, None, &options).map(|package| {
                 println!("{}", package.display());
+                None
+            })
+        }
+        Mode::Build(args) if args.python => {
+            let program = Program::resolve(&args.input.path()?, Target::PythonExtension)?;
+            build::build(
+                &program,
+                args.output.as_deref(),
+                &args.input.options(args.debug),
+            )
+            .map(|extension| {
+                println!("{}", extension.display());
                 None
             })
         }

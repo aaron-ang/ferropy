@@ -4,7 +4,12 @@ use anyhow::{Context, Result};
 
 use super::{crate_name, package_name};
 
-pub(super) fn manifest(dir: &Path, name: &str, dependencies: &toml::Table) -> Result<String> {
+pub(super) fn manifest(
+    dir: &Path,
+    name: &str,
+    dependencies: &toml::Table,
+    build_dependencies: Option<&toml::Table>,
+) -> Result<String> {
     let package = package_name(dir, name)?;
     let library = crate_name(name);
     let mut manifest = toml::toml! {
@@ -33,5 +38,11 @@ pub(super) fn manifest(dir: &Path, name: &str, dependencies: &toml::Table) -> Re
         "dependencies".to_owned(),
         toml::Value::Table(dependencies.clone()),
     );
+    if let Some(dependencies) = build_dependencies {
+        manifest.insert(
+            "build-dependencies".to_owned(),
+            toml::Value::Table(dependencies.clone()),
+        );
+    }
     toml::to_string(&manifest).context("cannot serialize the shared-library manifest")
 }
