@@ -1,0 +1,510 @@
+mod extensions;
+use std::{
+    cell::OnceCell,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    ffi::OsStr,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, anyhow};
+use ruff_db::{
+    files::File,
+    system::{SystemPath, SystemPathBuf},
+};
+use ruff_python_ast::{PythonVersion, Stmt};
+use ruff_python_stdlib::sys;
+use ruff_text_size::{Ranged, TextRange};
+use ty_module_resolver::{
+    Db, FallibleStrategy, ImportingFile, ModuleName, ResolverEnvironment, SearchPath,
+    SearchPathSettings,
+};
+
+use super::{EMBEDDED, StandardLibrary, Target, archive, archived, disk, resolve, source, top};
+use super::{archive::Archive, native::Extension, record::Index};
+use crate::diagnostics::Report;
+use crate::program::{self, Reach};
+use crate::python_version::Environment;
+use crate::syntax;
+
+/// Find the installed modules that the program in the directory `root`,
+/// given as each of its modules with its statements, imports when it runs
+/// on Python `python`, with the modules `include` names, and report each
+/// import the archive cannot serve that runs as the program starts, such as
+/// one of a standard library package in `missing`. `target` describes the
+/// interpreter that runs the program, which only an extension module needs.
+/// `stdlib` describes its standard library, which only an include of a
+/// standard library module needs. Return the files the archive needs, with
+/// their archive names; a name ending in a slash is a directory.
+///
+/// # Errors
+///
+/// Returns an error if the program's Python environment or an installed
+/// file cannot be read, or the errors of `target` or `stdlib`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is an independent input of the walk"
+)]
+pub(crate) fn installed(
+    db: &dyn Db,
+    root: &SystemPath,
+    program: &[(File, &[Stmt])],
+    python: PythonVersion,
+    missing: &[&str],
+    include: &[ModuleName],
+    target: &dyn Fn() -> Result<Target>,
+    stdlib: &dyn Fn() -> Result<StandardLibrary>,
+    report: &mut Report,
+) -> Result<Vec<(PathBuf, String)>> {
+    let tops: BTreeSet<String> = program
+        .iter()
+        .filter_map(|(file, _)| {
+            let relative = file.path(db).as_system_path()?.strip_prefix(root).ok()?;
+            let top = relative.components().next()?.as_str();
+            Some(top.trim_end_matches(".py").to_owned())
+        })
+        .collect();
+    let outside =
+        |top: &str| !tops.contains(top) && !sys::is_known_standard_library(python.minor, top);
+    let entry = program[0]
+        .0
+        .path(db)
+        .as_system_path()
+        .context("the entry file is not on disk")?;
+    // Without an environment, only the program and the standard library
+    // serve imports.
+    let environment = Environment::discover(entry)?;
+    let sites: Vec<SystemPathBuf> = match &environment {
+        Some(environment) => environment.site_packages()?.into_iter().collect(),
+        None => Vec::new(),
+    };
+    // Ruff knows top-level names across platforms. For explicit includes,
+    // ask ty to resolve the full name against this build's Python sources.
+    let library = include
+        .iter()
+        .any(|name| {
+            let top = name.first_component();
+            sys::is_known_standard_library(python.minor, top) && !missing.contains(&top)
+        })
+        .then(stdlib)
+        .transpose()?;
+    let search_paths = SearchPathSettings {
+        real_stdlib_path: library.as_ref().map(|library| library.root.clone()),
+        src_roots: vec![root.to_path_buf()],
+        site_packages_paths: sites.clone(),
+        ..SearchPathSettings::empty()
+    }
+    .to_search_paths(db.system(), db.vendored(), &FallibleStrategy)
+    .with_context(|| match &environment {
+        Some(environment) => format!("cannot read {}", environment.origin()),
+        None => format!("cannot read {root}"),
+    })?;
+    let mut archives = Vec::new();
+    for site in &sites {
+        archives.extend(archive::listed(site.as_std_path())?);
+    }
+    let mut search = Search {
+        db,
+        root,
+        resolver: ResolverEnvironment::new(db, python, search_paths),
+        minor: python.minor,
+        missing,
+        target,
+        described: OnceCell::new(),
+        stdlib_extensions: library.map_or_default(|library| library.extensions),
+        program: program.iter().map(|(file, _)| *file).collect(),
+        archives,
+        origins: Vec::new(),
+        queue: VecDeque::new(),
+        seen: HashMap::new(),
+        reached: Vec::new(),
+        extensions: Vec::new(),
+        imported: 0,
+        namespaces: BTreeSet::new(),
+        rejected: Vec::new(),
+        unknown: Vec::new(),
+    };
+    search.run(program, include)?;
+    let first = search.reached.iter().map(|(_, _, origin)| *origin).min();
+    if let Some(origin) = first
+        && let Some(environment) = &environment
+        && let Some(release) = environment.release()
+        && release.version != python
+    {
+        search.rejected.push((
+            origin,
+            format!(
+                "{} from {}, which has Python {}, in a program that targets Python {python}",
+                search.origins[origin].what(),
+                environment.origin(),
+                release.version
+            ),
+        ));
+    }
+    let roots = sites
+        .iter()
+        .filter_map(|site| dunce::canonicalize(site).ok())
+        .collect::<Vec<_>>();
+    let mut files = if search.reached.is_empty() {
+        BTreeMap::new()
+    } else {
+        let index = Index::read(&roots)?;
+        search.native(&index, program[0].0)?;
+        search.files(&index)?
+    };
+    // The program's own modules and the standard library win over installed
+    // files of the same top-level name, so extension modules load without
+    // those.
+    files.retain(|name, _| {
+        name.starts_with("ferropy-licenses/") || name != "__main__.py" && outside(top(name))
+    });
+    search.check(&files)?;
+    if search.report(report) || files.is_empty() && search.namespaces.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(archived(files, &search.namespaces, outside))
+}
+
+struct Search<'db> {
+    db: &'db dyn Db,
+    root: &'db SystemPath,
+    resolver: ResolverEnvironment<'db>,
+    minor: u8,
+    missing: &'db [&'db str],
+    target: &'db dyn Fn() -> Result<Target>,
+    described: OnceCell<Target>,
+    stdlib_extensions: HashSet<String>,
+    program: HashSet<File>,
+    archives: Vec<Archive>,
+    origins: Vec<Origin>,
+    queue: VecDeque<Import>,
+    // Each module queued so far, and whether only imports that run in
+    // functions lead to it.
+    seen: HashMap<ModuleName, bool>,
+    reached: Vec<(SystemPathBuf, String, usize)>,
+    extensions: Vec<(SystemPathBuf, String, SystemPathBuf, usize, bool)>,
+    // How many of `extensions` the program's imports reach, before the
+    // walk of native distributions.
+    imported: usize,
+    namespaces: BTreeSet<String>,
+    rejected: Vec<(usize, String)>,
+    unknown: Vec<usize>,
+}
+
+// What leads to a module: an import in the program, at `site`, or an
+// `--include`, without one.
+struct Origin {
+    site: Option<(File, TextRange)>,
+    name: String,
+}
+
+impl Origin {
+    fn what(&self) -> String {
+        match self.site {
+            Some(_) => format!("importing `{}`", self.name),
+            None => format!("`--include {}`", self.name),
+        }
+    }
+}
+
+struct Import {
+    name: ModuleName,
+    file: File,
+    origin: usize,
+    installed: bool,
+    // Whether only imports in functions of installed modules lead to it.
+    deferred: bool,
+}
+
+impl Search<'_> {
+    // Follow the imports of the program's modules and the modules `include`
+    // names, which resolve as imports in the entry file do.
+    fn run(&mut self, program: &[(File, &[Stmt])], include: &[ModuleName]) -> Result<()> {
+        for &(file, body) in program {
+            for stmt in program::import_statements(body, Reach::Runtime) {
+                for (name, range) in self.candidates(file, stmt) {
+                    if self.queues(&name, false) {
+                        self.origins.push(Origin {
+                            site: Some((file, range)),
+                            name: name.to_string(),
+                        });
+                        self.queue.push_back(Import {
+                            name,
+                            file,
+                            origin: self.origins.len() - 1,
+                            installed: false,
+                            deferred: false,
+                        });
+                    }
+                }
+            }
+        }
+        for name in include {
+            self.origins.push(Origin {
+                site: None,
+                name: name.to_string(),
+            });
+            let origin = self.origins.len() - 1;
+            // The named module is found again even when an import reached
+            // it, which may be one the program guards, so that the include
+            // must name a module itself.
+            for ancestor in name.ancestors() {
+                if self.queues(&ancestor, false) || ancestor == *name {
+                    self.queue.push_back(Import {
+                        name: ancestor,
+                        file: program[0].0,
+                        origin,
+                        installed: false,
+                        deferred: false,
+                    });
+                }
+            }
+        }
+        while let Some(import) = self.queue.pop_front() {
+            self.visit(&import)?;
+        }
+        Ok(())
+    }
+
+    // Record an import of `name`, and tell whether to find the module: the
+    // first time, or again when an import outside functions reaches a
+    // module that only imports in functions reached before.
+    fn queues(&mut self, name: &ModuleName, deferred: bool) -> bool {
+        if self
+            .seen
+            .get(name)
+            .is_some_and(|&only_deferred| deferred || !only_deferred)
+        {
+            return false;
+        }
+        self.seen.insert(name.clone(), deferred);
+        true
+    }
+
+    fn report(&mut self, report: &mut Report) -> bool {
+        let mut reported = HashSet::new();
+        self.rejected.sort_by_key(|(origin, _)| *origin);
+        for (origin, construct) in &self.rejected {
+            if reported.insert(*origin) {
+                let message = syntax::Unsupported::new(construct.clone(), false).message();
+                match self.origins[*origin].site {
+                    Some((file, range)) => {
+                        report.add(file, range, "unsupported-syntax", message);
+                    }
+                    None => report.error("unsupported-syntax", message),
+                }
+            }
+        }
+        for &origin in &self.unknown {
+            if reported.insert(origin) {
+                let construct = format!(
+                    "{} without such a module in the program, its Python environment or the \
+                     standard library",
+                    self.origins[origin].what()
+                );
+                report.error(
+                    "unresolved-import",
+                    syntax::Unsupported::new(construct, false).message(),
+                );
+            }
+        }
+        !(self.rejected.is_empty() && self.unknown.is_empty())
+    }
+
+    fn candidates(&self, file: File, stmt: &Stmt) -> Vec<(ModuleName, TextRange)> {
+        let mut found = Vec::new();
+        let mut add = |name: ModuleName, range| {
+            found.extend(name.ancestors().map(|ancestor| (ancestor, range)));
+        };
+        match stmt {
+            Stmt::Import(import) => {
+                for alias in &import.names {
+                    if let Some(name) = ModuleName::new(alias.name.as_str()) {
+                        add(name, alias.range());
+                    }
+                }
+            }
+            Stmt::ImportFrom(import) => {
+                let importing = ImportingFile::File(file, self.resolver);
+                let Ok(base) = ModuleName::from_import_statement(self.db, importing, import) else {
+                    return found;
+                };
+                for alias in &import.names {
+                    if let Some(name) = ModuleName::new(alias.name.as_str()) {
+                        add(base.join(&name), alias.range());
+                    }
+                }
+                add(base, import.range());
+            }
+            _ => {}
+        }
+        found
+    }
+
+    // A standard library module needs no files from the environment.
+    // Only an explicit include has to exist. An installed distribution
+    // may guard an import of a module for a different platform.
+    fn standard_library(&mut self, import: &Import, path: Option<&SearchPath>) -> bool {
+        // The frozen `os` module registers the platform's path module as
+        // `os.path` in sys.modules. It has no file or extension of that name.
+        if path.is_some_and(SearchPath::is_standard_library) || import.name.as_str() == "os.path" {
+            return true;
+        }
+        if !sys::is_known_standard_library(self.minor, import.name.first_component()) {
+            return false;
+        }
+        if !import.installed
+            && self.origins[import.origin].site.is_none()
+            && !self.stdlib_extensions.contains(import.name.as_str())
+        {
+            self.unknown.push(import.origin);
+        }
+        true
+    }
+
+    fn visit(&mut self, import: &Import) -> Result<()> {
+        let &Import {
+            ref name,
+            file,
+            origin,
+            installed,
+            deferred,
+        } = import;
+        let db = self.db;
+        let what = self.origins[origin].what();
+        let top = name.first_component();
+        // The program's own imports of missing packages are reported where
+        // the program is loaded.
+        let included = self.origins[origin].site.is_none();
+        if installed && self.missing.contains(&top) {
+            if deferred {
+                return Ok(());
+            }
+            self.rejected
+                .push((origin, format!("{what}, which imports `{top}`, {EMBEDDED}")));
+            return Ok(());
+        }
+        if included && self.missing.contains(&top) {
+            self.rejected.push((origin, format!("{what} {EMBEDDED}")));
+            return Ok(());
+        }
+        let module = resolve(self.db, self.resolver, self.root, file, name);
+        let search_path = module.and_then(|module| module.search_path(db));
+        if let Some(module) = module
+            && search_path.is_some_and(SearchPath::is_first_party)
+        {
+            if installed
+                && module
+                    .file(db)
+                    .is_some_and(|file| !self.program.contains(&file))
+            {
+                self.rejected.push((
+                    origin,
+                    format!(
+                        "{what}, which imports `{top}` from the program's directory, {EMBEDDED}"
+                    ),
+                ));
+            }
+            return Ok(());
+        }
+        if self.standard_library(import, search_path) {
+            return Ok(());
+        }
+        let Some(module) = module else {
+            match self.absent(file, name)? {
+                Some(absent) => self.provide(absent, origin, &what, deferred),
+                None if included && !installed => self.unknown.push(origin),
+                None => {}
+            }
+            return Ok(());
+        };
+        let (Some(source), Some(search_path)) = (module.file(db), search_path) else {
+            return self.namespace(file, name, origin, &what, deferred);
+        };
+        let path = source
+            .path(db)
+            .as_system_path()
+            .context("an installed module is not on disk")?;
+        let root = search_path
+            .as_system_path()
+            .context("an installed module is not on disk")?;
+        if let Some(compiled) = self.beside(file, name, path, root)? {
+            self.provide(compiled, origin, &what, deferred);
+            return Ok(());
+        }
+        self.reached
+            .push((path.to_path_buf(), archive_name(path, root)?, origin));
+        let bytes =
+            disk::read(path.as_std_path())?.with_context(|| format!("cannot read {path}"))?;
+        match source::parse(&bytes) {
+            Ok(parsed) => {
+                let body = parsed.as_ref().map_or(&[][..], |parsed| parsed.suite());
+                for (stmt, in_function) in program::runtime_imports(body) {
+                    let deferred = deferred || in_function;
+                    for (imported, _) in self.candidates(source, stmt) {
+                        if self.queues(&imported, deferred) {
+                            self.queue.push_back(Import {
+                                name: imported,
+                                file: source,
+                                origin,
+                                installed: true,
+                                deferred,
+                            });
+                        }
+                    }
+                }
+            }
+            Err(encoding) => self.rejected.push((
+                origin,
+                format!(
+                    "{what}, which runs `{name}` from source that declares the `{encoding}` \
+                     encoding, {EMBEDDED}"
+                ),
+            )),
+        }
+        Ok(())
+    }
+}
+
+// What provides a module that ty finds no source for.
+enum Absent {
+    // An extension module the interpreter loads, with its archive name and
+    // the search path that holds it.
+    Extension(SystemPathBuf, String, SystemPathBuf),
+    // What the interpreter cannot run, as a rejection names it.
+    Needs(String),
+}
+
+// Report whether the file `name` may be a compiled extension module
+// `stem`, whatever release or platform it is for.
+fn compiled(name: &str, stem: &str) -> bool {
+    let extension = Path::new(name).extension().and_then(OsStr::to_str);
+    matches!(extension, Some("so" | "pyd")) && name.split('.').next() == Some(stem)
+}
+
+impl Absent {
+    fn from(extension: Extension, root: &SystemPath) -> Result<Self> {
+        Ok(match extension {
+            Extension::Loads(path) => {
+                let path = SystemPathBuf::from_path_buf(path)
+                    .map_err(|path| anyhow!("{} is not valid UTF-8", path.display()))?;
+                let name = archive_name(&path, root)?;
+                Self::Extension(path, name, root.to_path_buf())
+            }
+            Extension::Refused(reason) => Self::Needs(reason),
+        })
+    }
+}
+
+fn archive_name(path: &SystemPath, root: &SystemPath) -> Result<String> {
+    Ok(path
+        .strip_prefix(root)
+        .context("an installed module lies outside its search path")?
+        .as_str()
+        .replace('\\', "/"))
+}
+
+fn module_name(name: &str) -> Option<ModuleName> {
+    let module = name.strip_suffix(".py")?;
+    let module = module.strip_suffix("/__init__").unwrap_or(module);
+    ModuleName::new(&module.replace('/', "."))
+}
