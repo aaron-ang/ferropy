@@ -41,7 +41,7 @@ fn compact_ints_read_as_the_c_api_reads_them() {
             let exact = value.is_exact_instance_of::<PyInt>();
             let one_digit = exact && value.abs().unwrap().lt(1_i64 << 30).unwrap();
             let expected = one_digit.then(|| value.extract::<i64>().unwrap());
-            assert_eq!(Int::Obj(value.clone()).fast(), expected, "{value}");
+            assert_eq!(Int::from(value.clone()).fast(), expected, "{value}");
         }
     });
 }

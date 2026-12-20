@@ -14,6 +14,7 @@ use pyo3::{
 };
 
 use ferropy_cpython::{Float, Int};
+use ferropy_runtime::PyInt;
 
 // The value's type and repr, or the exception's type and message.
 fn outcome(result: PyResult<Bound<'_, PyAny>>) -> String {
@@ -100,6 +101,13 @@ fn int_compare<'py>() -> Vec<(
     ]
 }
 
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn integer_storage_is_two_words() {
+    assert_eq!(size_of::<Int<'_>>(), 16);
+    assert_eq!(size_of::<PyInt>(), 16);
+}
+
 const INTS: &[i64] = &[
     0,
     1,
@@ -125,6 +133,28 @@ const INTS: &[i64] = &[
     i64::MIN + 1,
 ];
 
+#[test]
+fn runtime_division_matches_cpython() {
+    support::python(|py| {
+        for &x in INTS {
+            let numerator = Int::from(x).into_object(py);
+            for &y in INTS {
+                let actual = PyInt::from(x).true_div(y.into());
+                let expected = numerator.div(y);
+                if y == 0 {
+                    assert_eq!(
+                        actual.unwrap_err().to_string(),
+                        expected.unwrap_err().to_string()
+                    );
+                } else {
+                    let expected: f64 = expected.unwrap().extract().unwrap();
+                    assert_eq!(actual.unwrap().to_bits(), expected.to_bits(), "{x} / {y}");
+                }
+            }
+        }
+    });
+}
+
 // Operations whose generic results would take too long to compute.
 fn too_big(name: &str, y: i64) -> bool {
     match name {
@@ -138,22 +168,22 @@ fn int_cases(py: Python<'_>) -> Vec<(String, Int<'_>, Int<'_>)> {
     let mut cases = Vec::new();
     for &x in INTS {
         for &y in INTS {
-            let object = |v: i64| Int::Small(v).into_object(py);
-            cases.push((format!("{x}, {y}"), Int::Small(x), Int::Small(y)));
+            let object = |v: i64| Int::from(v).into_object(py);
+            cases.push((format!("{x}, {y}"), Int::from(x), Int::from(y)));
             cases.push((
                 format!("object {x}, {y}"),
-                Int::Obj(object(x)),
-                Int::Small(y),
+                Int::from(object(x)),
+                Int::from(y),
             ));
             cases.push((
                 format!("{x}, object {y}"),
-                Int::Small(x),
-                Int::Obj(object(y)),
+                Int::from(x),
+                Int::from(object(y)),
             ));
             cases.push((
                 format!("object {x}, object {y}"),
-                Int::Obj(object(x)),
-                Int::Obj(object(y)),
+                Int::from(object(x)),
+                Int::from(object(y)),
             ));
         }
     }
@@ -232,7 +262,7 @@ fn generic_int_operations_match_cpython() {
         for x in &values {
             for y in &values {
                 let label = format!("{x:?}, {y:?}");
-                let (ix, iy) = (Int::Obj(x.clone()), Int::Obj(y.clone()));
+                let (ix, iy) = (Int::from(x.clone()), Int::from(y.clone()));
                 for (name, op) in int_binary() {
                     if too_big(name, iy.to_object(py).extract::<i64>().unwrap_or(i64::MAX)) {
                         continue;
@@ -261,10 +291,12 @@ fn generic_int_operations_match_cpython() {
 #[test]
 fn unchanged_ints_keep_their_identity() {
     support::python(|py| {
-        let big = Int::Small(1 << 40).into_object(py);
-        let int = Int::Obj(big.clone());
-        assert!(int.to_object(py).is(&big));
-        assert!(int.into_object(py).is(&big));
+        for value in [1000, 1 << 40] {
+            let object = Int::from(value).into_object(py);
+            let int = Int::from(object.clone());
+            assert!(int.to_object(py).is(&object));
+            assert!(int.into_object(py).is(&object));
+        }
     });
 }
 
@@ -361,7 +393,7 @@ fn float_operations_match_cpython() {
                 .iter()
                 .map(|&f| Float::Obj(Float::F(f).into_object(py))),
         );
-        values.extend([0, 3, -7, 1 << 60].map(|i: i64| Float::Obj(Int::Small(i).into_object(py))));
+        values.extend([0, 3, -7, 1 << 60].map(|i: i64| Float::Obj(Int::from(i).into_object(py))));
         for x in &values {
             for y in &values {
                 let (bx, by) = (x.to_object(py), y.to_object(py));
@@ -400,14 +432,14 @@ fn mixed_operations_match_cpython() {
     support::python(|py| {
         let operator = py.import("operator").unwrap();
         let mut floats: Vec<Float<'_>> = [0.0, -2.5, 3.0, f64::NAN].map(Float::F).to_vec();
-        floats.extend([0, 3, -7, 1 << 60].map(|i: i64| Float::Obj(Int::Small(i).into_object(py))));
-        let big = Int::Small(1 << 62).into_object(py).mul(4).unwrap();
+        floats.extend([0, 3, -7, 1 << 60].map(|i: i64| Float::Obj(Int::from(i).into_object(py))));
+        let big = Int::from(1 << 62).into_object(py).mul(4).unwrap();
         let ints = [
-            Int::Small(0),
-            Int::Small(3),
-            Int::Small(-7),
-            Int::Small((1 << 53) + 1),
-            Int::Obj(big),
+            Int::from(0),
+            Int::from(3),
+            Int::from(-7),
+            Int::from((1 << 53) + 1),
+            Int::from(big),
         ];
         for x in &ints {
             for y in &floats {
