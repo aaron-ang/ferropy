@@ -2,6 +2,8 @@
 
 use std::{fs, path::Path, process::Command};
 
+use indoc::indoc;
+
 use super::{differential, native};
 use crate::support::{self, RELEASES, SNAPSHOT_RELEASE};
 
@@ -28,6 +30,10 @@ fn emit_library(dir: &Path, python: &str) -> String {
 }
 
 fn call_library(dir: &Path, rust: &str) -> String {
+    call_library_from(dir, rust, &support::fixture("library/caller.rs"))
+}
+
+fn call_library_from(dir: &Path, rust: &str, caller: &Path) -> String {
     let library = dir.join("lib.rs");
     let rlib = dir.join("liblibt.rlib");
     fs::write(&library, rust).unwrap();
@@ -39,13 +45,12 @@ fn call_library(dir: &Path, rust: &str) -> String {
             .arg("-o")
             .arg(&rlib),
     );
-    let caller = support::fixture("library/caller.rs");
     let program = dir.join(support::exe("caller"));
     support::stdout(
         Command::new("rustc")
             .args(native::runtime_args())
             .arg(format!("--extern=libt={}", rlib.display()))
-            .arg(&caller)
+            .arg(caller)
             .arg("-o")
             .arg(&program),
     );
@@ -94,6 +99,53 @@ fn library_rejections() {
     named.py:1:5: info[fallback] `self` needs the interpreter: it has an error
     ");
     assert!(!dir.join(".ferropy").exists());
+
+    let error = check(
+        "private.py",
+        indoc! {"
+            from ferropy import export
+            @export
+            def _() -> int:
+                return 1
+        "},
+        "private.py",
+    );
+    insta::assert_snapshot!(error, @"
+    private.py:3:5: error[unsupported-syntax] a library function named `_` is not supported
+    private.py:3:5: info[fallback] `_` needs the interpreter: it has an error
+    ");
+    let error = check(
+        "decorated.py",
+        indoc! {"
+            from ferropy import export
+            @export
+            @export
+            def value() -> int:
+                return 1
+        "},
+        "decorated.py",
+    );
+    insta::assert_snapshot!(error, @"
+    decorated.py:4:5: error[unsupported-syntax] decorator is not supported yet
+    decorated.py:4:5: info[fallback] `value` needs the interpreter: it has an error
+    ");
+
+    let error = check(
+        "mutation.py",
+        indoc! {"
+            import ferropy
+            ferropy.export = ferropy.export
+            @ferropy.export
+            def value() -> int:
+                return 1
+        "},
+        "mutation.py",
+    );
+    insta::assert_snapshot!(error, @"
+    mutation.py:2:1: error[unsupported-syntax] assigning to another module's attribute is not supported
+    mutation.py:2:1: info[fallback] the top level of `mutation` needs the interpreter: it has an error
+    mutation.py:4:5: info[fallback] `value` needs the interpreter: it reads `ferropy`, which code in the interpreter binds
+    ");
 
     // Python cannot import a module whose file name is not an identifier.
     let error = check("my-lib.py", "print(1)\n", "my-lib.py");
@@ -145,4 +197,80 @@ fn build_library_command() {
             .unwrap()
             .contains("cannot be used with")
     );
+}
+
+#[test]
+fn explicit_exports() {
+    let dir = support::test_dir();
+    support::Program::fixture("library_exports", "libt.py").write(&dir);
+    let caller = support::fixture("library_exports/caller.rs");
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("python");
+    let mut snapshot = None;
+    for version in RELEASES {
+        support::stdout(differential::ferropy(&dir, "check").args([
+            "--lib",
+            "--python-version",
+            version,
+            "libt.py",
+        ]));
+        let rust = fs::read_to_string(dir.join(".ferropy/libt.lib/src/lib.rs")).unwrap();
+        let output = call_library_from(&dir, &rust, &caller);
+        let expected = support::stdout(
+            support::cpython(version)
+                .current_dir(&dir)
+                .env("PYTHONPATH", &package)
+                .args([
+                    "-c",
+                    "from libt import greet, _chosen, _aliased; print(greet('Ada')); print(_chosen()); print(_aliased())",
+                ]),
+        );
+        assert_eq!(output, expected, "{version}");
+        let hidden = dir.join("hidden.rs");
+        fs::write(&hidden, "fn main() { libt::prefix(); }\n").unwrap();
+        let output = Command::new("rustc")
+            .args(native::runtime_args())
+            .arg(format!(
+                "--extern=libt={}",
+                dir.join("liblibt.rlib").display()
+            ))
+            .arg(&hidden)
+            .arg("-o")
+            .arg(dir.join(support::exe("hidden")))
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "internal helper was exported");
+        if version == SNAPSHOT_RELEASE {
+            snapshot = Some(rust);
+        }
+    }
+    insta::assert_snapshot!(snapshot.unwrap());
+}
+
+support::per_release!(identity_decorator);
+
+fn identity_decorator(python: &str) {
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("python");
+    let source = indoc! {"
+        import inspect
+        import ferropy
+        from ferropy import export as mark
+
+        def original(value: int, /, step: int = 1, *, scale: float = 2.0) -> float:
+            return (value + step) * scale
+
+        before = inspect.signature(original)
+        annotations = original.__annotations__
+        assert ferropy.export(original) is original
+        assert mark(original) is original
+        assert inspect.signature(original) == before
+        assert original.__annotations__ is annotations
+        assert original(4, scale=3.0) == 15.0
+        print('ok')
+    "};
+    let output = support::stdout(
+        support::cpython(python)
+            .env("PYTHONPATH", package)
+            .args(["-c", source]),
+    );
+    assert_eq!(output, "ok\n");
 }

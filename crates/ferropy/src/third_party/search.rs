@@ -3,6 +3,7 @@ use std::{
     cell::OnceCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     ffi::OsStr,
+    iter,
     path::{Path, PathBuf},
 };
 
@@ -33,8 +34,9 @@ use crate::syntax;
 /// one of a standard library package in `missing`. `target` describes the
 /// interpreter that runs the program, which only an extension module needs.
 /// `stdlib` describes its standard library, which only an include of a
-/// standard library module needs. Return the files the archive needs, with
-/// their archive names; a name ending in a slash is a directory.
+/// standard library module needs. `embedded_roots` supplies compiler-owned
+/// Python modules after the program's directory. Return the files the archive
+/// needs, with their archive names; a name ending in a slash is a directory.
 ///
 /// # Errors
 ///
@@ -47,6 +49,7 @@ use crate::syntax;
 pub(crate) fn installed(
     db: &dyn Db,
     root: &SystemPath,
+    embedded_roots: &[SystemPathBuf],
     program: &[(File, &[Stmt])],
     python: PythonVersion,
     missing: &[&str],
@@ -55,14 +58,7 @@ pub(crate) fn installed(
     stdlib: &dyn Fn() -> Result<StandardLibrary>,
     report: &mut Report,
 ) -> Result<Vec<(PathBuf, String)>> {
-    let tops: BTreeSet<String> = program
-        .iter()
-        .filter_map(|(file, _)| {
-            let relative = file.path(db).as_system_path()?.strip_prefix(root).ok()?;
-            let top = relative.components().next()?.as_str();
-            Some(top.trim_end_matches(".py").to_owned())
-        })
-        .collect();
+    let tops = own_packages(db, root, program);
     let outside =
         |top: &str| !tops.contains(top) && !sys::is_known_standard_library(python.minor, top);
     let entry = program[0]
@@ -89,7 +85,9 @@ pub(crate) fn installed(
         .transpose()?;
     let search_paths = SearchPathSettings {
         real_stdlib_path: library.as_ref().map(|library| library.root.clone()),
-        src_roots: vec![root.to_path_buf()],
+        src_roots: iter::once(root.to_path_buf())
+            .chain(embedded_roots.iter().cloned())
+            .collect(),
         site_packages_paths: sites.clone(),
         ..SearchPathSettings::empty()
     }
@@ -162,6 +160,17 @@ pub(crate) fn installed(
         return Ok(Vec::new());
     }
     Ok(archived(files, &search.namespaces, outside))
+}
+
+fn own_packages(db: &dyn Db, root: &SystemPath, program: &[(File, &[Stmt])]) -> BTreeSet<String> {
+    program
+        .iter()
+        .filter_map(|(file, _)| {
+            let relative = file.path(db).as_system_path()?.strip_prefix(root).ok()?;
+            let top = relative.components().next()?.as_str();
+            Some(top.trim_end_matches(".py").to_owned())
+        })
+        .collect()
 }
 
 struct Search<'db> {

@@ -1,0 +1,228 @@
+use indoc::{formatdoc, indoc};
+use ruff_db::system::SystemPath;
+use ruff_python_ast::Stmt;
+
+use super::selected;
+use crate::analysis::{self, Purpose};
+use crate::program::Program;
+use crate::testing;
+
+fn with_program<T>(source: &str, other: &[(&str, &str)], inspect: impl FnOnce(&Program) -> T) -> T {
+    let dir = tempfile::tempdir().unwrap();
+    testing::write(dir.path(), other);
+    testing::write(dir.path(), &[("input.py", source)]);
+    let path = dir.path().join("input.py");
+    let path = SystemPath::from_std_path(&path).unwrap();
+    let (db, file) = analysis::open(path, None, Purpose::Emit).unwrap();
+    let program = Program::load(&db, file, path, "__main__", None);
+    inspect(&program)
+}
+
+fn names(source: &str, other: &[(&str, &str)]) -> Vec<String> {
+    with_program(source, other, |program| {
+        program.modules[0]
+            .parsed
+            .suite()
+            .iter()
+            .filter_map(|stmt| {
+                let Stmt::FunctionDef(def) = stmt else {
+                    return None;
+                };
+                selected(program, def).then(|| def.name.to_string())
+            })
+            .collect()
+    })
+}
+
+#[test]
+fn aliases_select_only_explicit_functions() {
+    for import in [
+        "import ferropy",
+        "import ferropy as f",
+        "from ferropy import export",
+        "from ferropy import export as e",
+    ] {
+        let decorator = match import {
+            "import ferropy" => "ferropy.export",
+            "import ferropy as f" => "f.export",
+            "from ferropy import export" => "export",
+            _ => "e",
+        };
+        let source = formatdoc! {"
+            {import}
+            def helper() -> int:
+                return 1
+            @{decorator}
+            def _chosen() -> int:
+                return helper()
+        "};
+        assert_eq!(names(&source, &[]), ["_chosen"]);
+    }
+}
+
+#[test]
+fn undecorated_and_shadowed_names_keep_legacy_exports() {
+    assert_eq!(
+        names(
+            indoc! {"
+                def visible() -> int:
+                    return 1
+                def _private() -> int:
+                    return 2
+            "},
+            &[]
+        ),
+        ["visible"]
+    );
+    assert_eq!(
+        names(
+            indoc! {"
+                def export(x):
+                    return x
+                @export
+                def _private() -> int:
+                    return 1
+                def visible() -> int:
+                    return 2
+            "},
+            &[]
+        ),
+        ["export", "visible"]
+    );
+}
+
+#[test]
+fn local_package_does_not_impersonate_the_marker() {
+    let source = indoc! {"
+        import ferropy
+        @ferropy.export
+        def _private() -> int:
+            return 1
+        def visible() -> int:
+            return 2
+    "};
+    assert_eq!(
+        names(
+            source,
+            &[(
+                "ferropy.py",
+                indoc! {"
+                    def export(x):
+                        return x
+                "}
+            )]
+        ),
+        ["visible"]
+    );
+}
+
+#[test]
+fn reexports_resolve_to_the_original_marker() {
+    assert_eq!(
+        names(
+            indoc! {"
+                from markers import mark
+                @mark
+                def _chosen() -> int:
+                    return 1
+                def hidden() -> int:
+                    return 2
+            "},
+            &[("markers.py", "from ferropy import export as mark\n")],
+        ),
+        ["_chosen"]
+    );
+}
+
+#[test]
+fn local_package_and_reexports_do_not_impersonate_the_marker() {
+    assert_eq!(
+        names(
+            indoc! {"
+                from markers import mark
+                @mark
+                def _private() -> int:
+                    return 1
+                def visible() -> int:
+                    return 2
+            "},
+            &[
+                ("markers.py", "from ferropy import export as mark\n"),
+                (
+                    "ferropy/__init__.py",
+                    indoc! {"
+                        def export(x):
+                            return x
+                    "}
+                ),
+            ],
+        ),
+        ["visible"]
+    );
+}
+
+#[test]
+fn reexported_module_alias_resolves_to_the_original_marker() {
+    assert_eq!(
+        names(
+            indoc! {"
+                from markers import api
+                @api.export
+                def _chosen() -> int:
+                    return 1
+                def hidden() -> int:
+                    return 2
+            "},
+            &[("markers.py", "import ferropy as api\n")],
+        ),
+        ["_chosen"]
+    );
+}
+
+#[test]
+fn reassigned_import_alias_does_not_select_exports() {
+    assert_eq!(
+        names(
+            indoc! {"
+                from ferropy import export as mark
+                def identity(function):
+                    return function
+                mark = identity
+                @mark
+                def _private() -> int:
+                    return 1
+                def visible() -> int:
+                    return 2
+            "},
+            &[],
+        ),
+        ["identity", "visible"]
+    );
+}
+
+#[test]
+fn decorator_preserves_the_annotated_signature() {
+    with_program(
+        indoc! {"
+            from typing import assert_type
+            from ferropy import export
+
+            @export
+            def greet(name: str) -> str:
+                return name
+
+            assert_type(greet('Ada'), str)
+            greet(1)
+        "},
+        &[],
+        |program| {
+            let model = &program.modules[0].model;
+            let diagnostics = model.db().check_file(model.file());
+            let rules = diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic.id().to_string())
+                .collect::<Vec<_>>();
+            assert_eq!(rules, ["invalid-argument-type"]);
+        },
+    );
+}

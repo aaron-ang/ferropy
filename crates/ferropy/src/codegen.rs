@@ -41,7 +41,7 @@ use crate::db::TranspilerDb;
 use crate::diagnostics::{OutputFormat, Report};
 use crate::program::{self, Program};
 use crate::python_version::Environment;
-use crate::{Release, analysis, cpython, syntax, third_party, units, validation};
+use crate::{Release, analysis, cpython, exports, syntax, third_party, units, validation};
 
 /// The kind of crate to generate.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -52,8 +52,9 @@ pub enum Crate {
     /// A library that Rust code calls as Python code imports the module.
     ///
     /// The entry module is named after its file, so `__main__` blocks do not
-    /// run. The root exports each top-level function not starting with `_`,
-    /// plus `__import__`. Each export runs the module's code first, once.
+    /// run. The root exports marked top-level functions, or each function
+    /// not starting with `_` when none is marked, plus `__import__`. Each
+    /// export runs the module's code first, once.
     /// Module state belongs to the first calling thread. Other threads get a
     /// `RuntimeError`, even after that thread exits. Import cycles are
     /// rejected, because a library resets a module whose code raised.
@@ -208,6 +209,7 @@ pub struct Sources {
     /// Files of installed distributions with their archive names. A name
     /// ending in a slash is a directory.
     pub files: Vec<(PathBuf, String)>,
+    pub(crate) embedded: Vec<(&'static str, &'static str)>,
     /// The native code that runs part of the program, if any does.
     pub(crate) native: Option<cpython::Mixed>,
     /// How many units the program has.
@@ -313,9 +315,11 @@ pub(crate) fn sources(
         version,
         free_threaded: free_threaded(python, &modules[0], version)?,
     };
+    let embedded = exports::embedded(&db, &programs);
     let files = third_party::installed(
         &db,
         &root,
+        &embedded.roots,
         &own,
         version,
         missing,
@@ -339,6 +343,7 @@ pub(crate) fn sources(
         root,
         modules,
         files,
+        embedded: embedded.files,
         native,
         units,
     })

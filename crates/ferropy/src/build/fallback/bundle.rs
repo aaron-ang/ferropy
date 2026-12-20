@@ -62,6 +62,12 @@ pub(super) fn archive(sources: &Sources) -> Result<Vec<u8>> {
         }
         zip.file(&format!("{PROGRAM}{relative}"), &contents)?;
     }
+    for &(name, contents) in &sources.embedded {
+        if let Some((parent, _)) = name.rsplit_once('/') {
+            directories.insert(format!("{PROGRAM}{parent}/"));
+        }
+        zip.file(&format!("{PROGRAM}{name}"), contents.as_bytes())?;
+    }
     for directory in &directories {
         zip.directory(directory)?;
     }
