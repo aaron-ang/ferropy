@@ -80,6 +80,10 @@ ferropy clean                    # remove unused unpacked programs and standard 
 
 Run `ferropy --help` for every option.
 
+For native development builds, use `ferropy run --debug app.py`. See the
+[build feedback experiment](docs/build-feedback.md) for backend comparisons and
+the measurement harness.
+
 ## Getting help
 
 To ask a question or report a bug, open an
