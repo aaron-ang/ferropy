@@ -17,6 +17,7 @@ per_release!(runs_like_cpython);
 per_release!(warns_like_cpython);
 per_release!(tracebacks_like_cpython);
 per_release!(classes_like_cpython);
+per_release!(loops_like_cpython);
 per_release!(["3.14t" python_3_14t]: runs_free_threaded_from_source);
 
 fn build(dir: &Path, program: &Program, python: &str) -> (PathBuf, String) {
@@ -174,6 +175,25 @@ fn classes_like_cpython(python: &str) {
         "so all 23 of its 23 units run from source in the embedded CPython interpreter"
     } else {
         "so 3 of its 23 units run from source in the embedded CPython interpreter"
+    };
+    assert!(warning.contains(expected), "{warning}");
+    same_output(&dir, &binary, &program, python);
+}
+
+// `for` loops over `range` and lists run natively: empty, negative and
+// big-int ranges, a zero step, the loop variable after the loop, `break`
+// with `else`, lists that the body changes and a list subclass that
+// overrides `__iter__`. The program ends with an uncaught error from a
+// native loop, after caught ones whose tracebacks it prints, so this
+// compares the whole stdout and stderr. 3.11 runs nothing natively.
+fn loops_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::from(include_str!("../fixtures/loops.py"));
+    let (binary, warning) = build(&dir, &program, python);
+    let expected = if python == "3.11" {
+        "so all 18 of its 18 units run from source in the embedded CPython interpreter"
+    } else {
+        "so 4 of its 18 units run from source in the embedded CPython interpreter"
     };
     assert!(warning.contains(expected), "{warning}");
     same_output(&dir, &binary, &program, python);
