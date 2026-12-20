@@ -1,7 +1,7 @@
 use std::{
     env,
     fmt::Write as _,
-    fs,
+    fs::{self, File},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -69,6 +69,12 @@ fn install_extension(dir: &Path, site: &Path, python: &str, features: &[&str]) {
             .chain(features.iter().flat_map(|feature| ["-", feature]))
             .collect::<String>(),
     );
+    // Tests in other processes share the target directory but build from
+    // their own copy of the sources, so Cargo rebuilds and replaces the
+    // libraries in it. The build and the copies hold the directory's lock.
+    fs::create_dir_all(&target).unwrap();
+    let lock = File::create(target.join("test.lock")).unwrap();
+    lock.lock().unwrap();
     let interpreter =
         support::stdout(support::cpython(python).args(["-c", "import sys; print(sys.executable)"]));
     let cargo = |package: &str, args: &[&str]| {
