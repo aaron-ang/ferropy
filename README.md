@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/aaron-ang/ferropy/actions/workflows/ci.yml/badge.svg)](https://github.com/aaron-ang/ferropy/actions/workflows/ci.yml)
 [![CodSpeed](https://img.shields.io/endpoint?url=https://codspeed.io/badge.json)](https://codspeed.io/aaron-ang/ferropy?utm_source=badge)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](LICENSE-MIT)
 
 Compile typed Python into native executables and libraries.
 
@@ -55,4 +55,5 @@ This prints `144`. Use `ferropy build square.py` to keep the executable, or
 See [CONTRIBUTING.md](CONTRIBUTING.md). Report bugs and ask questions in
 [GitHub issues](https://github.com/aaron-ang/ferropy/issues).
 
-Licensed under the [Apache License 2.0](LICENSE).
+Licensed under [MIT](LICENSE-MIT) or [Apache License 2.0](LICENSE-APACHE), at
+your option. Third-party materials retain their [own terms](NOTICE).

@@ -1,4 +1,4 @@
-//! Embed every `.rs` source in generated crates, excluding editor backups.
+//! Embed generated crates' Rust sources and license notices.
 
 use std::{
     env,
@@ -37,6 +37,16 @@ fn main() {
                 "    ({:?}, include_str!({:?})),",
                 relative.join("/"),
                 path.to_str().expect("embedded paths are UTF-8")
+            )
+            .unwrap();
+        }
+        for name in ["LICENSE-MIT", "LICENSE-APACHE", "LICENSE-PYTHON", "NOTICE"] {
+            let path = manifest_dir.join(name);
+            println!("cargo::rerun-if-changed={}", path.display());
+            writeln!(
+                code,
+                "    ({name:?}, include_str!({:?})),",
+                path.to_str().unwrap()
             )
             .unwrap();
         }
