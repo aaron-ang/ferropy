@@ -100,15 +100,26 @@ pub fn emit_rust(
         }
     };
     let program = Program::load(&db, file, path, name, None);
-    match check(&program, &db, kind)? {
+    emit_program(&program, &db, path, format, kind)
+}
+
+pub(crate) fn emit_program(
+    program: &Program,
+    db: &TranspilerDb,
+    path: &SystemPath,
+    format: OutputFormat,
+    kind: Crate,
+) -> Result<String> {
+    let file = program.modules[0].model.file();
+    match check(program, db, kind)? {
         Checked::Accepted(code) => {
             pretty(code).context("internal error: the emitter produced invalid Rust")
         }
         Checked::Rejected(mut report, silenced) => {
             if let Some(silenced) = silenced {
-                units::report(&program, &mut report, &silenced);
+                units::report(program, &mut report, &silenced);
             }
-            Err(report.render(&db, file, path, format).into())
+            Err(report.render(db, file, path, format).into())
         }
     }
 }
