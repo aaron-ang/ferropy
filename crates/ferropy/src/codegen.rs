@@ -230,8 +230,8 @@ pub struct Sources {
 
 /// Find the modules the program at `path` imports from its own directory
 /// and from installed distributions, with the modules `include` names and
-/// those they import, without checking them. `missing` names top-level
-/// packages the program cannot have, which its modules must not import.
+/// those they import, checking local modules for valid syntax. `missing` names
+/// top-level packages the program cannot have, which its modules must not import.
 /// `target` describes the interpreter that runs the program on the release
 /// it follows, which only extension modules need. `stdlib` describes the
 /// standard library of that release for explicit includes. With `native`,
@@ -241,10 +241,11 @@ pub struct Sources {
 /// # Errors
 ///
 /// Returns a [`Rejection`](diagnostics::Rejection) if a module imports a
-/// package in `missing` or a distribution the archive cannot serve, or if
-/// `include` names such a module or none. Returns an error if the file
-/// cannot be opened, the release cannot be resolved, a name in `include` is
-/// not a module name, the Python environment cannot be read or uses a
+/// package in `missing` or a distribution the archive cannot serve, if a local
+/// module has invalid syntax, or if `include` names such a module or none.
+/// Returns an error if the file cannot be opened, the release cannot be resolved,
+/// a name in `include` is not a module name, the Python environment cannot be read
+/// or uses a
 /// free-threaded build that ferropy cannot run, and the errors of `target`
 /// or `stdlib`.
 #[expect(
@@ -279,6 +280,7 @@ pub(crate) fn sources(
         .collect::<Result<Vec<_>>>()?;
     let (programs, outright) = programs(&db, file, path, &root, &include)?;
     let mut report = Report::default();
+    let mut syntax = Report::default();
     let mut modules = vec![entry];
     let mut own = Vec::new();
     let mut loaded = HashSet::new();
@@ -303,7 +305,14 @@ pub(crate) fn sources(
         if doctest {
             continue;
         }
+        if !module.parsed.has_valid_syntax() {
+            syntax.extend(Report::from_ty(&module.model));
+            continue;
+        }
         report_missing(module, missing, &mut report);
+    }
+    if let Err(report) = syntax.check() {
+        return Err(report.render(&db, file, path, format).into());
     }
     let release = Release {
         version,
