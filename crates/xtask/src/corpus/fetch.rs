@@ -1,5 +1,3 @@
-//! Fetch the corpus at the head of its repository's default branch.
-
 use std::{fs, path::Path, process::Command};
 
 use anyhow::{Context, Result, bail};

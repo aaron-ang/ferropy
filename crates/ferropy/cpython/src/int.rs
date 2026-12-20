@@ -1,5 +1,3 @@
-//! Values that ty types as `int`.
-
 use pyo3::{
     Bound, IntoPyObject as _, PyAny, PyResult, Python,
     basic::CompareOp,

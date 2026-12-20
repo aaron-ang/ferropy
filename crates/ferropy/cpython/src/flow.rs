@@ -1,9 +1,5 @@
-//! How a block of a `try` statement ends.
-//!
-//! Native code runs each block of a `try` statement in a closure, so that
-//! `?` stops the block rather than the function. A `return`, `break` or
-//! `continue` that leaves the closure becomes a [`Flow`], which the code
-//! after the statement carries out once its `finally` block has run.
+//! Try blocks run in closures returning `PyResult<Flow>`, so `?` exits the
+//! block. Defer `return`, `break`, and `continue` until `finally` finishes.
 
 use pyo3::{Bound, PyAny};
 

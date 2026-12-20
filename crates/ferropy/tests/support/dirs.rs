@@ -8,7 +8,6 @@ use std::{
 
 use tempfile::TempDir;
 
-// The directory that holds every test program.
 fn root() -> &'static Path {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
     ROOT.get_or_init(|| {
@@ -18,12 +17,10 @@ fn root() -> &'static Path {
     })
 }
 
-// A fresh directory for a test program.
 pub fn tempdir() -> TempDir {
     tempfile::tempdir_in(root()).unwrap()
 }
 
-// The cache every test program unpacks into.
 pub fn cache() -> PathBuf {
     root().join("cache")
 }

@@ -1,5 +1,3 @@
-//! Run a test in the interpreter that the crate links.
-
 // Each binary uses only some of the helpers.
 #![allow(dead_code)]
 

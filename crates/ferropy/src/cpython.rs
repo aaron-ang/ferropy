@@ -262,7 +262,6 @@ type Functions = (
     Vec<(usize, TextRange, String)>,
 );
 
-// Emit every top-level function and method of a top-level class.
 fn functions(program: &Program) -> Result<Functions> {
     let mut emitted = Vec::new();
     let mut dynamic = Vec::new();

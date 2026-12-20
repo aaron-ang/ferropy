@@ -7,7 +7,6 @@ use ruff_python_ast::{CmpOp, Expr, Operator, Stmt, StmtFunctionDef, UnaryOp};
 #[derive(Debug)]
 pub(crate) struct Unsupported {
     construct: String,
-    // Whether a milestone plans the construct.
     planned: bool,
 }
 

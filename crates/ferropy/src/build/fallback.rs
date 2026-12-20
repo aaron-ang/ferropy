@@ -187,12 +187,8 @@ pub(super) fn target(release: Release) -> Result<Target> {
     )
 }
 
-// Return the host for `python`, or the build of `native` with it. Each
-// CPython build has its own target directory, so switching releases
-// rebuilds nothing and a new host version rebuilds only what changed. A
-// lock keeps concurrent builds with other host versions from replacing the
-// executable before it is read. Mixed programs build in the same directory,
-// so they share the host's dependencies and their compiled CPython.
+// Cache hosts per interpreter build and share their dependencies with mixed
+// programs. Hold the lock until the executable has been read.
 fn host(
     python: &Python,
     metadata: &Value,
@@ -364,11 +360,8 @@ fn llvm(python: &Python, metadata: &Value) -> Result<()> {
     }
 }
 
-// The major version of the LLVM that compiled the static libpython at
-// `library` in `python`, if it names one. Reading the whole library takes
-// longer than the rest of a warm build's checks, so the answer is recorded
-// beside the build with the library's size and modification time, and read
-// again only if the library changes.
+// Reading libpython dominates warm checks. Cache its LLVM version until
+// its size or modification time changes.
 fn built_llvm(python: &Python, library: &Path) -> Result<Option<u64>> {
     let library = python.dir.join(library);
     let identity = || identity(&library);

@@ -105,9 +105,6 @@ release = [*sys.version_info[:2], sysconfig.get_config_var('Py_GIL_DISABLED') ==
 print(json.dumps([release, references]))
 ";
 
-// The interpreter's release and whether it is free-threaded, then the code
-// of each reference and the offset and line of each of its sites, or `None`
-// where its module defines no single code.
 type Report = ((u8, u8, bool), Vec<Option<(Vec<u8>, Vec<(i32, i32)>)>>);
 
 /// What the build compiles for the references of a mixed program.
@@ -199,7 +196,6 @@ pub(super) fn compile(
     Ok(result)
 }
 
-// A site as the script reads it.
 fn site(site: &Site) -> Value {
     let candidates: Vec<_> = site
         .candidates
@@ -216,7 +212,6 @@ fn span_value(span: Span) -> Value {
     json!([span.line, span.column, span.end_line, span.end_column])
 }
 
-// The Rust expression of the sites at `places`.
 fn array(places: &[(i32, i32)]) -> String {
     let mut array = String::from("[");
     for (lasti, line) in places {

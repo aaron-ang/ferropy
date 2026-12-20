@@ -29,13 +29,10 @@ pub(in crate::build) const MISSING: &[&str] = &[
     "turtledemo",
 ];
 
-// The directory of the program's modules and installed distributions.
 const PROGRAM: &str = "program/";
 
-// The directory of the licenses of the code in the binary.
 const LICENSES: &str = "ferropy-licenses/";
 
-// Directories that hold no importable standard library code.
 const SKIPPED: &[&str] = &["lib-dynload", "site-packages"];
 
 /// Archive the program and the distributions it imports.
@@ -169,11 +166,7 @@ impl Archive {
         Ok(())
     }
 
-    // Add each module's source, without the compiled modules that runs of
-    // the build's interpreter leave in its `__pycache__`, so the archive
-    // depends only on the build. CPython compiles each module on its first
-    // import into the unpacked directory. `top` is the standard library's
-    // own directory.
+    // Exclude __pycache__ so runtime activity cannot change the archive.
     fn stdlib(&mut self, dir: &Path, prefix: &str, top: bool) -> Result<()> {
         let left_out = |name: &str| top && MISSING.contains(&name);
         for path in sorted(dir)? {

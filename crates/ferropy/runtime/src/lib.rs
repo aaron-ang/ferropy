@@ -33,9 +33,8 @@ pub use range::{Range, range};
 pub use tuple::{PyTuple, TupleIter};
 pub use value::{Class, Value};
 
-// Python programs allocate many small strings and containers, and the
-// platform allocator spent much of the benchmarks' time in malloc and free.
-// Libraries turn the feature off so their dependents choose the allocator.
+// Benchmarks favored mimalloc for small allocations. Library consumers
+// choose their own allocator.
 #[cfg(feature = "mimalloc")]
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;

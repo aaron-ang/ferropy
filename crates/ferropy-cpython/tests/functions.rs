@@ -110,8 +110,6 @@ unsafe extern "C" fn init(
 
 static FUNCTIONS: PyOnceLock<[Function; 5]> = PyOnceLock::new();
 
-// Give the functions their entries once, with the code their definitions
-// compile to.
 fn attach(py: Python<'_>) -> bool {
     let functions = FUNCTIONS.get_or_init(py, || {
         let (f, g) = (
@@ -191,7 +189,6 @@ const CALLS: &str = indoc! {"
     result = calls()
 "};
 
-// How many of `calls`' results came from the native body.
 fn native(result: &Bound<'_, PyAny>) -> usize {
     let result: Vec<i64> = result.extract().unwrap();
     (0..).zip(result).filter(|&(i, x)| x == -i).count()
@@ -268,9 +265,7 @@ fn python_calls_reach_a_function_that_source_defines() {
         let attached = attach(py);
         let globals = PyDict::new(py);
         let builtins = py.import("builtins").unwrap();
-        // The call site in `apply` warms up on `other` first, so it would
-        // specialize on `f`'s first call. Running the module twice creates
-        // `f` again from the same code, after its calls specialized.
+        // Warm the call site before recreating `f` from the same code.
         let source = indoc! {"
             def other(x):
                 return x
@@ -300,9 +295,7 @@ fn python_calls_reach_a_function_that_source_defines() {
     });
 }
 
-// Code that `exec` compiles from edited source has the same filename,
-// qualname, first line and arguments as the native body's, and must still
-// run its own source.
+// Matching filename, qualname and signature must not admit edited code.
 #[test]
 fn edited_source_runs_its_own_code() {
     support::python(|py| {
@@ -317,9 +310,7 @@ fn edited_source_runs_its_own_code() {
     });
 }
 
-// The reference holds the definition's docstring and nested code. A module
-// compiled at another optimization level, here without its docstring, runs
-// its source.
+// A different optimization level changes the reference code.
 #[test]
 fn nested_code_and_docstrings_match_at_the_same_optimization_level() {
     support::python(|py| {
@@ -388,10 +379,7 @@ fn a_reference_that_fails_is_reported_once() {
     });
 }
 
-// From 3.13 the interpreter specializes a call of a class into one that
-// runs `__init__`'s code without calling the function, unless the class
-// has an allocator of its own, which the native `__init__` gives it. The
-// class still allocates, copies and subclasses as from source.
+// CPython 3.13+ class-call specialization must still reach native __init__.
 #[test]
 fn python_calls_of_a_class_reach_its_native_init() {
     support::python(|py| {

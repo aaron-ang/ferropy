@@ -15,9 +15,6 @@ use crate::diagnostics::{OutputFormat, Report};
 use crate::program::Program;
 use crate::{testing, validation};
 
-// The fallback notes for a program whose entry is the first file, when the
-// emitter fails without an error on each `(file, text, len)` span, at the
-// first `text` in `file`.
 fn notes(files: &[(&str, &str)], failures: &[(&str, &str, usize)]) -> Vec<String> {
     let directory = tempfile::tempdir().unwrap();
     // The renderer prints the entry by the given path and other modules by
@@ -745,10 +742,6 @@ fn unreachable_imports_depend_on_nothing() {
     );
 }
 
-// How each unit of a one-file program runs in a mixed build, given the
-// program's errors, the `(text, len)` spans where the native emitter cannot
-// prove a type and the `(text, len, construct)` spans where it cannot emit
-// a construct.
 fn modes(source: &str, dynamic: &[(&str, usize)], blocked: &[(&str, usize, &str)]) -> Vec<String> {
     let directory = tempfile::tempdir().unwrap();
     let root = dunce::canonicalize(directory.path()).unwrap();

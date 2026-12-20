@@ -29,7 +29,6 @@ pyo3-build-config = "=0.30.1"
 [lints]
 workspace = true
 
-# Compare PyO3's calls with raw C API calls: `cargo bench -p ferropy-cpython`.
 [[bench]]
 name = "pyo3"
 harness = false

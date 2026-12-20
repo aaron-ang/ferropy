@@ -73,9 +73,6 @@ pub(crate) fn count(program: &Program) -> usize {
         .sum()
 }
 
-// Split the program into units, with the errors whose code `seeds` accepts
-// and the references between them. With `methods`, each method of a
-// top-level class is a unit of its own.
 fn classify<'a>(
     program: &'a Program,
     report: &Report,
@@ -142,20 +139,14 @@ pub(crate) fn methods(class: &StmtClassDef) -> impl Iterator<Item = &StmtFunctio
     class.body.iter().filter_map(Stmt::as_function_def_stmt)
 }
 
-/// The unit of each top-level statement and method.
 #[derive(Default)]
 struct Layout {
-    /// Each top-level function's unit, and each method's when methods are
-    /// units, by module and name start.
     functions: HashMap<(usize, TextSize), usize>,
-    /// Each module's top-level unit.
     tops: Vec<usize>,
-    /// Whether each method of a top-level class is a unit of its own.
     methods: bool,
 }
 
 impl Layout {
-    // The unit of the top-level statement or method holding `range`.
     fn unit(&self, program: &Program, module: usize, range: TextRange) -> usize {
         let suite = program.modules[module].parsed.suite();
         let Some(stmt) = suite.iter().find(|stmt| stmt.range().contains_range(range)) else {
@@ -172,8 +163,6 @@ impl Layout {
         }
     }
 
-    // The parts of a module's top level, `suite`, that each unit runs as a
-    // whole, with their units.
     fn pieces<'a>(&self, module: usize, suite: &'a [Stmt]) -> Vec<(usize, Piece<'a>)> {
         let mut pieces = Vec::new();
         for stmt in suite {
@@ -198,7 +187,6 @@ impl Layout {
     }
 }
 
-/// A part of a module's top level that one unit runs.
 #[derive(Clone, Copy)]
 enum Piece<'a> {
     /// A whole statement.
@@ -208,7 +196,6 @@ enum Piece<'a> {
 }
 
 impl<'a> Piece<'a> {
-    /// The statement the piece is in.
     fn stmt(self) -> &'a Stmt {
         match self {
             Self::Statement(stmt) | Self::Class(stmt, _) => stmt,
@@ -244,7 +231,6 @@ impl<'a> Piece<'a> {
 struct Unit<'a> {
     module: usize,
     function: Option<&'a StmtFunctionDef>,
-    /// The class whose method `function` is.
     class: Option<&'a StmtClassDef>,
     /// The unit's errors, in source order.
     errors: Vec<TextRange>,
@@ -252,7 +238,6 @@ struct Unit<'a> {
     /// order.
     failures: Vec<TextRange>,
     references: Vec<Reference>,
-    /// Why the unit needs the interpreter, and where.
     fallback: Option<(Reason, TextRange)>,
 }
 
@@ -274,11 +259,9 @@ impl<'a> Unit<'a> {
     }
 }
 
-/// Code in one unit that depends on another unit.
 struct Reference {
     target: usize,
     kind: Kind,
-    /// The name as the referring code spells it.
     name: String,
     range: TextRange,
     /// The code through which the target may bind the name, such as a `*`

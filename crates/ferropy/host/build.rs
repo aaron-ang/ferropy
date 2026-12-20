@@ -102,13 +102,8 @@ fn main() {
     fs::write(out.join("inittab.rs"), inittab(&modules)).unwrap();
 }
 
-// Write the symbols that the distribution's `python` executable exports to
-// a file in `OUT_DIR`, one per line as Mach-O linkers read them and as an
-// ELF dynamic list, and return its path. Extension modules link no
-// libpython and look these symbols up in the executable that loads them.
-// Exporting this set, rather than every symbol, leaves the static copies of
-// OpenSSL, libffi and the rest hidden, as in the distribution, so they
-// cannot replace libraries that the modules bring.
+// Export only the distribution's Python symbols. Exporting static dependency
+// symbols could replace libraries brought by extension modules.
 fn exports(dist: &Path, metadata: &Value, out: &Path) -> PathBuf {
     let executable = dist.join(metadata["python_exe"].as_str().unwrap());
     println!("cargo::rerun-if-changed={}", executable.display());

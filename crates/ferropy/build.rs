@@ -1,6 +1,4 @@
-//! Embed the sources of the crates that ferropy writes out for the programs
-//! it builds. Every `.rs` file is embedded, so new modules need no list and
-//! editor backups stay out.
+//! Embed every `.rs` source in generated crates, excluding editor backups.
 
 use std::{
     env,

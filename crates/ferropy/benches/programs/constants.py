@@ -1,5 +1,3 @@
-# The loop in globals.py, reading a `Final` module global.
-
 from typing import Final
 
 STEP: Final = 3

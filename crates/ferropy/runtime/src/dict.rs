@@ -113,7 +113,6 @@ fn hash_value<H: Hasher>(value: &Value, state: &mut H) {
 // Integer keys bypass the tuple walk but must hash like equal numeric keys.
 const NUMBER_TAG: u8 = 3;
 
-// Hash one value, leaving a tuple's elements to the caller.
 fn hash_one<H: Hasher>(value: &Value, state: &mut H) {
     match value {
         Value::None => 0_u8.hash(state),
@@ -296,7 +295,6 @@ impl PyDict {
         Rc::as_ptr(&self.0).cast()
     }
 
-    // Move the child containers out when this is the last handle.
     pub(crate) fn take_unique(&mut self, out: &mut Vec<Value>) {
         if let Some(entries) = Rc::get_mut(&mut self.0) {
             for (key, mut value) in entries.get_mut().drain(..) {
@@ -306,8 +304,6 @@ impl PyDict {
         }
     }
 
-    // Pass entry `index`'s value and the value `other` holds for the same key
-    // to `f`, or return `None` past the last entry.
     pub(crate) fn with_entry<R>(
         &self,
         other: &Self,

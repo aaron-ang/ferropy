@@ -1,5 +1,3 @@
-//! Separate possible re-entry from cycles made entirely of eager imports.
-
 use std::collections::HashSet;
 
 use ruff_text_size::TextRange;

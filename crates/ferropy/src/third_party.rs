@@ -235,8 +235,6 @@ fn resolve<'db>(
     })
 }
 
-// The files with their archive names, sorted, and the directories above
-// them and the namespace packages that the archive holds from nowhere else.
 fn archived(
     mut files: BTreeMap<String, PathBuf>,
     namespaces: &BTreeSet<String>,
@@ -259,8 +257,6 @@ fn archived(
     files.into_iter().map(|(name, path)| (path, name)).collect()
 }
 
-// The walk from the program's imports through the installed modules they
-// reach.
 struct Search<'db> {
     db: &'db dyn Db,
     root: &'db SystemPath,
@@ -272,24 +268,18 @@ struct Search<'db> {
     stdlib_extensions: HashSet<String>,
     program: HashSet<File>,
     archives: Vec<Archive>,
-    // Each import in the program, and each module `--include` names.
     origins: Vec<Origin>,
     queue: VecDeque<Import>,
     // Each module queued so far, and whether only imports that run in
     // functions lead to it.
     seen: HashMap<ModuleName, bool>,
-    // Each reached installed file, with its archive name and origin.
     reached: Vec<(SystemPathBuf, String, usize)>,
-    // Each reached extension module, with its archive name, the search path
-    // that holds it, its origin and whether only imports in functions lead
-    // to it.
     extensions: Vec<(SystemPathBuf, String, SystemPathBuf, usize, bool)>,
     // How many of `extensions` the program's imports reach, before the
     // walk of native distributions.
     imported: usize,
     namespaces: BTreeSet<String>,
     rejected: Vec<(usize, String)>,
-    // Each `--include` that names no module.
     unknown: Vec<usize>,
 }
 
@@ -301,7 +291,6 @@ struct Origin {
 }
 
 impl Origin {
-    // The origin as a rejection names it.
     fn what(&self) -> String {
         match self.site {
             Some(_) => format!("importing `{}`", self.name),
@@ -310,14 +299,10 @@ impl Origin {
     }
 }
 
-// A module to find.
 struct Import {
     name: ModuleName,
-    // The file that imports it.
     file: File,
-    // The import in the program that leads to it.
     origin: usize,
-    // Whether an installed module imports it.
     installed: bool,
     // Whether only imports in functions of installed modules lead to it.
     deferred: bool,
@@ -388,8 +373,6 @@ impl Search<'_> {
         true
     }
 
-    // Report the first rejection of each import in the program, and tell
-    // whether there is one.
     fn report(&mut self, report: &mut Report) -> bool {
         let mut reported = HashSet::new();
         self.rejected.sort_by_key(|(origin, _)| *origin);
@@ -420,9 +403,6 @@ impl Search<'_> {
         !(self.rejected.is_empty() && self.unknown.is_empty())
     }
 
-    // The modules an import statement in `file` loads, with the range that
-    // names each: the packages above them too, and for `from a import b`
-    // the submodule `a.b`, which may instead be a name `a` defines.
     fn candidates(&self, file: File, stmt: &Stmt) -> Vec<(ModuleName, TextRange)> {
         let mut found = Vec::new();
         let mut add = |name: ModuleName, range| {
@@ -474,8 +454,6 @@ impl Search<'_> {
         true
     }
 
-    // Find the module `import` names and queue the modules an installed
-    // source file imports.
     fn visit(&mut self, import: &Import) -> Result<()> {
         let &Import {
             ref name,
@@ -579,11 +557,8 @@ impl Search<'_> {
         Ok(())
     }
 
-    // What provides `name`, for which ty finds no source: a compiled
-    // extension module that the interpreter loads, or what it cannot run
-    // instead, as an extension module for another release, a module
-    // installed only as bytecode or a zip archive. None if nothing provides
-    // it, as for a name a `from` import reads from its module.
+    // No source may mean a native extension, an unsupported installation,
+    // or an attribute imported with from rather than a missing module.
     fn absent(&self, file: File, name: &ModuleName) -> Result<Option<Absent>> {
         let stem = name.last_component();
         if name.parent().is_none()
@@ -619,9 +594,7 @@ impl Search<'_> {
         Ok(None)
     }
 
-    // Each directory that may hold the module `name`, imported in `file`,
-    // with the search path that holds it: a portion of a namespace package
-    // can lie in any.
+    // Namespace packages may contribute portions from multiple search paths.
     fn directories(&self, file: File, name: &ModuleName) -> Vec<(SystemPathBuf, SystemPathBuf)> {
         let search_paths: Vec<_> =
             ty_module_resolver::system_module_search_paths(self.db, self.resolver).collect();
@@ -818,9 +791,7 @@ impl Search<'_> {
         Ok(())
     }
 
-    // Each reached file and the files of the distributions that record
-    // them, by archive name. The file ty resolved wins over another
-    // distribution's file of the same name.
+    // Keep ty's resolved file when distributions record conflicting archive paths.
     fn files(&self, index: &Index) -> Result<BTreeMap<String, PathBuf>> {
         let mut files = BTreeMap::new();
         let mut owners = BTreeSet::new();
@@ -858,7 +829,6 @@ fn compiled(name: &str, stem: &str) -> bool {
 }
 
 impl Absent {
-    // An extension module of the search path `root`.
     fn from(extension: Extension, root: &SystemPath) -> Result<Self> {
         Ok(match extension {
             Extension::Loads(path) => {
@@ -872,7 +842,6 @@ impl Absent {
     }
 }
 
-// The archive name of the installed file `path` of the search path `root`.
 fn archive_name(path: &SystemPath, root: &SystemPath) -> Result<String> {
     Ok(path
         .strip_prefix(root)
@@ -881,8 +850,6 @@ fn archive_name(path: &SystemPath, root: &SystemPath) -> Result<String> {
         .replace('\\', "/"))
 }
 
-// The module of the source file with the archive name `name`, if it is one
-// an import can name.
 fn module_name(name: &str) -> Option<ModuleName> {
     let module = name.strip_suffix(".py")?;
     let module = module.strip_suffix("/__init__").unwrap_or(module);

@@ -13,13 +13,11 @@ use super::disk;
 /// The distributions in some `site-packages` directories.
 pub(super) struct Index {
     distributions: Vec<Distribution>,
-    // Each recorded file, with the first distribution that records it.
     owners: HashMap<PathBuf, usize>,
 }
 
 struct Distribution {
     root: PathBuf,
-    // The name of its `.dist-info` directory.
     info: String,
     entries: Vec<String>,
 }

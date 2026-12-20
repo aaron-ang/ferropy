@@ -1,5 +1,3 @@
-//! Find the code in each unit that depends on another unit.
-
 use ruff_python_ast::{
     Expr, ExprCall, ExprContext, ExprName, Stmt,
     visitor::{self, Visitor},
@@ -76,13 +74,11 @@ struct Collector<'p, 'db> {
     module: usize,
     layout: &'p Layout,
     owners: &'p Owners,
-    /// Each unit's function name.
     names: &'p [Option<String>],
     references: Vec<Reference>,
 }
 
 impl Collector<'_, '_> {
-    // Reference what a name or attribute load resolves to.
     fn load(&mut self, expr: &Expr, call: bool) {
         let kind = |function: bool| match (call, function) {
             (true, _) => Kind::Call,
@@ -110,8 +106,6 @@ impl Collector<'_, '_> {
         }
     }
 
-    // Reference every unit that binds a global of the module a `setattr`
-    // or `delattr` call with a computed name may bind.
     fn setattr(&mut self, call: &ExprCall) {
         let Some((module, None)) = bindings::setattr(self.program, self.module, call) else {
             return;

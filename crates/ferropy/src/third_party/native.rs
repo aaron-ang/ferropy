@@ -486,8 +486,6 @@ fn listed(list: &str, name: &str) -> bool {
         .any(|line| !line.starts_with('#') && line == name)
 }
 
-// The rejection of the extension module `name`, which needs `missing` of
-// the C API.
 fn needs(name: &str, missing: &str) -> String {
     format!(
         "`{name}`, a compiled extension module that needs `{missing}`, which this Python \
@@ -503,7 +501,6 @@ fn parse<'data>(path: &Path, data: &'data [u8]) -> Result<File<'data>> {
     File::parse(data).with_context(|| format!("cannot read {} as a shared library", path.display()))
 }
 
-// The names that `file` exports.
 fn exported(path: &Path, file: &File) -> Result<HashSet<String>> {
     let mut names = HashSet::new();
     for export in file

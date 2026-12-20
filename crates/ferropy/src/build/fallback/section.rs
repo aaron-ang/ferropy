@@ -14,7 +14,6 @@ use anyhow::{Result, bail};
 use libsui::{Elf, Macho, PortableExecutable, utils};
 use sha2::{Digest, Sha256};
 
-/// The section's name, which the host looks up.
 const NAME: &str = "ferropy";
 
 /// Serializes Mach-O writes. On Intel Macs, libsui writes and signs through

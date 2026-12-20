@@ -58,7 +58,6 @@ mod private {
     pub trait Tag: Sized {
         fn tag(self, id: u64) -> Self;
 
-        // Only NaN parts carry an identity.
         fn has_nan(&self) -> bool;
     }
 

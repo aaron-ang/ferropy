@@ -1,9 +1,6 @@
-//! Run `ferropy check` on a program and name the constructs that reject it.
-//!
-//! The concise format prints one `path:line:col: severity[code] message` line
-//! per diagnostic. A construct is the message with the parts that vary
-//! between programs, such as quoted source and type arguments, taken out, so
-//! that the same blocker counts once however a program spells it.
+//! Group `ferropy check` diagnostics from the concise format
+//! `path:line:col: severity[code] message` by construct. Remove program-specific
+//! source text and type arguments so equivalent blockers count together.
 
 use std::{
     mem,
@@ -110,7 +107,6 @@ pub(super) fn parse(line: &str) -> Option<Rejection> {
     })
 }
 
-/// Name the construct a message reports.
 fn construct(code: &str, message: &str) -> String {
     // `<source>` has type <type>
     if let Some((_, ty)) = message.split_once("` has type ") {
@@ -150,7 +146,6 @@ fn generalize(construct: &str) -> String {
     })
 }
 
-/// Replace each backquoted span of `text` with `replace` of its contents.
 fn mask(text: &str, mut replace: impl FnMut(&str) -> String) -> String {
     let mut result = String::with_capacity(text.len());
     let mut rest = text;

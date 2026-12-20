@@ -183,7 +183,6 @@ pub fn emit(program: &Program, options: &Options) -> Result<()> {
     package(program, options).map(|_| ())
 }
 
-// Returns the shared target directory and the lock on this program's package.
 fn package(program: &Program, options: &Options) -> Result<(PathBuf, File)> {
     let python = options.python.map(|release| release.version);
     let code = codegen::emit_rust(&program.entry, python, options.format, program.kind)?;
@@ -300,9 +299,6 @@ pub fn build(program: &Program, output: Option<&Path>, options: &Options) -> Res
     Ok(output)
 }
 
-// Build a program the strict gate rejects to run in the embedded
-// interpreter. Returns the executable and the libraries it loads from its
-// directory.
 fn fall_back(program: &Program, options: &Options) -> Result<(PathBuf, Vec<PathBuf>, File)> {
     let sources = codegen::sources(
         &program.entry,

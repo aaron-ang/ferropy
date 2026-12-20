@@ -1,9 +1,6 @@
-//! Run a built program and `CPython` on its source, and compare their exit
-//! codes, stdout and stderr.
-//!
-//! Both run from the corpus root, which programs running at the same time
-//! share, with empty standard input. The program's own path becomes
-//! `<program>`, and the directories modules load from become `<library>`.
+//! Compare built programs with `CPython` by exit status, stdout, and stderr.
+//! Runs share the corpus root and use empty stdin. Normalize program paths to
+//! `<program>` and imported module directories to `<library>`.
 
 use std::{
     fs::{self, File},
@@ -58,7 +55,6 @@ impl Mismatch {
     }
 }
 
-/// A finished run's exit code, stdout and stderr, normalized.
 #[derive(PartialEq)]
 struct Run {
     code: Option<i64>,
@@ -66,7 +62,6 @@ struct Run {
     stderr: String,
 }
 
-/// A finished run's exit code, stdout and stderr, as it wrote them.
 struct Output {
     code: Option<i64>,
     stdout: Vec<u8>,
@@ -224,7 +219,6 @@ fn paths(
     paths
 }
 
-/// `bytes` as text with each of `paths` replaced in turn.
 fn normalize(bytes: &[u8], paths: &[(String, &str)]) -> String {
     paths.iter().fold(
         String::from_utf8_lossy(bytes).into_owned(),

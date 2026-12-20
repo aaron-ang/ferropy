@@ -1,4 +1,4 @@
-//! Check all syntax and typed values before the emitter writes its first statement.
+//! Check syntax and types before emitting any statements.
 
 mod type_checking;
 
@@ -129,12 +129,10 @@ struct Validator<'a, 'db> {
     // exception handler's classes only gets syntax checks, because its names
     // have no usable types.
     typed: bool,
-    // Function nesting depth.
     depth: usize,
     // Whether the code is in a class body, outside any function, where
     // every `def` defines a method.
     class_body: bool,
-    // Names of the module's functions, to find redefinitions.
     functions: HashSet<&'a str>,
     // Names the module's imports bind, which its functions must not reuse.
     imported: HashSet<&'a str>,
@@ -178,7 +176,6 @@ impl<'a> Validator<'a, '_> {
         self.visit_target(target, Some(value));
     }
 
-    // Return the dict of a `keys()`, `values()` or `items()` call.
     fn dict_view<'e>(&self, expr: &'e Expr) -> Option<&'e Expr> {
         let Expr::Call(call) = expr else {
             return None;
@@ -325,7 +322,6 @@ impl<'a> Validator<'a, '_> {
         TextRange::at(stmt.start(), keyword.text_len())
     }
 
-    // Report `expr`, quoting its source on one line.
     fn add(&mut self, expr: &Expr, code: &'static str, reason: &str) {
         let text = &self.source[expr.range()];
         let message = format!("`{text}` {reason}")
@@ -359,7 +355,6 @@ impl<'a> Validator<'a, '_> {
         self.add(expr, "unsupported-union", &reason);
     }
 
-    // Report union operands of operations that need one type.
     fn check_operands(&mut self, expr: &Expr) {
         match expr {
             Expr::BinOp(binary) => {
@@ -513,7 +508,6 @@ impl<'a> Validator<'a, '_> {
         self.body(stmt);
     }
 
-    // Check a function's parameters and body, one level deeper.
     fn body(&mut self, stmt: &'a Stmt) {
         let class_body = mem::replace(&mut self.class_body, false);
         self.depth += 1;
@@ -546,10 +540,8 @@ impl<'a> Validator<'a, '_> {
         self.body(stmt);
     }
 
-    // Check a function's annotations and defaults. The parameter at
-    // `implicit`, a method's instance or class, needs no annotation. Its
-    // type is the class's, which the class report covers, so reading it
-    // repeats that report.
+    // An implicit instance or class parameter needs no annotation. Its class
+    // report already covers type errors, so suppress duplicate reads.
     fn signature(&mut self, def: &'a StmtFunctionDef, implicit: Option<TextRange>) {
         if def.returns.is_none() {
             self.report.add(

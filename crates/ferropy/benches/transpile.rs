@@ -1,8 +1,5 @@
-//! The time ferropy takes to check a program and emit its Rust, for each
-//! program that the `programs` benchmark runs. Add new programs to both.
-//!
-//! Each run opens a fresh database, so it measures the whole pipeline: ty's
-//! inference, the strict gate and the emitter.
+//! Measure ty inference, strict checks, and emission with a fresh database.
+//! Keep the program list aligned with the `programs` benchmark.
 
 use std::path::Path;
 

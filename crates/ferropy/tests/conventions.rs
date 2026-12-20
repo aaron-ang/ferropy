@@ -1,7 +1,3 @@
-// The integration tests follow the Testing rules in AGENTS.md. These checks
-// catch the shortcuts that let tests drift apart: each names the shared
-// helper to use instead.
-
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -36,8 +32,6 @@ fn collect(dir: &Path, paths: &mut Vec<PathBuf>) {
     }
 }
 
-// The lines of the sources other than `owner` that `matches`, as
-// `file:line: text`.
 fn uses(owner: &str, matches: impl Fn(&str) -> bool) -> Vec<String> {
     let mut found = Vec::new();
     for (name, source) in sources() {

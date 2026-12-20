@@ -1,5 +1,3 @@
-//! Find the zip archives that `.pth` files add to `sys.path`.
-
 use std::{
     ffi::OsStr,
     path::{Path, PathBuf},

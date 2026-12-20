@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-# ferropy embeds the runtime and writes it out for the programs it builds.
 publish = false
 
 # The sources live in the ferropy package, which must contain them to embed

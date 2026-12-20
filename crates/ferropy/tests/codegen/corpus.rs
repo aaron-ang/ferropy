@@ -57,7 +57,6 @@ fn corpus_programs_match_cpython() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
-// The vendored programs under `root`, by path from it.
 fn programs(root: &Path) -> Vec<PathBuf> {
     fn walk(root: &Path, dir: &Path, programs: &mut Vec<PathBuf>) {
         for entry in fs::read_dir(dir).unwrap() {

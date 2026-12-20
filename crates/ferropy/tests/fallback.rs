@@ -43,14 +43,6 @@ const FLAGS: &[(&str, &str)] = &[
     ("PYTHONDEVMODE", "1"),
 ];
 
-// Distributions installed in a virtual environment: `tinypkg` imports
-// `tinydep`, imports others only for type checkers, holds a module it never
-// imports in Python 2 syntax, imports `typing_extensions` from a module its
-// `RECORD` leaves out and reads data beside its `__file__`, `tinydep`
-// declares its encoding and records a top-level `__main__.py`, nothing
-// imports `unused`, `tinyns_a` and `tinyns_b` share a namespace package, and
-// `mixed` ships a compiled copy of `mixed.mod` for another release beside
-// its source, which the interpreter skips.
 const PACKAGE: &[(&str, &str)] = &[(
     "package.py",
     indoc! {r#"
@@ -69,9 +61,6 @@ const PACKAGE: &[(&str, &str)] = &[(
     "#},
 )];
 
-// Create a virtual environment in `dir/.venv` for `python` that holds the
-// distributions in `tests/fixtures/packages/site`, and return its site-packages.
-// `mixed` gains a compiled `mixed.mod` for Python 3.10 of garbage bytes.
 fn venv(dir: &Path, python: &str) -> PathBuf {
     let venv = dir.join(".venv");
     let site = if cfg!(windows) {
@@ -96,7 +85,6 @@ fn venv(dir: &Path, python: &str) -> PathBuf {
     site
 }
 
-// The first of the release's `importlib.machinery.EXTENSION_SUFFIXES`.
 fn suffix(python: &str) -> String {
     let minor = python.trim_start_matches("3.");
     if cfg!(windows) {
@@ -162,16 +150,12 @@ fn unpacked(cache: &Path) -> Vec<(PathBuf, Vec<String>)> {
     dirs
 }
 
-// Build `program` in `dir` and return the binary.
 fn build(dir: &Path, program: impl Into<Program>, python: &str) -> PathBuf {
     try_build(dir, program, python, &[]).unwrap_or_else(|error| panic!("{error}"))
 }
 
-// Build `program` in `dir` with the options `args` and return the binary,
-// or the build's stderr if it fails. The build finds the Python environment
-// of `dir`, not of the test run. The whole program runs from source: a
-// mixed binary links CPython again for each program, and the `mixed` module
-// covers most of those.
+// Isolate builds from the test runner's Python environment. Use source-only
+// fallback here; the mixed tests cover per-program interpreter links.
 fn try_build(
     dir: &Path,
     program: impl Into<Program>,
@@ -183,8 +167,6 @@ fn try_build(
     Ok(binary)
 }
 
-// Whether the build's warning says that every unit runs from source, as
-// "all 4 of its 4 units" does.
 fn all_from_source(warning: &str) -> bool {
     warning
         .split_once("so all ")
@@ -195,9 +177,7 @@ fn all_from_source(warning: &str) -> bool {
         .is_some_and(|(source, total)| source == total)
 }
 
-// Build `program` as `try_build` does, but with the typed functions native,
-// and check from the build's warning that `units` of them run from source,
-// such as "2 of its 4", on 3.12 and later. 3.11 runs no native code.
+// Assert the source-unit count on 3.12+; 3.11 runs entirely from source.
 fn build_natively(dir: &Path, program: impl Into<Program>, python: &str, units: &str) -> PathBuf {
     let (binary, warning) = try_build_with(dir, program, python, &["--backend", "auto"], &[])
         .unwrap_or_else(|error| panic!("{error}"));
@@ -211,8 +191,6 @@ fn build_natively(dir: &Path, program: impl Into<Program>, python: &str, units: 
     binary
 }
 
-// Build `program` with the backend options `backend` and the options
-// `args`, and return the binary and the build's warning.
 fn try_build_with(
     dir: &Path,
     program: impl Into<Program>,
@@ -258,7 +236,6 @@ fn run(command: &mut Command) -> Output {
         .unwrap_or_else(|stderr| panic!("{command:?} ran past {DEADLINE:?}:\n{stderr}"))
 }
 
-// Remove and return the last line of stdout.
 fn last_line(output: &mut Output) -> String {
     let stdout = String::from_utf8(mem::take(&mut output.stdout))
         .unwrap()
@@ -275,7 +252,6 @@ fn last_line(output: &mut Output) -> String {
     last.to_owned()
 }
 
-// Compare stdout, the exit status and the final stderr line.
 fn assert_same(python: &str, native: &Output, expected: &Output) {
     assert_eq!(
         support::Outcome::of(native),
@@ -374,9 +350,6 @@ fn runs_like_cpython(python: &str) {
     assert_same(python, &native, &expected);
 }
 
-// A module that shadows the standard library, a namespace package, a
-// module that imports the entry file by name, a module imported only in a
-// class body, and a package named like the standard library's directory.
 fn imports_like_cpython(python: &str) {
     let dir = support::test_dir();
     let program = Program::fixture("fallback/layout", "layout.py");
@@ -577,11 +550,6 @@ fn threads(python: &str, dir: &Path, program: &Program, binary: &Path) {
     assert_same(python, &native, &cpython(python, dir, program.entry(), &[]));
 }
 
-// Process pools and a process under the start method the first argument
-// names. Each worker reports the name its main module runs under, which
-// differs between fork and the methods that start the binary again, and
-// whether it imported site. The last line shows that the program and its
-// workers leave out user site-packages.
 fn processes_like_cpython(python: &str) {
     let dir = support::test_dir();
     let program = Program::fixture("fallback/processes", "processes.py");
@@ -732,10 +700,6 @@ fn runs_worker_commands_like_python_c(python: &str) {
     assert_same(&format!("{python} worker"), &native, &expected);
 }
 
-// Files that redirect an installed Python's imports, placed beside the
-// binary and one directory up, `PYTHONPATH` and `PYTHONPLATLIBDIR` leave the
-// program's imports alone: every entry of `sys.path` lies in the directory
-// it runs from, and extension modules such as `_sqlite3` still load.
 fn ignores_files_beside_the_binary(python: &str) {
     let dir = support::test_dir();
     let bin = dir.join("bin");
@@ -781,9 +745,6 @@ fn ignores_files_beside_the_binary(python: &str) {
     );
 }
 
-// A fallback build points to `ferropy check`, with the input quoted for the
-// shell, instead of printing the strict report. A failed one prints only its
-// own error.
 fn reports_only_why_a_build_falls_back(python: &str) {
     let dir = support::test_dir();
     let build = |source: &str| {
@@ -818,7 +779,6 @@ fn reports_only_why_a_build_falls_back(python: &str) {
     assert_eq!(error.matches("error[").count(), 1, "{error}");
 }
 
-// A program that prints `hello`, which the strict gate rejects.
 const HELLO: &str = indoc! {"
     def untyped(x):
         return x
@@ -847,9 +807,6 @@ fn strict_invocations_report_the_same_rejection_as_check() {
     assert!(!dir.join(".ferropy").exists());
 }
 
-// The archives of the standard library that this version of ferropy keeps
-// beside the `CPython` build of `python`, in the cache that builds in `dir`
-// share, as ferropy finds it.
 fn stdlib_archives(dir: &Path, python: &str) -> Vec<PathBuf> {
     let cache = env::var_os("FERROPY_CACHE_DIR")
         .filter(|cache| !cache.is_empty())
@@ -1030,9 +987,6 @@ fn runs_from_paths(python: &str, cache: &OsStr, binary: &OsStr) {
     );
 }
 
-// The first run unpacks the program, and later runs reuse its files. A
-// directory that a cache cleaner emptied, keeping its subdirectories, as
-// CI caches do, unpacks again.
 fn unpacks_once(python: &str) {
     let dir = support::test_dir();
     let binary = build(&dir, [("hello.py", HELLO)], python);
@@ -1513,10 +1467,6 @@ fn imports_only_what_runs(python: &str) {
     assert!(archived.iter().any(|name| name == "program/heavy.py"));
 }
 
-// A program that imports an extension module, which links a library its
-// distribution vendors, reads its package data and lists its entry points.
-// The extension module has a source file of the same name beside it, which
-// the interpreter skips.
 const EXTENSION: &[(&str, &str)] = &[(
     "extension.py",
     indoc! {r#"
@@ -1544,12 +1494,8 @@ const HELPER: &str = if cfg!(windows) {
     "fixture.libs/libfixture_helper.so"
 };
 
-// Build the extension module in `tests/fixtures/extensions` against
-// `python` with the `features` of its crate, for the stable ABI with `abi3`,
-// and install it in `site` as the distribution in
-// `tests/fixtures/extensions/site`, with the helper library where the
-// platform's wheel repair tool puts it. Each release and set of features
-// keeps its own target directory across runs.
+// Build and install the fixture as a repaired wheel, reusing a target
+// directory per interpreter release and feature set.
 fn install_extension(dir: &Path, site: &Path, python: &str, features: &[&str]) {
     let sources = dir.join("extensions");
     copy(&support::fixture("extensions"), &sources);

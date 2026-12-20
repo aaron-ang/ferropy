@@ -1,17 +1,9 @@
-//! Keep calls of a class on the path that reaches its native `__init__`.
-//!
-//! From 3.13, `CPython` specializes a call of a class whose `__new__` is
-//! `object.__new__` and whose `__init__` is a Python function into
-//! `CALL_ALLOC_AND_ENTER_INIT`, which pushes a frame for the `__init__`
-//! code instead of calling the function, so its native entry never runs.
-//! The specializer only does so for a class whose `tp_alloc` is
-//! `PyType_GenericAlloc`. A class whose `__init__` runs natively therefore
-//! gets an allocator of its own, which does exactly what
-//! `PyType_GenericAlloc` does. `object.__new__`, `copy` and pickling
-//! allocate through the slot as before. The entry sets the slot on every
-//! call, even one that runs the source, and a type that changes slots drops
-//! its specializations, so a call site specialized before the first call
-//! of the entry reaches it from the next call on.
+//! Keep class calls on native `__init__` entries on `CPython` 3.13+.
+//! `CALL_ALLOC_AND_ENTER_INIT` bypasses vectorcall when `__new__` is
+//! `object.__new__`, `__init__` is a Python function, and `tp_alloc` is
+//! `PyType_GenericAlloc`. A forwarding allocator prevents that specialization
+//! without changing allocation, copying, or pickling. Set it on every entry
+//! call, including source calls, to invalidate earlier specializations.
 
 use std::ptr;
 

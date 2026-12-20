@@ -1,13 +1,7 @@
-//! Import the modules whose top level runs natively.
-//!
-//! A finder ahead of `PathFinder` takes the spec that `PathFinder` finds for
-//! each such module, so the module's file, package path and cached path are
-//! the ones its source would have. `importlib` creates the module as for
-//! source, and the loader runs the native top level in place of the source.
-//! The source's own loader then becomes `__loader__` and `__spec__.loader`,
-//! so `linecache`, `inspect` and resource readers find the source. Imports
-//! stay `importlib`'s, so locking, `sys.modules`, circular imports and the
-//! removal of a module that raised behave as in `CPython`.
+//! Import native module top levels using `PathFinder`'s specs, preserving file,
+//! package, and cached paths. Restore the source loader in `__loader__` and
+//! `__spec__.loader` for inspection and resources. Importlib retains control
+//! of locks, `sys.modules`, circular imports, and failed-module cleanup.
 
 use std::ffi::CStr;
 

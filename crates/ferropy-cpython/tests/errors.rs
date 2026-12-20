@@ -18,7 +18,6 @@ use pyo3::{
 
 use ferropy_cpython::errors;
 
-// Objects to raise, defined in Python.
 const OBJECTS: &str = r"
 class NotAnException:
     pass
@@ -43,14 +42,11 @@ fn objects(py: Python<'_>) -> Bound<'_, PyDict> {
     globals
 }
 
-// The exception that running `code` in `globals` raises.
 fn raised<'py>(py: Python<'py>, globals: &Bound<'py, PyDict>, code: &str) -> PyErr {
     py.run(&CString::new(code).unwrap(), Some(globals), None)
         .unwrap_err()
 }
 
-// The exception's type and message, cause, context and whether the
-// context is suppressed.
 fn describe(py: Python<'_>, err: &PyErr) -> String {
     let value = err.value(py);
     let part = |name: &str| {

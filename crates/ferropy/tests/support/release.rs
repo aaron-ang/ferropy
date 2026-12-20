@@ -30,7 +30,6 @@ macro_rules! per_release {
     ($releases:tt: $($check:ident),* $(,)?) => {
         $crate::support::per_release!(@tests $releases $($check),*);
     };
-    // Pass the release list to another arm of this macro.
     (@releases $macro:ident @$arm:ident $($args:tt)*) => {
         $crate::support::$macro! {
             @$arm [
@@ -46,7 +45,6 @@ macro_rules! per_release {
     (@names [$($python:literal $name:ident),* $(,)?]) => {
         [$($python),*]
     };
-    // Pass the free-threaded builds' list to another arm of this macro.
     (@free_threaded $macro:ident @$arm:ident $($args:tt)*) => {
         $crate::support::$macro! {
             @$arm [

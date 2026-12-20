@@ -107,7 +107,6 @@ pub(crate) fn mixed<'a>(
 }
 
 impl Reason {
-    // Why a unit of a mixed program needs its types proven from source.
     fn unproven(&self) -> String {
         match self {
             Self::Rejected => "ty cannot prove its types".to_owned(),

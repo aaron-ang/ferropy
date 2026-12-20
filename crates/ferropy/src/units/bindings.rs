@@ -1,5 +1,3 @@
-//! Find the units that bind each module global.
-
 use std::collections::HashMap;
 
 use ruff_db::source;
@@ -303,7 +301,6 @@ impl Finder<'_, '_> {
     }
 }
 
-// Whether a binding of `name` in `scope` binds a module global.
 fn binds_global(semantic: &SemanticIndex, scope: FileScopeId, name: &str) -> bool {
     scope.is_global()
         || semantic

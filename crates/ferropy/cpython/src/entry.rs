@@ -15,25 +15,18 @@ use crate::{
     traceback::{self, Site},
 };
 
-/// The namespaces of the function that a native body runs for: the module
-/// dict its code reads globals from, and the builtins it captured when
-/// Python created it. The frame also places the body's operations in the
-/// function's code for the tracebacks of the exceptions they raise.
+/// The function's globals, captured builtins, and traceback positions.
 pub struct Frame<'py> {
     /// The function's `__globals__`.
     pub globals: Bound<'py, PyDict>,
     /// The function's builtins.
     pub builtins: Bound<'py, PyDict>,
-    // The function's `__code__`.
     pub(crate) code: Bound<'py, PyAny>,
-    // The function's `__closure__`, the cells of its free variables.
     pub(crate) closure: Option<Bound<'py, PyTuple>>,
     // The arguments the parameters bound, in the order of `code`'s
     // variable names.
     pub(crate) arguments: Vec<Bound<'py, PyAny>>,
-    // Where each of the body's operations is in `code`.
     sites: &'static [Site],
-    // The frame object of the traceback entries of this run.
     pub(crate) object: OnceCell<Bound<'py, PyAny>>,
 }
 
@@ -218,11 +211,7 @@ pub unsafe fn call(
     guard(|| unsafe { Python::attach_unchecked(attached) })
 }
 
-// Bind a vectorcall's arguments to `signature`'s parameters, as
-// `initialize_locals` in `ceval.c` does, or return `Ok(None)` where it would
-// raise a `TypeError` about the arguments, which the source raises.
-// Binding runs no Python code: keywords compare as strings, and so do the
-// keys of `__kwdefaults__`, or the call does not bind.
+// Return None when binding needs the source's TypeError or can run Python code.
 unsafe fn bind<'py>(
     py: Python<'py>,
     function: *mut ffi::PyFunctionObject,
@@ -255,7 +244,6 @@ unsafe fn bind<'py>(
             let Ok(name) = name.to_str() else {
                 return Ok(None);
             };
-            // Positional-only parameters take no keywords.
             let Some(position) = signature.names[signature.posonly..]
                 .iter()
                 .position(|param| *param == name)
@@ -273,7 +261,6 @@ unsafe fn bind<'py>(
     // SAFETY: the function owns its defaults, a tuple or null.
     let defaults = unsafe { Bound::from_borrowed_ptr_or_opt(py, (*function).func_defaults) }
         .and_then(|defaults| defaults.cast_into::<PyTuple>().ok());
-    // The defaults belong to the last positional parameters.
     let available = defaults.as_ref().map_or(0, PyTupleMethods::len);
     let mut scanned: Option<Bound<'py, PyDict>> = None;
     let mut arguments = Vec::with_capacity(slots.len());

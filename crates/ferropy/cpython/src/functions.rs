@@ -106,7 +106,6 @@ mod watcher {
     // almost every other function. `None` when no watcher slot was free.
     type Table = HashMap<u32, Vec<&'static Function>>;
     static TABLE: PyOnceLock<Option<Table>> = PyOnceLock::new();
-    // The vectorcall that every function starts with.
     static SOURCE: OnceLock<ffi::vectorcallfunc> = OnceLock::new();
     // The code that each reference reads back to, by the reference's
     // address and length, or `None` if reading it failed.
@@ -245,13 +244,8 @@ mod watcher {
         Ok(())
     }
 
-    // The code that `function`'s definition compiles to. Code objects
-    // compare by everything but their filename, which matched already. The
-    // build compiled the definition, so reading it here never warns twice
-    // about the source. Each reference reads back once, however many
-    // functions share it, as the same definition does under each of the
-    // filenames its module can have. A failure, which would be a bug in
-    // ferropy, is returned once and leaves later code to its source.
+    // Compare code as well as the already checked filename. Cache each decoded
+    // reference once; report corrupt references once and keep running source.
     fn reference<'py>(
         function: &'static Function,
         py: Python<'py>,

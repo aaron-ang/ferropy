@@ -1,5 +1,3 @@
-//! Replace files that a running program may hold open.
-
 use std::{
     fs::{self, File},
     io,

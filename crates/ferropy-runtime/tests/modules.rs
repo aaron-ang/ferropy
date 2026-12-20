@@ -1,5 +1,3 @@
-//! Tests for module state.
-
 use std::thread;
 
 use ferropy_runtime::{Global, Module, Owner, Python};

@@ -7,7 +7,6 @@ use crate::analysis::{self, Purpose};
 use crate::program::Program;
 use crate::{codegen, testing};
 
-// The native code of the one-module program `source` on `version`.
 fn mixed(source: &str, version: PythonVersion) -> Option<Mixed> {
     let directory = tempfile::tempdir().unwrap();
     let root = dunce::canonicalize(directory.path()).unwrap();
@@ -20,7 +19,6 @@ fn mixed(source: &str, version: PythonVersion) -> Option<Mixed> {
     codegen::mixed(&db, &program, root, version).unwrap()
 }
 
-// How each unit runs, one line each.
 fn modes(mixed: &Mixed) -> String {
     mixed
         .modes

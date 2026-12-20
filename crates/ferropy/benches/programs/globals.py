@@ -1,5 +1,3 @@
-# Read a module global in a hot loop. locals.py runs the same loop on a local.
-
 STEP = 3
 
 

@@ -1,5 +1,3 @@
-//! Global reads must see every rebinding at once, as `LOAD_GLOBAL` does.
-
 #![cfg(not(no_python))]
 
 mod support;
@@ -30,7 +28,6 @@ fn reads_see_rebinding() {
         assert_eq!(read(&X, &globals), "1");
         globals.set_item("x", 2).unwrap();
         assert_eq!(read(&X, &globals), "2");
-        // Another module's globals.
         let other = module(py);
         other.set_item("x", 3).unwrap();
         assert_eq!(read(&X, &other), "3");

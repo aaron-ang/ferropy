@@ -43,8 +43,6 @@ pub(crate) struct Module<'db> {
 pub(crate) struct Program<'db> {
     pub(crate) modules: Vec<Module<'db>>,
     index: HashMap<File, usize>,
-    // Each import cycle, with the module and range of the import that
-    // closes it.
     cycles: Vec<(usize, TextRange, String)>,
 }
 
@@ -544,8 +542,6 @@ fn from_chain<'db>(
     found
 }
 
-// The modules an import statement names, with the range that names each: an
-// imported module, or the module a `from` import reads a value from.
 fn named<'db>(model: &SemanticModel<'db>, stmt: &Stmt) -> Vec<(ResolvedModule<'db>, TextRange)> {
     let mut found = Vec::new();
     match stmt {
