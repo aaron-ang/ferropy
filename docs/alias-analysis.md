@@ -1,6 +1,7 @@
 # Alias analysis experiment
 
-The prototype in `src/analysis/ownership.rs` is compiled only for compiler tests.
+The prototype in `crates/ferropy/src/analysis/ownership.rs` is compiled only for
+compiler tests.
 It does not change emitted Rust, accepted programs, or strict-gate diagnostics.
 Run it with `cargo test -p ferropy --lib analysis::ownership`.
 
