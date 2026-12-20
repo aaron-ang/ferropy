@@ -3,6 +3,7 @@
 use std::{
     ffi::OsStr,
     fmt::Write as _,
+    fs, io,
     path::Path,
     process::{Command, Output},
 };
@@ -36,17 +37,26 @@ pub fn check(dir: &Path, program: &Program, python: &str) -> Output {
         .unwrap()
 }
 
-pub fn execute(program: impl Into<Program>, python: &str) -> (String, Output, Output) {
-    execute_with(&program.into(), python, cpython)
+// Run `program` natively and under CPython in `dir`, which the test owns
+// across releases, so they share one native binary and a failing assertion
+// keeps the files.
+pub fn execute(dir: &Path, program: impl Into<Program>, python: &str) -> (String, Output, Output) {
+    execute_with(dir, &program.into(), python, cpython)
 }
 
 pub fn execute_with(
+    dir: &Path,
     program: &Program,
     python: &str,
     run_python: impl FnOnce(&str, &Path) -> Output,
 ) -> (String, Output, Output) {
-    let dir = support::test_dir();
-    let output = check(&dir, program, python);
+    // Each release must write its own Rust, not leave the last release's.
+    let entry = Path::new(program.entry());
+    match fs::remove_dir_all(dir.join(entry.parent().unwrap()).join(".ferropy")) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => panic!("{error}"),
+        _ => {}
+    }
+    let output = check(dir, program, python);
     assert!(
         output.status.success(),
         "{program:?}\n{}",
@@ -55,8 +65,8 @@ pub fn execute_with(
 
     let expected = run_python(python, &dir.join(program.entry()));
 
-    let rust = support::generated_rust(&dir, program.entry());
-    let native = native::native(&rust, python).output().unwrap();
+    let rust = support::generated_rust(dir, program.entry());
+    let native = native::native(dir, &rust, python).output().unwrap();
     (rust, expected, native)
 }
 
@@ -76,8 +86,9 @@ pub fn cpython_command(version: &str, script: impl AsRef<OsStr>) -> Command {
 
 pub fn compare_error(program: impl Into<Program>, class: &str) {
     let program = program.into();
+    let dir = support::test_dir();
     for version in RELEASES {
-        let (_, python, native) = execute(&program, version);
+        let (_, python, native) = execute(&dir, &program, version);
         assert_eq!(native.stdout, python.stdout, "{program:?} on {version}");
         for output in [python, native] {
             let message = String::from_utf8(output.stderr).unwrap();
@@ -100,8 +111,9 @@ pub fn compare_error(program: impl Into<Program>, class: &str) {
 // Compare stdout, the exit status and the final stderr line, which holds
 // any exception and its message, on every release.
 pub fn compare_messages(source: &str) {
+    let dir = support::test_dir();
     for version in RELEASES {
-        let (_, python, native) = execute(source, version);
+        let (_, python, native) = execute(&dir, source, version);
         assert_eq!(
             support::Outcome::of(&native),
             support::Outcome::of(&python),
@@ -118,8 +130,9 @@ pub fn translation(program: impl Into<Program>) -> String {
     let program = program.into();
     let mut rust = None;
     let mut outputs: Vec<(Vec<&str>, String)> = Vec::new();
+    let dir = support::test_dir();
     for version in RELEASES {
-        let (code, python, native) = execute(&program, version);
+        let (code, python, native) = execute(&dir, &program, version);
         for output in [&python, &native] {
             assert!(
                 output.status.success(),
@@ -205,8 +218,9 @@ pub fn rejected(program: impl Into<Program>) -> String {
 pub fn compare_program_message(program: impl Into<Program>, message: &str) {
     let program = program.into();
     let suggestion = format!("{message}. Did you mean");
+    let dir = support::test_dir();
     for version in RELEASES {
-        let (_, python, native) = execute(&program, version);
+        let (_, python, native) = execute(&dir, &program, version);
         assert_eq!(native.stdout, python.stdout, "{program:?} on {version}");
         for output in [python, native] {
             let error = String::from_utf8(output.stderr).unwrap();

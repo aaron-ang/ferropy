@@ -3,7 +3,7 @@
 use indoc::{formatdoc, indoc};
 
 use super::differential::{self, assert_translation};
-use crate::support::{Program, RELEASES};
+use crate::support::{self, Program, RELEASES};
 
 #[test]
 fn function_import_cycle() {
@@ -163,8 +163,9 @@ fn function_import_cycles_in_packages() {
 
 fn compare_partial_error(program: impl Into<Program>) {
     let files = program.into();
+    let dir = support::test_dir();
     for version in RELEASES {
-        let (_, python, native) = differential::execute(&files, version);
+        let (_, python, native) = differential::execute(&dir, &files, version);
         assert!(
             !python.status.success() && !native.status.success(),
             "{files:?} on {version}"
