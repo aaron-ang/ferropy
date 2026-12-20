@@ -12,15 +12,18 @@
 //! such guarantee, so native code must not run there until the cache is
 //! made safe without the GIL.
 
+use std::ffi::CStr;
 #[cfg(Py_3_12)]
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use pyo3::{
-    Bound, PyAny, PyErr, PyResult, Python,
+    Bound, Py, PyAny, PyErr, PyResult, Python,
     exceptions::PyNameError,
     ffi,
-    sync::Interned,
-    types::{PyAnyMethods as _, PyDict, PyDictMethods as _, PyModule, PyModuleMethods as _},
+    sync::{Interned, PyOnceLock},
+    types::{
+        PyAnyMethods as _, PyCFunction, PyDict, PyDictMethods as _, PyModule, PyModuleMethods as _,
+    },
 };
 
 use crate::errors;
@@ -39,7 +42,7 @@ struct Cached {
     changes: u64,
     globals: usize,
     builtins: usize,
-    value: pyo3::Py<PyAny>,
+    value: Py<PyAny>,
 }
 
 impl Global {
@@ -158,6 +161,34 @@ pub fn builtins<'py>(globals: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyDict
         Ok(module) => Ok(module.dict()),
         Err(error) => Ok(error.into_inner().cast_into::<PyDict>()?),
     }
+}
+
+/// Whether `function` is the builtin `len`, fetched once from the builtins
+/// module. Rebinding `len` anywhere changes which object code loads, never
+/// which object this compares against.
+pub(crate) fn is_len(function: &Bound<'_, PyAny>) -> bool {
+    static LEN: PyOnceLock<Option<Py<PyAny>>> = PyOnceLock::new();
+    LEN.get_or_init(function.py(), || builtin(function.py(), c"len"))
+        .as_ref()
+        .is_some_and(|len| function.is(len))
+}
+
+/// The builtin function `name`, or `None` when the builtins module's
+/// attribute is any other object, such as one that code has already bound
+/// in its place.
+fn builtin(py: Python<'_>, name: &CStr) -> Option<Py<PyAny>> {
+    let module = PyModule::import(py, "builtins").ok()?;
+    let function = module.getattr(name.to_str().ok()?).ok()?;
+    if !function.is_exact_instance_of::<PyCFunction>() {
+        return None;
+    }
+    let raw = function.as_ptr().cast::<ffi::PyCFunctionObject>();
+    // SAFETY: the GIL is held and an exact builtin function is a
+    // `PyCFunctionObject`, whose method definition outlives it.
+    let genuine = unsafe {
+        (*raw).m_self == module.as_ptr() && CStr::from_ptr((*(*raw).m_ml).ml_name) == name
+    };
+    genuine.then(|| function.unbind())
 }
 
 #[cfg(Py_3_12)]

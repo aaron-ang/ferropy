@@ -211,9 +211,9 @@ fn collections_like_cpython(python: &str) {
     let program = Program::from(include_str!("../fixtures/exact_collections.py"));
     let (binary, warning) = build(&dir, &program, python);
     let expected = if python == "3.11" {
-        "so all 26 of its 26 units run from source in the embedded CPython interpreter"
+        "so all 29 of its 29 units run from source in the embedded CPython interpreter"
     } else {
-        "so 7 of its 26 units run from source in the embedded CPython interpreter"
+        "so 8 of its 29 units run from source in the embedded CPython interpreter"
     };
     assert!(warning.contains(expected), "{warning}");
     same_output(&dir, &binary, &program, python);

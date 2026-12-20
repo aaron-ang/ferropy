@@ -4,7 +4,7 @@ expression: mixed.code
 ---
 use ferropy_cpython::{
     Float, Flow, Global, Int, Site, classes, dict, entry::{self, Frame},
-    errors, eval, list, object, supers,
+    errors, eval, iter, list, object, supers,
 };
 use pyo3::{
     Bound, PyAny, PyResult, Python, ffi, intern,

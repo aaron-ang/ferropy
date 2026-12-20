@@ -7,7 +7,7 @@ use pyo3::{
     types::{PyAnyMethods as _, PyList, PyListMethods as _},
 };
 
-use crate::Int;
+use crate::{Int, globals};
 
 /// `xs.append`, loaded before its argument is evaluated, as `CPython`
 /// loads a method before it evaluates the call's arguments.
@@ -80,4 +80,20 @@ pub fn get_item<'py>(xs: &Bound<'py, PyAny>, index: &Int<'py>) -> PyResult<Bound
         }
     }
     xs.get_item(index.to_object(xs.py()))
+}
+
+/// `len(xs)`, where `len` is the value code loads for the name `len`.
+///
+/// # Errors
+///
+/// Returns the error that calling a `len` other than the builtin raises.
+#[inline]
+pub fn len<'py>(len: &Bound<'py, PyAny>, xs: Bound<'py, PyAny>) -> PyResult<Int<'py>> {
+    if let Ok(list) = xs.cast_exact::<PyList>()
+        && globals::is_len(len)
+        && let Ok(len) = i64::try_from(list.len())
+    {
+        return Ok(Int::from(len));
+    }
+    len.call1((xs,)).map(Int::from)
 }

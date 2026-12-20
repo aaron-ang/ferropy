@@ -4,7 +4,7 @@ expression: mixed.code
 ---
 use ferropy_cpython::{
     Float, Flow, Global, Int, Site, classes, dict, entry::{self, Frame},
-    errors, eval, list, object, supers,
+    errors, eval, iter, list, object, supers,
 };
 use pyo3::{
     Bound, PyAny, PyResult, Python, ffi, intern,
@@ -79,14 +79,15 @@ mod m0 {
         'exit3: {
             let mut iterator = frame
                 .at(
-                    (frame
-                        .at(
-                            l_items
-                                .clone()
-                                .ok_or_else(|| errors::unbound_local(py, "items")),
-                            2usize,
-                        )?)
-                        .try_iter(),
+                    iter::Items::new(
+                        frame
+                            .at(
+                                l_items
+                                    .clone()
+                                    .ok_or_else(|| errors::unbound_local(py, "items")),
+                                2usize,
+                            )?,
+                    ),
                     3usize,
                 )?;
             'repeat4: loop {
@@ -198,21 +199,17 @@ mod m0 {
                     frame.at(m.call(x10), 21usize)?
                 };
                 {
-                    let v12 = {
+                    let v11 = {
                         let f = frame
                             .at(G_len.load(&frame.globals, &frame.builtins), 22usize)?;
-                        let x11 = frame
+                        let x = frame
                             .at(
                                 l_parts
                                     .clone()
                                     .ok_or_else(|| errors::unbound_local(py, "parts")),
                                 23usize,
                             )?;
-                        frame
-                            .at(
-                                f.call1(frame.at(PyTuple::new(py, [x11]), 24usize)?),
-                                24usize,
-                            )?
+                        frame.at(list::len(&f, x), 24usize)?
                     };
                     {
                         let o = frame
@@ -229,14 +226,18 @@ mod m0 {
                                     .ok_or_else(|| errors::unbound_local(py, "item")),
                                 26usize,
                             )?;
-                        frame.at(dict::set_item(&o, k, v12.clone()), 27usize)?;
+                        frame
+                            .at(
+                                dict::set_item(&o, k, (v11.clone()).into_object(py)),
+                                27usize,
+                            )?;
                     }
                 }
                 frame.at(eval::back_edge(py), 1usize)?;
             }
         }
         {
-            let v13 = {
+            let v12 = {
                 let items: [Bound<'py, PyAny>; 3usize] = [
                     {
                         let o = frame
@@ -283,19 +284,19 @@ mod m0 {
                 ];
                 frame.at(PyTuple::new(py, items), 36usize)?.into_any()
             };
-            l_pair = Some(v13.clone());
+            l_pair = Some(v12.clone());
         }
         return Ok({
-            let a26 = {
-                let a19 = {
-                    let a16 = {
+            let a24 = {
+                let a18 = {
+                    let a15 = {
                         let f = frame
                             .at(
                                 (intern!(py, ", ").clone().into_any())
                                     .getattr(intern!(py, "join")),
                                 37usize,
                             )?;
-                        let x14 = frame
+                        let x13 = frame
                             .at(
                                 l_parts
                                     .clone()
@@ -304,14 +305,14 @@ mod m0 {
                             )?;
                         frame
                             .at(
-                                f.call1(frame.at(PyTuple::new(py, [x14]), 39usize)?),
+                                f.call1(frame.at(PyTuple::new(py, [x13]), 39usize)?),
                                 39usize,
                             )?
                     };
-                    let b17 = {
+                    let b16 = {
                         let f = frame
                             .at(G_str.load(&frame.globals, &frame.builtins), 40usize)?;
-                        let x15 = frame
+                        let x14 = frame
                             .at(
                                 l_pair
                                     .clone()
@@ -320,16 +321,16 @@ mod m0 {
                             )?;
                         frame
                             .at(
-                                f.call1(frame.at(PyTuple::new(py, [x15]), 42usize)?),
+                                f.call1(frame.at(PyTuple::new(py, [x14]), 42usize)?),
                                 42usize,
                             )?
                     };
-                    frame.at((a16).add(&b17), 43usize)?
+                    frame.at((a15).add(&b16), 43usize)?
                 };
-                let b20 = {
+                let b19 = {
                     let f = frame
                         .at(G_str.load(&frame.globals, &frame.builtins), 44usize)?;
-                    let x18 = {
+                    let x17 = {
                         let items: [Bound<'py, PyAny>; 2usize] = [
                             (Int::from(1i64)).into_object(py),
                             (Int::from(2i64)).into_object(py),
@@ -338,58 +339,50 @@ mod m0 {
                     };
                     frame
                         .at(
-                            f.call1(frame.at(PyTuple::new(py, [x18]), 46usize)?),
+                            f.call1(frame.at(PyTuple::new(py, [x17]), 46usize)?),
                             46usize,
                         )?
                 };
-                frame.at((a19).add(&b20), 47usize)?
+                frame.at((a18).add(&b19), 47usize)?
             };
-            let b27 = {
+            let b25 = {
                 let f = frame.at(G_str.load(&frame.globals, &frame.builtins), 48usize)?;
-                let x25 = {
-                    let c22 = Int::from(0i64);
-                    let c23 = {
+                let x23 = {
+                    let c20 = Int::from(0i64);
+                    let c21 = {
                         let f = frame
                             .at(G_len.load(&frame.globals, &frame.builtins), 49usize)?;
-                        let x21 = frame
+                        let x = frame
                             .at(
                                 l_items
                                     .clone()
                                     .ok_or_else(|| errors::unbound_local(py, "items")),
                                 50usize,
                             )?;
-                        frame
-                            .at(
-                                f.call1(frame.at(PyTuple::new(py, [x21]), 51usize)?),
-                                51usize,
-                            )?
+                        frame.at(list::len(&f, x), 51usize)?
                     };
                     {
                         let r = frame
-                            .at(
-                                (c22.clone()).lt_value(py, &Int::from(c23.clone())),
-                                53usize,
-                            )?;
+                            .at((c20.clone()).lt_value(py, &c21.clone()), 53usize)?;
                         if !frame.at(r.is_truthy(), 55usize)? {
                             r
                         } else {
-                            let c24 = frame
+                            let c22 = frame
                                 .at(
                                     G_LIMIT.load(&frame.globals, &frame.builtins),
                                     52usize,
                                 )?;
                             frame
                                 .at(
-                                    (Int::from(c23.clone()))
-                                        .le_value(py, &Int::from(c24.clone())),
+                                    (c21.clone()).le_value(py, &Int::from(c22.clone())),
                                     54usize,
                                 )?
                         }
                     }
                 };
-                frame.at(f.call1(frame.at(PyTuple::new(py, [x25]), 56usize)?), 56usize)?
+                frame.at(f.call1(frame.at(PyTuple::new(py, [x23]), 56usize)?), 56usize)?
             };
-            frame.at((a26).add(&b27), 57usize)?
+            frame.at((a24).add(&b25), 57usize)?
         });
         #[allow(unreachable_code)] Ok(py.None().into_bound(py))
     }

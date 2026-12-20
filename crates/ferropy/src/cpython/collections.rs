@@ -7,6 +7,7 @@ use ruff_text_size::{Ranged as _, TextRange};
 use super::function::Emitter;
 use super::sites;
 use super::values::{Repr, Shape, Value};
+use crate::analysis;
 
 /// A subscript's container and key, as ty proves their shapes, which pick
 /// the runtime function that runs the subscript.
@@ -110,6 +111,34 @@ impl Emitter<'_, '_> {
         // The method loads before the arguments are evaluated.
         Ok(Some(Value::object(
             quote!({ let m = #load; #(let #names = #values;)* #call }),
+        )))
+    }
+
+    /// `len(value)` of a `list` or a `dict`, where `len` names the builtin
+    /// unless the program rebinds it at run time, or `None` for another call.
+    pub(super) fn collection_len(&mut self, call: &ExprCall) -> Result<Option<Value>> {
+        let [arg] = &*call.arguments.args else {
+            return Ok(None);
+        };
+        if !call.arguments.keywords.is_empty()
+            || arg.is_starred_expr()
+            || !analysis::builtin(self.model, &call.func, "len")
+        {
+            return Ok(None);
+        }
+        let module = match self.shape(arg).ok() {
+            Some(Shape::List) => quote!(list),
+            Some(Shape::Dict) => quote!(dict),
+            _ => return Ok(None),
+        };
+        let len = self.name("len", call.func.range()).into_object();
+        let value = self.expr(arg)?.into_object();
+        let call = self
+            .site(call.range(), sites::CALL)
+            .on(&quote!(#module::len(&f, x)));
+        Ok(Some(Value::new(
+            quote!({ let f = #len; let x = #value; #call }),
+            Repr::Int,
         )))
     }
 

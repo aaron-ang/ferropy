@@ -10,6 +10,8 @@ use pyo3::{
     types::{PyAnyMethods as _, PyDict, PyDictMethods as _, PyTuple},
 };
 
+use crate::{Int, globals};
+
 /// `d.get`, loaded before its arguments are evaluated, as `CPython` loads
 /// a method before it evaluates the call's arguments.
 pub enum Get<'py> {
@@ -97,6 +99,22 @@ pub fn set_item<'py>(
         Ok(dict) => dict.set_item(key, value),
         Err(_) => d.set_item(key, value),
     }
+}
+
+/// `len(d)`, where `len` is the value code loads for the name `len`.
+///
+/// # Errors
+///
+/// Returns the error that calling a `len` other than the builtin raises.
+#[inline]
+pub fn len<'py>(len: &Bound<'py, PyAny>, d: Bound<'py, PyAny>) -> PyResult<Int<'py>> {
+    if let Ok(dict) = d.cast_exact::<PyDict>()
+        && globals::is_len(len)
+        && let Ok(len) = i64::try_from(dict.len())
+    {
+        return Ok(Int::from(len));
+    }
+    len.call1((d,)).map(Int::from)
 }
 
 // `_PyErr_SetKeyError`: `KeyError(key)`, even when `key` is a tuple, which
