@@ -23,7 +23,7 @@ fn main() {
 const PYTHON: Python = Python::V3_12;
 
 /// `collatz_steps` in `numeric.py`: small-int arithmetic, comparison and
-/// `divmod`.
+/// floor division and modulo.
 #[divan::bench]
 fn numeric() -> PyInt {
     collatz_steps(divan::black_box(PyInt::from(1000i64))).unwrap()
@@ -54,6 +54,19 @@ fn lists(bencher: divan::Bencher) {
     bencher.bench_local(|| total(divan::black_box(xs.clone()), PyInt::from(3i64)).unwrap());
 }
 
+/// The first addition that allocates a big integer.
+#[divan::bench]
+fn promote_integer() -> PyInt {
+    PyInt::from(divan::black_box(i64::MAX)) + PyInt::from(1)
+}
+
+/// Copy an integer just beyond the inline range.
+#[divan::bench]
+fn clone_big_integer(bencher: divan::Bencher) {
+    let big = PyInt::from(i64::MAX) + PyInt::from(1);
+    bencher.bench_local(|| divan::black_box(&big).clone());
+}
+
 /// The product of `1..n`: big-int multiplication.
 #[divan::bench]
 fn factorial() -> PyInt {
@@ -73,7 +86,7 @@ fn collatz_steps(limit: PyInt) -> rt::Result<PyInt> {
         v2 = item;
         v3 = v2.clone();
         while v3 != PyInt::from(1i64) {
-            if v3.clone().divmod(PyInt::from(2i64), PYTHON)?.1 == PyInt::from(0i64) {
+            if v3.clone().modulo(PyInt::from(2i64), PYTHON)? == PyInt::from(0i64) {
                 v3 = v3.clone().divmod(PyInt::from(2i64), PYTHON)?.0;
             } else {
                 v3 = (PyInt::from(3i64) * v3.clone()) + PyInt::from(1i64);
@@ -94,7 +107,7 @@ fn build(rows: PyInt) -> rt::Result<PyInt> {
         v3 = String::from("");
         for item in rt::range(PyInt::from(0), PyInt::from(30i64), 1) {
             v4 = item;
-            if v4.clone().divmod(PyInt::from(3i64), PYTHON)?.1 == PyInt::from(0i64) {
+            if v4.clone().modulo(PyInt::from(3i64), PYTHON)? == PyInt::from(0i64) {
                 v3 = v3.clone() + &String::from("fizz,");
             } else {
                 v3 = v3.clone() + &String::from("é,");
@@ -132,9 +145,7 @@ fn histogram(n: PyInt) -> rt::Result<PyDict> {
     for item in rt::range(PyInt::from(0), n, 1) {
         v2 = item;
         v1.append(Value::from(
-            (v2.clone() * PyInt::from(7919i64))
-                .divmod(PyInt::from(1000i64), PYTHON)?
-                .1,
+            (v2.clone() * PyInt::from(7919i64)).modulo(PyInt::from(1000i64), PYTHON)?,
         ));
     }
     v3 = PyDict::new();
