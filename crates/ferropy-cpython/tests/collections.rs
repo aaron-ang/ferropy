@@ -35,7 +35,6 @@ class Missing(dict):
         return ('missing', key)
 def fake_len(value):
     return -1
-builtins_dict = builtins.__dict__
 ";
 
 fn objects(py: Python<'_>) -> Bound<'_, PyDict> {
@@ -61,6 +60,10 @@ fn outcome(py: Python<'_>, result: PyResult<Bound<'_, PyAny>>) -> String {
             format!("raised {} {}", value.get_type(), args.repr().unwrap())
         }
     }
+}
+
+fn int<'py>(py: Python<'py>, result: PyResult<Int<'py>>) -> String {
+    outcome(py, result.map(|int| int.into_object(py)))
 }
 
 #[test]
@@ -142,5 +145,29 @@ fn dicts_like_python() {
                 assert_eq!(outcome(py, result), expected(code), "{}", case(code));
             }
         }
+    });
+}
+
+#[test]
+fn len_calls_only_the_builtin_natively() {
+    support::python(|py| {
+        let globals = objects(py);
+        let value = |code: &str| eval(&globals, code).unwrap();
+        let len = value("builtins.len");
+        let fake = value("fake_len");
+        let abs = value("builtins.abs");
+        assert_eq!(int(py, list::len(&len, value("[1, 2]"))), "2");
+        assert_eq!(int(py, list::len(&len, value("Loud([1])"))), "99");
+        assert_eq!(int(py, list::len(&fake, value("[1, 2]"))), "-1");
+        assert_eq!(int(py, dict::len(&len, value("{1: 2}"))), "1");
+        assert_eq!(int(py, dict::len(&fake, value("{1: 2}"))), "-1");
+        assert_eq!(
+            int(py, list::len(&abs, value("[1, 2]"))),
+            "raised <class 'TypeError'> (\"bad operand type for abs(): 'list'\",)"
+        );
+        // Rebinding `builtins.len` changes what code loads, not the builtin.
+        value("setattr(builtins, 'len', fake_len)");
+        assert_eq!(int(py, list::len(&len, value("[1, 2]"))), "2");
+        assert_eq!(int(py, list::len(&fake, value("[1, 2]"))), "-1");
     });
 }

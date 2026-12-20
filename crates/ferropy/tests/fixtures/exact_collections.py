@@ -3,6 +3,7 @@
 # and dicts, with subclasses that override the methods, and with keys whose
 # hashing and comparison run Python code. Results and tracebacks compare
 # with CPython's.
+import builtins
 import traceback
 
 
@@ -121,6 +122,30 @@ def sizes(items: list[int], table: dict[object, int]) -> int:
     return len(items) * 100 + len(table)
 
 
+def fake_len(value: object) -> int:
+    print("fake len", value)
+    return -1
+
+
+def failing_len(value: object) -> int:
+    raise ValueError(f"no length for {value!r}")
+
+
+original_len = builtins.len
+
+
+def rebound(replacement, call):
+    # The traceback module calls `len`, so restore it before reporting.
+    if replacement is None:
+        del builtins.len
+    else:
+        builtins.len = replacement
+    try:
+        return call()
+    finally:
+        builtins.len = original_len
+
+
 def report(call):
     try:
         print(call())
@@ -179,3 +204,11 @@ try:
     raise RuntimeError("handled")
 except RuntimeError:
     report(lambda: lookup({}, "context"))
+report(lambda: rebound(fake_len, lambda: sizes([1, 2], {"a": 1})))
+report(lambda: rebound(failing_len, lambda: sizes([1, 2], {"a": 1})))
+report(lambda: rebound(None, lambda: sizes([1, 2], {"a": 1})))
+report(lambda: sizes([1, 2], {"a": 1}))
+globals()["len"] = fake_len
+report(lambda: sizes([1, 2], {"a": 1}))
+del globals()["len"]
+report(lambda: sizes([1, 2], {"a": 1}))
