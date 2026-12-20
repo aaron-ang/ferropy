@@ -61,6 +61,75 @@ fn aliases_select_only_explicit_functions() {
 }
 
 #[test]
+fn type_only_imports_do_not_supply_markers() {
+    for (import, decorator) in [
+        ("from ferropy import export", "export"),
+        ("from ferropy import export as mark", "mark"),
+        ("import ferropy as compiler", "compiler.export"),
+        ("from helper import mark", "mark"),
+        ("import helper", "helper.mark"),
+    ] {
+        let source = formatdoc! {"
+            from typing import TYPE_CHECKING
+            if TYPE_CHECKING:
+                {import}
+            @{decorator}
+            def _chosen() -> int:
+                return 1
+        "};
+        assert_eq!(
+            names(
+                &source,
+                &[("helper.py", "from ferropy import export as mark\n")]
+            ),
+            Vec::<String>::new()
+        );
+    }
+}
+
+#[test]
+fn type_only_reexports_do_not_supply_markers() {
+    for (import, decorator) in [
+        ("from helper import mark", "mark"),
+        ("import helper", "helper.mark"),
+        ("from helper import compiler", "compiler.export"),
+    ] {
+        let source = formatdoc! {"
+            {import}
+            @{decorator}
+            def _chosen() -> int:
+                return 1
+        "};
+        let helper = indoc! {"
+            from typing import TYPE_CHECKING
+            if TYPE_CHECKING:
+                from ferropy import export as mark
+                import ferropy as compiler
+        "};
+        assert_eq!(
+            names(&source, &[("helper.py", helper)]),
+            Vec::<String>::new()
+        );
+    }
+}
+
+#[test]
+fn computed_type_only_markers_are_not_erased() {
+    for decorator in ["(export,)[0]", "export if True else export", "alias"] {
+        let source = formatdoc! {"
+            from typing import TYPE_CHECKING
+            if TYPE_CHECKING:
+                from ferropy import export
+            alias = (export,)[0]
+            @{decorator}
+            def _chosen() -> int:
+                return 1
+        "};
+        assert_eq!(names(&source, &[]), Vec::<String>::new());
+    }
+}
+
+#[test]
 fn undecorated_and_shadowed_names_keep_legacy_exports() {
     assert_eq!(
         names(

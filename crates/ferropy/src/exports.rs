@@ -1,3 +1,5 @@
+mod runtime;
+
 use ruff_db::system::SystemPathBuf;
 use ruff_python_ast::{Expr, Stmt, StmtFunctionDef};
 use ruff_text_size::Ranged;
@@ -51,6 +53,7 @@ pub(crate) fn marked(program: &Program, module: usize, def: &StmtFunctionDef) ->
             &program.modules[module].model,
             &def.decorator_list[0].expression,
         )
+        && runtime::available(program, module, &def.decorator_list[0].expression)
 }
 
 pub(crate) fn selected(program: &Program, def: &StmtFunctionDef) -> bool {
