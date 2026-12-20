@@ -1,17 +1,22 @@
-#[cfg(all(windows, not(Py_3_12)))]
-use std::thread;
+use std::{
+    sync::{Arc, Barrier},
+    thread,
+    time::{Duration, Instant},
+};
 
 use indoc::indoc;
 #[cfg(all(windows, not(Py_3_12)))]
 use pyo3::exceptions::PyRecursionError;
 use pyo3::{
-    Bound, PyAny,
+    Bound, PyAny, Python,
     exceptions::PyImportError,
     ffi,
-    types::{PyAnyMethods as _, PyDict, PyDictMethods as _, PyTuple},
+    types::{
+        PyAnyMethods as _, PyBool, PyDict, PyDictMethods as _, PyList, PyListMethods as _, PyTuple,
+    },
 };
 
-use ferropy_cpython::{entry, extension};
+use ferropy_cpython::{entry, eval, extension};
 
 use crate::support;
 
@@ -171,6 +176,66 @@ fn native_callables_release_python_cycles() {
         drop(globals);
         py.import("gc").unwrap().call_method0("collect").unwrap();
         assert!(weak.call0().unwrap().is_none());
+    });
+}
+
+#[test]
+fn native_loops_let_python_threads_run() {
+    unsafe extern "C" fn poll(
+        function: *mut ffi::PyObject,
+        args: *const *mut ffi::PyObject,
+        nargs: usize,
+        names: *mut ffi::PyObject,
+    ) -> *mut ffi::PyObject {
+        // SAFETY: the facade forwards the source's no-argument signature.
+        unsafe {
+            entry::call(
+                function,
+                args,
+                nargs,
+                names,
+                &crate::NO_SIGNATURE,
+                &[],
+                |py, frame, _| {
+                    let ticks = frame.globals.get_item("ticks")?.unwrap();
+                    // A broken back edge must fail instead of hanging the suite.
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while ticks.len()? == 0 && Instant::now() < deadline {
+                        eval::back_edge(py)?;
+                    }
+                    Ok(PyBool::new(py, ticks.len()? != 0).to_owned().into_any())
+                },
+            )
+        }
+    }
+    support::python(|py| {
+        let globals = PyDict::new(py);
+        support::run(
+            py,
+            &globals,
+            indoc! {"
+            def poll() -> bool:
+                return False
+
+            result = None
+        "},
+        );
+        let function = globals.get_item("poll").unwrap().unwrap();
+        // SAFETY: poll uses this interpreter's code and its no-argument signature.
+        let wrapped = unsafe { extension::wrap(&function, &reference(&function), poll) }.unwrap();
+        let ticks = PyList::empty(py);
+        globals.set_item("ticks", &ticks).unwrap();
+        let ticks = ticks.unbind();
+        let ready = Arc::new(Barrier::new(2));
+        let worker_ready = Arc::clone(&ready);
+        let worker = thread::spawn(move || {
+            worker_ready.wait();
+            Python::attach(|py| ticks.bind(py).append(1).unwrap());
+        });
+        ready.wait();
+        let result = wrapped.bind(py).call0();
+        py.detach(|| worker.join().unwrap());
+        assert!(result.unwrap().extract::<bool>().unwrap());
     });
 }
 
