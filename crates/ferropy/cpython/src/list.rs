@@ -7,6 +7,8 @@ use pyo3::{
     types::{PyAnyMethods as _, PyList, PyListMethods as _},
 };
 
+use crate::Int;
+
 /// `xs.append`, loaded before its argument is evaluated, as `CPython`
 /// loads a method before it evaluates the call's arguments.
 pub enum Append<'py> {
@@ -50,4 +52,32 @@ impl<'py> Append<'py> {
             Self::Attribute(method) => method.call1((item,)),
         }
     }
+}
+
+/// `xs[index]` for an `index` that ty types as `int`.
+///
+/// # Errors
+///
+/// Returns the error that `CPython`'s subscript raises, such as
+/// `IndexError` for an index out of range.
+#[inline]
+pub fn get_item<'py>(xs: &Bound<'py, PyAny>, index: &Int<'py>) -> PyResult<Bound<'py, PyAny>> {
+    if let Ok(list) = xs.cast_exact::<PyList>()
+        && let Some(index) = index.fast()
+    {
+        let len = list.len();
+        // A negative index counts from the end. Out of range, the generic
+        // path raises `CPython`'s error.
+        let index = if index < 0 {
+            isize::try_from(index)
+                .ok()
+                .and_then(|index| len.checked_add_signed(index))
+        } else {
+            usize::try_from(index).ok()
+        };
+        if let Some(index) = index.filter(|&index| index < len) {
+            return list.get_item(index);
+        }
+    }
+    xs.get_item(index.to_object(xs.py()))
 }

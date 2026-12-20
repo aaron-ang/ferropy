@@ -246,8 +246,8 @@ mod m0 {
                                     .ok_or_else(|| errors::unbound_local(py, "items")),
                                 28usize,
                             )?;
-                        let k = (Int::from(0i64)).into_object(py);
-                        frame.at(o.get_item(&k), 29usize)?
+                        let k = Int::from(0i64);
+                        frame.at(list::get_item(&o, &k), 29usize)?
                     },
                     {
                         let o = frame
@@ -257,9 +257,8 @@ mod m0 {
                                     .ok_or_else(|| errors::unbound_local(py, "items")),
                                 30usize,
                             )?;
-                        let k = (frame.at((Int::from(1i64)).neg(py), 31usize)?)
-                            .into_object(py);
-                        frame.at(o.get_item(&k), 32usize)?
+                        let k = frame.at((Int::from(1i64)).neg(py), 31usize)?;
+                        frame.at(list::get_item(&o, &k), 32usize)?
                     },
                     {
                         let o = frame
