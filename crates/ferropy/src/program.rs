@@ -2,6 +2,7 @@
 //! initialize them in, and the import cycles among them.
 
 mod cycles;
+pub(crate) mod doctests;
 
 use std::{
     collections::{HashMap, HashSet},
