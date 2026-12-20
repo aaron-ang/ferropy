@@ -1,0 +1,73 @@
+---
+source: crates/ferropy/src/cpython/tests/constants.rs
+expression: mixed.code
+---
+use ferropy_cpython::{
+    Float, Flow, Global, Int, Site, classes, entry::{self, Frame},
+    errors, eval, object, supers,
+};
+use pyo3::{
+    Bound, PyAny, PyResult, Python, ffi, intern,
+    types::{
+        PyAnyMethods as _, PyBool, PyBytes, PyDict, PyDictMethods as _, PyList, PySet,
+        PyTuple,
+    },
+};
+fn main() -> std::process::ExitCode {
+    ferropy_host::main(&FUNCTIONS)
+}
+static FUNCTIONS: [ferropy_host::Function; 2usize] = [
+    ferropy_host::Function {
+        file: "__main__.py",
+        qualname: "none",
+        line: 1u32,
+        args: 0u32,
+        reference: include_bytes!("references/0"),
+        entry: m0::e_none,
+    },
+    ferropy_host::Function {
+        file: "input.py",
+        qualname: "none",
+        line: 1u32,
+        args: 0u32,
+        reference: include_bytes!("references/0"),
+        entry: m0::e_none,
+    },
+];
+mod m0 {
+    use super::*;
+    static G_print: Global = Global::new("print");
+    pub(super) unsafe extern "C" fn e_none(
+        func: *mut ffi::PyObject,
+        args: *const *mut ffi::PyObject,
+        nargsf: usize,
+        kwnames: *mut ffi::PyObject,
+    ) -> *mut ffi::PyObject {
+        const SIGNATURE: entry::Signature = entry::Signature {
+            positional: 0usize,
+            posonly: 0usize,
+            names: &[],
+        };
+        unsafe { entry::call(func, args, nargsf, kwnames, &SIGNATURE, &s_none, f_none) }
+    }
+    fn f_none<'py>(
+        py: Python<'py>,
+        frame: &Frame<'py>,
+        args: &[Bound<'py, PyAny>],
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let _ = {
+            let f = frame.at(G_print.load(&frame.globals, &frame.builtins), 0usize)?;
+            let x3 = ({
+                let a1 = Int::from(10i64);
+                let b2 = Int::from(30i64);
+                frame.at((a1).pow(py, &b2), 1usize)?
+            })
+                .into_object(py);
+            let x4 = PyBytes::new(py, b"bytes").into_any();
+            let x5 = py.Ellipsis().into_bound(py);
+            frame.at(f.call1(frame.at(PyTuple::new(py, [x3, x4, x5]), 2usize)?), 2usize)?
+        };
+        #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+    }
+    static s_none: [Site; 3usize] = include!("sites/0");
+}
