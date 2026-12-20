@@ -1,6 +1,9 @@
 use std::ptr;
 
-use pyo3::{Bound, PyAny, PyErr, Python, ffi, types::PyAnyMethods as _};
+use pyo3::{
+    Bound, PyAny, PyErr, Python, ffi,
+    types::{PyAnyMethods as _, PyTraceback},
+};
 
 #[cfg(all(Py_3_12, not(Py_3_13), not(Py_GIL_DISABLED)))]
 use crate::layout;
@@ -44,7 +47,6 @@ pub(crate) fn add<'py>(py: Python<'py>, err: PyErr, frame: &Frame<'py>, site: Si
     let Some(object) = frame.object.get() else {
         unreachable!("the frame object was just made")
     };
-    let value = err.value(py);
     let next = match err.traceback(py) {
         Some(next) => next.into_any(),
         None => py.None().into_bound(py),
@@ -53,13 +55,12 @@ pub(crate) fn add<'py>(py: Python<'py>, err: PyErr, frame: &Frame<'py>, site: Si
     let class = unsafe {
         Bound::from_borrowed_ptr(py, (&raw mut ffi::PyTraceBack_Type).cast::<ffi::PyObject>())
     };
-    if let Ok(entry) = class.call1((next, object, site.lasti, site.line)) {
-        // SAFETY: the GIL is held, `value` is an exception and `entry` a
-        // traceback, which the call does not steal. It fails only for
-        // objects of other types.
-        unsafe { ffi::PyException_SetTraceback(value.as_ptr(), entry.as_ptr()) };
+    if let Ok(entry) = class.call1((next, object, site.lasti, site.line))
+        && let Ok(entry) = entry.cast_into::<PyTraceback>()
+    {
+        err.set_traceback(py, Some(entry));
     }
-    err
+    PyErr::from_value(err.into_value(py).into_bound(py).into_any())
 }
 
 // A new frame object for the function that `frame` runs for, holding its
@@ -89,12 +90,12 @@ fn object<'py>(py: Python<'py>, frame: &Frame<'py>) -> Option<Bound<'py, PyAny>>
     Some(created)
 }
 
-// PyFrame_New leaves argument slots empty. Fill them through the locals
-// proxy on 3.13+; 3.12 requires direct slot and cell writes.
+// PyFrame_New leaves argument slots empty. 3.11 copies its locals dict to
+// slots; 3.12 requires direct writes; 3.13+ exposes a locals proxy.
 fn fill(created: &Bound<'_, PyAny>, frame: &Frame<'_>) {
     #[cfg(all(Py_3_12, not(Py_3_13), not(Py_GIL_DISABLED)))]
     layout::fill_locals(created, &frame.arguments, frame.closure.as_ref());
-    #[cfg(Py_3_13)]
+    #[cfg(any(not(Py_3_12), Py_3_13))]
     {
         let py = created.py();
         let (Ok(locals), Ok(names)) = (
@@ -110,7 +111,11 @@ fn fill(created: &Bound<'_, PyAny>, frame: &Frame<'_>) {
                 let _ = locals.set_item(name, argument);
             }
         }
+        #[cfg(not(Py_3_12))]
+        // SAFETY: PyFrame_New just created this frame, and its locals dict
+        // now holds the arguments that bind its first local slots.
+        unsafe {
+            ffi::PyFrame_LocalsToFast(created.as_ptr().cast(), 0)
+        };
     }
-    #[cfg(not(Py_3_12))]
-    let _ = (created, frame);
 }
