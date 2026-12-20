@@ -1,7 +1,6 @@
 # Installation
 
-Ferropy currently installs from source. Packaged releases are tracked in
-[#30](https://github.com/aaron-ang/ferropy/issues/30).
+Ferropy currently installs from source.
 
 ## Build tools
 

@@ -37,9 +37,8 @@ packages and modules a build rejects or leaves out, and how to bundle modules
 that only `importlib` names.
 
 Program data files and some recorded package/standard-library resources still
-have collection gaps, tracked in
-[#179](https://github.com/aaron-ang/ferropy/issues/179). Test the distributed
-program with the files and packages it reads.
+have collection gaps. Test the distributed program with the files and packages
+it reads.
 
 ## Platform compatibility
 
@@ -60,11 +59,19 @@ See [cache and cleanup](usage.md#cache-and-cleanup) for the extracted layout.
 ## Signing
 
 The bundled program lives in a section covered by the executable signature.
-macOS builds are signed ad hoc. To distribute, sign with a Developer ID
-and notarize. The hardened runtime loads only libraries that the same team
-signed, so a program with extension modules, which wheels ship signed by
-others or ad hoc, needs the `com.apple.security.cs.disable-library-validation`
-entitlement:
+Ferropy ad-hoc signs macOS fallback executables after embedding their payload.
+That signature does not establish a publisher identity. Ferropy does not yet
+provide publisher-signing or notarization options; the output can be signed
+after the build with the platform tools below.
+
+For macOS Developer ID distribution, use your signing identity and submit the
+signed program to [Apple's notarization service](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
+These credentials and the notarization service are platform requirements;
+automating their use is additional Ferropy integration work.
+
+The hardened runtime normally loads libraries signed by Apple or the same team.
+Loading extension modules signed by other teams or ad hoc requires the
+[`com.apple.security.cs.disable-library-validation` entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation):
 
 ```bash
 cat > entitlements.plist <<'EOF'
@@ -83,7 +90,10 @@ ditto -c -k --keepParent app app.zip
 xcrun notarytool submit app.zip --keychain-profile "notary" --wait
 ```
 
-On Windows, sign the executable and its DLLs:
+On Windows, Ferropy does not add an Authenticode signature. Use your own
+code-signing certificate and private key through
+[SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/using-signtool-to-sign-a-file)
+or a signing service. Sign the executable and its DLLs:
 
 ```powershell
 signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /a app.exe python314.dll

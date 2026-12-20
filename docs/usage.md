@@ -70,8 +70,7 @@ Free-threaded targets currently run every function from source. See
 
 For native executable and library compilation, `--debug` selects Cargo's dev
 profile. Mixed programs currently build their generated native crate in
-release even with this flag; [#123](https://github.com/aaron-ang/ferropy/issues/123)
-tracks profile propagation. The shared source-only interpreter host is also
+release even with this flag. The shared source-only interpreter host is also
 built in release.
 
 ## Cache and cleanup

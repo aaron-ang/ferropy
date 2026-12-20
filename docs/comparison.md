@@ -20,8 +20,8 @@ library targets require native compilation. See [exports](exports.md) and
 ## Imre and Serc
 
 Both projects live in [astral-experiments](https://github.com/astral-experiments)
-and describe themselves as experimental. The following references pin the
-revisions reviewed on December 20, 2026; consult upstream for current coverage.
+and describe themselves as experimental. The references below pin the reviewed
+implementations; consult upstream for current coverage.
 
 Imre is the closer comparison for native compilation. It shares Ruff and ty as
 frontend foundations, then lowers typed operations through its own IR to LLVM.
