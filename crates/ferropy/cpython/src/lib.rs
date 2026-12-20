@@ -2,7 +2,7 @@
 //! this crate so generated mixed code uses safe operations.
 
 mod boxing;
-#[cfg(Py_3_12)]
+#[cfg(any(Py_3_12, feature = "extension"))]
 mod capi;
 pub mod classes;
 mod define;
@@ -10,6 +10,8 @@ pub mod dict;
 pub mod entry;
 pub mod errors;
 pub mod eval;
+#[cfg(feature = "extension")]
+pub mod extension;
 pub mod finder;
 mod float;
 mod flow;
