@@ -4,7 +4,9 @@ use indoc::indoc;
 
 use crate::support::{self, per_release};
 
-use super::common::{HELLO, assert_same, build, cpython, native, run};
+use super::common::{HELLO, build, native};
+#[cfg(target_os = "linux")]
+use super::common::{assert_same, cpython, run};
 
 per_release!(["3.14" python_3_14]:
     ignores_files_beside_the_binary,

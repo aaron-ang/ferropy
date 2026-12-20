@@ -16,6 +16,7 @@ pub(super) fn file(output: &Path, write: impl FnOnce(&mut File) -> io::Result<()
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
+    #[cfg_attr(not(unix), expect(unused_mut))]
     let mut builder = Builder::new();
     // Temporary files are private by default.
     #[cfg(unix)]
