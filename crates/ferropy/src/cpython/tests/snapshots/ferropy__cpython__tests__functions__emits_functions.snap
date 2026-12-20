@@ -10,7 +10,7 @@ use pyo3::{
     Bound, PyAny, PyResult, Python, ffi, intern,
     types::{
         PyAnyMethods as _, PyBool, PyBytes, PyDict, PyDictMethods as _, PyList, PySet,
-        PyTuple,
+        PyString, PyTuple,
     },
 };
 fn main() -> std::process::ExitCode {
@@ -88,10 +88,18 @@ mod m0 {
         frame: &Frame<'py>,
         args: &[Bound<'py, PyAny>],
     ) -> PyResult<Bound<'py, PyAny>> {
-        return Ok((Int::from(1i64)).into_object(py));
+        return Ok(
+            ({
+                match frame.constant(0usize)? {
+                    Some(value) => Int::from(value),
+                    None => Int::from(1i64),
+                }
+            })
+                .into_object(py),
+        );
         #[allow(unreachable_code)] Ok(py.None().into_bound(py))
     }
-    static s_twice: [Site; 0usize] = include!("sites/0");
+    static s_twice: [Site; 1usize] = include!("sites/0");
     pub(super) unsafe extern "C" fn e1_twice(
         func: *mut ffi::PyObject,
         args: *const *mut ffi::PyObject,
@@ -112,10 +120,18 @@ mod m0 {
         frame: &Frame<'py>,
         args: &[Bound<'py, PyAny>],
     ) -> PyResult<Bound<'py, PyAny>> {
-        return Ok((Int::from(2i64)).into_object(py));
+        return Ok(
+            ({
+                match frame.constant(0usize)? {
+                    Some(value) => Int::from(value),
+                    None => Int::from(2i64),
+                }
+            })
+                .into_object(py),
+        );
         #[allow(unreachable_code)] Ok(py.None().into_bound(py))
     }
-    static s1_twice: [Site; 0usize] = include!("sites/1");
+    static s1_twice: [Site; 1usize] = include!("sites/1");
     pub(super) unsafe extern "C" fn e_keywords(
         func: *mut ffi::PyObject,
         args: *const *mut ffi::PyObject,
@@ -143,45 +159,65 @@ mod m0 {
         let mut l_e: Option<Int<'py>> = Some(Int::from(args[4usize].clone()));
         return Ok(
             ({
-                let a7 = {
-                    let a5 = {
-                        let a3 = {
-                            let a1 = frame
-                                .at(
-                                    l_a.clone().ok_or_else(|| errors::unbound_local(py, "a")),
-                                    0usize,
-                                )?;
-                            let b2 = frame
-                                .at(
-                                    l_b.clone().ok_or_else(|| errors::unbound_local(py, "b")),
-                                    1usize,
-                                )?;
-                            frame.at((a1).add(py, &b2), 2usize)?
+                match frame.constant(12usize)? {
+                    Some(value) => Int::from(value),
+                    None => {
+                        let a7 = {
+                            match frame.constant(9usize)? {
+                                Some(value) => Int::from(value),
+                                None => {
+                                    let a5 = {
+                                        match frame.constant(6usize)? {
+                                            Some(value) => Int::from(value),
+                                            None => {
+                                                let a3 = {
+                                                    match frame.constant(3usize)? {
+                                                        Some(value) => Int::from(value),
+                                                        None => {
+                                                            let a1 = frame
+                                                                .at(
+                                                                    l_a.clone().ok_or_else(|| errors::unbound_local(py, "a")),
+                                                                    0usize,
+                                                                )?;
+                                                            let b2 = frame
+                                                                .at(
+                                                                    l_b.clone().ok_or_else(|| errors::unbound_local(py, "b")),
+                                                                    1usize,
+                                                                )?;
+                                                            frame.at((a1).add(py, &b2), 2usize)?
+                                                        }
+                                                    }
+                                                };
+                                                let b4 = frame
+                                                    .at(
+                                                        l_c.clone().ok_or_else(|| errors::unbound_local(py, "c")),
+                                                        4usize,
+                                                    )?;
+                                                frame.at((a3).add(py, &b4), 5usize)?
+                                            }
+                                        }
+                                    };
+                                    let b6 = frame
+                                        .at(
+                                            l_d.clone().ok_or_else(|| errors::unbound_local(py, "d")),
+                                            7usize,
+                                        )?;
+                                    frame.at((a5).add(py, &b6), 8usize)?
+                                }
+                            }
                         };
-                        let b4 = frame
+                        let b8 = frame
                             .at(
-                                l_c.clone().ok_or_else(|| errors::unbound_local(py, "c")),
-                                3usize,
+                                l_e.clone().ok_or_else(|| errors::unbound_local(py, "e")),
+                                10usize,
                             )?;
-                        frame.at((a3).add(py, &b4), 4usize)?
-                    };
-                    let b6 = frame
-                        .at(
-                            l_d.clone().ok_or_else(|| errors::unbound_local(py, "d")),
-                            5usize,
-                        )?;
-                    frame.at((a5).add(py, &b6), 6usize)?
-                };
-                let b8 = frame
-                    .at(
-                        l_e.clone().ok_or_else(|| errors::unbound_local(py, "e")),
-                        7usize,
-                    )?;
-                frame.at((a7).add(py, &b8), 8usize)?
+                        frame.at((a7).add(py, &b8), 11usize)?
+                    }
+                }
             })
                 .into_object(py),
         );
         #[allow(unreachable_code)] Ok(py.None().into_bound(py))
     }
-    static s_keywords: [Site; 9usize] = include!("sites/2");
+    static s_keywords: [Site; 13usize] = include!("sites/2");
 }

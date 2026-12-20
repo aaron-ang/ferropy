@@ -51,6 +51,7 @@ impl<'py> Frame<'py> {
     /// # Errors
     ///
     /// Returns an error if the code's constants cannot be read.
+    #[inline]
     pub fn constant(&self, site: usize) -> PyResult<Option<Bound<'py, PyAny>>> {
         let Some(index) = self.sites[site].constant else {
             return Ok(None);

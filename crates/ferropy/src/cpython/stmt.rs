@@ -17,26 +17,26 @@ impl Emitter<'_, '_> {
         Ok(code)
     }
 
+    fn expression_statement(&mut self, expr: &Expr) -> Result<TokenStream> {
+        if matches!(
+            expr,
+            Expr::StringLiteral(_)
+                | Expr::BytesLiteral(_)
+                | Expr::NumberLiteral(_)
+                | Expr::BooleanLiteral(_)
+                | Expr::NoneLiteral(_)
+                | Expr::EllipsisLiteral(_)
+        ) {
+            return Ok(TokenStream::new());
+        }
+        let value = self.expr(expr)?.code;
+        Ok(quote!(let _ = #value;))
+    }
+
     fn stmt(&mut self, stmt: &Stmt) -> Result<TokenStream> {
         Ok(match stmt {
             Stmt::Pass(_) => TokenStream::new(),
-            Stmt::Expr(expr)
-                if matches!(
-                    expr.value.as_ref(),
-                    Expr::StringLiteral(_)
-                        | Expr::BytesLiteral(_)
-                        | Expr::NumberLiteral(_)
-                        | Expr::BooleanLiteral(_)
-                        | Expr::NoneLiteral(_)
-                        | Expr::EllipsisLiteral(_)
-                ) =>
-            {
-                TokenStream::new()
-            }
-            Stmt::Expr(expr) => {
-                let value = self.expr(&expr.value)?.code;
-                quote!(let _ = #value;)
-            }
+            Stmt::Expr(expr) => self.expression_statement(&expr.value)?,
             Stmt::Return(ret) => {
                 let value = if let Some(value) = &ret.value {
                     self.expr(value)?.into_object()

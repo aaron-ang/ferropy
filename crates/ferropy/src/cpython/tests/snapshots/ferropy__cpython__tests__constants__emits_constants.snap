@@ -10,7 +10,7 @@ use pyo3::{
     Bound, PyAny, PyResult, Python, ffi, intern,
     types::{
         PyAnyMethods as _, PyBool, PyBytes, PyDict, PyDictMethods as _, PyList, PySet,
-        PyTuple,
+        PyString, PyTuple,
     },
 };
 fn main() -> std::process::ExitCode {
@@ -58,16 +58,36 @@ mod m0 {
         let _ = {
             let f = frame.at(G_print.load(&frame.globals, &frame.builtins), 0usize)?;
             let x3 = ({
-                let a1 = Int::from(10i64);
-                let b2 = Int::from(30i64);
-                frame.at((a1).pow(py, &b2), 1usize)?
+                match frame.constant(4usize)? {
+                    Some(value) => Int::from(value),
+                    None => {
+                        let a1 = {
+                            match frame.constant(1usize)? {
+                                Some(value) => Int::from(value),
+                                None => Int::from(10i64),
+                            }
+                        };
+                        let b2 = {
+                            match frame.constant(2usize)? {
+                                Some(value) => Int::from(value),
+                                None => Int::from(30i64),
+                            }
+                        };
+                        frame.at((a1).pow(py, &b2), 3usize)?
+                    }
+                }
             })
                 .into_object(py);
-            let x4 = PyBytes::new(py, b"bytes").into_any();
+            let x4 = {
+                match frame.constant(5usize)? {
+                    Some(value) => value,
+                    None => PyBytes::new(py, b"bytes").into_any(),
+                }
+            };
             let x5 = py.Ellipsis().into_bound(py);
-            frame.at(f.call1(frame.at(PyTuple::new(py, [x3, x4, x5]), 2usize)?), 2usize)?
+            frame.at(f.call1(frame.at(PyTuple::new(py, [x3, x4, x5]), 6usize)?), 6usize)?
         };
         #[allow(unreachable_code)] Ok(py.None().into_bound(py))
     }
-    static s_none: [Site; 3usize] = include!("sites/0");
+    static s_none: [Site; 7usize] = include!("sites/0");
 }
