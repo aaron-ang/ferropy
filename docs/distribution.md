@@ -56,6 +56,18 @@ mounted `noexec`, point the binary to another with `FERROPY_CACHE_DIR`.
 
 See [cache and cleanup](usage.md#cache-and-cleanup) for the extracted layout.
 
+## Licenses
+
+Native builds include Ferropy's runtime. Its original code is available under
+MIT or Apache-2.0, at your option; CPython-derived portions also retain Python's
+license terms. The generated runtime and support crates carry license files and
+a `NOTICE` in the [Cargo build cache](usage.md#cache-and-cleanup).
+
+When distributing a program, include the applicable licenses and notices for
+its runtime, Rust dependencies, bundled CPython and Python packages. Choosing
+MIT for Ferropy does not replace third-party terms or set the license of your
+own Python source.
+
 ## Signing
 
 The bundled program lives in a section covered by the executable signature.

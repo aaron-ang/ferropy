@@ -1,0 +1,36 @@
+Ferropy
+Copyright (c) 2026 Aaron Ang
+
+Except where otherwise noted, original Ferropy code is available under either
+the MIT license or the Apache License, Version 2.0, at your option.
+Third-party materials retain their respective copyright notices and licenses.
+
+CPython-derived runtime code
+---------------------------
+Portions of the native runtime's complex arithmetic, floating-point divmod and
+formatting, and the CPython support layer's floating-point divmod and exception
+handling, are adapted from CPython's Objects/complexobject.c,
+Objects/floatobject.c, Python/formatter_unicode.c and Python/errors.c.
+
+Copyright (c) 2001 Python Software Foundation; All Rights Reserved.
+The upstream license is retained in LICENSE-PYTHON, from:
+https://raw.githubusercontent.com/python/cpython/e5cf105dfe9ebcfa7a5504eeb10206027fc8fcf6/LICENSE
+
+Ferropy translates these operations into Rust, uses its own value and error
+types, and selects behavior for the target Python release. The CPython support
+layer integrates the corresponding behavior with PyO3 objects. These adaptations
+do not relicense the underlying CPython material under MIT or Apache-2.0.
+
+Other source materials
+----------------------
+The platform library lists in crates/ferropy/src/third_party/native come from
+auditwheel and delvewheel. Their upstream licenses remain in auditwheel-LICENSE
+and delvewheel-LICENSE beside the lists.
+
+The test corpus under crates/ferropy/tests/corpus retains its MIT license and
+TheAlgorithms contributors' copyright notice in that directory's LICENSE.md.
+
+Dependencies and bundled packages
+---------------------------------
+Rust dependencies, downloaded CPython distributions and bundled Python packages
+retain their own licenses. Choosing MIT for Ferropy does not replace those terms.
