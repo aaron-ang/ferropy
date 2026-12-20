@@ -72,13 +72,23 @@ pub(super) fn archive(sources: &Sources) -> Result<Vec<u8>> {
         zip.directory(directory)?;
     }
     for (path, name) in &sources.files {
+        if !name.starts_with(LICENSES)
+            && sources
+                .embedded
+                .iter()
+                .any(|(embedded, _)| embedded == name)
+        {
+            continue;
+        }
         let name = if name.starts_with(LICENSES) {
             name.clone()
         } else {
             format!("{PROGRAM}{name}")
         };
         if name.ends_with('/') {
-            zip.directory(&name)?;
+            if !directories.contains(&name) {
+                zip.directory(&name)?;
+            }
         } else {
             let contents =
                 fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;

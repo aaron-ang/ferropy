@@ -1,4 +1,8 @@
-use std::{fs, io::Cursor, path::Path};
+use std::{
+    fs,
+    io::{Cursor, Read as _},
+    path::{Path, PathBuf},
+};
 
 use ruff_db::system::SystemPathBuf;
 use serde_json::json;
@@ -77,4 +81,58 @@ fn archives_the_standard_library_separately() {
     let program = ["program/__main__.py", "program/main.py", "program/"];
     assert_eq!(names(&written), stdlib);
     assert_eq!(names(&super::archive(&sources).unwrap()), program);
+}
+
+#[test]
+fn embedded_modules_replace_duplicate_installed_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = SystemPathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+    fs::write(dir.path().join("main.py"), "import ferropy\n").unwrap();
+    let installed = dir.path().join("installed.py");
+    fs::write(&installed, "installed\n").unwrap();
+    let sources = Sources {
+        python: "3.14".parse().unwrap(),
+        modules: vec![root.join("main.py")],
+        root,
+        files: vec![
+            (PathBuf::new(), "ferropy/".to_owned()),
+            (installed.clone(), "ferropy/__init__.py".to_owned()),
+            (installed.clone(), "ferropy/helper.py".to_owned()),
+            (installed, "ferropy-licenses/NOTICE.txt".to_owned()),
+        ],
+        embedded: vec![
+            ("ferropy/__init__.py", "embedded\n"),
+            ("ferropy-licenses/NOTICE.txt", "embedded license\n"),
+        ],
+        native: None,
+        units: 1,
+    };
+    let contents = super::archive(&sources).unwrap();
+    let mut archive = ZipArchive::new(Cursor::new(contents)).unwrap();
+    let mut marker = String::new();
+    archive
+        .by_name("program/ferropy/__init__.py")
+        .unwrap()
+        .read_to_string(&mut marker)
+        .unwrap();
+    assert_eq!(marker, "embedded\n");
+    let mut helper = String::new();
+    archive
+        .by_name("program/ferropy/helper.py")
+        .unwrap()
+        .read_to_string(&mut helper)
+        .unwrap();
+    assert_eq!(helper, "installed\n");
+    for (name, expected) in [
+        ("program/ferropy-licenses/NOTICE.txt", "embedded license\n"),
+        ("ferropy-licenses/NOTICE.txt", "installed\n"),
+    ] {
+        let mut text = String::new();
+        archive
+            .by_name(name)
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, expected);
+    }
 }
