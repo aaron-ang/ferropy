@@ -2,19 +2,22 @@
 //! iterator object when the iterable is one that the loop can step itself.
 
 use pyo3::{
-    Bound, PyAny, PyResult,
+    Bound, PyAny, PyResult, Python,
     types::{PyAnyMethods as _, PyIterator, PyList, PyListMethods as _, PyRange},
 };
 
 use crate::int::Int;
 
 /// The items of `range(...)`: counted natively, or taken from the range
-/// object's iterator.
+/// object's iterator. Each counted item is boxed once, as the range
+/// iterator boxes it, so every use of one item is the same object.
 pub struct Range<'py>(Steps<'py>);
 
 enum Steps<'py> {
-    // The next item, how many remain and the step between them.
+    // The interpreter, the next item, how many remain and the step between
+    // them.
     Count {
+        py: Python<'py>,
         next: i64,
         remaining: u64,
         step: i64,
@@ -48,6 +51,7 @@ impl<'py> Range<'py> {
             _ => 0,
         };
         Some(Self(Steps::Count {
+            py: callee.py(),
             next: begin,
             remaining: u64::try_from(remaining).ok()?,
             step: i64::try_from(step).ok()?,
@@ -68,6 +72,7 @@ impl<'py> Iterator for Range<'py> {
     fn next(&mut self) -> Option<Self::Item> {
         match &mut self.0 {
             Steps::Count {
+                py,
                 next,
                 remaining,
                 step,
@@ -76,7 +81,7 @@ impl<'py> Iterator for Range<'py> {
                 let item = *next;
                 // Past the last item the sum may overflow, and is not read.
                 *next = next.wrapping_add(*step);
-                Some(Ok(Int::from(item)))
+                Some(Ok(Int::from(Int::from(item).into_object(*py))))
             }
             Steps::Iter(iterator) => Some(iterator.next()?.map(Int::from)),
         }
