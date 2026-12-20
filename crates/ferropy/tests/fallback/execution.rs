@@ -2,11 +2,15 @@
 use std::ffi::OsStr;
 use std::{fs, process::Output};
 
-use indoc::{formatdoc, indoc};
+#[cfg(unix)]
+use indoc::formatdoc;
+use indoc::indoc;
 
 use crate::support::{self, Program, per_release};
 
-use super::common::{assert_same, build, cpython, last_line, native, run, venv};
+#[cfg(unix)]
+use super::common::venv;
+use super::common::{assert_same, build, cpython, last_line, native, run};
 
 per_release!(free_threaded:
     runs_like_cpython,

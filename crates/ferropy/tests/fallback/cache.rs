@@ -10,7 +10,9 @@ use indoc::{formatdoc, indoc};
 
 use crate::support::{self, per_release};
 
-use super::common::{HELLO, assert_same, build, build_natively, cpython, native, run, unpacked};
+#[cfg(unix)]
+use super::common::build_natively;
+use super::common::{HELLO, assert_same, build, cpython, native, run, unpacked};
 
 per_release!(free_threaded:
     unpacks_once,

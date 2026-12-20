@@ -144,6 +144,7 @@ fn runs_stable_abi_extension_modules(python: &str) {
 // build. Python 3.15 lists `.abi3t.so` instead, so there the import finds
 // the fixture's `_native.py`, and Windows names such modules `.pyd` as it
 // does every other.
+#[cfg(unix)]
 fn rejects_stable_abi_extension_modules(python: &str) {
     let dir = support::test_dir();
     let (site, build) = rejected(&dir, "abi3", python, python, "import fixture");
