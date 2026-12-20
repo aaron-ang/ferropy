@@ -22,6 +22,13 @@ pub enum Float<'py> {
     Obj(Bound<'py, PyAny>),
 }
 
+impl<'py> From<Bound<'py, PyAny>> for Float<'py> {
+    #[inline]
+    fn from(object: Bound<'py, PyAny>) -> Self {
+        Self::Obj(object)
+    }
+}
+
 impl<'py> Float<'py> {
     /// The value as an `f64` when the fast arms may use it: a native value
     /// or an exact `float`.
