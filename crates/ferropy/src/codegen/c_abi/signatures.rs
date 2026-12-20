@@ -1,0 +1,107 @@
+use ruff_python_ast::{Expr, StmtFunctionDef};
+use ruff_text_size::{Ranged, TextRange, TextSize};
+use ty_python_semantic::SemanticModel;
+
+use crate::diagnostics::Report;
+use crate::program::Program;
+use crate::{analysis, exports, syntax};
+
+#[derive(Clone, Copy)]
+pub(super) enum Scalar {
+    Float,
+    Bool,
+}
+
+pub(super) struct Function<'a> {
+    pub(super) definition: &'a StmtFunctionDef,
+    pub(super) symbol: String,
+    pub(super) parameters: Vec<Scalar>,
+    pub(super) returns: Scalar,
+}
+
+pub(super) fn check<'a>(program: &'a Program, report: &mut Report) -> Vec<Function<'a>> {
+    let module = &program.modules[0];
+    if !module.parsed.has_valid_syntax() {
+        return Vec::new();
+    }
+    let reject = |report: &mut Report, range, construct: String| {
+        report.add(
+            module.model.file(),
+            range,
+            "unsupported-syntax",
+            syntax::Unsupported::new(construct, false).message(),
+        );
+    };
+    if !portable_name(&module.name) || module.name.ends_with('_') {
+        reject(
+            report,
+            TextRange::empty(TextSize::ZERO),
+            "a C ABI module name that is not a portable C identifier".into(),
+        );
+    }
+    let mut functions = Vec::new();
+    let mut selected = false;
+    for definition in exports::functions(program) {
+        selected = true;
+        if !portable_name(&definition.name) {
+            reject(
+                report,
+                definition.name.range(),
+                "a C ABI export name that is not a portable C identifier".into(),
+            );
+        }
+        let mut scalar = |annotation: &Expr| {
+            let result = scalar(&module.model, annotation);
+            if result.is_none() {
+                reject(
+                    report,
+                    annotation.range(),
+                    "a C ABI signature with annotations other than builtin `float` or `bool`"
+                        .into(),
+                );
+            }
+            result
+        };
+        let parameters: Vec<_> = definition
+            .parameters
+            .iter_non_variadic_params()
+            .map(|parameter| parameter.annotation().and_then(&mut scalar))
+            .collect();
+        let parameters: Option<Vec<_>> = parameters.into_iter().collect();
+        let returns = definition.returns.as_deref().and_then(&mut scalar);
+        if let (Some(parameters), Some(returns)) = (parameters, returns) {
+            functions.push(Function {
+                definition,
+                symbol: format!("ferropy_{}_{}", module.name, definition.name),
+                parameters,
+                returns,
+            });
+        }
+    }
+    if !selected {
+        reject(
+            report,
+            TextRange::empty(TextSize::ZERO),
+            "a C ABI module without exported functions".into(),
+        );
+    }
+    functions
+}
+
+fn scalar(model: &SemanticModel, annotation: &Expr) -> Option<Scalar> {
+    if analysis::builtin(model, annotation, "float") {
+        Some(Scalar::Float)
+    } else if analysis::builtin(model, annotation, "bool") {
+        Some(Scalar::Bool)
+    } else {
+        None
+    }
+}
+
+fn portable_name(name: &str) -> bool {
+    // C++ reserves every identifier containing a double underscore.
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !name.contains("__")
+}

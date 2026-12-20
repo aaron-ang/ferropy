@@ -1,0 +1,53 @@
+mod signatures;
+mod wrappers;
+
+use anyhow::{Context, Result};
+use quote::quote;
+use ruff_db::system::SystemPath;
+
+use super::{Checked, Crate};
+use crate::db::TranspilerDb;
+use crate::diagnostics::{OutputFormat, Report};
+use crate::program::Program;
+use crate::units;
+
+pub(crate) fn emit(
+    program: &Program,
+    db: &TranspilerDb,
+    path: &SystemPath,
+    format: OutputFormat,
+) -> Result<String> {
+    let (code, mut report) = match super::check(program, db, Crate::Library)? {
+        Checked::Accepted(code) => (
+            Some(code),
+            Report::from_ty_all(program.modules.iter().map(|module| &module.model)),
+        ),
+        Checked::Rejected(mut report, silenced) => {
+            if let Some(silenced) = silenced {
+                units::report(program, &mut report, &silenced);
+            }
+            (None, report)
+        }
+    };
+    let functions = signatures::check(program, &mut report);
+    if let Err(report) = report.check() {
+        return Err(report
+            .render(db, program.modules[0].model.file(), path, format)
+            .into());
+    }
+    let code = code.context("internal error: a rejected C ABI library had no diagnostics")?;
+    let support = syn::parse_str::<syn::File>(include_str!("c_abi/support.rs.in"))
+        .context("internal error: invalid C ABI boundary support")?;
+    let wrappers = functions.iter().map(wrappers::function);
+    super::pretty(quote! {
+        #code
+        mod __ferropy_c_abi {
+            #support
+            #(#wrappers)*
+        }
+    })
+    .context("internal error: the C ABI emitter produced invalid Rust")
+}
+
+#[cfg(test)]
+mod tests;

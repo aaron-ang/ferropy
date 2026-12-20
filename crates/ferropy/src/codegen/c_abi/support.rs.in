@@ -1,0 +1,97 @@
+use std::ffi::c_char;
+use std::panic::{self, AssertUnwindSafe};
+use std::ptr;
+
+#[cfg(not(panic = "unwind"))]
+compile_error!("C ABI libraries require panic=unwind so Rust panics can become error statuses");
+
+/// The result was written and the error buffer, if supplied, is empty.
+pub const ABI_OK: u32 = 0;
+/// Python raised an exception; the result is unchanged.
+pub const ABI_EXCEPTION: u32 = 1;
+/// Rust panicked; the result is unchanged.
+pub const ABI_PANIC: u32 = 2;
+/// The result pointer is null, or error storage has a null buffer and nonzero capacity.
+pub const ABI_INVALID_ARGUMENT: u32 = 3;
+/// Python returned a value the ABI cannot represent without changing its kind.
+/// The function has run, including its side effects, but the result is unchanged.
+/// Integers and booleans are never converted to float.
+pub const ABI_CONVERSION_ERROR: u32 = 4;
+
+enum Failure {
+    Python(super::rt::RuntimeError),
+    Conversion(&'static str),
+}
+
+/// Error storage owned by the caller. Passing a null error pointer discards
+/// details. A zero capacity permits a null buffer. On failure, `required`
+/// includes the trailing NUL; a short buffer receives a complete UTF-8 prefix.
+/// No allocation or runtime value is transferred to the caller.
+#[repr(C)]
+pub struct AbiError {
+    pub buffer: *mut c_char,
+    pub capacity: usize,
+    /// Output; this field need not be initialized before a call.
+    pub required: usize,
+}
+
+unsafe fn message(error: *mut AbiError, text: &str) {
+    if error.is_null() {
+        return;
+    }
+    let (buffer, capacity) = unsafe { ((*error).buffer, (*error).capacity) };
+    unsafe { (*error).required = text.len() + 1 };
+    if capacity == 0 || buffer.is_null() {
+        return;
+    }
+    let length = text.floor_char_boundary(capacity.saturating_sub(1).min(text.len()));
+    unsafe {
+        ptr::copy_nonoverlapping(text.as_ptr(), buffer.cast(), length);
+        buffer.add(length).write(0);
+    }
+}
+
+unsafe fn invoke<T>(
+    result: *mut T,
+    error: *mut AbiError,
+    call: impl FnOnce() -> Result<T, Failure>,
+) -> u32 {
+    if !error.is_null() {
+        let (buffer, capacity) = unsafe { ((*error).buffer, (*error).capacity) };
+        unsafe { (*error).required = 0 };
+        if capacity > 0 && buffer.is_null() {
+            unsafe {
+                (*error).required = "the error buffer must not be null when capacity is nonzero".len() + 1;
+            }
+            return ABI_INVALID_ARGUMENT;
+        }
+        if capacity > 0 {
+            unsafe { buffer.write(0) };
+        }
+    }
+    if result.is_null() {
+        unsafe { message(error, "the result pointer must not be null") };
+        return ABI_INVALID_ARGUMENT;
+    }
+    match panic::catch_unwind(AssertUnwindSafe(call)) {
+        Ok(Ok(value)) => {
+            unsafe { result.write(value) };
+            ABI_OK
+        }
+        Ok(Err(Failure::Python(exception))) => {
+            unsafe { message(error, &exception.to_string()) };
+            ABI_EXCEPTION
+        }
+        Ok(Err(Failure::Conversion(text))) => {
+            unsafe { message(error, text) };
+            ABI_CONVERSION_ERROR
+        }
+        Err(payload) => {
+            let text = payload.downcast_ref::<String>().map(String::as_str)
+                .or_else(|| payload.downcast_ref::<&str>().copied())
+                .unwrap_or("Rust code panicked");
+            unsafe { message(error, text) };
+            ABI_PANIC
+        }
+    }
+}
