@@ -53,7 +53,8 @@ packages while native coverage grows.
 A build writes a Cargo package and holds its program lock until the output has
 been copied to its destination. `run` receives an owned temporary artifact and
 retains it while waiting for the program. Another build can proceed without
-replacing that executable. The artifact's lifetime controls cleanup.
+replacing that executable. The Rust build API returns an artifact handle;
+dropping it removes temporary outputs, while explicit outputs remain on disk.
 
 Deployment layout, library compatibility and signing are covered in
 [distribution](distribution.md); downloads and unpacked caches are covered in

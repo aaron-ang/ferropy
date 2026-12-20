@@ -17,13 +17,18 @@ is a subcommand, use the explicit form, such as `ferropy build build`.
 | `ferropy build --strict app.py` | Fail if the program needs CPython. |
 | `ferropy clean` | Remove unused files from the cache. |
 
-`ferropy run` executes a private temporary copy of the binary and its companion
-libraries, then removes the copy when the program exits. Later builds cannot
-replace it, and no build lock is held while it runs. If `ferropy` is killed
-first, the first run or `ferropy clean` after the program exits removes the
-copy. The Rust build interface returns an artifact handle that keeps
-temporary files alive until dropped; explicit outputs written with `-o` remain
-on disk.
+`run` builds and runs a temporary executable, then removes it and its companion
+libraries. `build` keeps the output. Arguments after `--` go to the program.
+If Ferropy is killed first, a later run or `ferropy clean` removes the temporary
+copy once the program exits. Build caches remain available for reuse.
+
+## Output paths
+
+By default, `build` writes the executable to the current directory using the
+input's name. `-o PATH` chooses an output file or an existing directory for the
+executable or library and any companion files.
+`--lib` writes its Cargo crate beside the input under `.ferropy/<name>.lib/`
+and cannot be combined with `-o`.
 
 Run `ferropy --help` for every option. See [exports](exports.md) for library
 targets and [distribution](distribution.md) for deploying an executable.
@@ -53,7 +58,17 @@ Open an issue with a small example if you need a construct compiled.
 
 ## Python target
 
-Use `--python-version` to select a target explicitly:
+Ferropy selects the target Python release in this order:
+
+1. An explicit `--python-version`.
+2. Inline script `requires-python` metadata.
+3. The nearest project's Python version setting in `ty.toml` or
+   `pyproject.toml`, then its `requires-python` lower bound.
+4. The discovered Python environment: an activated environment, the project's
+   `.venv`, or an interpreter on `PATH`.
+5. ty's default when no release is found.
+
+For example:
 
 ```sh
 ferropy build --python-version 3.13 app.py
@@ -70,10 +85,10 @@ Free-threaded targets currently run every function from source. See
 
 ## Build profile
 
-For native executable and library compilation, `--debug` selects Cargo's dev
-profile. Mixed programs currently build their generated native crate in
-release even with this flag. The shared source-only interpreter host is also
-built in release.
+Native executable and library compilation uses Cargo's release profile by
+default. `--debug` selects its dev profile. Mixed programs currently build their
+generated native crate in release even with this flag. The shared source-only
+interpreter host is also built in release.
 
 ## Cache and cleanup
 

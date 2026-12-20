@@ -3,14 +3,10 @@
 Ferropy can produce a Rust crate, a Python extension, or a C ABI shared library.
 All three use the same `@ferropy.export` selection rules. Library builds reject
 unsupported code through the strict gate; they do not use executable fallback.
+The target flags are mutually exclusive. See [usage](usage.md) for output paths,
+Python target selection and build profiles.
 
-## Rust libraries
-
-Build a library when Rust code needs to call your Python. `ferropy build --lib
-util.py` writes a Cargo crate to `.ferropy/util.lib/` that exports each
-top-level function as a Rust function. Add the crate as
-a path dependency, and if your project is a Cargo workspace, list `.ferropy` in
-its `workspace.exclude`.
+## Export selection
 
 [Install the export markers](installation.md#python-export-markers) to run
 the original source with CPython. The decorator returns the original callable
@@ -29,20 +25,24 @@ def greet(name: str) -> str:
     return prefix() + name
 ```
 
-Build with `ferropy build --lib greetings.py` and add the generated crate:
+When any top-level function is marked, only marked functions are exported.
+A marker can export a leading-underscore name. Without markers, Ferropy exports
+every top-level function whose name does not start with an underscore. Import
+aliases of the export marker are supported. Other decorators remain subject to
+the strict gate.
+
+## Rust libraries
+
+`ferropy build --lib greetings.py` writes a Cargo crate to
+`.ferropy/greetings.lib/`. Add it as a path dependency:
 
 ```toml
 [dependencies]
 greetings = { path = ".ferropy/greetings.lib" }
 ```
 
+If your project is a Cargo workspace, list `.ferropy` in its `workspace.exclude`.
 Rust callers can use `greetings::greet("Ada".into())?`; `prefix` stays internal.
-
-When any top-level function is marked, only marked functions get public Rust
-wrappers. A marker can export a leading-underscore name. Without markers, the
-existing convention exports every top-level function whose name does not start
-with an underscore. Import aliases of the export marker are supported. Other
-decorators remain subject to the strict gate.
 
 ## Python extensions
 
@@ -52,8 +52,7 @@ It runs inside an existing Python interpreter.
 `ferropy build --python greetings.py` produces `greetings` with the target
 interpreter's extension suffix. Import it normally with `from greetings import
 greet`; the source file and the Python `ferropy` package are unnecessary at run
-time. Export selection follows the same `@ferropy.export` rules as Rust libraries.
-Use `-o` to choose an output file or directory, and `--debug` for a faster build.
+time.
 
 The target interpreter must be installed. Ferropy discovers the Python
 environment or a versioned interpreter on `PATH`. Set `PYO3_PYTHON` to choose an
@@ -76,8 +75,8 @@ strict-gate diagnostics. Wheel distribution is not included.
 ## C and C++ libraries
 
 `ferropy build --c-abi finance.py` builds a native shared library and `finance.h`
-in the current directory. Use `-o existing-directory` to choose their destination.
-The library keeps its original platform filename so native linkers can locate it.
+in the current directory. The library keeps its original platform filename so
+native linkers can locate it.
 The C ABI uses the same export selection as `--lib`, requires native compilation,
 and never includes CPython or an interpreter fallback.
 
