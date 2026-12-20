@@ -10,7 +10,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
-use clap::{Args, Parser, Subcommand};
+use clap::{ArgGroup, Args, Parser, Subcommand};
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_ast::PythonVersion;
 use ruff_python_stdlib::identifiers;
@@ -70,6 +70,12 @@ struct Input {
 }
 
 #[derive(Args)]
+#[command(group(
+    ArgGroup::new("library_options")
+        .args(["lib", "python", "c_abi"])
+        .multiple(true)
+        .conflicts_with_all(["include", "backend"])
+))]
 struct BuildArgs {
     #[command(flatten)]
     input: Input,
@@ -79,21 +85,28 @@ struct BuildArgs {
     /// Build with Cargo's dev profile instead of release
     #[arg(long)]
     debug: bool,
-    /// Build a Rust library crate in .ferropy/<name>.lib/ instead of a program
+    #[command(flatten)]
+    artifact: ArtifactArgs,
+    #[command(flatten)]
+    execution: Execution,
+}
+
+#[derive(Args)]
+#[group(id = "artifact", multiple = false)]
+struct ArtifactArgs {
+    /// Generate a Rust library crate in .ferropy/<name>.lib/ instead of a program
     ///
     /// A Cargo workspace that depends on the crate must list the .ferropy
     /// directory in workspace.exclude, because the crate is its own workspace.
     /// Library builds always use strict mode.
-    #[arg(long, conflicts_with_all = ["include", "backend"])]
+    #[arg(long)]
     lib: bool,
-    /// Build an extension imported by the target `CPython` interpreter
-    #[arg(long, conflicts_with_all = ["lib", "include", "backend"])]
+    /// Generate an extension imported by the target `CPython` interpreter
+    #[arg(long)]
     python: bool,
-    /// Build a standalone C ABI shared library and C header from float/bool exports
-    #[arg(long, conflicts_with_all = ["lib", "python", "include", "backend"])]
+    /// Generate a standalone C ABI shared library and C header from float/bool exports
+    #[arg(long)]
     c_abi: bool,
-    #[command(flatten)]
-    execution: Execution,
 }
 
 #[derive(Args)]
@@ -121,17 +134,10 @@ struct CheckArgs {
     #[command(flatten)]
     input: Input,
     /// Print every expression's type instead of checking
-    #[arg(long)]
+    #[arg(long, conflicts_with = "artifact")]
     dump_types: bool,
-    /// Write a Rust library crate in .ferropy/<name>.lib/ instead of a program
-    #[arg(long, conflicts_with = "dump_types")]
-    lib: bool,
-    /// Write the Cargo package for an importable `CPython` extension
-    #[arg(long, conflicts_with_all = ["lib", "dump_types"])]
-    python: bool,
-    /// Write a strict native C ABI package and header without compiling
-    #[arg(long, conflicts_with_all = ["lib", "python", "dump_types"])]
-    c_abi: bool,
+    #[command(flatten)]
+    artifact: ArtifactArgs,
 }
 
 #[derive(Args)]
@@ -148,15 +154,17 @@ struct RunArgs {
     args: Vec<OsString>,
 }
 
-fn target(lib: bool, python: bool, c_abi: bool) -> Target {
-    if lib {
-        Target::RustLibrary
-    } else if python {
-        Target::PythonExtension
-    } else if c_abi {
-        Target::CAbi
-    } else {
-        Target::Binary
+impl ArtifactArgs {
+    fn target(&self) -> Target {
+        if self.lib {
+            Target::RustLibrary
+        } else if self.python {
+            Target::PythonExtension
+        } else if self.c_abi {
+            Target::CAbi
+        } else {
+            Target::Binary
+        }
     }
 }
 
@@ -208,10 +216,7 @@ fn main() -> Result<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         }
         Mode::Check(args) => {
-            let program = Program::resolve(
-                &args.input.path()?,
-                target(args.lib, args.python, args.c_abi),
-            )?;
+            let program = Program::resolve(&args.input.path()?, args.artifact.target())?;
             let options = args.input.options(false);
             if args.dump_types {
                 dump_types(
@@ -222,7 +227,7 @@ fn main() -> Result<ExitCode> {
             }
             build::emit(&program, &options).map(|()| None)
         }
-        Mode::Build(args) if args.lib => {
+        Mode::Build(args) if args.artifact.lib => {
             let program = Program::resolve(&args.input.path()?, Target::RustLibrary)?;
             let options = args.input.options(args.debug);
             build::build(&program, None, &options).map(|package| {
@@ -230,7 +235,7 @@ fn main() -> Result<ExitCode> {
                 None
             })
         }
-        Mode::Build(args) if args.python => {
+        Mode::Build(args) if args.artifact.python => {
             let program = Program::resolve(&args.input.path()?, Target::PythonExtension)?;
             build::build(
                 &program,
@@ -242,7 +247,7 @@ fn main() -> Result<ExitCode> {
                 None
             })
         }
-        Mode::Build(args) if args.c_abi => {
+        Mode::Build(args) if args.artifact.c_abi => {
             let program = Program::resolve(&args.input.path()?, Target::CAbi)?;
             build::build(
                 &program,
