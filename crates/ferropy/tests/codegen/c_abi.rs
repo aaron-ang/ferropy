@@ -49,7 +49,6 @@ fn c_client_matches_python(python: &str) {
     let exports: Vec<_> = object
         .exports()
         .unwrap()
-        .into_iter()
         .filter_map(|export| {
             export
                 .unwrap()
