@@ -10,9 +10,10 @@ fn temporary_artifact_owns_an_independent_copy_until_dropped() {
     fs::write(&executable, b"first program").unwrap();
     fs::write(&library, b"first library").unwrap();
     let libraries = ["python.dll".into()];
-    let first = Artifact::temporary(&executable, &libraries).unwrap();
+    let tmp = dir.path().join("tmp");
+    let first = Artifact::temporary_in(&tmp, &executable, &libraries).unwrap();
     let first_path = first.path().to_owned();
-    let second = Artifact::temporary(&executable, &libraries).unwrap();
+    let second = Artifact::temporary_in(&tmp, &executable, &libraries).unwrap();
     assert_ne!(first.path(), second.path());
     fs::write(&executable, b"second program").unwrap();
     fs::write(&library, b"second library").unwrap();
@@ -23,6 +24,7 @@ fn temporary_artifact_owns_an_independent_copy_until_dropped() {
     );
     drop(first);
     assert!(!first_path.parent().unwrap().exists());
+    assert!(!first_path.parent().unwrap().with_extension("lock").exists());
     assert!(second.path().exists());
 }
 
@@ -44,7 +46,7 @@ fn temporary_artifact_preserves_executable_permissions() {
     let executable = dir.path().join("app");
     fs::write(&executable, b"program").unwrap();
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o751)).unwrap();
-    let artifact = Artifact::temporary(&executable, &[]).unwrap();
+    let artifact = Artifact::temporary_in(&dir.path().join("tmp"), &executable, &[]).unwrap();
     assert_eq!(
         fs::metadata(artifact.path()).unwrap().permissions().mode() & 0o777,
         0o751
