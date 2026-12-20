@@ -3,6 +3,7 @@ mod collections;
 mod constants;
 mod exceptions;
 mod functions;
+mod loops;
 
 use indoc::indoc;
 use ruff_db::system::SystemPath;
