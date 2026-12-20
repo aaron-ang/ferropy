@@ -1,5 +1,5 @@
 //! Measure ty inference, strict checks, and emission with a fresh database.
-//! Keep the program list aligned with the `programs` benchmark.
+//! Keep the program list aligned with the `programs` example.
 
 use std::path::Path;
 

@@ -41,11 +41,6 @@ harness = false
 name = "native"
 harness = false
 
-# Wall time of separate processes, which CodSpeed cannot simulate.
-[[bench]]
-name = "programs"
-harness = false
-
 [[bench]]
 name = "pyo3"
 harness = false

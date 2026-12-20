@@ -1,17 +1,19 @@
 //! Compare generated programs with `CPython` on the programs in `programs`.
+//! It times separate processes, which `CodSpeed` cannot simulate, so it is an
+//! example rather than a benchmark.
 //!
 //! Run it with:
 //!
 //! ```text
-//! cargo bench -p ferropy-benchmark --bench programs [-- [RUNS] [FILTER]]
+//! cargo run --release -p ferropy-benchmark --example programs [-- [RUNS] [FILTER]]
 //! ```
 //!
-//! The benchmark builds ferropy in release mode and uses `python3` from
-//! `PATH`, which must be a release ferropy supports, and emits each program
-//! for that release. It checks that both outputs match, then reports the fastest of `RUNS` runs of each, along with
-//! the time `ferropy check` takes to check and emit the program and the time
-//! `ferropy build` then takes to compile it. A `FILTER` runs only the programs
-//! whose names contain it.
+//! It builds ferropy in release mode and uses `python3` from `PATH`, which
+//! must be a release ferropy supports, and emits each program for that
+//! release. It checks that both outputs match, then reports the fastest of
+//! `RUNS` runs of each, along with the time `ferropy check` takes to check
+//! and emit the program and the time `ferropy build` then takes to compile
+//! it. A `FILTER` runs only the programs whose names contain it.
 
 use std::{
     env, fs,

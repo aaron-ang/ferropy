@@ -44,13 +44,10 @@ jobs:
           # Keep in step with the codspeed-divan-compat version.
           tool: cargo-codspeed@6.1.0
 
-      # Every benchmark except `programs`, which times separate processes.
       - name: Build the benchmarks
         env:
           PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
-        run: >-
-          cargo codspeed build -m simulation --locked -p ferropy-benchmark
-          --bench mixed --bench native --bench pyo3 --bench runtime --bench transpile
+        run: cargo codspeed build -m simulation --locked -p ferropy-benchmark
 
       - name: Run the benchmarks
         uses: CodSpeedHQ/action@v5
