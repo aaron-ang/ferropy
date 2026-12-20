@@ -137,3 +137,6 @@ When you send a pull request:
 
 By contributing, you agree that your contributions are licensed under the
 [Apache License 2.0](LICENSE).
+
+The [mutable-value ownership contract](docs/ownership.md) governs container
+storage, aliasing and borrow optimizations in generated Rust.
