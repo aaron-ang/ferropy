@@ -60,7 +60,6 @@ impl Report {
         Self(model.db().check_file(model.file()))
     }
 
-    // Collect ty's diagnostics for every module of a program.
     pub(crate) fn from_ty_all<'m, 'db: 'm>(
         models: impl IntoIterator<Item = &'m SemanticModel<'db>>,
     ) -> Self {
@@ -75,12 +74,10 @@ impl Report {
         self.0.extend(other.0);
     }
 
-    // The ranges errors point at in `file`.
     pub(crate) fn ranges(&self, file: File) -> impl Iterator<Item = TextRange> {
         self.errors(file).map(|(range, _)| range)
     }
 
-    // The ranges errors point at in `file`, each with the error's code.
     pub(crate) fn errors(&self, file: File) -> impl Iterator<Item = (TextRange, &str)> {
         self.0
             .iter()
@@ -106,7 +103,6 @@ impl Report {
         self.0.push(diagnostic);
     }
 
-    // Add an error without a source range, such as one in the command line.
     pub(crate) fn error(&mut self, code: &'static str, message: String) {
         self.0.push(Diagnostic::new(
             DiagnosticId::lint(code),
@@ -201,7 +197,6 @@ struct Resolver<'a> {
 }
 
 impl Resolver<'_> {
-    // The path as the renderer prints it.
     fn relative(&self, file: File) -> String {
         let path = Path::new(self.path(file));
         path.strip_prefix(&self.cwd)

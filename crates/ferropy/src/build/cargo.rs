@@ -1,5 +1,3 @@
-//! Run Cargo on a program's package and find the binary it builds.
-
 use std::{
     env,
     ffi::OsStr,

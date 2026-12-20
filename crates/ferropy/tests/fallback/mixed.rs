@@ -1,7 +1,4 @@
-// Programs the strict gate rejects run the functions that ty proves as
-// native code and the rest from source, and must behave as CPython runs
-// them, on every supported release. Each build links CPython again, so the
-// tests build few binaries.
+// Keep mixed fixtures consolidated: every binary links CPython.
 
 use std::{
     path::{Path, PathBuf},
@@ -22,7 +19,6 @@ per_release!(tracebacks_like_cpython);
 per_release!(classes_like_cpython);
 per_release!(["3.14t" python_3_14t]: runs_free_threaded_from_source);
 
-// Build `program` in `dir` and return the binary and the build's warning.
 fn build(dir: &Path, program: &Program, python: &str) -> (PathBuf, String) {
     program.write(dir);
     let output = support::ferropy(dir)
@@ -38,11 +34,7 @@ fn build(dir: &Path, program: &Program, python: &str) -> (PathBuf, String) {
     (binary, error)
 }
 
-// Native arithmetic, comparisons, f-strings, collections, attributes,
-// recursion and loops, the errors they raise, keyword arguments, `raise`
-// and `try` statements, methods of standard library objects, and functions
-// of other modules. Python 3.11 has no function watchers, so the whole
-// program runs from source there.
+// Python 3.11 lacks function watchers and runs this fixture from source.
 fn runs_like_cpython(python: &str) {
     let dir = support::test_dir();
     let program = Program::fixture("mixed", "program.py");
@@ -187,9 +179,6 @@ fn classes_like_cpython(python: &str) {
     same_output(&dir, &binary, &program, python);
 }
 
-// Run `binary` and `program`'s source under CPython from `dir`, and
-// compare their exit codes and their whole stdout and stderr, with files
-// in tracebacks named alike.
 fn same_output(dir: &Path, binary: &Path, program: &Program, python: &str) {
     let native = support::run_within(&mut Command::new(binary), DEADLINE)
         .unwrap_or_else(|stderr| panic!("{stderr}"));

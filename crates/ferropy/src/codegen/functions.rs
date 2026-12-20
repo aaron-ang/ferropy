@@ -1,4 +1,4 @@
-//! Collect signatures before emitting bodies so recursive calls can resolve.
+//! Collect signatures before bodies so recursive calls resolve.
 
 use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Ident, TokenStream};
@@ -115,9 +115,6 @@ impl Visitor<'_> for CallFree {
 }
 
 impl Emitter<'_, '_> {
-    // Declare a module's functions. In a rejected program, a function that
-    // cannot declare is skipped and its unit falls back, as do statements
-    // that call it.
     pub(super) fn declare_all(&mut self, suite: &[&Stmt]) -> Result<()> {
         let mut last_effect = TextSize::default();
         for stmt in suite {
@@ -201,9 +198,7 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    // Check the body of a function that did not declare, for the emitter's
-    // own rejections. Parameters without a usable type are poisoned, like
-    // the names rejected statements assign.
+    // Poison unusable parameters so checking can continue after signature failure.
     pub(super) fn check_body(&mut self, def: &StmtFunctionDef) -> Result<TokenStream> {
         for param in &def.parameters {
             let annotation = param.annotation().filter(|_| !param.is_variadic());
@@ -244,9 +239,7 @@ impl Emitter<'_, '_> {
         item
     }
 
-    // The copy of a library function that takes each parameter at its
-    // boundary type, for the wrapper to call with an argument that is not
-    // exact. It emits nothing when no parameter is narrower.
+    // Emit a wide copy only when a library boundary admits non-exact arguments.
     pub(super) fn wide_function(&mut self, def: &StmtFunctionDef) -> Result<TokenStream> {
         let sig = self.functions[def.name.as_str()].clone();
         let params = sig.params.iter().copied().map(boundary).collect::<Vec<_>>();
@@ -412,7 +405,6 @@ impl Emitter<'_, '_> {
     }
 }
 
-// The name of a function's copy with wide parameters.
 pub(super) fn wide_id(sig: &Signature) -> Ident {
     format_ident!("f{}_wide", sig.index)
 }

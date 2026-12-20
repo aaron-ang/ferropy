@@ -1,5 +1,3 @@
-//! Run a definition from a module's source, as the module's own code runs it.
-
 use std::ffi::c_int;
 
 use pyo3::{
@@ -27,7 +25,6 @@ pub fn define(
     flags: c_int,
 ) -> PyResult<()> {
     let builtins = globals.py().import("builtins")?;
-    // Blank lines put the statement on its own line.
     let text = "\n".repeat(line.saturating_sub(1)) + source;
     let code = builtins
         .getattr("compile")?

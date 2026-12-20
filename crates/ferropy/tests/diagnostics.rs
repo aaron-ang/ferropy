@@ -6,7 +6,6 @@ use indoc::indoc;
 
 use support::Program;
 
-// The concise errors, without the fallback notes.
 fn report(program: impl Into<Program>) -> String {
     support::errors(&concise(program))
 }
@@ -15,7 +14,6 @@ fn concise(program: impl Into<Program>) -> String {
     support::rejection(program, &["--output-format", "concise"])
 }
 
-// The fallback notes, without the errors.
 fn fallback_notes(program: impl Into<Program>) -> String {
     concise(program)
         .lines()
@@ -436,10 +434,8 @@ fn rejected_names_do_not_hide_other_rejections() {
     "#);
 }
 
-// Every `def` in a class body is a method, in a block or not. Its first
-// parameter needs no annotation unless the method is static, and reading
-// it repeats the class report, even from a nested function. The class
-// report covers decorators but not the method's other constructs.
+// Class reports cover implicit parameters and decorators, including nested
+// reads. Check each method's remaining constructs separately.
 #[test]
 fn class_bodies_report_type_errors() {
     let errors = report(indoc! {"

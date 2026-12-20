@@ -70,7 +70,6 @@ pub(super) fn exported(name: &str) -> bool {
     !name.starts_with('_')
 }
 
-/// The definition's header, from `def` to the end of its return annotation.
 fn header(def: &StmtFunctionDef) -> Range<usize> {
     let end = def
         .returns

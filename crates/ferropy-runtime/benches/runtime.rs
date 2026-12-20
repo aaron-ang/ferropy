@@ -1,10 +1,6 @@
-//! The runtime's hot paths, called as generated code calls them.
-//!
-//! Each benchmark repeats the loops that ferropy emits for a program in
-//! `crates/ferropy/benches/programs`, at a size that CPU simulation measures
-//! quickly. The functions take and return native ints rather than the
-//! emitted `PyNumber` conversions, which run once per call. When the emitted
-//! loops change, regenerate them with `ferropy check` and copy them here.
+//! Runtime loops from `crates/ferropy/benches/programs`, sized for CPU simulation.
+//! Regenerate them with `ferropy check` when emission changes. They omit the
+//! `PyNumber` conversions performed once per call.
 
 // The bodies keep the shape of emitted code, which these lints flag.
 #![allow(
@@ -67,7 +63,6 @@ fn clone_big_integer(bencher: divan::Bencher) {
     bencher.bench_local(|| divan::black_box(&big).clone());
 }
 
-/// The product of `1..n`: big-int multiplication.
 #[divan::bench]
 fn factorial() -> PyInt {
     let mut product = PyInt::from(1i64);

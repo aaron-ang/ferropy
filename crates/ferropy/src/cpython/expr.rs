@@ -1,5 +1,3 @@
-//! Emit expressions.
-
 use anyhow::Result;
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
@@ -275,8 +273,6 @@ impl Emitter<'_, '_> {
         Ok(quote!(Some(&#code)))
     }
 
-    // A list, tuple or set display at `range`, built as the `kind` of its
-    // items.
     fn display(&mut self, range: TextRange, items: &[Expr], kind: &TokenStream) -> Result<Value> {
         let items = self.items(items)?;
         let count = items.len();

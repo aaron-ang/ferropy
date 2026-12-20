@@ -40,7 +40,6 @@ pub(super) fn check(model: &SemanticModel, parsed: &ParsedModuleRef, report: &mu
 /// declares the name `global` or `nonlocal`, so that it binds an outer scope.
 type Binding = (FileScopeId, TextRange, bool);
 
-// The bindings of each name in the module, in every scope.
 fn bindings(model: &SemanticModel, parsed: &ParsedModuleRef) -> HashMap<String, Vec<Binding>> {
     let db: &dyn ty_python_core::Db = model.db();
     let index = semantic_index(db, model.program_file());

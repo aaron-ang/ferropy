@@ -13,7 +13,6 @@ use super::{
     report,
 };
 
-// ferropy counts the units of the program and of the modules it imports.
 #[test]
 fn counts_units_with_ferropy() {
     let dir = tempfile::tempdir().unwrap();
@@ -82,8 +81,6 @@ fn write(dir: &Path, backend: Backend, shard: &str, commit: &str, paths: &[&str]
     .unwrap();
 }
 
-// Merge shards written as `(shard, commit, paths)`, each in its own
-// directory.
 fn merged(shards: &[(&str, &str, &[&str])]) -> Result<Vec<String>, String> {
     let dir = tempfile::tempdir().unwrap();
     let dirs: Vec<_> = shards

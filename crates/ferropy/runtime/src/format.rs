@@ -162,7 +162,6 @@ pub fn string(value: &str, spec: &str, python: Python) -> Result<String> {
     pad(value, len, &spec)
 }
 
-// Pad `value`, which has `len` characters, to the spec's width.
 fn pad(value: &str, len: usize, spec: &Spec) -> Result<String> {
     let total = spec.width_or(0).max(len);
     let left = match spec.align {
@@ -198,9 +197,7 @@ pub fn object(type_name: &str, spec: &str) -> Result<()> {
 
 const MEMORY: RuntimeError = RuntimeError::new("MemoryError");
 
-// Fail as Python's `MemoryError` does when `size` bytes cannot be
-// allocated, before a width or precision asks for them. Rust aborts the
-// process on an allocation failure instead.
+// Check allocation before formatting; Rust aborts on allocation failure.
 fn reserve(size: u64) -> Result<()> {
     let size = usize::try_from(size).map_err(|_| MEMORY)?;
     Vec::<u8>::new().try_reserve_exact(size).map_err(|_| MEMORY)
@@ -210,8 +207,6 @@ fn value_error(message: &str) -> RuntimeError {
     RuntimeError::owned(format!("ValueError: {message}"))
 }
 
-// Name a presentation type in a message, escaping the characters that
-// `CPython` does not print.
 fn code(kind: char) -> String {
     if ('!'..='\x7f').contains(&kind) {
         kind.to_string()
@@ -227,7 +222,6 @@ fn unknown(kind: char, type_name: &str) -> RuntimeError {
     ))
 }
 
-// The separators that a spec inserts between groups of digits.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Grouping {
     None,
@@ -267,9 +261,7 @@ struct Spec {
     kind: Option<char>,
 }
 
-// The decimal value of a digit, which may be any Unicode decimal digit.
-// Unicode encodes each script's digits zero to nine in order, and runs of
-// decimal digits hold whole sets of ten.
+// Unicode decimal digits occur in consecutive groups of ten.
 fn decimal(c: char) -> Option<u64> {
     if let Some(digit) = c.to_digit(10) {
         return Some(u64::from(digit));
@@ -289,7 +281,6 @@ fn decimal(c: char) -> Option<u64> {
     Some(u64::from((u32::from(c) - start) % 10))
 }
 
-// Take the first of `chars` if it is one of `expected`.
 fn next(chars: &mut &[char], expected: &[char]) -> Option<char> {
     let (&first, rest) = chars.split_first()?;
     if !expected.contains(&first) {
@@ -299,7 +290,6 @@ fn next(chars: &mut &[char], expected: &[char]) -> Option<char> {
     Some(first)
 }
 
-// Read an optional digit group separator from the front of `chars`.
 fn read_grouping(chars: &mut &[char]) -> Result<Grouping> {
     let both = || value_error("Cannot specify both ',' and '_'.");
     let mut grouping = Grouping::None;
@@ -423,13 +413,11 @@ impl Spec {
         Ok(spec)
     }
 
-    // The bytes that the width's padding can take.
     fn width_bytes(&self) -> u64 {
         let fill = u64::try_from(self.fill.len_utf8()).expect("a char is short");
         self.width.unwrap_or(0).saturating_mul(fill)
     }
 
-    // The width, or `default` when the spec gives none.
     fn width_or(&self, default: usize) -> usize {
         self.width.map_or(default, |width| {
             usize::try_from(width).unwrap_or(usize::MAX)
@@ -611,15 +599,11 @@ fn real(value: f64, spec: &Spec, add_dot_0: bool) -> Result<String> {
     layout(spec, &number, grouping)
 }
 
-// The parts of a formatted number, as `CPython` lays them out:
-// `[sign][prefix][digits][.fraction][remainder]`, where the remainder is an
-// exponent, a percent sign, `inf` or `nan`, or the character of `c`.
+// Layout: [sign][prefix][digits][.fraction][exponent, %, inf, nan, or c].
 struct Number<'a> {
     negative: bool,
     prefix: &'a str,
     digits: &'a str,
-    // The digits after a decimal point and their grouping, if there is a
-    // point.
     fraction: Option<(&'a str, Grouping)>,
     remainder: &'a str,
 }
@@ -679,7 +663,6 @@ fn layout(spec: &Spec, number: &Number, grouping: Grouping) -> Result<String> {
     Ok(out)
 }
 
-// The number of characters in `text`, as Python's width counts them.
 fn len(text: &str) -> i64 {
     i64::try_from(text.chars().count()).unwrap_or(i64::MAX)
 }
@@ -736,17 +719,13 @@ struct Flags {
 // How `_Py_dg_dtoa` chooses the digits of a float.
 #[derive(Clone, Copy)]
 enum Mode {
-    // The fewest digits that read back as the same float.
     Shortest,
-    // This many significant digits.
     Significant(usize),
-    // This many digits after the decimal point.
     Fixed(usize),
 }
 
-// The correctly rounded decimal digits of a positive finite float, without
-// leading or trailing zeros, and the position of the decimal point relative
-// to the first digit, as `_Py_dg_dtoa` returns them. Ties round to even.
+// Return decimal digits and decimal-point position as _Py_dg_dtoa does.
+// Ties round to even.
 fn digits(value: f64, mode: Mode) -> (String, i64) {
     if value == 0.0 {
         return ("0".to_owned(), 1);

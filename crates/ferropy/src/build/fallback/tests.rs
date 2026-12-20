@@ -19,10 +19,7 @@ fn age(path: &Path, time: SystemTime) {
         .unwrap();
 }
 
-// A copy that the target directory built before another one, or whose
-// executable something else rebuilt, comes out newer than the last build,
-// so Cargo rebuilds it. A copy built last stays as it is, so Cargo reuses
-// its build.
+// Touch stale host sources, but preserve the last build's mtimes for reuse.
 #[test]
 fn refresh_dates_a_copy_after_the_last_build() {
     let dir = tempfile::tempdir().unwrap();
@@ -60,9 +57,7 @@ fn refresh_dates_a_copy_after_the_last_build() {
     assert!(modified(&source) >= modified(&executable));
 }
 
-// The LLVM that compiled libpython is read from the library once and then
-// from the record beside the build, until the library's size or
-// modification time changes.
+// Reuse the recorded LLVM version until libpython changes.
 #[test]
 fn records_the_llvm_that_compiled_libpython() {
     let dir = tempfile::tempdir().unwrap();

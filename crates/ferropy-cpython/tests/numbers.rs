@@ -1,6 +1,4 @@
-//! Each fast arm must give `CPython`'s result: compare every operation on
-//! native operands, and on objects from Python, with what the `operator`
-//! module's C API call returns or raises.
+//! Compare native and Python-object operands with `operator`, including errors.
 
 #![cfg(not(no_python))]
 
@@ -16,7 +14,6 @@ use pyo3::{
 use ferropy_cpython::{Float, Int};
 use ferropy_runtime::PyInt;
 
-// The value's type and repr, or the exception's type and message.
 fn outcome(result: PyResult<Bound<'_, PyAny>>) -> String {
     match result {
         Ok(value) => format!("{} {}", value.get_type(), value.repr().unwrap()),
@@ -321,7 +318,6 @@ fn float_binary<'py>() -> Vec<(
     ]
 }
 
-// The mixed operations with an `int` on the left and on the right.
 #[allow(clippy::type_complexity)]
 fn mixed_binary<'py>() -> Vec<(
     &'static str,

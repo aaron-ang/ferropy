@@ -29,19 +29,16 @@ impl Program {
         Self { modules }
     }
 
-    // The entry file's path.
     pub fn entry(&self) -> &str {
         &self.modules[0].0
     }
 
-    // The modules by path, the entry first.
     pub fn modules(&self) -> impl Iterator<Item = (&str, &str)> {
         self.modules
             .iter()
             .map(|(path, source)| (path.as_str(), source.as_str()))
     }
 
-    // Write the modules below `dir`.
     pub fn write(&self, dir: &Path) {
         for (path, source) in self.modules() {
             let path = dir.join(path);
@@ -51,7 +48,6 @@ impl Program {
     }
 }
 
-// A program of one module, `input.py`.
 impl From<&str> for Program {
     fn from(source: &str) -> Self {
         Self::from([("input.py", source)])
@@ -92,7 +88,6 @@ impl From<&Program> for Program {
     }
 }
 
-// The path of `tests/fixtures/<path>`.
 pub fn fixture(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")

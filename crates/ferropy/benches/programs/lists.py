@@ -1,6 +1,3 @@
-# Sum a list of ints that a function takes as an argument.
-
-
 def total(xs: list[int], k: int) -> int:
     s = 0
     for x in xs:

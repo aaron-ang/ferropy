@@ -1,11 +1,6 @@
-//! Configure the crate for the interpreter that `PyO3` builds against: its
-//! release as `Py_3_*` cfgs, and the shared libpython that the tests and
-//! benchmarks link. `FERROPY_TEST_PYTHON=none` compiles the tests out, as it
-//! skips ferropy's other tests that run `CPython`.
-//!
-//! On Windows, `pyo3-ffi` links libpython through `raw-dylib` and names the
-//! DLL in a cfg. The crate's own C API declarations need the same, so this
-//! names the DLL in `python_dll`.
+//! Match `PyO3`'s `Py_3_*` cfgs and linked interpreter for tests and benchmarks.
+//! On Windows, match `pyo3-ffi`'s raw-dylib name through `python_dll`.
+//! `FERROPY_TEST_PYTHON=none` disables interpreter tests.
 
 use std::env;
 

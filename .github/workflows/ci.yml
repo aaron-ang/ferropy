@@ -16,13 +16,11 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
-  # The release every OS tests.
   MACOS_PYTHON: &macos-python "3.14"
   RUSTUP_TOOLCHAIN: stable
   CARGO_PROFILE_DEV_DEBUG: "0"
   # Pull requests restore main's caches and save none.
   SAVE_CACHE: ${{ github.ref == 'refs/heads/main' }}
-  # The release the corpus report checks.
   CORPUS_PYTHON: "3.14"
 
 jobs:
@@ -128,7 +126,6 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
           allow-prereleases: true
-      # uv installs the free-threaded builds that the tests compare with.
       - uses: astral-sh/setup-uv@v10.4.2
         if: endsWith(matrix.python, 't')
         with:
@@ -189,7 +186,6 @@ jobs:
         run: |
           rustup component add clippy
           cargo clippy -p ferropy-cpython --locked --all-targets --all-features -- -D clippy::pedantic -D warnings
-      # A binary signed again must still run.
       - name: Verify the macOS signature
         if: runner.os == 'macOS' && matrix.python == env.MACOS_PYTHON
         working-directory: ${{ runner.temp }}
@@ -213,7 +209,6 @@ jobs:
           path: target/tmp/ferropy/target/ferropy
           key: ${{ steps.host.outputs.cache-primary-key }}
 
-  # Builds ferropy, the report and the host once for the corpus shards.
   corpus-build:
     name: Corpus build
     runs-on: ubuntu-latest
@@ -297,7 +292,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # Programs the strict gate accepts build with Cargo.
       - name: Install stable Rust
         run: rustup toolchain install stable --profile minimal
       # No file pins the corpus's dependencies to key a cache on.

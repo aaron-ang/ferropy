@@ -1,5 +1,3 @@
-//! Write a program's Cargo package: its manifest and generated source.
-
 use std::{fs, io::Write as _, path::Path};
 
 use anyhow::{Context, Result};
@@ -92,8 +90,6 @@ panic = \"unwind\"
     write_if_changed(&src.join("main.rs"), code)
 }
 
-// Write each of `files` to `dir`, named by its index, and remove the files
-// an earlier build of the program had beyond them.
 fn write_numbered(dir: &Path, files: &[impl AsRef<[u8]>]) -> Result<()> {
     fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     for (index, file) in files.iter().enumerate() {

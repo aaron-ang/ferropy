@@ -64,7 +64,6 @@ fn write(mut stream: impl Write, text: fmt::Arguments<'_>, name: &str) {
     }
 }
 
-// Describe a failed write as the last line of CPython's traceback does.
 fn os_error(error: &io::Error, name: &str) -> String {
     let Some(code) = error.raw_os_error() else {
         let class = if error.kind() == ErrorKind::BrokenPipe {

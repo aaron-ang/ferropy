@@ -1,5 +1,3 @@
-//! Emit module-level `Final` names bound to literals as Rust constants.
-
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprName, Number, Stmt};
@@ -59,10 +57,7 @@ pub(super) fn inert(stmt: &Stmt) -> bool {
 }
 
 impl Emitter<'_, '_> {
-    // Find the module's `Final` names that can be Rust constants. ty rejects
-    // any other binding of a `Final` name, so a constant needs only a value
-    // that no code can observe before it exists: a literal bound before the
-    // module runs any code that could read it.
+    // A Final literal can be constant only if no code can read it before binding.
     pub(super) fn find_constants(&mut self, suite: &[&Stmt]) {
         let mut slot = 0;
         for &stmt in suite {
@@ -92,15 +87,12 @@ impl Emitter<'_, '_> {
         }
     }
 
-    // Report whether a name of this module's top level is a constant.
     pub(super) fn is_final_constant(&self, name: &ExprName) -> bool {
         let key = (self.module, name.id.to_string());
         self.shared.constants.contains_key(&key)
     }
 
-    // Read a module's constant at the type ty narrows it to, if the name is
-    // one. A constant no conversion reaches becomes module state, and the
-    // program emits again.
+    // Demote an unconvertible constant to module state and re-emit.
     pub(super) fn read_constant(
         &mut self,
         module: usize,
@@ -130,7 +122,6 @@ impl Emitter<'_, '_> {
     }
 }
 
-// Declare a module's constants.
 pub(super) fn declare_constants(shared: &Shared, index: usize) -> TokenStream {
     let mut constants = shared
         .constants

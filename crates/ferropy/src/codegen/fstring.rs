@@ -1,5 +1,3 @@
-//! Emit f-strings as Rust `format!` calls.
-
 use anyhow::Result;
 use proc_macro2::{Literal, TokenStream};
 use quote::quote;
@@ -16,7 +14,6 @@ use crate::rust_type::RustType;
 #[derive(Default)]
 struct Template {
     text: String,
-    // The literal text alone, used when the f-string has no fields.
     literal: String,
     args: Vec<TokenStream>,
 }
@@ -41,9 +38,7 @@ impl Template {
 }
 
 impl Emitter<'_, '_> {
-    // Python formats each field before it evaluates the next one. Every
-    // argument is already text or a copied number, so `format!`, which
-    // evaluates its arguments first, keeps that order.
+    // Render fields before format! so later fields cannot change earlier values.
     pub(super) fn fstring(&mut self, fstring: &ExprFString) -> Result<TokenStream> {
         let mut template = Template::default();
         for part in &fstring.value {
@@ -108,7 +103,6 @@ impl Emitter<'_, '_> {
         }
     }
 
-    // Produce a spec as a `&str`: a literal, or the text of its own fields.
     fn spec(&mut self, spec: &InterpolatedStringFormatSpec) -> Result<TokenStream> {
         let mut template = Template::default();
         self.template(&spec.elements, &mut template)?;

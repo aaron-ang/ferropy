@@ -1,9 +1,3 @@
-//! Measure `PyO3`'s safe calls against raw C API calls, to decide where the
-//! crate needs `pyo3::ffi`.
-//!
-//! Each pair runs the same work both ways. The raw side uses owned
-//! pointers, a zero-size error and borrowed list items.
-
 #![allow(unsafe_code, clippy::missing_safety_doc)]
 
 use std::{
@@ -36,7 +30,6 @@ fn list(py: Python<'_>) -> Bound<'_, PyList> {
     PyList::new(py, (0..N).map(|i| i * 7 - 3000)).unwrap()
 }
 
-// Raw owned handles.
 struct Raised;
 struct Owned(NonNull<ffi::PyObject>);
 
@@ -52,7 +45,6 @@ impl Drop for Owned {
     }
 }
 
-/// Read each item of a list of ints as an `i64`.
 mod read_ints {
     use super::*;
 
@@ -87,7 +79,6 @@ mod read_ints {
     }
 }
 
-/// Iterate a list of 1000 ints, reading each with the inline read.
 mod list_items {
     use super::*;
 
@@ -178,7 +169,6 @@ mod total {
         Ok(s)
     }
 
-    /// `PyResult` and `PyErr`.
     #[divan::bench]
     fn pyo3_result(bencher: Bencher) {
         python(|py| {
@@ -188,7 +178,6 @@ mod total {
         });
     }
 
-    // The same arithmetic with a zero-size error.
     #[inline]
     fn mul(x: i64, y: i64) -> Result<i64, Raised> {
         x.checked_mul(y).ok_or(Raised)

@@ -12,7 +12,6 @@ use crate::program::Binding;
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, F64, List, Tuple};
 use crate::{analysis, syntax};
 
-// Emitted code for a value and the representation it has.
 pub(super) type Typed = (TokenStream, RustType);
 
 fn number((code, ty): Typed) -> TokenStream {
@@ -24,7 +23,6 @@ fn number((code, ty): Typed) -> TokenStream {
     }
 }
 
-// Box a typed value for storage in a container.
 pub(super) fn boxed((code, ty): Typed) -> TokenStream {
     match ty {
         RustType::Value => code,
@@ -36,10 +34,8 @@ pub(super) fn boxed((code, ty): Typed) -> TokenStream {
     }
 }
 
-// Convert a value to something that displays as Python's `str` does. Only
-// a `str` stays borrowed: every other kind is converted or copied, so the
-// text cannot change after this expression runs. Python limits integer text
-// to 4300 digits, also inside containers.
+// Borrow strings; render or copy other values now so later effects cannot
+// change their text. Container rendering also enforces the integer digit limit.
 pub(super) fn displayed((value, ty): Typed) -> TokenStream {
     match ty {
         Bool | F64 | Complex => {
@@ -66,12 +62,9 @@ fn is_unit(code: &TokenStream) -> bool {
     )
 }
 
-// Unbox a tagged value to the type ty reports for the expression that reads
-// it. ty keeps a narrowed item type even after a call or an alias mutates the
-// container, so the accessors check it, and every number, including a
-// `bool`, stays tagged.
+// Aliases can invalidate ty's narrowed container item types. Check them
+// when unboxing, and retain numeric tags, including bool.
 pub(super) fn unbox(code: TokenStream, ty: RustType) -> Typed {
-    // Name the accessor for one representation.
     let accessor = |ty: RustType| match ty {
         Bool | RustType::Int | F64 | Complex | RustType::Number => ("number", RustType::Number),
         RustType::String => ("string", ty),
@@ -106,7 +99,6 @@ pub(super) fn convert((code, ty): Typed, target: RustType) -> Option<TokenStream
             let number = number((code, ty));
             quote!(#number.integer()?)
         }
-        // A tagged number that ty proves is a `bool`.
         (RustType::Number, Bool) => quote!(#code.truth()),
         (_, RustType::Value) => boxed((code, ty)),
         (RustType::Value, _) => {
@@ -222,7 +214,6 @@ pub(super) fn float(n: f64) -> TokenStream {
     }
 }
 
-// Spell an arithmetic operator that Rust shares with Python.
 fn operator(op: Operator) -> TokenStream {
     match op {
         Operator::Add => quote!(+),
@@ -232,7 +223,6 @@ fn operator(op: Operator) -> TokenStream {
     }
 }
 
-// Spell an equality or ordering comparison.
 fn comparator(op: CmpOp) -> TokenStream {
     match op {
         CmpOp::Eq => quote!(==),
@@ -267,7 +257,6 @@ impl Emitter<'_, '_> {
             .ok_or_else(|| anyhow!("{}: expected {target}, got {found}", self.location(at)))
     }
 
-    // Test a value with Python truthiness.
     pub(super) fn truth(&mut self, expr: &Expr) -> Result<TokenStream> {
         if analysis::unreachable(&self.model, expr.range()) {
             return Ok(quote!(unreachable!()));
@@ -458,7 +447,6 @@ impl Emitter<'_, '_> {
         Ok((code, inferred))
     }
 
-    // Apply `+` or `-` to a number.
     fn unary(&mut self, expr: &Expr, unary: &ExprUnaryOp) -> Result<Typed> {
         if let Some(value) = signed_literal(expr) {
             return Ok((quote!(PyInt::from(#value)), RustType::Int));
@@ -485,7 +473,6 @@ impl Emitter<'_, '_> {
         })
     }
 
-    // Read a first-party module's attribute, or a number's `real` or `imag`.
     fn attribute(&mut self, attr: &ExprAttribute, inferred: RustType) -> Result<Typed> {
         if let Some(module) = self.program.module_of(self.module, &attr.value) {
             let guard = self.guard_module(&attr.value)?;
@@ -925,7 +912,6 @@ impl Emitter<'_, '_> {
         Ok(result)
     }
 
-    // Resolve the builtin classes an `isinstance` call tests.
     fn classes(&self, expr: &Expr) -> Result<Vec<TokenStream>> {
         let names = match expr {
             Expr::Tuple(tuple) => tuple.elts.iter().collect(),
@@ -955,7 +941,6 @@ impl Emitter<'_, '_> {
         }
     }
 
-    // Apply an arithmetic operator to typed operands, which `operands` read.
     pub(super) fn binary(
         &self,
         operands: [&Expr; 2],

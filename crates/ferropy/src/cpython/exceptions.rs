@@ -125,14 +125,11 @@ impl Emitter<'_, '_> {
         })
     }
 
-    /// `suite` in a closure that is called at once, as an expression of
-    /// type `PyResult<Flow>`.
     fn closure(&mut self, suite: &[Stmt]) -> Result<TokenStream> {
         let function = self.function(suite)?;
         Ok(quote!((#function)()))
     }
 
-    /// `suite` as a closure that returns how it ended.
     fn function(&mut self, suite: &[Stmt]) -> Result<TokenStream> {
         self.depth += 1;
         let code = self.suite(suite);
@@ -147,8 +144,6 @@ impl Emitter<'_, '_> {
         })
     }
 
-    /// The match arms that carry out a `Flow` other than `Next` at the
-    /// current depth.
     fn dispatch(&self) -> TokenStream {
         let mut arms = TokenStream::new();
         for label in self.labels.iter().filter(|label| label.depth == self.depth) {

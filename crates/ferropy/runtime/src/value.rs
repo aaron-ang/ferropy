@@ -368,10 +368,8 @@ pub(crate) fn unpack<const N: usize>(
     Ok(array::from_fn(|i| values[i].clone()))
 }
 
-// Free values whose containers may nest deeply, using a work list instead of
-// recursion, as `CPython`'s trashcan does. Each container's `Drop` moves the
-// child containers of its last handle here, so dropping the container does
-// not recurse. Other children cannot nest, so they drop in place.
+// Drain nested containers iteratively, as CPython's trashcan does.
+// Each final container handle moves its children here instead of recursing.
 pub(crate) fn release(mut pending: Vec<Value>) {
     while let Some(value) = pending.pop() {
         match value {
@@ -383,7 +381,6 @@ pub(crate) fn release(mut pending: Vec<Value>) {
     }
 }
 
-// Move each child that is a container to `out`, leaving `None` in its place.
 pub(crate) fn take_containers<'a>(
     values: impl IntoIterator<Item = &'a mut Value>,
     out: &mut Vec<Value>,
@@ -395,7 +392,6 @@ pub(crate) fn take_containers<'a>(
     }
 }
 
-// Normalize a list or tuple index, counting from the end for negative values.
 pub(crate) fn position(index: &PyInt, len: usize) -> Option<usize> {
     let n = index.small()?;
     if n < 0 {

@@ -1,12 +1,5 @@
-//! Check every program of the corpus with `ferropy check`, build it with
-//! `ferropy build` and compare the binary with `CPython`, then
-//! report the acceptance, build and identity rates, the constructs that
-//! reject programs, what stops builds, how binaries differ from `CPython`, and
-//! the modules programs import.
-//!
-//! Package markers (`__init__.py`) and pytest files are not programs, so the
-//! report leaves them out; vendoring keeps the markers of vendored programs'
-//! directories.
+//! Exclude package markers and pytest files from corpus programs; retain
+//! package markers when vendoring directories.
 
 mod check;
 mod compare;
@@ -47,7 +40,6 @@ use report::Report;
 /// compares programs on each.
 const RELEASES: [&str; 5] = ["3.11", "3.12", "3.13", "3.14", "3.15"];
 
-/// How to build programs the strict gate rejects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Deserialize, Serialize)]
 enum Backend {
     Source,
@@ -118,8 +110,6 @@ impl FromStr for Shard {
     }
 }
 
-/// A corpus program's verdict, its fallback build, and the modules it
-/// imports.
 #[derive(Deserialize, Serialize)]
 struct Program {
     path: String,
@@ -136,10 +126,8 @@ struct Program {
     units: Option<usize>,
 }
 
-/// The programs of one shard, as programs.json holds them.
 #[derive(Deserialize, Serialize)]
 struct Results {
-    /// The shard, or none for the whole corpus.
     shard: Option<Shard>,
     backend: Backend,
     commit: String,
@@ -249,8 +237,6 @@ pub(crate) fn run(args: &Args) -> Result<()> {
     )
 }
 
-// Whether every supported release other than `python` accepts the program
-// at `path`, as `python` does.
 fn accepted_everywhere(ferropy: &Path, checkout: &Path, path: &str, python: &str) -> Result<bool> {
     for release in RELEASES.into_iter().filter(|release| *release != python) {
         if !matches!(
@@ -264,8 +250,6 @@ fn accepted_everywhere(ferropy: &Path, checkout: &Path, path: &str, python: &str
     Ok(true)
 }
 
-// How many units the program at `path` in `checkout` has for Python
-// 3.`minor`, as ferropy counts them.
 fn count_units(checkout: &Path, path: &str, minor: u8) -> Result<usize> {
     let entry = SystemPathBuf::from_path_buf(checkout.join(path))
         .map_err(|path| anyhow!("path is not valid UTF-8: {}", path.display()))?;
@@ -336,8 +320,6 @@ fn merge(dirs: &[PathBuf]) -> Result<Results> {
     })
 }
 
-// Write the report of `results` to `out`, after vendoring the programs
-// accepted everywhere from `checkout` if given.
 fn report(
     manifest: &Manifest,
     results: &Results,
@@ -375,7 +357,6 @@ fn report(
     Ok(())
 }
 
-/// The corpus's programs by path from `root`, with `/` separators, sorted.
 fn programs(root: &Path) -> Result<Vec<String>> {
     fn walk(dir: &Path, prefix: &str, paths: &mut Vec<String>) -> Result<()> {
         let entries =

@@ -1,7 +1,3 @@
-//! The traceback entries that native bodies add to the exceptions that
-//! leave their operations, as `CPython`'s eval loop adds one for each frame
-//! that an exception passes through.
-
 use std::ptr;
 
 use pyo3::{Bound, PyAny, PyErr, Python, ffi, types::PyAnyMethods as _};
@@ -91,11 +87,8 @@ fn object<'py>(py: Python<'py>, frame: &Frame<'py>) -> Option<Bound<'py, PyAny>>
     Some(created)
 }
 
-// Give `created`, the frame object for `frame`, the arguments and cells of
-// the run, which `CPython` puts in a frame as the code starts and the frame
-// objects that `PyFrame_New` makes lack. The locals proxy of 3.13 writes the
-// arguments to their slots; 3.12 has none, and its frame objects need the
-// cells as well, so they go in directly.
+// PyFrame_New leaves argument slots empty. Fill them through the locals
+// proxy on 3.13+; 3.12 requires direct slot and cell writes.
 fn fill(created: &Bound<'_, PyAny>, frame: &Frame<'_>) {
     #[cfg(all(Py_3_12, not(Py_3_13), not(Py_GIL_DISABLED)))]
     layout::fill_locals(created, &frame.arguments, frame.closure.as_ref());
@@ -108,7 +101,6 @@ fn fill(created: &Bound<'_, PyAny>, frame: &Frame<'_>) {
         ) else {
             return;
         };
-        // The parameters are the first variables.
         for (name, argument) in names.try_iter().into_iter().flatten().zip(&frame.arguments) {
             // A traceback without the argument is still the traceback, as
             // for a frame object that cannot be made.

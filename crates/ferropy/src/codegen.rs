@@ -134,7 +134,6 @@ pub fn count_units(path: &SystemPath, python: Option<PythonVersion>) -> Result<u
     Ok(units::count(&program))
 }
 
-/// What the strict gate and the emitter make of a program.
 enum Checked {
     /// The code of a program both accept.
     Accepted(TokenStream),
@@ -144,8 +143,6 @@ enum Checked {
     Rejected(Report, Option<Vec<(usize, TextRange)>>),
 }
 
-// Check a program with the strict gate, then emit it, so one run reports
-// the emitter's rejections with the gate's.
 fn check(program: &Program, db: &TranspilerDb, kind: Crate) -> Result<Checked> {
     let add = |report: &mut Report, rejected: Vec<(usize, Unsupported)>| {
         for (module, rejection) in rejected {
@@ -379,9 +376,6 @@ pub(crate) fn mixed(
     cpython::emit(program, &report, &files, version)
 }
 
-// The program, then each module of its own that `include` names and the
-// packages above it, which an import initializes first, loaded with the
-// modules they import in turn.
 fn programs<'db>(
     db: &'db TranspilerDb,
     file: File,
@@ -480,18 +474,14 @@ impl fmt::Display for Unsupported {
 
 impl Error for Unsupported {}
 
-// State that every module's emitter reads or extends.
 struct Shared {
     signatures: Vec<HashMap<String, Signature>>,
-    // Module-level `Final` names emitted as Rust constants.
     constants: HashMap<(usize, String), finals::Constant>,
-    // Module-level names kept as module state, with their slot and storage.
     globals: HashMap<(usize, String), (usize, RustType)>,
     slots: HashMap<usize, usize>,
     // Whether a global's storage or a signature widened, which changes code
     // already emitted for other modules.
     retry: bool,
-    // Each module's ranges that ty or the strict gate rejected.
     gated: Vec<Vec<TextRange>>,
     // The names of functions that did not declare in a rejected program,
     // by module. Their bodies are only checked.
@@ -500,21 +490,17 @@ struct Shared {
 }
 
 impl Shared {
-    // Whether ty or the strict gate rejected the program.
     fn rejected(&self) -> bool {
         self.gated.iter().any(|ranges| !ranges.is_empty())
     }
 }
 
-// A program's code, the emitter's rejections, and the ranges in a rejected
-// program where the emitter failed without one.
 struct Emission {
     code: TokenStream,
     rejected: Vec<(usize, Unsupported)>,
     silenced: Vec<(usize, TextRange)>,
 }
 
-// One module's emitted items, before its imports and globals are declared.
 struct Emitted {
     items: TokenStream,
     rejected: Vec<Unsupported>,
@@ -561,11 +547,8 @@ fn emit(
         let functions = emitter.functions;
         shared.signatures.push(functions);
     }
-    // Widening a global or a function signature, or demoting a constant to module
-    // state, changes code emitted for other modules, so emit every module
-    // again until none happens. Each pass widens a global up a finite
-    // lattice, widens a parameter or return type once, or demotes one of
-    // finitely many constants. A library can also request one wide copy per helper.
+    // Re-emit after widening storage or signatures, or demoting constants.
+    // Each transition moves up a finite lattice, so retries terminate.
     let emitted = loop {
         shared.retry = false;
         let mut emitted = Vec::new();
@@ -817,12 +800,10 @@ fn identifiers(code: &TokenStream) -> HashSet<String> {
 
 #[derive(Clone)]
 struct Signature {
-    // The defining module, and the function's Python name there.
     module: usize,
     name: String,
     // End of the last statement before this def that could call a function.
     last_effect: TextSize,
-    // The function's Rust name is `f{index}`.
     index: usize,
     params: Vec<RustType>,
     defaults: Vec<Option<Typed>>,
@@ -837,7 +818,6 @@ impl Signature {
         format_ident!("f{}", self.index)
     }
 
-    // The function's path from module `from`.
     fn path(&self, from: usize, wide: bool) -> TokenStream {
         let id = if wide {
             functions::wide_id(self)
@@ -855,11 +835,9 @@ impl Signature {
 
 struct Emitter<'a, 'db> {
     program: &'a Program<'db>,
-    // Index into the program's modules.
     module: usize,
     model: SemanticModel<'db>,
     shared: &'a mut Shared,
-    // The first constant site of this module.
     site: u32,
     functions: HashMap<String, Signature>,
     returns: Option<RustType>,
@@ -871,13 +849,11 @@ struct Emitter<'a, 'db> {
     widened: HashMap<String, RustType>,
     retry: bool,
     bound: HashSet<String>,
-    // The statements emitted so far in the innermost block.
     output: TokenStream,
     loop_depth: usize,
     // Set while emitting a constant expression that `CPython` folds, whose
     // operations create no objects at runtime.
     folding: bool,
-    // Statements rejected so far, in the order the emitter reached them.
     rejected: Vec<Unsupported>,
     // Statements in a rejected program that the emitter failed on without a
     // rejection, so their units fall back.
@@ -888,9 +864,6 @@ struct Emitter<'a, 'db> {
     // Names that the module binds before it runs any code that could call
     // its functions.
     early: HashSet<String>,
-    // The modules that unaliased `import` statements among those imports
-    // initialize, by dotted name, keyed by the name they bind, while it
-    // stays bound to that package.
     early_modules: HashMap<String, Vec<String>>,
 }
 

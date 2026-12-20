@@ -1669,7 +1669,6 @@ fn call_after_definition() {
 
 #[test]
 fn global_reads_before_assignment_raise() {
-    // A function that reads a global before the module assigns it raises.
     differential::compare_error(
         indoc! {"
             def later() -> int:
@@ -1762,7 +1761,6 @@ fn early_globals_shadow_builtins() {
 // the builtin, which the native program cannot.
 #[test]
 fn rejects_builtin_shadows_that_functions_can_read_unbound() {
-    // A branch that did not run.
     insta::assert_snapshot!(differential::rejected(indoc! {"
         def no() -> bool:
             return False
@@ -1778,7 +1776,6 @@ fn rejects_builtin_shadows_that_functions_can_read_unbound() {
 
         print(f())
     "}), @"input.py:10:12: error[possibly-unbound] reading `len`, which shadows a builtin, in a function that can run before the module binds it is not supported");
-    // An import in a branch that did not run.
     insta::assert_snapshot!(differential::rejected([
         (
             "input.py",
@@ -1806,7 +1803,6 @@ fn rejects_builtin_shadows_that_functions_can_read_unbound() {
             "},
         ),
     ]), @"input.py:10:12: error[possibly-unbound] reading `abs`, which shadows a builtin, in a function that can run before the module binds it is not supported");
-    // A call before the assignment or definition.
     insta::assert_snapshot!(differential::rejected(indoc! {"
         def f() -> int:
             return len + abs(-3)
@@ -1819,7 +1815,6 @@ fn rejects_builtin_shadows_that_functions_can_read_unbound() {
         def abs(x: int) -> int:
             return 99
     "}), @"input.py:2:12: error[possibly-unbound] reading `len`, which shadows a builtin, in a function that can run before the module binds it is not supported");
-    // A deletion after the assignment.
     insta::assert_snapshot!(differential::rejected(indoc! {"
         len = 5
 
@@ -2033,7 +2028,6 @@ fn reads_before_the_import_raise() {
             &format!("NameError: name '{name}' is not defined"),
         );
     }
-    // A module that another module imports checks its own imports too.
     differential::compare_program_message(
         [
             ("input.py", "import reader\n"),
@@ -2392,7 +2386,6 @@ fn rejects_names_whose_target_depends_on_the_path() {
     input.py:7:12: error[possibly-unbound] reading submodule `pkg.core` before every path imports it is not supported
     input.py:14:20: error[possibly-unbound] reading `lazy.helper` before every path of `lazy` binds it is not supported
     ");
-    // A function imported from outside the source root has no path to call.
     insta::assert_snapshot!(differential::rejected([(
         "input.py",
         indoc! {"
@@ -2651,8 +2644,6 @@ fn rejects_first_party_stubs() {
     ");
 }
 
-// `build` names the binary after the input in the working directory, and
-// `run` exits with the program's status.
 #[test]
 fn build_and_run_commands() {
     let dir = support::test_dir();
@@ -2685,7 +2676,6 @@ fn build_and_run_commands() {
     let output = Command::new(binary).output().unwrap();
     assert_eq!(output.stdout, support::text_mode("42\n").as_bytes());
 
-    // Like cp, an existing directory receives the binary under its name.
     fs::create_dir(dir.join("bin")).unwrap();
     let output = build.args(["-o", "bin"]).output().unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -2748,7 +2738,6 @@ fn check_waits_for_a_build_of_its_program() {
     assert!(package.join("src").join("main.rs").exists());
 }
 
-// `-o` into a missing directory fails before writing anything there.
 #[test]
 fn build_rejects_a_missing_output_directory() {
     let dir = support::test_dir();
@@ -2825,7 +2814,6 @@ fn package_directory_builds_its_main_module() {
     }
     assert!(dir.join("app/.ferropy/app/src/main.rs").exists());
 
-    // The entry is the input too.
     let output = differential::ferropy(&dir, "build")
         .args(["app", "-o", "app/__main__.py"])
         .output()

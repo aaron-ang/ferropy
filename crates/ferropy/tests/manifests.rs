@@ -10,9 +10,6 @@ fn manifest(path: &str) -> Table {
         .unwrap()
 }
 
-// The runtime that ferropy writes out builds the same sources as the
-// workspace's runtime crate, so it must resolve the same dependencies,
-// features and edition.
 #[test]
 fn written_runtime_matches_the_workspace_crate() {
     let written = manifest("runtime/Cargo.toml.in");

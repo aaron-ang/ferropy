@@ -18,7 +18,6 @@ use super::{
     profile::Module,
 };
 
-/// Rows each table shows.
 const ROWS: usize = 40;
 
 pub(super) struct Report {
@@ -29,18 +28,12 @@ pub(super) struct Report {
     accepted: usize,
     /// Programs accepted for every supported release.
     everywhere: usize,
-    /// Each construct, as its code and name, with the programs it rejects.
     rejections: Vec<((String, String), usize)>,
-    /// Each module with the programs that import it.
     imports: Vec<(Module, usize)>,
-    /// Programs `--sync` vendors that are not vendored.
     missing: Vec<String>,
-    /// Vendored programs `--sync` no longer vendors.
     stale: Vec<String>,
     failures: BTreeMap<String, String>,
-    /// Programs `ferropy build` builds.
     built: usize,
-    /// Each construct with the fallback builds it stops first.
     build_rejections: Vec<((String, String), usize)>,
     build_failures: BTreeMap<String, String>,
     /// Built programs that behave as under `CPython`.
@@ -300,7 +293,6 @@ impl Report {
     }
 }
 
-/// `counts` ranked by count, highest first, then by key.
 fn ranked<K: Ord + Hash>(counts: HashMap<K, usize>) -> Vec<(K, usize)> {
     let mut rows: Vec<_> = counts.into_iter().collect();
     rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -317,8 +309,6 @@ fn percent(part: usize, whole: usize) -> String {
     format!("{rate:.1}%")
 }
 
-// Write a numbered table of the first `ROWS` rows. Columns of numbers align
-// right.
 fn table(
     md: &mut String,
     title: &str,
@@ -354,7 +344,6 @@ fn table(
     }
 }
 
-// Write a list of Markdown items, if there are any.
 fn list(md: &mut String, title: &str, items: impl IntoIterator<Item = impl Display>) {
     let mut items = items.into_iter().peekable();
     if items.peek().is_none() {

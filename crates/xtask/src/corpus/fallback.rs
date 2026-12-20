@@ -1,7 +1,3 @@
-//! Build each corpus program with `ferropy build`, in a virtual
-//! environment with the corpus's dependencies, name what stops a build, and
-//! compare the binaries with `CPython`.
-
 use std::{
     fs, io,
     path::{Path, PathBuf},

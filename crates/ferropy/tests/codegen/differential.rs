@@ -11,7 +11,6 @@ use std::{
 use super::native;
 use crate::support::{self, Program, RELEASES, SNAPSHOT_RELEASE};
 
-// The CLI in `dir` with the tests' profile.
 pub fn ferropy(dir: &Path, command: &str) -> Command {
     let mut ferropy = support::ferropy(dir);
     ferropy.arg(command);

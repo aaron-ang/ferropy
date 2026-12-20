@@ -133,7 +133,6 @@ fn constants_share_identity_per_site() {
     assert!(list.contains(&kept).unwrap());
 }
 
-// Nest `depth` lists inside one another.
 fn nested(depth: usize) -> PyList {
     (0..depth).fold(PyList::default(), |inner, _| {
         PyList::new(vec![Value::List(inner)])

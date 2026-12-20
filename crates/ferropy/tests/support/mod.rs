@@ -1,11 +1,4 @@
-//! Helpers that the integration test binaries share. Each binary declares
-//! `mod support;` and calls them as `support::name`.
-//!
-//! Put a helper here when a second binary needs it, or when it runs the
-//! CLI or another process as the helpers here do. A helper that one
-//! binary needs for its own area stays in that binary's files, and a helper
-//! that one test needs stays beside that test. Re-export every helper below,
-//! so this list is the index of what exists.
+//! Shared integration helpers, re-exported below. See AGENTS.md for placement rules.
 
 // Each binary uses only some of the helpers.
 #![allow(dead_code)]

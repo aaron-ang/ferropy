@@ -1,5 +1,3 @@
-//! Decide which units need the interpreter, and why.
-
 use ruff_text_size::{Ranged, TextRange};
 
 use super::{Kind, Reason, Unit};
@@ -41,7 +39,6 @@ pub(super) fn fall_back(units: &mut [Unit], spreads: impl Fn(Kind) -> bool) {
     }
 }
 
-// The emitter records a function whose signature failed at its name.
 fn failed(unit: &Unit, failure: TextRange) -> Reason {
     if unit.function.is_some_and(|def| def.name.range() == failure) {
         Reason::Signature

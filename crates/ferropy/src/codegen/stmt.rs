@@ -1,4 +1,3 @@
-//! Emit statements and track which names are bound across branches.
 use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
 use quote::{format_ident, quote};
@@ -12,7 +11,6 @@ use super::{Emitter, Unsupported, expr};
 use crate::analysis::{self, flow};
 use crate::rust_type::RustType;
 
-// How a value reaches an assignment target.
 #[derive(Clone, Copy)]
 pub(super) enum Source {
     // A native value with this static type.
@@ -343,7 +341,6 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    // Write a boxed value into a list or dict item.
     fn store(&mut self, sub: &ExprSubscript, value: &TokenStream) -> Result<()> {
         let (container, ty, key) = self.subscript(sub)?;
         if !matches!(ty, RustType::List | RustType::Dict) {
@@ -497,7 +494,6 @@ pub(super) fn ungroup(value: TokenStream) -> TokenStream {
     value
 }
 
-// Report whether a condition is the literal `true`, which a `loop` states.
 fn is_true_literal(test: &TokenStream) -> bool {
     let mut trees = test.clone().into_iter();
     matches!(

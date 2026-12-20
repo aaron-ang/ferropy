@@ -206,7 +206,6 @@ fn signature(
     }
 }
 
-/// The name of `def`'s first positional parameter, if any.
 fn first(def: &StmtFunctionDef) -> Option<String> {
     let parameters = &def.parameters;
     parameters

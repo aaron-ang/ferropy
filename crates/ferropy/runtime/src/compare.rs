@@ -50,9 +50,7 @@ pub(crate) fn key_equal(a: &Value, b: &Value) -> bool {
     }
 }
 
-// Compare tuple keys on a heap stack, so deep keys cannot overflow. Keys
-// hold no cycles, so unlike `run` the walk borrows instead of cloning.
-// Out of line to keep non-tuple keys fast.
+// Heap traversal avoids stack overflow; keep it out of scalar comparisons.
 #[inline(never)]
 fn key_tuples_equal(x: &PyTuple, y: &PyTuple) -> bool {
     if x.ptr_eq(y) {
@@ -96,7 +94,6 @@ fn key_tuples_equal(x: &PyTuple, y: &PyTuple) -> bool {
     }
 }
 
-// A pair of containers whose elements are being compared in order.
 enum Frame {
     List(PyList, PyList, usize),
     Tuple(PyTuple, PyTuple, usize),
@@ -108,7 +105,6 @@ enum Step {
     Nested(Frame),
 }
 
-// Compare two elements, matching identical objects first.
 fn step(a: &Value, b: &Value) -> Step {
     if same(a, b) {
         Step::Equal(true)
@@ -132,7 +128,6 @@ fn outer(a: &Value, b: &Value) -> Step {
 }
 
 impl Frame {
-    // Identify the pair of containers being compared.
     fn pair(&self) -> (*const (), *const ()) {
         match self {
             Self::List(x, y, _) => (x.id(), y.id()),
@@ -141,7 +136,6 @@ impl Frame {
         }
     }
 
-    // Compare the next element pair, or return `None` when every pair matched.
     fn next(&mut self) -> Option<Step> {
         match self {
             Self::List(left, right, index) => {
@@ -200,7 +194,6 @@ fn run(first: Step) -> Result<bool> {
                 }
                 stack.push(frame);
             }
-            // Every enclosing comparison needs all of its elements equal.
             Step::Equal(false) => return Ok(false),
             Step::Equal(true) => {}
         }
@@ -216,12 +209,8 @@ fn run(first: Step) -> Result<bool> {
     }
 }
 
-// Report whether pushing `frame` repeats a comparison in progress. Containers
-// cannot change during a comparison, so once a pair recurs, the stack repeats
-// with a fixed period forever. Brent's cycle detection finds the period by
-// checking each new frame against the frame at the last power-of-two depth,
-// costing one check per frame. A pair nested inside itself always recurs, so a
-// match is never a false alarm.
+// Brent's cycle detection checks one frame per push. Containers cannot
+// mutate during comparison, so a repeated pair guarantees infinite recursion.
 fn recurs(stack: &[Frame], frame: &Frame) -> bool {
     let depth = stack.len();
     depth > 0 && stack[(1 << depth.ilog2()) - 1].pair() == frame.pair()

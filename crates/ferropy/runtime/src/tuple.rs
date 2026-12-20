@@ -65,7 +65,6 @@ impl PyTuple {
         Rc::as_ptr(&self.0).cast()
     }
 
-    // Move the child containers out when this is the last handle.
     pub(crate) fn take_unique(&mut self, out: &mut Vec<Value>) {
         if let Some(values) = Rc::get_mut(&mut self.0) {
             value::take_containers(values, out);

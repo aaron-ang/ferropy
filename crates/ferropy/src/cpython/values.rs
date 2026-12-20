@@ -1,5 +1,3 @@
-//! How native code holds each value, and the conversions between holdings.
-
 use proc_macro2::TokenStream;
 use quote::quote;
 use ty_python_semantic::{

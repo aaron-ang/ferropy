@@ -1,4 +1,5 @@
 //! Operations on Unicode code points.
+
 use num_bigint::BigInt;
 use unicode_general_category::{self, GeneralCategory};
 

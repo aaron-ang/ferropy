@@ -1,8 +1,3 @@
-//! Box runtime values where they leave native code for Python.
-//!
-//! `PyO3` already converts floats, bools and strings, so only runtime ints
-//! need code here.
-
 use pyo3::{Bound, IntoPyObject as _, PyAny, PyResult, Python};
 
 use ferropy_runtime::PyInt;

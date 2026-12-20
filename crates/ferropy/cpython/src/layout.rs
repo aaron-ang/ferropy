@@ -1,10 +1,7 @@
-//! Access to `CPython` object layouts that the C API exposes only as inline
-//! functions or not at all, which `pyo3-ffi` does not bind for every
-//! release.
-//!
-//! Each fact is one function, and the `Py_3_*` cfgs that `pyo3-build-config`
-//! derives from the interpreter select its release's layout. Everything
-//! else calls exported functions through `PyO3`.
+//! `CPython` layout access for inline or unavailable C API functions missing
+//! from `pyo3-ffi`. Each accessor isolates one fact; `Py_3_*` cfgs from
+//! `pyo3-build-config` select the interpreter layout. Use exported C API
+//! functions through `PyO3` elsewhere.
 
 #[cfg(all(Py_3_12, not(Py_3_14)))]
 use std::ffi::c_int;

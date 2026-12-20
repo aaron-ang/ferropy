@@ -89,11 +89,7 @@ pub fn main(functions: &[Function]) -> ExitCode {
     }
 }
 
-// Give the functions their entries, by the filenames their code gets: the
-// script's path for `__main__`, and paths under the script's resolved
-// directory, which `CPython` puts first on `sys.path`, for other modules.
-// Only a UTF-8 filename names a native body, so under a directory whose
-// path is not UTF-8 every function runs its source.
+// Native entries require UTF-8 paths matching the source code filenames.
 unsafe fn attach(dir: &Path, functions: &[Function]) {
     if functions.is_empty() {
         return;
@@ -153,14 +149,8 @@ unsafe fn check(status: ffi::PyStatus) {
     }
 }
 
-// Configure CPython as `python <dir>/program/__main__.py` does, with the shared stdlib
-// as its home and without user site-packages or `PYTHONPATH`. A worker's
-// arguments go to CPython, which parses them as `python` does.
-//
-// CPython and site treat a pyvenv.cfg beside the executable, or one
-// directory up, as a virtual environment, which moves `sys.prefix` and adds
-// its site-packages. Both start with an executable inside `home`, which holds
-// none, and `sys.executable` names the binary once they are done.
+// Start inside the bundled home to avoid adopting a nearby pyvenv.cfg.
+// Restore sys.executable to the binary after interpreter initialization.
 unsafe fn initialize(exe: &Path, dir: &Path, home: &Path, args: &[CString], worker: bool) {
     unsafe {
         for (name, init) in inittab::INITTAB {
@@ -278,7 +268,6 @@ fn argv() -> Vec<CString> {
         .collect()
 }
 
-// Set the arguments, with `first` in place of the binary if given.
 #[cfg(unix)]
 unsafe fn set_argv(config: *mut ffi::PyConfig, args: &[CString], first: Option<&OsStr>) {
     let first = first.map(|first| CString::new(first.as_bytes()).unwrap_or_default());
@@ -311,7 +300,6 @@ unsafe fn set_argv(config: *mut ffi::PyConfig, _: &[CString], first: Option<&OsS
     }
 }
 
-// The binary as invoked, which `sys.argv[0]` names.
 unsafe fn first_arg() -> *mut ffi::PyObject {
     unsafe { text(&env::args_os().next().unwrap_or_default()) }
 }

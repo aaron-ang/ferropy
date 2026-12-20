@@ -16,7 +16,6 @@ use crate::analysis;
 use crate::program::{self, Binding, bound_name};
 use crate::rust_type::RustType;
 
-// Return the names that the imports among `stmts` bind.
 fn bound_names<'s>(stmts: impl IntoIterator<Item = &'s Stmt>) -> HashSet<String> {
     let mut names = HashSet::new();
     for stmt in stmts {
@@ -301,9 +300,7 @@ impl Emitter<'_, '_> {
         ))
     }
 
-    // Return the signature of the function that imports bind to `name`, with
-    // the check that the name is bound, or `None` if no import binds it. Every
-    // import that can supply the name must bind the same function.
+    // All imports supplying this name must resolve to the same function.
     pub(super) fn imported_function(
         &mut self,
         call: &ExprCall,

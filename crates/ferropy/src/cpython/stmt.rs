@@ -1,5 +1,3 @@
-//! Emit statements.
-
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -126,7 +124,6 @@ impl Emitter<'_, '_> {
         })
     }
 
-    /// Store `value` in `target`, after evaluating the target's own parts.
     fn store(&mut self, target: &Expr, value: Value) -> Result<TokenStream> {
         Ok(match target {
             Expr::Name(name) => self.bind(name.id.as_str(), value),

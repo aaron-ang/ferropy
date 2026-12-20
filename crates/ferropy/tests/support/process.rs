@@ -8,8 +8,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-// Run `command` and return its stdout, failing the test with its stderr
-// if it fails.
 pub fn stdout(command: &mut Command) -> String {
     let output = command
         .output()
@@ -93,9 +91,6 @@ fn drain(mut pipe: impl Read + Send + 'static) -> (Arc<Mutex<Vec<u8>>>, JoinHand
     (bytes, reader)
 }
 
-// What a differential test compares between CPython and a native program:
-// stdout, the exit status, and the last stderr line, which holds any
-// uncaught exception and its message.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Outcome {
     pub stdout: String,
@@ -115,7 +110,6 @@ impl Outcome {
     }
 }
 
-// `name` with the platform's executable suffix.
 pub fn exe(name: &str) -> String {
     format!("{name}{}", env::consts::EXE_SUFFIX)
 }

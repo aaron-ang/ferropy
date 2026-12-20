@@ -66,7 +66,6 @@ pub fn rejection(program: impl Into<Program>, args: &[&str]) -> String {
     check
 }
 
-// Every path below `dir`, sorted.
 fn tree(dir: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     for entry in fs::read_dir(dir).unwrap() {

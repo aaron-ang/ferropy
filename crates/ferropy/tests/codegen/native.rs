@@ -172,7 +172,6 @@ fn any_release(rust: &str, python: &str) -> String {
     prettyplease::unparse(&file)
 }
 
-// Read the static where the constant was used.
 struct Dereference;
 
 impl VisitMut for Dereference {

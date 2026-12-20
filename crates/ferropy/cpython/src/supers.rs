@@ -1,11 +1,6 @@
-//! Evaluate `super()` without arguments in a native method.
-//!
-//! `super()` finds its class and instance in the calling frame, which a
-//! native body does not have, so the emitter only evaluates it as the
-//! object of an attribute that it then reads. `CPython` compiles that form
-//! to `LOAD_DEREF __class__`, a load of the first argument and
-//! `LOAD_SUPER_ATTR`, which calls the global `super` with the two. Native
-//! bodies run from 3.12, which has the instruction.
+//! Evaluate `super().attr` in native methods on Python 3.12+ using
+//! `LOAD_DEREF __class__`, the first argument, and `LOAD_SUPER_ATTR` semantics.
+//! Bare `super()` needs the caller's Python frame and runs from source.
 
 use std::ffi::CStr;
 

@@ -44,7 +44,6 @@ pub(crate) fn open(
     Ok((db, file))
 }
 
-// Report whether `expr` names the builtin `expected`, unshadowed.
 pub(crate) fn builtin(model: &SemanticModel, expr: &Expr, expected: &str) -> bool {
     let Expr::Name(name) = expr else {
         return false;
@@ -66,7 +65,6 @@ pub(crate) fn implicit(model: &SemanticModel, name: &ExprName) -> bool {
     helpers::is_dunder(&name.id) && unbound(model, name)
 }
 
-// Builtin classes that `isinstance` accepts, with their runtime names.
 const CLASSES: [(&str, &str); 8] = [
     ("bool", "Bool"),
     ("int", "Int"),
@@ -78,7 +76,6 @@ const CLASSES: [(&str, &str); 8] = [
     ("tuple", "Tuple"),
 ];
 
-// Return the runtime name of the builtin class `expr` names, if supported.
 pub(crate) fn builtin_class(model: &SemanticModel, expr: &Expr) -> Option<&'static str> {
     CLASSES
         .iter()
@@ -109,8 +106,6 @@ pub(crate) fn reachable<'s>(model: &SemanticModel, body: &'s [Stmt]) -> Vec<&'s 
         .collect()
 }
 
-// Report whether every binding that can supply a name read in a function
-// is at the module level.
 pub(crate) fn module_level(model: &SemanticModel, name: &ExprName) -> bool {
     let db: &dyn ty_python_core::Db = model.db();
     model.reaching_definitions(name).is_some_and(|reaching| {

@@ -22,7 +22,6 @@ fn target(free_threaded: bool) -> Target {
     }
 }
 
-// An object file for `architecture` in `format`.
 fn object(format: BinaryFormat, architecture: Architecture) -> Vec<u8> {
     let mut object = object::write::Object::new(format, architecture, object::Endianness::Little);
     object.add_file_symbol(b"fast.c".to_vec());

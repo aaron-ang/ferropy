@@ -60,10 +60,7 @@ fn holds(storage: RustType, narrowed: RustType) -> bool {
 }
 
 impl Emitter<'_, '_> {
-    // A local's storage joins every type stored in it and every type it is
-    // read at. Widening it changes code already emitted, so the scope emits
-    // its item again. Each retry widens at least one local up a finite
-    // lattice, and no Python code runs during emission.
+    // Re-emit when local storage widens. Each retry ascends a finite type lattice.
     pub(super) fn scope(
         &mut self,
         emit: impl Fn(&mut Self) -> Result<TokenStream>,
@@ -138,9 +135,7 @@ impl Emitter<'_, '_> {
             ));
         }
         let narrowed = self.ty(name)?;
-        // A rejected statement assigned this name, so the program is already
-        // rejected. Go on with ty's type to report the statement's other
-        // rejections, which never produce output.
+        // Continue with ty's type to collect further rejections.
         if self.poisoned.contains(key) {
             return Ok((quote!(unreachable!()), narrowed));
         }
@@ -218,10 +213,7 @@ impl Emitter<'_, '_> {
         Ok((quote!(String::from(#module)), RustType::String))
     }
 
-    // Report whether a module-level name of this module is kept as module
-    // state. A module that others import keeps all its names, since
-    // importers can read any of them. The entry module keeps only the names
-    // its functions read, which they declare before its code is emitted.
+    // Imported modules retain every name. The entry retains globals read by functions.
     fn is_global(&self, name: &str) -> bool {
         self.module != 0
             || self
@@ -365,7 +357,6 @@ impl Emitter<'_, '_> {
         self.bind(name.id.as_str(), name.range(), value, ty)
     }
 
-    // Assign a name at the top level or in a function.
     pub(super) fn bind(
         &mut self,
         key: &str,
@@ -436,9 +427,7 @@ impl Emitter<'_, '_> {
         Ok(true)
     }
 
-    // Declare the scope's locals, other than its parameters, and forget them.
-    // Python locals belong to the whole function, even when first assigned in
-    // a branch, so the declarations open the function's body.
+    // Hoist declarations because Python locals have function scope.
     pub(super) fn finish_scope(&mut self, parameters: usize) -> TokenStream {
         let mut locals = self.locals.values().collect::<Vec<_>>();
         locals.sort_by_key(|local| local.slot);

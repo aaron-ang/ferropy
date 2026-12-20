@@ -9,9 +9,7 @@ use crate::analysis;
 use crate::rust_type::RustType::{self, Dict, Int, List, Tuple};
 
 impl Emitter<'_, '_> {
-    // A loop can run zero times. Its assignments cannot establish a new
-    // definitely bound name, and every assignment can run more than once.
-    // The prologue binds the item before the body runs.
+    // Zero iterations establish no bindings. Bind the item before the body.
     pub(super) fn loop_body(
         &mut self,
         body: &[Stmt],
@@ -82,7 +80,6 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    // Return the dict and view that a `for` header iterates, if any.
     fn dict_view(&mut self, iter: &Expr) -> Result<Option<(TokenStream, &'static str)>> {
         if let Expr::Call(call) = iter
             && let Expr::Attribute(attr) = call.func.as_ref()

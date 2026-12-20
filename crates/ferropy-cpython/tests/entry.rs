@@ -23,7 +23,6 @@ use ferropy_cpython::{
 
 static G: Global = Global::new("g");
 
-// The parameters of `F`.
 static F_SIGNATURE: entry::Signature = entry::Signature {
     positional: 2,
     posonly: 0,
@@ -143,7 +142,6 @@ unsafe extern "C" fn raises(
 
 const F: &str = "def f(x, y=2):\n    return [x, y]\n";
 
-// A function with every kind of parameter that native bodies take.
 const KEYWORDS: &str = "def f(a, /, b, c=3, *, d, e=5):\n    return [a, b, c, d, e]\n";
 
 static KEYWORDS_SIGNATURE: entry::Signature = entry::Signature {
@@ -311,9 +309,6 @@ fn calls_run_the_body_or_the_source() {
     });
 }
 
-// An exception that leaves a native body gets the traceback entry of the
-// site it was raised at, in a frame of the function, as `CPython` adds one
-// for the instruction that raised.
 #[test]
 fn raising_bodies_add_traceback_entries() {
     support::python(|py| {
@@ -396,9 +391,7 @@ fn bodies_free_what_they_drop() {
     });
 }
 
-// A native loop that waits for another thread gives up the GIL when that
-// thread asks for it, as a Python loop does, so the wait ends. 3.11 runs no
-// native code.
+// A waiting native loop must release the GIL for the other thread.
 #[test]
 fn back_edges_let_waiting_threads_run() {
     support::python(|py| {
@@ -483,12 +476,8 @@ fn keywords_bind_as_cpython_binds_them() {
     });
 }
 
-// Looking up a default in a `__kwdefaults__` with a key that is not a
-// string may run the key's `__eq__`, so such calls run the source, which
-// returns a list where the native body returns a tuple. The key's `__eq__`
-// runs as in `CPython`: once for each lookup, reading `__kwdefaults__`
-// again for each parameter and raising what `__eq__` raises, including when
-// a keyword-only argument is missing.
+// Non-string default keys may run `__eq__` and replace `__kwdefaults__`.
+// Such calls must use source binding, including its lookup count and errors.
 #[test]
 fn keyword_defaults_bind_as_cpython_binds_them() {
     support::python(|py| {
