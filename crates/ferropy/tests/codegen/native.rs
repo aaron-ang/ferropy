@@ -1,13 +1,13 @@
-//! Compile generated Rust against the runtime, once per distinct program.
+//! Compile generated Rust against the runtime, once per distinct program in
+//! a directory.
 
 use std::{
-    collections::HashMap,
     env,
     fs::{self, File},
     hash::{DefaultHasher, Hash as _, Hasher as _},
     path::{Path, PathBuf},
     process::{self, Command},
-    sync::{Arc, Mutex, OnceLock},
+    sync::OnceLock,
 };
 
 use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
@@ -17,7 +17,6 @@ use syn::{
     Expr, Item, Macro, parse_quote,
     visit_mut::{self, VisitMut},
 };
-use tempfile::TempDir;
 
 use crate::support::{self, RELEASES, SNAPSHOT_RELEASE};
 
@@ -102,44 +101,34 @@ fn frozen(library: &Path) -> PathBuf {
     copy
 }
 
-// The compiled binary for generated Rust, set to run as `python`.
-pub fn native(rust: &str, python: &str) -> Command {
-    let mut command = Command::new(compile(rust, python));
+// The compiled binary for generated Rust, set to run as `python`, built in
+// `dir`.
+pub fn native(dir: &Path, rust: &str, python: &str) -> Command {
+    let mut command = Command::new(compile(dir, rust, python));
     command.env("FERROPY_PYTHON", python);
     command
 }
 
-// Compile generated Rust for `python` once per distinct source in a test
-// run.
-fn compile(rust: &str, python: &str) -> PathBuf {
-    type Binaries = Mutex<HashMap<String, Arc<OnceLock<PathBuf>>>>;
-    static STATE: OnceLock<(TempDir, Binaries)> = OnceLock::new();
+// Compile generated Rust for `python` in `dir`, once per distinct source, so
+// the releases of one program share a binary.
+fn compile(dir: &Path, rust: &str, python: &str) -> PathBuf {
     let rust = any_release(rust, python);
-    let rust = rust.as_str();
-    let (dir, binaries) = STATE.get_or_init(|| (support::tempdir(), Mutex::default()));
-    let (index, compiled) = {
-        let mut binaries = binaries.lock().unwrap();
-        let index = binaries.len();
-        (
-            index,
-            Arc::clone(binaries.entry(rust.to_owned()).or_default()),
-        )
-    };
-    compiled
-        .get_or_init(|| {
-            let source = dir.path().join(format!("program{index}.rs"));
-            let output = dir.path().join(support::exe(&format!("program{index}")));
-            fs::write(&source, rust).unwrap();
-            support::stdout(
-                Command::new("rustc")
-                    .args(runtime_args())
-                    .arg(&source)
-                    .arg("-o")
-                    .arg(&output),
-            );
-            output
-        })
-        .clone()
+    let mut hasher = DefaultHasher::new();
+    rust.hash(&mut hasher);
+    let name = format!("native-{:016x}", hasher.finish());
+    let output = dir.join(support::exe(&name));
+    if !output.exists() {
+        let source = dir.join(format!("{name}.rs"));
+        fs::write(&source, rust).unwrap();
+        support::stdout(
+            Command::new("rustc")
+                .args(runtime_args())
+                .arg(&source)
+                .arg("-o")
+                .arg(&output),
+        );
+    }
+    output
 }
 
 // Replace the release constant, which must name `python`, with a static

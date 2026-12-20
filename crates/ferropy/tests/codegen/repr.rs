@@ -5,7 +5,7 @@ use std::{path::Path, process::Output};
 use indoc::{formatdoc, indoc};
 
 use super::differential;
-use crate::support::{Program, RELEASES};
+use crate::support::{self, Program, RELEASES};
 
 // Python 3.14 and later include the amount of stack used, which varies by
 // platform and build. Check the count and compare all the surrounding text.
@@ -43,6 +43,7 @@ fn run_nested(version: &str, script: &Path) -> Output {
 
 #[test]
 fn deeply_nested_containers() {
+    let dir = support::test_dir();
     for (kind, empty, wrap, display) in [
         ("list[object]", "[]", "[x]", "x"),
         ("tuple[object, ...]", "()", "(x,)", "repr(x)"),
@@ -58,7 +59,7 @@ fn deeply_nested_containers() {
         "};
         for version in RELEASES {
             let (_, python, native) =
-                differential::execute_with(&Program::from(&source), version, run_nested);
+                differential::execute_with(&dir, &Program::from(&source), version, run_nested);
             assert!(
                 !python.status.success() && !native.status.success(),
                 "{source} on {version}, Python exited with {}, Rust exited with {}",
