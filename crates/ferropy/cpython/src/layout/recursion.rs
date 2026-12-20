@@ -1,6 +1,11 @@
 use std::ffi::c_int;
 
+#[cfg(all(windows, not(Py_3_14)))]
+use pyo3::exceptions::PyRecursionError;
 use pyo3::{PyErr, PyResult, Python, ffi};
+
+#[cfg(all(windows, not(Py_3_14)))]
+mod stack;
 
 pub(crate) struct PythonCall<'py> {
     state: *mut State,
@@ -9,6 +14,12 @@ pub(crate) struct PythonCall<'py> {
 
 impl<'py> PythonCall<'py> {
     pub(crate) fn enter(py: Python<'py>) -> PyResult<Self> {
+        #[cfg(all(windows, not(Py_3_14)))]
+        if stack::exhausted() {
+            return Err(PyRecursionError::new_err(
+                "maximum recursion depth exceeded",
+            ));
+        }
         // SAFETY: the GIL is held, and this thread owns its recursion fields.
         unsafe {
             let state = ffi::PyThreadState_Get().cast::<State>();

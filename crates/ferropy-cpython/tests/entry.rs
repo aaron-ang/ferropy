@@ -345,10 +345,15 @@ fn raising_bodies_add_traceback_entries() {
     });
 }
 
-// Native debug frames need more stack than the default test thread has.
+// Exercise the physical guard on older Windows builds, whose CPython guard
+// only counts C calls. Other builds need room for the native debug frames.
 #[test]
 fn native_recursion_raises_recursion_error() {
-    const STACK: usize = 1 << 30;
+    const STACK: usize = if cfg!(all(windows, Py_3_12, not(Py_3_14))) {
+        1 << 20
+    } else {
+        1 << 30
+    };
     thread::Builder::new()
         .stack_size(STACK)
         .spawn(|| {
