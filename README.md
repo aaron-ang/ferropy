@@ -78,6 +78,12 @@ ferropy build --strict app.py    # fail if the program needs CPython
 ferropy clean                    # remove unused unpacked programs and standard libraries
 ```
 
+`ferropy run` executes a private temporary copy of the binary and its companion
+libraries, then removes the copy when the program exits. Later builds cannot
+replace it, and no build lock is held while it runs. The Rust build interface
+returns an artifact handle that keeps temporary files alive until dropped;
+explicit outputs written with `-o` remain on disk.
+
 Run `ferropy --help` for every option.
 
 ## Getting help
