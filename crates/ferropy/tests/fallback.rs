@@ -761,7 +761,7 @@ fn ignores_files_beside_the_binary(python: &str) {
         )
         .unwrap();
     }
-    for venv in [&dir, &bin] {
+    for venv in [&*dir, &*bin] {
         fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
     }
     let pth = format!("python{}._pth", python.replace('.', ""));
@@ -769,7 +769,7 @@ fn ignores_files_beside_the_binary(python: &str) {
         fs::write(bin.join(pth), "/tmp\n").unwrap();
     }
     let output = native(&binary)
-        .env("PYTHONPATH", &dir)
+        .env("PYTHONPATH", &*dir)
         .env("PYTHONPLATLIBDIR", "lib64")
         .output()
         .unwrap();
@@ -1611,13 +1611,14 @@ fn install_extension(dir: &Path, site: &Path, python: &str, features: &[&str]) {
 // An imported extension module runs in the binary as in CPython, with the
 // library it links and the files of its distribution.
 fn runs_extension_modules(python: &str) {
-    runs_extension(python, &[]);
+    runs_extension(&support::test_dir(), python, &[]);
 }
 
 // An extension module for the stable ABI runs as in CPython. On Windows it
 // imports python3.dll, which the build places beside the binary only then.
 fn runs_stable_abi_extension_modules(python: &str) {
-    let binary = runs_extension(python, &["abi3"]);
+    let dir = support::test_dir();
+    let binary = runs_extension(&dir, python, &["abi3"]);
     assert_eq!(
         binary.with_file_name("python3.dll").exists(),
         cfg!(windows),
@@ -1647,14 +1648,13 @@ fn rejects_stable_abi_extension_modules(python: &str) {
 
 // Build `EXTENSION` with the extension module built with `features`, run
 // it as CPython does, and return the binary.
-fn runs_extension(python: &str, features: &[&str]) -> PathBuf {
-    let dir = support::test_dir();
-    let site = venv(&dir, python);
-    install_extension(&dir, &site, python, features);
-    let binary = build(&dir, EXTENSION, python);
+fn runs_extension(dir: &Path, python: &str, features: &[&str]) -> PathBuf {
+    let site = venv(dir, python);
+    install_extension(dir, &site, python, features);
+    let binary = build(dir, EXTENSION, python);
     let native = run(&mut native(&binary));
     let expected = run(support::cpython(python)
-        .current_dir(&dir)
+        .current_dir(dir)
         .env("PYTHONPATH", &site)
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .arg(EXTENSION[0].0));
