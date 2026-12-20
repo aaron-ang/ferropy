@@ -6,6 +6,8 @@ use pyo3::{
     types::{PyAnyMethods, PyBool, PyInt},
 };
 
+use ferropy_runtime::{IntRepr, small_int};
+
 use crate::{float::Float, layout, number};
 
 /// A value that ty types as `int`: a native `i64` computed by native code,
@@ -17,11 +19,20 @@ use crate::{float::Float, layout, number};
 /// ints that fit in one digit, and otherwise calls the C API function that
 /// `CPython`'s bytecode calls, so errors and results are `CPython`'s own.
 #[derive(Clone, Debug)]
-pub enum Int<'py> {
-    /// A value that native code computed.
-    Small(i64),
-    /// Any other value.
-    Obj(Bound<'py, PyAny>),
+pub struct Int<'py>(IntRepr<Bound<'py, PyAny>>);
+
+impl From<i64> for Int<'_> {
+    #[inline]
+    fn from(value: i64) -> Self {
+        Self(IntRepr::Small(value))
+    }
+}
+
+impl<'py> From<Bound<'py, PyAny>> for Int<'py> {
+    #[inline]
+    fn from(object: Bound<'py, PyAny>) -> Self {
+        Self(IntRepr::Other(object))
+    }
 }
 
 impl<'py> Int<'py> {
@@ -30,43 +41,43 @@ impl<'py> Int<'py> {
     #[inline]
     #[must_use]
     pub fn fast(&self) -> Option<i64> {
-        match self {
-            Self::Small(value) => Some(*value),
-            Self::Obj(object) if object.is_exact_instance_of::<PyInt>() => {
+        match &self.0 {
+            IntRepr::Small(value) => Some(*value),
+            IntRepr::Other(object) if object.is_exact_instance_of::<PyInt>() => {
                 layout::compact_int(object)
             }
-            Self::Obj(_) => None,
+            IntRepr::Other(_) => None,
         }
     }
 
     /// The value as an object, boxing a native value.
     #[must_use]
     pub fn to_object(&self, py: Python<'py>) -> Bound<'py, PyAny> {
-        match self {
-            Self::Small(value) => value
+        match &self.0 {
+            IntRepr::Small(value) => value
                 .into_pyobject(py)
                 .unwrap_or_else(|never| match never {})
                 .into_any(),
-            Self::Obj(object) => object.clone(),
+            IntRepr::Other(object) => object.clone(),
         }
     }
 
     /// The value as an object, boxing a native value.
     #[must_use]
     pub fn into_object(self, py: Python<'py>) -> Bound<'py, PyAny> {
-        match self {
-            Self::Small(value) => value
+        match self.0 {
+            IntRepr::Small(value) => value
                 .into_pyobject(py)
                 .unwrap_or_else(|never| match never {})
                 .into_any(),
-            Self::Obj(object) => object,
+            IntRepr::Other(object) => object,
         }
     }
 
     #[cold]
     #[inline(never)]
     fn generic(&self, py: Python<'py>, other: &Self, op: number::Binary<'py>) -> PyResult<Self> {
-        op(&self.to_object(py), &other.to_object(py)).map(Self::Obj)
+        op(&self.to_object(py), &other.to_object(py)).map(Self::from)
     }
 
     #[cold]
@@ -87,9 +98,9 @@ impl<'py> Int<'py> {
     /// Returns the error that `PyObject_IsTrue` raises.
     #[inline]
     pub fn truthy(&self) -> PyResult<bool> {
-        match self {
-            Self::Small(value) => Ok(*value != 0),
-            Self::Obj(object) => object.is_truthy(),
+        match &self.0 {
+            IntRepr::Small(value) => Ok(*value != 0),
+            IntRepr::Other(object) => object.is_truthy(),
         }
     }
 
@@ -101,7 +112,7 @@ impl<'py> Int<'py> {
     #[inline]
     pub fn neg(&self, py: Python<'py>) -> PyResult<Self> {
         match self.fast().and_then(i64::checked_neg) {
-            Some(value) => Ok(Self::Small(value)),
+            Some(value) => Ok(Self::from(value)),
             None => self.unary_generic(py, PyAnyMethods::neg),
         }
     }
@@ -114,7 +125,7 @@ impl<'py> Int<'py> {
     #[inline]
     pub fn invert(&self, py: Python<'py>) -> PyResult<Self> {
         match self.fast() {
-            Some(value) => Ok(Self::Small(!value)),
+            Some(value) => Ok(Self::from(!value)),
             None => self.unary_generic(py, PyAnyMethods::bitnot),
         }
     }
@@ -126,7 +137,7 @@ impl<'py> Int<'py> {
         py: Python<'py>,
         op: fn(&Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>,
     ) -> PyResult<Self> {
-        op(&self.to_object(py)).map(Self::Obj)
+        op(&self.to_object(py)).map(Self::from)
     }
 
     /// `x / y`, which `CPython` rounds once to the nearest double. Values
@@ -137,14 +148,10 @@ impl<'py> Int<'py> {
     /// Returns the error that `PyNumber_TrueDivide` raises.
     #[inline]
     pub fn true_div(&self, py: Python<'py>, other: &Self) -> PyResult<Float<'py>> {
-        const EXACT: u64 = 1 << f64::MANTISSA_DIGITS;
         if let (Some(x), Some(y)) = (self.fast(), other.fast())
-            && y != 0
-            && x.unsigned_abs() <= EXACT
-            && y.unsigned_abs() <= EXACT
+            && let Some(value) = small_int::true_div(x, y)
         {
-            #[expect(clippy::cast_precision_loss, reason = "both values are exact doubles")]
-            return Ok(Float::F(x as f64 / y as f64));
+            return Ok(Float::F(value));
         }
         self.true_div_generic(py, other)
     }
@@ -179,24 +186,6 @@ impl<'py> Int<'py> {
 // The fast arm of each binary operation, or `None` where `CPython` raises,
 // overflows i64 or needs a big int.
 mod fast {
-    pub(super) fn floor_div(x: i64, y: i64) -> Option<i64> {
-        let quotient = x.checked_div(y)?;
-        Some(if (x % y != 0) && ((x < 0) != (y < 0)) {
-            quotient - 1
-        } else {
-            quotient
-        })
-    }
-
-    pub(super) fn rem(x: i64, y: i64) -> Option<i64> {
-        let remainder = x.checked_rem(y)?;
-        Some(if remainder != 0 && ((remainder < 0) != (y < 0)) {
-            remainder + y
-        } else {
-            remainder
-        })
-    }
-
     pub(super) fn lshift(x: i64, y: i64) -> Option<i64> {
         let y = u32::try_from(y).ok().filter(|&y| y < i64::BITS)?;
         let shifted = x << y;
@@ -240,7 +229,7 @@ macro_rules! binary {
                 if let (Some(x), Some(y)) = (self.fast(), other.fast())
                     && let Some(value) = $fast(x, y)
                 {
-                    return Ok(Self::Small(value));
+                    return Ok(Self::from(value));
                 }
                 self.generic(py, other, |a, b| $generic(a, b))
             }
@@ -255,7 +244,7 @@ macro_rules! binary {
                 if let (Some(x), Some(y)) = (self.fast(), other.fast())
                     && let Some(value) = $fast(x, y)
                 {
-                    return Ok(Self::Small(value));
+                    return Ok(Self::from(value));
                 }
                 self.generic(py, other, |a, b| $inplace_generic(a, b))
             }
@@ -267,8 +256,8 @@ binary! {
     add iadd "+": i64::checked_add, PyAnyMethods::add, number::inplace_add;
     sub isub "-": i64::checked_sub, PyAnyMethods::sub, number::inplace_sub;
     mul imul "*": i64::checked_mul, PyAnyMethods::mul, number::inplace_mul;
-    floor_div ifloor_div "//": fast::floor_div, PyAnyMethods::floor_div, number::inplace_floor_div;
-    rem irem "%": fast::rem, PyAnyMethods::rem, number::inplace_rem;
+    floor_div ifloor_div "//": small_int::floor_div, PyAnyMethods::floor_div, number::inplace_floor_div;
+    rem irem "%": small_int::modulo, PyAnyMethods::rem, number::inplace_rem;
     pow ipow "**": fast::pow, number::pow, number::inplace_pow;
     lshift ilshift "<<": fast::lshift, PyAnyMethods::lshift, number::inplace_lshift;
     rshift irshift ">>": fast::rshift, PyAnyMethods::rshift, number::inplace_rshift;

@@ -186,15 +186,15 @@ mod m0 {
         args: &[Bound<'py, PyAny>],
     ) -> PyResult<Bound<'py, PyAny>> {
         let mut l_i: Option<Int<'py>> = None;
-        let mut l_n: Option<Int<'py>> = Some(Int::Obj(args[0usize].clone()));
+        let mut l_n: Option<Int<'py>> = Some(Int::from(args[0usize].clone()));
         let mut l_total: Option<Bound<'py, PyAny>> = None;
         let mut l_x: Option<Float<'py>> = Some(Float::Obj(args[1usize].clone()));
         {
-            let v1 = Int::Small(0i64);
+            let v1 = Int::from(0i64);
             l_total = Some((v1.clone()).into_object(py));
         }
         {
-            let v2 = Int::Small(0i64);
+            let v2 = Int::from(0i64);
             l_i = Some(v2.clone());
         }
         'exit3: {
@@ -221,10 +221,10 @@ mod m0 {
                                 l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
                                 4usize,
                             )?;
-                        let b8 = Int::Small(3i64);
+                        let b8 = Int::from(3i64);
                         frame.at((a7).rem(py, &b8), 5usize)?
                     };
-                    let c10 = Int::Small(0i64);
+                    let c10 = Int::from(0i64);
                     frame.at((c9).eq(py, &c10), 6usize)?
                 })
                     && ({
@@ -233,7 +233,7 @@ mod m0 {
                                 l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
                                 7usize,
                             )?;
-                        let c12 = Int::Small(6i64);
+                        let c12 = Int::from(6i64);
                         frame.at((c11).ne(py, &c12), 8usize)?
                     })
                 {
@@ -251,11 +251,11 @@ mod m0 {
                                     l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
                                     10usize,
                                 )?;
-                            let b14 = Int::Small(2i64);
+                            let b14 = Int::from(2i64);
                             frame.at((a13).mul(py, &b14), 11usize)?
                         };
                         l_total = Some(
-                            (frame.at((Int::Obj(a15)).iadd(py, &b16), 12usize)?)
+                            (frame.at((Int::from(a15)).iadd(py, &b16), 12usize)?)
                                 .into_object(py),
                         );
                     }
@@ -265,7 +265,7 @@ mod m0 {
                             l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
                             15usize,
                         )?;
-                    let c20 = Int::Small(7i64);
+                    let c20 = Int::from(7i64);
                     frame.at((c19).gt(py, &c20), 16usize)?
                 }) {
                     {
@@ -276,9 +276,9 @@ mod m0 {
                                     .ok_or_else(|| errors::unbound_local(py, "total")),
                                 13usize,
                             )?;
-                        let b18 = Int::Small(1i64);
+                        let b18 = Int::from(1i64);
                         l_total = Some(
-                            (frame.at((Int::Obj(a17)).isub(py, &b18), 14usize)?)
+                            (frame.at((Int::from(a17)).isub(py, &b18), 14usize)?)
                                 .into_object(py),
                         );
                     }
@@ -291,7 +291,7 @@ mod m0 {
                             l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
                             17usize,
                         )?;
-                    let b22 = Int::Small(1i64);
+                    let b22 = Int::from(1i64);
                     l_i = Some(frame.at((a21).iadd(py, &b22), 18usize)?);
                 }
                 frame.at(eval::back_edge(py), 0usize)?;
@@ -323,8 +323,8 @@ mod m0 {
                                     .ok_or_else(|| errors::unbound_local(py, "total")),
                                 21usize,
                             )?;
-                        let b25 = Int::Small(2i64);
-                        frame.at((Int::Obj(a24)).true_div(py, &b25), 22usize)?
+                        let b25 = Int::from(2i64);
+                        frame.at((Int::from(a24)).true_div(py, &b25), 22usize)?
                     };
                     let b29 = {
                         let a26 = frame
@@ -332,7 +332,7 @@ mod m0 {
                                 l_x.clone().ok_or_else(|| errors::unbound_local(py, "x")),
                                 23usize,
                             )?;
-                        let b27 = Int::Small(2i64);
+                        let b27 = Int::from(2i64);
                         frame
                             .at(
                                 object::pow(&(a26).into_object(py), &(b27).into_object(py)),
@@ -402,7 +402,7 @@ mod m0 {
             l_parts = Some(v1.clone());
         }
         {
-            let v2 = Int::Small(0i64);
+            let v2 = Int::from(0i64);
             l_index = Some(v2.clone());
         }
         'exit3: {
@@ -432,7 +432,7 @@ mod m0 {
                                 .ok_or_else(|| errors::unbound_local(py, "index")),
                             5usize,
                         )?;
-                    let b7 = Int::Small(1i64);
+                    let b7 = Int::from(1i64);
                     l_index = Some(frame.at((a6).iadd(py, &b7), 6usize)?);
                 }
                 if {
@@ -578,8 +578,7 @@ mod m0 {
                                     .ok_or_else(|| errors::unbound_local(py, "items")),
                                 28usize,
                             )?;
-                        frame
-                            .at(o.get_item((Int::Small(0i64)).into_object(py)), 29usize)?
+                        frame.at(o.get_item((Int::from(0i64)).into_object(py)), 29usize)?
                     },
                     {
                         let o = frame
@@ -593,7 +592,7 @@ mod m0 {
                             .at(
                                 o
                                     .get_item(
-                                        (frame.at((Int::Small(1i64)).neg(py), 31usize)?)
+                                        (frame.at((Int::from(1i64)).neg(py), 31usize)?)
                                             .into_object(py),
                                     ),
                                 32usize,
@@ -615,8 +614,8 @@ mod m0 {
                                             .at(
                                                 object::slice(
                                                     py,
-                                                    Some(&(Int::Small(1i64)).into_object(py)),
-                                                    Some(&(Int::Small(3i64)).into_object(py)),
+                                                    Some(&(Int::from(1i64)).into_object(py)),
+                                                    Some(&(Int::from(3i64)).into_object(py)),
                                                     None,
                                                 ),
                                                 34usize,
@@ -676,8 +675,8 @@ mod m0 {
                         .at(G_str.load(&frame.globals, &frame.builtins), 44usize)?;
                     let x18 = {
                         let items: [Bound<'py, PyAny>; 2usize] = [
-                            (Int::Small(1i64)).into_object(py),
-                            (Int::Small(2i64)).into_object(py),
+                            (Int::from(1i64)).into_object(py),
+                            (Int::from(2i64)).into_object(py),
                         ];
                         frame.at(PySet::new(py, items), 45usize)?.into_any()
                     };
@@ -692,7 +691,7 @@ mod m0 {
             let b27 = {
                 let f = frame.at(G_str.load(&frame.globals, &frame.builtins), 48usize)?;
                 let x25 = {
-                    let c22 = Int::Small(0i64);
+                    let c22 = Int::from(0i64);
                     let c23 = {
                         let f = frame
                             .at(G_len.load(&frame.globals, &frame.builtins), 49usize)?;
@@ -712,7 +711,7 @@ mod m0 {
                     {
                         let r = frame
                             .at(
-                                (c22.clone()).lt_value(py, &Int::Obj(c23.clone())),
+                                (c22.clone()).lt_value(py, &Int::from(c23.clone())),
                                 53usize,
                             )?;
                         if !frame.at(r.is_truthy(), 55usize)? {
@@ -725,8 +724,8 @@ mod m0 {
                                 )?;
                             frame
                                 .at(
-                                    (Int::Obj(c23.clone()))
-                                        .le_value(py, &Int::Obj(c24.clone())),
+                                    (Int::from(c23.clone()))
+                                        .le_value(py, &Int::from(c24.clone())),
                                     54usize,
                                 )?
                         }
@@ -760,8 +759,8 @@ mod m0 {
         let _ = {
             let f = frame.at(G_print.load(&frame.globals, &frame.builtins), 0usize)?;
             let x3 = ({
-                let a1 = Int::Small(10i64);
-                let b2 = Int::Small(30i64);
+                let a1 = Int::from(10i64);
+                let b2 = Int::from(30i64);
                 frame.at((a1).pow(py, &b2), 1usize)?
             })
                 .into_object(py);
@@ -792,7 +791,7 @@ mod m0 {
         frame: &Frame<'py>,
         args: &[Bound<'py, PyAny>],
     ) -> PyResult<Bound<'py, PyAny>> {
-        return Ok((Int::Small(1i64)).into_object(py));
+        return Ok((Int::from(1i64)).into_object(py));
         #[allow(unreachable_code)] Ok(py.None().into_bound(py))
     }
     static s_twice: [Site; 0usize] = include!("sites/3");
@@ -816,7 +815,7 @@ mod m0 {
         frame: &Frame<'py>,
         args: &[Bound<'py, PyAny>],
     ) -> PyResult<Bound<'py, PyAny>> {
-        return Ok((Int::Small(2i64)).into_object(py));
+        return Ok((Int::from(2i64)).into_object(py));
         #[allow(unreachable_code)] Ok(py.None().into_bound(py))
     }
     static s1_twice: [Site; 0usize] = include!("sites/4");
@@ -840,11 +839,11 @@ mod m0 {
         frame: &Frame<'py>,
         args: &[Bound<'py, PyAny>],
     ) -> PyResult<Bound<'py, PyAny>> {
-        let mut l_a: Option<Int<'py>> = Some(Int::Obj(args[0usize].clone()));
-        let mut l_b: Option<Int<'py>> = Some(Int::Obj(args[1usize].clone()));
-        let mut l_c: Option<Int<'py>> = Some(Int::Obj(args[2usize].clone()));
-        let mut l_d: Option<Int<'py>> = Some(Int::Obj(args[3usize].clone()));
-        let mut l_e: Option<Int<'py>> = Some(Int::Obj(args[4usize].clone()));
+        let mut l_a: Option<Int<'py>> = Some(Int::from(args[0usize].clone()));
+        let mut l_b: Option<Int<'py>> = Some(Int::from(args[1usize].clone()));
+        let mut l_c: Option<Int<'py>> = Some(Int::from(args[2usize].clone()));
+        let mut l_d: Option<Int<'py>> = Some(Int::from(args[3usize].clone()));
+        let mut l_e: Option<Int<'py>> = Some(Int::from(args[4usize].clone()));
         return Ok(
             ({
                 let a7 = {
@@ -908,14 +907,14 @@ mod m0 {
         frame: &Frame<'py>,
         args: &[Bound<'py, PyAny>],
     ) -> PyResult<Bound<'py, PyAny>> {
-        let mut l_kind: Option<Int<'py>> = Some(Int::Obj(args[0usize].clone()));
+        let mut l_kind: Option<Int<'py>> = Some(Int::from(args[0usize].clone()));
         if {
             let c1 = frame
                 .at(
                     l_kind.clone().ok_or_else(|| errors::unbound_local(py, "kind")),
                     0usize,
                 )?;
-            let c2 = Int::Small(0i64);
+            let c2 = Int::from(0i64);
             frame.at((c1).eq(py, &c2), 1usize)?
         } {
             return Err(
@@ -947,7 +946,7 @@ mod m0 {
                     l_kind.clone().ok_or_else(|| errors::unbound_local(py, "kind")),
                     5usize,
                 )?;
-            let c5 = Int::Small(1i64);
+            let c5 = Int::from(1i64);
             frame.at((c4).eq(py, &c5), 6usize)?
         } {
             {
@@ -1002,7 +1001,7 @@ mod m0 {
         let mut l_items: Option<Bound<'py, PyAny>> = Some(args[0usize].clone());
         let mut l_total: Option<Int<'py>> = None;
         {
-            let v1 = Int::Small(0i64);
+            let v1 = Int::from(0i64);
             l_total = Some(v1.clone());
         }
         'exit2: {
@@ -1035,7 +1034,7 @@ mod m0 {
                                     4usize,
                                 )?;
                             let b8 = {
-                                let a5 = Int::Small(10i64);
+                                let a5 = Int::from(10i64);
                                 let b6 = frame
                                     .at(
                                         l_item
@@ -1043,7 +1042,7 @@ mod m0 {
                                             .ok_or_else(|| errors::unbound_local(py, "item")),
                                         5usize,
                                     )?;
-                                frame.at((a5).floor_div(py, &Int::Obj(b6)), 6usize)?
+                                frame.at((a5).floor_div(py, &Int::from(b6)), 6usize)?
                             };
                             l_total = Some(frame.at((a7).iadd(py, &b8), 7usize)?);
                         }
@@ -1055,8 +1054,8 @@ mod m0 {
                                         .ok_or_else(|| errors::unbound_local(py, "item")),
                                     8usize,
                                 )?;
-                            let c10 = Int::Small(5i64);
-                            frame.at((Int::Obj(c9)).gt(py, &c10), 9usize)?
+                            let c10 = Int::from(5i64);
+                            frame.at((Int::from(c9)).gt(py, &c10), 9usize)?
                         } {
                             return Ok(Flow::Break(3u32));
                         }
@@ -1072,7 +1071,7 @@ mod m0 {
                                                 .ok_or_else(|| errors::unbound_local(py, "total")),
                                             10usize,
                                         )?;
-                                    let b12 = Int::Small(1i64);
+                                    let b12 = Int::from(1i64);
                                     l_total = Some(frame.at((a11).iadd(py, &b12), 11usize)?);
                                 }
                                 #[allow(unreachable_code)] Ok(Flow::Next)
@@ -1153,7 +1152,7 @@ mod m0 {
                                         .ok_or_else(|| errors::unbound_local(py, "total")),
                                     19usize,
                                 )?;
-                            let b15 = Int::Small(1i64);
+                            let b15 = Int::from(1i64);
                             l_total = Some(frame.at((a14).isub(py, &b15), 20usize)?);
                         }
                         #[allow(unreachable_code)] Ok(Flow::Next)
