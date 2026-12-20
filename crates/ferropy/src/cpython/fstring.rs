@@ -9,7 +9,7 @@ use ruff_python_ast::{
 use ruff_text_size::TextRange;
 
 use super::function::Emitter;
-use super::sites;
+use super::sites::{self, ConstantUse};
 use super::values::Value;
 
 impl Emitter<'_, '_> {
@@ -28,14 +28,26 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
+    fn constant_text(&mut self, range: TextRange, text: &str) -> Result<TokenStream> {
+        self.check_text(range, text)?;
+        let site = self
+            .constant_site(range, ConstantUse::Text(text.to_owned()))
+            .index();
+        Ok(quote!({
+            match frame.constant(#site)? {
+                Some(value) => value,
+                None => PyString::new(py, #text).into_any(),
+            }
+        }))
+    }
+
     pub(super) fn fstring(&mut self, fstring: &ExprFString) -> Result<Value> {
         let mut parts = Vec::new();
         for part in &fstring.value {
             match part {
                 FStringPartRef::Literal(literal) => {
                     let text = literal.value.as_ref();
-                    self.check_text(literal.range, text)?;
-                    parts.push(quote!(intern!(py, #text).clone().into_any()));
+                    parts.push(self.constant_text(literal.range, text)?);
                 }
                 FStringPartRef::FString(fstring) => {
                     self.elements(&fstring.elements, &mut parts)?;
@@ -58,8 +70,7 @@ impl Emitter<'_, '_> {
             match element {
                 InterpolatedStringElement::Literal(literal) => {
                     let text = literal.value.as_ref();
-                    self.check_text(literal.range, text)?;
-                    parts.push(quote!(intern!(py, #text).clone().into_any()));
+                    parts.push(self.constant_text(literal.range, text)?);
                 }
                 InterpolatedStringElement::Interpolation(field) => {
                     if field.debug_text.is_some() {

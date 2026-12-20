@@ -35,7 +35,7 @@ use ruff_db::{source, system::SystemPathBuf};
 use ruff_python_ast::{PythonVersion, Stmt};
 use ruff_text_size::{Ranged as _, TextRange, TextSize};
 
-pub(crate) use self::sites::{Candidate, Site, Span};
+pub(crate) use self::sites::{Candidate, ConstantUse, Site, Span};
 use crate::diagnostics::Report;
 use crate::program::Program;
 use crate::units::{self, Mode, Placement};
@@ -211,7 +211,7 @@ pub(crate) fn emit(
             Bound, PyAny, PyResult, Python, ffi, intern,
             types::{
                 PyAnyMethods as _, PyBool, PyBytes, PyDict, PyDictMethods as _, PyList,
-                PySet, PyTuple,
+                PySet, PyString, PyTuple,
             },
         };
 

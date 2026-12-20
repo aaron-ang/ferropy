@@ -20,6 +20,19 @@ impl Emitter<'_, '_> {
     fn stmt(&mut self, stmt: &Stmt) -> Result<TokenStream> {
         Ok(match stmt {
             Stmt::Pass(_) => TokenStream::new(),
+            Stmt::Expr(expr)
+                if matches!(
+                    expr.value.as_ref(),
+                    Expr::StringLiteral(_)
+                        | Expr::BytesLiteral(_)
+                        | Expr::NumberLiteral(_)
+                        | Expr::BooleanLiteral(_)
+                        | Expr::NoneLiteral(_)
+                        | Expr::EllipsisLiteral(_)
+                ) =>
+            {
+                TokenStream::new()
+            }
             Stmt::Expr(expr) => {
                 let value = self.expr(&expr.value)?.code;
                 quote!(let _ = #value;)

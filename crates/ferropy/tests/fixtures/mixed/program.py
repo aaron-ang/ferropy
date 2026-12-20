@@ -17,6 +17,47 @@ COUNT = 3
 LABEL: int = "count"  # ty rejects the assignment
 
 
+def constant_integer() -> int:
+    return 1000
+
+
+def constant_float() -> float:
+    return 1.5
+
+
+def constant_docstring() -> str:
+    """non interned literal"""
+    return "non interned literal"
+
+
+def constant_bytes() -> bytes:
+    return b"literal bytes"
+
+
+def constant_folded() -> int:
+    return 300 + 500
+
+
+def constant_tuple() -> tuple[int, ...]:
+    return (1000, 2000, 3000)
+
+
+def constant_mutable() -> tuple[list[int], set[int], dict[str, int]]:
+    return ([1000, 2000, 3000], {1000, 2000, 3000}, {"long key": 1, "other key": 2})
+
+
+def format_constant(value: object) -> str:
+    return f"{value:a b}"
+
+
+class SpecRecorder:
+    seen: str | None = None
+
+    def __format__(self, spec: str) -> str:
+        self.seen = spec
+        return "formatted"
+
+
 class Box:
     def __init__(self, value: int) -> None:
         self.value = value
@@ -317,6 +358,31 @@ print(cast(Callable[[int], int], edited["fib"])(5))
 print(types.FunctionType(reads.__code__, {"__builtins__": {"len": lambda text: 7}})())
 print(types.FunctionType(reads.__code__, {"__builtins__": Missing()})())
 print(helper.scale(4), helper.scale(2**62), helper.tag("x"))
+for constant in [
+    constant_integer, constant_float, constant_docstring, constant_bytes,
+    constant_folded, constant_tuple,
+]:
+    print(constant() is constant())
+first = constant_mutable()
+second = constant_mutable()
+print(first is not second, *(first[i] is not second[i] for i in range(3)))
+print(first[0][0] is second[0][0], first[0][0] is constant_integer())
+print(next(iter(first[1])) is next(iter(second[1])))
+source_key = next(
+    key
+    for item in constant_mutable.__code__.co_consts
+    for key in (item if type(item) is tuple else (item,))
+    if type(key) is str and key == "long key"
+)
+print(next(iter(first[2])) is source_key)
+recorder = SpecRecorder()
+print(format_constant(recorder))
+source_spec = next(
+    item for item in format_constant.__code__.co_consts
+    if type(item) is str and item == "a b"
+)
+print(recorder.seen is source_spec)
+
 logging.basicConfig(stream=sys.stdout, format="%(levelname)s %(name)s: %(message)s")
 print(warn("careful"))
 COUNT = 42
