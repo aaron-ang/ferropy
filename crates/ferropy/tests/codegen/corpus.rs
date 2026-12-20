@@ -113,7 +113,7 @@ fn compare(root: &Path, program: &Path) -> Vec<String> {
         }
         let rust = support::generated_rust(dir, name);
         // Compile before starting the clock, which only times the runs.
-        let mut binary = native::native(&rust, version);
+        let mut binary = native::native(dir, &rust, version);
         let python = support::run_within(
             differential::cpython_command(version, dir.join(name)).current_dir(dir),
             TIME_LIMIT,
