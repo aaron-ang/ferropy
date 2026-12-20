@@ -1,6 +1,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 use anyhow::{Context, Error, Result};
@@ -23,7 +24,7 @@ mod directory;
 #[must_use]
 pub struct Artifact {
     path: PathBuf,
-    _directory: Option<Directory>,
+    directory: Option<Directory>,
 }
 
 impl Artifact {
@@ -33,10 +34,29 @@ impl Artifact {
         &self.path
     }
 
+    /// A command that runs [`Self::path`].
+    ///
+    /// On Unix, every process this one starts from now on inherits the lock
+    /// that keeps a temporary executable's directory. If this process is
+    /// killed, the directory stays until those processes exit too, so a
+    /// program that starts its own executable again keeps working.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the lock cannot be shared.
+    pub fn command(&self) -> Result<Command> {
+        if let Some(directory) = &self.directory {
+            directory
+                .share_lock()
+                .context("cannot share the temporary executable's lock")?;
+        }
+        Ok(Command::new(&self.path))
+    }
+
     pub(super) fn persistent(path: PathBuf) -> Self {
         Self {
             path,
-            _directory: None,
+            directory: None,
         }
     }
 
@@ -59,7 +79,7 @@ impl Artifact {
         fallback::copy_all(libraries, parent, directory.path())?;
         Ok(Self {
             path,
-            _directory: Some(directory),
+            directory: Some(directory),
         })
     }
 }

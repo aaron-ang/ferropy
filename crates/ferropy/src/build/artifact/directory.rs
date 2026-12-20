@@ -17,6 +17,8 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+#[cfg(unix)]
+use rustix::io::{self as unix, FdFlags};
 
 const LOCK: &str = "lock";
 
@@ -25,7 +27,7 @@ const LOCK: &str = "lock";
 pub(super) struct Directory {
     path: PathBuf,
     lock: PathBuf,
-    _file: File,
+    file: File,
 }
 
 impl Directory {
@@ -70,11 +72,7 @@ impl Directory {
             let created = written.and_then(|()| fs::create_dir(&path));
             match created {
                 Ok(()) => {
-                    return Ok(Self {
-                        path,
-                        lock,
-                        _file: file,
-                    });
+                    return Ok(Self { path, lock, file });
                 }
                 // Not this process's directory, so leave it alone.
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -90,6 +88,16 @@ impl Directory {
 
     pub(super) fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Let the processes this one starts inherit the lock, so the directory
+    /// stays while they run even if this process is killed first. Windows
+    /// releases a lock when the process that took it exits, whoever else
+    /// holds the file open, so there it ends with this process.
+    pub(super) fn share_lock(&self) -> io::Result<()> {
+        #[cfg(unix)]
+        unix::fcntl_setfd(&self.file, FdFlags::empty())?;
+        Ok(())
     }
 }
 

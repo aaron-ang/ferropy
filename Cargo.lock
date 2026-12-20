@@ -796,6 +796,7 @@ dependencies = [
  "ruff_python_stdlib",
  "ruff_text_size",
  "rustc_version",
+ "rustix",
  "ruzstd",
  "salsa",
  "salsa-macro-rules",

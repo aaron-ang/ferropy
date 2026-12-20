@@ -1,6 +1,6 @@
 use std::{
     ffi::OsString,
-    process::{self, Command, ExitCode},
+    process::{self, ExitCode},
 };
 
 use anyhow::{Context, Result};
@@ -16,7 +16,8 @@ pub(super) fn run(artifact: Artifact, args: &[OsString]) -> Result<ExitCode> {
     ctrlc::set_handler(|| {})?;
 
     // Terminal interrupts reach the child too; wait for it before removing its files.
-    let status = Command::new(artifact.path())
+    let status = artifact
+        .command()?
         .args(args)
         .status()
         .with_context(|| format!("cannot run {}", artifact.path().display()))?;
