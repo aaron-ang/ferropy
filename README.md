@@ -71,6 +71,7 @@ ferropy build app.py             # build an executable (the default command)
 ferropy run app.py -- ARGS       # build, then run with arguments
 ferropy check app.py             # report diagnostics and write the package, without compiling
 ferropy build --lib util.py      # build a Rust library crate from a module
+ferropy build --python util.py   # build an importable CPython extension
 ferropy build --strict app.py    # fail if the program needs CPython
 ferropy clean                    # remove unused unpacked programs and standard libraries
 ```
@@ -314,6 +315,35 @@ wrappers. A marker can export a leading-underscore name. Without markers, the
 existing convention exports every top-level function whose name does not start
 with an underscore. Import aliases are supported. Other decorators remain
 subject to the strict gate.
+
+</details>
+
+<details>
+<summary>Can an existing Python application import compiled functions?</summary>
+
+`ferropy build --python greetings.py` produces `greetings` with the target
+interpreter's extension suffix. Import it normally with `from greetings import
+greet`; the source file and the Python `ferropy` package are unnecessary at run
+time. Export selection follows the same `@ferropy.export` rules as Rust libraries.
+Use `-o` to choose an output file or directory, and `--debug` for a faster build.
+
+The target interpreter must be installed. Ferropy discovers the Python
+environment or a versioned interpreter on `PATH`. Set `PYO3_PYTHON` to choose an
+executable explicitly, with `--python-version` selecting its release. Rebuild the
+extension for another patch release or prerelease: its constants and exception
+positions come from that interpreter's compiler. The extension uses the host
+CPython and embeds no interpreter.
+External `PYO3_CONFIG_FILE` overrides are rejected so the build configuration
+cannot disagree with the selected interpreter.
+
+This target strictly checks the module and compiles its top-level function
+bodies, including private helpers. Module initialization runs as Python in a
+private implementation namespace. Only selected functions become public;
+their `__globals__` refers to that private namespace. Reassigning a public module
+attribute changes the public binding without rebinding another function's
+private global. Classes, first-party module imports and free-threaded CPython
+are currently rejected. Other unsupported functions and signatures produce
+strict-gate diagnostics. Wheel distribution is not included.
 
 </details>
 

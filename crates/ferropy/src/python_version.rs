@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use pep440_rs::{Operator, VersionSpecifiers};
-use ruff_db::system::{OsSystem, SystemPath};
+use ruff_db::system::{OsSystem, SystemPath, SystemPathBuf};
 use ruff_python_ast::PythonVersion;
 use ruff_python_ast::script::ScriptTag;
 use toml::{Table, Value};
@@ -228,6 +228,19 @@ impl Environment {
     /// A description of the environment for messages.
     pub(crate) fn origin(&self) -> String {
         format!("the Python environment at {}", &**self.python.sys_prefix())
+    }
+
+    pub(crate) fn executable(&self) -> Option<SystemPathBuf> {
+        let prefix: &SystemPath = self.python.sys_prefix();
+        let names = if cfg!(windows) {
+            ["Scripts/python.exe", "python.exe"]
+        } else {
+            ["bin/python3", "bin/python"]
+        };
+        names
+            .into_iter()
+            .map(|name| prefix.join(name))
+            .find(|path| path.as_std_path().is_file())
     }
 }
 

@@ -20,6 +20,8 @@ mod modules;
 mod native;
 #[path = "codegen/numbers.rs"]
 mod numbers;
+#[path = "codegen/python.rs"]
+mod python_extension;
 #[path = "codegen/repr.rs"]
 mod repr;
 #[path = "codegen/strings.rs"]

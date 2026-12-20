@@ -16,8 +16,8 @@ use ty_python_semantic::{HasType, SemanticModel};
 use super::sites::{Check, Site};
 use super::values::{self, Repr, Shape, Value};
 use super::{Blocked, ident};
-use crate::analysis;
 use crate::program::Program;
+use crate::{analysis, exports};
 
 /// A native function's code.
 pub(super) struct Code {
@@ -60,7 +60,7 @@ pub(super) fn emit(
     earlier: usize,
 ) -> Result<Code> {
     let model = &program.modules[module].model;
-    let implicit = signature(model, def, class)?;
+    let implicit = signature(program, module, def, class)?;
     if let Some(class) = class {
         method(def, class)?;
     }
@@ -170,13 +170,16 @@ fn reach_init(def: &StmtFunctionDef, class: Option<&StmtClassDef>) -> Option<Tok
 // descriptor calls the function as it is. Returns whether the function's
 // first parameter takes an implicit argument: a method's instance or class.
 fn signature(
-    model: &SemanticModel,
+    program: &Program,
+    module: usize,
     def: &StmtFunctionDef,
     class: Option<&StmtClassDef>,
 ) -> Result<bool> {
+    let model = &program.modules[module].model;
     let parameters = &def.parameters;
     let (decorated, implicit) = match (def.decorator_list.as_slice(), class) {
         ([], _) => (false, class.is_some()),
+        ([_], None) if exports::marked(program, module, def) => (false, false),
         ([decorator], Some(_))
             if analysis::builtin(model, &decorator.expression, "staticmethod") =>
         {

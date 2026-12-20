@@ -434,7 +434,7 @@ fn programs<'db>(
 // release says nothing about this one's build. An environment on a
 // free-threaded build ferropy cannot run is an error, since its packages'
 // extensions would not load on the default build.
-fn free_threaded(
+pub(crate) fn free_threaded(
     python: Option<Release>,
     entry: &SystemPath,
     version: PythonVersion,
