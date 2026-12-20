@@ -115,7 +115,7 @@ fn fill(created: &Bound<'_, PyAny>, frame: &Frame<'_>) {
         // SAFETY: PyFrame_New just created this frame, and its locals dict
         // now holds the arguments that bind its first local slots.
         unsafe {
-            ffi::PyFrame_LocalsToFast(created.as_ptr().cast(), 0)
+            ffi::PyFrame_LocalsToFast(created.as_ptr().cast(), 0);
         };
     }
 }
