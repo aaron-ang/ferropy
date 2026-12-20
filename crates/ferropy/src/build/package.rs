@@ -26,11 +26,26 @@ pub(super) fn write_cdylib(
     name: &str,
     code: &str,
     dependencies: &toml::Table,
+    build_dependencies: Option<&toml::Table>,
 ) -> Result<()> {
     let src = prepare(dir)?;
-    let manifest = cdylib::manifest(dir, name, dependencies)?;
+    let manifest = cdylib::manifest(dir, name, dependencies, build_dependencies)?;
     write_if_changed(&dir.join("Cargo.toml"), manifest)?;
     write_if_changed(&src.join("lib.rs"), code)
+}
+
+pub(super) fn write_python(dir: &Path, name: &str, code: &str, cpython: &Path) -> Result<()> {
+    let cpython = runtime_path(cpython)?;
+    let dependencies = toml::toml! {
+        "ferropy-cpython" = { path = (cpython), features = ["extension"] }
+        pyo3 = { version = "=0.30.1", "default-features" = false, features = ["extension-module", "macros"] }
+    };
+    let build_dependencies = toml::toml! { "pyo3-build-config" = "=0.30.1" };
+    write_cdylib(dir, name, code, &dependencies, Some(&build_dependencies))?;
+    write_if_changed(
+        &dir.join("build.rs"),
+        "fn main() { pyo3_build_config::add_extension_module_link_args(); }\n",
+    )
 }
 
 fn prepare(dir: &Path) -> Result<PathBuf> {

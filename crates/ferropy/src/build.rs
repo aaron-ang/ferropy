@@ -29,6 +29,7 @@ mod embedded;
 mod fallback;
 mod lock;
 mod package;
+mod python;
 mod replace;
 
 use std::{
@@ -99,13 +100,15 @@ pub enum Target {
     Binary,
     /// A crate that Rust callers use as a path dependency.
     RustLibrary,
+    /// An extension imported by the target `CPython` interpreter.
+    PythonExtension,
 }
 
 impl Target {
     fn crate_kind(self) -> Crate {
         match self {
             Self::Binary => Crate::Binary,
-            Self::RustLibrary => Crate::Library,
+            Self::RustLibrary | Self::PythonExtension => Crate::Library,
         }
     }
 }
@@ -131,7 +134,7 @@ impl Program {
     /// directory cannot be resolved. A library must be a file named like a
     /// Python module.
     pub fn resolve(input: &SystemPath, target: Target) -> Result<Self> {
-        if target == Target::RustLibrary && input.as_std_path().is_dir() {
+        if target != Target::Binary && input.as_std_path().is_dir() {
             bail!("a library is one module: pass a Python file instead of the directory {input}");
         }
         let (entry, name, parent) = if input.as_std_path().is_dir() {
@@ -164,6 +167,7 @@ impl Program {
         let build_dir = match target {
             Target::Binary => parent.join(".ferropy").join(&name),
             Target::RustLibrary => parent.join(".ferropy").join(format!("{name}.lib")),
+            Target::PythonExtension => parent.join(".ferropy").join(format!("{name}.python")),
         };
         Ok(Self {
             input: input.to_path_buf(),
@@ -187,7 +191,7 @@ impl Program {
     }
 }
 
-/// Check the program and write its Cargo package to `.ferropy/<name>`
+/// Check the program and write its Cargo package to its target's build directory
 /// without compiling it. Nothing is written if the program is rejected.
 ///
 /// The package is the one [`build`] compiles, so this waits for a build of
@@ -199,6 +203,9 @@ impl Program {
 /// the errors of [`codegen::emit_rust`]. Returns an error if the package or
 /// the runtime crate cannot be written.
 pub fn emit(program: &Program, options: &Options) -> Result<()> {
+    if program.target == Target::PythonExtension {
+        return python::emit(program, options);
+    }
     package(program, options).map(|_| ())
 }
 
@@ -225,8 +232,7 @@ fn package(program: &Program, options: &Options) -> Result<(PathBuf, File)> {
     Ok((target, lock))
 }
 
-/// Check the program, write its Cargo package to `.ferropy/<name>` and build
-/// it.
+/// Check the program, write its Cargo package and build its target artifact.
 ///
 /// Returns the binary: `output` if given, which receives a copy, or else the
 /// executable in Cargo's target directory. An existing directory as `output`
@@ -248,6 +254,9 @@ fn package(program: &Program, options: &Options) -> Result<(PathBuf, File)> {
 /// Returns an error if `cargo` cannot be run, the build fails, or the
 /// binary cannot be copied to `output`.
 pub fn build(program: &Program, output: Option<&Path>, options: &Options) -> Result<PathBuf> {
+    if program.target == Target::PythonExtension {
+        return python::build(program, output, options);
+    }
     if program.target == Target::RustLibrary {
         if output.is_some() {
             bail!("a library is its package directory, so -o does not apply");

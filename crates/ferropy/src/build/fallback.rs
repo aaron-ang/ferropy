@@ -19,7 +19,7 @@
 mod bundle;
 mod distribution;
 mod libraries;
-mod references;
+pub(super) mod references;
 mod section;
 
 pub(super) use self::{bundle::MISSING, libraries::copy_all};

@@ -15,6 +15,7 @@ mod collections;
 mod comparisons;
 mod exceptions;
 mod expr;
+pub(crate) mod extension;
 mod fstring;
 mod function;
 mod loops;
@@ -261,8 +262,10 @@ fn source_index(
 /// module and the start of its name, and where functions cannot run
 /// natively: the types the emitter cannot prove and the constructs it cannot
 /// emit.
+type Emitted = Vec<((usize, TextSize), function::Code)>;
+
 type Functions = (
-    Vec<((usize, TextSize), function::Code)>,
+    Emitted,
     Vec<(usize, TextRange)>,
     Vec<(usize, TextRange, String)>,
 );
