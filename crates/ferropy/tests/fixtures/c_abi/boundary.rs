@@ -1,0 +1,73 @@
+use ferropy_runtime as rt;
+
+mod ffi {
+    include!(env!("FERROPY_ABI_SUPPORT"));
+
+    pub unsafe extern "C" fn fail(result: *mut f64, error: *mut AbiError) -> u32 {
+        unsafe { invoke(result, error, || panic!("native panic")) }
+    }
+
+    pub unsafe extern "C" fn succeed(result: *mut f64, error: *mut AbiError) -> u32 {
+        unsafe { invoke(result, error, || Ok(42.0)) }
+    }
+}
+
+use std::ffi::{CStr, c_char};
+use std::mem::MaybeUninit;
+use std::ptr;
+
+#[test]
+fn panic_stays_inside_the_abi() {
+    let mut buffer: [c_char; 64] = [0; 64];
+    let mut error = ffi::AbiError {
+        buffer: buffer.as_mut_ptr(),
+        capacity: buffer.len(),
+        required: 0,
+    };
+    let mut value = 123.5;
+    assert_eq!(unsafe { ffi::fail(&mut value, &mut error) }, ffi::ABI_PANIC);
+    assert_eq!(value, 123.5);
+    assert_eq!(
+        unsafe { CStr::from_ptr(error.buffer) }.to_bytes(),
+        b"native panic"
+    );
+    assert_eq!(error.required, b"native panic\0".len());
+}
+
+#[test]
+fn output_fields_can_start_uninitialized() {
+    let mut buffer: [c_char; 64] = [0; 64];
+    let mut error = MaybeUninit::<ffi::AbiError>::uninit();
+    let error = error.as_mut_ptr();
+    unsafe {
+        ptr::addr_of_mut!((*error).buffer).write(buffer.as_mut_ptr());
+        ptr::addr_of_mut!((*error).capacity).write(buffer.len());
+    }
+    let mut value = MaybeUninit::<f64>::uninit();
+    assert_eq!(
+        unsafe { ffi::succeed(value.as_mut_ptr(), error) },
+        ffi::ABI_OK
+    );
+    assert_eq!(unsafe { value.assume_init() }, 42.0);
+    assert_eq!(unsafe { (*error).required }, 0);
+    assert_eq!(buffer[0], 0);
+}
+
+#[test]
+fn invalid_outputs_do_not_call_native_code() {
+    assert_eq!(
+        unsafe { ffi::fail(ptr::null_mut(), ptr::null_mut()) },
+        ffi::ABI_INVALID_ARGUMENT,
+    );
+    let mut error = ffi::AbiError {
+        buffer: ptr::null_mut(),
+        capacity: 1,
+        required: 0,
+    };
+    let mut value = 123.5;
+    assert_eq!(
+        unsafe { ffi::fail(&mut value, &mut error) },
+        ffi::ABI_INVALID_ARGUMENT
+    );
+    assert_eq!(value, 123.5);
+}

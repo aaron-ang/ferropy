@@ -1,3 +1,5 @@
+#[path = "codegen/c_abi.rs"]
+mod c_abi;
 #[path = "codegen/cli.rs"]
 mod cli;
 #[path = "codegen/collections.rs"]
