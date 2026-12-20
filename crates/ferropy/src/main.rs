@@ -17,8 +17,7 @@ use ruff_python_stdlib::identifiers;
 
 use ferropy::{
     Release,
-    build::{self, Backend, Options, Profile, Program},
-    codegen::Crate,
+    build::{self, Backend, Options, Profile, Program, Target},
     diagnostics::{OutputFormat, Rejection},
     types_dump,
 };
@@ -137,8 +136,12 @@ struct RunArgs {
     args: Vec<OsString>,
 }
 
-fn kind(lib: bool) -> Crate {
-    if lib { Crate::Library } else { Crate::Binary }
+fn target(lib: bool) -> Target {
+    if lib {
+        Target::RustLibrary
+    } else {
+        Target::Binary
+    }
 }
 
 fn parse_module(value: &str) -> Result<String, String> {
@@ -189,7 +192,7 @@ fn main() -> Result<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         }
         Mode::Check(args) => {
-            let program = Program::resolve(&args.input.path()?, kind(args.lib))?;
+            let program = Program::resolve(&args.input.path()?, target(args.lib))?;
             let options = args.input.options(false);
             if args.dump_types {
                 dump_types(
@@ -201,7 +204,7 @@ fn main() -> Result<ExitCode> {
             build::emit(&program, &options).map(|()| None)
         }
         Mode::Build(args) if args.lib => {
-            let program = Program::resolve(&args.input.path()?, Crate::Library)?;
+            let program = Program::resolve(&args.input.path()?, Target::RustLibrary)?;
             let options = args.input.options(args.debug);
             build::build(&program, None, &options).map(|package| {
                 println!("{}", package.display());
@@ -209,7 +212,7 @@ fn main() -> Result<ExitCode> {
             })
         }
         Mode::Build(args) => {
-            let program = Program::resolve(&args.input.path()?, Crate::Binary)?;
+            let program = Program::resolve(&args.input.path()?, Target::Binary)?;
             let output = args.output.unwrap_or_else(|| executable(program.name()));
             build::build(
                 &program,
@@ -219,7 +222,7 @@ fn main() -> Result<ExitCode> {
             .map(|_| None)
         }
         Mode::Run(args) => {
-            let program = Program::resolve(&args.input.path()?, Crate::Binary)?;
+            let program = Program::resolve(&args.input.path()?, Target::Binary)?;
             build::build(
                 &program,
                 None,

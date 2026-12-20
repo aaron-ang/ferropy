@@ -91,6 +91,25 @@ pub struct Options {
     pub backend: Backend,
 }
 
+/// The artifact generated from a Python program.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Target {
+    /// An executable that runs its entry module as `__main__`.
+    #[default]
+    Binary,
+    /// A crate that Rust callers use as a path dependency.
+    RustLibrary,
+}
+
+impl Target {
+    fn crate_kind(self) -> Crate {
+        match self {
+            Self::Binary => Crate::Binary,
+            Self::RustLibrary => Crate::Library,
+        }
+    }
+}
+
 /// A program to build: a Python file, or a package directory that runs as
 /// its `__main__.py`.
 #[derive(Debug)]
@@ -99,11 +118,11 @@ pub struct Program {
     entry: SystemPathBuf,
     name: String,
     build_dir: PathBuf,
-    kind: Crate,
+    target: Target,
 }
 
 impl Program {
-    /// Resolve the program at `input`, built as `kind`. A file is named
+    /// Resolve the program at `input`, built as `target`. A file is named
     /// after its stem, and a package after its directory.
     ///
     /// # Errors
@@ -111,8 +130,8 @@ impl Program {
     /// Returns an error if `input` has no name, its name is not UTF-8, or a
     /// directory cannot be resolved. A library must be a file named like a
     /// Python module.
-    pub fn resolve(input: &SystemPath, kind: Crate) -> Result<Self> {
-        if kind == Crate::Library && input.as_std_path().is_dir() {
+    pub fn resolve(input: &SystemPath, target: Target) -> Result<Self> {
+        if target == Target::RustLibrary && input.as_std_path().is_dir() {
             bail!("a library is one module: pass a Python file instead of the directory {input}");
         }
         let (entry, name, parent) = if input.as_std_path().is_dir() {
@@ -142,16 +161,16 @@ impl Program {
         if name.is_empty() {
             bail!("{input} has no name");
         }
-        let build_dir = match kind {
-            Crate::Binary => parent.join(".ferropy").join(&name),
-            Crate::Library => parent.join(".ferropy").join(format!("{name}.lib")),
+        let build_dir = match target {
+            Target::Binary => parent.join(".ferropy").join(&name),
+            Target::RustLibrary => parent.join(".ferropy").join(format!("{name}.lib")),
         };
         Ok(Self {
             input: input.to_path_buf(),
             entry,
             name,
             build_dir,
-            kind,
+            target,
         })
     }
 
@@ -185,7 +204,12 @@ pub fn emit(program: &Program, options: &Options) -> Result<()> {
 
 fn package(program: &Program, options: &Options) -> Result<(PathBuf, File)> {
     let python = options.python.map(|release| release.version);
-    let code = codegen::emit_rust(&program.entry, python, options.format, program.kind)?;
+    let code = codegen::emit_rust(
+        &program.entry,
+        python,
+        options.format,
+        program.target.crate_kind(),
+    )?;
     let target = cargo::target_dir()?;
     let parent = target.join("ferropy");
     fs::create_dir_all(&parent).with_context(|| format!("cannot create {}", parent.display()))?;
@@ -196,7 +220,7 @@ fn package(program: &Program, options: &Options) -> Result<(PathBuf, File)> {
         &program.name,
         &code,
         &runtime,
-        program.kind,
+        program.target.crate_kind(),
     )?;
     Ok((target, lock))
 }
@@ -224,7 +248,7 @@ fn package(program: &Program, options: &Options) -> Result<(PathBuf, File)> {
 /// Returns an error if `cargo` cannot be run, the build fails, or the
 /// binary cannot be copied to `output`.
 pub fn build(program: &Program, output: Option<&Path>, options: &Options) -> Result<PathBuf> {
-    if program.kind == Crate::Library {
+    if program.target == Target::RustLibrary {
         if output.is_some() {
             bail!("a library is its package directory, so -o does not apply");
         }

@@ -14,14 +14,14 @@ use std::{
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::quote;
 use ruff_db::source;
-use ruff_python_ast::{Stmt, StmtFunctionDef};
+use ruff_python_ast::StmtFunctionDef;
 use ruff_text_size::{Ranged, TextRange};
 
 use super::{Signature, functions};
 use crate::db::TranspilerDb;
+use crate::exports;
 use crate::program::Program;
 use crate::rust_type::RustType;
-use crate::{analysis, exports};
 
 /// The library's root items. The strict gate rejects the functions Rust
 /// cannot name.
@@ -33,14 +33,8 @@ pub(super) fn root(
     let module = &program.modules[0];
     let source = source::source_text(db, module.model.file());
     let mut wrappers = TokenStream::new();
-    for stmt in module.parsed.suite() {
-        let Stmt::FunctionDef(def) = stmt else {
-            continue;
-        };
+    for def in exports::functions(program) {
         let name = def.name.as_str();
-        if !exports::selected(program, def) || analysis::unreachable(&module.model, stmt.range()) {
-            continue;
-        }
         let (Some(signature), Some(id)) = (signatures.get(name), rust_name(name)) else {
             continue;
         };
