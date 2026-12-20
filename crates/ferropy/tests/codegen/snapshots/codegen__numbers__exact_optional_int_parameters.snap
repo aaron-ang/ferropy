@@ -1,0 +1,99 @@
+---
+source: crates/ferropy/tests/codegen/numbers.rs
+expression: translation
+---
+```python
+def show(x: int | None = None) -> None:
+    print(x)
+    if x is not None:
+        print(x + 1)
+
+
+def forward(x: int | None = 5) -> None:
+    show(x)
+
+
+def tagged(x: int | None = True) -> None:
+    print(x)
+
+
+def receive(x: int | None) -> None:
+    print(x)
+
+
+def rebind(x: int | None) -> None:
+    if x is None:
+        x = False
+    print(x)
+
+
+show()
+show(3)
+forward()
+forward(None)
+tagged()
+receive(4)
+receive(True)
+rebind(None)
+```
+
+```output
+None
+3
+4
+5
+6
+None
+True
+4
+True
+False
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyInt, PyNumber, Value};
+const PYTHON: rt::Python = rt::Python::V3_12;
+fn f0(v0: Option<PyInt>) -> rt::Result<()> {
+    rt::println!("{}", Value::from(v0.clone()).to_str(PYTHON)?);
+    if !v0.is_none() {
+        rt::println!("{}", (v0.clone().unwrap() + PyInt::from(1i64)).to_str()?);
+    }
+    Ok(())
+}
+fn f1(v0: Option<PyInt>) -> rt::Result<()> {
+    f0(v0.clone())?;
+    Ok(())
+}
+fn f2(v0: Option<PyNumber>) -> rt::Result<()> {
+    rt::println!("{}", Value::from(v0.clone()).to_str(PYTHON)?);
+    Ok(())
+}
+fn f3(v0: Option<PyNumber>) -> rt::Result<()> {
+    rt::println!("{}", Value::from(v0.clone()).to_str(PYTHON)?);
+    Ok(())
+}
+fn f4(mut v0: Option<PyNumber>) -> rt::Result<()> {
+    if v0.is_none() {
+        v0 = Some(PyNumber::from(false));
+    }
+    rt::println!("{}", v0.clone().unwrap().to_str()?);
+    Ok(())
+}
+fn run() -> rt::Result<()> {
+    f0(None)?;
+    f0(Some(PyInt::from(3i64)))?;
+    f1(Some(PyInt::from(5i64)))?;
+    f1(None)?;
+    f2(Some(PyNumber::from(true)))?;
+    f3(Some(PyNumber::from(PyInt::from(4i64))))?;
+    f3(Some(PyNumber::from(true)))?;
+    f4(None)?;
+    Ok(())
+}
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

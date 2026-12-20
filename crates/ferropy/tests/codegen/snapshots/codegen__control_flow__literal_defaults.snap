@@ -1,0 +1,73 @@
+---
+source: crates/ferropy/tests/codegen/control_flow.rs
+expression: translation
+---
+```python
+def greet(name: str | None = None, times: int = 2, loud: bool = False) -> str:
+    if name is None:
+        name = 'world'
+    if loud or times > 2:
+        return name + '!'
+    return name
+
+
+def scale(x: float = -1.5, y: complex = 2j) -> complex:
+    return x * y
+
+
+print(greet(), greet('ann'), greet('bo', 3), greet(None, 1, True))
+print(scale(), scale(2), scale(1, 1j))
+```
+
+```output
+world ann bo! world!
+(-0-3j) 4j 1j
+```
+
+```rust
+use ferropy_runtime::{self as rt, Complex64, Op, PyInt, PyNumber};
+const PYTHON: rt::Python = rt::Python::V3_12;
+fn f0(mut v0: Option<String>, v1: PyInt, v2: bool) -> rt::Result<String> {
+    if v0.is_none() {
+        v0 = Some(String::from("world"));
+    }
+    if v2 || (v1 > PyInt::from(2i64)) {
+        return Ok((v0.clone().unwrap() + &String::from("!")));
+    }
+    return Ok(v0.clone().unwrap());
+}
+fn f1(v0: PyNumber, v1: PyNumber) -> rt::Result<PyNumber> {
+    return Ok(v0.clone().binary(Op::Mul, v1.clone(), PYTHON)?);
+}
+fn run() -> rt::Result<()> {
+    {
+        let p0 = f0(None, PyInt::from(2i64), false)?;
+        let p1 = f0(Some(String::from("ann")), PyInt::from(2i64), false)?;
+        let p2 = f0(Some(String::from("bo")), PyInt::from(3i64), false)?;
+        let p3 = f0(None, PyInt::from(1i64), true)?;
+        rt::println!("{} {} {} {}", p0, p1, p2, p3);
+    }
+    {
+        let p0 = f1(
+            PyNumber::from(-1.5f64),
+            PyNumber::from(Complex64::new(0.0f64, 2.0f64)),
+        )?;
+        let p1 = f1(
+            PyNumber::from(PyInt::from(2i64)),
+            PyNumber::from(Complex64::new(0.0f64, 2.0f64)),
+        )?;
+        let p2 = f1(
+            PyNumber::from(PyInt::from(1i64)),
+            PyNumber::from(Complex64::new(0.0f64, 1.0f64)),
+        )?;
+        rt::println!("{} {} {}", p0.to_str()?, p1.to_str()?, p2.to_str()?);
+    }
+    Ok(())
+}
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

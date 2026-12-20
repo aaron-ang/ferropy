@@ -1,0 +1,150 @@
+---
+source: crates/ferropy/tests/codegen/control_flow.rs
+expression: translation
+---
+```python
+from typing import Union
+
+
+def label(x: Union[int, str]) -> str:
+    if isinstance(x, int):
+        return 'int ' + repr(x + 1)
+    return 'str ' + x
+
+
+def pick(flag: bool) -> int | str | None:
+    if flag:
+        return 'yes'
+
+
+x = 1
+print(x, isinstance(x, (int, float)), isinstance(x, bool))
+x = 'a'
+print(x, isinstance(x, str), isinstance(x, (int, float)))
+print(label(3), label('b'), label(True), pick(True), pick(False))
+y: int | str | None = None
+print(y is None, y == None, repr(y))
+y = 0
+print(y is None, y == 0, not y, repr(y))
+y = '0'
+print(y == '0', repr(y), [y] == ['0'])
+print(isinstance(pick(True), str), isinstance(pick(False), str))
+```
+
+```output
+1 True False
+a True False
+int 4 str b int 2 yes None
+True True None
+False True True 0
+True '0' True
+True False
+```
+
+```rust
+use ferropy_runtime::{self as rt, Op, PyInt, PyList, PyNumber, Value};
+const PYTHON: rt::Python = rt::Python::V3_12;
+fn f0(v0: Value) -> rt::Result<String> {
+    if v0.is_instance(&[rt::Class::Int]) {
+        return Ok(
+            (String::from("int ")
+                + &Value::from(
+                        v0
+                            .clone()
+                            .number()?
+                            .binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?,
+                    )
+                    .repr(PYTHON)?),
+        );
+    }
+    return Ok((String::from("str ") + &v0.clone().string()?));
+}
+fn f1(v0: bool) -> rt::Result<Value> {
+    if v0 {
+        return Ok(Value::from(String::from("yes")));
+    }
+    Ok(Value::None)
+}
+fn run() -> rt::Result<()> {
+    let mut v0: Value;
+    let mut v1: Value;
+    v0 = Value::from(PyInt::from(1i64));
+    {
+        let p1 = v0.is_instance(&[rt::Class::Int, rt::Class::Float]);
+        let p2 = v0.is_instance(&[rt::Class::Bool]);
+        rt::println!(
+            "{} {} {}",
+            v0.clone().number()?.to_str()?,
+            PyNumber::from(p1),
+            PyNumber::from(p2),
+        );
+    }
+    v0 = Value::from(String::from("a"));
+    {
+        let p1 = v0.is_instance(&[rt::Class::Str]);
+        let p2 = v0.is_instance(&[rt::Class::Int, rt::Class::Float]);
+        rt::println!(
+            "{} {} {}",
+            v0.clone().string()?,
+            PyNumber::from(p1),
+            PyNumber::from(p2),
+        );
+    }
+    {
+        let p0 = f0(Value::from(PyInt::from(3i64)))?;
+        let p1 = f0(Value::from(String::from("b")))?;
+        let p2 = f0(Value::from(true))?;
+        let p3 = f1(true)?;
+        let p4 = f1(false)?;
+        rt::println!(
+            "{} {} {} {} {}",
+            p0,
+            p1,
+            p2,
+            p3.to_str(PYTHON)?,
+            p4.to_str(PYTHON)?,
+        );
+    }
+    v1 = Value::None;
+    {
+        let p0 = v1.is_none();
+        let p1 = v1.clone().unit()? == ();
+        let p2 = v1.repr(PYTHON)?;
+        rt::println!("{} {} {}", PyNumber::from(p0), PyNumber::from(p1), p2);
+    }
+    v1 = Value::from(PyInt::from(0i64));
+    {
+        let p0 = v1.is_none();
+        let p1 = v1.clone().number()? == PyNumber::from(PyInt::from(0i64));
+        let p2 = !v1.clone().number()?.truth();
+        let p3 = v1.repr(PYTHON)?;
+        rt::println!(
+            "{} {} {} {}",
+            PyNumber::from(p0),
+            PyNumber::from(p1),
+            PyNumber::from(p2),
+            p3,
+        );
+    }
+    v1 = Value::from(String::from("0"));
+    {
+        let p0 = v1.clone().string()? == String::from("0");
+        let p1 = v1.repr(PYTHON)?;
+        let p2 = PyList::new(vec![Value::from(v1.clone().string()?)])
+            .equals(&PyList::new(vec![Value::from(String::from("0"))]))?;
+        rt::println!("{} {} {}", PyNumber::from(p0), p1, PyNumber::from(p2));
+    }
+    {
+        let p0 = f1(true)?.is_instance(&[rt::Class::Str]);
+        let p1 = f1(false)?.is_instance(&[rt::Class::Str]);
+        rt::println!("{} {}", PyNumber::from(p0), PyNumber::from(p1));
+    }
+    Ok(())
+}
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

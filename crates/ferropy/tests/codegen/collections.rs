@@ -1,0 +1,354 @@
+use indoc::indoc;
+
+use crate::differential::{self, assert_translation};
+
+#[test]
+fn dict_views_reject_targets_without_types() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def f() -> None:
+            d = {}
+            for k in d.keys():
+                pass
+    "}), @"input.py:3:9: error[dynamic-type] `k` has type Unknown");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def f() -> None:
+            d = {}
+            for v in d.values():
+                pass
+    "}), @"input.py:3:9: error[dynamic-type] `v` has type Unknown");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def f() -> None:
+            d = {}
+            for k, v in d.items():
+                pass
+    "}), @"
+    input.py:3:9: error[dynamic-type] `k` has type Unknown
+    input.py:3:12: error[dynamic-type] `v` has type Unknown
+    ");
+}
+
+#[test]
+fn dict_view_targets() {
+    assert_translation!(indoc! {"
+        def show(d: dict[str, int], pairs: dict[str, tuple[int, int]]) -> None:
+            for k, v in d.items():
+                print(k, v)
+            for item in d.items():
+                print(item)
+            for k, pair in pairs.items():
+                a, b = pair
+                print(k, a + b)
+
+
+        show({'x': 1, 'y': 2}, {'p': (3, 4)})
+    "});
+}
+
+#[test]
+fn rejects_a_constant_index_past_the_end() {
+    insta::assert_snapshot!(differential::rejected("print(''[0])\n"), @r#"
+    input.py:1:7: error[index-out-of-bounds] Index 0 is out of bounds for string `Literal[""]` with length 0
+    input.py:1:7: error[dynamic-type] `''[0]` has type Unknown
+    "#);
+}
+
+#[test]
+fn bubble_sort() {
+    assert_translation!(include_str!("../fixtures/bubble_sort.py"));
+}
+
+#[test]
+fn word_count() {
+    assert_translation!(include_str!("../fixtures/word_count.py"));
+}
+
+#[test]
+fn list_aliasing() {
+    assert_translation!(indoc! {"
+        def push(items: list[int], value: int) -> None:
+            items.append(value)
+
+        xs = [1, 2]
+        ys = xs
+        push(ys, 3)
+        grid = [xs, [4]]
+        grid[0].append(len(xs))
+        print(xs, ys, grid)
+        ys = [9]
+        print(xs, ys)
+        flags: list[int] = [True, 2]
+        print(flags, flags[0], flags[-1])
+        print(xs == [1, 2, 3, 3], [1] == [1.0], (1, 'a') == (1, 'a'))
+        print(3 in xs, 7 not in xs, 'b' in 'abc', [4] in grid)
+    "});
+}
+
+#[test]
+fn loop_rebinds_iterable() {
+    assert_translation!(indoc! {"
+        xs = [1, 2]
+        for x in xs:
+            xs = [9]
+            print(x)
+        print(xs)
+    "});
+}
+
+// A loop reads each number out of the list in place, while the body can
+// still change the list.
+#[test]
+fn list_number_loops() {
+    assert_translation!(indoc! {"
+        xs: list[float] = [1, 2.5, True]
+        for x in xs:
+            print(x)
+        ys = [1, 2, 3, 4]
+        for y in ys:
+            print(y, ys.pop())
+        zs: list[int] = []
+        for z in zs:
+            print(z)
+        for w in [100000000000000000000, -1]:
+            print(w + 1)
+    "});
+}
+
+#[test]
+fn collection_evaluation_order() {
+    assert_translation!(indoc! {"
+        def grow(items: list[int]) -> int:
+            items.append(0)
+            return len(items) - 1
+
+        def shrink(items: list[int]) -> int:
+            items.pop()
+            return 7
+
+        xs: list[int] = [1, 2, 3]
+        xs.append(len(xs))
+        xs[0] = xs[3]
+        xs[grow(xs)] = shrink(xs)
+        print(xs)
+        counts = {'a': 1}
+        counts['a'] += 2
+        nested = [[1, 2], [3]]
+        nested[0][1] += 10
+        print(counts, nested, nested[0].pop(0), nested)
+        for x in xs:
+            if len(xs) < 6:
+                xs.append(x)
+        print(xs)
+    "});
+}
+
+#[test]
+fn tuples() {
+    assert_translation!(indoc! {"
+        def swap(p: tuple[int, str]) -> tuple[str, int]:
+            a, b = p
+            return (b, a)
+
+        t = swap((1, 'one'))
+        print(t, t[0], t[-1], len(t), (1,), ())
+        x, y = 1, 2
+        x, y = y, x
+        print(x, y)
+        for a, b in [(1, 'p'), (2, 'q')]:
+            print(a, b)
+        for c, d in [[3, 4]]:
+            print(c + d)
+        for e, f in ['ab', 'cd']:
+            print(e, f)
+    "});
+}
+
+#[test]
+fn dicts() {
+    assert_translation!(indoc! {r"
+        d = {1: 'a', True: 'b', 1.0: 'c'}
+        print(d)
+        ages: dict[str, int] = {}
+        ages['x'] = 1
+        ages['y'] = 2
+        print('x' in ages, 'z' in ages, len(ages), ages.get('z', 0))
+        for k in ages:
+            print(k)
+        for v in ages.values():
+            print(v)
+        for k in ages.keys():
+            print(k)
+        print(ages == {'y': 2, 'x': 1})
+        print('a b\x1cc'.split(), 'a,b,,c'.split(','))
+    "});
+}
+
+#[test]
+fn collection_errors() {
+    differential::compare_error(
+        indoc! {"
+            xs = [1]
+            print(xs[5])
+        "},
+        "IndexError",
+    );
+    differential::compare_error(
+        indoc! {"
+            xs = [1]
+            xs[-2] = 0
+        "},
+        "IndexError",
+    );
+    differential::compare_error(
+        indoc! {"
+            xs: list[int] = []
+            xs.pop()
+        "},
+        "IndexError",
+    );
+    differential::compare_error(
+        indoc! {"
+            d = {'a': 1}
+            print(d['b'])
+        "},
+        "KeyError",
+    );
+    differential::compare_error(
+        indoc! {"
+            d: dict[str, int] = {'a': 1}
+            for k in d:
+                d[k + 'x'] = 2
+        "},
+        "RuntimeError",
+    );
+    differential::compare_error(
+        indoc! {"
+            xs = [1, 2, 3]
+            a, b = xs
+            print(a, b)
+        "},
+        "ValueError",
+    );
+    differential::compare_error("print('a'.split(''))\n", "ValueError");
+}
+
+#[test]
+fn rejects_unsupported_collections() {
+    insta::assert_snapshot!(differential::rejected("print([1] < [2])\n"), @"input.py:1:7: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        for c in 'ab':
+            print(c)
+    "}), @"input.py:1:10: error[unsupported-operation] iterating over a `str` is not supported yet");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        xs = [1]
+        xs.sort()
+    "}), @"input.py:2:1: error[unsupported-operation] method `sort` of `list[int]` is not supported");
+    // `or` returns an operand, which only a `bool` can represent here.
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        xs = [0, 5]
+        x = xs[0] or xs[1]
+        print(x)
+    "}), @"input.py:2:5: error[unsupported-operation] `or` with a result of type `int` instead of `bool` is not supported");
+    // ty 0.0.24 cannot finish inferring an unannotated list that is updated
+    // from its own items, and reports a divergent type.
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        xs = [1, 2]
+        xs[0] = xs[1]
+    "}), @"
+    input.py:2:1: error[dynamic-type] `xs[0]` has type Divergent
+    input.py:2:9: error[dynamic-type] `xs[1]` has type Divergent
+    ");
+}
+
+#[test]
+fn stale_item_narrowing() {
+    // ty keeps a narrowed item type after a call or an alias changes the item.
+    assert_translation!(indoc! {"
+        def f(items: list[int]) -> None:
+            items[0] = 5
+
+        xs: list[int] = [1, 2]
+        xs[0] = True
+        f(xs)
+        print(xs[0])
+        ys = xs
+        xs[1] = True
+        ys[1] = 7
+        print(xs[1], not xs[1])
+        if xs[0]:
+            print('truthy')
+    "});
+}
+
+#[test]
+fn self_containing_list() {
+    assert_translation!(indoc! {"
+        items: list[object] = [1]
+        items.append(items)
+        print(items)
+    "});
+}
+
+#[test]
+fn nan_identity() {
+    assert_translation!(indoc! {"
+        def folded() -> float:
+            return 1e308 * 10 - 1e308 * 10
+
+        big = 1e308 * 10
+        x = big - big
+        y = big - big
+        print([x] == [x], [x] == [y], x == x, (x, 1) == (x, 1))
+        print(x in [x], x in [y], x in (y, x), x in {x: 1}, y in {x: 1})
+        print({x: 'a'}[x], {x: 1} == {x: 1}, {1: x} == {1: x}, {1: x} == {1: y})
+        print([abs(x)] == [x], [+x] == [x], [-(-x)] == [x])
+        print([folded()] == [folded()], folded() in [1e308 * 10 - 1e308 * 10])
+        items: list[float] = []
+        for _ in range(2):
+            items.append(1e308 * 10 - 1e308 * 10)
+        print(items[0] in [items[1]])
+        z = complex(x, 1.0)
+        print([z] == [z], [z] == [complex(x, 1.0)])
+        inf = 1e308 * 10.0
+        u = inf - inf
+        w = -u
+        print([u] == [u], [u] == [inf - inf], [w] == [w], [-w] == [u])
+        c = complex(inf, inf) * 0j
+        print([c] == [c], [c] == [c + 0j], c in [c], [-c] == [-c])
+    "});
+}
+
+#[test]
+fn self_containing_comparison_raises_recursion_error() {
+    differential::compare_error(
+        indoc! {"
+            a: list[object] = [1]
+            a.append(a)
+            b: list[object] = [1]
+            b.append(b)
+            print(a == a, a in [a])
+            print(a == b)
+        "},
+        "RecursionError",
+    );
+}
+
+// CPython hashes deep keys without a limit, but comparing distinct keys hits
+// the recursion limit near depth 1000 on 3.11.
+#[test]
+fn deep_tuple_keys() {
+    assert_translation!(indoc! {"
+        def nest(depth: int, k: tuple[object, ...]) -> tuple[object, ...]:
+            for _ in range(depth):
+                k = (k,)
+            return k
+
+
+        k = nest(10000, ())
+        d = {k: 1}
+        print(k in d, d[k], len(d))
+        e = {nest(500, ()): 2}
+        print(nest(500, ()) in e, e[nest(500, ())], nest(499, ()) in e)
+        f = {nest(500, ((1,), 2)): 3}
+        print(nest(500, ((1,), 2)) in f, nest(500, ((1, 2),)) in f)
+    "});
+}

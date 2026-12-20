@@ -1,0 +1,32 @@
+---
+source: crates/ferropy/tests/codegen/control_flow.rs
+expression: translation
+---
+```python
+if False:
+    print(1)
+elif True:
+    print(2)
+else:
+    print(3)
+```
+
+```output
+2
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyInt};
+fn run() -> rt::Result<()> {
+    if false {} else if true {
+        rt::println!("{}", PyInt::from(2i64).to_str()?);
+    } else {}
+    Ok(())
+}
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

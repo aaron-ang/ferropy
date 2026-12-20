@@ -1,0 +1,542 @@
+use indoc::indoc;
+
+use crate::differential::{self, assert_translation};
+use crate::support;
+
+#[test]
+fn assignment() {
+    assert_translation!(indoc! {"
+        n = 7
+        print(n)
+    "});
+}
+
+#[test]
+fn rejects_unresolved_references() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        print(1)
+        print(missing)
+    "}), @"input.py:2:7: error[unresolved-reference] Name `missing` used when not defined");
+}
+
+#[test]
+fn rejects_unannotated_parameters() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def f(x):
+            return x
+    "}), @"
+    input.py:1:5: error[missing-annotation] unannotated return for `f`
+    input.py:1:7: error[missing-annotation] unannotated parameter `x`
+    ");
+}
+
+#[test]
+fn fibonacci() {
+    assert_translation!(include_str!("../fixtures/fib.py"));
+}
+
+#[test]
+fn short_circuit_and() {
+    assert_translation!(indoc! {"
+        def noisy() -> bool:
+            print(1)
+            return True
+        print(False and noisy())
+    "});
+}
+
+#[test]
+fn elif() {
+    assert_translation!(indoc! {"
+        if False:
+            print(1)
+        elif True:
+            print(2)
+        else:
+            print(3)
+    "});
+}
+
+#[test]
+fn while_countdown() {
+    assert_translation!(indoc! {"
+        n = 3
+        while n > 0:
+            n = n - 1
+        print(n)
+    "});
+}
+
+#[test]
+fn range_bound_once() {
+    assert_translation!(indoc! {"
+        def end() -> int:
+            print(9)
+            return 3
+        for i in range(end()):
+            print(i)
+    "});
+}
+
+#[test]
+fn descending_range() {
+    assert_translation!(indoc! {"
+        for i in range(3, 1):
+            print(i)
+        for i in range(4, 0, -2):
+            print(i)
+    "});
+}
+
+#[test]
+fn wide_range() {
+    assert_translation!(indoc! {"
+        for i in range(9223372036854775806, 9223372036854775809):
+            print(i)
+        for i in range(-9223372036854775808, -9223372036854775811, -2):
+            print(i)
+    "});
+}
+
+#[test]
+fn rejects_a_zero_range_step() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        for i in range(0, 3, 0):
+            print(i)
+    "}), @"input.py:1:22: error[unsupported-operation] `range` step of zero is not supported");
+}
+
+#[test]
+fn constant_returns() {
+    assert_translation!(indoc! {"
+        def f() -> int:
+            if True:
+                return g()
+        def g() -> int:
+            while True:
+                return 3
+        print(f())
+    "});
+}
+
+#[test]
+fn loop_accumulator() {
+    assert_translation!(indoc! {"
+        def total(n: int) -> int:
+            s = 0
+            for i in range(n):
+                s += i
+            return s
+        print(total(5))
+    "});
+}
+
+#[test]
+fn rust_keyword() {
+    assert_translation!(indoc! {"
+        if True:
+            match = 1
+        print(match)
+    "});
+}
+
+#[test]
+fn branch_local() {
+    assert_translation!(indoc! {"
+        def pick(b: bool) -> str:
+            if b:
+                return 'a'
+            else:
+                x = 'b'
+            return x
+        print(pick(False))
+    "});
+}
+
+#[test]
+fn annotated_initializer() {
+    assert_translation!(indoc! {"
+        x: float = 3
+        print(x)
+        print(-x + 1)
+    "});
+}
+
+#[test]
+fn rejects_unsupported_code_before_writing_output() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        print(1)
+        import json
+    "}), @"input.py:2:8: error[unsupported-syntax] importing `json` from outside the source root is not supported yet");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def f(x: list[int] = []) -> int:
+            return len(x)
+    "}), @"input.py:1:22: error[unsupported-syntax] default other than a literal constant is not supported yet");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        for i in range(0):
+            print(i)
+        print(i)
+    "}), @"input.py:3:7: error[unresolved-reference] Name `i` used when not defined");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        while False:
+            print(1)
+        else:
+            print(2)
+    "}), @"input.py:1:1: error[unsupported-syntax] `else` clause on a loop is not supported");
+    // A module value is rejected even where it only receives a method call.
+    insta::assert_snapshot!(differential::rejected("__import__('math').floor(1.5)\n"), @"input.py:1:1: error[unsupported-type] `__import__('math')` has type <module 'math'>");
+}
+
+#[test]
+fn partial_branch_assignment() {
+    assert_translation!(indoc! {"
+        def f(b: bool) -> int:
+            if b:
+                n = 1
+            n = 2
+            return n
+        print(f(False))
+    "});
+}
+
+#[test]
+fn shadowed_print() {
+    assert_translation!(indoc! {"
+        def print(x: int) -> int:
+            return x
+        print(1)
+    "});
+}
+
+#[test]
+fn rejects_a_shadowed_range_that_returns_a_str() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def range(n: int) -> str:
+            return 'a'
+        for i in range(2):
+            print(i)
+    "}), @"input.py:3:10: error[unsupported-operation] iterating over a `str` is not supported yet");
+}
+
+#[test]
+fn rejects_reading_a_loop_variable_after_the_loop() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        for i in range(2):
+            print(i)
+        print(i)
+    "}), @"input.py:3:7: error[possibly-unbound] reading `i` before every path assigns it is not supported");
+}
+
+#[test]
+fn minimum_range_step() {
+    assert_translation!(indoc! {"
+        for i in range(2, -2, -9223372036854775808):
+            print(i)
+    "});
+}
+
+#[test]
+fn nested_loops() {
+    assert_translation!(indoc! {"
+        def noisy() -> bool:
+            print(42)
+            return True
+        print(True or noisy())
+        for i in range(2):
+            for j in range(1, 3):
+                print(i * 10 + j)
+    "});
+}
+
+#[test]
+fn runtime_errors() {
+    differential::compare_error(
+        indoc! {"
+            def divide(x: int) -> float:
+                print(x)
+                return 1 / x
+            print(divide(0))
+        "},
+        "ZeroDivisionError",
+    );
+    differential::compare_error("print(round(1e999))\n", "OverflowError");
+    differential::compare_error(
+        indoc! {"
+            x = 1
+            for i in range(4300):
+                x = x * 10
+            print(len('ok'))
+            print(x)
+        "},
+        "ValueError",
+    );
+    differential::compare_error("print(round(1e999 - 1e999))\n", "ValueError");
+    differential::compare_error(
+        &format!("print(1{} / 1)\n", "0".repeat(400)),
+        "OverflowError",
+    );
+}
+
+#[test]
+fn scalar_shadowing() {
+    assert_translation!(indoc! {"
+        def len(x: str) -> int:
+            return 7
+        def complex(x: int) -> int:
+            return x
+        def round(x: int) -> int:
+            return x + 1
+        def abs(x: int) -> int:
+            return x - 1
+        print(len('abc'))
+        print(complex(2))
+        print(round(4))
+        print(abs(4))
+    "});
+}
+
+#[test]
+fn rejects_unsupported_python_versions() {
+    let rejection = |version| support::rejection("print(1)\n", &["--python-version", version]);
+    insta::assert_snapshot!(rejection("3.10"), @"Error: Python 3.10 from --python-version is unsupported; ferropy supports 3.11 to 3.15. Pass --python-version to choose a supported release.");
+    insta::assert_snapshot!(rejection("3.16"), @"Error: Python 3.16 from --python-version is unsupported; ferropy supports 3.11 to 3.15. Pass --python-version to choose a supported release.");
+}
+
+#[test]
+fn control_flow() {
+    assert_translation!(indoc! {"
+        def first_even() -> int:
+            n = 0
+            while True:
+                n += 1
+                if n % 2 == 0:
+                    break
+            return n
+
+        def report(n: int) -> None:
+            if n < 0:
+                return
+            print('n', n)
+
+        for i in range(5):
+            if i == 2:
+                continue
+            print(i)
+        report(-1)
+        report(first_even())
+        print(1, 2.5, True, 'x', 1j, None)
+        print()
+    "});
+}
+
+#[test]
+fn unreachable_code() {
+    assert_translation!(indoc! {"
+        def first(x: int) -> int:
+            if x > 0:
+                return 1
+            else:
+                return 2
+            after = 'text' + x
+            return after
+
+        def second(x: int) -> int:
+            if x > 0:
+                return 1
+            elif True:
+                return 2
+            else:
+                return 3
+
+        def third(x: int) -> int:
+            if x > 0:
+                y = 1
+            elif True:
+                y = 2
+            else:
+                return 0
+            return y
+
+        n = 0
+        while True:
+            n = n + 1
+            if n > 2:
+                break
+        if False:
+            print('dead', n + 'text')
+        print(first(3), first(-3), n, second(-1), third(-1))
+    "});
+}
+
+// A docstring or any other string literal statement emits nothing, and a
+// module docstring before `Final` literals keeps them constants.
+#[test]
+fn docstrings() {
+    assert_translation!(indoc! {r#"
+        """Count things.
+
+        >>> count(3)
+        3
+        """
+        from typing import Final
+
+        STEP: Final = 1
+
+
+        def count(n: int) -> int:
+            """Return `n`, one step at a time."""
+            total = 0
+            for _ in range(n):
+                "a string statement in a loop"
+                total += STEP
+            return total
+
+
+        def nothing() -> None:
+            '''Only a docstring.'''
+
+
+        "a string statement" " implicitly concatenated"
+        nothing()
+        print(count(3))
+    "#});
+}
+
+#[test]
+fn rejects_reading_docstrings() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        """Doc."""
+        print(__doc__)
+    "#}), @"input.py:2:7: error[unsupported-operation] reading `__doc__` is not supported");
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        def f() -> None:
+            """Doc."""
+            print(__doc__)
+    "#}), @"input.py:3:11: error[unsupported-operation] reading `__doc__` is not supported");
+}
+
+#[test]
+fn optional_narrowing() {
+    assert_translation!(indoc! {"
+        from typing import Optional
+
+
+        def find(xs: list[int], target: int) -> int | None:
+            for i in range(len(xs)):
+                if xs[i] == target:
+                    return i
+            return None
+
+
+        def first(xs: list[str]) -> Optional[str]:
+            if len(xs) > 0:
+                return xs[0]
+
+
+        r = find([4, 5, 6], 5)
+        print(r, find([1], 9), first([]), first(['a']))
+        if r is not None:
+            print(r + 1)
+        if r:
+            print('truthy', r)
+        z = find([0], 0)
+        if not z:
+            print('falsy', z, z is None, z == 0, z != None)
+        d = {'a': 1}
+        v = d.get('a')
+        print(v, d.get('b'), v == 1, d.get('b') is None)
+        items: list[int | None] = [1, None, True]
+        for item in items:
+            if item is not None:
+                print(item, repr(item))
+            else:
+                print('none', repr(item))
+        if items[0] is not None:
+            print(items[0] + 1)
+        n: int | None = None
+        while n is None or n < 3:
+            if n is None:
+                n = 0
+            else:
+                n = n + 1
+        print(n)
+    "});
+}
+
+#[test]
+fn union_values() {
+    assert_translation!(indoc! {"
+        from typing import Union
+
+
+        def label(x: Union[int, str]) -> str:
+            if isinstance(x, int):
+                return 'int ' + repr(x + 1)
+            return 'str ' + x
+
+
+        def pick(flag: bool) -> int | str | None:
+            if flag:
+                return 'yes'
+
+
+        x = 1
+        print(x, isinstance(x, (int, float)), isinstance(x, bool))
+        x = 'a'
+        print(x, isinstance(x, str), isinstance(x, (int, float)))
+        print(label(3), label('b'), label(True), pick(True), pick(False))
+        y: int | str | None = None
+        print(y is None, y == None, repr(y))
+        y = 0
+        print(y is None, y == 0, not y, repr(y))
+        y = '0'
+        print(y == '0', repr(y), [y] == ['0'])
+        print(isinstance(pick(True), str), isinstance(pick(False), str))
+    "});
+}
+
+#[test]
+fn literal_defaults() {
+    assert_translation!(indoc! {"
+        def greet(name: str | None = None, times: int = 2, loud: bool = False) -> str:
+            if name is None:
+                name = 'world'
+            if loud or times > 2:
+                return name + '!'
+            return name
+
+
+        def scale(x: float = -1.5, y: complex = 2j) -> complex:
+            return x * y
+
+
+        print(greet(), greet('ann'), greet('bo', 3), greet(None, 1, True))
+        print(scale(), scale(2), scale(1, 1j))
+    "});
+}
+
+#[test]
+fn union_boundaries() {
+    assert_translation!(indoc! {"
+        def f(x: bool | None) -> bool | None:
+            return x
+
+
+        def g() -> int | str:
+            while True:
+                return 1
+
+
+        def h(flag: bool) -> int | str | None:
+            if flag:
+                return 1
+
+
+        d: dict[str, bool] = {'k': True}
+        flags: list[bool | None] = [None, False]
+        print(f(d.get('k')), f(d.get('z')), f(flags[1]), g(), h(False))
+        ys: list[int] | str = [1, 2]
+        ys = 'ab'
+        print('a' in ys)
+    "});
+}
