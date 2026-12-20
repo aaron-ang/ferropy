@@ -1,0 +1,264 @@
+use super::common::START_METHODS;
+use std::fs;
+
+use indoc::{formatdoc, indoc};
+
+use crate::support::{self, Program, per_release};
+
+use super::common::{assert_same, build, cpython, native, run, try_build, venv};
+
+per_release!(free_threaded:
+    imports_like_cpython,
+    keeps_the_working_directory_off_a_safe_path,
+    imports_an_entry_by_any_name,
+    includes_named_modules,
+    checks_standard_library_includes,
+    bundles_local_typing_extensions,
+);
+
+per_release!(["3.14" python_3_14]:
+    rejects_unknown_includes,
+);
+
+fn imports_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::fixture("fallback/layout", "layout.py");
+    let binary = build(&dir, &program, python);
+    let expected = cpython(python, &dir, program.entry(), &[]);
+    assert_same(python, &run(&mut native(&binary)), &expected);
+    // Under `PYTHONSAFEPATH`, `python layout.py` leaves the script's
+    // directory off `sys.path` and fails to import `utils`. The binary
+    // diverges on purpose: its bundled modules belong to the application, so
+    // they stay importable and it matches CPython run without the variable.
+    let safe = run(native(&binary).env("PYTHONSAFEPATH", "1"));
+    assert_same(python, &safe, &expected);
+}
+
+// Under `PYTHONSAFEPATH`, the binary puts only its bundled `program/`
+// directory first on `sys.path`, never the working directory, so a module
+// planted there stays hidden, and a worker under each start method still
+// imports a bundled module. `python probe.py` cannot import `helper` under the variable, so
+// there is no CPython run to compare with.
+fn keeps_the_working_directory_off_a_safe_path(python: &str) {
+    let dir = support::test_dir();
+    let probe: &[(&str, &str)] = &[
+        (
+            "probe.py",
+            indoc! {"
+                import importlib.util, multiprocessing, os, sys
+                from concurrent.futures import ProcessPoolExecutor
+
+                def bundled():
+                    import helper
+                    return helper.NAME, importlib.util.find_spec('planted') is None
+
+                if __name__ == '__main__':
+                    print(
+                        sys.path[0] == os.path.dirname(__file__),
+                        os.path.basename(os.path.dirname(sys.prefix)) == 'stdlib',
+                        importlib.util.find_spec('planted') is None,
+                    )
+                    context = multiprocessing.get_context(sys.argv[1])
+                    with ProcessPoolExecutor(1, mp_context=context) as pool:
+                        print(*pool.submit(bundled).result())
+            "},
+        ),
+        ("helper.py", "NAME = 'helper'\n"),
+    ];
+    let binary = build(&dir, probe, python);
+    fs::write(dir.join("planted.py"), "").unwrap();
+    for method in START_METHODS {
+        let output = run(native(&binary)
+            .arg(method)
+            .current_dir(&dir)
+            .env("PYTHONSAFEPATH", "1"));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+            "True True True\nhelper True\n",
+            "{python} {method}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+// No import statement can name `my-app`, but `importlib` still finds it.
+fn imports_an_entry_by_any_name(python: &str) {
+    let dir = support::test_dir();
+    let entry: &[(&str, &str)] = &[(
+        "my-app.py",
+        indoc! {"
+            import importlib
+            if __name__ == '__main__':
+                print(importlib.import_module('my-app').__name__)
+        "},
+    )];
+    let native = run(&mut native(&build(&dir, entry, python)));
+    assert_same(python, &native, &cpython(python, &dir, entry[0].0, &[]));
+}
+
+// Modules the program imports by computed names run only when `--include`
+// names them: an installed module and a module of the program's own, with
+// its package, which it never imports, and the module it imports.
+fn includes_named_modules(python: &str) {
+    let dir = support::test_dir();
+    venv(&dir, python);
+    let program: &[(&str, &str)] = &[
+        (
+            "dynamic.py",
+            indoc! {r#"
+                import importlib
+
+                def untyped(x):
+                    return x
+
+                for name in ["unused", "plugins." + "first"]:
+                    print(untyped(importlib.import_module(name).__name__))
+            "#},
+        ),
+        ("plugins/__init__.py", "print('plugins')\n"),
+        ("plugins/first.py", "import helper\n"),
+        ("helper.py", "print('helper')\n"),
+    ];
+    // Windows can still hold the first executable open when the second
+    // build starts. Give it its own name before running it.
+    let without = dir.join(support::exe("without_includes"));
+    fs::rename(build(&dir, program, python), &without).unwrap();
+    let without = run(&mut native(&without));
+    // The traceback holds paths in the cache, so check its last line.
+    let error = String::from_utf8_lossy(&without.stderr);
+    assert!(
+        error.contains("ModuleNotFoundError: No module named 'unused'"),
+        "{error}"
+    );
+    let args = ["--include", "unused", "--include", "plugins.first"];
+    let binary = try_build(&dir, program, python, &args).unwrap_or_else(|error| panic!("{error}"));
+    let native = run(&mut native(&binary));
+    // The fixture stays free of bytecode.
+    let expected = run(support::cpython(python)
+        .current_dir(&dir)
+        .env("PYTHONPATH", support::fixture("packages/site"))
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .arg(program[0].0));
+    assert_same(python, &native, &expected);
+}
+
+// Check the actual interpreter's standard library, including a source
+// module without a typeshed stub, an extension, a builtin, a submodule,
+// the alias for the platform's path module and the module only this
+// platform has. Imports that the program or an included installed module
+// guards may name modules of other platforms, as `subprocess` imports
+// `_winapi` only on Windows, while an include names a module the binary
+// must import, so one of another platform fails the build as its import
+// fails in CPython.
+fn checks_standard_library_includes(python: &str) {
+    let dir = support::test_dir();
+    let site = venv(&dir, python);
+    let guarded = indoc! {"
+        try:
+            import msvcrt
+        except ImportError:
+            msvcrt = None
+        try:
+            import _overlapped
+        except ImportError:
+            _overlapped = None
+
+        VALUE = (msvcrt is None, _overlapped is None)
+    "};
+    fs::write(site.join("guarded.py"), guarded).unwrap();
+    let (platform, other) = if cfg!(windows) {
+        ("nt", "posix")
+    } else {
+        ("posix", "nt")
+    };
+    let program = formatdoc! {"
+        import importlib
+
+        try:
+            import winreg
+        except ImportError:
+            winreg = None
+        try:
+            import _winapi
+        except ImportError:
+            _winapi = None
+        try:
+            import {other}
+        except ImportError:
+            {other} = None
+
+        print(importlib.import_module('guarded').VALUE)
+        print(winreg is None, _winapi is None, {other} is None)
+        for name in ['_strptime', '_elementtree', 'sys', 'json.decoder', 'os.path', '{platform}']:
+            print(importlib.import_module(name).__name__)
+    "};
+    let args = [
+        "--include",
+        "_strptime",
+        "--include",
+        "_elementtree",
+        "--include",
+        "sys",
+        "--include",
+        "json.decoder",
+        "--include",
+        "os.path",
+        "--include",
+        platform,
+        "--include",
+        "guarded",
+    ];
+    let app = [("app.py", program.as_str())];
+    let binary = try_build(&dir, app, python, &args).unwrap_or_else(|error| panic!("{error}"));
+    let expected = run(support::cpython(python)
+        .current_dir(&dir)
+        .env("PYTHONPATH", &site)
+        .arg("app.py"));
+    assert_same(python, &run(&mut native(&binary)), &expected);
+
+    let rejection = |name| try_build(&dir, app, python, &["--include", name]).unwrap_err();
+    insta::assert_snapshot!(rejection("json.nosuch"), @"error[unresolved-import]: `--include json.nosuch` without such a module in the program, its Python environment or the standard library is not supported");
+    #[cfg(not(windows))]
+    {
+        insta::assert_snapshot!(rejection("winreg"), @"error[unresolved-import]: `--include winreg` without such a module in the program, its Python environment or the standard library is not supported");
+        insta::assert_snapshot!(rejection("_winapi"), @"error[unresolved-import]: `--include _winapi` without such a module in the program, its Python environment or the standard library is not supported");
+    }
+    #[cfg(windows)]
+    insta::assert_snapshot!(rejection("posix"), @"error[unresolved-import]: `--include posix` without such a module in the program, its Python environment or the standard library is not supported");
+}
+
+fn bundles_local_typing_extensions(python: &str) {
+    let dir = support::test_dir();
+    for (entry, args) in [
+        ("app.py", &[][..]),
+        ("dynamic.py", &["--include", "typing_extensions"][..]),
+    ] {
+        let program = Program::fixture("local_typing_extensions", entry);
+        let binary =
+            try_build(&dir, program, python, args).unwrap_or_else(|error| panic!("{error}"));
+        let expected = cpython(python, &dir, entry, &[]);
+        assert_same(python, &run(&mut native(&binary)), &expected);
+    }
+}
+
+// An `--include` that names no module, even one the program imports where
+// it handles the failure, or a standard library package the archive leaves
+// out, fails the build. The report is checked for a fragment because its
+// fallback warning names the release.
+fn rejects_unknown_includes(python: &str) {
+    let dir = support::test_dir();
+    let program = indoc! {"
+        try:
+            import nosuch
+        except ImportError:
+            nosuch = None
+
+        def f(x):
+            return x
+    "};
+    let rejection =
+        |name| try_build(&dir, [("app.py", program)], python, &["--include", name]).unwrap_err();
+    insta::assert_snapshot!(rejection("nosuch"), @"error[unresolved-import]: `--include nosuch` without such a module in the program, its Python environment or the standard library is not supported");
+    insta::assert_snapshot!(rejection("nosuch.module"), @"error[unresolved-import]: `--include nosuch.module` without such a module in the program, its Python environment or the standard library is not supported");
+    insta::assert_snapshot!(rejection("tkinter"), @"error[unsupported-syntax]: `--include tkinter` in a program that runs in the embedded interpreter is not supported");
+}
