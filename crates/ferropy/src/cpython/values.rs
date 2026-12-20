@@ -141,40 +141,22 @@ impl Reshare {
         }
     }
 
-    // A statement that makes the mutable binding `operand` the object.
+    // A statement that makes the mutable binding `operand` the object. A
+    // variable that holds the operand is read and assigned by value rather
+    // than borrowed, so that the fast path can keep it in a register.
     fn statement(&self, operand: &TokenStream) -> TokenStream {
-        match &self.source {
-            // The variable is assigned rather than borrowed, so that the
-            // fast path can keep it in a register.
-            Source::Local(variable) => quote!(
-                match &#variable {
-                    Some(value) if !value.is_native() => #operand = value.clone(),
-                    _ => {
-                        let object = #operand.to_object(py);
-                        #variable = Some(object.clone().into());
-                        #operand = object.into();
-                    }
-                }
-            ),
-            Source::Slot {
-                list,
-                slot,
-                holder: None,
-            } => quote!(list::share_item(py, #list.as_mut(), &mut #operand, #slot);),
-            Source::Slot {
-                list,
-                slot,
-                holder: Some(holder),
-            } => quote!(
-                match &#holder {
-                    Some(value) if !value.is_native() => #operand = value.clone(),
-                    _ => {
-                        list::share_item(py, #list.as_mut(), &mut #operand, #slot);
-                        #holder = Some(#operand.clone());
-                    }
-                }
-            ),
-        }
+        let (holder, list, slot) = match &self.source {
+            Source::Local(variable) => (Some(variable), quote!(None), quote!(usize::MAX)),
+            Source::Slot { list, slot, holder } => {
+                (holder.as_ref(), quote!(#list.as_mut()), slot.clone())
+            }
+        };
+        let held = holder.map_or_else(|| quote!(None), |holder| quote!(#holder.clone()));
+        let store = holder.map(|holder| quote!(#holder = Some(#operand.clone());));
+        quote!(
+            #operand = list::share_held(py, #held, #operand, #list, #slot);
+            #store
+        )
     }
 }
 

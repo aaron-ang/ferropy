@@ -126,16 +126,14 @@ mod m0 {
                         match (left_operand).fast_add(&right_operand) {
                             Some(value) => value,
                             None => {
-                                match &l_index {
-                                    Some(value) if !value.is_native() => {
-                                        left_operand = value.clone();
-                                    }
-                                    _ => {
-                                        let object = left_operand.to_object(py);
-                                        l_index = Some(object.clone().into());
-                                        left_operand = object.into();
-                                    }
-                                }
+                                left_operand = list::share_held(
+                                    py,
+                                    l_index.clone(),
+                                    left_operand,
+                                    None,
+                                    usize::MAX,
+                                );
+                                l_index = Some(left_operand.clone());
                                 frame.at((left_operand).iadd(py, &right_operand), 9usize)?
                             }
                         }

@@ -190,26 +190,22 @@ mod m0 {
                                                                 match (left_operand).fast_add(&right_operand) {
                                                                     Some(value) => value,
                                                                     None => {
-                                                                        match &l_a {
-                                                                            Some(value) if !value.is_native() => {
-                                                                                left_operand = value.clone();
-                                                                            }
-                                                                            _ => {
-                                                                                let object = left_operand.to_object(py);
-                                                                                l_a = Some(object.clone().into());
-                                                                                left_operand = object.into();
-                                                                            }
-                                                                        }
-                                                                        match &l_b {
-                                                                            Some(value) if !value.is_native() => {
-                                                                                right_operand = value.clone();
-                                                                            }
-                                                                            _ => {
-                                                                                let object = right_operand.to_object(py);
-                                                                                l_b = Some(object.clone().into());
-                                                                                right_operand = object.into();
-                                                                            }
-                                                                        }
+                                                                        left_operand = list::share_held(
+                                                                            py,
+                                                                            l_a.clone(),
+                                                                            left_operand,
+                                                                            None,
+                                                                            usize::MAX,
+                                                                        );
+                                                                        l_a = Some(left_operand.clone());
+                                                                        right_operand = list::share_held(
+                                                                            py,
+                                                                            l_b.clone(),
+                                                                            right_operand,
+                                                                            None,
+                                                                            usize::MAX,
+                                                                        );
+                                                                        l_b = Some(right_operand.clone());
                                                                         frame.at((left_operand).add(py, &right_operand), 2usize)?
                                                                     }
                                                                 }
@@ -228,16 +224,14 @@ mod m0 {
                                                     match (left_operand).fast_add(&right_operand) {
                                                         Some(value) => value,
                                                         None => {
-                                                            match &l_c {
-                                                                Some(value) if !value.is_native() => {
-                                                                    right_operand = value.clone();
-                                                                }
-                                                                _ => {
-                                                                    let object = right_operand.to_object(py);
-                                                                    l_c = Some(object.clone().into());
-                                                                    right_operand = object.into();
-                                                                }
-                                                            }
+                                                            right_operand = list::share_held(
+                                                                py,
+                                                                l_c.clone(),
+                                                                right_operand,
+                                                                None,
+                                                                usize::MAX,
+                                                            );
+                                                            l_c = Some(right_operand.clone());
                                                             frame.at((left_operand).add(py, &right_operand), 5usize)?
                                                         }
                                                     }
@@ -256,16 +250,14 @@ mod m0 {
                                         match (left_operand).fast_add(&right_operand) {
                                             Some(value) => value,
                                             None => {
-                                                match &l_d {
-                                                    Some(value) if !value.is_native() => {
-                                                        right_operand = value.clone();
-                                                    }
-                                                    _ => {
-                                                        let object = right_operand.to_object(py);
-                                                        l_d = Some(object.clone().into());
-                                                        right_operand = object.into();
-                                                    }
-                                                }
+                                                right_operand = list::share_held(
+                                                    py,
+                                                    l_d.clone(),
+                                                    right_operand,
+                                                    None,
+                                                    usize::MAX,
+                                                );
+                                                l_d = Some(right_operand.clone());
                                                 frame.at((left_operand).add(py, &right_operand), 8usize)?
                                             }
                                         }
@@ -284,16 +276,14 @@ mod m0 {
                             match (left_operand).fast_add(&right_operand) {
                                 Some(value) => value,
                                 None => {
-                                    match &l_e {
-                                        Some(value) if !value.is_native() => {
-                                            right_operand = value.clone();
-                                        }
-                                        _ => {
-                                            let object = right_operand.to_object(py);
-                                            l_e = Some(object.clone().into());
-                                            right_operand = object.into();
-                                        }
-                                    }
+                                    right_operand = list::share_held(
+                                        py,
+                                        l_e.clone(),
+                                        right_operand,
+                                        None,
+                                        usize::MAX,
+                                    );
+                                    l_e = Some(right_operand.clone());
                                     frame.at((left_operand).add(py, &right_operand), 11usize)?
                                 }
                             }

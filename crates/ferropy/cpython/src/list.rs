@@ -134,6 +134,27 @@ pub fn share_item<'py, T: Item<'py>>(
     object
 }
 
+/// `operand` as an object that the variable that holds `held` shares from
+/// then on: the object that `held` already is, or else `operand` boxed as
+/// [`share_item`] boxes it.
+#[cold]
+#[inline(never)]
+pub fn share_held<'py, T: Item<'py>>(
+    py: Python<'py>,
+    held: Option<T>,
+    mut operand: T,
+    list: Option<&mut Numbers<'py, T>>,
+    slot: usize,
+) -> T {
+    if let Some(held) = held
+        && !held.is_native()
+    {
+        return held;
+    }
+    share_item(py, list, &mut operand, slot);
+    operand
+}
+
 /// An item of a [`Numbers`] list: a number held natively, or any object.
 pub trait Item<'py>: Clone + From<Bound<'py, PyAny>> {
     /// Whether the item is native, with no object of its own yet.

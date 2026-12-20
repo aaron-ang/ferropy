@@ -151,26 +151,22 @@ mod m0 {
                         match (left_operand).fast_add(&right_operand) {
                             Some(value) => value,
                             None => {
-                                match &l_total {
-                                    Some(value) if !value.is_native() => {
-                                        left_operand = value.clone();
-                                    }
-                                    _ => {
-                                        let object = left_operand.to_object(py);
-                                        l_total = Some(object.clone().into());
-                                        left_operand = object.into();
-                                    }
-                                }
-                                match &l_i {
-                                    Some(value) if !value.is_native() => {
-                                        right_operand = value.clone();
-                                    }
-                                    _ => {
-                                        let object = right_operand.to_object(py);
-                                        l_i = Some(object.clone().into());
-                                        right_operand = object.into();
-                                    }
-                                }
+                                left_operand = list::share_held(
+                                    py,
+                                    l_total.clone(),
+                                    left_operand,
+                                    None,
+                                    usize::MAX,
+                                );
+                                l_total = Some(left_operand.clone());
+                                right_operand = list::share_held(
+                                    py,
+                                    l_i.clone(),
+                                    right_operand,
+                                    None,
+                                    usize::MAX,
+                                );
+                                l_i = Some(right_operand.clone());
                                 frame.at((left_operand).iadd(py, &right_operand), 9usize)?
                             }
                         }
@@ -241,26 +237,22 @@ mod m0 {
                         match (left_operand).fast_eq(&right_operand) {
                             Some(value) => value,
                             None => {
-                                match &l_i {
-                                    Some(value) if !value.is_native() => {
-                                        left_operand = value.clone();
-                                    }
-                                    _ => {
-                                        let object = left_operand.to_object(py);
-                                        l_i = Some(object.clone().into());
-                                        left_operand = object.into();
-                                    }
-                                }
-                                match &l_step {
-                                    Some(value) if !value.is_native() => {
-                                        right_operand = value.clone();
-                                    }
-                                    _ => {
-                                        let object = right_operand.to_object(py);
-                                        l_step = Some(object.clone().into());
-                                        right_operand = object.into();
-                                    }
-                                }
+                                left_operand = list::share_held(
+                                    py,
+                                    l_i.clone(),
+                                    left_operand,
+                                    None,
+                                    usize::MAX,
+                                );
+                                l_i = Some(left_operand.clone());
+                                right_operand = list::share_held(
+                                    py,
+                                    l_step.clone(),
+                                    right_operand,
+                                    None,
+                                    usize::MAX,
+                                );
+                                l_step = Some(right_operand.clone());
                                 frame.at((left_operand).eq(py, &right_operand), 19usize)?
                             }
                         }
@@ -290,26 +282,22 @@ mod m0 {
                         match (left_operand).fast_sub(&right_operand) {
                             Some(value) => value,
                             None => {
-                                match &l_total {
-                                    Some(value) if !value.is_native() => {
-                                        left_operand = value.clone();
-                                    }
-                                    _ => {
-                                        let object = left_operand.to_object(py);
-                                        l_total = Some(object.clone().into());
-                                        left_operand = object.into();
-                                    }
-                                }
-                                match &l_i {
-                                    Some(value) if !value.is_native() => {
-                                        right_operand = value.clone();
-                                    }
-                                    _ => {
-                                        let object = right_operand.to_object(py);
-                                        l_i = Some(object.clone().into());
-                                        right_operand = object.into();
-                                    }
-                                }
+                                left_operand = list::share_held(
+                                    py,
+                                    l_total.clone(),
+                                    left_operand,
+                                    None,
+                                    usize::MAX,
+                                );
+                                l_total = Some(left_operand.clone());
+                                right_operand = list::share_held(
+                                    py,
+                                    l_i.clone(),
+                                    right_operand,
+                                    None,
+                                    usize::MAX,
+                                );
+                                l_i = Some(right_operand.clone());
                                 frame.at((left_operand).isub(py, &right_operand), 23usize)?
                             }
                         }
@@ -402,16 +390,14 @@ mod m0 {
                         match (left_operand).fast_lt(&right_operand) {
                             Some(value) => value,
                             None => {
-                                match &l_i {
-                                    Some(value) if !value.is_native() => {
-                                        left_operand = value.clone();
-                                    }
-                                    _ => {
-                                        let object = left_operand.to_object(py);
-                                        l_i = Some(object.clone().into());
-                                        left_operand = object.into();
-                                    }
-                                }
+                                left_operand = list::share_held(
+                                    py,
+                                    l_i.clone(),
+                                    left_operand,
+                                    None,
+                                    usize::MAX,
+                                );
+                                l_i = Some(left_operand.clone());
                                 frame.at((left_operand).lt(py, &right_operand), 36usize)?
                             }
                         }
@@ -596,16 +582,14 @@ mod m0 {
                         match (left_operand).fast_add(&right_operand) {
                             Some(value) => value,
                             None => {
-                                match &l_total {
-                                    Some(value) if !value.is_native() => {
-                                        left_operand = value.clone();
-                                    }
-                                    _ => {
-                                        let object = left_operand.to_object(py);
-                                        l_total = Some(object.clone().into());
-                                        left_operand = object.into();
-                                    }
-                                }
+                                left_operand = list::share_held(
+                                    py,
+                                    l_total.clone(),
+                                    left_operand,
+                                    None,
+                                    usize::MAX,
+                                );
+                                l_total = Some(left_operand.clone());
                                 frame.at((left_operand).iadd(py, &right_operand), 9usize)?
                             }
                         }

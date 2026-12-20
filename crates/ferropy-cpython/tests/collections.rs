@@ -245,6 +245,24 @@ fn native_lists_share_a_copy_with_its_slot() {
 }
 
 #[test]
+fn native_lists_share_a_copy_that_a_variable_holds() {
+    support::python(|py| {
+        let mut xs = list::Numbers::new(vec![Int::from(1000), Int::from(2000)]);
+        let (copy, slot) = xs.get_slot(py, &Int::from(1)).unwrap();
+        let shared = list::share_held(py, Some(copy.clone()), copy, Some(&mut xs), slot);
+        assert!(
+            shared
+                .clone()
+                .into_object(py)
+                .is(xs.get_shared(py, &Int::from(1)).unwrap())
+        );
+        // A variable that already holds an object keeps it.
+        let held = list::share_held::<Int>(py, Some(shared.clone()), Int::from(2000), None, 0);
+        assert!(held.into_object(py).is(shared.into_object(py)));
+    });
+}
+
+#[test]
 fn native_lists_copy_a_constant_tuples_items() {
     support::python(|py| {
         let globals = objects(py);
