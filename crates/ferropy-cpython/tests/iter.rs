@@ -6,10 +6,14 @@ use std::ffi::CString;
 
 use pyo3::{
     Bound, PyAny, Python,
-    types::{PyAnyMethods as _, PyTuple},
+    exceptions::PyTypeError,
+    types::{PyAnyMethods as _, PyList, PyListMethods as _, PyTuple},
 };
 
-use ferropy_cpython::{Int, iter::Range};
+use ferropy_cpython::{
+    Int,
+    iter::{Items, Range},
+};
 
 fn eval<'py>(py: Python<'py>, source: &str) -> Bound<'py, PyAny> {
     let source = CString::new(source).unwrap();
@@ -102,5 +106,45 @@ fn iterates_range_objects() {
             .map(|item| item.unwrap().into_object(py).to_string())
             .collect();
         assert_eq!(items, ["1180591620717411303424", "1180591620717411303425"]);
+    });
+}
+
+#[test]
+fn reads_lists_as_they_change() {
+    support::python(|py| {
+        let list = PyList::new(py, [0, 3]).unwrap();
+        let mut seen = Vec::new();
+        for item in Items::new(list.clone().into_any()).unwrap() {
+            let item: i64 = item.unwrap().extract().unwrap();
+            seen.push(item);
+            if item < 5 {
+                list.append(item + 1).unwrap();
+            }
+        }
+        assert_eq!(seen, [0, 3, 1, 4, 2, 5, 3, 4, 5]);
+        let list = PyList::new(py, [1, 2, 3, 4]).unwrap();
+        let mut seen = Vec::new();
+        for item in Items::new(list.clone().into_any()).unwrap() {
+            seen.push(item.unwrap().extract::<i64>().unwrap());
+            list.del_item(list.len() - 1).unwrap();
+        }
+        assert_eq!(seen, [1, 2]);
+    });
+}
+
+#[test]
+fn iterates_other_iterables() {
+    support::python(|py| {
+        let source = c"type('Doubled', (list,), {'__iter__': lambda self: iter([2, 4])})([1, 2])";
+        let doubled = py.eval(source, None, None).unwrap();
+        let items: Vec<i64> = Items::new(doubled)
+            .unwrap()
+            .map(|item| item.unwrap().extract().unwrap())
+            .collect();
+        assert_eq!(items, [2, 4]);
+        let Err(error) = Items::new(eval(py, "1")) else {
+            panic!("an `int` is not iterable");
+        };
+        assert!(error.is_instance_of::<PyTypeError>(py));
     });
 }

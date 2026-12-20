@@ -118,7 +118,7 @@ mod m0 {
         'exit2: {
             let mut iterator = frame
                 .at(
-                    ({
+                    iter::Items::new({
                         let f = frame
                             .at(G_range.load(&frame.globals, &frame.builtins), 1usize)?;
                         let x4 = (frame
@@ -132,8 +132,7 @@ mod m0 {
                                 f.call1(frame.at(PyTuple::new(py, [x4]), 3usize)?),
                                 3usize,
                             )?
-                    })
-                        .try_iter(),
+                    }),
                     4usize,
                 )?;
             'repeat3: loop {

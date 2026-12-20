@@ -77,3 +77,27 @@ fn emits_shadowed_range_loops() {
     the top level of `__main__`: proven, a module's top level
     ");
 }
+
+#[test]
+fn emits_list_loops() {
+    let source = indoc! {r"
+        def lists(items: list[int], table: dict[str, int]) -> int:
+            total = 0
+            for item in items:
+                total += item
+            for key in table:
+                total += len(key)
+            return total
+
+
+        def untyped(x):
+            return x
+    "};
+    let mixed = mixed(source, PythonVersion::PY314).unwrap();
+    insta::assert_snapshot!(mixed.code);
+    insta::assert_snapshot!(modes(&mixed), @"
+    __main__.lists: native
+    __main__.untyped: unproven, ty cannot prove its types
+    the top level of `__main__`: proven, a module's top level
+    ");
+}

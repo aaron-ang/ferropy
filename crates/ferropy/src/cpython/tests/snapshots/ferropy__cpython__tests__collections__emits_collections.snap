@@ -79,14 +79,15 @@ mod m0 {
         'exit3: {
             let mut iterator = frame
                 .at(
-                    (frame
-                        .at(
-                            l_items
-                                .clone()
-                                .ok_or_else(|| errors::unbound_local(py, "items")),
-                            2usize,
-                        )?)
-                        .try_iter(),
+                    iter::Items::new(
+                        frame
+                            .at(
+                                l_items
+                                    .clone()
+                                    .ok_or_else(|| errors::unbound_local(py, "items")),
+                                2usize,
+                            )?,
+                    ),
                     3usize,
                 )?;
             'repeat4: loop {

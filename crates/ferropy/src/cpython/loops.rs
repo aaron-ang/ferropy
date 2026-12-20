@@ -3,11 +3,12 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use ruff_python_ast::{Expr, StmtFor, StmtWhile};
 use ruff_text_size::Ranged as _;
+use ty_python_semantic::{HasType as _, types::KnownClass};
 
 use super::function::Emitter;
 use super::sites::{self, Candidate, Check};
 use super::values::{Repr, Shape, Value};
-use crate::analysis;
+use crate::{analysis, rust_type};
 
 impl Emitter<'_, '_> {
     pub(super) fn while_stmt(&mut self, stmt: &StmtWhile) -> Result<TokenStream> {
@@ -89,6 +90,7 @@ impl Emitter<'_, '_> {
                 });
                 (start, Repr::Int)
             }
+            Iterable::List(iterable) => (start.on(&quote!(iter::Items::new(#iterable))), Repr::Obj),
             Iterable::Object(iterable) => (start.on(&quote!((#iterable).try_iter())), Repr::Obj),
         };
         let item = self.fresh("item");
@@ -142,7 +144,28 @@ impl Emitter<'_, '_> {
                 call,
             });
         }
-        Ok(Iterable::Object(self.expr(iterable)?.into_object()))
+        let list = self.is_list(iterable);
+        let object = self.expr(iterable)?.into_object();
+        Ok(if list {
+            Iterable::List(object)
+        } else {
+            Iterable::Object(object)
+        })
+    }
+
+    /// Whether ty proves that `expr` is a `list`, which includes instances
+    /// of its subclasses.
+    fn is_list(&self, expr: &Expr) -> bool {
+        let db = self.model.db();
+        let environment = self.model.program_environment();
+        expr.inferred_type(self.model).is_some_and(|ty| {
+            !rust_type::contains_dynamic(db, ty)
+                && ty.is_assignable_to(
+                    db,
+                    &environment,
+                    KnownClass::List.to_instance(db, &environment),
+                )
+        })
     }
 }
 
@@ -155,6 +178,8 @@ enum Iterable {
         bounds: Vec<TokenStream>,
         call: Check,
     },
+    /// An iterable that ty proves is a `list`, as an object.
+    List(TokenStream),
     /// Any other iterable, as an object.
     Object(TokenStream),
 }
