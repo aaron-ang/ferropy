@@ -48,6 +48,7 @@ This prints `144`. Use `ferropy build square.py` to keep the executable, or
 - [How the compiler works](docs/architecture.md)
 - [Why Ferropy embeds CPython](docs/fallback.md)
 - [Known differences from CPython](docs/differences.md)
+- [Comparison with Imre, Serc and other Python compilers](docs/comparison.md)
 
 ## Contributing
 
