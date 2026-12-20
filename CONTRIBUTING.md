@@ -140,3 +140,5 @@ By contributing, you agree that your contributions are licensed under the
 
 The [mutable-value ownership contract](docs/ownership.md) governs container
 storage, aliasing and borrow optimizations in generated Rust.
+The [alias analysis experiment](docs/alias-analysis.md) compares direct analysis
+with typed operations before any ownership optimization enters production.

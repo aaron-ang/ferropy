@@ -1,6 +1,8 @@
 //! File loading, builtin resolution and reachability shared by analysis and emission.
 
 pub(crate) mod flow;
+#[cfg(test)]
+mod ownership;
 
 use anyhow::{Context, Result, anyhow};
 use ruff_db::files::{self, File};

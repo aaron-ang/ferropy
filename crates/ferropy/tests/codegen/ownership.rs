@@ -32,3 +32,8 @@ fn failing_mutation_arguments() {
         "KeyError: 'missing'",
     );
 }
+
+#[test]
+fn straight_line_rebinding() {
+    assert_translation!(include_str!("../fixtures/ownership_rebinding.py"));
+}

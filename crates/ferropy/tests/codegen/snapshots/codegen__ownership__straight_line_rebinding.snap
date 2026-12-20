@@ -1,0 +1,43 @@
+---
+source: crates/ferropy/tests/codegen/ownership.rs
+expression: translation
+---
+```python
+xs = [1, 2]
+ys = xs
+ys.append(3)
+print(xs)
+xs = [7]
+ys.append(4)
+print(xs, ys)
+```
+
+```output
+[1, 2, 3]
+[7] [1, 2, 3, 4]
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyInt, PyList, Value};
+const PYTHON: rt::Python = rt::Python::V3_12;
+fn run() -> rt::Result<()> {
+    let mut v0: PyList;
+    let v1: PyList;
+    v0 = PyList::new(
+        vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))],
+    );
+    v1 = v0.clone();
+    v1.append(Value::from(PyInt::from(3i64)));
+    rt::println!("{}", v0.to_str(PYTHON)?);
+    v0 = PyList::new(vec![Value::from(PyInt::from(7i64))]);
+    v1.append(Value::from(PyInt::from(4i64)));
+    rt::println!("{} {}", v0.to_str(PYTHON)?, v1.to_str(PYTHON)?);
+    Ok(())
+}
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```
