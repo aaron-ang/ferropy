@@ -119,15 +119,9 @@ mod m0 {
                                 .ok_or_else(|| errors::unbound_local(py, "items")),
                             9usize,
                         )?;
-                    frame
-                        .at(
-                            o
-                                .get_item(
-                                    (frame.at((Int::from(1i64)).neg(py), 10usize)?)
-                                        .into_object(py),
-                                ),
-                            11usize,
-                        )?
+                    let k = (frame.at((Int::from(1i64)).neg(py), 10usize)?)
+                        .into_object(py);
+                    frame.at(o.get_item(&k), 11usize)?
                 };
                 let b4 = {
                     let o = frame
@@ -137,20 +131,14 @@ mod m0 {
                                 .ok_or_else(|| errors::unbound_local(py, "items")),
                             12usize,
                         )?;
-                    frame
+                    let k = frame
                         .at(
-                            o
-                                .get_item(
-                                    frame
-                                        .at(
-                                            l_flag
-                                                .clone()
-                                                .ok_or_else(|| errors::unbound_local(py, "flag")),
-                                            13usize,
-                                        )?,
-                                ),
-                            14usize,
-                        )?
+                            l_flag
+                                .clone()
+                                .ok_or_else(|| errors::unbound_local(py, "flag")),
+                            13usize,
+                        )?;
+                    frame.at(o.get_item(&k), 14usize)?
                 };
                 frame.at((Int::from(a3)).add(py, &Int::from(b4)), 15usize)?
             };
@@ -180,25 +168,20 @@ mod m0 {
                             .ok_or_else(|| errors::unbound_local(py, "items")),
                         19usize,
                     )?;
-                frame
+                let k = frame
                     .at(
-                        o
-                            .get_item(
-                                frame
-                                    .at(
-                                        object::slice(
-                                            py,
-                                            Some(&(Int::from(1i64)).into_object(py)),
-                                            Some(&(Int::from(2i64)).into_object(py)),
-                                            None,
-                                        ),
-                                        20usize,
-                                    )?,
-                            ),
-                        21usize,
-                    )?
+                        object::slice(
+                            py,
+                            Some(&(Int::from(1i64)).into_object(py)),
+                            Some(&(Int::from(2i64)).into_object(py)),
+                            None,
+                        ),
+                        20usize,
+                    )?;
+                frame.at(o.get_item(&k), 21usize)?
             };
-            frame.at(o.get_item((Int::from(0i64)).into_object(py)), 22usize)?
+            let k = (Int::from(0i64)).into_object(py);
+            frame.at(o.get_item(&k), 22usize)?
         });
         #[allow(unreachable_code)] Ok(py.None().into_bound(py))
     }
@@ -281,7 +264,7 @@ mod m0 {
                     l_key.clone().ok_or_else(|| errors::unbound_local(py, "key")),
                     9usize,
                 )?;
-            let current = frame.at(o.get_item(&k), 10usize)?;
+            let current = frame.at(dict::get_item(&o, &k), 10usize)?;
             let b6 = Int::from(1i64);
             let result = (frame.at((Int::from(current)).iadd(py, &b6), 11usize)?)
                 .into_object(py);

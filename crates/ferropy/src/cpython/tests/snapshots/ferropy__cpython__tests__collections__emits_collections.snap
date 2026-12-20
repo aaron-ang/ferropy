@@ -246,7 +246,8 @@ mod m0 {
                                     .ok_or_else(|| errors::unbound_local(py, "items")),
                                 28usize,
                             )?;
-                        frame.at(o.get_item((Int::from(0i64)).into_object(py)), 29usize)?
+                        let k = (Int::from(0i64)).into_object(py);
+                        frame.at(o.get_item(&k), 29usize)?
                     },
                     {
                         let o = frame
@@ -256,15 +257,9 @@ mod m0 {
                                     .ok_or_else(|| errors::unbound_local(py, "items")),
                                 30usize,
                             )?;
-                        frame
-                            .at(
-                                o
-                                    .get_item(
-                                        (frame.at((Int::from(1i64)).neg(py), 31usize)?)
-                                            .into_object(py),
-                                    ),
-                                32usize,
-                            )?
+                        let k = (frame.at((Int::from(1i64)).neg(py), 31usize)?)
+                            .into_object(py);
+                        frame.at(o.get_item(&k), 32usize)?
                     },
                     {
                         let o = frame
@@ -274,23 +269,17 @@ mod m0 {
                                     .ok_or_else(|| errors::unbound_local(py, "items")),
                                 33usize,
                             )?;
-                        frame
+                        let k = frame
                             .at(
-                                o
-                                    .get_item(
-                                        frame
-                                            .at(
-                                                object::slice(
-                                                    py,
-                                                    Some(&(Int::from(1i64)).into_object(py)),
-                                                    Some(&(Int::from(3i64)).into_object(py)),
-                                                    None,
-                                                ),
-                                                34usize,
-                                            )?,
-                                    ),
-                                35usize,
-                            )?
+                                object::slice(
+                                    py,
+                                    Some(&(Int::from(1i64)).into_object(py)),
+                                    Some(&(Int::from(3i64)).into_object(py)),
+                                    None,
+                                ),
+                                34usize,
+                            )?;
+                        frame.at(o.get_item(&k), 35usize)?
                     },
                 ];
                 frame.at(PyTuple::new(py, items), 36usize)?.into_any()

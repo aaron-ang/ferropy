@@ -16,6 +16,14 @@ pub(super) struct Item {
 }
 
 impl Item {
+    /// `o[k]`, as a `PyResult`, for the evaluated container `o` and key `k`.
+    pub(super) fn load(self) -> TokenStream {
+        match self.container {
+            Some(Shape::Dict) => quote!(dict::get_item(&o, &k)),
+            _ => quote!(o.get_item(&k)),
+        }
+    }
+
     /// `o[k] = value`, as a `PyResult`, for the evaluated container `o` and
     /// key `k`.
     pub(super) fn store(self, value: &TokenStream) -> TokenStream {
@@ -32,6 +40,18 @@ impl Emitter<'_, '_> {
         Item {
             container: self.shape(&*subscript.value).ok(),
         }
+    }
+
+    pub(super) fn subscript(&mut self, subscript: &ExprSubscript) -> Result<Value> {
+        let item = self.item(subscript);
+        let object = self.expr(&subscript.value)?.into_object();
+        let key = self.expr(&subscript.slice)?.into_object();
+        let get = self
+            .site(subscript.range, sites::SUBSCRIPT)
+            .on(&item.load());
+        Ok(Value::object(
+            quote!({ let o = #object; let k = #key; #get }),
+        ))
     }
 
     /// `xs.append(item)` on a `list`, or `d.get(key)` or `d.get(key,

@@ -134,14 +134,7 @@ impl Emitter<'_, '_> {
                 let site = self.attribute_site(attribute.range, attribute, sites::LOAD_ATTR);
                 Value::object(site.on(&quote!((#object).getattr(intern!(py, #name)))))
             }
-            Expr::Subscript(subscript) => {
-                let object = self.expr(&subscript.value)?.into_object();
-                let key = self.expr(&subscript.slice)?.into_object();
-                let get = self
-                    .site(subscript.range, sites::SUBSCRIPT)
-                    .on(&quote!(o.get_item(#key)));
-                Value::object(quote!({ let o = #object; #get }))
-            }
+            Expr::Subscript(subscript) => self.subscript(subscript)?,
             Expr::Slice(slice) => {
                 let lower = self.slice_part(slice.lower.as_deref())?;
                 let upper = self.slice_part(slice.upper.as_deref())?;
