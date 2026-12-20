@@ -191,13 +191,14 @@ fn runs_with_unpaired_surrogate_paths(python: &str) {
 // Run a program with the cache in `cache` and then as the binary renamed to
 // `binary`, both in the test directory, as CPython runs it. A spawn worker
 // starts from the binary and, with `FERROPY_CACHE_DIR` gone, shares the
-// parent's `sys.prefix` only if it inherits the cache path. The pool closes
-// and joins before its block ends, as in `processes.py`.
+// parent's `sys.prefix` only if it inherits the cache path. It uses an
+// executor rather than a pool, as `processes.py` explains.
 #[cfg(any(target_os = "linux", windows))]
 fn runs_from_paths(python: &str, cache: &OsStr, binary: &OsStr) {
     let dir = support::test_dir();
     let source = indoc! {"
         import multiprocessing, os, sys
+        from concurrent.futures import ProcessPoolExecutor
         import helper
 
         def probe(prefix):
@@ -208,10 +209,9 @@ fn runs_from_paths(python: &str, cache: &OsStr, binary: &OsStr) {
             for path in (sys.argv[0], sys.executable, sys._base_executable, __file__):
                 print(os.path.isfile(path))
             os.environ.pop('FERROPY_CACHE_DIR', None)
-            with multiprocessing.get_context('spawn').Pool(1) as pool:
-                print(pool.apply(probe, (sys.prefix,)))
-                pool.close()
-                pool.join()
+            context = multiprocessing.get_context('spawn')
+            with ProcessPoolExecutor(1, mp_context=context) as executor:
+                print(executor.submit(probe, sys.prefix).result())
             if sys.flags.safe_path:
                 print(sys.path[0] == os.path.dirname(__file__), helper.NAME)
     "};
