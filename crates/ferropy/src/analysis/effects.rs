@@ -67,13 +67,29 @@ fn definition<'db>(model: &SemanticModel<'db>, expr: &Expr) -> Option<Definition
         .definition()
 }
 
-fn identity(model: &SemanticModel<'_>, expr: &Expr) -> Option<(String, String)> {
+fn identity(model: &SemanticModel<'_>, expr: &Expr) -> Option<(&'static str, String)> {
+    const MODULES: [&str; 9] = [
+        "_thread",
+        "threading",
+        "concurrent.futures._base",
+        "concurrent.futures.thread",
+        "concurrent.futures.process",
+        "asyncio.threads",
+        "asyncio.base_events",
+        "asyncio.events",
+        "asyncio.tasks",
+    ];
+    let db = model.db();
     let def = definition(model, expr)?;
-    let path = def.file(model.db()).path(model.db());
-    Some((
-        path.as_vendored_path()?.as_str().to_owned(),
-        def.name(model.db())?.clone(),
-    ))
+    let file = def.file(db);
+    file.path(db).as_vendored_path()?;
+    let module = MODULES.into_iter().find(|module| {
+        model
+            .resolve_module(Some(module), 0)
+            .and_then(|resolved| resolved.file(db))
+            == Some(file)
+    })?;
+    Some((module, def.name(db)?.clone()))
 }
 
 struct Collector<'a, 'db> {
@@ -124,29 +140,29 @@ impl Collector<'_, '_> {
             }
             return;
         }
-        let Some((path, name)) = identity(model, &call.func) else {
+        let Some((module, name)) = identity(model, &call.func) else {
             self.record(call.range(), &[Effect::Unknown]);
             return;
         };
-        match (path.as_str(), name.as_str()) {
-            ("stdlib/_thread.pyi", "start_new_thread" | "start_joinable_thread")
-            | ("stdlib/asyncio/threads.pyi", "to_thread") => {
+        match (module, name.as_str()) {
+            ("_thread", "start_new_thread" | "start_joinable_thread")
+            | ("asyncio.threads", "to_thread") => {
                 self.record(call.range(), &[Effect::Thread]);
                 self.callback(call.arguments.args.first(), call.range());
             }
-            ("stdlib/concurrent/futures/_base.pyi", "submit" | "map") => {
+            ("concurrent.futures._base", "submit" | "map") => {
                 let receiver = match call.func.as_ref() {
                     Expr::Attribute(attr) => identity(model, &attr.value),
                     _ => None,
                 };
                 match receiver
                     .as_ref()
-                    .map(|(path, name)| (path.as_str(), name.as_str()))
+                    .map(|(module, name)| (*module, name.as_str()))
                 {
-                    Some(("stdlib/concurrent/futures/thread.pyi", "ThreadPoolExecutor")) => {
+                    Some(("concurrent.futures.thread", "ThreadPoolExecutor")) => {
                         self.record(call.range(), &[Effect::Thread]);
                     }
-                    Some(("stdlib/concurrent/futures/process.pyi", "ProcessPoolExecutor")) => {
+                    Some(("concurrent.futures.process", "ProcessPoolExecutor")) => {
                         self.record(call.range(), &[Effect::Thread, Effect::Process]);
                     }
                     _ => self.record(
@@ -156,14 +172,14 @@ impl Collector<'_, '_> {
                 }
                 self.callback(call.arguments.args.first(), call.range());
             }
-            ("stdlib/threading.pyi", "start")
+            ("threading", "start")
             | (
-                "stdlib/asyncio/base_events.pyi" | "stdlib/asyncio/events.pyi",
+                "asyncio.base_events" | "asyncio.events",
                 "getaddrinfo" | "getnameinfo" | "run_in_executor",
             ) => {
                 self.record(call.range(), &[Effect::Thread, Effect::Unknown]);
             }
-            ("stdlib/asyncio/tasks.pyi", "sleep") => {}
+            ("asyncio.tasks", "sleep") => {}
             _ => self.record(call.range(), &[Effect::Unknown]),
         }
     }

@@ -12,8 +12,12 @@ use crate::{
 };
 
 fn effects(source: &str) -> BTreeSet<Effect> {
+    effects_from_files(&[("input.py", source)])
+}
+
+fn effects_from_files(files: &[(&str, &str)]) -> BTreeSet<Effect> {
     let dir = tempfile::tempdir().unwrap();
-    testing::write(dir.path(), &[("input.py", source)]);
+    testing::write(dir.path(), files);
     let path = dunce::canonicalize(dir.path().join("input.py")).unwrap();
     let path = SystemPath::from_std_path(&path).unwrap();
     let (db, file) = analysis::open(path, Some(PythonVersion::PY314), Purpose::Emit).unwrap();
@@ -195,4 +199,13 @@ fn dynamic_keys_and_variadic_annotations_remain_unknown() {
     ] {
         assert!(effects(source).contains(&Effect::Unknown), "{source}");
     }
+}
+
+#[test]
+fn user_stubs_cannot_acquire_standard_library_summaries() {
+    let actual = effects_from_files(&[
+        ("input.py", "from threading import start\nstart()\n"),
+        ("threading.pyi", "def start() -> None: ...\n"),
+    ]);
+    assert_eq!(actual, BTreeSet::from([Effect::Unknown]));
 }
