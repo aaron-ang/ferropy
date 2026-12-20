@@ -111,6 +111,10 @@ pub(super) enum Shape {
     Int,
     /// `float`, which also admits `int`.
     Float,
+    /// `list`, which also admits its subclasses.
+    List,
+    /// `dict`, which also admits its subclasses.
+    Dict,
     Object,
 }
 
@@ -126,7 +130,7 @@ impl Shape {
         match self {
             Self::Int => Repr::Int,
             Self::Float => Repr::Float,
-            Self::Bool | Self::Object => Repr::Obj,
+            Self::Bool | Self::List | Self::Dict | Self::Object => Repr::Obj,
         }
     }
 }
@@ -159,6 +163,10 @@ pub(super) fn shape<'db>(
             )
         {
             Shape::Float
+        } else if ty.is_assignable_to(db, environment, instance(KnownClass::List)) {
+            Shape::List
+        } else if ty.is_assignable_to(db, environment, instance(KnownClass::Dict)) {
+            Shape::Dict
         } else {
             Shape::Object
         },

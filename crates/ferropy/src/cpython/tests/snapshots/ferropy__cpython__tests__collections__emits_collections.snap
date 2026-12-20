@@ -4,7 +4,7 @@ expression: mixed.code
 ---
 use ferropy_cpython::{
     Float, Flow, Global, Int, Site, classes, entry::{self, Frame},
-    errors, eval, iter, object, supers,
+    errors, eval, list, object, supers,
 };
 use pyo3::{
     Bound, PyAny, PyResult, Python, ffi, intern,
@@ -79,15 +79,14 @@ mod m0 {
         'exit3: {
             let mut iterator = frame
                 .at(
-                    iter::Items::new(
-                        frame
-                            .at(
-                                l_items
-                                    .clone()
-                                    .ok_or_else(|| errors::unbound_local(py, "items")),
-                                2usize,
-                            )?,
-                    ),
+                    (frame
+                        .at(
+                            l_items
+                                .clone()
+                                .ok_or_else(|| errors::unbound_local(py, "items")),
+                            2usize,
+                        )?)
+                        .try_iter(),
                     3usize,
                 )?;
             'repeat4: loop {
@@ -130,16 +129,17 @@ mod m0 {
                     }
                 }
                 let _ = {
-                    let f = frame
+                    let m = frame
                         .at(
-                            (frame
-                                .at(
-                                    l_parts
-                                        .clone()
-                                        .ok_or_else(|| errors::unbound_local(py, "parts")),
-                                    11usize,
-                                )?)
-                                .getattr(intern!(py, "append")),
+                            list::Append::load(
+                                frame
+                                    .at(
+                                        l_parts
+                                            .clone()
+                                            .ok_or_else(|| errors::unbound_local(py, "parts")),
+                                        11usize,
+                                    )?,
+                            ),
                             12usize,
                         )?;
                     let x10 = frame
@@ -195,11 +195,7 @@ mod m0 {
                             ),
                             20usize,
                         )?;
-                    frame
-                        .at(
-                            f.call1(frame.at(PyTuple::new(py, [x10]), 21usize)?),
-                            21usize,
-                        )?
+                    frame.at(m.call(x10), 21usize)?
                 };
                 {
                     let v12 = {

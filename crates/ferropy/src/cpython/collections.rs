@@ -1,14 +1,46 @@
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprDict};
+use ruff_python_ast::{Expr, ExprCall, ExprDict};
 use ruff_text_size::{Ranged as _, TextRange};
 
 use super::function::Emitter;
 use super::sites;
-use super::values::Value;
+use super::values::{Shape, Value};
 
 impl Emitter<'_, '_> {
+    /// `xs.append(item)` on a `list`, which loads the method as a runtime
+    /// function that calls an exact `list`'s own, or `None` for another
+    /// call.
+    pub(super) fn collection_method(&mut self, call: &ExprCall) -> Result<Option<Value>> {
+        let Expr::Attribute(attribute) = &*call.func else {
+            return Ok(None);
+        };
+        let args = &call.arguments.args;
+        if !call.arguments.keywords.is_empty() || args.iter().any(Expr::is_starred_expr) {
+            return Ok(None);
+        }
+        let shape = self.shape(&*attribute.value).ok();
+        let method = match (shape, attribute.attr.as_str(), args.len()) {
+            (Some(Shape::List), "append", 1) => quote!(list::Append),
+            _ => return Ok(None),
+        };
+        let object = self.expr(&attribute.value)?.into_object();
+        let load = self.attribute_site(attribute.range, attribute, sites::LOAD_ATTR);
+        let load = load.on(&quote!(#method::load(#object)));
+        let values = args
+            .iter()
+            .map(|arg| Ok(self.expr(arg)?.into_object()))
+            .collect::<Result<Vec<_>>>()?;
+        let names: Vec<_> = (0..values.len()).map(|_| self.fresh("x")).collect();
+        let site = self.attribute_site(call.range(), attribute, sites::CALL);
+        let call = site.on(&quote!(m.call(#(#names),*)));
+        // The method loads before the arguments are evaluated.
+        Ok(Some(Value::object(
+            quote!({ let m = #load; #(let #names = #values;)* #call }),
+        )))
+    }
+
     pub(super) fn slice_part(&mut self, part: Option<&Expr>) -> Result<TokenStream> {
         let Some(part) = part else {
             return Ok(quote!(None));
