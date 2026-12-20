@@ -5,6 +5,10 @@
 
 mod support;
 
+#[cfg(all(feature = "extension", not(Py_GIL_DISABLED)))]
+#[path = "entry/extension.rs"]
+mod extension;
+
 use std::{env, process::Command, thread};
 
 use indoc::indoc;
