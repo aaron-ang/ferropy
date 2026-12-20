@@ -20,23 +20,17 @@ impl Emitter<'_, '_> {
             return Ok(None);
         };
         let shapes = (self.shape(left)?, self.shape(right)?);
+        let object = !Self::native_pair(shapes, compare.ops[0]);
         let (left, right) = (self.expr(left)?, self.expr(right)?);
         // Bind both operands in source order first, since the test of
         // `a in b` names `b` before `a`.
         let (a, b) = (self.fresh("c"), self.fresh("c"));
-        let (left_code, right_code) = (left.code.clone(), right.code.clone());
+        let (left_code, left) = left.into_temporary(quote!(#a), object);
+        let (right_code, right) = right.into_temporary(quote!(#b), object);
         // From 3.13 the comparison tests its result's truth itself.
         let site = self.site(compare.range, sites::COMPARE);
-        let truth = Self::pair(
-            left.bound_to(quote!(#a)),
-            right.bound_to(quote!(#b)),
-            shapes,
-            compare.ops[0],
-            true,
-            compare,
-            site,
-        )?
-        .truth(site);
+        let truth =
+            Self::pair(left, right, shapes, compare.ops[0], true, compare, site)?.truth(site);
         Ok(Some(
             quote!({ let #a = #left_code; let #b = #right_code; #truth }),
         ))
@@ -52,11 +46,26 @@ impl Emitter<'_, '_> {
             .map(|(expr, _)| self.shape(*expr))
             .collect::<Result<Vec<_>>>()?;
         let names: Vec<_> = (0..operands.len()).map(|_| self.fresh("c")).collect();
+        // An operand that either of its comparisons takes as an object is
+        // shared before it is bound.
+        let objects: Vec<_> = (0..operands.len())
+            .map(|index| {
+                let pair =
+                    |at: usize| !Self::native_pair((shapes[at], shapes[at + 1]), compare.ops[at]);
+                (index > 0 && pair(index - 1)) || (index < compare.ops.len() && pair(index))
+            })
+            .collect();
+        let (operand_codes, operands): (Vec<_>, Vec<_>) = operands
+            .into_iter()
+            .zip(&names)
+            .zip(objects)
+            .map(|(((_, value), name), object)| value.into_temporary(quote!(#name), object))
+            .unzip();
         let mut results = Vec::new();
         for (index, op) in compare.ops.iter().enumerate() {
             let (a, b) = (&names[index], &names[index + 1]);
-            let left = operands[index].1.bound_to(quote!(#a.clone()));
-            let right = operands[index + 1].1.bound_to(quote!(#b.clone()));
+            let left = operands[index].bound_to(quote!(#a.clone()));
+            let right = operands[index + 1].bound_to(quote!(#b.clone()));
             let shapes = (shapes[index], shapes[index + 1]);
             // `is` and `is not` run as `IS_OP`, which cannot fail.
             let nth = compare.ops[..index]
@@ -79,7 +88,6 @@ impl Emitter<'_, '_> {
         let last = results.next().expect("a comparison compares");
         let mut code = last.into_repr(repr);
         let count = results.len();
-        let operand_codes: Vec<_> = operands.into_iter().map(|(_, value)| value.code).collect();
         for (index, result) in results.enumerate() {
             let position = count - index;
             let next = &names[position + 1];
@@ -98,6 +106,17 @@ impl Emitter<'_, '_> {
             quote!({ let #first = #first_code; let #second = #second_code; #code }),
             repr,
         ))
+    }
+
+    /// Whether [`Emitter::pair`] compares operands of `shapes` with `op` as
+    /// numbers, which never takes an operand as an object unless its
+    /// holding is.
+    pub(super) fn native_pair(shapes: (Shape, Shape), op: CmpOp) -> bool {
+        !matches!(op, CmpOp::In | CmpOp::NotIn | CmpOp::Is | CmpOp::IsNot)
+            && matches!(
+                shapes,
+                (Shape::Int, Shape::Int) | (Shape::Float, Shape::Float)
+            )
     }
 
     // One comparison of evaluated operands. As a condition, a comparison

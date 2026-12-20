@@ -1,7 +1,7 @@
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{Expr, StmtFor, StmtWhile};
+use ruff_python_ast::{Expr, Stmt, StmtFor, StmtWhile};
 use ruff_text_size::Ranged as _;
 use ty_python_semantic::{HasType as _, types::KnownClass};
 
@@ -39,15 +39,15 @@ impl Emitter<'_, '_> {
         if stmt.is_async {
             return Err(Self::block(stmt.range, "an `async for` loop"));
         }
-        if !matches!(*stmt.target, Expr::Name(_)) {
+        let Expr::Name(target) = &*stmt.target else {
             return Err(Self::block(
                 stmt.target.range(),
                 "a loop target other than a name",
             ));
-        }
+        };
         let (exit, repeat) = self.enter_loop(stmt.range, &stmt.body);
         let back = self.labels.last().expect("the loop was entered").back;
-        let iterable = self.iterable(&stmt.iter)?;
+        let iterable = self.iterable(&stmt.iter, &target.id, &stmt.body)?;
         // `GET_ITER` and `FOR_ITER` have the iterable's positions from 3.13,
         // and the statement's before.
         let (iter, whole) = (self.span(stmt.iter.range()), self.span(stmt.range));
@@ -67,7 +67,7 @@ impl Emitter<'_, '_> {
         };
         let start = self.site_of(candidates(sites::ITER), stmt.iter.range());
         let next = self.site_of(candidates(sites::NEXT), stmt.iter.range());
-        let (start, repr) = match iterable {
+        let (start, step, repr) = match iterable {
             Iterable::Range {
                 callee,
                 bounds,
@@ -88,10 +88,17 @@ impl Emitter<'_, '_> {
                         }
                     }
                 });
-                (start, Repr::Int)
+                (start, None, Repr::Int)
             }
-            Iterable::List(iterable) => (start.on(&quote!(iter::Items::new(#iterable))), Repr::Obj),
-            Iterable::Object(iterable) => (start.on(&quote!((#iterable).try_iter())), Repr::Obj),
+            Iterable::Native { start, step, repr } => (start, Some(step), repr),
+            Iterable::List(iterable) => (
+                start.on(&quote!(iter::Items::new(#iterable))),
+                None,
+                Repr::Obj,
+            ),
+            Iterable::Object(iterable) => {
+                (start.on(&quote!((#iterable).try_iter())), None, Repr::Obj)
+            }
         };
         let item = self.fresh("item");
         let store = self.store(&stmt.target, Value::new(quote!(#item), repr))?;
@@ -101,16 +108,25 @@ impl Emitter<'_, '_> {
         let orelse = self.suite(&stmt.orelse)?;
         // `CPython` lets go of the iterator once it runs out, before `else`.
         let release = (!stmt.orelse.is_empty()).then(|| quote!(drop(iterator);));
-        let next = next.on(&quote!(item));
+        // A native list's steps cannot fail.
+        let next = if let Some(step) = step {
+            quote!(match #step {
+                Some(item) => item,
+                None => break #repeat,
+            })
+        } else {
+            let next = next.on(&quote!(item));
+            quote!(match iterator.next() {
+                Some(item) => #next,
+                None => break #repeat,
+            })
+        };
         let back = back.on(&quote!(eval::back_edge(py)));
         Ok(quote! {
             #exit: {
                 let mut iterator = #start;
                 #repeat: loop {
-                    let #item = match iterator.next() {
-                        Some(item) => #next,
-                        None => break #repeat,
-                    };
+                    let #item = #next;
                     #store
                     #body
                     #back;
@@ -121,8 +137,12 @@ impl Emitter<'_, '_> {
         })
     }
 
-    /// Emit a loop's iterable, which is evaluated once before the loop.
-    fn iterable(&mut self, iterable: &Expr) -> Result<Iterable> {
+    /// Emit the iterable of a loop over `body` that binds `target`, which
+    /// is evaluated once before the loop.
+    fn iterable(&mut self, iterable: &Expr, target: &str, body: &[Stmt]) -> Result<Iterable> {
+        if let Some((start, step, repr)) = self.native_steps(iterable, target, body) {
+            return Ok(Iterable::Native { start, step, repr });
+        }
         if let Expr::Call(call) = iterable
             && analysis::builtin(self.model, &call.func, "range")
             && call.arguments.keywords.is_empty()
@@ -180,6 +200,13 @@ enum Iterable {
         callee: TokenStream,
         bounds: Vec<TokenStream>,
         call: Check,
+    },
+    /// A list that a local holds natively: code that starts the loop, code
+    /// that gives the next item as an `Option`, and how items are held.
+    Native {
+        start: TokenStream,
+        step: TokenStream,
+        repr: Repr,
     },
     /// An iterable that ty proves is a `list`, as an object.
     List(TokenStream),

@@ -116,7 +116,7 @@ impl Emitter<'_, '_> {
                 let test = self.condition(&ternary.test)?;
                 let body = self.expr(&ternary.body)?;
                 let orelse = self.expr(&ternary.orelse)?;
-                let repr = if body.repr == orelse.repr {
+                let repr = if body.repr == orelse.repr && !matches!(body.repr, Repr::List(_)) {
                     body.repr
                 } else {
                     Repr::Obj
@@ -154,7 +154,9 @@ impl Emitter<'_, '_> {
     }
 
     fn constant(&mut self, expr: &Expr, value: Value) -> Value {
-        if value.repr == Repr::Bool {
+        // A variable's value, or an item of a list one holds, is never a
+        // constant, and rebuilding it would lose the object it shares.
+        if value.repr == Repr::Bool || value.is_held() {
             return value;
         }
         let usage = match expr {
@@ -195,19 +197,15 @@ impl Emitter<'_, '_> {
     // A binary operation evaluates both operands before it runs.
     fn binop(&mut self, binop: &ExprBinOp) -> Result<Value> {
         let shapes = (self.shape(&*binop.left)?, self.shape(&*binop.right)?);
+        let object = !Self::native_binary(shapes, binop.op);
         let left = self.expr(&binop.left)?;
         let right = self.expr(&binop.right)?;
         let (a, b) = (self.fresh("a"), self.fresh("b"));
         let site = self.site(binop.range, sites::BINARY);
-        let result = Self::binary(
-            left.bound_to(quote!(#a)),
-            right.bound_to(quote!(#b)),
-            shapes,
-            binop.op,
-            false,
-            site,
-        );
-        let (left, right, code) = (left.code, right.code, result.code);
+        let (left, left_value) = left.into_temporary(quote!(#a), object);
+        let (right, right_value) = right.into_temporary(quote!(#b), object);
+        let result = Self::binary(left_value, right_value, shapes, binop.op, false, site);
+        let code = result.code;
         Ok(Value::new(
             quote!({ let #a = #left; let #b = #right; #code }),
             result.repr,
@@ -307,11 +305,19 @@ impl Emitter<'_, '_> {
             let local = local_ident(name);
             let site = self.site(range, sites::LOCAL);
             let unbound = quote!(ok_or_else(|| errors::unbound_local(py, #name)));
+            // A native list is read in place, never copied.
+            let read = if matches!(repr, Repr::List(_)) {
+                quote!(as_ref())
+            } else {
+                quote!(clone())
+            };
+            let escapes = self.escapes(name);
             return Value::held(
-                site.on(&quote!(#local.clone().#unbound)),
+                site.on(&quote!(#local.#read.#unbound)),
                 repr,
                 site.on(&quote!(#local.as_mut().map(|value| value.share(py)).#unbound)),
-            );
+            )
+            .escaping(escapes);
         }
         self.globals.insert(name.to_owned());
         let global = global_ident(name);
@@ -319,20 +325,12 @@ impl Emitter<'_, '_> {
         Value::object(site.on(&quote!(#global.load(&frame.globals, &frame.builtins))))
     }
 
-    /// `left op right`, or `left op= right` if `inplace`, on operands that
-    /// are already evaluated, given their shapes.
-    pub(super) fn binary(
-        left: Value,
-        right: Value,
-        shapes: (Shape, Shape),
-        op: Operator,
-        inplace: bool,
-        site: Check,
-    ) -> Value {
+    // The methods of `Int` for `op` and its in-place form.
+    fn int_method(op: Operator) -> Option<(&'static str, &'static str)> {
         use Operator::{
             Add, BitAnd, BitOr, BitXor, Div, FloorDiv, LShift, MatMult, Mod, Mult, Pow, RShift, Sub,
         };
-        let int_method = match op {
+        match op {
             Add => Some(("add", "iadd")),
             Sub => Some(("sub", "isub")),
             Mult => Some(("mul", "imul")),
@@ -345,8 +343,13 @@ impl Emitter<'_, '_> {
             BitOr => Some(("bitor", "ibitor")),
             BitXor => Some(("bitxor", "ibitxor")),
             Div | MatMult => None,
-        };
-        let float_method = match op {
+        }
+    }
+
+    // The methods of `Float` for `op` and its in-place form.
+    fn float_method(op: Operator) -> Option<(&'static str, &'static str)> {
+        use Operator::{Add, Div, FloorDiv, Mod, Mult, Sub};
+        match op {
             Add => Some(("add", "iadd")),
             Sub => Some(("sub", "isub")),
             Mult => Some(("mul", "imul")),
@@ -354,7 +357,34 @@ impl Emitter<'_, '_> {
             FloorDiv => Some(("floor_div", "ifloor_div")),
             Mod => Some(("rem", "irem")),
             _ => None,
-        };
+        }
+    }
+
+    /// Whether [`Emitter::binary`] runs `op` on operands of `shapes` as
+    /// numbers, which never takes an operand as an object unless its
+    /// holding is.
+    pub(super) fn native_binary((left, right): (Shape, Shape), op: Operator) -> bool {
+        let numeric = |shape: Shape| matches!(shape, Shape::Int | Shape::Float);
+        (left.integral()
+            && right.integral()
+            && (Self::int_method(op).is_some() || op == Operator::Div))
+            || ((left == Shape::Float || right == Shape::Float)
+                && numeric(left)
+                && numeric(right)
+                && Self::float_method(op).is_some())
+    }
+
+    /// `left op right`, or `left op= right` if `inplace`, on operands that
+    /// are already evaluated, given their shapes.
+    pub(super) fn binary(
+        left: Value,
+        right: Value,
+        shapes: (Shape, Shape),
+        op: Operator,
+        inplace: bool,
+        site: Check,
+    ) -> Value {
+        let (int_method, float_method) = (Self::int_method(op), Self::float_method(op));
         let pick = |(name, inplace_name): (&str, &str)| {
             format_ident!("{}", if inplace { inplace_name } else { name })
         };
@@ -367,7 +397,7 @@ impl Emitter<'_, '_> {
             }
             // `int / int` makes a float in place too, since `int` has no
             // `__itruediv__`, though a subclass may.
-            if op == Div {
+            if op == Operator::Div {
                 let method = pick(("true_div", "itrue_div"));
                 let (a, b) = (left.into_repr(Repr::Int), right.into_repr(Repr::Int));
                 return Value::new(site.on(&quote!((#a).#method(py, &#b))), Repr::Float);

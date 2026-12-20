@@ -1,0 +1,388 @@
+//! Lists of numbers that a local builds from a display and holds natively,
+//! as `list::Numbers`, until code needs the list as an object.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use anyhow::Result;
+use proc_macro2::TokenStream;
+use quote::quote;
+use ruff_python_ast::{
+    ExceptHandler, Expr, ExprContext, ExprList, ExprSubscript, Operator, Stmt, StmtFunctionDef,
+    visitor::{self, Visitor},
+};
+use ruff_text_size::{Ranged as _, TextRange};
+
+use super::function::{Emitter, local_ident};
+use super::sites;
+use super::values::{Item, Repr, Shape, Value};
+
+impl Emitter<'_, '_> {
+    /// The locals of `def` that hold their lists natively, and how each
+    /// holds its items. Every binding of such a local is the only target of
+    /// an assignment from a list display, and every item that the function
+    /// puts in the list, by the display, `append` or a store, is a number.
+    /// Any other use of the list takes it as an object, so the choice only
+    /// decides where native code runs, never what it does.
+    pub(super) fn native_lists(&self, def: &StmtFunctionDef) -> BTreeMap<String, Item> {
+        let mut find = Find {
+            emitter: self,
+            displays: BTreeSet::new(),
+            excluded: def
+                .parameters
+                .iter_non_variadic_params()
+                .map(|param| param.name().to_string())
+                .collect(),
+            items: BTreeMap::new(),
+        };
+        find.visit_body(&def.body);
+        let Find {
+            displays,
+            excluded,
+            items,
+            ..
+        } = find;
+        displays
+            .into_iter()
+            .filter(|name| !excluded.contains(name))
+            .filter_map(|name| {
+                let shapes = items.get(&name)?;
+                let mut item = Item::Int;
+                for shape in shapes {
+                    match shape {
+                        Some(Shape::Bool | Shape::Int) => {}
+                        Some(Shape::Float) => item = Item::Float,
+                        _ => return None,
+                    }
+                }
+                Some((name, item))
+            })
+            .collect()
+    }
+
+    // The local that `expr` names, if it holds its list natively, how it
+    // holds its items, and code that raises `UnboundLocalError` where
+    // `expr` reads it if it is unbound.
+    fn native_list<'e>(&mut self, expr: &'e Expr) -> Option<(&'e str, Item, TokenStream)> {
+        let Expr::Name(name) = expr else {
+            return None;
+        };
+        let Some(&Repr::List(item)) = self.storage.get(name.id.as_str()) else {
+            return None;
+        };
+        let local = local_ident(&name.id);
+        let id = name.id.as_str();
+        let site = self.site(name.range, sites::LOCAL);
+        let check = site.on(&quote!(
+            #local.as_ref().map(|_| ()).ok_or_else(|| errors::unbound_local(py, #id))
+        ));
+        Some((id, item, quote!(#check;)))
+    }
+
+    // The list that the local `name` holds natively, once code has checked
+    // that it is bound.
+    fn list(name: &str) -> TokenStream {
+        let local = local_ident(name);
+        quote!(#local.as_mut().ok_or_else(|| errors::unbound_local(py, #name))?)
+    }
+
+    /// `[...]` assigned to a local that holds its list natively, with items
+    /// held as `item`.
+    pub(super) fn native_display(&mut self, list: &ExprList, item: Item) -> Result<Value> {
+        let mut items = Vec::new();
+        for element in &list.elts {
+            if element.is_starred_expr() {
+                return Err(Self::block(element.range(), "a starred item"));
+            }
+            items.push(self.expr(element)?.into_binding(item.repr()));
+        }
+        Ok(Value::new(
+            quote!(list::Numbers::new(vec![#(#items),*])),
+            Repr::List(item),
+        ))
+    }
+
+    /// `xs.append(item)` on a local that holds its list natively, or `None`
+    /// for any other call.
+    pub(super) fn native_append(
+        &mut self,
+        list: &Expr,
+        args: &[Expr],
+        range: TextRange,
+    ) -> Result<Option<Value>> {
+        let [arg] = args else {
+            return Ok(None);
+        };
+        let Some((name, item, check)) = self.native_list(list) else {
+            return Ok(None);
+        };
+        let name = name.to_owned();
+        let value = self.expr(arg)?.into_binding(item.repr());
+        let list = Self::list(&name);
+        let call = self
+            .site(range, sites::CALL)
+            .on(&quote!(#list.append(py, x)));
+        Ok(Some(Value::object(
+            quote!({ #check let x = #value; #call }),
+        )))
+    }
+
+    /// `len(xs)` of a local that holds its list natively, where `len` is
+    /// the code that loads `len`, or `None` for any other argument.
+    pub(super) fn native_len(
+        &mut self,
+        len: &TokenStream,
+        arg: &Expr,
+        range: TextRange,
+    ) -> Option<Value> {
+        let (name, _, check) = self.native_list(arg)?;
+        let list = Self::list(name);
+        let call = self.site(range, sites::CALL).on(&quote!(#list.len(&f)));
+        Some(Value::new(
+            quote!({ let f = #len; #check #call }),
+            Repr::Int,
+        ))
+    }
+
+    // The native list and the key of `subscript`, an item of a local that
+    // holds its list natively with an `int` key.
+    fn native_item(
+        &mut self,
+        subscript: &ExprSubscript,
+    ) -> Result<Option<(String, Item, TokenStream, TokenStream)>> {
+        if !self.shape(&*subscript.slice).is_ok_and(Shape::integral) {
+            return Ok(None);
+        }
+        let Some((name, item, check)) = self.native_list(&subscript.value) else {
+            return Ok(None);
+        };
+        let name = name.to_owned();
+        let key = self.expr(&subscript.slice)?.into_repr(Repr::Int);
+        Ok(Some((name, item, check, key)))
+    }
+
+    /// `xs[k]` on a local that holds its list natively, or `None` for any
+    /// other subscript.
+    pub(super) fn native_subscript(&mut self, subscript: &ExprSubscript) -> Result<Option<Value>> {
+        let Some((name, item, check, key)) = self.native_item(subscript)? else {
+            return Ok(None);
+        };
+        let list = Self::list(&name);
+        let site = self.site(subscript.range, sites::SUBSCRIPT);
+        let get = site.on(&quote!(#list.get(py, &k)));
+        let share = site.on(&quote!(#list.get_shared(py, &k)));
+        Ok(Some(Value::item(
+            quote!({ #check let k = #key; #get }),
+            item.repr(),
+            quote!({ #check let k = #key; #share }),
+        )))
+    }
+
+    /// `xs[k] = value` on a local that holds its list natively, with
+    /// `value` already evaluated, or `value` back for any other target.
+    pub(super) fn native_store(
+        &mut self,
+        subscript: &ExprSubscript,
+        value: Value,
+    ) -> Result<Result<TokenStream, Value>> {
+        let Some((name, item, check, key)) = self.native_item(subscript)? else {
+            return Ok(Err(value));
+        };
+        let value = value.into_binding(item.repr());
+        let list = Self::list(&name);
+        let site = self.site(subscript.range, sites::STORE_SUBSCRIPT);
+        let store = site.on(&quote!(#list.set(py, &k, v)));
+        Ok(Ok(quote!({ let v = #value; #check let k = #key; #store; })))
+    }
+
+    /// `xs[k] op= value` on a local that holds its list natively, or `None`
+    /// for any other target.
+    pub(super) fn native_aug_store(
+        &mut self,
+        subscript: &ExprSubscript,
+        shapes: (Shape, Shape),
+        op: Operator,
+        value: &Expr,
+        range: TextRange,
+    ) -> Result<Option<TokenStream>> {
+        let Some((name, item, check, key)) = self.native_item(subscript)? else {
+            return Ok(None);
+        };
+        let list = Self::list(&name);
+        let load = self.site(subscript.range, sites::SUBSCRIPT);
+        let native = Self::native_binary(shapes, op);
+        // A list's item that the operation takes as an object is shared, as
+        // `CPython` passes the list's own object.
+        let (current, left) = if native {
+            let current = load.on(&quote!(#list.get(py, &k)));
+            (current, Value::new(quote!(current), item.repr()))
+        } else {
+            let current = load.on(&quote!(#list.get_shared(py, &k)));
+            (current, Value::object(quote!(current)))
+        };
+        let operand = self.expr(value)?;
+        let right = self.fresh("b");
+        let site = self.site(range, sites::BINARY);
+        let (operand, operand_value) = operand.into_temporary(quote!(#right), !native);
+        let result = Self::binary(left, operand_value, shapes, op, true, site);
+        let store = self.site(subscript.range, sites::STORE_SUBSCRIPT);
+        let result = result.into_repr(item.repr());
+        let store = store.on(&quote!(#list.set(py, &k, result)));
+        Ok(Some(quote!({
+            #check
+            let k = #key;
+            let current = #current;
+            let #right = #operand;
+            let result = #result;
+            #store;
+        })))
+    }
+
+    /// The steps of `for target in xs` over a local that holds its list
+    /// natively, when `body` never binds the local, so that each step reads
+    /// the list the loop began with: code that starts the loop, code that
+    /// gives the next item as an `Option`, and how the items are held.
+    pub(super) fn native_steps(
+        &mut self,
+        iterable: &Expr,
+        target: &str,
+        body: &[Stmt],
+    ) -> Option<(TokenStream, TokenStream, Repr)> {
+        let Expr::Name(name) = iterable else {
+            return None;
+        };
+        if binds(body, &name.id) {
+            return None;
+        }
+        let (name, item, check) = self.native_list(iterable)?;
+        let list = Self::list(name);
+        // A target that holds its item natively and never escapes copies
+        // it. Any other shares the list's item, as in `CPython`.
+        let copies = self.storage.get(target) == Some(&item.repr()) && !self.escapes(target).get();
+        let shared = !copies;
+        Some((
+            quote!({ #check 0usize }),
+            quote!(#list.next(py, &mut iterator, #shared)),
+            item.repr(),
+        ))
+    }
+}
+
+/// Whether `body` binds the local `name`.
+fn binds(body: &[Stmt], name: &str) -> bool {
+    struct Find<'n> {
+        name: &'n str,
+        found: bool,
+    }
+
+    impl<'a> Visitor<'a> for Find<'_> {
+        fn visit_expr(&mut self, expr: &'a Expr) {
+            if let Expr::Name(found) = expr
+                && found.ctx != ExprContext::Load
+                && found.id == self.name
+            {
+                self.found = true;
+            }
+            visitor::walk_expr(self, expr);
+        }
+
+        fn visit_except_handler(&mut self, handler: &'a ExceptHandler) {
+            let ExceptHandler::ExceptHandler(clause) = handler;
+            if clause.name.as_ref().is_some_and(|found| found == self.name) {
+                self.found = true;
+            }
+            visitor::walk_except_handler(self, handler);
+        }
+    }
+
+    let mut find = Find { name, found: false };
+    find.visit_body(body);
+    find.found
+}
+
+struct Find<'e, 'a, 'db> {
+    emitter: &'e Emitter<'a, 'db>,
+    displays: BTreeSet<String>,
+    excluded: BTreeSet<String>,
+    // The shapes of the items put in each list, `None` for one that
+    // ty cannot prove.
+    items: BTreeMap<String, Vec<Option<Shape>>>,
+}
+
+impl Find<'_, '_, '_> {
+    fn put(&mut self, list: &Expr, item: &Expr) {
+        if let Expr::Name(name) = list {
+            let shape = self.emitter.shape(item).ok();
+            self.items
+                .entry(name.id.to_string())
+                .or_default()
+                .push(shape);
+        }
+    }
+}
+
+impl<'b> Visitor<'b> for Find<'_, '_, '_> {
+    fn visit_stmt(&mut self, stmt: &'b Stmt) {
+        let display = match stmt {
+            Stmt::Assign(assign) => match (&*assign.targets, &*assign.value) {
+                ([Expr::Name(name)], Expr::List(list)) => Some((name, list)),
+                ([Expr::Subscript(subscript)], value) => {
+                    self.put(&subscript.value, value);
+                    None
+                }
+                _ => None,
+            },
+            // An annotation alone binds nothing in a function.
+            Stmt::AnnAssign(assign) if assign.value.is_none() => return,
+            Stmt::AnnAssign(assign) => match (&*assign.target, assign.value.as_deref()) {
+                (Expr::Name(name), Some(Expr::List(list))) => Some((name, list)),
+                _ => None,
+            },
+            Stmt::AugAssign(assign) => {
+                if let Expr::Subscript(subscript) = &*assign.target {
+                    self.put(&subscript.value, &assign.target);
+                }
+                None
+            }
+            _ => None,
+        };
+        let Some((name, list)) = display else {
+            return visitor::walk_stmt(self, stmt);
+        };
+        self.displays.insert(name.id.to_string());
+        for item in &list.elts {
+            if item.is_starred_expr() {
+                self.excluded.insert(name.id.to_string());
+            }
+            self.put(&Expr::Name(name.clone()), item);
+        }
+        self.visit_expr(&Expr::List(list.clone()));
+    }
+
+    fn visit_expr(&mut self, expr: &'b Expr) {
+        match expr {
+            Expr::Name(name) if name.ctx != ExprContext::Load => {
+                self.excluded.insert(name.id.to_string());
+            }
+            Expr::Call(call) => {
+                if let Expr::Attribute(attribute) = &*call.func
+                    && attribute.attr.as_str() == "append"
+                    && call.arguments.keywords.is_empty()
+                    && let [item] = &*call.arguments.args
+                    && !item.is_starred_expr()
+                {
+                    self.put(&attribute.value, item);
+                }
+            }
+            _ => {}
+        }
+        visitor::walk_expr(self, expr);
+    }
+
+    fn visit_except_handler(&mut self, handler: &'b ExceptHandler) {
+        let ExceptHandler::ExceptHandler(clause) = handler;
+        if let Some(name) = &clause.name {
+            self.excluded.insert(name.to_string());
+        }
+        visitor::walk_except_handler(self, handler);
+    }
+}

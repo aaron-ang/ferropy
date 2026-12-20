@@ -1,7 +1,9 @@
 //! Emit a top-level function or a method of a top-level class: its locals,
 //! its body and its vectorcall entry.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
@@ -14,7 +16,7 @@ use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::{HasType, SemanticModel};
 
 use super::sites::{Check, Site};
-use super::values::{self, Repr, Shape, Value};
+use super::values::{self, Item, Repr, Shape, Value};
 use super::{Blocked, ident};
 use crate::program::Program;
 use crate::{analysis, exports};
@@ -68,6 +70,7 @@ pub(super) fn emit(
     let super_attr = !names_super(program.modules[module].parsed.suite());
     let mut emitter = Emitter::new(model, def, class.is_some(), super_attr);
     let params = emitter.params(def, implicit)?;
+    emitter.lists = emitter.native_lists(def);
     // A local's holding joins every value stored in it. Each pass widens
     // at least one local up a finite lattice, or ends.
     let body = loop {
@@ -79,7 +82,12 @@ pub(super) fn emit(
                     .find(|(param, _)| param == name)
                     .map(|(_, repr)| *repr);
                 let stored = emitter.stores.get(name).copied();
+                // Only displays bind a native list, so its holding is known
+                // before any pass, which keeps earlier passes from widening
+                // what its items are stored in.
+                let list = emitter.lists.get(name).map(|&item| Repr::List(item));
                 let repr = match (param, stored) {
+                    _ if list.is_some() => list.expect("checked"),
                     (Some(param), Some(stored)) => param.join(stored),
                     (Some(repr), None) | (None, Some(repr)) => repr,
                     (None, None) => Repr::Obj,
@@ -87,12 +95,12 @@ pub(super) fn emit(
                 (name.clone(), repr)
             })
             .collect();
-        let before = emitter.stores.clone();
+        let before = (emitter.stores.clone(), emitter.escaped());
         emitter.globals.clear();
         emitter.next = 0;
         emitter.sites.clear();
         let body = emitter.suite(&def.body)?;
-        if emitter.stores == before {
+        if (emitter.stores.clone(), emitter.escaped()) == before {
             break body;
         }
     };
@@ -470,6 +478,11 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) storage: BTreeMap<String, Repr>,
     /// The join of the holdings stored in each local, over every pass.
     pub(super) stores: BTreeMap<String, Repr>,
+    /// The locals that hold the lists their displays build natively, and
+    /// how each holds its items.
+    pub(super) lists: BTreeMap<String, Item>,
+    /// Whether code uses each local's value as an object, over every pass.
+    pub(super) escapes: BTreeMap<String, Rc<Cell<bool>>>,
     /// The global names the body reads.
     pub(super) globals: BTreeSet<String>,
     /// The enclosing loops, innermost last.
@@ -518,6 +531,8 @@ impl<'a, 'db> Emitter<'a, 'db> {
             model,
             storage: BTreeMap::new(),
             stores: BTreeMap::new(),
+            lists: BTreeMap::new(),
+            escapes: BTreeMap::new(),
             globals: BTreeSet::new(),
             labels: Vec::new(),
             depth: 0,
@@ -531,6 +546,21 @@ impl<'a, 'db> Emitter<'a, 'db> {
 }
 
 impl Emitter<'_, '_> {
+    // The locals whose values code has used as objects so far.
+    fn escaped(&self) -> BTreeSet<String> {
+        self.escapes
+            .iter()
+            .filter(|(_, escapes)| escapes.get())
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    /// The flag that a read of the local `name` sets once code uses the
+    /// value as an object.
+    pub(super) fn escapes(&mut self, name: &str) -> Rc<Cell<bool>> {
+        self.escapes.entry(name.to_owned()).or_default().clone()
+    }
+
     /// The shape ty proves for a node's value.
     // Each parameter's name and the holding its annotation gives an
     // argument, in the order of the signature. A first parameter that takes
