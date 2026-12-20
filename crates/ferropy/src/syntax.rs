@@ -119,7 +119,6 @@ pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
         Expr::DictComp(_) => unsupported("dict comprehension", PLANNED),
         Expr::Generator(_) => unsupported("generator expression", PLANNED),
         Expr::Lambda(_) => unsupported("lambda", PLANNED),
-        Expr::If(_) => unsupported("conditional expression", PLANNED),
         Expr::Set(_) => unsupported("set display", PLANNED),
         Expr::Starred(_) => unsupported("starred unpacking", PLANNED),
         Expr::Subscript(sub) if sub.slice.is_slice_expr() => unsupported("slicing", PLANNED),

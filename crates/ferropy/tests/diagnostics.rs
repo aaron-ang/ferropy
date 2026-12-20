@@ -110,7 +110,6 @@ fn unsupported_constructs_in_source_order() {
             pass
         n = 2 ** 3
         print('abc'[1:])
-        t = 1 if ys else 2
     "#});
     insta::assert_snapshot!(errors, @"
     input.py:1:6: error[unsupported-syntax] list comprehension is not supported yet
@@ -120,7 +119,6 @@ fn unsupported_constructs_in_source_order() {
     input.py:5:7: error[unsupported-syntax] class definition is not supported yet
     input.py:7:5: error[unsupported-syntax] `**` operator is not supported
     input.py:8:7: error[unsupported-syntax] slicing is not supported yet
-    input.py:9:5: error[unsupported-syntax] conditional expression is not supported yet
     ");
 }
 

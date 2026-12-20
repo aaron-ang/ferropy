@@ -406,6 +406,12 @@ impl Emitter<'_, '_> {
                 ));
             }
             Expr::Compare(cmp) => self.comparison(cmp)?,
+            Expr::If(choice) => {
+                let test = self.truth(&choice.test)?;
+                let body = self.expected(&choice.body, inferred)?;
+                let orelse = self.expected(&choice.orelse, inferred)?;
+                quote!((if #test { #body } else { #orelse }))
+            }
             Expr::FString(fstring) => self.fstring(fstring)?,
             _ => bail!("{}: unsupported expression", self.location(expr.start())),
         };
