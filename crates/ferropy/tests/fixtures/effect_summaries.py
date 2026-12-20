@@ -16,7 +16,11 @@ assert 'Thread(' in thread_source and '.start()' in thread_source
 process = concurrent.futures.process
 assert issubclass(process._ExecutorManagerThread, threading.Thread)
 assert '.start()' in inspect.getsource(process.ProcessPoolExecutor._start_executor_manager_thread)
-assert '.start()' in inspect.getsource(process.ProcessPoolExecutor._spawn_process)
+spawn_source = inspect.getsource(process.ProcessPoolExecutor._spawn_process)
+if hasattr(process, '_spawn_worker'):
+    assert '_spawn_worker(' in spawn_source
+    spawn_source = inspect.getsource(process._spawn_worker)
+assert '.start()' in spawn_source
 assert '_adjust_thread_count' in inspect.getsource(concurrent.futures.thread.ThreadPoolExecutor.submit)
 assert '_start_executor_manager_thread' in inspect.getsource(process.ProcessPoolExecutor.submit)
 print('verified')
