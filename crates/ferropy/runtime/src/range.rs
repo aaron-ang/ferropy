@@ -60,17 +60,21 @@ impl Iterator for Range {
         match &mut self.0 {
             Steps::Up(steps) => steps.next().map(PyInt::from),
             Steps::Down(steps) => steps.next().map(PyInt::from),
-            Steps::Big { cursor, end, step } => {
-                let more = if *step > 0 {
-                    cursor < end
-                } else {
-                    cursor > end
-                };
-                more.then(|| {
-                    let next = cursor.clone() + PyInt::from(*step);
-                    mem::replace(cursor, next)
-                })
-            }
+            Steps::Big { cursor, end, step } => next_big(cursor, end, *step),
         }
     }
+}
+
+// Keep arbitrary precision arithmetic out of the native range loop.
+#[inline(never)]
+fn next_big(cursor: &mut PyInt, end: &PyInt, step: i64) -> Option<PyInt> {
+    let more = if step > 0 {
+        &*cursor < end
+    } else {
+        &*cursor > end
+    };
+    more.then(|| {
+        let next = cursor.clone() + PyInt::from(step);
+        mem::replace(cursor, next)
+    })
 }
