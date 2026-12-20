@@ -58,7 +58,7 @@ struct State {
     #[cfg(Py_3_13)]
     whence: c_int,
     #[cfg(Py_3_13)]
-    state: c_int,
+    attachment: c_int,
     remaining: c_int,
     limit: c_int,
     #[cfg(not(Py_3_14))]
