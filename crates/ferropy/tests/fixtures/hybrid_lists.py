@@ -400,6 +400,174 @@ def float_condition(f: float, rhs: float) -> list[float]:
     return xs
 
 
+def loop_left(n: int, rhs: int) -> list[int]:
+    xs = [n + 100000, n + 200000]
+    for x in xs:
+        x + rhs
+    return xs
+
+
+def loop_right(n: int, rhs: int) -> list[int]:
+    xs = [n + 100000, n + 200000]
+    for x in xs:
+        rhs + x
+    return xs
+
+
+def loop_compare(n: int, rhs: int) -> list[int]:
+    xs = [n + 100000, n + 200000]
+    for x in xs:
+        if x < rhs:
+            pass
+        below = x < rhs
+        if below and 0 < x < rhs:
+            pass
+    return xs
+
+
+def loop_store_same(n: int, rhs: int) -> list[int]:
+    xs = [n + 100000, n + 200000]
+    for x in xs:
+        xs[0] = n + 300000
+        x + rhs
+    return xs
+
+
+def loop_store_other(n: int, rhs: int) -> list[int]:
+    xs = [n + 100000, n + 200000]
+    for x in xs:
+        xs[1] = n + 300000
+        x + rhs
+    return xs
+
+
+def loop_bump(n: int, rhs: int) -> list[int]:
+    xs = [n + 100000, n + 200000]
+    for x in xs:
+        xs[-2] += 1
+        x + rhs
+    return xs
+
+
+def loop_append(n: int, rhs: int) -> list[int]:
+    xs = [n + 100000]
+    for x in xs:
+        if len(xs) < 3:
+            xs.append(n + 200000)
+        x + rhs
+    return xs
+
+
+def loop_escape(n: int, rhs: int) -> list[int]:
+    xs = [n + 100000, n + 200000]
+    for x in xs:
+        xs.reverse()
+        x + rhs
+    return xs
+
+
+def loop_pop(n: int, rhs: int) -> list[int]:
+    xs = [n + 100000, n + 200000, n + 300000]
+    for x in xs:
+        xs.pop(0)
+        x + rhs
+    return xs
+
+
+def loop_alias(n: int, rhs: int) -> list[int]:
+    xs = [n + 100000, n + 200000]
+    for x in xs:
+        ys = xs
+        ys.insert(0, n)
+        x + rhs
+        break
+    return xs
+
+
+def loop_len(n: int, rhs: int) -> list[int]:
+    xs = [n + 100000, n + 200000]
+    for x in xs:
+        len(xs)
+        x + rhs
+    return xs
+
+
+def loop_rebind(n: int, rhs: int) -> list[int]:
+    xs = [n + 100000, n + 200000]
+    for x in xs:
+        x + rhs
+        x = n + 300000
+        x + rhs
+    return xs
+
+
+def loop_aug(n: int, rhs: int) -> list[int]:
+    xs = [n + 100000, n + 200000]
+    for x in xs:
+        x += 1
+        x + rhs
+    return xs
+
+
+def loop_after(n: int, rhs: int) -> list[int]:
+    xs = [n + 100000, n + 200000]
+    for x in xs:
+        pass
+    x + rhs
+    return xs
+
+
+def loop_after_store(n: int, rhs: int) -> list[int]:
+    xs = [n + 100000, n + 200000]
+    for x in xs:
+        pass
+    x + rhs
+    xs[1] = n
+    x + rhs
+    return xs
+
+
+def loop_new_list(n: int, rhs: int) -> list[int]:
+    xs = [n + 100000, n + 200000]
+    for x in xs:
+        pass
+    xs = [n + 300000, n + 400000]
+    x + rhs
+    return xs
+
+
+def loop_floats(f: float, rhs: float) -> list[float]:
+    xs = [f * 1000.5, f * 2000.5]
+    for x in xs:
+        x + rhs
+        rhs + x
+        if x < rhs:
+            pass
+    return xs
+
+
+def loop_floats_store(f: float, rhs: float) -> list[float]:
+    xs = [f * 1000.5, f * 2000.5]
+    for x in xs:
+        xs[0] = f
+        x + rhs
+    return xs
+
+
+def loop_floats_escape(f: float, rhs: float) -> list[float]:
+    xs = [f * 1000.5, f * 2000.5]
+    for x in xs:
+        xs.reverse()
+        x + rhs
+    return xs
+
+
+def located(call) -> tuple[object, ...]:
+    held.clear()
+    xs = call()
+    return xs, list(held), [[value is item for item in xs] for value in held]
+
+
 def held_by(call, at: int) -> list[bool]:
     held.clear()
     xs = call()
@@ -534,3 +702,22 @@ print(xs, [value is held[0] for value in held])
 report(lambda: held_by(lambda: float_left(1.5, HeldFloat(2.0)), 0))
 report(lambda: held_by(lambda: float_right(1.5, HeldFloat(2.0)), 0))
 report(lambda: held_by(lambda: float_condition(1.5, HeldFloat(2.0)), 0))
+report(lambda: located(lambda: loop_left(1, Held(5))))
+report(lambda: located(lambda: loop_right(1, Held(5))))
+report(lambda: located(lambda: loop_compare(1, Held(5))))
+report(lambda: located(lambda: loop_store_same(1, Held(5))))
+report(lambda: located(lambda: loop_store_other(1, Held(5))))
+report(lambda: located(lambda: loop_bump(1, Held(5))))
+report(lambda: located(lambda: loop_append(1, Held(5))))
+report(lambda: located(lambda: loop_escape(1, Held(5))))
+report(lambda: located(lambda: loop_pop(1, Held(5))))
+report(lambda: located(lambda: loop_alias(1, Held(5))))
+report(lambda: located(lambda: loop_rebind(1, Held(5))))
+report(lambda: located(lambda: loop_aug(1, Held(5))))
+report(lambda: located(lambda: loop_after(1, Held(5))))
+report(lambda: located(lambda: loop_after_store(1, Held(5))))
+report(lambda: located(lambda: loop_new_list(1, Held(5))))
+report(lambda: rebound(lambda values: values.reverse(), lambda: located(lambda: loop_len(1, Held(5)))))
+report(lambda: located(lambda: loop_floats(1.5, HeldFloat(2.0))))
+report(lambda: located(lambda: loop_floats_store(1.5, HeldFloat(2.0))))
+report(lambda: located(lambda: loop_floats_escape(1.5, HeldFloat(2.0))))

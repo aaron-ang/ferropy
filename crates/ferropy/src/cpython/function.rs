@@ -15,7 +15,7 @@ use ruff_python_ast::{
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::{HasType, SemanticModel};
 
-use super::numbers::Pending;
+use super::numbers::{self, Pending};
 use super::sites::{Check, Site};
 use super::values::{self, Item, Repr, Shape, Value};
 use super::{Blocked, ident};
@@ -72,6 +72,7 @@ pub(super) fn emit(
     let mut emitter = Emitter::new(model, def, class.is_some(), super_attr);
     let params = emitter.params(def, implicit)?;
     emitter.lists = emitter.native_lists(def);
+    emitter.targets = numbers::loop_targets(def, &emitter.lists);
     // A local's holding joins every value stored in it. Each pass widens
     // at least one local up a finite lattice, or ends.
     let body = loop {
@@ -115,6 +116,7 @@ pub(super) fn emit(
             quote!(let mut #local: Option<#ty> = None;)
         }
     });
+    let slots = emitter.slot_declarations();
     // A function that redefines another gets its own items.
     let prefix = |prefix: &str| match earlier {
         0 => prefix.to_owned(),
@@ -152,6 +154,7 @@ pub(super) fn emit(
             args: &[Bound<'py, PyAny>],
         ) -> PyResult<Bound<'py, PyAny>> {
             #(#declarations)*
+            #slots
             #body
             #[allow(unreachable_code)]
             Ok(py.None().into_bound(py))
@@ -484,6 +487,9 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) lists: BTreeMap<String, Item>,
     /// Whether code uses each local's value as an object, over every pass.
     pub(super) escapes: BTreeMap<String, Rc<Cell<bool>>>,
+    /// The loop targets that step through native lists, and the local of
+    /// the list each steps through.
+    pub(super) targets: BTreeMap<String, String>,
     /// The native copies of native lists' items that code being emitted
     /// may still pass to Python code, innermost last.
     pub(super) pending: Vec<Pending>,
@@ -537,6 +543,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             stores: BTreeMap::new(),
             lists: BTreeMap::new(),
             escapes: BTreeMap::new(),
+            targets: BTreeMap::new(),
             pending: Vec::new(),
             globals: BTreeSet::new(),
             labels: Vec::new(),

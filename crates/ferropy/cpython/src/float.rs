@@ -44,6 +44,13 @@ impl<'py> Float<'py> {
         }
     }
 
+    /// Whether the value is native, with no object of its own yet.
+    #[inline]
+    #[must_use]
+    pub fn is_native(&self) -> bool {
+        matches!(self, Self::F(_))
+    }
+
     /// Whether operations on the value never call Python code: a native
     /// value, or an exact `float`, `int` or a `bool`, whose methods are
     /// `CPython`'s.

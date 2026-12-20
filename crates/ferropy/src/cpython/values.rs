@@ -107,9 +107,8 @@ pub(super) struct Reshare {
 enum Source {
     /// Code that boxes a local's value in place and gives that object.
     Local(TokenStream),
-    /// A copy of the item at `slot` of the native list that `list` gives
-    /// mutably, held by the operand itself or by the place that `holder`
-    /// gives mutably.
+    /// A copy of the item at `slot` of the native list in the variable
+    /// `list`, held by the operand itself or by the variable `holder`.
     Slot {
         list: TokenStream,
         slot: TokenStream,
@@ -128,8 +127,8 @@ impl Reshare {
     }
 
     /// A copy of the item at `slot` of the native list of the local
-    /// `local`, which `list` gives mutably, held by the operand itself or
-    /// by the place that `holder` gives mutably.
+    /// `local`, in the variable `list`, held by the operand itself or by
+    /// the variable `holder`.
     pub(super) fn slot(
         local: &str,
         list: TokenStream,
@@ -150,12 +149,20 @@ impl Reshare {
                 list,
                 slot,
                 holder: None,
-            } => quote!(#list.share_at(py, &mut #operand, #slot);),
+            } => quote!(list::share_item(py, #list.as_mut(), &mut #operand, #slot);),
             Source::Slot {
                 list,
                 slot,
                 holder: Some(holder),
-            } => quote!(#operand = #list.share_at(py, #holder, #slot).into();),
+            } => quote!(
+                match &#holder {
+                    Some(value) if !value.is_native() => #operand = value.clone(),
+                    _ => {
+                        list::share_item(py, #list.as_mut(), &mut #operand, #slot);
+                        #holder = Some(#operand.clone());
+                    }
+                }
+            ),
         }
     }
 }
@@ -173,7 +180,7 @@ pub(super) struct Slot {
     pub(super) load: TokenStream,
     /// The local that holds the list.
     pub(super) local: String,
-    /// Code that gives the list mutably.
+    /// The variable that holds the list.
     pub(super) list: TokenStream,
 }
 

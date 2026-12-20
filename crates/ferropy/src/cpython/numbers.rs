@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
-use quote::quote;
+use quote::{ToTokens as _, quote};
 use ruff_python_ast::{
     ExceptHandler, Expr, ExprContext, ExprList, ExprSubscript, Operator, Stmt, StmtFunctionDef,
     visitor::{self, Visitor},
@@ -14,6 +14,7 @@ use ruff_python_ast::{
 use ruff_text_size::{Ranged as _, TextRange};
 
 use super::function::{Emitter, local_ident};
+use super::ident;
 use super::sites::{self, ConstantUse};
 use super::values::{self, Item, Repr, Reshare, Shape, Slot, Value};
 
@@ -187,8 +188,8 @@ impl Emitter<'_, '_> {
         let load = site.on(&quote!(#list.get_slot(py, &k)));
         let slot = Slot {
             load: quote!({ #check let k = #key; #load }),
+            list: local_ident(&name).into_token_stream(),
             local: name,
-            list,
         };
         Ok(Some(Value::item(
             quote!({ #check let k = #key; #get }),
@@ -211,8 +212,11 @@ impl Emitter<'_, '_> {
         let value = value.into_binding(item.repr());
         let list = Self::list(&name);
         let site = self.site(subscript.range, sites::STORE_SUBSCRIPT);
+        let guards = self.guard_copies(&name);
         let store = site.on(&quote!(#list.set(py, &k, v)));
-        Ok(Ok(quote!({ let v = #value; #check let k = #key; #store; })))
+        Ok(Ok(
+            quote!({ let v = #value; #check let k = #key; #guards #store; }),
+        ))
     }
 
     /// `xs[k] op= value` on a local that holds its list natively, or `None`
@@ -236,13 +240,14 @@ impl Emitter<'_, '_> {
         // slot, to share it if the operation may call Python code with it.
         let (current, left, shared) = if native {
             let current = load.on(&quote!(#list.get_slot(py, &k)));
-            let reshare = Reshare::slot(&name, list.clone(), quote!(current_slot), None);
+            let local = local_ident(&name).into_token_stream();
+            let reshare = Reshare::slot(&name, local.clone(), quote!(current_slot), None);
             let left = Value::new(quote!(current), item.repr()).resharing(reshare);
-            self.pending.push(Pending::new(
-                &name,
-                quote!(&mut current),
-                quote!(current_slot),
-            ));
+            self.pending.push(Pending {
+                list: name.clone(),
+                share: quote!(list::share_item(py, #local.as_mut(), &mut current, current_slot);),
+                shared: Cell::new(false),
+            });
             let operand = self.expr(value)?;
             let shared = self.unpend(true);
             (current, left, Some((operand, shared)))
@@ -267,6 +272,7 @@ impl Emitter<'_, '_> {
         let result = Self::binary(left, operand_value, shapes, op, true, site);
         let store = self.site(subscript.range, sites::STORE_SUBSCRIPT);
         let result = result.into_repr(item.repr());
+        let guards = self.guard_copies(&name);
         let store = store.on(&quote!(#list.set(py, &k, result)));
         Ok(Some(quote!({
             #check
@@ -274,6 +280,7 @@ impl Emitter<'_, '_> {
             #current
             #operand
             let result = #result;
+            #guards
             #store;
         })))
     }
@@ -281,13 +288,14 @@ impl Emitter<'_, '_> {
     /// The steps of `for target in xs` over a local that holds its list
     /// natively, when `body` never binds the local, so that each step reads
     /// the list the loop began with: code that starts the loop, code that
-    /// gives the next item as an `Option`, and how the items are held.
+    /// gives the next item as an `Option`, how the items are held, and a
+    /// statement that records the slot of a target that copies its item.
     pub(super) fn native_steps(
         &mut self,
         iterable: &Expr,
         target: &str,
         body: &[Stmt],
-    ) -> Option<(TokenStream, TokenStream, Repr)> {
+    ) -> Option<(TokenStream, TokenStream, Repr, Option<TokenStream>)> {
         let Expr::Name(name) = iterable else {
             return None;
         };
@@ -296,15 +304,120 @@ impl Emitter<'_, '_> {
         }
         let (name, item, check) = self.native_list(iterable)?;
         let list = Self::list(name);
-        // A target that holds its item natively and never escapes copies
-        // it. Any other shares the list's item, as in `CPython`.
-        let copies = self.storage.get(target) == Some(&item.repr()) && !self.escapes(target).get();
+        // A target that holds its item natively, never escapes and only
+        // takes items of this list copies it, and records its slot to share
+        // it later. Any other shares the list's item, as in `CPython`.
+        let copies = self.copied_from(target) == Some(name);
         let shared = !copies;
+        let slot = copies.then(|| {
+            let slot = slot_ident(target);
+            quote!(#slot = iterator - 1;)
+        });
         Some((
             quote!({ #check 0usize }),
             quote!(#list.next(py, &mut iterator, #shared)),
             item.repr(),
+            slot,
         ))
+    }
+
+    /// The local whose native list the loop target `target` copies its
+    /// items from, if it does: every loop that binds it steps through that
+    /// list, it holds the list's items natively, and it never escapes.
+    pub(super) fn copied_from(&self, target: &str) -> Option<&str> {
+        let list = self.targets.get(target)?;
+        let item = self.lists.get(list)?;
+        let escapes = self
+            .escapes
+            .get(target)
+            .is_some_and(|escapes| escapes.get());
+        (self.storage.get(target) == Some(&item.repr()) && !escapes).then_some(list.as_str())
+    }
+
+    // The loop targets that copy items of the native list of `local`.
+    fn copies_of<'s>(&'s self, local: &'s str) -> impl Iterator<Item = &'s str> {
+        self.targets
+            .keys()
+            .filter(move |target| self.copied_from(target) == Some(local))
+            .map(String::as_str)
+    }
+
+    /// Statements that reset the slot of every loop target that copies its
+    /// items from a list when `local` is bound: of `local` itself, or of
+    /// each target that copies from the list of `local`.
+    pub(super) fn forget_slots(&self, local: &str) -> TokenStream {
+        let own = self.copied_from(local).map(|_| local);
+        let slots = own.into_iter().chain(self.copies_of(local)).map(slot_ident);
+        quote!(#(#slots = usize::MAX;)*)
+    }
+
+    /// Declarations of the slots of the loop targets that copy their items.
+    pub(super) fn slot_declarations(&self) -> TokenStream {
+        let slots = self
+            .targets
+            .keys()
+            .filter(|target| self.copied_from(target).is_some())
+            .map(|target| slot_ident(target));
+        quote!(#(let mut #slots: usize = usize::MAX;)*)
+    }
+
+    // Statements that share each loop target's copy of the item at `k` of
+    // the native list of `local`, before the item is replaced.
+    fn guard_copies(&self, local: &str) -> TokenStream {
+        let list = Self::list(local);
+        let guards = self.copies_of(local).map(|target| {
+            let (copy, slot) = (local_ident(target), slot_ident(target));
+            quote!(if let Some(copy) = #copy.as_mut() { #list.guard(py, &k, copy, #slot); })
+        });
+        quote!(#(#guards)*)
+    }
+}
+
+/// The slot that the loop target `target` copied its item from.
+pub(super) fn slot_ident(target: &str) -> Ident {
+    ident("slot", target)
+}
+
+/// The loop targets of `def` that step through native `lists`, and the
+/// local of the list each steps through, for those that step through one.
+pub(super) fn loop_targets(
+    def: &StmtFunctionDef,
+    lists: &BTreeMap<String, Item>,
+) -> BTreeMap<String, String> {
+    let mut find = Targets {
+        lists,
+        targets: BTreeMap::new(),
+    };
+    find.visit_body(&def.body);
+    find.targets
+        .into_iter()
+        .filter_map(|(target, list)| Some((target, list?)))
+        .collect()
+}
+
+struct Targets<'l> {
+    lists: &'l BTreeMap<String, Item>,
+    // `None` for a target of loops over different lists.
+    targets: BTreeMap<String, Option<String>>,
+}
+
+impl<'b> Visitor<'b> for Targets<'_> {
+    fn visit_stmt(&mut self, stmt: &'b Stmt) {
+        if let Stmt::For(stmt) = stmt
+            && let (Expr::Name(target), Expr::Name(list)) = (&*stmt.target, &*stmt.iter)
+            && self.lists.contains_key(list.id.as_str())
+        {
+            let list = Some(list.id.to_string());
+            self.targets
+                .entry(target.id.to_string())
+                .and_modify(|found| {
+                    if *found != list {
+                        *found = None;
+                    }
+                })
+                .or_insert(list);
+        }
+        visitor::walk_stmt(self, stmt);
     }
 }
 
@@ -314,23 +427,10 @@ impl Emitter<'_, '_> {
 pub(super) struct Pending {
     // The local that holds the list.
     list: String,
-    // Code that gives the place that holds the copy mutably.
-    holder: TokenStream,
-    // Code that gives the slot of the item.
-    slot: TokenStream,
+    // A statement that shares the copy with the list.
+    share: TokenStream,
     // Whether any code shares the copy before its consumer.
     shared: Cell<bool>,
-}
-
-impl Pending {
-    fn new(list: &str, holder: TokenStream, slot: TokenStream) -> Self {
-        Self {
-            list: list.to_owned(),
-            holder,
-            slot,
-            shared: Cell::new(false),
-        }
-    }
 }
 
 impl Emitter<'_, '_> {
@@ -342,9 +442,12 @@ impl Emitter<'_, '_> {
         let Some(list) = value.slot_local().filter(|_| !object) else {
             return false;
         };
-        let slot = values::slot_ident(name);
-        let pending = Pending::new(list, quote!(&mut #name), quote!(#slot));
-        self.pending.push(pending);
+        let (local, slot) = (local_ident(list), values::slot_ident(name));
+        self.pending.push(Pending {
+            list: list.to_owned(),
+            share: quote!(list::share_item(py, #local.as_mut(), &mut #name, #slot);),
+            shared: Cell::new(false),
+        });
         true
     }
 
@@ -354,21 +457,26 @@ impl Emitter<'_, '_> {
         pended && self.pending.pop().expect("a copy is pending").shared.get()
     }
 
-    /// Code that shares each pending copy of an item of the native list of
-    /// `local` with the list, before code that may give the list to Python
-    /// code, which may move its items.
+    /// Code that shares each pending copy, and each loop target's copy, of
+    /// an item of the native list of `local` with the list, before code
+    /// that may give the list to Python code, which may move its items.
     pub(super) fn share_copies(&self, local: &str) -> TokenStream {
-        let list = Self::list(local);
-        let shares = self
+        let pending = self
             .pending
             .iter()
             .filter(|pending| pending.list == local)
             .map(|pending| {
                 pending.shared.set(true);
-                let (holder, slot) = (&pending.holder, &pending.slot);
-                quote!(#list.share_at(py, #holder, #slot);)
+                pending.share.clone()
             });
-        quote!(#(#shares)*)
+        let list = local_ident(local);
+        let targets = self.copies_of(local).map(|target| {
+            let (copy, slot) = (local_ident(target), slot_ident(target));
+            quote!(if let Some(copy) = #copy.as_mut() {
+                list::share_item(py, #list.as_mut(), copy, #slot);
+            })
+        });
+        quote!(#(#pending)* #(#targets)*)
     }
 }
 

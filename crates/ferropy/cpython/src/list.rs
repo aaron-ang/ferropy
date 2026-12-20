@@ -113,6 +113,27 @@ pub fn is_len(len: &Bound<'_, PyAny>) -> bool {
     globals::is_len(len)
 }
 
+/// The object of the item at `slot` of `list`, of which `copy` is a native
+/// copy, boxed in place so that the list and `copy` both hold it from then
+/// on. Since code read `copy`, nothing may have replaced the item or given
+/// the list to Python code, which could move it. A `copy` that is already
+/// an object stays the object, and one with no list or slot gets its own.
+pub fn share_item<'py, T: Item<'py>>(
+    py: Python<'py>,
+    list: Option<&mut Numbers<'py, T>>,
+    copy: &mut T,
+    slot: usize,
+) -> Bound<'py, PyAny> {
+    if !copy.is_native() {
+        return copy.clone().into_object(py);
+    }
+    let object = list
+        .and_then(|list| list.share_slot(slot, py))
+        .unwrap_or_else(|| copy.clone().into_object(py));
+    *copy = T::from(object.clone());
+    object
+}
+
 /// An item of a [`Numbers`] list: a number held natively, or any object.
 pub trait Item<'py>: Clone + From<Bound<'py, PyAny>> {
     /// Whether the item is native, with no object of its own yet.
@@ -145,7 +166,7 @@ impl<'py> Item<'py> for Int<'py> {
 impl<'py> Item<'py> for Float<'py> {
     #[inline]
     fn is_native(&self) -> bool {
-        matches!(self, Float::F(_))
+        Float::is_native(self)
     }
 
     #[inline]
@@ -288,7 +309,7 @@ impl<'py, T: Item<'py>> Numbers<'py, T> {
     }
 
     /// `xs[index]` as [`Numbers::get`] gives it, and the slot that a
-    /// native copy comes from, for [`Numbers::share_at`].
+    /// native copy comes from, for [`share_item`].
     ///
     /// # Errors
     ///
@@ -305,22 +326,29 @@ impl<'py, T: Item<'py>> Numbers<'py, T> {
             .map(|item| (T::from(item), usize::MAX))
     }
 
-    /// The object of the item at `slot`, of which `copy` is a native copy,
-    /// boxed in place so that the list and `copy` both hold it from then
-    /// on. Since code read `copy`, nothing may have stored into the list or
-    /// given it to Python code, which could move the item. A `copy` that is
-    /// already an object stays the object.
-    pub fn share_at(&mut self, py: Python<'py>, copy: &mut T, slot: usize) -> Bound<'py, PyAny> {
-        if !copy.is_native() {
-            return copy.clone().into_object(py);
+    /// Before `xs[index]` is replaced, shares `copy`, a native copy of the
+    /// item at `slot`, with the list if `index` may be that slot, so that
+    /// `copy` keeps the object the list held.
+    #[inline]
+    pub fn guard(&mut self, py: Python<'py>, index: &Int<'py>, copy: &mut T, slot: usize) {
+        if !copy.is_native() || slot == usize::MAX {
+            return;
         }
-        let object = match &mut self.0 {
+        let len = match &self.0 {
+            Items::Native(items) => items.len(),
+            Items::Object(list) => list.len(),
+        };
+        if position(len, index).is_none_or(|index| index == slot) {
+            share_item(py, Some(self), copy, slot);
+        }
+    }
+
+    // The object of the item at `slot`, boxed in place.
+    fn share_slot(&mut self, slot: usize, py: Python<'py>) -> Option<Bound<'py, PyAny>> {
+        match &mut self.0 {
             Items::Native(items) => items.get_mut(slot).map(|item| item.share(py)),
             Items::Object(list) => list.get_item(slot).ok(),
-        };
-        let object = object.unwrap_or_else(|| copy.clone().into_object(py));
-        *copy = T::from(object.clone());
-        object
+        }
     }
 
     /// `xs[index]`, as the object that the list's item is from then on.

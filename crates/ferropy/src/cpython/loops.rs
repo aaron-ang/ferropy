@@ -67,37 +67,30 @@ impl Emitter<'_, '_> {
         };
         let start = self.site_of(candidates(sites::ITER), stmt.iter.range());
         let next = self.site_of(candidates(sites::NEXT), stmt.iter.range());
-        let (start, step, repr) = match iterable {
+        let (start, step, repr, copied) = match iterable {
             Iterable::Range {
                 callee,
                 bounds,
                 call,
             } => {
-                let names: Vec<_> = bounds.iter().map(|_| self.fresh("x")).collect();
-                let args = call.on(&quote!(PyTuple::new(py, [#(#names.into_object(py)),*])));
-                let range = call.on(&quote!(f.call1(#args)));
-                let iterator = start.on(&quote!(range.try_iter()));
-                let start = quote!({
-                    let f = #callee;
-                    #(let #names = #bounds;)*
-                    match iter::Range::count(&f, &[#(&#names),*]) {
-                        Some(range) => range,
-                        None => {
-                            let range = #range;
-                            iter::Range::iterate(#iterator)
-                        }
-                    }
-                });
-                (start, None, Repr::Int)
+                let start = self.range_start(&callee, &bounds, call, start);
+                (start, None, Repr::Int, None)
             }
-            Iterable::Native { start, step, repr } => (start, Some(step), repr),
+            Iterable::Native {
+                start,
+                step,
+                repr,
+                slot,
+            } => (start, Some(step), repr, slot),
             Iterable::List(iterable) => (
                 start.on(&quote!(iter::Items::new(#iterable))),
                 None,
                 Repr::Obj,
+                None,
             ),
             Iterable::Object(iterable) => {
-                (start.on(&quote!((#iterable).try_iter())), None, Repr::Obj)
+                let iterator = start.on(&quote!((#iterable).try_iter()));
+                (iterator, None, Repr::Obj, None)
             }
         };
         let item = self.fresh("item");
@@ -128,6 +121,7 @@ impl Emitter<'_, '_> {
                 #repeat: loop {
                     let #item = #next;
                     #store
+                    #copied
                     #body
                     #back;
                 }
@@ -137,11 +131,42 @@ impl Emitter<'_, '_> {
         })
     }
 
+    // Code that starts a loop over `range(...)`, counting natively when it
+    // can.
+    fn range_start(
+        &mut self,
+        callee: &TokenStream,
+        bounds: &[TokenStream],
+        call: Check,
+        start: Check,
+    ) -> TokenStream {
+        let names: Vec<_> = bounds.iter().map(|_| self.fresh("x")).collect();
+        let args = call.on(&quote!(PyTuple::new(py, [#(#names.into_object(py)),*])));
+        let range = call.on(&quote!(f.call1(#args)));
+        let iterator = start.on(&quote!(range.try_iter()));
+        quote!({
+            let f = #callee;
+            #(let #names = #bounds;)*
+            match iter::Range::count(&f, &[#(&#names),*]) {
+                Some(range) => range,
+                None => {
+                    let range = #range;
+                    iter::Range::iterate(#iterator)
+                }
+            }
+        })
+    }
+
     /// Emit the iterable of a loop over `body` that binds `target`, which
     /// is evaluated once before the loop.
     fn iterable(&mut self, iterable: &Expr, target: &str, body: &[Stmt]) -> Result<Iterable> {
-        if let Some((start, step, repr)) = self.native_steps(iterable, target, body) {
-            return Ok(Iterable::Native { start, step, repr });
+        if let Some((start, step, repr, slot)) = self.native_steps(iterable, target, body) {
+            return Ok(Iterable::Native {
+                start,
+                step,
+                repr,
+                slot,
+            });
         }
         if let Expr::Call(call) = iterable
             && analysis::builtin(self.model, &call.func, "range")
@@ -202,11 +227,13 @@ enum Iterable {
         call: Check,
     },
     /// A list that a local holds natively: code that starts the loop, code
-    /// that gives the next item as an `Option`, and how items are held.
+    /// that gives the next item as an `Option`, how items are held, and a
+    /// statement that records the slot of a target that copies its item.
     Native {
         start: TokenStream,
         step: TokenStream,
         repr: Repr,
+        slot: Option<TokenStream>,
     },
     /// An iterable that ty proves is a `list`, as an object.
     List(TokenStream),

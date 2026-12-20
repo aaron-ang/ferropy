@@ -1,13 +1,13 @@
 use anyhow::Result;
 use proc_macro2::{Literal, TokenStream};
-use quote::{format_ident, quote};
+use quote::{ToTokens as _, format_ident, quote};
 use ruff_db::source;
 use ruff_python_ast::{BoolOp, Expr, ExprBinOp, Number, Operator, UnaryOp};
 use ruff_text_size::{Ranged as _, TextRange};
 
 use super::function::{Emitter, local_ident};
 use super::global_ident;
-use super::numbers::binds_in;
+use super::numbers::{self, binds_in};
 use super::sites::{self, Check, ConstantUse};
 use super::values::{self, Repr, Reshare, Shape, Value};
 
@@ -322,6 +322,13 @@ impl Emitter<'_, '_> {
             }
             let value = Value::held(site.on(&quote!(#local.#read.#unbound)), repr, share.clone())
                 .escaping(escapes);
+            // A loop target's copy shares the item it was copied from.
+            if let Some(list) = self.copied_from(name) {
+                let list = local_ident(list).into_token_stream();
+                let slot = numbers::slot_ident(name).into_token_stream();
+                let holder = local.into_token_stream();
+                return value.resharing(Reshare::slot(name, list, slot, Some(holder)));
+            }
             if matches!(repr, Repr::Int | Repr::Float) {
                 return value.resharing(Reshare::local(name, share));
             }

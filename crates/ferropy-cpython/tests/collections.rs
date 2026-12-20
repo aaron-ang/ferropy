@@ -222,6 +222,29 @@ fn native_lists_share_items_once() {
 }
 
 #[test]
+fn native_lists_share_a_copy_with_its_slot() {
+    support::python(|py| {
+        let mut xs = list::Numbers::new(vec![Int::from(1000), Int::from(2000)]);
+        let (mut copy, slot) = xs.get_slot(py, &Int::from(-1)).unwrap();
+        assert_eq!(slot, 1);
+        let object = list::share_item(py, Some(&mut xs), &mut copy, slot);
+        assert!(object.is(xs.get_shared(py, &Int::from(1)).unwrap()));
+        assert!(copy.into_object(py).is(&object));
+        // A store elsewhere keeps the copy native; one into its slot shares it.
+        let (mut copy, slot) = xs.get_slot(py, &Int::from(0)).unwrap();
+        xs.guard(py, &Int::from(1), &mut copy, slot);
+        assert!(copy.is_native());
+        xs.guard(py, &Int::from(-2), &mut copy, slot);
+        let first = xs.get_shared(py, &Int::from(0)).unwrap();
+        assert!(copy.clone().into_object(py).is(&first));
+        // With no list, a copy gets its own object.
+        let mut own = Int::from(3000);
+        let object = list::share_item::<Int>(py, None, &mut own, 0);
+        assert!(own.into_object(py).is(&object));
+    });
+}
+
+#[test]
 fn native_lists_copy_a_constant_tuples_items() {
     support::python(|py| {
         let globals = objects(py);
