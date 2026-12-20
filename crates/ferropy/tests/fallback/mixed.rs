@@ -1,12 +1,15 @@
 // Keep mixed fixtures consolidated: every binary links CPython.
 
 use std::{
+    fs,
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
 };
 
+use ferropy::{build, diagnostics::Rejection};
 use indoc::indoc;
+use ruff_db::system::SystemPath;
 
 use crate::support::{self, Program, per_release};
 
@@ -23,6 +26,7 @@ per_release!(collections_like_cpython);
 per_release!(identity_like_cpython);
 per_release!(native_lists_like_cpython);
 per_release!(["3.14t" python_3_14t]: runs_free_threaded_from_source);
+per_release!(emits_native_sources);
 
 fn build(dir: &Path, program: &Program, python: &str) -> (PathBuf, String) {
     program.write(dir);
@@ -370,4 +374,71 @@ fn native_lists_like_cpython(python: &str) {
     };
     assert!(warning.contains(expected), "{warning}");
     same_output(&dir, &binary, &program, python);
+}
+
+// The library writes the sources that a build compiles, which the
+// benchmarks include. 3.11 has no function watchers, so nothing runs
+// natively there. The cpython unit tests snapshot the emitted code; the
+// references and sites hold bytecode and line tables of each release, so
+// this checks only that each file is written where `main.rs` includes it.
+fn emits_native_sources(python: &str) {
+    let dir = support::test_dir();
+    let cpython = support::cpython(python);
+    assert_eq!(
+        cpython.get_args().len(),
+        0,
+        "emit_mixed takes an interpreter, not a launcher and its arguments"
+    );
+    let interpreter = Path::new(cpython.get_program());
+    let release = python.parse().unwrap();
+
+    let missing = dir.join("missing.py");
+    fs::write(&missing, "import tkinter\n").unwrap();
+    let error = build::emit_mixed(
+        SystemPath::from_std_path(&missing).unwrap(),
+        release,
+        interpreter,
+        &dir.join("missing"),
+    )
+    .unwrap_err();
+    // The report names the program's temporary path.
+    assert!(
+        error
+            .downcast_ref::<Rejection>()
+            .unwrap()
+            .to_string()
+            .contains("importing `tkinter` in a program that runs in the embedded interpreter"),
+        "{error}"
+    );
+
+    let entry = dir.join("program.py");
+    fs::write(
+        &entry,
+        indoc! {"
+            def add(a: int, b: int) -> int:
+                return a + b
+
+
+            def untyped(x):
+                return x
+        "},
+    )
+    .unwrap();
+    let native = dir.join("native");
+    let emitted = build::emit_mixed(
+        SystemPath::from_std_path(&entry).unwrap(),
+        release,
+        interpreter,
+        &native,
+    );
+    if python == "3.11" {
+        assert!(emitted.is_err());
+        return;
+    }
+    emitted.unwrap();
+    let code = fs::read_to_string(native.join("main.rs")).unwrap();
+    assert!(code.contains("include_bytes!(\"references/0\")"), "{code}");
+    assert!(fs::metadata(native.join("references/0")).unwrap().len() > 0);
+    let sites = fs::read_to_string(native.join("sites/0")).unwrap();
+    assert!(sites.starts_with("[Site {"), "{sites}");
 }

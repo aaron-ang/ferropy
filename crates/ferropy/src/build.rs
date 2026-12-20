@@ -248,6 +248,50 @@ fn package(program: &Program, options: &Options) -> Result<(PathBuf, File)> {
     Ok((target, lock))
 }
 
+/// Write the sources that a fallback build for `release` writes to the
+/// native crate of the program whose entry file is `entry`, without building
+/// it: `main.rs`, which runs the program through `ferropy_host::main`, and
+/// the `references` and `sites` directories it includes. `interpreter`, a
+/// `CPython` of `release`, compiles the references.
+///
+/// The program is loaded and checked as a fallback build without
+/// [`Options::include`] loads and checks it.
+///
+/// # Errors
+///
+/// Returns a [`Rejection`] if a module imports a package that a fallback
+/// build cannot serve. Returns an error if the program cannot be loaded, if
+/// `release` is free-threaded, where a fallback build runs every function
+/// from source, if the strict gate accepts the program or no function runs
+/// natively, if `interpreter` cannot run, is not `release` or cannot compile
+/// the program, or if the files cannot be written.
+pub fn emit_mixed(
+    entry: &SystemPath,
+    release: Release,
+    interpreter: &Path,
+    dir: &Path,
+) -> Result<()> {
+    if release.free_threaded {
+        bail!("a fallback build for {release} runs every function from source");
+    }
+    let sources = codegen::sources(
+        entry,
+        Some(release),
+        OutputFormat::Concise,
+        fallback::MISSING,
+        &[],
+        &fallback::target,
+        &fallback::stdlib,
+        true,
+    )?;
+    let mixed = sources
+        .native
+        .with_context(|| format!("no function of {entry} runs natively in a fallback build"))?;
+    let compiled =
+        fallback::references::compile(interpreter, release, &mixed.modules, &mixed.references)?;
+    package::write_native(dir, &mixed.code, &compiled.codes, &compiled.sites)
+}
+
 /// Check the program, write its Cargo package and build its target artifact.
 ///
 /// Returns an artifact that owns the binary's temporary directory when `output`
