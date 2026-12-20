@@ -168,6 +168,36 @@ fn deeply_nested_containers_drop_without_overflow() {
     drop(keyed);
 }
 
+// Each container is deep enough that the final drop overflows the stack
+// unless it releases the elements iteratively.
+#[test]
+fn dropping_a_shared_handle_keeps_the_elements() {
+    let depth = 200_000;
+    let list = nested(depth);
+    drop(list.clone());
+    assert!(list.equals(&nested(depth)).unwrap());
+    drop(list);
+
+    let nested_dict = || {
+        (0..depth).fold(PyDict::new(), |inner, _| {
+            PyDict::from_pairs(vec![(int(0), Value::Dict(inner))]).unwrap()
+        })
+    };
+    let dict = nested_dict();
+    drop(dict.clone());
+    assert!(dict.equals(&nested_dict()).unwrap());
+    drop(dict);
+
+    let tuple = nested_tuple(depth, int(0));
+    drop(tuple.clone());
+    assert!(tuple.equals(&nested_tuple(depth, int(0))).unwrap());
+    drop(tuple);
+
+    let inner = PyList::new(vec![int(1), Value::Dict(PyDict::new())]);
+    drop(PyTuple::new(vec![Value::List(inner.clone())]));
+    assert_eq!(repr([Value::List(inner)]), ["[1, {}]"]);
+}
+
 // Nest `depth` tuples inside one another around `innermost`.
 fn nested_tuple(depth: usize, innermost: Value) -> Value {
     (0..depth).fold(innermost, |inner, _| {
