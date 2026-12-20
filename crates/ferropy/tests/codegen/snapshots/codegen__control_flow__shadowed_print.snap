@@ -20,6 +20,8 @@ fn run() -> rt::Result<()> {
     f0(PyInt::from(1i64))?;
     Ok(())
 }
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");

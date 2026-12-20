@@ -23,6 +23,8 @@ fn run() -> rt::Result<()> {
     rt::println!("{}", PyNumber::from(false && unreachable!()));
     Ok(())
 }
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
 fn main() {
     if let Err(error) = run() {
         rt::eprintln!("{error}");
