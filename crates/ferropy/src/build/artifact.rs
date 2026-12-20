@@ -84,6 +84,16 @@ impl Artifact {
     }
 }
 
+/// Remove the temporary executables that no live process owns, as creating
+/// a temporary [`Artifact`] does, and return how many directories went.
+///
+/// # Errors
+///
+/// Returns an error if the cache directory cannot be resolved.
+pub fn remove_abandoned_executables() -> Result<usize> {
+    Ok(directory::sweep(&temporary_dir()?))
+}
+
 fn temporary_dir() -> Result<PathBuf> {
     Ok(cache::root().map_err(Error::msg)?.join("tmp"))
 }

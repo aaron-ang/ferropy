@@ -40,7 +40,7 @@ mod package;
 mod python;
 mod replace;
 
-pub use artifact::Artifact;
+pub use artifact::{Artifact, remove_abandoned_executables};
 
 use std::{
     env,
