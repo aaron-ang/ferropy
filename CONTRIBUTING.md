@@ -122,6 +122,9 @@ Before you write code, read the design principles and Rust conventions in
   test that compares it with each supported Python release.
 - Every rejection names the construct and uses the shared message helper.
 
+See [the resolved effect-analysis experiment](docs/effect-analysis.md) for
+thread, process and suspension evidence and its current limits.
+
 When you send a pull request:
 
 1. Split the work into commits that each make one logical change. Reviewers

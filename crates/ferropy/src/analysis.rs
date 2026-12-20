@@ -1,5 +1,7 @@
 //! File loading, builtin resolution and reachability shared by analysis and emission.
 
+#[cfg(test)]
+mod effects;
 pub(crate) mod flow;
 
 use anyhow::{Context, Result, anyhow};
