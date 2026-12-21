@@ -1,8 +1,14 @@
-use std::{fs, os::unix::fs::symlink, slice};
+use std::{fs, slice};
+
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+
+use indoc::indoc;
 
 use super::*;
 
 #[test]
+#[cfg(unix)]
 fn bundles_the_readable_files_a_distribution_records() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("site");
@@ -51,4 +57,39 @@ fn bundles_the_readable_files_a_distribution_records() {
             "pkg-1.0.dist-info/RECORD",
         ]
     );
+}
+
+#[test]
+fn reads_csv_paths_and_filters_unsafe_entries() {
+    assert_eq!(
+        entries(indoc! {r#"
+            "pkg/a,b.txt",,
+            "pkg/a""b.txt",,
+            "pkg/a
+            b.txt",,
+            ../outside.txt,,
+            /outside.txt,,
+            pkg\outside.txt,,
+            ,,
+        "#})
+        .unwrap(),
+        ["pkg/a,b.txt", "pkg/a\"b.txt", "pkg/a\nb.txt"],
+    );
+}
+
+#[test]
+fn reports_the_record_path_for_invalid_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let info = dir.path().join("pkg-1.0.dist-info");
+    fs::create_dir(&info).unwrap();
+    let record = info.join("RECORD");
+    fs::write(&record, "pkg/data.txt\n").unwrap();
+    let error = Index::read(slice::from_ref(&dir.path().to_path_buf()))
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.to_string(),
+        format!("cannot read {}", record.display())
+    );
+    assert!(error.downcast_ref::<csv::Error>().is_some());
 }

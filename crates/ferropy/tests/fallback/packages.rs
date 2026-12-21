@@ -11,6 +11,7 @@ use super::common::{
 
 per_release!(free_threaded:
     bundles_installed_packages,
+    bundles_quoted_record_paths,
     imports_only_what_runs,
     deferred_imports_preserve_runtime_results,
     deferred_imports_bundle_local_dependencies,
@@ -148,6 +149,42 @@ fn bundles_installed_packages(python: &str) {
     for entry in ["program/unused.py", "program/tinyns/b.py"] {
         assert!(!archived.iter().any(|name| name == entry), "{entry}");
     }
+}
+
+fn bundles_quoted_record_paths(python: &str) {
+    let dir = support::test_dir();
+    let site = venv(&dir, python);
+    let mut names = vec!["a,b.txt"];
+    if cfg!(unix) {
+        names.extend(["a\"b.txt", "a\nb.txt"]);
+    }
+    let record = fs::OpenOptions::new()
+        .append(true)
+        .open(site.join("tinypkg-1.0.dist-info/RECORD"))
+        .unwrap();
+    let mut writer = csv::Writer::from_writer(record);
+    for (index, name) in names.iter().enumerate() {
+        fs::write(site.join("tinypkg").join(name), format!("data {index}")).unwrap();
+        writer
+            .write_record([format!("tinypkg/{name}"), String::new(), String::new()])
+            .unwrap();
+    }
+    writer.flush().unwrap();
+    let program = formatdoc! {"
+        from importlib.resources import files
+        import tinypkg
+
+        for name in {names:?}:
+            print(files(tinypkg).joinpath(name).read_text())
+    "};
+    let binary = build(&dir, [("app.py", program.as_str())], python);
+    let native = run(&mut native(&binary));
+    let expected = run(support::cpython(python)
+        .current_dir(&dir)
+        .env("PYTHONPATH", &site)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .arg("app.py"));
+    assert_same(python, &native, &expected);
 }
 
 // An import that runs only for type checkers, or only when a function of an

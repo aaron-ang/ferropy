@@ -6,7 +6,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
+use csv::ReaderBuilder;
 
 use super::disk;
 
@@ -37,13 +38,8 @@ impl Index {
                 let Some(record) = disk::text(&info.join("RECORD"))? else {
                     continue;
                 };
-                // Each line is `path,hash,size`.
-                let entries: Vec<String> = record
-                    .lines()
-                    .filter_map(|line| line.rsplitn(3, ',').nth(2))
-                    .map(|path| path.trim_matches('"').to_owned())
-                    .filter(|path| is_inside(path))
-                    .collect();
+                let entries = entries(&record)
+                    .with_context(|| format!("cannot read {}", info.join("RECORD").display()))?;
                 let number = index.distributions.len();
                 for entry in &entries {
                     index.owners.entry(root.join(entry)).or_insert(number);
@@ -108,6 +104,20 @@ impl Index {
     }
 }
 
+fn entries(record: &str) -> csv::Result<Vec<String>> {
+    let mut reader = ReaderBuilder::new()
+        .has_headers(false)
+        .from_reader(record.as_bytes());
+    let mut entries = Vec::new();
+    for row in reader.deserialize() {
+        let (path, _, _): (String, String, String) = row?;
+        if is_inside(&path) {
+            entries.push(path);
+        }
+    }
+    Ok(entries)
+}
+
 // Report whether a recorded path names compiled Python, which the
 // interpreter writes again where it needs it.
 fn is_bytecode(path: &str) -> bool {
@@ -127,5 +137,5 @@ fn is_inside(path: &str) -> bool {
             .all(|part| matches!(part, Component::Normal(_)))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;
