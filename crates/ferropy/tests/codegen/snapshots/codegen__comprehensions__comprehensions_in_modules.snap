@@ -133,7 +133,7 @@ mod m1 {
         rt::Global::store(
             &G1,
             {
-                let r0 = PyDict::new();
+                let r0 = PyDict::new(PYTHON);
                 for item in rt::Global::name(&G0, "ROWS")?.iter_with(Value::to_number) {
                     let item = item?;
                     let c0_0: PyNumber = item;

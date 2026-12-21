@@ -68,6 +68,7 @@ fn run() -> rt::Result<()> {
     rt::println!("{}", v0.to_str(PYTHON)?);
     v1 = PyDict::from_pairs(
         vec![(Value::from(String::from("a")), Value::from(PyInt::from(1i64)))],
+        PYTHON,
     )?;
     {
         let target = v1.clone();

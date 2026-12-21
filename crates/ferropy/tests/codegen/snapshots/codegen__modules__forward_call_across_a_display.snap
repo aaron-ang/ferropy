@@ -65,6 +65,7 @@ fn run() -> rt::Result<()> {
                 ),
             ),
         ],
+        PYTHON,
     )?;
     f0()?;
     {

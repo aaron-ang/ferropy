@@ -1,6 +1,9 @@
 //! Python dicts as shared, insertion-ordered handles.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Ref, RefCell},
+    rc::Rc,
+};
 
 use foldhash::fast::RandomState;
 use indexmap::IndexMap;
@@ -23,14 +26,24 @@ pub enum View {
 // Iteration follows insertion order, so the hasher is not observable.
 // foldhash costs a fraction of SipHash. Strings, the keys that come from
 // input, hash with SipHash first, so floods need SipHash collisions.
-#[derive(Debug, Clone, Default)]
-pub struct PyDict(Rc<RefCell<IndexMap<Key, Value, RandomState>>>);
+#[derive(Debug, Clone)]
+pub struct PyDict(Rc<Table>);
+
+#[derive(Debug)]
+struct Table {
+    // The release whose wording key errors use.
+    python: Python,
+    entries: RefCell<IndexMap<Key, Value, RandomState>>,
+}
 
 impl PyDict {
-    /// Create an empty dict.
+    /// Create an empty dict that raises the errors of `python`.
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(python: Python) -> Self {
+        Self(Rc::new(Table {
+            python,
+            entries: RefCell::default(),
+        }))
     }
 
     /// Create a dict from entries in order. A later equal key replaces the
@@ -38,8 +51,8 @@ impl PyDict {
     ///
     /// # Errors
     /// Raises a type error for an unhashable key.
-    pub fn from_pairs(pairs: Vec<(Value, Value)>) -> Result<Self> {
-        let dict = Self::new();
+    pub fn from_pairs(pairs: Vec<(Value, Value)>, python: Python) -> Result<Self> {
+        let dict = Self::new(python);
         for (key, value) in pairs {
             dict.set(key, value)?;
         }
@@ -49,7 +62,7 @@ impl PyDict {
     /// The number of entries, as `len` reports it.
     #[must_use]
     pub fn length(&self) -> PyInt {
-        BigInt::from(self.0.borrow().len()).into()
+        BigInt::from(self.len()).into()
     }
 
     /// Look up `key`, as `dict[key]` does.
@@ -57,14 +70,12 @@ impl PyDict {
     /// # Errors
     /// Raises a key error for a missing key and a type error for an unhashable key.
     pub fn get(&self, key: Value) -> Result<Value> {
-        let key = Key::new(key)?;
-        if let Some(value) = self.0.borrow().get(&key) {
+        let key = self.key(key)?;
+        if let Some(value) = self.entries().get(&key) {
             return Ok(value.clone());
         }
         // A failed key repr must not mask the original missing-key exception.
-        // The dict does not know the release, which decides only how deep a
-        // frozenset key may nest before its repr fails.
-        let text = repr::render(&key.0, Python::V3_12)
+        let text = repr::render(&key.0, self.0.python)
             .unwrap_or_else(|_| "<exception str() failed>".into());
         Err(RuntimeError::owned(format!("KeyError: {text}")))
     }
@@ -75,8 +86,8 @@ impl PyDict {
     /// Raises a type error for an unhashable key.
     #[inline]
     pub fn get_or(&self, key: Value, default: Value) -> Result<Value> {
-        let key = Key::new(key)?;
-        Ok(self.0.borrow().get(&key).cloned().unwrap_or(default))
+        let key = self.key(key)?;
+        Ok(self.entries().get(&key).cloned().unwrap_or(default))
     }
 
     /// Insert or replace an entry, keeping the original key and position.
@@ -85,8 +96,8 @@ impl PyDict {
     /// Raises a type error for an unhashable key.
     #[inline]
     pub fn set(&self, key: Value, value: Value) -> Result<()> {
-        let key = Key::new(key)?;
-        self.0.borrow_mut().insert(key, value);
+        let key = self.key(key)?;
+        self.0.entries.borrow_mut().insert(key, value);
         Ok(())
     }
 
@@ -95,8 +106,8 @@ impl PyDict {
     /// # Errors
     /// Raises a type error for an unhashable key.
     pub fn contains(&self, key: &Value) -> Result<bool> {
-        let key = Key::new(key.clone())?;
-        Ok(self.0.borrow().contains_key(&key))
+        let key = self.key(key.clone())?;
+        Ok(self.entries().contains_key(&key))
     }
 
     /// Iterate over one view of the entries in insertion order.
@@ -106,7 +117,7 @@ impl PyDict {
             dict: self.clone(),
             view,
             index: 0,
-            len: self.0.borrow().len(),
+            len: self.len(),
         }
     }
 
@@ -127,8 +138,16 @@ impl PyDict {
         compare::equal(&self.clone().into(), &other.clone().into())
     }
 
+    fn key(&self, value: Value) -> Result<Key> {
+        Key::stored(value, "a dict key", self.0.python)
+    }
+
+    fn entries(&self) -> Ref<'_, IndexMap<Key, Value, RandomState>> {
+        self.0.entries.borrow()
+    }
+
     pub(crate) fn len(&self) -> usize {
-        self.0.borrow().len()
+        self.entries().len()
     }
 
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
@@ -141,7 +160,7 @@ impl PyDict {
 
     pub(crate) fn take_unique(&mut self, out: &mut Vec<Value>) {
         if let Some(entries) = Rc::get_mut(&mut self.0) {
-            for (key, mut value) in entries.get_mut().drain(..) {
+            for (key, mut value) in entries.entries.get_mut().drain(..) {
                 let mut key = key.0;
                 value::take_containers([&mut key, &mut value], out);
             }
@@ -154,15 +173,15 @@ impl PyDict {
         index: usize,
         f: impl FnOnce(&Value, Option<&Value>) -> R,
     ) -> Option<R> {
-        let entries = self.0.borrow();
+        let entries = self.entries();
         let (key, value) = entries.get_index(index)?;
-        Some(f(value, other.0.borrow().get(key)))
+        Some(f(value, other.entries().get(key)))
     }
 
     // Visit alternating keys and values in insertion order, borrowing only
     // until the formatting step has copied a handle or written a scalar.
     pub(crate) fn with_item<R>(&self, index: usize, f: impl FnOnce(&Value) -> R) -> R {
-        let entries = self.0.borrow();
+        let entries = self.entries();
         let (key, value) = entries.get_index(index / 2).expect("index within dict");
         f(if index.is_multiple_of(2) {
             &key.0
@@ -172,7 +191,7 @@ impl PyDict {
     }
 
     pub(crate) fn keys(&self) -> Vec<Value> {
-        self.0.borrow().keys().map(|key| key.0.clone()).collect()
+        self.entries().keys().map(|key| key.0.clone()).collect()
     }
 }
 
@@ -203,7 +222,7 @@ impl Iterator for DictIter {
     type Item = Result<Value>;
 
     fn next(&mut self) -> Option<Result<Value>> {
-        let entries = self.dict.0.borrow();
+        let entries = self.dict.entries();
         if entries.len() != self.len {
             return Some(Err(RuntimeError::new(
                 "RuntimeError: dictionary changed size during iteration",

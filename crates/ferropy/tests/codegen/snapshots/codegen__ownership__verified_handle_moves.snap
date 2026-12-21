@@ -80,6 +80,7 @@ fn f2(mut v0: PyDict) -> rt::Result<PyDict> {
     v1 = v0;
     v0 = PyDict::from_pairs(
         vec![(Value::from(String::from("value")), Value::from(PyInt::from(9i64)))],
+        PYTHON,
     )?;
     {
         let value = Value::from(v0.get(Value::from(String::from("value")))?.number()?);
@@ -119,6 +120,7 @@ fn run() -> rt::Result<()> {
     }
     v1 = PyDict::from_pairs(
         vec![(Value::from(String::from("value")), Value::from(PyInt::from(2i64)))],
+        PYTHON,
     )?;
     {
         let p0 = f2(v1.clone())?;

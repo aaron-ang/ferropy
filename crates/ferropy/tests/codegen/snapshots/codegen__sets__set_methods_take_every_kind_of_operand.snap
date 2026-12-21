@@ -106,6 +106,7 @@ fn run() -> rt::Result<()> {
             (Value::from(PyInt::from(2i64)), Value::from(String::from("a"))),
             (Value::from(PyInt::from(9i64)), Value::from(String::from("b"))),
         ],
+        PYTHON,
     )?;
     {
         let p0 = v1

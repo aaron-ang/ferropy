@@ -26,6 +26,7 @@ True False
 
 ```rust
 use ferropy_runtime::{self as rt, PyDict, PyInt, PyNumber, PyTuple, Value};
+const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0(v0: PyInt, mut v1: PyTuple) -> rt::Result<PyTuple> {
     let mut v2: PyInt;
     for item in rt::range(PyInt::from(0), v0, 1) {
@@ -42,6 +43,7 @@ fn run() -> rt::Result<()> {
     v0 = f0(PyInt::from(10000i64), PyTuple::new(vec![]))?;
     v1 = PyDict::from_pairs(
         vec![(Value::from(v0.clone()), Value::from(PyInt::from(1i64)))],
+        PYTHON,
     )?;
     {
         let p0 = v1.contains(&Value::from(v0.clone()))?;
@@ -56,6 +58,7 @@ fn run() -> rt::Result<()> {
                 Value::from(PyInt::from(2i64)),
             ),
         ],
+        PYTHON,
     )?;
     {
         let p0 = v2
@@ -86,6 +89,7 @@ fn run() -> rt::Result<()> {
                 Value::from(PyInt::from(3i64)),
             ),
         ],
+        PYTHON,
     )?;
     {
         let p0 = v3

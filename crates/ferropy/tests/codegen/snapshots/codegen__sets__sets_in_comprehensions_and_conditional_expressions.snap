@@ -106,7 +106,7 @@ fn run() -> rt::Result<()> {
     rt::println!(
         "{}",
         {
-            let r0 = PyDict::new();
+            let r0 = PyDict::new(PYTHON);
             for item in PySet::from_values(
                 vec![Value::from(PyInt::from(5i64))],
                 PYTHON,

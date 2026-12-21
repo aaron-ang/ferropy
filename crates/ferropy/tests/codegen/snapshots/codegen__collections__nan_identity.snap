@@ -118,6 +118,7 @@ fn run() -> rt::Result<()> {
             let needle = Value::from(v1.clone());
             PyDict::from_pairs(
                     vec![(Value::from(v1.clone()), Value::from(PyInt::from(1i64)))],
+                    PYTHON,
                 )?
                 .contains(&needle)?
         };
@@ -125,6 +126,7 @@ fn run() -> rt::Result<()> {
             let needle = Value::from(v2.clone());
             PyDict::from_pairs(
                     vec![(Value::from(v1.clone()), Value::from(PyInt::from(1i64)))],
+                    PYTHON,
                 )?
                 .contains(&needle)?
         };
@@ -140,31 +142,38 @@ fn run() -> rt::Result<()> {
     {
         let p0 = PyDict::from_pairs(
                 vec![(Value::from(v1.clone()), Value::from(String::from("a")))],
+                PYTHON,
             )?
             .get(Value::from(v1.clone()))?
             .string()?;
         let p1 = PyDict::from_pairs(
                 vec![(Value::from(v1.clone()), Value::from(PyInt::from(1i64)))],
+                PYTHON,
             )?
             .equals(
                 &PyDict::from_pairs(
                     vec![(Value::from(v1.clone()), Value::from(PyInt::from(1i64)))],
+                    PYTHON,
                 )?,
             )?;
         let p2 = PyDict::from_pairs(
                 vec![(Value::from(PyInt::from(1i64)), Value::from(v1.clone()))],
+                PYTHON,
             )?
             .equals(
                 &PyDict::from_pairs(
                     vec![(Value::from(PyInt::from(1i64)), Value::from(v1.clone()))],
+                    PYTHON,
                 )?,
             )?;
         let p3 = PyDict::from_pairs(
                 vec![(Value::from(PyInt::from(1i64)), Value::from(v1.clone()))],
+                PYTHON,
             )?
             .equals(
                 &PyDict::from_pairs(
                     vec![(Value::from(PyInt::from(1i64)), Value::from(v2))],
+                    PYTHON,
                 )?,
             )?;
         rt::println!(

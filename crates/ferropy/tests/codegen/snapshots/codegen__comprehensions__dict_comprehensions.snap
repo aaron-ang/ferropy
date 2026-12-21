@@ -33,7 +33,7 @@ use ferropy_runtime::{
 const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0(v0: PyList) -> rt::Result<PyDict> {
     return Ok({
-        let r0 = PyDict::new();
+        let r0 = PyDict::new(PYTHON);
         for item in v0.clone() {
             let c0_0: String = item.string()?;
             if Truth::truth(&c0_0) {
@@ -48,7 +48,7 @@ fn f0(v0: PyList) -> rt::Result<PyDict> {
 }
 fn f1(v0: &PyDict) -> rt::Result<PyDict> {
     return Ok({
-        let r0 = PyDict::new();
+        let r0 = PyDict::new(PYTHON);
         for item in (*v0).view(rt::View::Items) {
             let item = item?;
             let [t0, t1] = item.unpack(PYTHON)?;
@@ -93,6 +93,7 @@ fn run() -> rt::Result<()> {
                             Value::from(PyInt::from(2i64)),
                         ),
                     ],
+                    PYTHON,
                 )?,
             )?
             .to_str(PYTHON)?,
@@ -100,7 +101,7 @@ fn run() -> rt::Result<()> {
     rt::println!(
         "{}",
         {
-            let r0 = PyDict::new();
+            let r0 = PyDict::new(PYTHON);
             for item in rt::range(PyInt::from(0), PyInt::from(3i64), 1) {
                 let c0_0: PyInt = item;
                 r0.set(
@@ -122,7 +123,7 @@ fn run() -> rt::Result<()> {
     rt::println!(
         "{}",
         {
-            let r0 = PyDict::new();
+            let r0 = PyDict::new(PYTHON);
             for item in rt::range(PyInt::from(0), PyInt::from(2i64), 1) {
                 let c0_0: PyInt = item;
                 for item in rt::range(PyInt::from(0), PyInt::from(2i64), 1) {
@@ -148,9 +149,10 @@ fn run() -> rt::Result<()> {
                 (Value::from(1.0f64), Value::from(String::from("float"))),
                 (Value::from(true), Value::from(String::from("bool"))),
             ],
+            PYTHON,
         )?;
         let p1 = {
-            let r0 = PyDict::new();
+            let r0 = PyDict::new(PYTHON);
             for item in PyList::new(
                     vec![
                         Value::from(PyInt::from(1i64)),

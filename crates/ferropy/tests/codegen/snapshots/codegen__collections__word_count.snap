@@ -37,7 +37,7 @@ const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0(v0: &String) -> rt::Result<PyDict> {
     let v1: PyDict;
     let mut v2: String;
-    v1 = PyDict::new();
+    v1 = PyDict::new(PYTHON);
     for item in rt::strings::split(&(*v0), None)? {
         v2 = item.string()?;
         {

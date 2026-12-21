@@ -191,6 +191,7 @@ fn run() -> rt::Result<()> {
                     vec![
                         (Value::from(PyInt::from(26i64)), Value::from(String::from("a"))),
                     ],
+                    PYTHON,
                 )?,
             ),
         ],
@@ -367,6 +368,7 @@ fn run() -> rt::Result<()> {
                     vec![
                         (Value::from(PyInt::from(4i64)), Value::from(String::from("v"))),
                     ],
+                    PYTHON,
                 )?,
             ),
             PYTHON,
@@ -429,6 +431,7 @@ fn run() -> rt::Result<()> {
         let p1 = PyList::new(vec![Value::from(v6.clone()), Value::from(v7.clone())]);
         let p2 = PyDict::from_pairs(
             vec![(Value::from(String::from("k")), Value::from(v6.clone()))],
+            PYTHON,
         )?;
         rt::println!("{} {} {}", p0, p1.to_str(PYTHON)?, p2.to_str(PYTHON)?);
     }

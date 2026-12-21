@@ -183,6 +183,31 @@ fn dicts() {
 }
 
 #[test]
+fn unhashable_dict_keys() {
+    for source in [
+        "d = {[1]: 1}\n",
+        indoc! {"
+            d: dict[tuple[int, list[int]], int] = {}
+            d[(1, [2])] = 1
+        "},
+        indoc! {"
+            d = {(1, 2): 1}
+            print([1] in d)
+        "},
+        indoc! {"
+            d = {1: 'a'}
+            print(d.get([1]))
+        "},
+        indoc! {"
+            d: dict[object, str] = {1: 'a'}
+            print(d[[1]])
+        "},
+    ] {
+        differential::compare_messages(source);
+    }
+}
+
+#[test]
 fn collection_errors() {
     differential::compare_error(
         indoc! {"

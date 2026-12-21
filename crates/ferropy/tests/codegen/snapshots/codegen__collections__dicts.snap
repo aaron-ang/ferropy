@@ -46,9 +46,10 @@ fn run() -> rt::Result<()> {
             (Value::from(true), Value::from(String::from("b"))),
             (Value::from(1.0f64), Value::from(String::from("c"))),
         ],
+        PYTHON,
     )?;
     rt::println!("{}", v0.to_str(PYTHON)?);
-    v1 = PyDict::new();
+    v1 = PyDict::new(PYTHON);
     {
         let value = Value::from(PyInt::from(1i64));
         v1.set(Value::from(String::from("x")), value)?;
@@ -103,6 +104,7 @@ fn run() -> rt::Result<()> {
                                 Value::from(PyInt::from(1i64)),
                             ),
                         ],
+                        PYTHON,
                     )?,
                 )?,
         ),
