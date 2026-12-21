@@ -84,6 +84,32 @@ fn list_aliasing() {
 }
 
 #[test]
+fn list_extension() {
+    assert_translation!(indoc! {r#"
+        def g() -> list[int]:
+            print("g")
+            return [7]
+
+        xs = [1, 2]
+        ys = xs
+        xs += [3]
+        xs += (4, 5)
+        xs += xs
+        print(xs, ys)
+        names: list[str] = []
+        names += "ab"
+        names += {"c": 1}
+        print(names)
+        grid = [[1], [2]]
+        grid[0] += g()
+        print(grid)
+        counts: dict[str, list[int]] = {"a": []}
+        counts["a"] += [1]
+        print(counts)
+    "#});
+}
+
+#[test]
 fn loop_rebinds_iterable() {
     assert_translation!(indoc! {"
         xs = [1, 2]
