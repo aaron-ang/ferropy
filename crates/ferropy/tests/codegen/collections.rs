@@ -189,6 +189,64 @@ fn tuples() {
 }
 
 #[test]
+fn unpacking_strings_and_dicts() {
+    assert_translation!(indoc! {"
+        def keys(d: dict[str, int]) -> str:
+            first, second = d
+            return first + second
+
+        a, b = 'xy'
+        print(a, b)
+        d = {'k': 1, 'j': 2}
+        k1, k2 = d
+        print(k1, k2, keys({'p': 3, 'q': 4}))
+        d['k'] = 5
+        d['i'] = 6
+        k3, *rest = d
+        *init, c = 'abc'
+        print(k3, rest, init, c)
+        x, = {5}
+        y, *more = frozenset([1, 2])
+        print(x, len(more))
+    "});
+}
+
+#[test]
+fn unpacking_string_and_dict_errors() {
+    differential::compare_messages(indoc! {"
+        def pair(s: str) -> str:
+            a, b = s
+            return a + b
+
+        print(pair('xy'))
+        print(pair('xyz'))
+    "});
+    differential::compare_messages(indoc! {"
+        def pair(d: dict[int, int]) -> int:
+            a, b = d
+            return a + b
+
+        print(pair({1: 1, 2: 2}))
+        print(pair({1: 1, 2: 2, 3: 3}))
+    "});
+    differential::compare_messages(indoc! {"
+        def pair(s: str) -> str:
+            a, b = s
+            return a + b
+
+        print(pair('x'))
+    "});
+    differential::compare_messages(indoc! {"
+        def pair(s: set[int]) -> int:
+            a, b = s
+            return a + b
+
+        print(pair({1, 2}))
+        print(pair({1, 2, 3}))
+    "});
+}
+
+#[test]
 fn starred_targets() {
     assert_translation!(indoc! {"
         def split(xs: list[int]) -> tuple[int, list[int]]:

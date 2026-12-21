@@ -486,7 +486,13 @@ impl Emitter<'_, '_> {
                 let (code, ty) = self.expr(value)?;
                 let code = match ty {
                     RustType::Tuple => code,
-                    RustType::List => quote!(Value::from(#code)),
+                    RustType::List
+                    | RustType::String
+                    | RustType::Dict
+                    | RustType::Set
+                    | RustType::FrozenSet => {
+                        quote!(Value::from(#code))
+                    }
                     _ => {
                         return Err(Unsupported::error(
                             value,

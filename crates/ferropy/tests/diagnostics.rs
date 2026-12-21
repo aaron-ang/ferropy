@@ -121,38 +121,37 @@ fn unsupported_constructs_in_source_order() {
 
 #[test]
 fn emitter_rejections_report_in_one_run() {
-    let errors = report(indoc! {r#"
+    let errors = report(indoc! {"
         def f() -> int:
             return n
 
         n = 1
         xs = [1, 2]
         print('1'.isdigit())
-        a, b = "ab"
         xs.sort()
         y = print(1)
         while True:
             m = 1
             break
         print(m)
-    "#});
+    "});
     insta::assert_snapshot!(errors, @r#"
     input.py:6:7: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
-    input.py:7:8: error[unsupported-operation] unpacking a value of type `Literal["ab"]` is not supported
-    input.py:8:1: error[unsupported-operation] method `sort` of `list[int]` is not supported
-    input.py:9:5: error[unsupported-operation] `print` as a value is not supported
-    input.py:13:7: error[possibly-unbound] reading `m` before every path assigns it is not supported
+    input.py:7:1: error[unsupported-operation] method `sort` of `list[int]` is not supported
+    input.py:8:5: error[unsupported-operation] `print` as a value is not supported
+    input.py:12:7: error[possibly-unbound] reading `m` before every path assigns it is not supported
     "#);
 }
 
 #[test]
 fn rejected_statements_poison_their_names() {
     let errors = report(indoc! {"
-        a, b = 'ab'
+        xs = [2, 1]
+        a, b = xs.sort(), 1
         print(a)
         print(b)
     "});
-    insta::assert_snapshot!(errors, @r#"input.py:1:8: error[unsupported-operation] unpacking a value of type `Literal["ab"]` is not supported"#);
+    insta::assert_snapshot!(errors, @"input.py:2:8: error[unsupported-operation] method `sort` of `list[int]` is not supported");
 }
 
 #[test]
@@ -881,7 +880,7 @@ fn fallback_follows_globals_across_modules() {
                     return util.Y
             "},
         ),
-        ("util.py", "X, Y = 'ab'\n"),
+        ("util.py", "X, Y = 'a'.upper(), 'b'\n"),
     ]);
     insta::assert_snapshot!(notes, @"
     input.py:2:18: the top level of `__main__` needs the interpreter: it reads `X`, which code in the interpreter binds
@@ -896,7 +895,7 @@ fn fallback_ignores_scopes_that_shadow_rejected_globals() {
     let notes = fallback_notes([(
         "input.py",
         indoc! {"
-            a, b = 'ab'
+            a, b = 'a'.upper(), 'b'
 
 
             def assigned() -> str:
@@ -992,7 +991,7 @@ fn fallback_spreads_through_star_imports() {
                     print(X)
             "},
         ),
-        ("util.py", "X, Y = 'ab'\n"),
+        ("util.py", "X, Y = 'a'.upper(), 'b'\n"),
     ]);
     insta::assert_snapshot!(notes, @"
     input.py:1:1: the top level of `__main__` needs the interpreter: it has an error

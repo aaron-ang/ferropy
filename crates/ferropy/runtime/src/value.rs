@@ -306,8 +306,8 @@ impl Value {
             Self::Tuple(tuple) => tuple.unpack(python),
             Self::List(list) => unpack(&list.snapshot(), true, python),
             Self::Dict(dict) => unpack(&dict.keys(), true, python),
-            Self::Set(set) => unpack(&set.keys(), true, python),
-            Self::FrozenSet(set) => unpack(&set.keys(), true, python),
+            Self::Set(set) => unpack(&set.keys(), false, python),
+            Self::FrozenSet(set) => unpack(&set.keys(), false, python),
             Self::Str(s) => unpack(&characters(&s), false, python),
             other => Err(other.not_iterable()),
         }
