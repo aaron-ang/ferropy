@@ -16,6 +16,7 @@ mod module;
 mod number;
 mod python;
 mod range;
+mod repeat;
 mod repr;
 mod set;
 mod slice;

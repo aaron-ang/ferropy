@@ -195,7 +195,7 @@ pub fn object(type_name: &str, spec: &str) -> Result<()> {
     }
 }
 
-const MEMORY: RuntimeError = RuntimeError::new("MemoryError");
+pub(crate) const MEMORY: RuntimeError = RuntimeError::new("MemoryError");
 
 // Check allocation before formatting; Rust aborts on allocation failure.
 fn reserve(size: u64) -> Result<()> {
