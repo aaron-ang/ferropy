@@ -186,6 +186,44 @@ impl<'a> Validator<'a, '_> {
         self.visit_target(target, Some(value));
     }
 
+    // A deleted name has no type to check, but the container and key of a
+    // deleted item do. Calls bind the module's functions and imports
+    // directly, so deleting their names cannot unbind them.
+    fn visit_deletion(&mut self, target: &'a Expr) {
+        match target {
+            Expr::Name(name)
+                if self.depth == 0
+                    && (self.functions.contains(name.id.as_str())
+                        || self.imported.contains(name.id.as_str())) =>
+            {
+                let construct = format!("deleting the function or import `{}`", name.id);
+                self.unsupported(name.range(), &Unsupported::new(construct, false));
+            }
+            Expr::Name(_) => {}
+            Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
+                for element in elts {
+                    self.visit_deletion(element);
+                }
+            }
+            Expr::Subscript(sub) => {
+                self.check_union(&sub.value);
+                self.visit_expr(&sub.value);
+                match sub.slice.as_ref() {
+                    Expr::Slice(slice) => {
+                        for bound in [&slice.lower, &slice.upper, &slice.step]
+                            .into_iter()
+                            .flatten()
+                        {
+                            self.visit_expr(bound);
+                        }
+                    }
+                    key => self.visit_expr(key),
+                }
+            }
+            _ => self.visit_expr(target),
+        }
+    }
+
     fn dict_view<'e>(&self, expr: &'e Expr) -> Option<&'e Expr> {
         let Expr::Call(call) = expr else {
             return None;
@@ -950,8 +988,11 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 }
                 self.visit_body(&s.body);
             }
-            // A deleted name has no type to check.
-            Stmt::Delete(_) => {}
+            Stmt::Delete(delete) => {
+                for target in &delete.targets {
+                    self.visit_deletion(target);
+                }
+            }
             _ => visitor::walk_stmt(self, stmt),
         }
     }

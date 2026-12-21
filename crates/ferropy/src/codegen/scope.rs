@@ -466,6 +466,35 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
+    // Unbind a name that every path has bound. Reads of a local then fail
+    // to emit, while module state keeps a global unbound for functions.
+    pub(super) fn unbind(&mut self, name: &ExprName) -> Result<()> {
+        let key = name.id.as_str();
+        if !self.bound.contains(key) {
+            return Err(Unsupported::error(
+                name,
+                "possibly-unbound",
+                format!("deleting `{key}` before every path assigns it"),
+                false,
+            ));
+        }
+        // Python reads the builtin again once the module's name is gone.
+        if self.returns.is_none() && builtins::is_python_builtin(key, self.python().minor, false) {
+            return Err(Unsupported::error(
+                name,
+                "unsupported-operation",
+                format!("deleting `{key}`, which shadows a builtin,"),
+                false,
+            ));
+        }
+        if self.returns.is_none() && self.is_global(key) {
+            let (path, _) = self.global(self.module, key, RustType::Value);
+            self.push(quote!(rt::Global::clear(&#path);));
+        }
+        self.bound.remove(key);
+        Ok(())
+    }
+
     // Emit `name = name + right` or `name += right` on a `str` local as an
     // append, and report whether it applies. Python builds a new string, but
     // each local owns its `String`, so no other name sees the change, and an

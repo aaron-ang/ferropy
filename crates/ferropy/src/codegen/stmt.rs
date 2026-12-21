@@ -2,7 +2,7 @@ use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Literal, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    Expr, ExprSubscript, Operator, Stmt, StmtAssign, StmtAugAssign, StmtIf,
+    Expr, ExprList, ExprSubscript, ExprTuple, Operator, Stmt, StmtAssign, StmtAugAssign, StmtIf,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
@@ -139,10 +139,14 @@ impl Emitter<'_, '_> {
             poisoned_after.extend(poisoned);
         }
         self.poisoned = poisoned_after;
-        self.bound = if exhaustive {
-            after.unwrap_or(before)
-        } else {
-            before
+        // Without an `else`, the path that runs no clause keeps `before`.
+        self.bound = match after {
+            Some(after) if exhaustive => after,
+            Some(after) => before
+                .into_iter()
+                .filter(|name| after.contains(name))
+                .collect(),
+            None => before,
         };
         Ok(())
     }
@@ -150,6 +154,11 @@ impl Emitter<'_, '_> {
     pub(super) fn stmt(&mut self, stmt: &Stmt) -> Result<()> {
         match stmt {
             Stmt::Assign(assign) => self.assignment(assign)?,
+            Stmt::Delete(delete) => {
+                for target in &delete.targets {
+                    self.delete(target)?;
+                }
+            }
             Stmt::AugAssign(assign) => match assign.target.as_ref() {
                 Expr::Name(name)
                     if assign.op == Operator::Add
@@ -185,6 +194,8 @@ impl Emitter<'_, '_> {
                 if !stmt.orelse.is_empty() {
                     bail!("{}: loop else is unsupported", self.location(stmt.start()));
                 }
+                // The test runs again after each iteration of the body.
+                self.forget_deleted(&stmt.body);
                 let test = self.condition(&stmt.test)?;
                 let body = self.loop_body(&stmt.body, None, |_| Ok(()))?;
                 self.push(if is_true_literal(&test) {
@@ -327,14 +338,14 @@ impl Emitter<'_, '_> {
     }
 
     // ty accepts slice keys for a dict, which only lists support here.
-    fn slice_target(&self, sub: &ExprSubscript, ty: RustType) -> Result<()> {
+    fn slice_target(&self, sub: &ExprSubscript, ty: RustType, action: &str) -> Result<()> {
         if ty == RustType::List {
             return Ok(());
         }
         Err(Unsupported::error(
             sub,
             "unsupported-operation",
-            format!("assigning to a slice of `{}`", self.python_type(&sub.value)),
+            format!("{action} a slice of `{}`", self.python_type(&sub.value)),
             false,
         ))
     }
@@ -342,7 +353,7 @@ impl Emitter<'_, '_> {
     fn store(&mut self, sub: &ExprSubscript, value: &TokenStream) -> Result<()> {
         if let Expr::Slice(slice) = sub.slice.as_ref() {
             let (container, ty) = self.borrowed(&sub.value)?;
-            self.slice_target(sub, ty)?;
+            self.slice_target(sub, ty, "assigning to")?;
             let slice = self.slice(slice)?;
             self.push(quote!(#container.assign_slice(#slice, #value)?;));
             return Ok(());
@@ -355,6 +366,39 @@ impl Emitter<'_, '_> {
             );
         }
         self.push(quote!(#container.set(#key, #value)?;));
+        Ok(())
+    }
+
+    // Delete each element of a tuple or list target in turn, as Python does.
+    fn delete(&mut self, target: &Expr) -> Result<()> {
+        match target {
+            Expr::Name(name) => self.unbind(name)?,
+            Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
+                for element in elts {
+                    self.delete(element)?;
+                }
+            }
+            Expr::Subscript(sub) if let Expr::Slice(slice) = sub.slice.as_ref() => {
+                let (container, ty) = self.borrowed(&sub.value)?;
+                self.slice_target(sub, ty, "deleting")?;
+                let slice = self.slice(slice)?;
+                self.push(quote!(#container.delete_slice(#slice);));
+            }
+            Expr::Subscript(sub) => {
+                let (container, ty, key) = self.subscript(sub)?;
+                if !matches!(ty, RustType::List | RustType::Dict) {
+                    bail!(
+                        "{}: item deletion needs a list or dict",
+                        self.location(sub.start())
+                    );
+                }
+                self.push(quote!(#container.delete(#key)?;));
+            }
+            _ => bail!(
+                "{}: unsupported deletion target",
+                self.location(target.start())
+            ),
+        }
         Ok(())
     }
 
@@ -447,7 +491,7 @@ impl Emitter<'_, '_> {
     fn augment_item(&mut self, assign: &StmtAugAssign, sub: &ExprSubscript) -> Result<()> {
         let (container, ty) = self.expr(&sub.value)?;
         if let Expr::Slice(slice) = sub.slice.as_ref() {
-            self.slice_target(sub, ty)?;
+            self.slice_target(sub, ty, "assigning to")?;
             let slice = self.slice(slice)?;
             let left = (
                 Operations::allocate(quote!(target.slice(slice))),

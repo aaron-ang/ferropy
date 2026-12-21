@@ -381,7 +381,7 @@ fn rejects_builtin_shadows_that_functions_can_read_unbound() {
 
         del len
         print(f())
-    "}), @"input.py:8:1: error[unsupported-syntax] `del` statement is not supported yet");
+    "}), @"input.py:8:5: error[unsupported-operation] deleting `len`, which shadows a builtin, is not supported");
 }
 
 #[test]

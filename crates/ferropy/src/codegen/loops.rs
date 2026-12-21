@@ -1,9 +1,12 @@
-use std::mem;
+use std::{collections::HashSet, mem};
 
 use anyhow::{Result, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprCall, ExprName, Stmt, StmtFor};
+use ruff_python_ast::{
+    Expr, ExprCall, ExprList, ExprName, ExprTuple, Stmt, StmtFor,
+    visitor::{self, Visitor},
+};
 use ruff_text_size::Ranged;
 use syn::Lifetime;
 
@@ -44,12 +47,15 @@ impl Head<'_> {
 
 impl Emitter<'_, '_> {
     // Zero iterations establish no bindings. Bind the item before the body.
+    // A name the body deletes may be unbound in any later iteration and
+    // after the loop.
     pub(super) fn loop_body(
         &mut self,
         body: &[Stmt],
         label: Option<Lifetime>,
         prologue: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<TokenStream> {
+        self.forget_deleted(body);
         let before = self.bound.clone();
         let outer = mem::replace(&mut self.label, label);
         self.loop_depth += 1;
@@ -61,6 +67,45 @@ impl Emitter<'_, '_> {
         self.label = outer;
         self.bound = before;
         code
+    }
+
+    // Treat the names that `del` statements in `body` delete as unbound,
+    // outside nested scopes.
+    pub(super) fn forget_deleted(&mut self, body: &[Stmt]) {
+        struct Deleted<'s>(HashSet<&'s str>);
+        impl<'s> Deleted<'s> {
+            fn target(&mut self, target: &'s Expr) {
+                match target {
+                    Expr::Name(name) => {
+                        self.0.insert(name.id.as_str());
+                    }
+                    Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
+                        for element in elts {
+                            self.target(element);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        impl<'s> Visitor<'s> for Deleted<'s> {
+            fn visit_stmt(&mut self, stmt: &'s Stmt) {
+                match stmt {
+                    Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
+                    Stmt::Delete(delete) => {
+                        for target in &delete.targets {
+                            self.target(target);
+                        }
+                    }
+                    _ => visitor::walk_stmt(self, stmt),
+                }
+            }
+
+            fn visit_expr(&mut self, _: &'s Expr) {}
+        }
+        let mut deleted = Deleted(HashSet::new());
+        deleted.visit_body(body);
+        self.bound.retain(|name| !deleted.0.contains(name.as_str()));
     }
 
     pub(super) fn for_loop(&mut self, stmt: &StmtFor) -> Result<()> {
