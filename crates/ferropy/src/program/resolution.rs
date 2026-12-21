@@ -50,7 +50,7 @@ impl<'db> Program<'db> {
     /// Classify the module that `import name` or `from name import ...`
     /// names in `module`.
     pub(crate) fn source(&self, module: usize, name: Option<&str>, level: u32) -> Source {
-        if level == 0 && matches!(name, Some("typing" | "__future__")) {
+        if level == 0 && matches!(name, Some("typing" | "collections.abc" | "__future__")) {
             return Source::Inert;
         }
         let model = &self.modules[module].model;
