@@ -58,6 +58,39 @@ fn elif() {
 }
 
 #[test]
+fn conditional_expressions() {
+    assert_translation!(indoc! {r#"
+        def noisy(n: int) -> int:
+            print("noisy", n)
+            return n
+
+        def describe(y: int | None, z: int | float, c: bool) -> None:
+            print(y + 1 if y is not None else 0, 0 if y is None else y - 1)
+            print(y if c else "none", z if c else None, [1] if c else None)
+            print((y if c else 1) if not c else (z if c else 3), 1 if c else True)
+
+        xs = [1, 2]
+        print(noisy(1) if len(xs) > 1 else noisy(2))
+        print(noisy(1) if not xs else noisy(2))
+        describe(None, 2, True)
+        describe(3, 2.5, False)
+        print(f"{'yes' if xs else 'no'}")
+        n = 0
+        while (n if n < 3 else 0) < 2:
+            n += 1
+        print(n)
+        while n < 4 if xs else False:
+            n += 1
+        if (len(xs) > 1) if n else False:
+            print(n)
+        inf = 1e309
+        nan = inf - inf
+        m = nan if xs else 0.0
+        print([m] == [nan], m in [nan])
+    "#});
+}
+
+#[test]
 fn while_countdown() {
     assert_translation!(indoc! {"
         n = 3
