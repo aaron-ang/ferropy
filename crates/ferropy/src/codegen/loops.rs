@@ -19,14 +19,14 @@ enum Binding<'a> {
 }
 
 // The head of a loop whose iterable is evaluated, ready to bind its target.
-struct Head<'a> {
+pub(super) struct Head<'a> {
     iterable: TokenStream,
     binding: Binding<'a>,
     target: &'a Expr,
 }
 
 impl Head<'_> {
-    fn wrap(&self, body: &TokenStream) -> TokenStream {
+    pub(super) fn wrap(&self, body: &TokenStream) -> TokenStream {
         let iterable = Operations::iterator(self.iterable.clone());
         quote!(for item in #iterable { #body })
     }
@@ -64,7 +64,7 @@ impl Emitter<'_, '_> {
     }
 
     // Evaluate the iterable of `for target in iter`.
-    fn head<'a>(&mut self, iter: &'a Expr, target: &'a Expr) -> Result<Head<'a>> {
+    pub(super) fn head<'a>(&mut self, iter: &'a Expr, target: &'a Expr) -> Result<Head<'a>> {
         if let Expr::Call(call) = iter
             && analysis::builtin(&self.model, &call.func, "range")
         {
@@ -114,7 +114,7 @@ impl Emitter<'_, '_> {
         })
     }
 
-    fn bind_head(&mut self, head: &Head) -> Result<()> {
+    pub(super) fn bind_head(&mut self, head: &Head) -> Result<()> {
         match head.binding {
             Binding::Range(name) => self.assign(name, quote!(item), Int),
             Binding::View => {

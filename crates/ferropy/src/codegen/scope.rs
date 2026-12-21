@@ -2,13 +2,14 @@
 
 use std::mem;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprName, PythonVersion};
 use ruff_python_stdlib::builtins;
 use ruff_text_size::{Ranged, TextRange};
 
+use super::comprehensions::Variable;
 use super::{
     Emitter, Unsupported,
     expr::{self, Typed},
@@ -74,6 +75,50 @@ fn holds(storage: RustType, narrowed: RustType) -> bool {
     }
 }
 
+fn unbound(name: &ExprName) -> anyhow::Error {
+    Unsupported::error(
+        name,
+        "possibly-unbound",
+        format!("reading `{}` before every path assigns it", name.id),
+        false,
+    )
+}
+
+// Read stored `place` at the type ty narrows it to. `read` emits the
+// place for a read that takes the value, or with `false` borrows it.
+fn load(
+    place: &TokenStream,
+    storage: RustType,
+    narrowed: RustType,
+    owned: bool,
+    mut read: impl FnMut(bool) -> TokenStream,
+) -> Typed {
+    let value = if storage.is_copy() {
+        place.clone()
+    } else {
+        read(owned)
+    };
+    match storage {
+        // ty proves a narrowed local holds a value, because calls cannot
+        // rebind a function's locals.
+        RustType::Optional(_) if narrowed == RustType::None => (quote!(()), RustType::None),
+        RustType::Optional(inner) if !matches!(narrowed, RustType::Optional(_)) => {
+            let value = if inner.is_copy() {
+                quote!(#place.unwrap())
+            } else {
+                let value = if owned { value } else { read(true) };
+                quote!(#value.unwrap())
+            };
+            (value, *inner)
+        }
+        RustType::Value if narrowed != RustType::Value => {
+            expr::unbox(if owned { value } else { read(true) }, narrowed)
+        }
+        // A tagged number stays tagged when ty narrows it.
+        _ => (value, storage),
+    }
+}
+
 impl Emitter<'_, '_> {
     // Re-emit when local storage widens. Each retry ascends a finite type lattice.
     pub(super) fn scope(
@@ -121,6 +166,12 @@ impl Emitter<'_, '_> {
     // reads the stored value directly.
     pub(super) fn stored(&self, name: &ExprName) -> Option<Typed> {
         let key = name.id.as_str();
+        if let Some(variable) = self.comprehension_variable(key) {
+            return match variable {
+                Variable::Bound(stored) => Some(stored),
+                Variable::Unbound => None,
+            };
+        }
         let local = self
             .locals
             .get(key)
@@ -133,6 +184,25 @@ impl Emitter<'_, '_> {
     // local itself when no conversion is needed, so the caller must not move it.
     pub(super) fn read(&mut self, name: &ExprName, owned: bool) -> Result<Typed> {
         let key = name.id.as_str();
+        if let Some(variable) = self.comprehension_variable(key) {
+            let Variable::Bound((place, storage)) = variable else {
+                return Err(unbound(name));
+            };
+            let narrowed = self.ty(name)?;
+            if !holds(storage, narrowed) {
+                bail!(
+                    "{}: `{key}` narrowed to {narrowed}",
+                    self.location(name.start())
+                );
+            }
+            return Ok(load(&place, storage, narrowed, owned, |owned| {
+                if owned {
+                    quote!(#place.clone())
+                } else {
+                    place.clone()
+                }
+            }));
+        }
         if analysis::implicit(&self.model, name) {
             return self.module_attribute(name);
         }
@@ -143,12 +213,7 @@ impl Emitter<'_, '_> {
             return Ok(self.read_global(self.module, key, narrowed, Access::Name));
         }
         if !self.bound.contains(key) {
-            return Err(Unsupported::error(
-                name,
-                "possibly-unbound",
-                format!("reading `{key}` before every path assigns it"),
-                false,
-            ));
+            return Err(unbound(name));
         }
         let narrowed = self.ty(name)?;
         // Continue with ty's type to collect further rejections.
@@ -168,41 +233,14 @@ impl Emitter<'_, '_> {
             self.widen(key, name.range(), narrowed)?
         };
         let id = self.locals[key].id();
-        let place = if owned && !storage.is_copy() {
-            self.ownership.read(id.clone(), name.range())
-        } else if !storage.is_copy() {
-            self.ownership.borrow(id.clone(), name.range())
-        } else {
-            quote!(#id)
-        };
-        Ok(match storage {
-            // ty proves a narrowed local holds a value, because calls cannot
-            // rebind a function's locals.
-            RustType::Optional(_) if narrowed == RustType::None => (quote!(()), RustType::None),
-            RustType::Optional(inner) if !matches!(narrowed, RustType::Optional(_)) => {
-                let value = if inner.is_copy() {
-                    quote!(#id.unwrap())
-                } else {
-                    let place = if owned {
-                        place.clone()
-                    } else {
-                        self.ownership.read(id.clone(), name.range())
-                    };
-                    quote!(#place.unwrap())
-                };
-                (value, *inner)
+        let range = name.range();
+        Ok(load(&quote!(#id), storage, narrowed, owned, |owned| {
+            if owned {
+                self.ownership.read(id.clone(), range)
+            } else {
+                self.ownership.borrow(id.clone(), range)
             }
-            RustType::Value if narrowed != RustType::Value => {
-                let place = if owned {
-                    place
-                } else {
-                    self.ownership.read(id.clone(), name.range())
-                };
-                expr::unbox(place, narrowed)
-            }
-            // A tagged number stays tagged when ty narrows it.
-            _ => (place, storage),
-        })
+        }))
     }
 
     // Python looks a global up in the module and then in `builtins`. A
@@ -392,6 +430,9 @@ impl Emitter<'_, '_> {
         value: TokenStream,
         ty: RustType,
     ) -> Result<()> {
+        if self.bind_comprehension(key, &value, ty) {
+            return Ok(());
+        }
         if self.returns.is_none() && self.is_global(key) {
             let (path, _) = self.global(self.module, key, ty);
             let storage = self.widen_global(self.module, key, ty);

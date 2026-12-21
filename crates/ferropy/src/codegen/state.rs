@@ -10,6 +10,7 @@ use ruff_python_ast::{Expr, PythonVersion};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::{HasType, SemanticModel};
 
+use super::comprehensions::Frame;
 use super::expr::Typed;
 use super::scope::Local;
 use super::{Crate, Unsupported, finals, functions};
@@ -94,6 +95,8 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) bound: HashSet<String>,
     pub(super) output: TokenStream,
     pub(super) loop_depth: usize,
+    // The comprehensions being emitted, innermost last.
+    pub(super) comprehensions: Vec<Frame>,
     // Set while emitting a constant expression that `CPython` folds, whose
     // operations create no objects at runtime.
     pub(super) folding: bool,
@@ -136,6 +139,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             bound: HashSet::new(),
             output: TokenStream::new(),
             loop_depth: 0,
+            comprehensions: Vec::new(),
             folding: false,
             rejected: Vec::new(),
             silenced: Vec::new(),

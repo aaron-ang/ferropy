@@ -1,0 +1,149 @@
+use indoc::indoc;
+
+use crate::differential::{self, assert_translation};
+use crate::support::Program;
+
+#[test]
+fn list_comprehensions() {
+    assert_translation!(indoc! {"
+        def squares(n: int) -> list[int]:
+            return [i * i for i in range(n)]
+
+
+        def evens(xs: list[int]) -> list[int]:
+            return [x for x in xs if x % 2 == 0 if x > 2]
+
+
+        def pairs(xs: list[int], ys: tuple[str, ...]) -> list[tuple[int, str]]:
+            return [(x, y) for x in xs if x != 2 for y in ys]
+
+
+        def sums(points: list[tuple[int, int]]) -> list[int]:
+            return [a + b for a, b in points]
+
+
+        def grid(n: int) -> list[list[int]]:
+            return [[row * n + col for col in range(n)] for row in range(n)]
+
+
+        print(squares(5), squares(0))
+        print(evens([1, 2, 3, 4, 5, 6, 8]))
+        print(pairs([1, 2, 3], ('a', 'b')))
+        print(sums([(1, 2), (3, 4)]))
+        print(grid(3))
+        names = {'x': 1, 'y': 2}
+        print([k for k in names], [v * 10 for v in names.values()])
+        print([f'{k}={v}' for k, v in names.items()])
+        print([x / 2 for x in [1, 2, 3]], [[] for _ in range(2)])
+    "});
+}
+
+#[test]
+fn dict_comprehensions() {
+    assert_translation!(indoc! {"
+        def index(words: list[str]) -> dict[str, int]:
+            return {word: len(word) for word in words if word}
+
+
+        def invert(d: dict[str, int]) -> dict[int, str]:
+            return {v: k for k, v in d.items()}
+
+
+        print(index(['a', 'bb', '', 'ccc', 'bb']))
+        print(invert({'one': 1, 'uno': 1, 'two': 2}))
+        print({i: [j for j in range(i)] for i in range(3)})
+        print({(i, j): i * j for i in range(2) for j in range(2)})
+        print({1: 'int', 1.0: 'float', True: 'bool'}, {k: str(k) for k in [1, 1.0, True]})
+    "});
+}
+
+#[test]
+fn comprehension_scopes() {
+    assert_translation!(indoc! {"
+        x = [1, 2, 3]
+        y = 10
+        print([x for x in x], x)
+        print([[x + y for y in range(2)] for x in x], y)
+        print([y for x in x for y in range(x)], y)
+
+
+        def shadow(x: int) -> list[int]:
+            values = [x * 2 for x in range(x)]
+            values.append(x)
+            return values
+
+
+        print(shadow(3))
+        pairs = [(1, 'a'), (2, 'b')]
+        print([[c for _, c in pairs] for _, c in pairs])
+    "});
+}
+
+#[test]
+fn comprehensions_in_modules() {
+    assert_translation!(Program::fixture("comprehension_modules", "input.py"));
+}
+
+#[test]
+fn comprehension_effects() {
+    assert_translation!(indoc! {"
+        def show(label: str, value: int) -> int:
+            print(label, value)
+            return value
+
+
+        def items() -> list[int]:
+            print('items')
+            return [1, 2]
+
+
+        print([show('element', x) for x in items() if show('test', x) > 1])
+        print({show('key', x): show('value', -x) for x in items()})
+        print([show('inner', y) for x in items() for y in [show('iterable', x)]])
+        xs = [1, 2]
+        print([xs.append(x) for x in xs if len(xs) < 5], xs)
+    "});
+}
+
+#[test]
+fn comprehension_errors() {
+    differential::compare_program_message(
+        indoc! {"
+            d = {'a': 1}
+            print({k: d[k] for k in ['a', 'b']})
+        "},
+        "KeyError: 'b'",
+    );
+    differential::compare_program_message(
+        indoc! {"
+            xs = [1, 2]
+            print([xs[x] for x in range(3)])
+        "},
+        "IndexError: list index out of range",
+    );
+}
+
+#[test]
+fn rejects_unsupported_comprehensions() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        print([c for c in 'abc'])
+    "}), @"input.py:1:19: error[unsupported-operation] iterating over a `str` is not supported yet");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        print({x for x in range(3)})
+    "}), @"input.py:1:7: error[unsupported-syntax] set comprehension is not supported yet");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        print([y for x in range(2) for y in [z] for z in range(2)])
+    "}), @"
+    input.py:1:8: error[dynamic-type] `y` has type Unknown
+    input.py:1:32: error[dynamic-type] `y` has type Unknown
+    input.py:1:38: error[unresolved-reference] Name `z` used when not defined
+    ");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        async def f(xs: list[int]) -> list[int]:
+            return [x async for x in xs]
+    "}), @"
+    input.py:1:11: error[unsupported-syntax] `async` function is not supported
+    input.py:2:12: error[unsupported-syntax] asynchronous comprehension is not supported
+    input.py:2:30: error[not-iterable] Object of type `list[int]` is not async-iterable
+    ");
+}

@@ -111,7 +111,9 @@ impl Emitter<'_, '_> {
             };
             (sig, guard)
         };
-        if self.locals.contains_key(name.id.as_str()) {
+        if self.locals.contains_key(name.id.as_str())
+            || self.comprehension_variable(name.id.as_str()).is_some()
+        {
             return Err(Unsupported::error(
                 call,
                 "unsupported-operation",

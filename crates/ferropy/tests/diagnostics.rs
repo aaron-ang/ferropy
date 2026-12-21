@@ -112,7 +112,6 @@ fn unsupported_constructs_in_source_order() {
         print('abc'[1:])
     "#});
     insta::assert_snapshot!(errors, @"
-    input.py:1:6: error[unsupported-syntax] list comprehension is not supported yet
     input.py:2:5: error[unsupported-syntax] lambda is not supported yet
     input.py:3:18: error[unsupported-syntax] keyword argument is not supported yet
     input.py:4:5: error[unsupported-syntax] set display is not supported yet
