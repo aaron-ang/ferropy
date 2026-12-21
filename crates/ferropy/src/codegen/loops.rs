@@ -1,12 +1,36 @@
 use anyhow::{Result, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprCall, Stmt, StmtFor};
+use ruff_python_ast::{Expr, ExprCall, ExprName, Stmt, StmtFor};
 use ruff_text_size::Ranged;
 
 use super::{Emitter, Unsupported, expr, stmt::Source};
 use crate::analysis::{self, ownership::Operations};
 use crate::rust_type::RustType::{self, Dict, Int, List, Tuple};
+
+// How a loop binds its target from each `item`.
+enum Binding<'a> {
+    Range(&'a ExprName),
+    // A dict view yields a result per item.
+    View,
+    // A number copied out of a list.
+    Number,
+    Boxed,
+}
+
+// The head of a loop whose iterable is evaluated, ready to bind its target.
+struct Head<'a> {
+    iterable: TokenStream,
+    binding: Binding<'a>,
+    target: &'a Expr,
+}
+
+impl Head<'_> {
+    fn wrap(&self, body: &TokenStream) -> TokenStream {
+        let iterable = Operations::iterator(self.iterable.clone());
+        quote!(for item in #iterable { #body })
+    }
+}
 
 impl Emitter<'_, '_> {
     // Zero iterations establish no bindings. Bind the item before the body.
@@ -17,11 +41,13 @@ impl Emitter<'_, '_> {
     ) -> Result<TokenStream> {
         let before = self.bound.clone();
         self.loop_depth += 1;
-        let mut code = self.capture(prologue)?;
-        code.extend(self.block(body)?);
+        let code = self.capture(prologue).and_then(|mut code| {
+            code.extend(self.block(body)?);
+            Ok(code)
+        });
         self.loop_depth -= 1;
         self.bound = before;
-        Ok(code)
+        code
     }
 
     pub(super) fn for_loop(&mut self, stmt: &StmtFor) -> Result<()> {
@@ -31,27 +57,33 @@ impl Emitter<'_, '_> {
                 self.location(stmt.start())
             );
         }
-        if let Expr::Call(call) = stmt.iter.as_ref()
+        let head = self.head(&stmt.iter, &stmt.target)?;
+        let body = self.loop_body(&stmt.body, |scope| scope.bind_head(&head))?;
+        self.push(head.wrap(&body));
+        Ok(())
+    }
+
+    // Evaluate the iterable of `for target in iter`.
+    fn head<'a>(&mut self, iter: &'a Expr, target: &'a Expr) -> Result<Head<'a>> {
+        if let Expr::Call(call) = iter
             && analysis::builtin(&self.model, &call.func, "range")
         {
-            return self.for_range(stmt, call);
+            return self.range_head(iter, target, call);
         }
-        if let Some((dict, view)) = self.dict_view(&stmt.iter)? {
+        if let Some((dict, view)) = self.dict_view(iter)? {
             let view = format_ident!("{view}");
-            let body = self.loop_body(&stmt.body, |scope| {
-                scope.push(quote!(let item = item?;));
-                scope.bind_item(&stmt.target)
-            })?;
-            let iterable = Operations::iterator(quote!(#dict.view(rt::View::#view)));
-            self.push(quote!(for item in #iterable { #body }));
-            return Ok(());
+            return Ok(Head {
+                iterable: quote!(#dict.view(rt::View::#view)),
+                binding: Binding::View,
+                target,
+            });
         }
-        let (iterable, ty) = self.expr(&stmt.iter)?;
+        let (iterable, ty) = self.expr(iter)?;
         match ty {
             List | Tuple => {}
             RustType::String => {
                 return Err(Unsupported::error(
-                    &*stmt.iter,
+                    iter,
                     "unsupported-operation",
                     "iterating over a `str`",
                     true,
@@ -59,28 +91,42 @@ impl Emitter<'_, '_> {
             }
             _ => bail!(
                 "{}: unsupported iterable {}",
-                self.location(stmt.iter.start()),
+                self.location(iter.start()),
                 ty
             ),
         }
         // A number is copied out of the list in place, without boxing a
         // copy of the element first.
         if ty == List
-            && let Expr::Name(_) = stmt.target.as_ref()
-            && self.ty(stmt.target.as_ref())?.is_numeric()
+            && let Expr::Name(_) = target
+            && self.ty(target)?.is_numeric()
         {
-            let body = self.loop_body(&stmt.body, |scope| {
-                scope.push(quote!(let item = item?;));
-                scope.assign_target(&stmt.target, quote!(item), Source::Typed(RustType::Number))
-            })?;
-            let iterable = Operations::iterator(quote!(#iterable.iter_with(Value::to_number)));
-            self.push(quote!(for item in #iterable { #body }));
-            return Ok(());
+            return Ok(Head {
+                iterable: quote!(#iterable.iter_with(Value::to_number)),
+                binding: Binding::Number,
+                target,
+            });
         }
-        let body = self.loop_body(&stmt.body, |scope| scope.bind_item(&stmt.target))?;
-        let iterable = Operations::iterator(iterable);
-        self.push(quote!(for item in #iterable { #body }));
-        Ok(())
+        Ok(Head {
+            iterable,
+            binding: Binding::Boxed,
+            target,
+        })
+    }
+
+    fn bind_head(&mut self, head: &Head) -> Result<()> {
+        match head.binding {
+            Binding::Range(name) => self.assign(name, quote!(item), Int),
+            Binding::View => {
+                self.push(quote!(let item = item?;));
+                self.bind_item(head.target)
+            }
+            Binding::Number => {
+                self.push(quote!(let item = item?;));
+                self.assign_target(head.target, quote!(item), Source::Typed(RustType::Number))
+            }
+            Binding::Boxed => self.bind_item(head.target),
+        }
     }
 
     fn dict_view(&mut self, iter: &Expr) -> Result<Option<(TokenStream, &'static str)>> {
@@ -111,11 +157,16 @@ impl Emitter<'_, '_> {
         }
     }
 
-    fn for_range(&mut self, stmt: &StmtFor, call: &ExprCall) -> Result<()> {
-        let Expr::Name(name) = stmt.target.as_ref() else {
+    fn range_head<'a>(
+        &mut self,
+        iter: &Expr,
+        target: &'a Expr,
+        call: &ExprCall,
+    ) -> Result<Head<'a>> {
+        let Expr::Name(name) = target else {
             bail!(
                 "{}: expected for name in range(...)",
-                self.location(stmt.start())
+                self.location(iter.start())
             );
         };
         if !call.arguments.keywords.is_empty() {
@@ -139,10 +190,11 @@ impl Emitter<'_, '_> {
         };
         // Python evaluates the bounds once, before the first iteration.
         let step = Literal::i64_unsuffixed(step);
-        let body = self.loop_body(&stmt.body, |scope| scope.assign(name, quote!(item), Int))?;
-        let iterable = Operations::iterator(quote!(rt::range(#start, #end, #step)));
-        self.push(quote!(for item in #iterable { #body }));
-        Ok(())
+        Ok(Head {
+            iterable: quote!(rt::range(#start, #end, #step)),
+            binding: Binding::Range(name),
+            target,
+        })
     }
 
     fn step(&self, expr: &Expr) -> Result<i64> {
