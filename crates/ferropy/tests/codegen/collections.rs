@@ -189,6 +189,55 @@ fn tuples() {
 }
 
 #[test]
+fn starred_targets() {
+    assert_translation!(indoc! {"
+        def split(xs: list[int]) -> tuple[int, list[int]]:
+            first, *rest = xs
+            return first, rest
+
+        first, *rest = [1, 2, 3, 4]
+        print(first, rest, split([7, 8, 9]))
+        *init, last = (1, 'two', 3.0)
+        print(init, last)
+        a, *middle, z = [1.5, 2.5]
+        print(a, middle, z)
+        x, *empty = (5,)
+        empty.append(6)
+        print(x, empty)
+        lists: dict[str, list[int]] = {}
+        n, *lists['k'] = 1, 2, 3
+        print(n, lists)
+        for p, *q in [(1, 2, 3), (4, 5, 6)]:
+            print(p, q)
+        for k, *v in {'a': 1}.items():
+            print(k, v)
+        for c, *cs in ['xyz', 'w']:
+            print(c, cs)
+        for key, *keys in [{'i': 1, 'j': 2}]:
+            print(key, keys)
+        b, *bs = 1, 2
+        print(b, bs)
+    "});
+}
+
+#[test]
+fn starred_target_errors() {
+    differential::compare_messages(indoc! {"
+        def split(xs: list[int]) -> list[int]:
+            a, *b, c = xs
+            return b
+
+        print(split([1, 2]))
+        print(split([1]))
+    "});
+    differential::compare_messages(indoc! {"
+        words: list[str] = ['ab', 'c']
+        for first, *rest, last in words:
+            print(first, rest, last)
+    "});
+}
+
+#[test]
 fn dicts() {
     assert_translation!(indoc! {r"
         d = {1: 'a', True: 'b', 1.0: 'c'}
@@ -371,6 +420,21 @@ fn rejects_unsupported_collections() {
         xs = [1]
         xs.sort()
     "}), @"input.py:2:1: error[unsupported-operation] method `sort` of `list[int]` is not supported");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        a, *(b, c) = 1, 2, 3
+        print(a, b, c)
+    "}), @"input.py:1:1: error[unsupported-syntax] nested unpacking is not supported");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        a, *b, *c = 1, 2, 3
+        print(a, b, c)
+    "}), @"input.py:1:1: error[invalid-syntax] Two starred expressions in assignment");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        xs = [1]
+        print([*xs], *xs)
+    "}), @"
+    input.py:2:8: error[unsupported-syntax] starred unpacking is not supported yet
+    input.py:2:14: error[unsupported-syntax] starred unpacking is not supported yet
+    ");
     // `or` returns an operand, which only a `bool` can represent here.
     insta::assert_snapshot!(differential::rejected(indoc! {"
         xs = [0, 5]

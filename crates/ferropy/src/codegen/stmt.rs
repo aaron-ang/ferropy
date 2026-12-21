@@ -435,9 +435,25 @@ impl Emitter<'_, '_> {
         let names = (0..targets.len())
             .map(|i| format_ident!("t{i}"))
             .collect::<Vec<_>>();
-        self.push(quote!(let [#(#names),*] = #value.unpack(PYTHON)?;));
+        if let Some(star) = targets.iter().position(Expr::is_starred_expr) {
+            let (before, rest, after) = (&names[..star], &names[star], &names[star + 1..]);
+            self.push(quote!(
+                let ([#(#before),*], #rest, [#(#after),*]) = #value.unpack_starred()?;
+            ));
+        } else {
+            self.push(quote!(let [#(#names),*] = #value.unpack(PYTHON)?;));
+        }
         for (target, name) in targets.iter().zip(names) {
-            self.assign_target(target, quote!(#name), Source::Boxed)?;
+            match target {
+                Expr::Starred(starred) => {
+                    self.assign_target(
+                        &starred.value,
+                        quote!(#name),
+                        Source::Typed(RustType::List),
+                    )?;
+                }
+                _ => self.assign_target(target, quote!(#name), Source::Boxed)?,
+            }
         }
         Ok(())
     }
@@ -453,7 +469,7 @@ impl Emitter<'_, '_> {
         match value {
             Expr::Tuple(tuple)
                 if tuple.elts.len() == targets.len()
-                    && !tuple.elts.iter().any(Expr::is_starred_expr) =>
+                    && !tuple.elts.iter().chain(targets).any(Expr::is_starred_expr) =>
             {
                 let mut sources = Vec::new();
                 for (i, element) in tuple.elts.iter().enumerate() {
