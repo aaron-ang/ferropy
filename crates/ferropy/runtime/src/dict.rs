@@ -74,10 +74,7 @@ impl PyDict {
         if let Some(value) = self.entries().get(&key) {
             return Ok(value.clone());
         }
-        // A failed key repr must not mask the original missing-key exception.
-        let text = repr::render(&key.0, self.0.python)
-            .unwrap_or_else(|_| "<exception str() failed>".into());
-        Err(RuntimeError::owned(format!("KeyError: {text}")))
+        Err(self.missing(&key))
     }
 
     /// Look up `key`, returning `default` when it is missing, as `dict.get` does.
@@ -99,6 +96,22 @@ impl PyDict {
         let key = self.key(key)?;
         self.0.entries.borrow_mut().insert(key, value);
         Ok(())
+    }
+
+    /// Remove an entry, as `del d[key]` does. The other entries keep their order.
+    ///
+    /// # Errors
+    /// Raises a key error for a missing key and a type error for an unhashable key.
+    pub fn delete(&self, key: Value) -> Result<()> {
+        let key = self.key(key)?;
+        let removed = self.0.entries.borrow_mut().shift_remove_entry(&key);
+        match removed {
+            Some((key, value)) => {
+                value::release(vec![key.0, value]);
+                Ok(())
+            }
+            None => Err(self.missing(&key)),
+        }
     }
 
     /// Report whether `key` is present, as Python's `in` does.
@@ -136,6 +149,13 @@ impl PyDict {
     /// Raises `RecursionError` when comparing dicts that contain themselves.
     pub fn equals(&self, other: &Self) -> Result<bool> {
         compare::equal(&self.clone().into(), &other.clone().into())
+    }
+
+    // A failed key repr must not mask the original missing-key exception.
+    fn missing(&self, key: &Key) -> RuntimeError {
+        let text = repr::render(&key.0, self.0.python)
+            .unwrap_or_else(|_| "<exception str() failed>".into());
+        RuntimeError::owned(format!("KeyError: {text}"))
     }
 
     fn key(&self, value: Value) -> Result<Key> {
