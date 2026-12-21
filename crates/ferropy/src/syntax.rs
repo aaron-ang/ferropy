@@ -2,8 +2,8 @@
 //! types, and whether a milestone plans each one.
 
 use ruff_python_ast::{
-    CmpOp, Comprehension, Expr, ExprGenerator, ExprListComp, Operator, Stmt, StmtFunctionDef,
-    UnaryOp,
+    CmpOp, Comprehension, Expr, ExprGenerator, ExprListComp, ExprSetComp, Operator, Stmt,
+    StmtFunctionDef, UnaryOp,
 };
 
 /// A construct the emitter does not translate.
@@ -117,8 +117,8 @@ pub(crate) fn keyword_argument() -> Unsupported {
 pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
     let unsupported = |construct: &str, planned| Some(Unsupported::new(construct, planned));
     match expr {
-        Expr::SetComp(_) => unsupported("set comprehension", PLANNED),
         Expr::ListComp(ExprListComp { generators, .. })
+        | Expr::SetComp(ExprSetComp { generators, .. })
         | Expr::Generator(ExprGenerator { generators, .. })
             if asynchronous(generators) =>
         {

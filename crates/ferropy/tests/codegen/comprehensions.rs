@@ -1,6 +1,6 @@
 use indoc::indoc;
 
-use crate::differential::{self, assert_translation};
+use crate::differential::{self, assert_translation, assert_unordered_translation};
 use crate::support::Program;
 
 #[test]
@@ -58,6 +58,28 @@ fn dict_comprehensions() {
 }
 
 #[test]
+fn set_comprehensions() {
+    assert_unordered_translation!(indoc! {"
+        def residues(xs: list[int], n: int) -> set[int]:
+            return {x % n for x in xs if x > 0}
+
+
+        def pairs(n: int) -> set[tuple[int, int]]:
+            return {(a, b) for a in range(n) for b in range(a)}
+
+
+        print(residues([3, 5, 7, 9, -1, 11], 4), residues([], 3))
+        print(pairs(3), len(pairs(10)))
+        print({x for x in [1, 1.0, True, 2]}, {s for s in ['a', 'b', 'a']})
+        print({frozenset({i}) for i in range(1)}, [{i for i in range(j)} for j in range(2)])
+        print({i: {j for j in range(i)} for i in range(1, 2)}, {x for x in {3, 3}} == {3})
+        print(3 in {z for z in range(4)}, {1, 2}.issubset({z for z in range(4)}))
+        print(frozenset({z for z in range(2)}) == frozenset({0, 1}), set({z for z in range(1)}))
+        print({1 for _ in range(2)} if len(pairs(2)) else {2 for _ in range(1)})
+    "});
+}
+
+#[test]
 fn comprehension_scopes() {
     assert_translation!(indoc! {"
         x = [1, 2, 3]
@@ -99,6 +121,7 @@ fn comprehension_effects() {
 
         print([show('element', x) for x in items() if show('test', x) > 1])
         print({show('key', x): show('value', -x) for x in items()})
+        print({show('element', x) for x in items() if show('test', x) > 1})
         print([show('inner', y) for x in items() for y in [show('iterable', x)]])
         xs = [1, 2]
         print([xs.append(x) for x in xs if len(xs) < 5], xs)
@@ -111,6 +134,13 @@ fn comprehension_errors() {
         indoc! {"
             d = {'a': 1}
             print({k: d[k] for k in ['a', 'b']})
+        "},
+        "KeyError: 'b'",
+    );
+    differential::compare_program_message(
+        indoc! {"
+            d = {'a': 1}
+            print({d[k] for k in ['a', 'b']})
         "},
         "KeyError: 'b'",
     );
@@ -182,8 +212,13 @@ fn rejects_unsupported_comprehensions() {
         print([c for c in 'abc'])
     "}), @"input.py:1:19: error[unsupported-operation] iterating over a `str` is not supported yet");
     insta::assert_snapshot!(differential::rejected(indoc! {"
-        print({x for x in range(3)})
-    "}), @"input.py:1:7: error[unsupported-syntax] set comprehension is not supported yet");
+        def f(items: list[list[int]], mixed: list[int | list[int]]) -> None:
+            print({x for x in items})
+            print([{y for y in mixed} for _ in range(2)])
+    "}), @"
+    input.py:2:12: error[unhashable-type] `x` has type list[int], which is not provably hashable
+    input.py:3:13: error[unhashable-type] `y` has type int | list[int], which is not provably hashable
+    ");
     insta::assert_snapshot!(differential::rejected(indoc! {"
         print([y for x in range(2) for y in [z] for z in range(2)])
     "}), @"

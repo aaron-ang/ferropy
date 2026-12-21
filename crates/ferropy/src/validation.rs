@@ -453,6 +453,7 @@ impl<'a> Validator<'a, '_> {
         };
         let checks: Vec<(&Expr, Role)> = match expr {
             Expr::Set(set) => set.elts.iter().map(|elt| (elt, Role::Element)).collect(),
+            Expr::SetComp(comprehension) => vec![(&*comprehension.elt, Role::Element)],
             Expr::Compare(compare) => compare
                 .ops
                 .iter()

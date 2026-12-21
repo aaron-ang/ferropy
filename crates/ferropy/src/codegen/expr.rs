@@ -396,6 +396,7 @@ impl Emitter<'_, '_> {
             Expr::Dict(dict) => self.dict(dict)?,
             Expr::ListComp(comprehension) => self.list_comprehension(comprehension)?,
             Expr::DictComp(comprehension) => self.dict_comprehension(comprehension)?,
+            Expr::SetComp(comprehension) => self.set_comprehension(comprehension)?,
             Expr::Set(set) => self.set_display(set)?,
             // Cloning a list or dict handle aliases it, as Python binding does.
             Expr::Name(name) => return self.read(name, true),
