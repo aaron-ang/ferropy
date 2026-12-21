@@ -279,6 +279,93 @@ fn starred_targets() {
 }
 
 #[test]
+fn nested_targets() {
+    assert_translation!(indoc! {"
+        a, *(b, c) = [1, 2, 3]
+        print(a, b, c)
+        (d, *e), f = [1, 2, 3], 4
+        print(d, e, f)
+        [g, h] = 'xy'
+        print(g, h)
+        (i, j), (k, l) = (1, 2), [3, 4]
+        print(i, j, k, l)
+        ((m, n), o), p = ((1, 2), 3), 4
+        print(m, n, o, p)
+        pairs = [(1, (2, 3)), (4, (5, 6))]
+        for q, (r, s) in pairs:
+            print(q, r, s)
+        for [t, u] in [[7, 8]]:
+            print(t, u)
+        for [c4] in 'xy':
+            print(c4)
+        for a5, *b5 in 'xy':
+            print(a5, b5)
+        for *c5, in 'xy':
+            print(c5)
+        for *[d5], in 'xy':
+            print(d5)
+        x, (y, *z) = 0, 'abc'
+        print(x, y, z)
+        w = 1
+        (w, v), u = (w + 1, w), w
+        print(w, v, u)
+        ys = [0, 0, 0]
+        (ys[0], b2), c2 = [1, 2], 3
+        i2, (j2, ys[i2]) = 1, (2, 9)
+        print(ys, b2, c2, i2, j2)
+        nested: list[list[list[int]]] = [[[1, 2], [3, 4]], [[5]]]
+        ((a3, b3), (c3, d3)), e3 = nested
+        print(a3, b3, c3, d3, e3)
+        names = {'ab': 1, 'cd': 2}
+        for f3, g3 in names:
+            print(f3, g3)
+        for k3, (h3, i3) in {'p': (1, 2)}.items():
+            print(k3, h3, i3)
+
+        def either(x: str | list[str]) -> str:
+            m3, n3 = x
+            (o3, p3), q3 = x, 1
+            return m3 + n3 + o3 + p3
+
+        print(either('xy'), either(['u', 'v']))
+    "});
+}
+
+#[test]
+fn nested_target_errors() {
+    differential::compare_messages(indoc! {"
+        def split(xs: list[list[int]]) -> int:
+            (a, b), c = xs
+            return a + b + c[0]
+
+        print(split([[1, 2], [3]]))
+        print(split([[1], [2]]))
+    "});
+    differential::compare_messages(indoc! {"
+        def split(xs: list[list[int]]) -> int:
+            (a, b), c = xs
+            return a + b + c[0]
+
+        print(split([[1, 2, 3], [4]]))
+    "});
+    differential::compare_messages(indoc! {"
+        def split(xs: list[str]) -> str:
+            (a, b), c = xs
+            return a + b + c
+
+        print(split(['abc', 'd']))
+    "});
+    differential::compare_messages(indoc! {"
+        def split(xs: list[list[int]]) -> int:
+            (a, *b, c), d = xs
+            return a + c
+
+        print(split([[1, 2, 3], [4]]))
+        print(split([[1], [4]]))
+    "});
+}
+
+#[test]
 fn starred_target_errors() {
     differential::compare_messages(indoc! {"
         def split(xs: list[int]) -> list[int]:
@@ -478,10 +565,6 @@ fn rejects_unsupported_collections() {
         xs = [1]
         xs.sort()
     "}), @"input.py:2:1: error[unsupported-operation] method `sort` of `list[int]` is not supported");
-    insta::assert_snapshot!(differential::rejected(indoc! {"
-        a, *(b, c) = 1, 2, 3
-        print(a, b, c)
-    "}), @"input.py:1:1: error[unsupported-syntax] nested unpacking is not supported");
     insta::assert_snapshot!(differential::rejected(indoc! {"
         a, *b, *c = 1, 2, 3
         print(a, b, c)

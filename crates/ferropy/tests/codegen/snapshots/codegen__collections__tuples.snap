@@ -37,11 +37,11 @@ fn f0(v0: PyTuple) -> rt::Result<PyTuple> {
     let v1: PyNumber;
     let v2: String;
     {
-        let [t0, t1] = v0.clone().unpack(PYTHON)?;
+        let [t0, t1] = v0.unpack(PYTHON)?;
         v1 = t0.number()?;
         v2 = t1.string()?;
     }
-    return Ok(PyTuple::new(vec![Value::from(v2.clone()), Value::from(v1.clone())]));
+    return Ok(PyTuple::new(vec![Value::from(v2), Value::from(v1)]));
 }
 fn run() -> rt::Result<()> {
     let v0: PyTuple;
@@ -81,8 +81,8 @@ fn run() -> rt::Result<()> {
         v2 = t1;
     }
     {
-        let t0 = v2.clone();
-        let t1 = v1.clone();
+        let t0 = v2;
+        let t1 = v1;
         v1 = t0;
         v2 = t1;
     }
@@ -118,7 +118,7 @@ fn run() -> rt::Result<()> {
         let [t0, t1] = item.unpack(PYTHON)?;
         v5 = t0.number()?;
         v6 = t1.number()?;
-        rt::println!("{}", v5.clone().binary(Op::Add, v6.clone(), PYTHON)?.to_str()?);
+        rt::println!("{}", v5.binary(Op::Add, v6, PYTHON)?.to_str()?);
     }
     for item in PyList::new(
         vec![Value::from(String::from("ab")), Value::from(String::from("cd"))],

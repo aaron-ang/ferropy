@@ -38,11 +38,11 @@ fn f0(v0: PyDict) -> rt::Result<String> {
     let v1: String;
     let v2: String;
     {
-        let [t0, t1] = Value::from(v0.clone()).unpack(PYTHON)?;
+        let [t0, t1] = Value::from(v0).unpack(PYTHON)?;
         v1 = t0.string()?;
         v2 = t1.string()?;
     }
-    return Ok((v1.clone() + &v2.clone()));
+    return Ok((v1 + &v2));
 }
 fn run() -> rt::Result<()> {
     let v0: String;
@@ -96,7 +96,7 @@ fn run() -> rt::Result<()> {
         v2.set(Value::from(String::from("i")), value)?;
     }
     {
-        let ([t0], t1, []) = Value::from(v2.clone()).unpack_starred()?;
+        let ([t0], t1, []) = Value::from(v2).unpack_starred()?;
         v5 = t0.string()?;
         v6 = t1;
     }

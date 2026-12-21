@@ -284,7 +284,9 @@ impl Emitter<'_, '_> {
                 })?;
                 self.push(quote!({ #block }));
             }
-            Expr::Tuple(tuple) => self.unpack_assignment(&tuple.elts, &assign.value)?,
+            Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
+                self.unpack_assignment(elts, &assign.value)?;
+            }
             _ => bail!(
                 "{}: unsupported assignment target",
                 self.location(target.start())
@@ -430,27 +432,40 @@ impl Emitter<'_, '_> {
         }
     }
 
-    // Unpack a boxed tuple or list into targets, left to right.
+    // Unpack a boxed iterable into targets, left to right.
     pub(super) fn unpack(&mut self, targets: &[Expr], value: &TokenStream) -> Result<()> {
+        self.unpack_nested(targets, value, 0)
+    }
+
+    // Each nesting level names its elements apart, so a nested target
+    // cannot shadow an element that a later target still reads.
+    fn unpack_nested(&mut self, targets: &[Expr], value: &TokenStream, depth: usize) -> Result<()> {
         let names = (0..targets.len())
-            .map(|i| format_ident!("t{i}"))
+            .map(|i| match depth {
+                0 => format_ident!("t{i}"),
+                _ => format_ident!("t{depth}_{i}"),
+            })
             .collect::<Vec<_>>();
         if let Some(star) = targets.iter().position(Expr::is_starred_expr) {
             let (before, rest, after) = (&names[..star], &names[star], &names[star + 1..]);
-            self.push(quote!(
-                let ([#(#before),*], #rest, [#(#after),*]) = #value.unpack_starred()?;
-            ));
+            let values = Operations::owned(quote!(#value.unpack_starred()?));
+            self.push(quote!(let ([#(#before),*], #rest, [#(#after),*]) = #values;));
         } else {
-            self.push(quote!(let [#(#names),*] = #value.unpack(PYTHON)?;));
+            let values = Operations::owned(quote!(#value.unpack(PYTHON)?));
+            self.push(quote!(let [#(#names),*] = #values;));
         }
         for (target, name) in targets.iter().zip(names) {
             match target {
-                Expr::Starred(starred) => {
-                    self.assign_target(
-                        &starred.value,
-                        quote!(#name),
-                        Source::Typed(RustType::List),
-                    )?;
+                Expr::Starred(starred) => match starred.value.as_ref() {
+                    Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
+                        self.unpack_nested(elts, &quote!(Value::from(#name)), depth + 1)?;
+                    }
+                    rest => {
+                        self.assign_target(rest, quote!(#name), Source::Typed(RustType::List))?;
+                    }
+                },
+                Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
+                    self.unpack_nested(elts, &quote!(#name), depth + 1)?;
                 }
                 _ => self.assign_target(target, quote!(#name), Source::Boxed)?,
             }
@@ -479,13 +494,18 @@ impl Emitter<'_, '_> {
                     sources.push((name, ty));
                 }
                 for (target, (name, ty)) in targets.iter().zip(sources) {
-                    self.assign_target(target, quote!(#name), Source::Typed(ty))?;
+                    match target {
+                        Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
+                            self.unpack_nested(elts, &expr::boxed((quote!(#name), ty)), 1)?;
+                        }
+                        _ => self.assign_target(target, quote!(#name), Source::Typed(ty))?,
+                    }
                 }
             }
             _ => {
                 let (code, ty) = self.expr(value)?;
                 let code = match ty {
-                    RustType::Tuple => code,
+                    RustType::Tuple | RustType::Value => code,
                     RustType::List
                     | RustType::String
                     | RustType::Dict
@@ -493,14 +513,10 @@ impl Emitter<'_, '_> {
                     | RustType::FrozenSet => {
                         quote!(Value::from(#code))
                     }
-                    _ => {
-                        return Err(Unsupported::error(
-                            value,
-                            "unsupported-operation",
-                            format!("unpacking a value of type `{}`", self.python_type(value)),
-                            false,
-                        ));
-                    }
+                    _ => bail!(
+                        "{}: ty accepted unpacking a value of type {ty}",
+                        self.location(value.start())
+                    ),
                 };
                 self.unpack(targets, &code)?;
             }

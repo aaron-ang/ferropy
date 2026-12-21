@@ -243,9 +243,6 @@ impl<'a> Validator<'a, '_> {
     // Visit an assignment target. Names assigned a value with a type error
     // repeat that error, so they are tainted instead of reported.
     fn visit_target(&mut self, target: &'a Expr, value: Option<&Expr>) {
-        if let Some(unsupported) = syntax::target(target, false) {
-            self.unsupported(target.range(), &unsupported);
-        }
         if value.is_some_and(|value| {
             self.type_error(value).is_some() || self.ty_errors.contains(&value.range())
         }) {

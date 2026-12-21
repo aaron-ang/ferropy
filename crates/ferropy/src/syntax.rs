@@ -96,18 +96,6 @@ pub(crate) fn method(def: &StmtFunctionDef) -> Option<Unsupported> {
     }
 }
 
-/// Name an assignment target the emitter cannot store to. Attribute targets
-/// are reported as expressions.
-pub(crate) fn target(target: &Expr, nested: bool) -> Option<Unsupported> {
-    match target {
-        Expr::List(_) => Some(Unsupported::new("list unpacking target", UNPLANNED)),
-        Expr::Tuple(_) if nested => Some(Unsupported::new("nested unpacking", UNPLANNED)),
-        Expr::Tuple(tuple) => tuple.elts.iter().find_map(|elt| self::target(elt, true)),
-        Expr::Starred(starred) => self::target(&starred.value, nested),
-        _ => None,
-    }
-}
-
 // Every keyword argument, reported at the keyword rather than its call.
 pub(crate) fn keyword_argument() -> Unsupported {
     Unsupported::new("keyword argument", PLANNED)

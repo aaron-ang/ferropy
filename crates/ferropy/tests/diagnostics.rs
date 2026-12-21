@@ -338,15 +338,12 @@ fn cascades_report_their_cause_once() {
     input.py:1:8: error[unsupported-syntax] importing `os.path` from outside the source root is not supported yet
     input.py:2:7: error[unsupported-syntax] attribute access is not supported yet
     ");
-    // ty's error at an iterable covers the loop targets.
+    // ty's error at an iterable covers reads of the loop targets.
     insta::assert_snapshot!(report(indoc! {"
         xs = [1, 2]
         for i, (a, b) in xs:
-            print(i)
-    "}), @"
-    input.py:2:5: error[unsupported-syntax] nested unpacking is not supported
-    input.py:2:18: error[not-iterable] Object of type `int` is not iterable
-    ");
+            print(i, a + b)
+    "}), @"input.py:2:18: error[not-iterable] Object of type `int` is not iterable");
     insta::assert_snapshot!(report(indoc! {"
         for [a] in range(3):
             print(a)

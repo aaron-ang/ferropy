@@ -53,11 +53,11 @@ fn f0(v0: PyList) -> rt::Result<PyTuple> {
     let v1: PyNumber;
     let v2: PyList;
     {
-        let ([t0], t1, []) = Value::from(v0.clone()).unpack_starred()?;
+        let ([t0], t1, []) = Value::from(v0).unpack_starred()?;
         v1 = t0.number()?;
         v2 = t1;
     }
-    return Ok(PyTuple::new(vec![Value::from(v1.clone()), Value::from(v2.clone())]));
+    return Ok(PyTuple::new(vec![Value::from(v1), Value::from(v2)]));
 }
 fn run() -> rt::Result<()> {
     let v0: PyNumber;
@@ -139,7 +139,7 @@ fn run() -> rt::Result<()> {
     }
     v8.append(Value::from(PyInt::from(6i64)));
     rt::println!("{} {}", v7.to_str()?, v8.to_str(PYTHON)?);
-    v9 = PyDict::new();
+    v9 = PyDict::new(PYTHON);
     {
         let ([t0], t1, []) = PyTuple::new(
                 vec![
@@ -182,6 +182,7 @@ fn run() -> rt::Result<()> {
     }
     for item in PyDict::from_pairs(
             vec![(Value::from(String::from("a")), Value::from(PyInt::from(1i64)))],
+            PYTHON,
         )?
         .view(rt::View::Items)
     {
@@ -207,6 +208,7 @@ fn run() -> rt::Result<()> {
                         (Value::from(String::from("i")), Value::from(PyInt::from(1i64))),
                         (Value::from(String::from("j")), Value::from(PyInt::from(2i64))),
                     ],
+                    PYTHON,
                 )?,
             ),
         ],

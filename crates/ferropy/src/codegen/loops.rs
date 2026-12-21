@@ -3,7 +3,7 @@ use std::mem;
 use anyhow::{Result, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprCall, ExprName, Stmt, StmtFor};
+use ruff_python_ast::{Expr, ExprCall, ExprList, ExprName, ExprTuple, Stmt, StmtFor};
 use ruff_text_size::Ranged;
 use syn::Lifetime;
 
@@ -176,7 +176,7 @@ impl Emitter<'_, '_> {
                 self.push(quote!(let item = item?;));
                 self.assign_target(head.target, quote!(item), Source::Typed(RustType::Number))
             }
-            Binding::Character if head.target.is_tuple_expr() => {
+            Binding::Character if matches!(head.target, Expr::Tuple(_) | Expr::List(_)) => {
                 self.push(quote!(let item = Value::from(item);));
                 self.bind_item(head.target)
             }
@@ -208,8 +208,8 @@ impl Emitter<'_, '_> {
     }
 
     pub(super) fn bind_item(&mut self, target: &Expr) -> Result<()> {
-        if let Expr::Tuple(tuple) = target {
-            self.unpack(&tuple.elts, &quote!(item))
+        if let Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) = target {
+            self.unpack(elts, &quote!(item))
         } else {
             self.assign_target(target, quote!(item), Source::Boxed)
         }
