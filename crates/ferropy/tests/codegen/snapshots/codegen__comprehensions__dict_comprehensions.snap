@@ -27,14 +27,16 @@ print({1: 'int', 1.0: 'float', True: 'bool'}, {k: str(k) for k in [1, 1.0, True]
 ```
 
 ```rust
-use ferropy_runtime::{self as rt, PyDict, PyInt, PyList, PyNumber, PyTuple, Value};
-const PYTHON: rt::Python = rt::Python::V3_12;
+use ferropy_runtime::{
+    self as rt, PyDict, PyInt, PyList, PyNumber, PyTuple, Truth, Value,
+};
+const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0(v0: PyList) -> rt::Result<PyDict> {
     return Ok({
         let r0 = PyDict::new();
         for item in v0.clone() {
             let c0_0: String = item.string()?;
-            if Value::from(c0_0.clone()).truth() {
+            if Truth::truth(&c0_0) {
                 r0.set(
                     Value::from(c0_0.clone()),
                     Value::from(rt::strings::length(&c0_0)),
@@ -44,10 +46,10 @@ fn f0(v0: PyList) -> rt::Result<PyDict> {
         r0
     });
 }
-fn f1(v0: PyDict) -> rt::Result<PyDict> {
+fn f1(v0: &PyDict) -> rt::Result<PyDict> {
     return Ok({
         let r0 = PyDict::new();
-        for item in v0.view(rt::View::Items) {
+        for item in (*v0).view(rt::View::Items) {
             let item = item?;
             let [t0, t1] = item.unpack(PYTHON)?;
             let c0_0: String = t0.string()?;
@@ -76,7 +78,7 @@ fn run() -> rt::Result<()> {
     rt::println!(
         "{}",
         f1(
-                PyDict::from_pairs(
+                &PyDict::from_pairs(
                     vec![
                         (
                             Value::from(String::from("one")),

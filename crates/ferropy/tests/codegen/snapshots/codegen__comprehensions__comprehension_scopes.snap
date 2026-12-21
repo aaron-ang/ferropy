@@ -31,7 +31,7 @@ print([[c for _, c in pairs] for _, c in pairs])
 
 ```rust
 use ferropy_runtime::{self as rt, Op, PyInt, PyList, PyNumber, PyTuple, Value};
-const PYTHON: rt::Python = rt::Python::V3_12;
+const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0(v0: PyInt) -> rt::Result<PyList> {
     let v1: PyList;
     v1 = {
@@ -42,8 +42,8 @@ fn f0(v0: PyInt) -> rt::Result<PyList> {
         }
         PyList::new(r0)
     };
-    v1.append(Value::from(v0.clone()));
-    return Ok(v1.clone());
+    v1.append(Value::from(v0));
+    return Ok(v1);
 }
 fn run() -> rt::Result<()> {
     let v0: PyList;

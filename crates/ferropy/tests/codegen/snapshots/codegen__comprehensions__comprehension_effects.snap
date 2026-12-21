@@ -43,10 +43,10 @@ inner 2
 
 ```rust
 use ferropy_runtime::{self as rt, PyDict, PyInt, PyList, PyNumber, Value};
-const PYTHON: rt::Python = rt::Python::V3_12;
-fn f0(v0: String, v1: PyNumber) -> rt::Result<PyNumber> {
-    rt::println!("{} {}", v0, v1.to_str()?);
-    return Ok(v1.clone());
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn f0(v0: &String, v1: PyNumber) -> rt::Result<PyNumber> {
+    rt::println!("{} {}", (*v0), v1.to_str()?);
+    return Ok(v1);
 }
 fn f1() -> rt::Result<PyList> {
     rt::println!("{}", String::from("items"));
@@ -63,10 +63,10 @@ fn run() -> rt::Result<()> {
             for item in f1()?.iter_with(Value::to_number) {
                 let item = item?;
                 let c0_0: PyNumber = item;
-                if f0(String::from("test"), c0_0.clone())?
+                if f0(&String::from("test"), c0_0.clone())?
                     > PyNumber::from(PyInt::from(1i64))
                 {
-                    r0.push(Value::from(f0(String::from("element"), c0_0.clone())?));
+                    r0.push(Value::from(f0(&String::from("element"), c0_0.clone())?));
                 }
             }
             PyList::new(r0)
@@ -81,8 +81,8 @@ fn run() -> rt::Result<()> {
                 let item = item?;
                 let c0_0: PyNumber = item;
                 r0.set(
-                    Value::from(f0(String::from("key"), c0_0.clone())?),
-                    Value::from(f0(String::from("value"), c0_0.clone().negative())?),
+                    Value::from(f0(&String::from("key"), c0_0.clone())?),
+                    Value::from(f0(&String::from("value"), c0_0.clone().negative())?),
                 )?;
             }
             r0
@@ -97,13 +97,13 @@ fn run() -> rt::Result<()> {
                 let item = item?;
                 let c0_0: PyNumber = item;
                 for item in PyList::new(
-                        vec![Value::from(f0(String::from("iterable"), c0_0.clone())?)],
+                        vec![Value::from(f0(&String::from("iterable"), c0_0.clone())?)],
                     )
                     .iter_with(Value::to_number)
                 {
                     let item = item?;
                     let c0_1: PyNumber = item;
-                    r0.push(Value::from(f0(String::from("inner"), c0_1.clone())?));
+                    r0.push(Value::from(f0(&String::from("inner"), c0_1.clone())?));
                 }
             }
             PyList::new(r0)

@@ -47,7 +47,7 @@ print([x / 2 for x in [1, 2, 3]], [[] for _ in range(2)])
 
 ```rust
 use ferropy_runtime::{self as rt, Op, PyDict, PyInt, PyList, PyNumber, PyTuple, Value};
-const PYTHON: rt::Python = rt::Python::V3_12;
+const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0(v0: PyInt) -> rt::Result<PyList> {
     return Ok({
         let mut r0 = Vec::new();

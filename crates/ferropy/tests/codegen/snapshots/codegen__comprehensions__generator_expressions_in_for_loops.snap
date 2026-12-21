@@ -66,11 +66,13 @@ b!
 ```
 
 ```rust
-use ferropy_runtime::{self as rt, Op, PyDict, PyInt, PyList, PyNumber, PyTuple, Value};
-const PYTHON: rt::Python = rt::Python::V3_12;
-fn f0(v0: String, v1: PyInt) -> rt::Result<PyInt> {
-    rt::println!("{} {}", v0, v1.to_str()?);
-    return Ok(v1.clone());
+use ferropy_runtime::{
+    self as rt, Op, PyDict, PyInt, PyList, PyNumber, PyTuple, Truth, Value,
+};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn f0(v0: &String, v1: PyInt) -> rt::Result<PyInt> {
+    rt::println!("{} {}", (*v0), v1.to_str()?);
+    return Ok(v1);
 }
 fn run() -> rt::Result<()> {
     let mut v0: PyInt;
@@ -87,7 +89,7 @@ fn run() -> rt::Result<()> {
     for item in rt::range(PyInt::from(0), PyInt::from(4i64), 1) {
         let c0_0: PyInt = item;
         if c0_0 != PyInt::from(1i64) {
-            let item = f0(String::from("yield"), c0_0.clone())?;
+            let item = f0(&String::from("yield"), c0_0.clone())?;
             v0 = item;
             rt::println!("{} {}", String::from("body"), v0.to_str()?);
             if v0 == PyInt::from(2i64) {
@@ -150,7 +152,7 @@ fn run() -> rt::Result<()> {
         let c0_0: PyInt = item;
         for item in rt::range(PyInt::from(0), PyInt::from(3i64), 1) {
             let c0_1: PyInt = item;
-            if PyNumber::from(c0_0.clone()).truth() {
+            if Truth::truth(&c0_0) {
                 let item = c0_0.clone() * c0_1.clone();
                 v9 = item;
                 if v9 > PyInt::from(3i64) {
@@ -164,7 +166,7 @@ fn run() -> rt::Result<()> {
         let c0_0: PyInt = item;
         let item = c0_0.clone();
         v9 = item;
-        if PyNumber::from(v9.clone()).truth() {
+        if Truth::truth(&v9) {
             break;
         }
         rt::println!("{}", v9.to_str()?);

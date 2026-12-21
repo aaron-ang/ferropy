@@ -31,7 +31,7 @@ SQUARES = {x: x * x for x in ROWS}
 
 ```rust
 use ferropy_runtime::{self as rt, Op, PyInt, PyList, PyNumber, Value};
-const PYTHON: rt::Python = rt::Python::V3_12;
+const PYTHON: rt::Python = rt::Python::V3_14;
 thread_local! {
     /// x
     static G0: rt::Global<PyInt> = const { rt::Global::new() };
