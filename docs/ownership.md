@@ -20,9 +20,7 @@ observable lifetime requirements as the shared representation.
 
 Extra strong references and delayed decrefs can change finalizers, weakrefs and
 resource release even when mutations remain alias-correct. Callers and callees
-must both preserve argument and temporary lifetimes. Current mixed boundaries
-have unresolved lifetime cases, including parameter finalization; these rules
-define the required behavior for closing them.
+must both preserve argument and temporary lifetimes.
 
 Calls and aliases can invalidate a narrowed container-item type. The emitter
 checks values when unboxing them and keeps numeric kinds tagged. A uniqueness
