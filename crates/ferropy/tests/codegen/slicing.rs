@@ -128,13 +128,25 @@ fn augmented_slice_assignment() {
         ys: list[int | str] = [1, "a"]
         ys[len(ys):] += ["b", 2]
         print(ys)
+        alias = xs
+        xs[1:3] *= 2
+        print(xs, alias)
+        xs[::2] *= 1
+        xs[:2] *= 0
+        print(xs)
+        xs[f(0):f(1)] *= f(3)
+        print(xs)
+        xs[-1:] *= True
+        print(xs)
     "#});
 }
 
 #[test]
 fn augmented_slice_assignment_errors() {
-    differential::compare_messages(indoc! {"
-        xs = [1, 2, 3]
-        xs[::2] += [4]
-    "});
+    for program in [
+        "xs = [1, 2, 3]\nxs[::2] += [4]\n",
+        "xs = [1, 2, 3]\nxs[::2] *= 2\n",
+    ] {
+        differential::compare_messages(program);
+    }
 }
