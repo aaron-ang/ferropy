@@ -51,3 +51,13 @@ def returned(values: list[int]) -> bool:
 
 
 print(returned([True]))
+
+
+for replacement in [0, 5]:
+    values: list[int] = [True]
+    alias = values
+    if isinstance(values[0], bool):
+        alias[0] = replacement
+        print(values[0] or False)
+        print(values[0] and True)
+        print((values[0] and True) or False)

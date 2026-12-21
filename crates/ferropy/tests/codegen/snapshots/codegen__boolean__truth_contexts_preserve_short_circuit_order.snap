@@ -1,0 +1,145 @@
+---
+source: crates/ferropy/tests/codegen/boolean.rs
+expression: translation
+---
+```python
+events: list[int] = []
+
+
+def record(value: int) -> int:
+    events.append(value)
+    return value
+
+
+for value in [0, 2]:
+    if value and record(3):
+        print("and")
+    if value or record(4):
+        print("or")
+    if value and "yes":
+        print("text")
+    if value or []:
+        print("list")
+    print(not (value and record(5)))
+    choice = 10 if value or record(7) else 20
+    print(choice)
+    while value and record(6):
+        value = 0
+    print(True and (False or True))
+xs: list[int] = [True]
+alias = xs
+if isinstance(xs[0], bool):
+    alias[0] = 5
+    if xs[0] and record(8):
+        print("aliased")
+    alias[0] = 0
+    if xs[0] or record(9):
+        print("zero")
+print(events)
+```
+
+```output
+or
+True
+10
+True
+and
+or
+text
+list
+False
+10
+True
+aliased
+zero
+[4, 7, 3, 5, 6, 8, 9]
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyInt, PyList, PyNumber, Value};
+const PYTHON: rt::Python = rt::Python::V3_14;
+thread_local! {
+    /// events
+    static G0: rt::Global<PyList> = const { rt::Global::new() };
+}
+fn f0(v0: PyInt) -> rt::Result<PyInt> {
+    rt::Global::name(&G0, "events")?.append(Value::from(v0.clone()));
+    return Ok(v0.clone());
+}
+fn run() -> rt::Result<()> {
+    let mut v0: PyNumber;
+    let mut v1: PyInt;
+    let v2: PyList;
+    let v3: PyList;
+    rt::Global::store(&G0, PyList::new(vec![]));
+    for item in PyList::new(
+            vec![Value::from(PyInt::from(0i64)), Value::from(PyInt::from(2i64))],
+        )
+        .iter_with(Value::to_number)
+    {
+        let item = item?;
+        v0 = item;
+        if v0.clone().truth() && PyNumber::from(f0(PyInt::from(3i64))?).truth() {
+            rt::println!("{}", String::from("and"));
+        }
+        if v0.clone().truth() || PyNumber::from(f0(PyInt::from(4i64))?).truth() {
+            rt::println!("{}", String::from("or"));
+        }
+        if v0.clone().truth() && Value::from(String::from("yes")).truth() {
+            rt::println!("{}", String::from("text"));
+        }
+        if v0.clone().truth() || Value::from(PyList::new(vec![])).truth() {
+            rt::println!("{}", String::from("list"));
+        }
+        rt::println!(
+            "{}",
+            PyNumber::from(
+                !(v0.clone().truth() && PyNumber::from(f0(PyInt::from(5i64))?).truth()),
+            ),
+        );
+        v1 = if (v0.clone().truth() || PyNumber::from(f0(PyInt::from(7i64))?).truth()) {
+            PyInt::from(10i64)
+        } else {
+            PyInt::from(20i64)
+        };
+        rt::println!("{}", v1.to_str()?);
+        while v0.clone().truth() && PyNumber::from(f0(PyInt::from(6i64))?).truth() {
+            v0 = PyNumber::from(PyInt::from(0i64));
+        }
+        rt::println!("{}", PyNumber::from(true && (false || true)));
+    }
+    v2 = PyList::new(vec![Value::from(true)]);
+    v3 = v2.clone();
+    if Value::from(v2.get(&PyInt::from(0i64))?.number()?).is_instance(&[rt::Class::Bool])
+    {
+        {
+            let value = Value::from(PyInt::from(5i64));
+            v3.set(&PyInt::from(0i64), value)?;
+        }
+        if v2.get(&PyInt::from(0i64))?.number()?.truth()
+            && PyNumber::from(f0(PyInt::from(8i64))?).truth()
+        {
+            rt::println!("{}", String::from("aliased"));
+        }
+        {
+            let value = Value::from(PyInt::from(0i64));
+            v3.set(&PyInt::from(0i64), value)?;
+        }
+        if v2.get(&PyInt::from(0i64))?.number()?.truth()
+            || PyNumber::from(f0(PyInt::from(9i64))?).truth()
+        {
+            rt::println!("{}", String::from("zero"));
+        }
+    }
+    rt::println!("{}", rt::Global::name(&G0, "events")?.to_str(PYTHON)?);
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```
