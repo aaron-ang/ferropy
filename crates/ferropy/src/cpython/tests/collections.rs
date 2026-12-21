@@ -51,6 +51,10 @@ fn emits_exact_collections() {
             table[key] = table.get(key, 0) + 1
             table[key] += 1
             return table.get(key)
+
+        # The strict gate rejects this, so the program falls back.
+        def untyped(x):
+            return x
     "};
     let mixed = mixed(source, PythonVersion::PY314).unwrap();
     insta::assert_snapshot!(mixed.code);

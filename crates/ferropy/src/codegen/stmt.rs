@@ -326,7 +326,27 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
+    // ty accepts slice keys for a dict, which only lists support here.
+    fn slice_target(&self, sub: &ExprSubscript, ty: RustType) -> Result<()> {
+        if ty == RustType::List {
+            return Ok(());
+        }
+        Err(Unsupported::error(
+            sub,
+            "unsupported-operation",
+            format!("assigning to a slice of `{}`", self.python_type(&sub.value)),
+            false,
+        ))
+    }
+
     fn store(&mut self, sub: &ExprSubscript, value: &TokenStream) -> Result<()> {
+        if let Expr::Slice(slice) = sub.slice.as_ref() {
+            let (container, ty) = self.borrowed(&sub.value)?;
+            self.slice_target(sub, ty)?;
+            let slice = self.slice(slice)?;
+            self.push(quote!(#container.assign_slice(#slice, #value)?;));
+            return Ok(());
+        }
         let (container, ty, key) = self.subscript(sub)?;
         if !matches!(ty, RustType::List | RustType::Dict) {
             bail!(

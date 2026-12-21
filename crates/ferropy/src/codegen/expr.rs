@@ -402,6 +402,9 @@ impl Emitter<'_, '_> {
             Expr::Name(name) => return self.read(name, true),
             Expr::Call(call) => return self.call(call, inferred, consumption),
             Expr::Attribute(attr) => return self.attribute(attr, inferred),
+            Expr::Subscript(sub) if let Expr::Slice(slice) = sub.slice.as_ref() => {
+                self.sliced(sub, slice)?
+            }
             Expr::Subscript(sub) => {
                 let (container, ty, key) = self.subscript(sub)?;
                 return Ok(if ty == RustType::String {

@@ -1,7 +1,7 @@
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{Expr, ExprDict, ExprSubscript};
+use ruff_python_ast::{Expr, ExprDict, ExprSlice, ExprSubscript};
 use ruff_text_size::Ranged;
 
 use super::Emitter;
@@ -39,6 +39,34 @@ impl Emitter<'_, '_> {
             ),
         };
         Ok((container, ty, key))
+    }
+
+    // Evaluate the bounds left to right into a runtime slice.
+    pub(super) fn slice(&mut self, slice: &ExprSlice) -> Result<TokenStream> {
+        let mut bounds = Vec::new();
+        for bound in [&slice.lower, &slice.upper, &slice.step] {
+            bounds.push(if let Some(bound) = bound {
+                self.expected(bound, RustType::Int.optional())?
+            } else {
+                quote!(None)
+            });
+        }
+        Ok(quote!(rt::Slice::new(#(#bounds),*)?))
+    }
+
+    // Evaluate the container, then the bounds, and copy what they select.
+    pub(super) fn sliced(&mut self, sub: &ExprSubscript, slice: &ExprSlice) -> Result<TokenStream> {
+        let (container, ty) = self.borrowed(&sub.value)?;
+        let slice = self.slice(slice)?;
+        Ok(match ty {
+            RustType::String => quote!(rt::strings::slice(&#container, #slice)),
+            List | Tuple => quote!(#container.slice(#slice)),
+            _ => bail!(
+                "{}: unsupported slice of {}",
+                self.location(sub.start()),
+                ty
+            ),
+        })
     }
 
     // Python evaluates each key before its value.
