@@ -366,6 +366,32 @@ fn nested_target_errors() {
 }
 
 #[test]
+fn starred_elements() {
+    assert_translation!(indoc! {"
+        def grow(xs: list[int]) -> list[int]:
+            return [0, *xs, 9]
+
+        xs = [1, 2]
+        t = (3, 4)
+        print([*xs, *t], (*xs, 5), grow(xs), [*'ab'], [*{'k': 1}])
+        print([*xs, xs.append(7), *xs])
+        print((*t,), [*[]], ())
+        d: dict[tuple[int, ...], str] = {(1, 2, 7): 'triple'}
+        print(d[*xs])
+        for v in *t, 6:
+            print(v)
+        a, b, c = *t, 6
+        print(a, b, c)
+
+        def join(s: str, d: dict[str, int], u: list[int] | tuple[int, int]) -> list[int | str]:
+            return [*s, *d, *u]
+
+        print(join('xy', {'k': 1}, (5, 6)), join('', {}, [7]))
+        print(len({*xs, 2, *'ab', *{3}}), {*t} == {3, 4}, [*frozenset([8])])
+    "});
+}
+
+#[test]
 fn starred_target_errors() {
     differential::compare_messages(indoc! {"
         def split(xs: list[int]) -> list[int]:
@@ -570,12 +596,9 @@ fn rejects_unsupported_collections() {
         print(a, b, c)
     "}), @"input.py:1:1: error[invalid-syntax] Two starred expressions in assignment");
     insta::assert_snapshot!(differential::rejected(indoc! {"
-        xs = [1]
-        print([*xs], *xs)
-    "}), @"
-    input.py:2:8: error[unsupported-syntax] starred unpacking is not supported yet
-    input.py:2:14: error[unsupported-syntax] starred unpacking is not supported yet
-    ");
+        def spread(u: int | list[int]) -> list[int]:
+            return [*u]
+    "}), @"input.py:2:14: error[not-iterable] Object of type `int | list[int]` may not be iterable");
     // `or` returns an operand, which only a `bool` can represent here.
     insta::assert_snapshot!(differential::rejected(indoc! {"
         xs = [0, 5]

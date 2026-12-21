@@ -6,7 +6,7 @@ use std::{collections::HashSet, mem, ptr};
 
 use ruff_db::{parsed::ParsedModuleRef, source};
 use ruff_python_ast::{
-    Alias, CmpOp, Comprehension, Decorator, ExceptHandler, Expr, ExprCall, ExprContext,
+    Alias, Arguments, CmpOp, Comprehension, Decorator, ExceptHandler, Expr, ExprCall, ExprContext,
     ExprGenerator, ExprList, ExprStarred, ExprTuple, Keyword, Stmt, StmtFor, StmtFunctionDef,
     StmtImportFrom, UnaryOp,
     visitor::{self, Visitor},
@@ -152,6 +152,30 @@ struct Validator<'a, 'db> {
 }
 
 impl<'a> Validator<'a, '_> {
+    // The emitter resolves the classes an `isinstance` call names.
+    fn visit_isinstance(&mut self, value: &'a Expr, classes: &'a Expr) {
+        for arg in [value, classes] {
+            if arg.is_starred_expr() {
+                self.unsupported(arg.range(), &syntax::starred_argument());
+            }
+        }
+        self.visit_expr(value);
+        let names = match classes {
+            Expr::Tuple(tuple) => tuple.elts.iter().collect(),
+            Expr::Starred(_) => Vec::new(),
+            _ => vec![classes],
+        };
+        for name in names {
+            if self.typed && analysis::builtin_class(self.model, name).is_none() {
+                self.add(
+                    name,
+                    "unsupported-class",
+                    "is not a builtin class that isinstance supports",
+                );
+            }
+        }
+    }
+
     fn visit_iteration(&mut self, iter: &'a Expr, target: &'a Expr) {
         let mut value = iter;
         if let Expr::Generator(generator) = iter {
@@ -994,6 +1018,13 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
         }
     }
 
+    fn visit_arguments(&mut self, arguments: &'a Arguments) {
+        for arg in arguments.args.iter().filter(|arg| arg.is_starred_expr()) {
+            self.unsupported(arg.range(), &syntax::starred_argument());
+        }
+        visitor::walk_arguments(self, arguments);
+    }
+
     fn visit_keyword(&mut self, keyword: &'a Keyword) {
         self.unsupported(keyword.range(), &syntax::keyword_argument());
         visitor::walk_keyword(self, keyword);
@@ -1101,25 +1132,11 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                     self.visit_expr(bound);
                 }
             }
-            // The emitter resolves the classes an `isinstance` call names.
             Expr::Call(call)
                 if analysis::builtin(self.model, &call.func, "isinstance")
                     && let [value, classes] = call.arguments.args.as_ref() =>
             {
-                self.visit_expr(value);
-                let names = match classes {
-                    Expr::Tuple(tuple) => tuple.elts.iter().collect(),
-                    _ => vec![classes],
-                };
-                for name in names {
-                    if self.typed && analysis::builtin_class(self.model, name).is_none() {
-                        self.add(
-                            name,
-                            "unsupported-class",
-                            "is not a builtin class that isinstance supports",
-                        );
-                    }
-                }
+                self.visit_isinstance(value, classes);
             }
             Expr::Call(call) => {
                 // Direct callee names and module qualifiers don't need scalar

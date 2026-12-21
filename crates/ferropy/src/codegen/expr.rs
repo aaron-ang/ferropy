@@ -420,11 +420,11 @@ impl Emitter<'_, '_> {
             Expr::NoneLiteral(_) => quote!(()),
             Expr::List(list) => {
                 let elements = self.elements(&list.elts)?;
-                quote!(PyList::new(vec![#(#elements),*]))
+                quote!(PyList::new(#elements))
             }
             Expr::Tuple(tuple) => {
                 let elements = self.elements(&tuple.elts)?;
-                quote!(PyTuple::new(vec![#(#elements),*]))
+                quote!(PyTuple::new(#elements))
             }
             Expr::Dict(dict) => self.dict(dict)?,
             Expr::ListComp(comprehension) => self.list_comprehension(comprehension)?,

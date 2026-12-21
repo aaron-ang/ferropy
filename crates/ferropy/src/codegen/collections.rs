@@ -4,7 +4,7 @@ use quote::quote;
 use ruff_python_ast::{Expr, ExprDict, ExprSlice, ExprSubscript};
 use ruff_text_size::Ranged;
 
-use super::Emitter;
+use super::{Emitter, Unsupported, expr};
 use crate::rust_type::RustType::{self, Dict, List, Tuple};
 
 impl Emitter<'_, '_> {
@@ -89,17 +89,51 @@ impl Emitter<'_, '_> {
         Ok(quote!(PyDict::from_pairs(vec![#(#pairs),*], PYTHON)?))
     }
 
-    pub(super) fn elements(&mut self, elements: &[Expr]) -> Result<Vec<TokenStream>> {
-        let mut values = Vec::new();
-        for element in elements {
-            if element.is_starred_expr() {
-                bail!(
-                    "{}: unpacking is unsupported",
-                    self.location(element.start())
-                );
-            }
-            values.push(self.boxed(element)?);
+    // Python extends the display with a starred element's items before it
+    // evaluates the next element.
+    pub(super) fn elements(&mut self, elements: &[Expr]) -> Result<TokenStream> {
+        if !elements.iter().any(Expr::is_starred_expr) {
+            let values = elements
+                .iter()
+                .map(|element| self.boxed(element))
+                .collect::<Result<Vec<_>>>()?;
+            return Ok(quote!(vec![#(#values),*]));
         }
-        Ok(values)
+        let mut steps = Vec::new();
+        for element in elements {
+            if let Expr::Starred(starred) = element {
+                let (code, ty) = self.expr(&starred.value)?;
+                if !matches!(
+                    ty,
+                    RustType::String
+                        | List
+                        | Tuple
+                        | Dict
+                        | RustType::Set
+                        | RustType::FrozenSet
+                        | RustType::Value
+                ) {
+                    return Err(Unsupported::error(
+                        starred.value.as_ref(),
+                        "unsupported-operation",
+                        format!(
+                            "unpacking a value of type `{}`",
+                            self.python_type(&starred.value)
+                        ),
+                        false,
+                    ));
+                }
+                let iterable = expr::boxed((code, ty));
+                steps.push(quote!(values.extend(#iterable.starred()?);));
+            } else {
+                let value = self.boxed(element)?;
+                steps.push(quote!(values.push(#value);));
+            }
+        }
+        Ok(quote!({
+            let mut values = Vec::new();
+            #(#steps)*
+            values
+        }))
     }
 }

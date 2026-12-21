@@ -100,6 +100,25 @@ fn mixed_reports_each_error_once() {
 }
 
 #[test]
+fn starred_arguments_are_rejected() {
+    let errors = report(indoc! {"
+        def f(a: int, b: int) -> int:
+            return a + b
+
+        xs = [1, 2]
+        t = (1,)
+        print([*xs], *xs)
+        print(f(*xs), isinstance(*t, int), isinstance(1, *(int,)))
+    "});
+    insta::assert_snapshot!(errors, @"
+    input.py:6:14: error[unsupported-syntax] starred argument is not supported yet
+    input.py:7:9: error[unsupported-syntax] starred argument is not supported yet
+    input.py:7:26: error[unsupported-syntax] starred argument is not supported yet
+    input.py:7:50: error[unsupported-syntax] starred argument is not supported yet
+    ");
+}
+
+#[test]
 fn unsupported_constructs_in_source_order() {
     let errors = report(indoc! {r#"
         ys = [v * 2 for v in [1, 2]]
