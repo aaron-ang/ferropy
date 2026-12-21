@@ -657,3 +657,29 @@ fn values_unpack_around_a_starred_target() {
         "TypeError: cannot unpack non-iterable int object"
     );
 }
+
+#[test]
+fn starred_values_yield_their_elements() {
+    let show = |values: Vec<Value>| {
+        Value::List(PyList::new(values))
+            .repr(Python::V3_12)
+            .unwrap()
+    };
+    let tuple = Value::Tuple(PyTuple::new(vec![int(1), int(2)]));
+    assert_eq!(show(tuple.starred().unwrap()), "[1, 2]");
+    let list = PyList::new(vec![int(3)]);
+    let elements = Value::List(list.clone()).starred().unwrap();
+    list.append(int(4));
+    assert_eq!(show(elements), "[3]");
+    let dict = PyDict::from_pairs(vec![(int(5), int(50))], Python::V3_12).unwrap();
+    assert_eq!(show(Value::Dict(dict).starred().unwrap()), "[5]");
+    assert_eq!(
+        show(Value::Str("ab".into()).starred().unwrap()),
+        "['a', 'b']"
+    );
+    let error = int(1).starred().unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "TypeError: Value after * must be an iterable, not int"
+    );
+}

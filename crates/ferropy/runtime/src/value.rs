@@ -349,6 +349,20 @@ impl Value {
         }
     }
 
+    /// Read the elements of a starred element of a display, as `[*value]`
+    /// does.
+    ///
+    /// # Errors
+    /// Raises a type error for a value that is not iterable.
+    pub fn starred(self) -> Result<Vec<Value>> {
+        let type_name = self.type_name();
+        self.elements().ok_or_else(|| {
+            RuntimeError::owned(format!(
+                "TypeError: Value after * must be an iterable, not {type_name}"
+            ))
+        })
+    }
+
     fn not_iterable(&self) -> RuntimeError {
         RuntimeError::owned(format!(
             "TypeError: cannot unpack non-iterable {} object",
