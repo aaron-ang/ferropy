@@ -367,7 +367,6 @@ fn repetition_errors() {
 
 #[test]
 fn rejects_unsupported_collections() {
-    insta::assert_snapshot!(differential::rejected("print([1] < [2])\n"), @"input.py:1:7: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet");
     insta::assert_snapshot!(differential::rejected(indoc! {"
         xs = [1]
         xs.sort()
@@ -448,6 +447,70 @@ fn nan_identity() {
 }
 
 #[test]
+fn ordering() {
+    assert_translation!(indoc! {r#"
+        def f(tag: str, xs: list[int]) -> list[int]:
+            print(tag)
+            return xs
+
+        inf = 1e400
+        nan = inf - inf
+        a = [1, 2, 3]
+        b = [1, 2, 4]
+        print(a < b, a <= b, a > b, a >= b, a < a, a <= a)
+        print([1, 2] < [1, 2, 0], [1, 2, 0] > [1, 2], [] < [0], [] <= [], [0] > [])
+        p: list[float] = [1.5]
+        q: list[float] = [2]
+        r: list[float] = [100000000000000000000]
+        t: list[float] = [1e20]
+        u: list[int] = [True]
+        print(p < q, u < [2], q <= [2.0], r > t, r >= t, [-1] < u)
+        print([nan] < [nan], [nan] <= [nan], [nan, 1] < [nan, 2])
+        same = [nan]
+        print(same <= same, [same[0], 1] < [same[0], 2])
+        print((1, "a") < (1, "b"), (1,) < (1, 0), ("b",) > ("a", "z"), () < (0,))
+        print([[1, 2], [3]] < [[1, 2], [4]], [(1, 2)] < [(1, 3)], ((1, [2]),) < ((1, [3]),))
+        print(["é"] < ["z"], ["a"] < ["ab"], ["B"] < ["a"])
+        print(f("left", [1]) < f("right", [2]))
+        words: list[str] = ["b", "a"]
+        if words > ["a"]:
+            print("greater")
+        grid: list[list[int]] = [[1], [2]]
+        print(grid[0] < grid[1], grid[1] >= grid[0])
+        mixed: list[int | str] = [1, "a"]
+        other: list[int | str] = [1, "b"]
+        print(mixed < other)
+    "#});
+}
+
+#[test]
+fn ordering_errors() {
+    for program in [
+        indoc! {r#"
+            xs: list[int | str] = [1, "a"]
+            ys: list[int | str] = ["a"]
+            print(xs < ys)
+        "#},
+        "print([1j] < [2j])\n",
+        "print([(1, 2j)] >= [(1, 3j)])\n",
+        "print([{}] > [{'a': 1}])\n",
+        indoc! {"
+            print([None] <= [None], [None] < [None, None])
+            xs: list[int | None] = [None]
+            ys: list[int | None] = [1]
+            print(xs < ys)
+        "},
+        indoc! {"
+            xs: list[list[int] | tuple[int]] = [[1]]
+            ys: list[list[int] | tuple[int]] = [(1,)]
+            print(xs <= ys)
+        "},
+    ] {
+        differential::compare_messages(program);
+    }
+}
+
+#[test]
 fn self_containing_comparison_raises_recursion_error() {
     differential::compare_error(
         indoc! {"
@@ -455,8 +518,31 @@ fn self_containing_comparison_raises_recursion_error() {
             a.append(a)
             b: list[object] = [1]
             b.append(b)
-            print(a == a, a in [a])
+            print(a == a, a in [a], a <= a)
             print(a == b)
+        "},
+        "RecursionError",
+    );
+    differential::compare_error(
+        indoc! {"
+            a: list[object] = [1]
+            a.append(a)
+            b: list[object] = [1]
+            b.append(b)
+            print(a < b)
+        "},
+        "RecursionError",
+    );
+    // `==` finds lists of different lengths unequal without comparing their
+    // elements, so ordering keeps descending into the same pair.
+    differential::compare_error(
+        indoc! {"
+            a: list[object] = []
+            a.append(a)
+            b: list[object] = []
+            b.append(b)
+            b.append(0)
+            print(a < b)
         "},
         "RecursionError",
     );

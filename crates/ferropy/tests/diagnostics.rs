@@ -127,7 +127,7 @@ fn emitter_rejections_report_in_one_run() {
 
         n = 1
         xs = [1, 2]
-        print([1] < [2])
+        print('1'.isdigit())
         a, b = "ab"
         xs.sort()
         y = print(1)
@@ -137,7 +137,7 @@ fn emitter_rejections_report_in_one_run() {
         print(m)
     "#});
     insta::assert_snapshot!(errors, @r#"
-    input.py:6:7: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
+    input.py:6:7: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
     input.py:7:8: error[unsupported-operation] unpacking a value of type `Literal["ab"]` is not supported
     input.py:8:1: error[unsupported-operation] method `sort` of `list[int]` is not supported
     input.py:9:5: error[unsupported-operation] `print` as a value is not supported
@@ -362,13 +362,13 @@ fn rejected_branch_assignments_stay_possibly_unbound() {
     let errors = report(indoc! {"
         xs = [1]
         if xs:
-            y = [1] < [2]
+            y = '1'.isdigit()
         print(y)
     "});
-    insta::assert_snapshot!(errors, @"
-    input.py:3:9: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
+    insta::assert_snapshot!(errors, @r#"
+    input.py:3:9: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
     input.py:4:7: error[possibly-unbound] reading `y` before every path assigns it is not supported
-    ");
+    "#);
 }
 
 #[test]
@@ -412,14 +412,14 @@ fn rejected_names_do_not_hide_other_rejections() {
     let errors = report(indoc! {r#"
         def f(n: int) -> int:
             x = "a%d" % n
-            return len(x) + ([1] < [2])
+            return len(x) + '1'.isdigit()
 
 
         print(f(1))
     "#});
     insta::assert_snapshot!(errors, @r#"
     input.py:2:9: error[unsupported-operation] `%` between `Literal["a%d"]` and `int` is not supported
-    input.py:3:22: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
+    input.py:3:21: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
     "#);
 }
 
@@ -521,8 +521,8 @@ fn emitter_rejections_report_with_type_errors() {
             return "a"
 
 
-        def compare(xs: list[int]) -> bool:
-            return xs < xs
+        def is_digit() -> bool:
+            return '1'.isdigit()
 
 
         values = range(1)
@@ -530,7 +530,7 @@ fn emitter_rejections_report_with_type_errors() {
     "#});
     insta::assert_snapshot!(errors, @r#"
     input.py:2:12: error[invalid-explicit-return] Return type does not match returned value: expected `int`, found `Literal["a"]`
-    input.py:6:12: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
+    input.py:6:12: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
     input.py:9:10: error[unsupported-type] `range(1)` has type range
     input.py:10:7: error[unsupported-operation] `%` between `Literal["a%d"]` and `int` is not supported
     "#);
@@ -541,12 +541,12 @@ fn rejected_statements_report_once() {
     let errors = report(indoc! {"
         pair = range(2)
         a, b = pair
-        print(a, b, [1] < [2])
+        print(a, b, '1'.isdigit())
     "});
-    insta::assert_snapshot!(errors, @"
+    insta::assert_snapshot!(errors, @r#"
     input.py:1:8: error[unsupported-type] `range(2)` has type range
-    input.py:3:13: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
-    ");
+    input.py:3:13: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
+    "#);
 }
 
 #[test]
@@ -558,7 +558,7 @@ fn emitter_rejections_report_across_modules() {
                 import util
 
                 print(len(util.ITEMS))
-                print([1] < [2])
+                print('1'.isdigit())
             "},
         ),
         (
@@ -570,7 +570,7 @@ fn emitter_rejections_report_across_modules() {
         ),
     ]);
     insta::assert_snapshot!(errors, @r#"
-    input.py:4:7: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
+    input.py:4:7: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
     util.py:1:9: error[unsupported-type] `range(1)` has type range
     util.py:2:7: error[unsupported-operation] `%` between `Literal["a%d"]` and `int` is not supported
     "#);
@@ -584,12 +584,12 @@ fn rejected_signatures_keep_emitter_rejections() {
 
 
         print(f())
-        print([1] < [2])
+        print('1'.isdigit())
     "});
-    insta::assert_snapshot!(errors, @"
+    insta::assert_snapshot!(errors, @r#"
     input.py:1:16: error[unsupported-syntax] default other than a literal constant is not supported yet
-    input.py:6:7: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
-    ");
+    input.py:6:7: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
+    "#);
 }
 
 #[test]
@@ -600,42 +600,42 @@ fn duplicate_functions_keep_the_first_signature() {
 
 
         def f(a: int) -> int:
-            print([1] < [2])
+            print('1'.isdigit())
             return a
 
 
         print(f(1))
     "});
-    insta::assert_snapshot!(errors, @"
+    insta::assert_snapshot!(errors, @r#"
     input.py:5:5: error[unsupported-syntax] redefinition of function `f` is not supported
-    input.py:6:11: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
-    ");
+    input.py:6:11: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
+    "#);
 }
 
 #[test]
 fn rejected_signatures_keep_rejections_in_their_bodies() {
     let errors = report(indoc! {"
         def f(x):
-            print([1] < [2])
+            print('1'.isdigit())
             return x
     "});
-    insta::assert_snapshot!(errors, @"
+    insta::assert_snapshot!(errors, @r#"
     input.py:1:5: error[missing-annotation] unannotated return for `f`
     input.py:1:7: error[missing-annotation] unannotated parameter `x`
-    input.py:2:11: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
-    ");
+    input.py:2:11: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
+    "#);
 }
 
 #[test]
 fn compound_headers_report_with_their_bodies() {
     let errors = report(indoc! {"
-        if [1] < [2]:
+        if '1'.isdigit():
             items = range(1)
     "});
-    insta::assert_snapshot!(errors, @"
-    input.py:1:4: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
+    insta::assert_snapshot!(errors, @r#"
+    input.py:1:4: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
     input.py:2:13: error[unsupported-type] `range(1)` has type range
-    ");
+    "#);
 }
 
 #[test]
@@ -719,16 +719,16 @@ fn fallback_covers_emitter_rejections() {
     let notes = fallback_notes([(
         "input.py",
         indoc! {"
-            def compare() -> bool:
-                return [1] < [2]
+            def is_digit() -> bool:
+                return '1'.isdigit()
 
 
-            print(compare())
+            print(is_digit())
         "},
     )]);
     insta::assert_snapshot!(notes, @"
-    input.py:1:5: `compare` needs the interpreter: it has an error
-    input.py:5:7: the top level of `__main__` needs the interpreter: it calls `compare`, which needs the interpreter
+    input.py:1:5: `is_digit` needs the interpreter: it has an error
+    input.py:5:7: the top level of `__main__` needs the interpreter: it calls `is_digit`, which needs the interpreter
     ");
 }
 
