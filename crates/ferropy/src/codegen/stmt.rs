@@ -190,8 +190,9 @@ impl Emitter<'_, '_> {
                 ),
             },
             Stmt::Break(_) | Stmt::Continue(_) if self.loop_depth > 0 => {
+                let label = &self.label;
                 self.push(if stmt.is_break_stmt() {
-                    quote!(break;)
+                    quote!(break #label;)
                 } else {
                     quote!(continue;)
                 });
@@ -207,7 +208,7 @@ impl Emitter<'_, '_> {
                     bail!("{}: loop else is unsupported", self.location(stmt.start()));
                 }
                 let test = self.condition(&stmt.test)?;
-                let body = self.loop_body(&stmt.body, |_| Ok(()))?;
+                let body = self.loop_body(&stmt.body, None, |_| Ok(()))?;
                 self.push(if is_true_literal(&test) {
                     quote!(loop { #body })
                 } else {

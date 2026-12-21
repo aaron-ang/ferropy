@@ -124,7 +124,60 @@ fn comprehension_errors() {
 }
 
 #[test]
+fn generator_expressions_in_for_loops() {
+    assert_translation!(indoc! {"
+        def show(label: str, value: int) -> int:
+            print(label, value)
+            return value
+
+
+        for y in (show('yield', x) for x in range(4) if x != 1):
+            print('body', y)
+            if y == 2:
+                continue
+            if y == 3:
+                break
+            print('after', y)
+
+        total = 0
+        for a, b in ((x, x * x) for x in [1, 2, 3]):
+            for c in (b - z for z in range(a)):
+                total += c
+        print(total)
+
+        n = 1
+        for v in (x + n for x in range(3)):
+            n = 10
+            print(v)
+        empty: dict[str, int] = {}
+        for w in (k for k in empty):
+            print(w)
+        for i in (i * j for i in range(3) for j in range(3) if i):
+            if i > 3:
+                break
+            print(i)
+        for i in (j for j in range(2)):
+            if i:
+                break
+            print(i)
+        for name in (s + '!' for s in ['a', 'b']):
+            while True:
+                break
+            print(name)
+    "});
+}
+
+#[test]
 fn rejects_unsupported_comprehensions() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        g = (x for x in range(3))
+        print(sum(x for x in range(3)))
+        print([x for x in (y for y in range(3))])
+    "}), @"
+    input.py:1:5: error[unsupported-syntax] generator expression other than a `for` statement's iterable is not supported yet
+    input.py:2:11: error[unsupported-syntax] generator expression other than a `for` statement's iterable is not supported yet
+    input.py:3:19: error[unsupported-syntax] generator expression other than a `for` statement's iterable is not supported yet
+    ");
     insta::assert_snapshot!(differential::rejected(indoc! {"
         print([c for c in 'abc'])
     "}), @"input.py:1:19: error[unsupported-operation] iterating over a `str` is not supported yet");

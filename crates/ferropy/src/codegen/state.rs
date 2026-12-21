@@ -8,6 +8,7 @@ use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, PythonVersion};
 use ruff_text_size::{Ranged, TextRange, TextSize};
+use syn::Lifetime;
 use ty_python_semantic::{HasType, SemanticModel};
 
 use super::comprehensions::Frame;
@@ -95,6 +96,9 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) bound: HashSet<String>,
     pub(super) output: TokenStream,
     pub(super) loop_depth: usize,
+    // The label that `break` exits, when the innermost loop of the Python
+    // body is not the Rust loop it breaks.
+    pub(super) label: Option<Lifetime>,
     // The comprehensions being emitted, innermost last.
     pub(super) comprehensions: Vec<Frame>,
     // Set while emitting a constant expression that `CPython` folds, whose
@@ -139,6 +143,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             bound: HashSet::new(),
             output: TokenStream::new(),
             loop_depth: 0,
+            label: None,
             comprehensions: Vec::new(),
             folding: false,
             rejected: Vec::new(),

@@ -1,7 +1,10 @@
 //! Name the Python constructs the emitter never translates, whatever their
 //! types, and whether a milestone plans each one.
 
-use ruff_python_ast::{CmpOp, Comprehension, Expr, Operator, Stmt, StmtFunctionDef, UnaryOp};
+use ruff_python_ast::{
+    CmpOp, Comprehension, Expr, ExprGenerator, ExprListComp, Operator, Stmt, StmtFunctionDef,
+    UnaryOp,
+};
 
 /// A construct the emitter does not translate.
 #[derive(Debug)]
@@ -115,8 +118,10 @@ pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
     let unsupported = |construct: &str, planned| Some(Unsupported::new(construct, planned));
     match expr {
         Expr::SetComp(_) => unsupported("set comprehension", PLANNED),
-        Expr::Generator(_) => unsupported("generator expression", PLANNED),
-        Expr::ListComp(comprehension) if asynchronous(&comprehension.generators) => {
+        Expr::ListComp(ExprListComp { generators, .. })
+        | Expr::Generator(ExprGenerator { generators, .. })
+            if asynchronous(generators) =>
+        {
             unsupported("asynchronous comprehension", UNPLANNED)
         }
         Expr::DictComp(comprehension) if asynchronous(&comprehension.generators) => {

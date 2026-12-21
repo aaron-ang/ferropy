@@ -151,9 +151,20 @@ struct Validator<'a, 'db> {
 }
 
 impl<'a> Validator<'a, '_> {
-    fn visit_iteration(&mut self, iter: &'a Expr, target: &'a Expr) {
+    fn visit_iteration(&mut self, iter: &'a Expr, target: &'a Expr, statement: bool) {
         let mut value = iter;
-        if let Expr::Call(call) = iter
+        if let Expr::Generator(generator) = iter
+            && statement
+        {
+            // A `for` loop consumes the generator, so it needs no type.
+            if !self.check_syntax(iter) {
+                for comprehension in &generator.generators {
+                    self.visit_comprehension(comprehension);
+                }
+                self.visit_expr(&generator.elt);
+            }
+            value = &generator.elt;
+        } else if let Expr::Call(call) = iter
             && analysis::builtin(self.model, &call.func, "range")
         {
             self.check_syntax(iter);
@@ -296,6 +307,23 @@ impl<'a> Validator<'a, '_> {
             return false;
         };
         self.unsupported(expr.range(), &unsupported);
+        true
+    }
+
+    // Report a generator expression, which only a `for` statement consumes,
+    // and its parts.
+    fn stray_generator(&mut self, expr: &'a Expr) -> bool {
+        if !expr.is_generator_expr() {
+            return false;
+        }
+        if !self.check_syntax(expr) {
+            let unsupported = Unsupported::new(
+                "generator expression other than a `for` statement's iterable",
+                true,
+            );
+            self.unsupported(expr.range(), &unsupported);
+        }
+        visitor::walk_expr(self, expr);
         true
     }
 
@@ -683,7 +711,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 self.visit_arguments(&call.arguments);
             }
             Stmt::For(s) => {
-                self.visit_iteration(&s.iter, &s.target);
+                self.visit_iteration(&s.iter, &s.target, true);
                 self.visit_body(&s.body);
                 self.visit_body(&s.orelse);
             }
@@ -791,7 +819,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
     }
 
     fn visit_comprehension(&mut self, comprehension: &'a Comprehension) {
-        self.visit_iteration(&comprehension.iter, &comprehension.target);
+        self.visit_iteration(&comprehension.iter, &comprehension.target, false);
         for condition in &comprehension.ifs {
             self.visit_expr(condition);
         }
@@ -841,6 +869,9 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                     Unsupported::new("assigning to another module's attribute", false);
                 self.unsupported(expr.range(), &unsupported);
             }
+            return;
+        }
+        if self.stray_generator(expr) {
             return;
         }
         // An unsupported construct is reported instead of its type.

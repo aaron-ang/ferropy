@@ -1,15 +1,19 @@
-//! Emit comprehensions as loops in a block, with their own scope.
+//! Emit comprehensions as loops in a block, with their own scope, and a
+//! generator expression that a `for` loop consumes as loops around its body.
 
 use std::collections::HashMap;
 
 use anyhow::{Result, bail};
-use proc_macro2::{Ident, TokenStream};
+use proc_macro2::{Ident, Span, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Comprehension, Expr, ExprDictComp, ExprListComp};
+use ruff_python_ast::{
+    Comprehension, ExceptHandler, Expr, ExprDictComp, ExprGenerator, ExprListComp, Stmt, StmtFor,
+};
 use ruff_text_size::Ranged;
+use syn::Lifetime;
 
 use super::loops::Head;
-use super::stmt;
+use super::stmt::{self, Source};
 use super::{Emitter, expr::Typed};
 use crate::rust_type::RustType;
 
@@ -99,7 +103,7 @@ impl Emitter<'_, '_> {
         comprehension: &ExprListComp,
     ) -> Result<TokenStream> {
         let result = self.result();
-        let loops = self.comprehension(&comprehension.generators, |scope| {
+        let loops = self.comprehension(&comprehension.generators, None, |scope| {
             let element = scope.boxed(&comprehension.elt)?;
             scope.push(quote!(#result.push(#element);));
             Ok(())
@@ -113,7 +117,7 @@ impl Emitter<'_, '_> {
         comprehension: &ExprDictComp,
     ) -> Result<TokenStream> {
         let result = self.result();
-        let loops = self.comprehension(&comprehension.generators, |scope| {
+        let loops = self.comprehension(&comprehension.generators, None, |scope| {
             let Some(key) = &comprehension.key else {
                 bail!("{}: dict unpacking", scope.location(comprehension.start()));
             };
@@ -129,11 +133,43 @@ impl Emitter<'_, '_> {
         format_ident!("r{}", self.comprehensions.len())
     }
 
+    // Each item the generator yields runs the loop body, so `continue`
+    // resumes the generator and `break` leaves its outermost loop.
+    pub(super) fn for_generator(
+        &mut self,
+        stmt: &StmtFor,
+        generator: &ExprGenerator,
+    ) -> Result<()> {
+        let label = (generator.generators.len() > 1 && breaks(&stmt.body))
+            .then(|| Lifetime::new(&format!("'l{}", self.loop_depth), Span::call_site()));
+        let loops = self.comprehension(&generator.generators, label.as_ref(), |scope| {
+            let (item, ty) = scope.expr(&generator.elt)?;
+            let item = stmt::ungroup(item);
+            let frame = scope.comprehensions.pop().expect("the generator's frame");
+            let body = scope.loop_body(&stmt.body, label.clone(), |scope| {
+                if stmt.target.is_name_expr() {
+                    scope.push(quote!(let item = #item;));
+                    scope.assign_target(&stmt.target, quote!(item), Source::Typed(ty))
+                } else {
+                    let item = super::expr::boxed((item, ty));
+                    scope.push(quote!(let item = #item;));
+                    scope.bind_item(&stmt.target)
+                }
+            });
+            scope.comprehensions.push(frame);
+            scope.push(body?);
+            Ok(())
+        })?;
+        self.push(loops);
+        Ok(())
+    }
+
     // Emit the loops of a comprehension, running `finish` for each item.
     // The first iterable is evaluated in the enclosing scope.
     fn comprehension(
         &mut self,
         generators: &[Comprehension],
+        label: Option<&Lifetime>,
         finish: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<TokenStream> {
         let (first, rest) = generators
@@ -141,7 +177,7 @@ impl Emitter<'_, '_> {
             .expect("a comprehension has a generator");
         let head = self.head(&first.iter, &first.target)?;
         self.comprehensions.push(Frame::new(generators));
-        let result = self.capture(|scope| scope.generator(&head, first, rest, finish));
+        let result = self.capture(|scope| scope.generator(&head, label, first, rest, finish));
         self.comprehensions.pop();
         result
     }
@@ -149,6 +185,7 @@ impl Emitter<'_, '_> {
     fn generator(
         &mut self,
         head: &Head,
+        label: Option<&Lifetime>,
         generator: &Comprehension,
         rest: &[Comprehension],
         finish: impl FnOnce(&mut Self) -> Result<()>,
@@ -165,14 +202,40 @@ impl Emitter<'_, '_> {
             None => finish(scope),
             Some((next, rest)) => {
                 let head = scope.head(&next.iter, &next.target)?;
-                scope.generator(&head, next, rest, finish)
+                scope.generator(&head, None, next, rest, finish)
             }
         })?;
         for test in tests.into_iter().rev() {
             inner = quote!(if #test { #inner });
         }
         body.extend(inner);
-        self.push(head.wrap(&body));
+        self.push(head.wrap(label, &body));
         Ok(())
     }
+}
+
+// Report whether `body` breaks out of its own loop.
+fn breaks(body: &[Stmt]) -> bool {
+    body.iter().any(|stmt| match stmt {
+        Stmt::Break(_) => true,
+        Stmt::If(branch) => {
+            breaks(&branch.body)
+                || branch
+                    .elif_else_clauses
+                    .iter()
+                    .any(|clause| breaks(&clause.body))
+        }
+        Stmt::With(with) => breaks(&with.body),
+        Stmt::Try(block) => {
+            breaks(&block.body)
+                || breaks(&block.orelse)
+                || breaks(&block.finalbody)
+                || block.handlers.iter().any(|handler| {
+                    let ExceptHandler::ExceptHandler(handler) = handler;
+                    breaks(&handler.body)
+                })
+        }
+        Stmt::Match(block) => block.cases.iter().any(|case| breaks(&case.body)),
+        _ => false,
+    })
 }

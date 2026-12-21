@@ -1,8 +1,11 @@
+use std::mem;
+
 use anyhow::{Result, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprCall, ExprName, Stmt, StmtFor};
 use ruff_text_size::Ranged;
+use syn::Lifetime;
 
 use super::{Emitter, Unsupported, expr, stmt::Source};
 use crate::analysis::{self, ownership::Operations};
@@ -26,9 +29,10 @@ pub(super) struct Head<'a> {
 }
 
 impl Head<'_> {
-    pub(super) fn wrap(&self, body: &TokenStream) -> TokenStream {
+    pub(super) fn wrap(&self, label: Option<&Lifetime>, body: &TokenStream) -> TokenStream {
         let iterable = Operations::iterator(self.iterable.clone());
-        quote!(for item in #iterable { #body })
+        let label = label.map(|label| quote!(#label:));
+        quote!(#label for item in #iterable { #body })
     }
 }
 
@@ -37,15 +41,18 @@ impl Emitter<'_, '_> {
     pub(super) fn loop_body(
         &mut self,
         body: &[Stmt],
+        label: Option<Lifetime>,
         prologue: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<TokenStream> {
         let before = self.bound.clone();
+        let outer = mem::replace(&mut self.label, label);
         self.loop_depth += 1;
         let code = self.capture(prologue).and_then(|mut code| {
             code.extend(self.block(body)?);
             Ok(code)
         });
         self.loop_depth -= 1;
+        self.label = outer;
         self.bound = before;
         code
     }
@@ -57,9 +64,12 @@ impl Emitter<'_, '_> {
                 self.location(stmt.start())
             );
         }
+        if let Expr::Generator(generator) = stmt.iter.as_ref() {
+            return self.for_generator(stmt, generator);
+        }
         let head = self.head(&stmt.iter, &stmt.target)?;
-        let body = self.loop_body(&stmt.body, |scope| scope.bind_head(&head))?;
-        self.push(head.wrap(&body));
+        let body = self.loop_body(&stmt.body, None, |scope| scope.bind_head(&head))?;
+        self.push(head.wrap(None, &body));
         Ok(())
     }
 
@@ -149,7 +159,7 @@ impl Emitter<'_, '_> {
         Ok(None)
     }
 
-    fn bind_item(&mut self, target: &Expr) -> Result<()> {
+    pub(super) fn bind_item(&mut self, target: &Expr) -> Result<()> {
         if let Expr::Tuple(tuple) = target {
             self.unpack(&tuple.elts, &quote!(item))
         } else {
