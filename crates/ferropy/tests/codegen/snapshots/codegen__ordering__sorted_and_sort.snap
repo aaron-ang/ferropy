@@ -33,9 +33,21 @@ fn f0(v0: PyList, v1: PyTuple, v2: bool) -> rt::Result<()> {
     let v3: PyList;
     let v4: PyList;
     {
-        let p0 = rt::order::sorted(v0.clone(), false);
-        let p1 = rt::order::sorted(v1.clone(), false);
-        let p2 = rt::order::sorted(v0.clone(), v2);
+        let p0 = {
+            let values = v0.clone();
+            let reverse = false;
+            rt::order::sorted(values, reverse)
+        };
+        let p1 = {
+            let values = v1;
+            let reverse = false;
+            rt::order::sorted(values, reverse)
+        };
+        let p2 = {
+            let values = v0.clone();
+            let reverse = v2;
+            rt::order::sorted(values, reverse)
+        };
         rt::println!(
             "{} {} {}",
             p0.to_str(PYTHON)?,
@@ -50,18 +62,23 @@ fn f0(v0: PyList, v1: PyTuple, v2: bool) -> rt::Result<()> {
     }
     v0.sort(false);
     {
-        let p1 = rt::order::sorted(PyTuple::new(vec![]), false);
-        let p2 = rt::order::sorted(
-            PyList::new(
+        let p1 = {
+            let values = PyTuple::new(vec![]);
+            let reverse = false;
+            rt::order::sorted(values, reverse)
+        };
+        let p2 = {
+            let values = PyList::new(
                 vec![
                     Value::from(true),
                     Value::from(PyInt::from(1i64)),
                     Value::from(PyInt::from(0i64)),
                     Value::from(false),
                 ],
-            ),
-            false,
-        );
+            );
+            let reverse = false;
+            rt::order::sorted(values, reverse)
+        };
         rt::println!(
             "{} {} {}",
             v3.to_str(PYTHON)?,
@@ -71,24 +88,25 @@ fn f0(v0: PyList, v1: PyTuple, v2: bool) -> rt::Result<()> {
     }
     rt::println!(
         "{}",
-        rt::order::sorted(
-                PyList::new(
-                    vec![
-                        Value::from(PyInt::from(1i64)),
-                        Value::from(true),
-                        Value::from(PyInt::from(0i64)),
-                        Value::from(false),
-                    ],
-                ),
-                true,
-            )
+        {
+            let values = PyList::new(
+                vec![
+                    Value::from(PyInt::from(1i64)),
+                    Value::from(true),
+                    Value::from(PyInt::from(0i64)),
+                    Value::from(false),
+                ],
+            );
+            let reverse = true;
+            rt::order::sorted(values, reverse)
+        }
             .to_str(PYTHON)?,
     );
     v4 = PyList::new(vec![Value::from(true), Value::from(PyInt::from(1i64))]);
     v4.sort(true);
     {
-        let p1 = rt::order::sorted(
-            PyList::new(
+        let p1 = {
+            let values = PyList::new(
                 vec![
                     Value::from(String::from("b")),
                     Value::from(String::from("B")),
@@ -96,9 +114,10 @@ fn f0(v0: PyList, v1: PyTuple, v2: bool) -> rt::Result<()> {
                     Value::from(String::from("a")),
                     Value::from(String::from("")),
                 ],
-            ),
-            false,
-        );
+            );
+            let reverse = false;
+            rt::order::sorted(values, reverse)
+        };
         rt::println!("{} {}", v4.to_str(PYTHON)?, p1.to_str(PYTHON)?);
     }
     Ok(())

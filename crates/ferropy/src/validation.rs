@@ -252,6 +252,21 @@ impl<'a> Validator<'a, '_> {
         }
     }
 
+    // Visit the iterable that `min`, `max` or `sorted` orders. The emitter
+    // runs a `range` or a dict view there without a value of its type.
+    fn visit_ordered_iterable(&mut self, iterable: &'a Expr) {
+        if let Expr::Call(call) = iterable
+            && analysis::builtin(self.model, &call.func, "range")
+        {
+            self.check_syntax(iterable);
+            self.visit_arguments(&call.arguments);
+        } else if let Some(dict) = self.dict_view(iterable) {
+            self.visit_expr(dict);
+        } else {
+            self.visit_expr(iterable);
+        }
+    }
+
     fn dict_view<'e>(&self, expr: &'e Expr) -> Option<&'e Expr> {
         let Expr::Call(call) = expr else {
             return None;
@@ -715,10 +730,20 @@ impl<'a> Validator<'a, '_> {
             }
         }
         let consumes = self.consumes_arguments(call);
-        for arg in &call.arguments.args {
-            match arg {
-                Expr::Generator(generator) if consumes => self.visit_consumed(arg, generator),
-                _ => self.visit_expr(arg),
+        let ordering = ["min", "max", "sorted"]
+            .iter()
+            .any(|name| analysis::builtin(self.model, &call.func, name));
+        match call.arguments.args.as_ref() {
+            [iterable] if ordering => self.visit_ordered_iterable(iterable),
+            args => {
+                for arg in args {
+                    match arg {
+                        Expr::Generator(generator) if consumes => {
+                            self.visit_consumed(arg, generator);
+                        }
+                        _ => self.visit_expr(arg),
+                    }
+                }
             }
         }
         let own = self.own_function(&call.func);

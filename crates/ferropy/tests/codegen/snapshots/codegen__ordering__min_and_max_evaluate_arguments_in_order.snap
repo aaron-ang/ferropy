@@ -31,12 +31,13 @@ fn f0(v0: PyInt) -> rt::Result<PyInt> {
 fn run() -> rt::Result<()> {
     rt::println!(
         "{}",
-        rt::order::min_or(
-                PyList::new(
-                    vec![Value::from(PyInt::from(2i64)), Value::from(PyInt::from(1i64))],
-                ),
-                Value::from(f0(PyInt::from(0i64))?),
-            )
+        {
+            let values = PyList::new(
+                vec![Value::from(PyInt::from(2i64)), Value::from(PyInt::from(1i64))],
+            );
+            let default = Value::from(f0(PyInt::from(0i64))?);
+            rt::order::min_or(values, default)
+        }
             .number()?
             .to_str()?,
     );

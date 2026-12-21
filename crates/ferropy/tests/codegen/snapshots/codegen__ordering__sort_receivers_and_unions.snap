@@ -1,0 +1,79 @@
+---
+source: crates/ferropy/tests/codegen/ordering.rs
+expression: translation
+---
+```python
+def tidy(grid: list[list[int]], xs: list[int] | list[str]) -> None:
+    grid[0].sort(reverse=True)
+    xs.sort(reverse=True)
+    print(grid, xs, min(xs), sorted(xs, reverse=True))
+
+
+tidy([[1, 3, 2], [0]], ['b', 'a'])
+tidy([[]], [2, 1])
+```
+
+```output
+[[3, 2, 1], [0]] ['b', 'a'] a ['b', 'a']
+[[]] [2, 1] 1 [2, 1]
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyInt, PyList, Value};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn f0(v0: PyList, v1: PyList) -> rt::Result<()> {
+    v0.get(&PyInt::from(0i64))?.list()?.sort(true);
+    v1.sort(true);
+    {
+        let p2 = {
+            let values = v1.clone();
+            rt::order::min(values, PYTHON)?
+        };
+        let p3 = {
+            let values = v1.clone();
+            let reverse = true;
+            rt::order::sorted(values, reverse)
+        };
+        rt::println!(
+            "{} {} {} {}",
+            v0.to_str(PYTHON)?,
+            v1.to_str(PYTHON)?,
+            p2.to_str(PYTHON)?,
+            p3.to_str(PYTHON)?,
+        );
+    }
+    Ok(())
+}
+fn run() -> rt::Result<()> {
+    f0(
+        PyList::new(
+            vec![
+                Value::from(
+                    PyList::new(
+                        vec![
+                            Value::from(PyInt::from(1i64)),
+                            Value::from(PyInt::from(3i64)),
+                            Value::from(PyInt::from(2i64)),
+                        ],
+                    ),
+                ),
+                Value::from(PyList::new(vec![Value::from(PyInt::from(0i64))])),
+            ],
+        ),
+        PyList::new(vec![Value::from(String::from("b")), Value::from(String::from("a"))]),
+    )?;
+    f0(
+        PyList::new(vec![Value::from(PyList::new(vec![]))]),
+        PyList::new(vec![Value::from(PyInt::from(2i64)), Value::from(PyInt::from(1i64))]),
+    )?;
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

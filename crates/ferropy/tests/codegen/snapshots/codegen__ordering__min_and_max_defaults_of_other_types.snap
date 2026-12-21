@@ -24,8 +24,17 @@ use ferropy_runtime::{self as rt, PyInt, PyList, PyNumber, PyTuple, Value};
 const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0(v0: PyList, v1: PyTuple) -> rt::Result<()> {
     {
-        let p0 = rt::order::max_or(v0.clone(), Value::None).optional(Value::number)?;
-        let p1 = rt::order::min_or(v1.clone(), Value::from(PyInt::from(0i64)));
+        let p0 = {
+            let values = v0;
+            let default = Value::None;
+            rt::order::max_or(values, default)
+        }
+            .optional(Value::number)?;
+        let p1 = {
+            let values = v1;
+            let default = Value::from(PyInt::from(0i64));
+            rt::order::min_or(values, default)
+        };
         rt::println!("{} {}", Value::from(p0).to_str(PYTHON)?, p1.to_str(PYTHON)?);
     }
     Ok(())
@@ -45,7 +54,13 @@ fn run() -> rt::Result<()> {
     rt::println!(
         "{}",
         PyNumber::from(
-            rt::order::min_or(v0.clone(), Value::None).optional(Value::number)?.is_none(),
+            {
+                let values = v0;
+                let default = Value::None;
+                rt::order::min_or(values, default)
+            }
+                .optional(Value::number)?
+                .is_none(),
         ),
     );
     Ok(())

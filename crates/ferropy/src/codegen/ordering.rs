@@ -11,6 +11,7 @@ use ty_python_semantic::{Db, HasType};
 
 use super::expr::{self, Typed};
 use super::{Emitter, Unsupported};
+use crate::analysis;
 use crate::rust_type::{self, RustType};
 
 // Report whether the values of a type have a total order, so that comparing
@@ -29,16 +30,47 @@ fn totally_ordered<'db>(
             .any(|class| ty.is_assignable_to(db, environment, class.to_instance(db, environment)))
 }
 
-// The type of the elements of a list or tuple.
-fn element<'db>(
+// The type argument at `index` of each member of a union of instances of
+// `classes`, as the element types of a union of lists.
+fn arguments<'db>(
     db: &'db dyn Db,
     environment: &ProgramEnvironment<'db>,
     ty: Type<'db>,
-) -> Option<Type<'db>> {
-    [KnownClass::List, KnownClass::Tuple]
-        .into_iter()
-        .find_map(|class| ty.known_specialization(db, environment, class))
-        .and_then(|specialization| specialization.types(db).first().copied())
+    classes: &[KnownClass],
+    index: usize,
+) -> Option<Vec<Type<'db>>> {
+    let argument = |ty: Type<'db>| {
+        classes
+            .iter()
+            .find_map(|&class| ty.known_specialization(db, environment, class))
+            .and_then(|specialization| specialization.types(db).get(index).copied())
+    };
+    match ty {
+        Type::Union(union) => union.elements(db).iter().map(|&ty| argument(ty)).collect(),
+        _ => argument(ty).map(|ty| vec![ty]),
+    }
+}
+
+// Where `min`, `max` and `sorted` read their values from, once the iterable
+// itself is evaluated.
+enum Source {
+    Values,
+    Range,
+    View(&'static str),
+}
+
+impl Source {
+    // Iterate the evaluated iterable.
+    fn iterate(&self, iterable: &TokenStream) -> TokenStream {
+        match self {
+            Self::Values => iterable.clone(),
+            Self::Range => quote!(#iterable.map(Value::from)),
+            Self::View(view) => {
+                let view = format_ident!("{view}");
+                quote!(#iterable.view(rt::View::#view).collect::<rt::Result<Vec<Value>>>()?)
+            }
+        }
+    }
 }
 
 impl Emitter<'_, '_> {
@@ -60,17 +92,27 @@ impl Emitter<'_, '_> {
         let function = format_ident!("{name}");
         let code = match call.arguments.args.as_ref() {
             [iterable] => {
-                let values = self.ordered_iterable(call, iterable, name)?;
+                let (iterable, source) = self.ordered_iterable(call, iterable, name)?;
+                let values = source.iterate(&quote!(values));
+                // CPython evaluates the default before it iterates.
                 if let Some(default) = default {
                     let default = self.boxed(default)?;
                     let function = format_ident!("{name}_or");
-                    quote!(rt::order::#function(#values, #default))
+                    quote!({
+                        let values = #iterable;
+                        let default = #default;
+                        rt::order::#function(#values, default)
+                    })
                 } else {
-                    quote!(rt::order::#function(#values, PYTHON)?)
+                    quote!({
+                        let values = #iterable;
+                        rt::order::#function(#values, PYTHON)?
+                    })
                 }
             }
             [_, _, ..] if default.is_none() => {
-                self.check_ordered(call, call.inferred_type(&self.model), name)?;
+                let result = call.inferred_type(&self.model).map(|ty| vec![ty]);
+                self.check_ordered(call, result, name, &call.arguments.args[0])?;
                 let mut values = Vec::new();
                 for arg in &call.arguments.args {
                     values.push(self.boxed(arg)?);
@@ -82,14 +124,22 @@ impl Emitter<'_, '_> {
         Ok(expr::unbox(code, inferred))
     }
 
-    // Emit `sorted` over a list or tuple.
+    // Emit `sorted` over one iterable.
     pub(super) fn sorted(&mut self, call: &ExprCall) -> Result<Typed> {
         let [iterable] = call.arguments.args.as_ref() else {
             bail!("{}: invalid `sorted` call", self.location(call.start()))
         };
-        let values = self.ordered_iterable(call, iterable, "sorted")?;
+        let (iterable, source) = self.ordered_iterable(call, iterable, "sorted")?;
+        let values = source.iterate(&quote!(values));
         let reverse = self.reverse(call)?;
-        Ok((quote!(rt::order::sorted(#values, #reverse)), RustType::List))
+        Ok((
+            quote!({
+                let values = #iterable;
+                let reverse = #reverse;
+                rt::order::sorted(#values, reverse)
+            }),
+            RustType::List,
+        ))
     }
 
     // Emit `list.sort` on the list that `attr` names.
@@ -99,24 +149,51 @@ impl Emitter<'_, '_> {
         }
         let db = self.model.db();
         let environment = self.model.program_environment();
-        let ty = attr
+        let types = attr
             .value
             .inferred_type(&self.model)
-            .and_then(|ty| element(db, &environment, ty));
-        self.check_ordered(call, ty, "list.sort")?;
+            .and_then(|ty| arguments(db, &environment, ty, &[KnownClass::List], 0));
+        self.check_ordered(call, types, "list.sort", &attr.value)?;
         let (list, _) = self.borrowed(&attr.value)?;
         let reverse = self.reverse(call)?;
         Ok((quote!(#list.sort(#reverse)), RustType::None))
     }
 
-    // Emit a list or tuple whose elements have a total order.
+    // Emit an iterable of values whose order is total: a list, a tuple, a
+    // `range`, or a dict or one of its views.
     fn ordered_iterable(
         &mut self,
         call: &ExprCall,
         iterable: &Expr,
         name: &str,
-    ) -> Result<TokenStream> {
+    ) -> Result<(TokenStream, Source)> {
+        let db = self.model.db();
+        let environment = self.model.program_environment();
+        if let Expr::Call(range) = iterable
+            && analysis::builtin(&self.model, &range.func, "range")
+        {
+            return Ok((self.range(range)?, Source::Range));
+        }
+        if let Some((dict, code, view)) = self.dict_view(iterable)? {
+            // Dict keys are distinct, and distinct keys of a totally ordered
+            // type are never equal, so ordering items compares only keys.
+            let index = usize::from(view == "Values");
+            let types = dict
+                .inferred_type(&self.model)
+                .and_then(|ty| arguments(db, &environment, ty, &[KnownClass::Dict], index));
+            self.check_ordered(call, types, name, iterable)?;
+            return Ok((quote!(&#code), Source::View(view)));
+        }
         let (values, ty) = self.expr(iterable)?;
+        let types = iterable.inferred_type(&self.model).and_then(|ty| {
+            arguments(
+                db,
+                &environment,
+                ty,
+                &[KnownClass::List, KnownClass::Tuple],
+                0,
+            )
+        });
         if !matches!(ty, RustType::List | RustType::Tuple) {
             return Err(Unsupported::error(
                 iterable,
@@ -125,38 +202,48 @@ impl Emitter<'_, '_> {
                 true,
             ));
         }
-        let db = self.model.db();
-        let environment = self.model.program_environment();
-        let ty = iterable
-            .inferred_type(&self.model)
-            .and_then(|ty| element(db, &environment, ty));
-        self.check_ordered(call, ty, name)?;
-        Ok(values)
+        self.check_ordered(call, types, name, iterable)?;
+        Ok((values, Source::Values))
     }
 
-    // Report values whose order is not total.
-    fn check_ordered(&self, call: &ExprCall, ty: Option<Type<'_>>, name: &str) -> Result<()> {
+    // Report values whose order is not total, or an iterable, such as an
+    // instance of a list subclass, whose element types ty does not expose.
+    fn check_ordered(
+        &self,
+        call: &ExprCall,
+        types: Option<Vec<Type<'_>>>,
+        name: &str,
+        iterable: &Expr,
+    ) -> Result<()> {
         let db = self.model.db();
         let environment = self.model.program_environment();
-        if ty.is_some_and(|ty| totally_ordered(db, &environment, ty)) {
+        let Some(types) = types else {
+            return Err(Unsupported::error(
+                iterable,
+                "unsupported-operation",
+                format!("`{name}` over `{}`", self.python_type(iterable)),
+                true,
+            ));
+        };
+        let Some(ty) = types
+            .into_iter()
+            .find(|&ty| !totally_ordered(db, &environment, ty))
+        else {
             return Ok(());
-        }
-        let shown = ty.map_or_else(
-            || "unknown".to_owned(),
-            |ty| ty.display(db, &environment).to_string(),
+        };
+        let object = KnownClass::Object.to_instance(db, &environment);
+        let tuple = ty.is_assignable_to(
+            db,
+            &environment,
+            Type::homogeneous_tuple(db, &environment, object),
         );
-        let tuple = ty.is_some_and(|ty| {
-            let object = KnownClass::Object.to_instance(db, &environment);
-            ty.is_assignable_to(
-                db,
-                &environment,
-                Type::homogeneous_tuple(db, &environment, object),
-            )
-        });
         Err(Unsupported::error(
             call,
             "unsupported-operation",
-            format!("ordering `{shown}` values with `{name}`"),
+            format!(
+                "ordering `{}` values with `{name}`",
+                ty.display(db, &environment)
+            ),
             tuple,
         ))
     }

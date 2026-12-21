@@ -114,7 +114,7 @@ impl Emitter<'_, '_> {
                 target,
             });
         }
-        if let Some((dict, view)) = self.dict_view(iter)? {
+        if let Some((_, dict, view)) = self.dict_view(iter)? {
             let view = format_ident!("{view}");
             return Ok(Head {
                 iterable: quote!(#dict.view(rt::View::#view)),
@@ -187,7 +187,12 @@ impl Emitter<'_, '_> {
         }
     }
 
-    fn dict_view(&mut self, iter: &Expr) -> Result<Option<(TokenStream, &'static str)>> {
+    // Find a dict or one of its views, returning the dict, its code and the
+    // view's name.
+    pub(super) fn dict_view<'e>(
+        &mut self,
+        iter: &'e Expr,
+    ) -> Result<Option<(&'e Expr, TokenStream, &'static str)>> {
         if let Expr::Call(call) = iter
             && let Expr::Attribute(attr) = call.func.as_ref()
             && call.arguments.is_empty()
@@ -199,10 +204,10 @@ impl Emitter<'_, '_> {
                 "items" => "Items",
                 _ => return Ok(None),
             };
-            return Ok(Some((self.borrowed(&attr.value)?.0, view)));
+            return Ok(Some((&attr.value, self.borrowed(&attr.value)?.0, view)));
         }
         if self.ty(iter)? == Dict {
-            return Ok(Some((self.borrowed(iter)?.0, "Keys")));
+            return Ok(Some((iter, self.borrowed(iter)?.0, "Keys")));
         }
         Ok(None)
     }
@@ -233,6 +238,16 @@ impl Emitter<'_, '_> {
                 self.location(call.start())
             );
         }
+        // Python evaluates the bounds once, before the first iteration.
+        Ok(Head {
+            iterable: self.range(call)?,
+            binding: Binding::Range(name),
+            target,
+        })
+    }
+
+    // Emit a `range` call with positional arguments as a runtime range.
+    pub(super) fn range(&mut self, call: &ExprCall) -> Result<TokenStream> {
         let (start, end, step) = match call.arguments.args.as_ref() {
             [end] => (quote!(PyInt::from(0)), self.expected(end, Int)?, 1),
             [start, end] => (self.expected(start, Int)?, self.expected(end, Int)?, 1),
@@ -246,13 +261,8 @@ impl Emitter<'_, '_> {
                 self.location(call.start())
             ),
         };
-        // Python evaluates the bounds once, before the first iteration.
         let step = Literal::i64_unsuffixed(step);
-        Ok(Head {
-            iterable: quote!(rt::range(#start, #end, #step)),
-            binding: Binding::Range(name),
-            target,
-        })
+        Ok(quote!(rt::range(#start, #end, #step)))
     }
 
     fn step(&self, expr: &Expr) -> Result<i64> {

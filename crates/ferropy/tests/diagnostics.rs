@@ -150,7 +150,7 @@ fn emitter_rejections_report_in_one_run() {
         n = 1
         xs = [1, 2]
         print('1'.isdigit())
-        xs.sort()
+        xs.reverse()
         y = print(1)
         while True:
             m = 1
@@ -159,7 +159,7 @@ fn emitter_rejections_report_in_one_run() {
     "});
     insta::assert_snapshot!(errors, @r#"
     input.py:6:7: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
-    input.py:7:1: error[unsupported-operation] method `sort` of `list[int]` is not supported
+    input.py:7:1: error[unsupported-operation] method `reverse` of `list[int]` is not supported
     input.py:8:5: error[unsupported-operation] `print` as a value is not supported
     input.py:12:7: error[possibly-unbound] reading `m` before every path assigns it is not supported
     "#);

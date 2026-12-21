@@ -30,15 +30,41 @@ use ferropy_runtime::{self as rt, PyInt, PyList, PyTuple, Value};
 const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0(v0: PyList, v1: PyTuple) -> rt::Result<()> {
     {
-        let p0 = rt::order::min(v0.clone(), PYTHON)?.number()?;
-        let p1 = rt::order::max(v0.clone(), PYTHON)?.number()?;
-        let p2 = rt::order::min(v1.clone(), PYTHON)?.string()?;
-        let p3 = rt::order::max(v1.clone(), PYTHON)?.string()?;
+        let p0 = {
+            let values = v0.clone();
+            rt::order::min(values, PYTHON)?
+        }
+            .number()?;
+        let p1 = {
+            let values = v0.clone();
+            rt::order::max(values, PYTHON)?
+        }
+            .number()?;
+        let p2 = {
+            let values = v1.clone();
+            rt::order::min(values, PYTHON)?
+        }
+            .string()?;
+        let p3 = {
+            let values = v1.clone();
+            rt::order::max(values, PYTHON)?
+        }
+            .string()?;
         rt::println!("{} {} {} {}", p0.to_str()?, p1.to_str()?, p2, p3);
     }
     {
-        let p0 = rt::order::min_or(v0, Value::from(PyInt::from(-1i64))).number()?;
-        let p1 = rt::order::max_or(v1, Value::from(String::from("none"))).string()?;
+        let p0 = {
+            let values = v0;
+            let default = Value::from(PyInt::from(-1i64));
+            rt::order::min_or(values, default)
+        }
+            .number()?;
+        let p1 = {
+            let values = v1;
+            let default = Value::from(String::from("none"));
+            rt::order::max_or(values, default)
+        }
+            .string()?;
         rt::println!("{} {}", p0.to_str()?, p1);
     }
     Ok(())
@@ -59,8 +85,17 @@ fn run() -> rt::Result<()> {
         ),
     )?;
     {
-        let p0 = rt::order::min_or(v0, Value::from(PyInt::from(-1i64))).number()?;
-        let p1 = rt::order::max_or(PyTuple::new(vec![]), Value::from(PyInt::from(7i64)))
+        let p0 = {
+            let values = v0;
+            let default = Value::from(PyInt::from(-1i64));
+            rt::order::min_or(values, default)
+        }
+            .number()?;
+        let p1 = {
+            let values = PyTuple::new(vec![]);
+            let default = Value::from(PyInt::from(7i64));
+            rt::order::max_or(values, default)
+        }
             .number()?;
         rt::println!("{} {}", p0.to_str()?, p1.to_str()?);
     }
@@ -107,40 +142,44 @@ fn run() -> rt::Result<()> {
                 PYTHON,
             )?
             .string()?;
-        let p1 = rt::order::max(
-                PyList::new(
-                    vec![
-                        Value::from(String::from("")),
-                        Value::from(String::from("é")),
-                        Value::from(String::from("z")),
-                    ],
-                ),
-                PYTHON,
-            )?
+        let p1 = {
+            let values = PyList::new(
+                vec![
+                    Value::from(String::from("")),
+                    Value::from(String::from("é")),
+                    Value::from(String::from("z")),
+                ],
+            );
+            rt::order::max(values, PYTHON)?
+        }
             .string()?;
-        let p2 = rt::order::min(
-                PyList::new(
-                    vec![
-                        Value::from(String::from("ab")),
-                        Value::from(String::from("a")),
-                        Value::from(String::from("b")),
-                    ],
-                ),
-                PYTHON,
-            )?
+        let p2 = {
+            let values = PyList::new(
+                vec![
+                    Value::from(String::from("ab")),
+                    Value::from(String::from("a")),
+                    Value::from(String::from("b")),
+                ],
+            );
+            rt::order::min(values, PYTHON)?
+        }
             .string()?;
         rt::println!("{} {} {}", p0, p1, p2);
     }
     {
-        let p0 = rt::order::max(
-                PyList::new(vec![Value::from(false), Value::from(PyInt::from(0i64))]),
-                PYTHON,
-            )?
+        let p0 = {
+            let values = PyList::new(
+                vec![Value::from(false), Value::from(PyInt::from(0i64))],
+            );
+            rt::order::max(values, PYTHON)?
+        }
             .number()?;
-        let p1 = rt::order::min(
-                PyList::new(vec![Value::from(PyInt::from(1i64)), Value::from(true)]),
-                PYTHON,
-            )?
+        let p1 = {
+            let values = PyList::new(
+                vec![Value::from(PyInt::from(1i64)), Value::from(true)],
+            );
+            rt::order::min(values, PYTHON)?
+        }
             .number()?;
         let p2 = rt::order::max(
                 [
