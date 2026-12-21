@@ -111,6 +111,19 @@ impl PyList {
         self.0.borrow_mut().push(value);
     }
 
+    /// Append the elements of an iterable, as `xs += values` does.
+    ///
+    /// # Errors
+    /// Raises a type error when `values` is not iterable.
+    pub fn extend(&self, values: Value) -> Result<()> {
+        let type_name = values.type_name();
+        let values = values.elements().ok_or_else(|| {
+            RuntimeError::owned(format!("TypeError: '{type_name}' object is not iterable"))
+        })?;
+        self.0.borrow_mut().extend(values);
+        Ok(())
+    }
+
     /// Remove and return the element at `index`, or the last element.
     ///
     /// # Errors

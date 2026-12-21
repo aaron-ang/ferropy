@@ -597,3 +597,13 @@ fn slice_assignment_reads_its_values_first() {
         "ValueError: attempt to assign sequence of size 2 to extended slice of size 4"
     );
 }
+
+#[test]
+fn lists_extend_in_place() {
+    let list = PyList::new(vec![int(1)]);
+    list.extend(Value::List(list.clone())).unwrap();
+    list.extend(Value::Str("ab".into())).unwrap();
+    assert_eq!(list.to_str(Python::V3_12).unwrap(), "[1, 1, 'a', 'b']");
+    let error = list.extend(int(1)).unwrap_err();
+    assert_eq!(error.to_string(), "TypeError: 'int' object is not iterable");
+}
