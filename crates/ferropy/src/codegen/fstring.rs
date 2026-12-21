@@ -164,6 +164,7 @@ impl Emitter<'_, '_> {
             RustType::F64 => quote!(rt::format::float(#value, #spec, PYTHON)?),
             RustType::Number | RustType::Value => quote!(#value.format(#spec, PYTHON)?),
             RustType::Complex => quote!(rt::format::complex(#value, #spec, PYTHON)?),
+            RustType::Callable(_) => unreachable!("the gate rejects formatting a function"),
             RustType::List
             | RustType::Dict
             | RustType::Tuple

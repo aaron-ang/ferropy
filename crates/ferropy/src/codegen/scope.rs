@@ -32,7 +32,7 @@ pub(super) enum Access {
 
 pub(super) struct Local {
     slot: usize,
-    ty: RustType,
+    pub(super) ty: RustType,
     mutable: bool,
     parameter: bool,
 }
@@ -162,43 +162,49 @@ impl Emitter<'_, '_> {
         self.bound.insert(name.to_owned());
     }
 
-    // Emit the body of a lambda with its parameter bound to a fresh local,
-    // which shadows any binding of the same name until the body ends.
+    // Emit the body of a lambda with its parameters bound to fresh locals,
+    // which shadow any binding of the same names until the body ends.
     pub(super) fn lambda_scope<T>(
         &mut self,
-        name: &str,
-        ty: RustType,
-        emit: impl FnOnce(&mut Self, Ident) -> Result<T>,
+        params: &[(&str, RustType)],
+        emit: impl FnOnce(&mut Self, Vec<Ident>) -> Result<T>,
     ) -> Result<T> {
-        let slot = self
+        let first = self
             .locals
             .values()
             .map(|local| local.slot + 1)
             .max()
             .unwrap_or(0);
-        let local = Local {
-            slot,
-            ty,
-            mutable: false,
-            parameter: true,
-        };
-        let id = local.id();
-        let shadowed = self.locals.insert(name.to_owned(), local);
-        let bound = !self.bound.insert(name.to_owned());
-        let poisoned = self.poisoned.remove(name);
+        let mut ids = Vec::new();
+        let mut saved = Vec::new();
         let depth = self.comprehensions.len();
-        self.lambda_parameters.push((name.to_owned(), depth));
-        let emitted = emit(self, id);
-        self.lambda_parameters.pop();
-        match shadowed {
-            Some(local) => self.locals.insert(name.to_owned(), local),
-            None => self.locals.remove(name),
-        };
-        if !bound {
-            self.bound.remove(name);
+        for (offset, &(name, ty)) in params.iter().enumerate() {
+            let local = Local {
+                slot: first + offset,
+                ty,
+                mutable: false,
+                parameter: true,
+            };
+            ids.push(local.id());
+            let shadowed = self.locals.insert(name.to_owned(), local);
+            let bound = !self.bound.insert(name.to_owned());
+            let poisoned = self.poisoned.remove(name);
+            self.lambda_parameters.push((name.to_owned(), depth));
+            saved.push((name, shadowed, bound, poisoned));
         }
-        if poisoned {
-            self.poisoned.insert(name.to_owned());
+        let emitted = emit(self, ids);
+        for (name, shadowed, bound, poisoned) in saved.into_iter().rev() {
+            self.lambda_parameters.pop();
+            match shadowed {
+                Some(local) => self.locals.insert(name.to_owned(), local),
+                None => self.locals.remove(name),
+            };
+            if !bound {
+                self.bound.remove(name);
+            }
+            if poisoned {
+                self.poisoned.insert(name.to_owned());
+            }
         }
         emitted
     }

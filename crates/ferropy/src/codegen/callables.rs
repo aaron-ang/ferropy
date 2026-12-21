@@ -1,0 +1,257 @@
+//! Function values: the `Callable` parameters that receive them, and the
+//! lambdas and functions that calls pass to those parameters.
+
+use anyhow::{Result, anyhow, bail};
+use proc_macro2::TokenStream;
+use quote::{format_ident, quote};
+use ruff_python_ast::{Expr, ExprCall, ExprLambda};
+use ruff_text_size::Ranged;
+
+use super::expr::{self, Typed};
+use super::functions::boundary;
+use super::{Emitter, Signature};
+use crate::analysis;
+use crate::rust_type::{Callable, RustType};
+
+// What a function value returns for its arguments.
+struct Body {
+    // The check that the function is bound, which runs where the function
+    // is passed.
+    guard: Option<TokenStream>,
+    // The statements that bind a lambda's parameters.
+    bindings: TokenStream,
+    value: Typed,
+}
+
+impl Emitter<'_, '_> {
+    // The representation of a parameter annotation. A `Callable` parameter
+    // borrows the function it receives.
+    pub(super) fn annotation(&self, annotation: &Expr) -> Result<RustType> {
+        let Some(callable) = analysis::callable_annotation(&self.model, annotation) else {
+            return self.ty(annotation);
+        };
+        let params = callable.params.ok_or_else(|| {
+            anyhow!(
+                "{}: `Callable` without parameter types",
+                self.location(annotation.start())
+            )
+        })?;
+        // A function can receive and return any value its annotations
+        // admit, such as a `bool` for `int`, and keeps its kind.
+        let params = params
+            .iter()
+            .map(|param| self.ty(param).map(boundary))
+            .collect::<Result<Vec<_>>>()?;
+        let returns = boundary(self.ty(callable.returns)?);
+        Ok(RustType::Callable(Callable::intern(params, returns)))
+    }
+
+    // Read a local that holds a function, which is a `Callable` parameter.
+    pub(super) fn function_local(&self, expr: &Expr) -> Option<(TokenStream, &'static Callable)> {
+        let Expr::Name(name) = expr else {
+            return None;
+        };
+        let local = self.locals.get(name.id.as_str())?;
+        let RustType::Callable(callable) = local.ty else {
+            return None;
+        };
+        let id = local.id();
+        Some((quote!(#id), callable))
+    }
+
+    // Call the function that a `Callable` parameter holds, as `call` does.
+    pub(super) fn call_function_local(&mut self, call: &ExprCall) -> Result<Option<Typed>> {
+        let Some((function, callable)) = self.function_local(&call.func) else {
+            return Ok(None);
+        };
+        let args = call.arguments.args.as_ref();
+        if !call.arguments.keywords.is_empty() || args.len() != callable.params.len() {
+            bail!(
+                "{}: invalid call of a function value",
+                self.location(call.start())
+            );
+        }
+        let mut values = Vec::new();
+        for (arg, &ty) in args.iter().zip(&callable.params) {
+            values.push(self.expected(arg, ty)?);
+        }
+        Ok(Some((quote!(#function(#(#values),*)?), callable.returns)))
+    }
+
+    // Report whether the function being emitted takes a function, which
+    // makes it generic over the function's type. Only parameters hold
+    // functions.
+    fn generic(&self) -> bool {
+        self.locals
+            .values()
+            .any(|local| matches!(local.ty, RustType::Callable(_)))
+    }
+
+    // Emit the function that a call passes for a parameter of type
+    // `callable`: a lambda, a first-party function, or the function that a
+    // `Callable` parameter holds.
+    pub(super) fn function_argument(
+        &mut self,
+        expr: &Expr,
+        callable: &'static Callable,
+    ) -> Result<TokenStream> {
+        if let Some((code, found)) = self.function_local(expr)
+            && found == callable
+        {
+            return Ok(code);
+        }
+        let ids = (0..callable.params.len())
+            .map(|index| format_ident!("arg{index}"))
+            .collect::<Vec<_>>();
+        let args = ids
+            .iter()
+            .zip(&callable.params)
+            .map(|(id, &ty)| (quote!(#id), ty))
+            .collect::<Vec<_>>();
+        let Body {
+            guard,
+            bindings,
+            value,
+        } = self.function_body(expr, args)?;
+        let returns = callable.returns;
+        let value = self.converted(value, returns, expr.start())?;
+        let params = &callable.params;
+        let closure = quote!(|#(#ids: #params),*| -> rt::Result<#returns> { #bindings Ok(#value) });
+        // A closure that a generic function creates is generic too, so a
+        // call that recurses through it would need a new copy of the
+        // function at every depth. A trait object stops that.
+        let function = if self.generic() {
+            let bound = callable.bound();
+            quote!(&(#closure) as &dyn #bound)
+        } else {
+            quote!(&(#closure))
+        };
+        Ok(match guard {
+            Some(guard) => quote!({ #guard #function }),
+            None => function,
+        })
+    }
+
+    // Emit the `key` function of an ordering call as a closure from a value
+    // to its key, and the check, if any, that the call runs first.
+    pub(super) fn key_function(
+        &mut self,
+        key: &Expr,
+    ) -> Result<(Option<TokenStream>, TokenStream)> {
+        let Body {
+            guard,
+            bindings,
+            value,
+        } = self.function_body(key, vec![(quote!(item.clone()), RustType::Value)])?;
+        let value = expr::boxed(value);
+        let closure = quote!(|item: &Value| -> rt::Result<Value> { #bindings Ok(#value) });
+        Ok((guard, closure))
+    }
+
+    fn function_body(&mut self, function: &Expr, args: Vec<Typed>) -> Result<Body> {
+        if let Expr::Lambda(lambda) = function {
+            return self.lambda_body(lambda, args);
+        }
+        if let Some((code, callable)) = self.function_local(function) {
+            let mut values = Vec::new();
+            for (arg, &ty) in args.into_iter().zip(&callable.params) {
+                values.push(self.converted(arg, ty, function.start())?);
+            }
+            return Ok(Body {
+                guard: None,
+                bindings: TokenStream::new(),
+                value: (quote!(#code(#(#values),*)?), callable.returns),
+            });
+        }
+        let found = match function {
+            Expr::Name(name) => self.named_function(function, name, "passing")?,
+            Expr::Attribute(attr) => self.module_attribute_function(function, attr, "passing")?,
+            _ => None,
+        };
+        let Some((sig, guard)) = found else {
+            bail!("{}: expected a function", self.location(function.start()));
+        };
+        Ok(Body {
+            guard,
+            bindings: TokenStream::new(),
+            value: self.invoke_values(function, sig, args)?,
+        })
+    }
+
+    fn lambda_body(&mut self, lambda: &ExprLambda, args: Vec<Typed>) -> Result<Body> {
+        let parameters = lambda
+            .parameters
+            .as_deref()
+            .map_or_else(Vec::new, |parameters| {
+                parameters.iter_non_variadic_params().collect()
+            });
+        if parameters.len() != args.len() {
+            bail!("{}: invalid lambda", self.location(lambda.start()));
+        }
+        let mut params = Vec::new();
+        let mut values = Vec::new();
+        for (parameter, arg) in parameters.iter().zip(args) {
+            let (value, ty) = self.fit(arg, self.ty(*parameter)?, lambda)?;
+            params.push((parameter.name().as_str(), ty));
+            values.push(value);
+        }
+        let types = params.iter().map(|&(_, ty)| ty).collect::<Vec<_>>();
+        self.lambda_scope(&params, |emitter, ids| {
+            Ok(Body {
+                guard: None,
+                bindings: quote!(#(let #ids: #types = #values;)*),
+                value: emitter.expr(&lambda.body)?,
+            })
+        })
+    }
+
+    // Call a first-party function with arguments that are already
+    // evaluated, filling in its captures and defaults.
+    fn invoke_values(
+        &mut self,
+        function: &Expr,
+        mut sig: Signature,
+        args: Vec<Typed>,
+    ) -> Result<Typed> {
+        let at = function.start();
+        let mut arguments = self.capture_arguments(&mut sig, at)?;
+        let first = sig.captures.len();
+        if first + args.len() > arguments.len() {
+            bail!("{}: too many arguments", self.location(at));
+        }
+        for (index, (code, ty)) in (first..).zip(args) {
+            let target = sig.params[index];
+            let value = if ty == RustType::Value && target != RustType::Value {
+                expr::unbox(code, target)
+            } else {
+                (code, ty)
+            };
+            arguments[index] = Some((at, value));
+        }
+        for (index, argument) in arguments.iter_mut().enumerate() {
+            if argument.is_none() {
+                *argument = Some((at, self.fallback(&sig, index, at)?));
+            }
+        }
+        let reachable = vec![true; arguments.len()];
+        self.call_copy(sig, arguments, &reachable, &[])
+    }
+
+    // Convert an argument to a parameter annotated `target`, and return the
+    // representation it takes. As in a call, an argument outside the
+    // annotation's exact representation, such as a `bool` for `int`, takes
+    // the wider one that keeps its kind.
+    fn fit(&self, (code, ty): Typed, target: RustType, at: &impl Ranged) -> Result<Typed> {
+        let (code, ty) = if ty == RustType::Value && target != RustType::Value {
+            expr::unbox(code, target)
+        } else {
+            (code, ty)
+        };
+        let fitted = if target.join(ty) == target {
+            target
+        } else {
+            boundary(target)
+        };
+        Ok((self.converted((code, ty), fitted, at.start())?, fitted))
+    }
+}

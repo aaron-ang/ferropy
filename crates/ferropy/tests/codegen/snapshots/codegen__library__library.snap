@@ -146,6 +146,60 @@ pub fn scaled(x: rt::PyNumber) -> rt::Result<::std::string::String> {
         (x,) => m0::f9_wide(&x),
     }
 }
+/// `def apply(f: Callable[[int], int], x: int) -> int`
+///
+/// Every argument must satisfy its Python annotation. Arguments with
+/// a default in Python are required here.
+///
+/// # Errors
+///
+/// Returns the exception the function, or the module's code on the
+/// first call, raised.
+pub fn apply(
+    f: &(impl Fn(rt::PyNumber) -> rt::Result<rt::PyNumber> + ?Sized),
+    x: rt::PyNumber,
+) -> rt::Result<rt::PyNumber> {
+    m0::enter()?;
+    match (x,) {
+        (rt::PyNumber::Int(x),) => m0::f11(f, x),
+        (x,) => m0::f11_wide(f, x),
+    }
+}
+/// `def relay(g: Callable[[int], int], n: int) -> int`
+///
+/// Every argument must satisfy its Python annotation. Arguments with
+/// a default in Python are required here.
+///
+/// # Errors
+///
+/// Returns the exception the function, or the module's code on the
+/// first call, raised.
+pub fn relay(
+    g: &(impl Fn(rt::PyNumber) -> rt::Result<rt::PyNumber> + ?Sized),
+    n: rt::PyNumber,
+) -> rt::Result<rt::PyNumber> {
+    m0::enter()?;
+    match (n,) {
+        (rt::PyNumber::Int(n),) => m0::f12(g, n),
+        (n,) => m0::f12_wide(g, n),
+    }
+}
+/// `def doubled(x: int) -> int`
+///
+/// Every argument must satisfy its Python annotation. Arguments with
+/// a default in Python are required here.
+///
+/// # Errors
+///
+/// Returns the exception the function, or the module's code on the
+/// first call, raised.
+pub fn doubled(x: rt::PyNumber) -> rt::Result<rt::PyNumber> {
+    m0::enter()?;
+    match (x,) {
+        (rt::PyNumber::Int(x),) => m0::f14(x),
+        (x,) => m0::f14_wide(x),
+    }
+}
 /// Run the module's code, as `import libt` does the first time. Each function runs it first if it has not run.
 ///
 /// # Errors
@@ -270,6 +324,128 @@ mod m0 {
     }
     pub(crate) fn f10_wide(v0: PyNumber, v1: PyNumber) -> rt::Result<PyNumber> {
         return Ok(v0.binary(Op::Mul, v1, PYTHON)?);
+    }
+    pub(crate) fn f11(
+        v0: &(impl Fn(PyNumber) -> rt::Result<PyNumber> + ?Sized),
+        v1: PyInt,
+    ) -> rt::Result<PyNumber> {
+        return Ok(
+            v0(PyNumber::from(v1))?
+                .binary(Op::Add, v0(PyNumber::from(PyInt::from(K0)))?, PYTHON)?,
+        );
+    }
+    pub(crate) fn f11_wide(
+        v0: &(impl Fn(PyNumber) -> rt::Result<PyNumber> + ?Sized),
+        v1: PyNumber,
+    ) -> rt::Result<PyNumber> {
+        return Ok(
+            v0(v1)?.binary(Op::Add, v0(PyNumber::from(PyInt::from(K0)))?, PYTHON)?,
+        );
+    }
+    pub(crate) fn f12(
+        v0: &(impl Fn(PyNumber) -> rt::Result<PyNumber> + ?Sized),
+        v1: PyInt,
+    ) -> rt::Result<PyNumber> {
+        if v1 == PyInt::from(0i64) {
+            return Ok(v0(PyNumber::from(v1.clone()))?);
+        }
+        return Ok(
+            f12(
+                &(|arg0: PyNumber| -> rt::Result<PyNumber> {
+                    let v2: PyNumber = arg0;
+                    Ok(
+                        v0(v2.clone())?
+                            .binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?,
+                    )
+                }) as &dyn Fn(PyNumber) -> rt::Result<PyNumber>,
+                (v1.clone() - PyInt::from(1i64)),
+            )?,
+        );
+    }
+    pub(crate) fn f12_wide(
+        v0: &(impl Fn(PyNumber) -> rt::Result<PyNumber> + ?Sized),
+        v1: PyNumber,
+    ) -> rt::Result<PyNumber> {
+        if v1 == PyNumber::from(PyInt::from(0i64)) {
+            return Ok(v0(v1.clone())?);
+        }
+        return Ok(
+            f12_wide(
+                &(|arg0: PyNumber| -> rt::Result<PyNumber> {
+                    let v2: PyNumber = arg0;
+                    Ok(
+                        v0(v2.clone())?
+                            .binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?,
+                    )
+                }) as &dyn Fn(PyNumber) -> rt::Result<PyNumber>,
+                v1.clone().binary(Op::Sub, PyNumber::from(PyInt::from(1i64)), PYTHON)?,
+            )?,
+        );
+    }
+    pub(crate) fn f13(v0: PyNumber) -> rt::Result<PyNumber> {
+        return Ok(PyNumber::from(PyInt::from(2i64)).binary(Op::Mul, v0, PYTHON)?);
+    }
+    pub(crate) fn f14(v0: PyInt) -> rt::Result<PyNumber> {
+        return Ok(
+            f11(
+                    &(|arg0: PyNumber| -> rt::Result<PyNumber> { Ok(f13(arg0)?) }),
+                    v0.clone(),
+                )?
+                .binary(
+                    Op::Add,
+                    PyNumber::from(
+                        {
+                            let values = PyList::new(
+                                vec![
+                                    Value::from(v0.clone()),
+                                    Value::from(PyInt::from(1i64)),
+                                ],
+                            );
+                            let reverse = false;
+                            rt::order::sorted_by(
+                                values,
+                                reverse,
+                                |item: &Value| -> rt::Result<Value> {
+                                    Ok(Value::from(f13(item.clone().number()?)?))
+                                },
+                            )?
+                        }
+                            .length(),
+                    ),
+                    PYTHON,
+                )?,
+        );
+    }
+    pub(crate) fn f14_wide(v0: PyNumber) -> rt::Result<PyNumber> {
+        return Ok(
+            f11_wide(
+                    &(|arg0: PyNumber| -> rt::Result<PyNumber> { Ok(f13(arg0)?) }),
+                    v0.clone(),
+                )?
+                .binary(
+                    Op::Add,
+                    PyNumber::from(
+                        {
+                            let values = PyList::new(
+                                vec![
+                                    Value::from(v0.clone()),
+                                    Value::from(PyInt::from(1i64)),
+                                ],
+                            );
+                            let reverse = false;
+                            rt::order::sorted_by(
+                                values,
+                                reverse,
+                                |item: &Value| -> rt::Result<Value> {
+                                    Ok(Value::from(f13(item.clone().number()?)?))
+                                },
+                            )?
+                        }
+                            .length(),
+                    ),
+                    PYTHON,
+                )?,
+        );
     }
     thread_local! {
         pub(crate) static MODULE: rt::Module = const { rt::Module::new() };

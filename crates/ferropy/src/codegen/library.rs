@@ -191,6 +191,11 @@ fn qualified(ty: &RustType) -> TokenStream {
             let inner = qualified(inner);
             quote!(::std::option::Option<#inner>)
         }
+        RustType::Callable(callable) => {
+            let params = callable.params.iter().map(qualified);
+            let returns = qualified(&callable.returns);
+            quote!(&(impl Fn(#(#params),*) -> rt::Result<#returns> + ?Sized))
+        }
         other => quote!(rt::#other),
     }
 }

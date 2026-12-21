@@ -58,6 +58,21 @@ fn main() {
         libt::scaled(int(2)).unwrap(),
         libt::scaled(truth()).unwrap()
     );
+    let negated = libt::apply(&|n: rt::PyNumber| Ok(n.negative()), int(5)).unwrap();
+    let positive = libt::apply(&|n: rt::PyNumber| Ok(n.positive()), truth()).unwrap();
+    rt::println!("{} {}", negated.to_str().unwrap(), positive.to_str().unwrap());
+    let positive = |n: rt::PyNumber| Ok(n.positive());
+    let negative = |n: rt::PyNumber| Ok(n.negative());
+    rt::println!(
+        "{} {}",
+        libt::relay(&positive, truth()).unwrap().to_str().unwrap(),
+        libt::relay(&negative, int(2)).unwrap().to_str().unwrap()
+    );
+    rt::println!(
+        "{} {}",
+        libt::doubled(truth()).unwrap().to_str().unwrap(),
+        libt::doubled(int(3)).unwrap().to_str().unwrap()
+    );
     // Module state belongs to the thread that called first.
     let error = std::thread::spawn(|| libt::tally("y".into()).map(drop))
         .join()

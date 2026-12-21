@@ -551,6 +551,180 @@ fn rejects_closures_over_rebound_names() {
 }
 
 #[test]
+fn function_arguments() {
+    assert_translation!(indoc! {"
+        import collections.abc
+        from collections.abc import Callable
+        from typing import Callable as TypingCallable
+
+
+        def apply(g: Callable[[int, str], int], x: int) -> int:
+            return g(x, 'a')
+
+
+        def twice(x: int, s: str) -> int:
+            return x * 2 + len(s)
+
+
+        def flag(b: bool) -> bool:
+            return not b
+
+
+        def call_bool(g: TypingCallable[[bool], bool], b: bool) -> bool:
+            return g(b)
+
+
+        def relay(g: collections.abc.Callable[[int, str], int], n: int) -> int:
+            if n == 0:
+                return g(n, '')
+            return relay(lambda v, s: g(v, s) + 1, n - 1) + apply(g, n)
+
+
+        def widen(x: int, y: int = 10) -> int:
+            print('widen', x, y)
+            return x + y
+
+
+        def use(g: Callable[[bool], int]) -> int:
+            return g(True)
+
+
+        def pick(g: Callable[[int], int], x: int) -> int:
+            return g(x)
+
+
+        def ident(x: int) -> int:
+            return x
+
+
+        print(apply(lambda v, s: v + 1, 3), apply(twice, 4), call_bool(flag, True))
+        print(relay(twice, 3), use(widen), use(lambda b: b + 1))
+        print(use(ident), pick(ident, True), pick(lambda v: v, False), pick(g=ident, x=2))
+    "});
+}
+
+// A nested function captures a `Callable` parameter and passes it on, and
+// another module's function passes through its module or a `from` import.
+#[test]
+fn function_arguments_across_modules() {
+    assert_translation!([
+        (
+            "main.py",
+            indoc! {"
+                from collections.abc import Callable
+
+                import helper
+                from helper import triple
+
+
+                def apply(g: Callable[[int], int], x: int) -> int:
+                    return g(x)
+
+
+                def outer(base: int, g: Callable[[int], int]) -> int:
+                    def inner(v: int) -> int:
+                        return v + base + g(v)
+
+                    def nested_apply(v: int) -> int:
+                        return apply(g, v)
+
+                    return apply(inner, 1) + nested_apply(2)
+
+
+                print(apply(helper.triple, 2), apply(triple, 3), outer(10, lambda v: v * 100))
+                if True:
+                    print(apply(lambda v: v - 1, 5))
+            "},
+        ),
+        (
+            "helper.py",
+            indoc! {"
+                def triple(x: int) -> int:
+                    return 3 * x
+            "},
+        ),
+    ]);
+}
+
+#[test]
+fn rejects_function_arguments() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from collections.abc import Callable
+
+
+        def loose(g: Callable[..., int]) -> int:
+            return g(1)
+
+
+        def keep(g: Callable[[int], int]) -> int:
+            h = g
+            print(g)
+            return h(1)
+
+
+        def give(g: Callable[[int], int]) -> Callable[[int], int]:
+            return g
+    "}), @"
+    input.py:4:14: error[unsupported-syntax] `Callable` without parameter types is not supported yet
+    input.py:9:9: error[unsupported-type] `g` has type (int, /) -> int
+    input.py:10:11: error[unsupported-type] `g` has type (int, /) -> int
+    input.py:14:38: error[unsupported-type] `Callable[[int], int]` has type (int, /) -> int
+    input.py:15:12: error[unsupported-type] `g` has type (int, /) -> int
+    ");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from collections.abc import Callable
+
+
+        def apply(g: Callable[[int], int], x: int) -> int:
+            return g(x)
+
+
+        print(apply(abs, 1))
+        print(apply(lambda v=1: v, 2))
+        print(apply(lambda *vs: 1, 2))
+        double = lambda v: v * 2
+        print((lambda v: v)(1))
+    "}), @"
+    input.py:8:13: error[unsupported-syntax] a function the program does not define as a value is not supported yet
+    input.py:9:13: error[unsupported-syntax] lambda with a default is not supported yet
+    input.py:10:13: error[unsupported-syntax] lambda with variadic or keyword-only parameters is not supported
+    input.py:11:10: error[unsupported-syntax] lambda is not supported yet
+    input.py:12:7: error[unsupported-syntax] call of an expression other than a name or method is not supported
+    input.py:12:8: error[unsupported-syntax] lambda is not supported yet
+    ");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from collections.abc import Callable
+
+
+        def by(g: Callable[[int], float], xs: list[int]) -> list[int]:
+            return sorted(xs, key=g)
+
+
+        def pick(g: Callable[[int], tuple[int, str]], xs: list[int]) -> int:
+            return max(xs, key=g)
+
+
+        def apply(g: Callable[[int], int], x: int) -> int:
+            return g(x)
+
+
+        def early() -> int:
+            return apply(later, 1)
+
+
+        print(early())
+
+
+        def later(x: int) -> int:
+            return x
+    "}), @"
+    input.py:5:12: error[unsupported-operation] ordering by `float` keys with `sorted` is not supported
+    input.py:9:12: error[unsupported-operation] ordering by `tuple[int, str]` keys with `max` is not supported yet
+    input.py:17:18: error[possibly-unbound] passing `later` where its `def` may not have run is not supported
+    ");
+}
+
+#[test]
 fn rejects_function_values() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         def f(x: int) -> int:

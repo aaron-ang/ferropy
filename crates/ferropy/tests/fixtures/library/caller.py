@@ -18,3 +18,6 @@ print(libt.descend(4), libt.descend(True), libt.descend(False))
 for value in (None, 2, True):
     print(libt.optional(value))
 print(libt.scaled(2), libt.scaled(True))
+print(libt.apply(lambda n: -n, 5), libt.apply(lambda n: +n, True))
+print(libt.relay(lambda n: +n, True), libt.relay(lambda n: -n, 2))
+print(libt.doubled(True), libt.doubled(3))

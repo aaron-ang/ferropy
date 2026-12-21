@@ -56,6 +56,7 @@ pub(super) fn displayed((value, ty): Typed) -> TokenStream {
             quote!(#value.to_str(PYTHON)?)
         }
         RustType::String => value,
+        RustType::Callable(_) => unreachable!("the gate rejects displaying a function"),
     }
 }
 
@@ -82,6 +83,7 @@ pub(super) fn unbox(code: TokenStream, ty: RustType) -> Typed {
         RustType::FrozenSet => ("frozenset", ty),
         RustType::None => ("unit", ty),
         RustType::Optional(_) | RustType::Value => unreachable!("unions have no accessor"),
+        RustType::Callable(_) => unreachable!("no value holds a function"),
     };
     match ty {
         RustType::Value => (code, ty),

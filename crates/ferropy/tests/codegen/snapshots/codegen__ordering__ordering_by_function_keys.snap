@@ -1,0 +1,183 @@
+---
+source: crates/ferropy/tests/codegen/ordering.rs
+expression: translation
+---
+```python
+from collections.abc import Callable
+
+
+def neg(v: int) -> int:
+    return -v
+
+
+def ident(x: int) -> int:
+    return x
+
+
+def initial(w: str) -> str:
+    return w[0]
+
+
+def by(g: Callable[[str], int], words: list[str]) -> list[str]:
+    return sorted(words, key=g)
+
+
+words = ['ccc', 'a', 'bb', 'cb']
+print(sorted([3, 1, 2], key=neg), max([3, 1, 2], key=neg), min(3, 1, 2, key=neg))
+print(sorted([True, 0, 2], key=ident), sorted(words, key=initial))
+words.sort(key=initial, reverse=True)
+print(words, by(lambda w: len(w), words))
+```
+
+```output
+[3, 2, 1] 1 3
+[0, True, 2] ['a', 'bb', 'ccc', 'cb']
+['ccc', 'cb', 'bb', 'a'] ['a', 'cb', 'bb', 'ccc']
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyInt, PyList, PyNumber, Value};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn f0(v0: PyNumber) -> rt::Result<PyNumber> {
+    return Ok(v0.negative());
+}
+fn f1(v0: PyNumber) -> rt::Result<PyNumber> {
+    return Ok(v0);
+}
+fn f2(v0: &String) -> rt::Result<String> {
+    return Ok(rt::strings::index(&(*v0), &PyInt::from(0i64))?);
+}
+fn f3(
+    v0: &(impl Fn(String) -> rt::Result<PyNumber> + ?Sized),
+    v1: PyList,
+) -> rt::Result<PyList> {
+    return Ok({
+        let values = v1.clone();
+        let reverse = false;
+        rt::order::sorted_by(
+            values,
+            reverse,
+            |item: &Value| -> rt::Result<Value> {
+                Ok(Value::from(v0(item.clone().string()?)?))
+            },
+        )?
+    });
+}
+fn run() -> rt::Result<()> {
+    let v0: PyList;
+    v0 = PyList::new(
+        vec![
+            Value::from(String::from("ccc")),
+            Value::from(String::from("a")),
+            Value::from(String::from("bb")),
+            Value::from(String::from("cb")),
+        ],
+    );
+    {
+        let p0 = {
+            let values = PyList::new(
+                vec![
+                    Value::from(PyInt::from(3i64)),
+                    Value::from(PyInt::from(1i64)),
+                    Value::from(PyInt::from(2i64)),
+                ],
+            );
+            let reverse = false;
+            rt::order::sorted_by(
+                values,
+                reverse,
+                |item: &Value| -> rt::Result<Value> {
+                    Ok(Value::from(f0(item.clone().number()?)?))
+                },
+            )?
+        };
+        let p1 = {
+            let values = PyList::new(
+                vec![
+                    Value::from(PyInt::from(3i64)),
+                    Value::from(PyInt::from(1i64)),
+                    Value::from(PyInt::from(2i64)),
+                ],
+            );
+            rt::order::max_by(
+                values.into_iter().map(Ok),
+                |item: &Value| -> rt::Result<Value> {
+                    Ok(Value::from(f0(item.clone().number()?)?))
+                },
+                PYTHON,
+            )?
+        }
+            .number()?;
+        let p2 = rt::order::min_by(
+                [
+                    Value::from(PyInt::from(3i64)),
+                    Value::from(PyInt::from(1i64)),
+                    Value::from(PyInt::from(2i64)),
+                ]
+                    .map(Ok),
+                |item: &Value| -> rt::Result<Value> {
+                    Ok(Value::from(f0(item.clone().number()?)?))
+                },
+                PYTHON,
+            )?
+            .number()?;
+        rt::println!("{} {} {}", p0.to_str(PYTHON)?, p1.to_str()?, p2.to_str()?);
+    }
+    {
+        let p0 = {
+            let values = PyList::new(
+                vec![
+                    Value::from(true),
+                    Value::from(PyInt::from(0i64)),
+                    Value::from(PyInt::from(2i64)),
+                ],
+            );
+            let reverse = false;
+            rt::order::sorted_by(
+                values,
+                reverse,
+                |item: &Value| -> rt::Result<Value> {
+                    Ok(Value::from(f1(item.clone().number()?)?))
+                },
+            )?
+        };
+        let p1 = {
+            let values = v0.clone();
+            let reverse = false;
+            rt::order::sorted_by(
+                values,
+                reverse,
+                |item: &Value| -> rt::Result<Value> {
+                    Ok(Value::from(f2(&item.clone().string()?)?))
+                },
+            )?
+        };
+        rt::println!("{} {}", p0.to_str(PYTHON)?, p1.to_str(PYTHON)?);
+    }
+    v0.sort_by(
+        true,
+        |item: &Value| -> rt::Result<Value> {
+            Ok(Value::from(f2(&item.clone().string()?)?))
+        },
+    )?;
+    {
+        let p1 = f3(
+            &(|arg0: String| -> rt::Result<PyNumber> {
+                let v1: String = arg0;
+                Ok(PyNumber::from(rt::strings::length(&v1)))
+            }),
+            v0.clone(),
+        )?;
+        rt::println!("{} {}", v0.to_str(PYTHON)?, p1.to_str(PYTHON)?);
+    }
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

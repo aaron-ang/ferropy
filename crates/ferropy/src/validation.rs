@@ -7,8 +7,8 @@ use std::{collections::HashSet, mem, ptr};
 use ruff_db::{parsed::ParsedModuleRef, source};
 use ruff_python_ast::{
     Alias, CmpOp, Comprehension, Decorator, ExceptHandler, Expr, ExprCall, ExprContext,
-    ExprGenerator, ExprList, ExprStarred, ExprTuple, Keyword, Stmt, StmtFor, StmtFunctionDef,
-    StmtImportFrom, UnaryOp,
+    ExprGenerator, ExprLambda, ExprList, ExprStarred, ExprTuple, Keyword, Parameter, Parameters,
+    Stmt, StmtFor, StmtFunctionDef, StmtImportFrom, UnaryOp,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextLen, TextRange};
@@ -350,6 +350,20 @@ impl<'a> Validator<'a, '_> {
                 }
             },
         })
+    }
+
+    // Report whether a parameter annotation has no representation. Each
+    // part of a `Callable` annotation needs one.
+    fn annotation_error(&self, annotation: &Expr) -> bool {
+        match analysis::callable_annotation(self.model, annotation) {
+            Some(callable) => callable.params.is_none_or(|params| {
+                params
+                    .iter()
+                    .chain([callable.returns])
+                    .any(|part| self.type_error(part).is_some())
+            }),
+            None => self.type_error(annotation).is_some(),
+        }
     }
 
     // Report a type error once, where it starts: not at an expression whose
@@ -758,6 +772,7 @@ impl<'a> Validator<'a, '_> {
         let ordering = ["min", "max", "sorted"]
             .iter()
             .any(|name| analysis::builtin(self.model, &call.func, name));
+        let own = self.own_function(&call.func);
         match call.arguments.args.as_ref() {
             [iterable] if ordering => self.visit_ordered_iterable(iterable),
             args => {
@@ -766,12 +781,12 @@ impl<'a> Validator<'a, '_> {
                         Expr::Generator(generator) if consumes => {
                             self.visit_consumed(arg, generator);
                         }
+                        _ if own => self.visit_function_value(arg),
                         _ => self.visit_expr(arg),
                     }
                 }
             }
         }
-        let own = self.own_function(&call.func);
         let builtin = self.builtin_keywords(&call.func);
         for keyword in &call.arguments.keywords {
             let accepted = match &keyword.arg {
@@ -782,6 +797,8 @@ impl<'a> Validator<'a, '_> {
             };
             if accepted && builtin.contains(&"key") && keyword.arg.as_deref() == Some("key") {
                 self.visit_key(&keyword.value);
+            } else if accepted && own {
+                self.visit_function_value(&keyword.value);
             } else if accepted {
                 self.visit_expr(&keyword.value);
             } else {
@@ -803,63 +820,100 @@ impl<'a> Validator<'a, '_> {
         }
     }
 
-    // Check the `key` function of an ordering call: `None`, or a lambda of
-    // one parameter, whose type ty infers from the values.
+    // Check the `key` function of an ordering call: `None`, a function, or
+    // a lambda of one parameter, whose type ty infers from the values.
     fn visit_key(&mut self, key: &'a Expr) {
-        let lambda = match key {
-            Expr::NoneLiteral(_) => return,
-            Expr::Lambda(lambda) => lambda,
-            _ => {
-                let unsupported = Unsupported::new("`key` other than a lambda or `None`", true);
-                self.unsupported(key.range(), &unsupported);
-                self.untyped(|validator| validator.visit_expr(key));
-                return;
+        let Expr::Lambda(lambda) = key else {
+            if !matches!(key, Expr::NoneLiteral(_)) {
+                self.visit_function_value(key);
             }
+            return;
         };
-        let parameter = lambda.parameters.as_deref().and_then(|parameters| {
-            match (
-                parameters.posonlyargs.as_slice(),
-                parameters.args.as_slice(),
-            ) {
-                ([parameter], []) | ([], [parameter])
-                    if parameters.kwonlyargs.is_empty()
-                        && parameters.vararg.is_none()
-                        && parameters.kwarg.is_none() =>
-                {
-                    Some(parameter)
-                }
-                _ => None,
-            }
+        let single = lambda.parameters.as_deref().is_some_and(|parameters| {
+            parameters.posonlyargs.len() + parameters.args.len() == 1
+                && parameters.kwonlyargs.is_empty()
+                && parameters.vararg.is_none()
+                && parameters.kwarg.is_none()
         });
-        let defaults = lambda.parameters.as_deref().is_some_and(|parameters| {
-            parameters
-                .iter_non_variadic_params()
-                .any(|parameter| parameter.default.is_some())
-        });
-        let parameter = match parameter {
-            Some(parameter) if !defaults => parameter,
-            _ => {
-                let unsupported = if defaults {
-                    Unsupported::new("`key` lambda with a default", true)
-                } else {
-                    Unsupported::new(
-                        "`key` lambda without exactly one positional parameter",
-                        false,
-                    )
-                };
-                self.unsupported(key.range(), &unsupported);
-                self.untyped(|validator| validator.visit_expr(&lambda.body));
-                return;
+        if single || lambda_defaults(lambda) {
+            self.visit_function_value(key);
+        } else {
+            let construct = "`key` lambda without exactly one positional parameter";
+            self.unsupported(key.range(), &Unsupported::new(construct, false));
+            self.untyped(|validator| validator.visit_expr(&lambda.body));
+        }
+    }
+
+    // Report whether an expression is a function that a call passes as a
+    // value: a lambda, a function the program defines, or a `Callable`
+    // parameter.
+    fn function_value(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Lambda(_) => true,
+            Expr::Name(_) | Expr::Attribute(_) => match expr.inferred_type(self.model) {
+                Some(Type::FunctionLiteral(_)) => self.own_function(expr),
+                Some(Type::Callable(_)) => matches!(expr, Expr::Name(_)),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    // Check a function that a call passes as a value. A lambda's parameters
+    // take the types ty infers from the parameter it is passed to.
+    fn visit_function_value(&mut self, expr: &'a Expr) {
+        if self.function_value(expr) {
+            if let Expr::Lambda(lambda) = expr {
+                self.visit_lambda(lambda);
             }
+        } else if let Some(Type::FunctionLiteral(_)) = expr.inferred_type(self.model) {
+            let construct = "a function the program does not define as a value";
+            self.unsupported(expr.range(), &Unsupported::new(construct, true));
+        } else {
+            self.visit_expr(expr);
+        }
+    }
+
+    fn visit_lambda(&mut self, lambda: &'a ExprLambda) {
+        let unsupported = if lambda_defaults(lambda) {
+            Some(Unsupported::new("lambda with a default", true))
+        } else if lambda.parameters.as_deref().is_some_and(|parameters| {
+            !parameters.kwonlyargs.is_empty()
+                || parameters.vararg.is_some()
+                || parameters.kwarg.is_some()
+        }) {
+            Some(Unsupported::new(
+                "lambda with variadic or keyword-only parameters",
+                false,
+            ))
+        } else {
+            None
         };
-        if self.typed
-            && let Some((code, reason)) = self.type_error_of(parameter.inferred_type(self.model))
-        {
-            self.add(parameter, code, &reason);
+        if let Some(unsupported) = unsupported {
+            self.unsupported(lambda.range(), &unsupported);
             self.untyped(|validator| validator.visit_expr(&lambda.body));
             return;
         }
-        self.visit_expr(&lambda.body);
+        let parameters = lambda
+            .parameters
+            .as_deref()
+            .into_iter()
+            .flat_map(Parameters::iter_non_variadic_params);
+        let mut typed = true;
+        for parameter in parameters {
+            if self.typed
+                && let Some((code, reason)) =
+                    self.type_error_of(parameter.inferred_type(self.model))
+            {
+                self.add(parameter, code, &reason);
+                typed = false;
+            }
+        }
+        if typed {
+            self.visit_expr(&lambda.body);
+        } else {
+            self.untyped(|validator| validator.visit_expr(&lambda.body));
+        }
     }
 
     fn list_sort(&self, callee: &Expr) -> bool {
@@ -1029,7 +1083,7 @@ impl<'a> Validator<'a, '_> {
                     format!("unannotated parameter `{}`", param.parameter.name),
                 );
             }
-            if annotation.is_none_or(|annotation| self.type_error(annotation).is_some()) {
+            if annotation.is_none_or(|annotation| self.annotation_error(annotation)) {
                 self.tainted.insert(param.parameter.name.range());
             }
         }
@@ -1041,6 +1095,15 @@ impl<'a> Validator<'a, '_> {
             self.tainted.insert(param.name.range());
         }
     }
+}
+
+// Report whether a lambda gives any parameter a default.
+fn lambda_defaults(lambda: &ExprLambda) -> bool {
+    lambda.parameters.as_deref().is_some_and(|parameters| {
+        parameters
+            .iter_non_variadic_params()
+            .any(|parameter| parameter.default.is_some())
+    })
 }
 
 // Report whether a binding in `outer` runs before `def` on every path: it
@@ -1297,6 +1360,26 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
         self.visit_iteration(&comprehension.iter, &comprehension.target);
         for condition in &comprehension.ifs {
             self.visit_expr(condition);
+        }
+    }
+
+    // A `Callable` parameter's annotation has no type with a representation,
+    // but each of its parts must have one.
+    fn visit_parameter(&mut self, parameter: &'a Parameter) {
+        let Some(annotation) = parameter.annotation.as_deref() else {
+            return;
+        };
+        let Some(callable) = analysis::callable_annotation(self.model, annotation) else {
+            self.visit_annotation(annotation);
+            return;
+        };
+        let Some(params) = callable.params else {
+            let construct = "`Callable` without parameter types";
+            self.unsupported(annotation.range(), &Unsupported::new(construct, true));
+            return;
+        };
+        for part in params.iter().chain([callable.returns]) {
+            self.visit_annotation(part);
         }
     }
 

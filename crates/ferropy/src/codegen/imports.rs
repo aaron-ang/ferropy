@@ -6,7 +6,7 @@ use std::{collections::HashSet, ptr};
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprAttribute, ExprCall, ExprName, Stmt, StmtFunctionDef};
+use ruff_python_ast::{Expr, ExprAttribute, ExprName, Stmt, StmtFunctionDef};
 use ruff_text_size::Ranged;
 use ty_python_core::definition::DefinitionKind;
 use ty_python_semantic::{HasType, types::Type};
@@ -301,10 +301,12 @@ impl Emitter<'_, '_> {
     }
 
     // All imports supplying this name must resolve to the same function.
+    // `verb` names what the code does with the function in a rejection.
     pub(super) fn imported_function(
         &mut self,
-        call: &ExprCall,
+        call: &impl Ranged,
         name: &ExprName,
+        verb: &str,
     ) -> Result<Option<(Signature, Option<TokenStream>)>> {
         let db: &dyn ty_python_core::Db = self.model.db();
         let Some(reaching) = self.model.reaching_definitions(name) else {
@@ -342,17 +344,17 @@ impl Emitter<'_, '_> {
                     continue;
                 }
                 Binding::Function(..) => format!(
-                    "calling `{}`, which imports bind to different functions",
+                    "{verb} `{}`, which imports bind to different functions",
                     name.id
                 ),
                 Binding::Block(module) => format!(
-                    "calling `{}`, which `{}` binds in a block",
+                    "{verb} `{}`, which `{}` binds in a block",
                     name.id, self.program.modules[module].name
                 ),
                 Binding::External => {
-                    format!("calling `{}`, which this module does not define", name.id)
+                    format!("{verb} `{}`, which this module does not define", name.id)
                 }
-                Binding::Other => format!("calling `{}`, which is not a function", name.id),
+                Binding::Other => format!("{verb} `{}`, which is not a function", name.id),
             };
             return Err(Unsupported::error(
                 call,
@@ -373,7 +375,7 @@ impl Emitter<'_, '_> {
             return Err(Unsupported::error(
                 call,
                 "unsupported-operation",
-                format!("calling `{}`, which is not a function", name.id),
+                format!("{verb} `{}`, which is not a function", name.id),
                 false,
             ));
         };

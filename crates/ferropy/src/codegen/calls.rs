@@ -19,42 +19,7 @@ impl Emitter<'_, '_> {
     ) -> Result<Typed> {
         let args = call.arguments.args.as_ref();
         if let Expr::Attribute(attr) = call.func.as_ref() {
-            if let Some(module) = self.program.module_of(self.module, &attr.value) {
-                let binding = self.program.binding(module, &attr.attr);
-                let found = match binding {
-                    Binding::Function(source, def) => self.shared.signatures[source]
-                        .get(def.name.as_str())
-                        .cloned(),
-                    _ => None,
-                };
-                let Some(sig) = found else {
-                    let construct = match binding {
-                        Binding::Function(..) => {
-                            bail!("{}: undeclared function", self.location(call.start()))
-                        }
-                        Binding::Block(owner) => format!(
-                            "calling `{}`, which `{}` binds in a block",
-                            attr.attr, self.program.modules[owner].name
-                        ),
-                        _ => format!("calling `{}`, which is not a function", attr.attr),
-                    };
-                    return Err(Unsupported::error(
-                        call,
-                        "unsupported-operation",
-                        construct,
-                        false,
-                    ));
-                };
-                let mut guard = self.guard_module(&attr.value)?;
-                if self.program.modules[module].cyclic {
-                    let (check, _) = self.read_global(
-                        module,
-                        attr.attr.as_str(),
-                        RustType::None,
-                        Access::Attribute,
-                    );
-                    guard = Some(quote! { #guard #check; });
-                }
+            if let Some((sig, guard)) = self.module_attribute_function(call, attr, "calling")? {
                 return Ok(imports::guarded(guard, self.invoke(call, sig, &attr.attr)?));
             }
             if attr.attr.as_str() == "sort" && self.ty(attr.value.as_ref())? == List {
@@ -76,43 +41,113 @@ impl Emitter<'_, '_> {
             self.check_no_keywords(call)?;
             return self.builtin(call, name.id.as_str(), args);
         }
+        if let Some(called) = self.call_function_local(call)? {
+            return Ok(called);
+        }
+        let Some((sig, guard)) = self.named_function(call, name, "calling")? else {
+            return Ok((quote!(unreachable!()), inferred));
+        };
+        Ok(imports::guarded(guard, self.invoke(call, sig, &name.id)?))
+    }
+
+    // Find the first-party function that `attr` reads from a module, with
+    // the checks that the module has run, or `None` when `attr` reads no
+    // module. `verb` names what the code does with the function in a
+    // rejection.
+    pub(super) fn module_attribute_function(
+        &mut self,
+        node: &impl Ranged,
+        attr: &ExprAttribute,
+        verb: &str,
+    ) -> Result<Option<(Signature, Option<TokenStream>)>> {
+        let Some(module) = self.program.module_of(self.module, &attr.value) else {
+            return Ok(None);
+        };
+        let binding = self.program.binding(module, &attr.attr);
+        let found = match binding {
+            Binding::Function(source, def) => self.shared.signatures[source]
+                .get(def.name.as_str())
+                .cloned(),
+            _ => None,
+        };
+        let Some(sig) = found else {
+            let construct = match binding {
+                Binding::Function(..) => {
+                    bail!("{}: undeclared function", self.location(node.start()))
+                }
+                Binding::Block(owner) => format!(
+                    "{verb} `{}`, which `{}` binds in a block",
+                    attr.attr, self.program.modules[owner].name
+                ),
+                _ => format!("{verb} `{}`, which is not a function", attr.attr),
+            };
+            return Err(Unsupported::error(
+                node,
+                "unsupported-operation",
+                construct,
+                false,
+            ));
+        };
+        let mut guard = self.guard_module(&attr.value)?;
+        if self.program.modules[module].cyclic {
+            let (check, _) = self.read_global(
+                module,
+                attr.attr.as_str(),
+                RustType::None,
+                Access::Attribute,
+            );
+            guard = Some(quote! { #guard #check; });
+        }
+        Ok(Some((sig, guard)))
+    }
+
+    // Find the first-party function that `name` reads at `node`, with any
+    // check that its def has run, or `None` in a program that is already
+    // rejected.
+    pub(super) fn named_function(
+        &mut self,
+        node: &impl Ranged,
+        name: &ExprName,
+        verb: &str,
+    ) -> Result<Option<(Signature, Option<TokenStream>)>> {
         // A rejected statement bound this name, so the program is already
         // rejected. Go on with ty's type, as reads of such names do.
         if self.poisoned.contains(name.id.as_str()) {
-            return Ok((quote!(unreachable!()), inferred));
+            return Ok(None);
         }
         let nested = self.nested.get(name.id.as_str());
         let (sig, guard) = if let Some(key) = nested {
             // A nested function that did not declare is in a rejected
             // program.
             let Some(sig) = self.functions.get(key).cloned() else {
-                return Ok((quote!(unreachable!()), inferred));
+                return Ok(None);
             };
             (sig, None)
-        } else if let Some(found) = self.imported_function(call, name)? {
+        } else if let Some(found) = self.imported_function(node, name, verb)? {
             found
         } else {
-            self.module_function(call, name)?
+            self.module_function(node, name, verb)?
         };
         if self.locals.contains_key(name.id.as_str())
             || self.comprehension_variable(name.id.as_str()).is_some()
         {
             return Err(Unsupported::error(
-                call,
+                node,
                 "unsupported-operation",
-                format!("calling `{}` where a local variable shadows it", name.id),
+                format!("{verb} `{}` where a local variable shadows it", name.id),
                 false,
             ));
         }
-        Ok(imports::guarded(guard, self.invoke(call, sig, &name.id)?))
+        Ok(Some((sig, guard)))
     }
 
     // Find a function this module defines at the top level, with the check
     // that its def has run.
     fn module_function(
         &mut self,
-        call: &ExprCall,
+        call: &impl Ranged,
         name: &ExprName,
+        verb: &str,
     ) -> Result<(Signature, Option<TokenStream>)> {
         let Some(sig) = self.functions.get(name.id.as_str()).cloned() else {
             if analysis::module_level(&self.model, name)
@@ -123,7 +158,7 @@ impl Emitter<'_, '_> {
             return Err(Unsupported::error(
                 call,
                 "unsupported-operation",
-                format!("calling `{}`, which this module does not define", name.id),
+                format!("{verb} `{}`, which this module does not define", name.id),
                 false,
             ));
         };
@@ -140,7 +175,7 @@ impl Emitter<'_, '_> {
                     return Err(Unsupported::error(
                         name,
                         "possibly-unbound",
-                        format!("calling `{}` where its `def` may not have run", name.id),
+                        format!("{verb} `{}` where its `def` may not have run", name.id),
                         false,
                     ));
                 }

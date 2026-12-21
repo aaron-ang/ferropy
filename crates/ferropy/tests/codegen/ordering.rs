@@ -185,6 +185,36 @@ fn keys_shadow_comprehension_variables() {
 }
 
 #[test]
+fn ordering_by_function_keys() {
+    assert_translation!(indoc! {"
+        from collections.abc import Callable
+
+
+        def neg(v: int) -> int:
+            return -v
+
+
+        def ident(x: int) -> int:
+            return x
+
+
+        def initial(w: str) -> str:
+            return w[0]
+
+
+        def by(g: Callable[[str], int], words: list[str]) -> list[str]:
+            return sorted(words, key=g)
+
+
+        words = ['ccc', 'a', 'bb', 'cb']
+        print(sorted([3, 1, 2], key=neg), max([3, 1, 2], key=neg), min(3, 1, 2, key=neg))
+        print(sorted([True, 0, 2], key=ident), sorted(words, key=initial))
+        words.sort(key=initial, reverse=True)
+        print(words, by(lambda w: len(w), words))
+    "});
+}
+
+#[test]
 fn keys_see_the_values_as_they_iterate() {
     assert_translation!(indoc! {"
         def shrink(xs: list[int], value: int) -> int:
@@ -362,14 +392,14 @@ fn rejects_unordered_values() {
     input.py:24:1: error[unsupported-operation] ordering `float` values with `list.sort` is not supported
     input.py:25:7: error[unsupported-operation] ordering by `float` keys with `sorted` is not supported
     input.py:26:7: error[unsupported-operation] ordering by `tuple[int, str]` keys with `min` is not supported yet
-    input.py:27:23: error[unsupported-syntax] `key` other than a lambda or `None` is not supported yet
-    input.py:28:25: error[unsupported-syntax] `key` lambda with a default is not supported yet
+    input.py:27:23: error[unsupported-syntax] a function the program does not define as a value is not supported yet
+    input.py:28:25: error[unsupported-syntax] lambda with a default is not supported yet
     input.py:29:7: error[unsupported-operation] ordering by `float` keys with `min` is not supported
     input.py:30:7: error[unsupported-operation] ordering by `int | str` keys with `sorted` is not supported
     input.py:31:25: error[unsupported-syntax] `key` lambda without exactly one positional parameter is not supported
     input.py:32:7: error[no-matching-overload] No overload of function `sorted` matches arguments
     input.py:32:25: error[unsupported-syntax] `key` lambda without exactly one positional parameter is not supported
-    input.py:33:25: error[unsupported-syntax] `key` lambda with a default is not supported yet
+    input.py:33:25: error[unsupported-syntax] lambda with a default is not supported yet
     input.py:34:5: error[unsupported-syntax] lambda is not supported yet
     "#);
 }
