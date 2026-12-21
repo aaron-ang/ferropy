@@ -196,7 +196,7 @@ impl Emitter<'_, '_> {
         if let Expr::Call(call) = iter
             && let Expr::Attribute(attr) = call.func.as_ref()
             && call.arguments.is_empty()
-            && self.ty(attr.value.as_ref())? == Dict
+            && self.ty(attr.value.as_ref()).is_ok_and(|ty| ty == Dict)
         {
             let view = match attr.attr.as_str() {
                 "keys" => "Keys",
