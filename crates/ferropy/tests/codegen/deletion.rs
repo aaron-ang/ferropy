@@ -90,6 +90,80 @@ fn deleted_globals_raise_name_error() {
 }
 
 #[test]
+fn loops_delete_and_rebind_names() {
+    assert_translation!(indoc! {"
+        def rebound() -> None:
+            x = 1
+            while x < 3:
+                x += 1
+                del x
+                x = 5
+            print(x)
+
+        def branches(n: int) -> None:
+            y = 0
+            for i in range(n):
+                del y
+                if i % 2:
+                    y = i
+                    continue
+                y = -i
+            print(y)
+
+        def broken(c: bool) -> None:
+            z = 1
+            for i in range(3):
+                del z
+                if c:
+                    break
+                z = i
+            w = 2
+            for i in range(2):
+                del w
+                if i == 1:
+                    w = 3
+                    break
+                w = 4
+            print(w)
+
+        def nested() -> None:
+            v = 0
+            for i in range(2):
+                for j in range(2):
+                    del v
+                    v = i + j
+                print(v)
+            print(v)
+
+        def returns(c: bool) -> None:
+            x = 1
+            for i in range(3):
+                del x
+                if c:
+                    return
+                x = i
+            print(x)
+
+        def inner_break() -> None:
+            t = 0
+            for i in range(2):
+                for j in range(2):
+                    del t
+                    t = i + j
+                    break
+                print(t)
+
+        rebound()
+        branches(3)
+        returns(False)
+        returns(True)
+        inner_break()
+        broken(False)
+        nested()
+    "});
+}
+
+#[test]
 fn deletion_errors() {
     for program in [
         "xs = [1, 2]\ndel xs[2]\n",
@@ -125,18 +199,62 @@ fn rejects_reads_of_deleted_names() {
                 y = 1
             del y
 
-        def rebound() -> None:
+        def unbound_at_continue(c: bool) -> None:
             x = 1
             while x < 3:
-                x += 1
                 del x
+                if c:
+                    continue
                 x = 5
+
+        def unbound_after_break(c: bool) -> None:
+            z = 1
+            for i in range(3):
+                del z
+                if c:
+                    break
+                z = i
+            print(z)
+
+        def unbound_after_nested_loop() -> None:
+            v = 0
+            for i in range(2):
+                for j in range(i):
+                    v = j
+                    del v
+            print(v)
+
+        def chain(n: int) -> None:
+            u = 0
+            for i in range(n):
+                del u
+                if i == 0:
+                    u = 1
+                elif i == 1:
+                    u = 2
+            print(u)
+
+        def deleted_before_inner_break(c: bool) -> None:
+            t = 0
+            for i in range(2):
+                for j in range(2):
+                    del t
+                    if c:
+                        break
+                    t = j
+                print(t)
 
         del f
     "}), @"
     input.py:8:11: error[possibly-unbound] reading `x` before every path assigns it is not supported
     input.py:13:9: error[possibly-unbound] deleting `y` before every path assigns it is not supported
     input.py:17:11: error[possibly-unbound] reading `x` before every path assigns it is not supported
-    input.py:22:5: error[unsupported-syntax] deleting the function or import `f` is not supported
+    input.py:30:11: error[possibly-unbound] reading `z` before every path assigns it is not supported
+    input.py:38:11: error[possibly-unbound] reading `v` before every path assigns it is not supported
+    input.py:43:13: error[possibly-unbound] deleting `u` before every path assigns it is not supported
+    input.py:48:11: error[possibly-unbound] reading `u` before every path assigns it is not supported
+    input.py:54:17: error[possibly-unbound] deleting `t` before every path assigns it is not supported
+    input.py:58:15: error[possibly-unbound] reading `t` before every path assigns it is not supported
+    input.py:60:5: error[unsupported-syntax] deleting the function or import `f` is not supported
     ");
 }

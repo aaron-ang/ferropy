@@ -1,17 +1,14 @@
-use std::{collections::HashSet, mem};
+use std::mem;
 
 use anyhow::{Result, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{
-    Expr, ExprCall, ExprList, ExprName, ExprTuple, Stmt, StmtFor,
-    visitor::{self, Visitor},
-};
+use ruff_python_ast::{Expr, ExprCall, ExprName, Stmt, StmtFor};
 use ruff_text_size::Ranged;
 use syn::Lifetime;
 
 use super::{Emitter, Unsupported, expr, stmt::Source};
-use crate::analysis::{self, ownership::Operations};
+use crate::analysis::{self, deletions, ownership::Operations};
 use crate::rust_type::RustType::{self, Dict, Int, List, Tuple};
 
 // How a loop binds its target from each `item`.
@@ -47,15 +44,18 @@ impl Head<'_> {
 
 impl Emitter<'_, '_> {
     // Zero iterations establish no bindings. Bind the item before the body.
-    // A name the body deletes may be unbound in any later iteration and
-    // after the loop.
+    // A name that the body may leave deleted where it ends or continues is
+    // unbound in later iterations and after the loop, and one it may leave
+    // deleted where it breaks is unbound after the loop.
     pub(super) fn loop_body(
         &mut self,
         body: &[Stmt],
         label: Option<Lifetime>,
         prologue: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<TokenStream> {
-        self.forget_deleted(body);
+        let deleted = deletions::in_loop(body);
+        self.bound
+            .retain(|name| !deleted.repeated.contains(name.as_str()));
         let before = self.bound.clone();
         let outer = mem::replace(&mut self.label, label);
         self.loop_depth += 1;
@@ -66,46 +66,17 @@ impl Emitter<'_, '_> {
         self.loop_depth -= 1;
         self.label = outer;
         self.bound = before;
+        self.bound
+            .retain(|name| !deleted.broken.contains(name.as_str()));
         code
     }
 
-    // Treat the names that `del` statements in `body` delete as unbound,
-    // outside nested scopes.
+    // Treat the names that `body` may leave deleted for its next iteration
+    // as unbound.
     pub(super) fn forget_deleted(&mut self, body: &[Stmt]) {
-        struct Deleted<'s>(HashSet<&'s str>);
-        impl<'s> Deleted<'s> {
-            fn target(&mut self, target: &'s Expr) {
-                match target {
-                    Expr::Name(name) => {
-                        self.0.insert(name.id.as_str());
-                    }
-                    Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
-                        for element in elts {
-                            self.target(element);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        impl<'s> Visitor<'s> for Deleted<'s> {
-            fn visit_stmt(&mut self, stmt: &'s Stmt) {
-                match stmt {
-                    Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
-                    Stmt::Delete(delete) => {
-                        for target in &delete.targets {
-                            self.target(target);
-                        }
-                    }
-                    _ => visitor::walk_stmt(self, stmt),
-                }
-            }
-
-            fn visit_expr(&mut self, _: &'s Expr) {}
-        }
-        let mut deleted = Deleted(HashSet::new());
-        deleted.visit_body(body);
-        self.bound.retain(|name| !deleted.0.contains(name.as_str()));
+        let deleted = deletions::in_loop(body);
+        self.bound
+            .retain(|name| !deleted.repeated.contains(name.as_str()));
     }
 
     pub(super) fn for_loop(&mut self, stmt: &StmtFor) -> Result<()> {
