@@ -126,7 +126,6 @@ pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
         Expr::DictComp(comprehension) if comprehension.key.is_none() => {
             unsupported("dict unpacking in a comprehension", UNPLANNED)
         }
-        Expr::Lambda(_) => unsupported("lambda", PLANNED),
         Expr::Dict(dict) if dict.items.iter().any(|item| item.key.is_none()) => {
             unsupported("dict unpacking", UNPLANNED)
         }

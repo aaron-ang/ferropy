@@ -1,0 +1,190 @@
+---
+source: crates/ferropy/tests/codegen/ordering.rs
+expression: translation
+---
+```python
+xs = [[3, 1, 2], [5, 4]]
+print([sorted(x, key=lambda x: -x) for x in xs])
+print([min(x, key=lambda x: x % 3) for x in xs])
+print(min([1, 2], key=lambda x: len([x for x in [x, 5] if x > 1])))
+print(sorted([4, 1], key=lambda v: [v for v in [v, 0]][0]))
+```
+
+```output
+[[3, 2, 1], [5, 4]]
+[3, 4]
+1
+[1, 4]
+```
+
+```rust
+use ferropy_runtime::{self as rt, Op, PyInt, PyList, PyNumber, Value};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn run() -> rt::Result<()> {
+    let v0: PyList;
+    v0 = PyList::new(
+        vec![
+            Value::from(
+                PyList::new(
+                    vec![
+                        Value::from(PyInt::from(3i64)),
+                        Value::from(PyInt::from(1i64)),
+                        Value::from(PyInt::from(2i64)),
+                    ],
+                ),
+            ),
+            Value::from(
+                PyList::new(
+                    vec![Value::from(PyInt::from(5i64)), Value::from(PyInt::from(4i64))],
+                ),
+            ),
+        ],
+    );
+    rt::println!(
+        "{}",
+        {
+            let mut r0 = Vec::new();
+            for item in v0.clone() {
+                let c0_0: PyList = item.list()?;
+                r0.push(
+                    Value::from({
+                        let values = c0_0.clone();
+                        let reverse = false;
+                        rt::order::sorted_by(
+                            values,
+                            reverse,
+                            |item: &Value| -> rt::Result<Value> {
+                                let v1: PyNumber = item.clone().number()?;
+                                Ok(Value::from(v1.clone().negative()))
+                            },
+                        )?
+                    }),
+                );
+            }
+            PyList::new(r0)
+        }
+            .to_str(PYTHON)?,
+    );
+    rt::println!(
+        "{}",
+        {
+            let mut r0 = Vec::new();
+            for item in v0.clone() {
+                let c0_0: PyList = item.list()?;
+                r0.push(
+                    Value::from(
+                        {
+                            let values = c0_0.clone();
+                            rt::order::min_by(
+                                values.into_iter().map(Ok),
+                                |item: &Value| -> rt::Result<Value> {
+                                    let v1: PyNumber = item.clone().number()?;
+                                    Ok(
+                                        Value::from(
+                                            v1
+                                                .clone()
+                                                .binary(Op::Mod, PyNumber::from(PyInt::from(3i64)), PYTHON)?,
+                                        ),
+                                    )
+                                },
+                                PYTHON,
+                            )?
+                        }
+                            .number()?,
+                    ),
+                );
+            }
+            PyList::new(r0)
+        }
+            .to_str(PYTHON)?,
+    );
+    rt::println!(
+        "{}",
+        {
+            let values = PyList::new(
+                vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))],
+            );
+            rt::order::min_by(
+                values.into_iter().map(Ok),
+                |item: &Value| -> rt::Result<Value> {
+                    let v1: PyNumber = item.clone().number()?;
+                    Ok(
+                        Value::from(
+                            {
+                                let mut r0 = Vec::new();
+                                for item in PyList::new(
+                                        vec![
+                                            Value::from(v1.clone()),
+                                            Value::from(PyInt::from(5i64)),
+                                        ],
+                                    )
+                                    .iter_with(Value::to_number)
+                                {
+                                    let item = item?;
+                                    let c0_0: PyNumber = item;
+                                    if c0_0 > PyNumber::from(PyInt::from(1i64)) {
+                                        r0.push(Value::from(c0_0.clone()));
+                                    }
+                                }
+                                PyList::new(r0)
+                            }
+                                .length(),
+                        ),
+                    )
+                },
+                PYTHON,
+            )?
+        }
+            .number()?
+            .to_str()?,
+    );
+    rt::println!(
+        "{}",
+        {
+            let values = PyList::new(
+                vec![Value::from(PyInt::from(4i64)), Value::from(PyInt::from(1i64))],
+            );
+            let reverse = false;
+            rt::order::sorted_by(
+                values,
+                reverse,
+                |item: &Value| -> rt::Result<Value> {
+                    let v1: PyNumber = item.clone().number()?;
+                    Ok(
+                        Value::from(
+                            {
+                                let mut r0 = Vec::new();
+                                for item in PyList::new(
+                                        vec![
+                                            Value::from(v1.clone()),
+                                            Value::from(PyInt::from(0i64)),
+                                        ],
+                                    )
+                                    .iter_with(Value::to_number)
+                                {
+                                    let item = item?;
+                                    let c0_0: PyNumber = item;
+                                    r0.push(Value::from(c0_0.clone()));
+                                }
+                                PyList::new(r0)
+                            }
+                                .get(&PyInt::from(0i64))?
+                                .number()?,
+                        ),
+                    )
+                },
+            )?
+        }
+            .to_str(PYTHON)?,
+    );
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

@@ -1,0 +1,225 @@
+---
+source: crates/ferropy/tests/codegen/ordering.rs
+expression: translation
+---
+```python
+def shrink(xs: list[int], value: int) -> int:
+    print('key', value, xs)
+    xs.pop()
+    return value
+
+
+def grow(xs: list[int], value: int) -> int:
+    xs.append(value)
+    return -value
+
+
+def grow_dict(d: dict[int, int], key: int) -> int:
+    d[key + 10] = key
+    return -key
+
+
+def either(values: list[int] | tuple[str, ...], xs: list[int]) -> None:
+    print(max(values, key=lambda v: shrink(xs, 0)))
+    print(max(values, key=lambda v: v if isinstance(v, int) else len(v)))
+
+
+xs = [5, 4, 3, 2, 1]
+print(min(xs, key=lambda v: shrink(xs, v)), xs)
+ys = [1, 2, 3, 4]
+either(ys, ys)
+either(('a', 'bcd', 'ef'), [0, 0, 0])
+print(sorted(ys, key=lambda v: grow(ys, v)), ys)
+d = {1: 2, 3: 4}
+print(sorted(d.items(), key=lambda kv: grow_dict(d, kv[0])), d)
+```
+
+```output
+key 5 [5, 4, 3, 2, 1]
+key 4 [5, 4, 3, 2]
+key 3 [5, 4, 3]
+3 [5, 4]
+key 0 [1, 2, 3, 4]
+key 0 [1, 2, 3]
+1
+2
+key 0 [0, 0, 0]
+key 0 [0, 0]
+key 0 [0]
+a
+bcd
+[2, 1] [1, 2, 1, 2]
+[(3, 4), (1, 2)] {1: 2, 3: 4, 11: 1, 13: 3}
+```
+
+```rust
+use ferropy_runtime::{self as rt, Op, PyDict, PyInt, PyList, PyNumber, PyTuple, Value};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn f0(v0: &PyList, v1: PyNumber) -> rt::Result<PyNumber> {
+    rt::println!("{} {} {}", String::from("key"), v1.to_str()?, (*v0).to_str(PYTHON)?);
+    (*v0).pop(None)?.number()?;
+    return Ok(v1);
+}
+fn f1(v0: &PyList, v1: PyNumber) -> rt::Result<PyNumber> {
+    (*v0).append(Value::from(v1.clone()));
+    return Ok(v1.negative());
+}
+fn f2(v0: &PyDict, v1: PyNumber) -> rt::Result<PyNumber> {
+    {
+        let value = Value::from(v1.clone());
+        (*v0)
+            .set(
+                Value::from(
+                    v1
+                        .clone()
+                        .binary(Op::Add, PyNumber::from(PyInt::from(10i64)), PYTHON)?,
+                ),
+                value,
+            )?;
+    }
+    return Ok(v1.negative());
+}
+fn f3(v0: Value, v1: &PyList) -> rt::Result<()> {
+    rt::println!(
+        "{}",
+        {
+            let values = v0.clone();
+            rt::order::max_by(
+                values.sequence_iter()?.map(Ok),
+                |item: &Value| -> rt::Result<Value> {
+                    let v2: Value = item.clone();
+                    Ok(Value::from(f0(&(*v1), PyNumber::from(PyInt::from(0i64)))?))
+                },
+                PYTHON,
+            )?
+        }
+            .to_str(PYTHON)?,
+    );
+    rt::println!(
+        "{}",
+        {
+            let values = v0.clone();
+            rt::order::max_by(
+                values.sequence_iter()?.map(Ok),
+                |item: &Value| -> rt::Result<Value> {
+                    let v2: Value = item.clone();
+                    Ok(
+                        Value::from(
+                            if v2.is_instance(&[rt::Class::Int]) {
+                                v2.clone().number()?.integer()?
+                            } else {
+                                rt::strings::length(&v2.clone().string()?)
+                            },
+                        ),
+                    )
+                },
+                PYTHON,
+            )?
+        }
+            .to_str(PYTHON)?,
+    );
+    Ok(())
+}
+fn run() -> rt::Result<()> {
+    let v0: PyList;
+    let v1: PyList;
+    let v2: PyDict;
+    v0 = PyList::new(
+        vec![
+            Value::from(PyInt::from(5i64)),
+            Value::from(PyInt::from(4i64)),
+            Value::from(PyInt::from(3i64)),
+            Value::from(PyInt::from(2i64)),
+            Value::from(PyInt::from(1i64)),
+        ],
+    );
+    {
+        let p0 = {
+            let values = v0.clone();
+            rt::order::min_by(
+                values.into_iter().map(Ok),
+                |item: &Value| -> rt::Result<Value> {
+                    let v1: PyNumber = item.clone().number()?;
+                    Ok(Value::from(f0(&v0, v1.clone())?))
+                },
+                PYTHON,
+            )?
+        }
+            .number()?;
+        rt::println!("{} {}", p0.to_str()?, v0.to_str(PYTHON)?);
+    }
+    v1 = PyList::new(
+        vec![
+            Value::from(PyInt::from(1i64)),
+            Value::from(PyInt::from(2i64)),
+            Value::from(PyInt::from(3i64)),
+            Value::from(PyInt::from(4i64)),
+        ],
+    );
+    f3(Value::from(v1.clone()), &v1)?;
+    f3(
+        Value::from(
+            PyTuple::new(
+                vec![
+                    Value::from(String::from("a")),
+                    Value::from(String::from("bcd")),
+                    Value::from(String::from("ef")),
+                ],
+            ),
+        ),
+        &PyList::new(
+            vec![
+                Value::from(PyInt::from(0i64)),
+                Value::from(PyInt::from(0i64)),
+                Value::from(PyInt::from(0i64)),
+            ],
+        ),
+    )?;
+    {
+        let p0 = {
+            let values = v1.clone();
+            let reverse = false;
+            rt::order::sorted_by(
+                values,
+                reverse,
+                |item: &Value| -> rt::Result<Value> {
+                    let v2: PyNumber = item.clone().number()?;
+                    Ok(Value::from(f1(&v1, v2.clone())?))
+                },
+            )?
+        };
+        rt::println!("{} {}", p0.to_str(PYTHON)?, v1.to_str(PYTHON)?);
+    }
+    v2 = PyDict::from_pairs(
+        vec![
+            (Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))),
+            (Value::from(PyInt::from(3i64)), Value::from(PyInt::from(4i64))),
+        ],
+        PYTHON,
+    )?;
+    {
+        let p0 = {
+            let values = &v2;
+            let reverse = false;
+            rt::order::sorted_by(
+                values.view(rt::View::Items).collect::<rt::Result<Vec<Value>>>()?,
+                reverse,
+                |item: &Value| -> rt::Result<Value> {
+                    let v3: PyTuple = item.clone().tuple()?;
+                    Ok(Value::from(f2(&v2, v3.get(&PyInt::from(0i64))?.number()?)?))
+                },
+            )?
+        };
+        rt::println!("{} {}", p0.to_str(PYTHON)?, v2.to_str(PYTHON)?);
+    }
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

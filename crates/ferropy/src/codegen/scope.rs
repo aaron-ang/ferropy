@@ -162,11 +162,64 @@ impl Emitter<'_, '_> {
         self.bound.insert(name.to_owned());
     }
 
+    // Emit the body of a lambda with its parameter bound to a fresh local,
+    // which shadows any binding of the same name until the body ends.
+    pub(super) fn lambda_scope<T>(
+        &mut self,
+        name: &str,
+        ty: RustType,
+        emit: impl FnOnce(&mut Self, Ident) -> Result<T>,
+    ) -> Result<T> {
+        let slot = self
+            .locals
+            .values()
+            .map(|local| local.slot + 1)
+            .max()
+            .unwrap_or(0);
+        let local = Local {
+            slot,
+            ty,
+            mutable: false,
+            parameter: true,
+        };
+        let id = local.id();
+        let shadowed = self.locals.insert(name.to_owned(), local);
+        let bound = !self.bound.insert(name.to_owned());
+        let poisoned = self.poisoned.remove(name);
+        let depth = self.comprehensions.len();
+        self.lambda_parameters.push((name.to_owned(), depth));
+        let emitted = emit(self, id);
+        self.lambda_parameters.pop();
+        match shadowed {
+            Some(local) => self.locals.insert(name.to_owned(), local),
+            None => self.locals.remove(name),
+        };
+        if !bound {
+            self.bound.remove(name);
+        }
+        if poisoned {
+            self.poisoned.insert(name.to_owned());
+        }
+        emitted
+    }
+
+    // Report whether `name` is the parameter of a lambda that is nearer than
+    // any comprehension binding the same name.
+    fn lambda_parameter(&self, name: &str) -> bool {
+        let frame = self.frame(name);
+        self.lambda_parameters
+            .iter()
+            .rfind(|(parameter, _)| parameter == name)
+            .is_some_and(|&(_, depth)| frame.is_none_or(|frame| depth > frame))
+    }
+
     // Return a bound local's storage, ignoring narrowing. A runtime test
     // reads the stored value directly.
     pub(super) fn stored(&self, name: &ExprName) -> Option<Typed> {
         let key = name.id.as_str();
-        if let Some(variable) = self.comprehension_variable(key) {
+        if !self.lambda_parameter(key)
+            && let Some(variable) = self.comprehension_variable(key)
+        {
             return match variable {
                 Variable::Bound(stored) => Some(stored),
                 Variable::Unbound => None,
@@ -200,7 +253,8 @@ impl Emitter<'_, '_> {
     // local itself when no conversion is needed, so the caller must not move it.
     pub(super) fn read(&mut self, name: &ExprName, owned: bool) -> Result<Typed> {
         let key = name.id.as_str();
-        if let Some(variable) = self.comprehension_variable(key) {
+        let parameter = self.lambda_parameter(key);
+        if !parameter && let Some(variable) = self.comprehension_variable(key) {
             let Variable::Bound((place, storage)) = variable else {
                 return Err(unbound(name));
             };
@@ -219,10 +273,11 @@ impl Emitter<'_, '_> {
                 }
             }));
         }
-        if analysis::implicit(&self.model, name) {
+        if !parameter && analysis::implicit(&self.model, name) {
             return self.module_attribute(name);
         }
-        let function = self.returns.is_some();
+        // A lambda's parameter is a local, even in module code.
+        let function = parameter || self.returns.is_some();
         if function && !self.bound.contains(key) && analysis::module_level(&self.model, name) {
             self.check_builtin_fallback(name)?;
             let narrowed = self.ty(name)?;
@@ -410,6 +465,12 @@ impl Emitter<'_, '_> {
         let joined = local.ty.join(ty);
         if joined == local.ty {
             return Ok(joined);
+        }
+        if self.lambda_parameter(key) {
+            bail!(
+                "{}: rebinding lambda parameter `{key}`",
+                self.location(node.start())
+            );
         }
         if local.parameter {
             // Parameters take the first slots, in order.

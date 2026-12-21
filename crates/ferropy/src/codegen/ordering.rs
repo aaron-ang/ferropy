@@ -1,13 +1,13 @@
 //! The builtins and methods that order values, which the runtime's `order`
 //! module runs.
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprAttribute, ExprCall};
+use ruff_python_ast::{Expr, ExprAttribute, ExprCall, ExprLambda};
 use ruff_text_size::Ranged;
 use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type};
-use ty_python_semantic::{Db, HasType};
+use ty_python_semantic::{Db, HasType, SemanticModel};
 
 use super::expr::{self, Typed};
 use super::{Emitter, Unsupported};
@@ -51,6 +51,26 @@ fn arguments<'db>(
     }
 }
 
+// The types of the keys a `key` function's body returns, element by element
+// for a tuple display, whose elements are compared in turn.
+fn key_types<'db>(model: &SemanticModel<'db>, body: &Expr) -> Option<Vec<Type<'db>>> {
+    match body {
+        Expr::Tuple(tuple) => tuple.elts.iter().try_fold(Vec::new(), |mut types, elt| {
+            types.extend(key_types(model, elt)?);
+            Some(types)
+        }),
+        _ => body.inferred_type(model).map(|ty| vec![ty]),
+    }
+}
+
+// The keyword arguments of an ordering call. A `key` of `None` is no key.
+#[derive(Default)]
+struct Keywords<'a> {
+    default: Option<&'a Expr>,
+    reverse: Option<&'a Expr>,
+    key: Option<&'a ExprLambda>,
+}
+
 // Where `min`, `max` and `sorted` read their values from, once the iterable
 // itself is evaluated.
 enum Source {
@@ -73,6 +93,20 @@ impl Source {
             }
         }
     }
+
+    // Iterate the evaluated iterable one fallible value at a time, as a
+    // `key` function that changes the iterable observes.
+    fn items(&self, iterable: &TokenStream) -> TokenStream {
+        match self {
+            Self::Values => quote!(#iterable.into_iter().map(Ok)),
+            Self::Boxed => quote!(#iterable.sequence_iter()?.map(Ok)),
+            Self::Range => quote!(#iterable.map(|value| Ok(Value::from(value)))),
+            Self::View(view) => {
+                let view = format_ident!("{view}");
+                quote!(#iterable.view(rt::View::#view))
+            }
+        }
+    }
 }
 
 impl Emitter<'_, '_> {
@@ -84,42 +118,53 @@ impl Emitter<'_, '_> {
         name: &str,
         inferred: RustType,
     ) -> Result<Typed> {
-        let mut default = None;
-        for keyword in &call.arguments.keywords {
-            match keyword.arg.as_deref() {
-                Some("default") => default = Some(&keyword.value),
-                _ => bail!("{}: keyword arguments", self.location(keyword.start())),
-            }
-        }
-        let function = format_ident!("{name}");
+        let Keywords { default, key, .. } = self.keywords(call, &["default", "key"])?;
+        let suffix = if key.is_some() { "_by" } else { "" };
+        let key = key.map(|key| self.key(call, key, name)).transpose()?;
+        let function = format_ident!("{name}{suffix}");
         let code = match call.arguments.args.as_ref() {
             [iterable] => {
-                let (iterable, source) = self.ordered_iterable(call, iterable, name)?;
-                let values = source.iterate(&quote!(values));
+                let (iterable, source) =
+                    self.ordered_iterable(call, iterable, name, key.is_some())?;
+                let values = if key.is_some() {
+                    source.items(&quote!(values))
+                } else {
+                    source.iterate(&quote!(values))
+                };
+                let arguments = key.into_iter().collect::<Vec<_>>();
                 // CPython evaluates the default before it iterates.
                 if let Some(default) = default {
                     let default = self.boxed(default)?;
-                    let function = format_ident!("{name}_or");
+                    let function = format_ident!("{name}{suffix}_or");
+                    let fallible = (suffix == "_by").then(|| quote!(?));
                     quote!({
                         let values = #iterable;
                         let default = #default;
-                        rt::order::#function(#values, default)
+                        rt::order::#function(#values, #(#arguments,)* default)#fallible
                     })
                 } else {
                     quote!({
                         let values = #iterable;
-                        rt::order::#function(#values, PYTHON)?
+                        rt::order::#function(#values, #(#arguments,)* PYTHON)?
                     })
                 }
             }
             [_, _, ..] if default.is_none() => {
-                let result = call.inferred_type(&self.model).map(|ty| vec![ty]);
-                self.check_ordered(call, result, name, &call.arguments.args[0])?;
+                if key.is_none() {
+                    let result = call.inferred_type(&self.model).map(|ty| vec![ty]);
+                    self.check_ordered(call, result, name, &call.arguments.args[0])?;
+                }
                 let mut values = Vec::new();
                 for arg in &call.arguments.args {
                     values.push(self.boxed(arg)?);
                 }
-                quote!(rt::order::#function([#(#values),*], PYTHON)?)
+                let values = if key.is_some() {
+                    quote!([#(#values),*].map(Ok))
+                } else {
+                    quote!([#(#values),*])
+                };
+                let arguments = key.into_iter().collect::<Vec<_>>();
+                quote!(rt::order::#function(#values, #(#arguments,)* PYTHON)?)
             }
             _ => bail!("{}: invalid `{name}` call", self.location(call.start())),
         };
@@ -131,14 +176,21 @@ impl Emitter<'_, '_> {
         let [iterable] = call.arguments.args.as_ref() else {
             bail!("{}: invalid `sorted` call", self.location(call.start()))
         };
-        let (iterable, source) = self.ordered_iterable(call, iterable, "sorted")?;
+        let Keywords { reverse, key, .. } = self.keywords(call, &["reverse", "key"])?;
+        let key = key.map(|key| self.key(call, key, "sorted")).transpose()?;
+        let (iterable, source) = self.ordered_iterable(call, iterable, "sorted", key.is_some())?;
         let values = source.iterate(&quote!(values));
-        let reverse = self.reverse(call)?;
+        let reverse = self.reverse(reverse)?;
+        let sorted = if let Some(key) = key {
+            quote!(rt::order::sorted_by(#values, reverse, #key)?)
+        } else {
+            quote!(rt::order::sorted(#values, reverse))
+        };
         Ok((
             quote!({
                 let values = #iterable;
                 let reverse = #reverse;
-                rt::order::sorted(#values, reverse)
+                #sorted
             }),
             RustType::List,
         ))
@@ -149,16 +201,27 @@ impl Emitter<'_, '_> {
         if !call.arguments.args.is_empty() {
             bail!("{}: invalid `list.sort` call", self.location(call.start()));
         }
-        let db = self.model.db();
-        let environment = self.model.program_environment();
-        let types = attr
-            .value
-            .inferred_type(&self.model)
-            .and_then(|ty| arguments(db, &environment, ty, &[KnownClass::List], 0));
-        self.check_ordered(call, types, "list.sort", &attr.value)?;
+        let Keywords { reverse, key, .. } = self.keywords(call, &["reverse", "key"])?;
+        let key = key
+            .map(|key| self.key(call, key, "list.sort"))
+            .transpose()?;
+        if key.is_none() {
+            let db = self.model.db();
+            let environment = self.model.program_environment();
+            let types = attr
+                .value
+                .inferred_type(&self.model)
+                .and_then(|ty| arguments(db, &environment, ty, &[KnownClass::List], 0));
+            self.check_ordered(call, types, "list.sort", &attr.value)?;
+        }
         let (list, _) = self.borrowed(&attr.value)?;
-        let reverse = self.reverse(call)?;
-        Ok((quote!(#list.sort(#reverse)), RustType::None))
+        let reverse = self.reverse(reverse)?;
+        let sort = if let Some(key) = key {
+            quote!(#list.sort_by(#reverse, #key)?)
+        } else {
+            quote!(#list.sort(#reverse))
+        };
+        Ok((sort, RustType::None))
     }
 
     // Emit an iterable of values whose order is total: a list, a tuple, a
@@ -168,6 +231,7 @@ impl Emitter<'_, '_> {
         call: &ExprCall,
         iterable: &Expr,
         name: &str,
+        keyed: bool,
     ) -> Result<(TokenStream, Source)> {
         let db = self.model.db();
         let environment = self.model.program_environment();
@@ -183,7 +247,9 @@ impl Emitter<'_, '_> {
             let types = dict
                 .inferred_type(&self.model)
                 .and_then(|ty| arguments(db, &environment, ty, &[KnownClass::Dict], index));
-            self.check_ordered(call, types, name, iterable)?;
+            if !keyed {
+                self.check_ordered(call, types, name, iterable)?;
+            }
             return Ok((quote!(&#code), Source::View(view)));
         }
         let (values, ty) = self.expr(iterable)?;
@@ -210,7 +276,9 @@ impl Emitter<'_, '_> {
                 ));
             }
         };
-        self.check_ordered(call, types, name, iterable)?;
+        if !keyed {
+            self.check_ordered(call, types, name, iterable)?;
+        }
         Ok((values, source))
     }
 
@@ -257,14 +325,72 @@ impl Emitter<'_, '_> {
     }
 
     // Emit the `reverse` keyword argument, which defaults to `False`.
-    fn reverse(&mut self, call: &ExprCall) -> Result<TokenStream> {
-        let mut reverse = quote!(false);
+    fn reverse(&mut self, reverse: Option<&Expr>) -> Result<TokenStream> {
+        reverse.map_or_else(
+            || Ok(quote!(false)),
+            |reverse| self.expected(reverse, RustType::Bool),
+        )
+    }
+
+    // Read the keyword arguments of an ordering call, which the gate limits
+    // to `accepted`.
+    fn keywords<'c>(&self, call: &'c ExprCall, accepted: &[&str]) -> Result<Keywords<'c>> {
+        let mut keywords = Keywords::default();
         for keyword in &call.arguments.keywords {
-            match keyword.arg.as_deref() {
-                Some("reverse") => reverse = self.expected(&keyword.value, RustType::Bool)?,
+            let name = keyword
+                .arg
+                .as_deref()
+                .filter(|name| accepted.contains(name));
+            match (name, &keyword.value) {
+                (Some("default"), value) => keywords.default = Some(value),
+                (Some("reverse"), value) => keywords.reverse = Some(value),
+                (Some("key"), Expr::NoneLiteral(_)) => {}
+                (Some("key"), Expr::Lambda(lambda)) => keywords.key = Some(lambda),
                 _ => bail!("{}: keyword arguments", self.location(keyword.start())),
             }
         }
-        Ok(reverse)
+        Ok(keywords)
+    }
+
+    // Emit a `key` function as a closure from a value to its key, which
+    // must have a total order.
+    fn key(&mut self, call: &ExprCall, lambda: &ExprLambda, name: &str) -> Result<TokenStream> {
+        let db = self.model.db();
+        let environment = self.model.program_environment();
+        let types = key_types(&self.model, &lambda.body)
+            .ok_or_else(|| anyhow!("{}: missing type", self.location(lambda.start())))?;
+        if let Some(ty) = types
+            .into_iter()
+            .find(|&ty| !totally_ordered(db, &environment, ty))
+        {
+            let object = KnownClass::Object.to_instance(db, &environment);
+            let tuple = ty.is_assignable_to(
+                db,
+                &environment,
+                Type::homogeneous_tuple(db, &environment, object),
+            );
+            return Err(Unsupported::error(
+                call,
+                "unsupported-operation",
+                format!(
+                    "ordering by `{}` keys with `{name}`",
+                    ty.display(db, &environment)
+                ),
+                tuple,
+            ));
+        }
+        let parameter = lambda
+            .parameters
+            .as_deref()
+            .and_then(|parameters| parameters.iter_non_variadic_params().next())
+            .ok_or_else(|| anyhow!("{}: invalid `key`", self.location(lambda.start())))?;
+        let (item, ty) = expr::unbox(quote!(item.clone()), self.ty(parameter)?);
+        self.lambda_scope(parameter.name(), ty, |emitter, id| {
+            let key = emitter.expected(&lambda.body, RustType::Value)?;
+            Ok(quote!(|item: &Value| -> rt::Result<Value> {
+                let #id: #ty = #item;
+                Ok(#key)
+            }))
+        })
     }
 }

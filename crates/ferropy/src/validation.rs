@@ -332,8 +332,12 @@ impl<'a> Validator<'a, '_> {
 
     // Return the code and reason for a value whose type has no Rust mapping.
     fn type_error(&self, expr: &Expr) -> Option<(&'static str, String)> {
+        self.type_error_of(expr.inferred_type(self.model))
+    }
+
+    fn type_error_of(&self, ty: Option<Type<'_>>) -> Option<(&'static str, String)> {
         let db = self.model.db();
-        Some(match expr.inferred_type(self.model) {
+        Some(match ty {
             None => ("missing-type", "has no inferred type".to_owned()),
             Some(ty) => match rust_type::to_rust_type(db, &self.environment, ty) {
                 Ok(_) => return None,
@@ -456,6 +460,27 @@ impl<'a> Validator<'a, '_> {
             })
     }
 
+    // Check an attribute of a first-party module, a value of that module, and
+    // report whether `expr` is one. Only the module's own code assigns it,
+    // which keeps ty's narrowing of module state sound.
+    fn module_attribute(&mut self, expr: &'a Expr) -> bool {
+        let Expr::Attribute(attr) = expr else {
+            return false;
+        };
+        if self.program.module_of(self.module, &attr.value).is_none()
+            && !exports::module(self.program, self.model, &attr.value)
+        {
+            return false;
+        }
+        if attr.ctx.is_load() {
+            self.check_type(expr);
+        } else {
+            let unsupported = Unsupported::new("assigning to another module's attribute", false);
+            self.unsupported(expr.range(), &unsupported);
+        }
+        true
+    }
+
     // Report a generator expression that nothing consumes where it is
     // written, and its parts.
     fn stray_generator(&mut self, expr: &'a Expr) -> bool {
@@ -502,13 +527,13 @@ impl<'a> Validator<'a, '_> {
         TextRange::at(stmt.start(), keyword.text_len())
     }
 
-    fn add(&mut self, expr: &Expr, code: &'static str, reason: &str) {
-        let text = &self.source[expr.range()];
+    fn add(&mut self, node: impl Ranged, code: &'static str, reason: &str) {
+        let text = &self.source[node.range()];
         let message = format!("`{text}` {reason}")
             .replace('\n', "\\n")
             .replace('\r', "\\r");
         self.report
-            .add(self.model.file(), expr.range(), code, message);
+            .add(self.model.file(), node.range(), code, message);
     }
 
     // A union value is stored as an `Option` or a tagged `Value`, which
@@ -755,7 +780,9 @@ impl<'a> Validator<'a, '_> {
                 Some(_) => own,
                 None => false,
             };
-            if accepted {
+            if accepted && builtin.contains(&"key") && keyword.arg.as_deref() == Some("key") {
+                self.visit_key(&keyword.value);
+            } else if accepted {
                 self.visit_expr(&keyword.value);
             } else {
                 self.visit_keyword(keyword);
@@ -768,12 +795,71 @@ impl<'a> Validator<'a, '_> {
     fn builtin_keywords(&self, callee: &Expr) -> &'static [&'static str] {
         let builtin = |name| analysis::builtin(self.model, callee, name);
         if builtin("min") || builtin("max") {
-            &["default"]
+            &["default", "key"]
         } else if builtin("sorted") || self.list_sort(callee) {
-            &["reverse"]
+            &["reverse", "key"]
         } else {
             &[]
         }
+    }
+
+    // Check the `key` function of an ordering call: `None`, or a lambda of
+    // one parameter, whose type ty infers from the values.
+    fn visit_key(&mut self, key: &'a Expr) {
+        let lambda = match key {
+            Expr::NoneLiteral(_) => return,
+            Expr::Lambda(lambda) => lambda,
+            _ => {
+                let unsupported = Unsupported::new("`key` other than a lambda or `None`", true);
+                self.unsupported(key.range(), &unsupported);
+                self.untyped(|validator| validator.visit_expr(key));
+                return;
+            }
+        };
+        let parameter = lambda.parameters.as_deref().and_then(|parameters| {
+            match (
+                parameters.posonlyargs.as_slice(),
+                parameters.args.as_slice(),
+            ) {
+                ([parameter], []) | ([], [parameter])
+                    if parameters.kwonlyargs.is_empty()
+                        && parameters.vararg.is_none()
+                        && parameters.kwarg.is_none() =>
+                {
+                    Some(parameter)
+                }
+                _ => None,
+            }
+        });
+        let defaults = lambda.parameters.as_deref().is_some_and(|parameters| {
+            parameters
+                .iter_non_variadic_params()
+                .any(|parameter| parameter.default.is_some())
+        });
+        let parameter = match parameter {
+            Some(parameter) if !defaults => parameter,
+            _ => {
+                let unsupported = if defaults {
+                    Unsupported::new("`key` lambda with a default", true)
+                } else {
+                    Unsupported::new(
+                        "`key` lambda without exactly one positional parameter",
+                        false,
+                    )
+                };
+                self.unsupported(key.range(), &unsupported);
+                self.untyped(|validator| validator.visit_expr(&lambda.body));
+                return;
+            }
+        };
+        if self.typed
+            && let Some((code, reason)) = self.type_error_of(parameter.inferred_type(self.model))
+        {
+            self.add(parameter, code, &reason);
+            self.untyped(|validator| validator.visit_expr(&lambda.body));
+            return;
+        }
+        self.visit_expr(&lambda.body);
     }
 
     fn list_sort(&self, callee: &Expr) -> bool {
@@ -1246,23 +1332,14 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
         {
             return;
         }
-        // A first-party module's attribute is a value of that module. Only
-        // the module's own code assigns it, which keeps ty's narrowing of
-        // module state sound.
-        if let Expr::Attribute(attr) = expr
-            && (self.program.module_of(self.module, &attr.value).is_some()
-                || exports::module(self.program, self.model, &attr.value))
-        {
-            if attr.ctx.is_load() {
-                self.check_type(expr);
-            } else {
-                let unsupported =
-                    Unsupported::new("assigning to another module's attribute", false);
-                self.unsupported(expr.range(), &unsupported);
-            }
+        if self.module_attribute(expr) || self.stray_generator(expr) {
             return;
         }
-        if self.stray_generator(expr) {
+        // A lambda's parameters have no types outside a call that provides
+        // them, as an ordering call's `key` does.
+        if let Expr::Lambda(lambda) = expr {
+            self.unsupported(expr.range(), &Unsupported::new("lambda", true));
+            self.untyped(|validator| validator.visit_expr(&lambda.body));
             return;
         }
         // An unsupported construct is reported instead of its type.
@@ -1280,10 +1357,6 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                     base = &inner.value;
                 }
                 self.visit_expr(base);
-            }
-            // A lambda's parameters have no types outside a call that provides them.
-            Expr::Lambda(lambda) => {
-                self.untyped(|validator| validator.visit_expr(&lambda.body));
             }
             // A slice object has no Rust type. Only its bounds are values.
             Expr::Subscript(sub) if let Expr::Slice(slice) = sub.slice.as_ref() => {

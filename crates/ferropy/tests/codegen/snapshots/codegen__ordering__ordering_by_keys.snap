@@ -1,0 +1,571 @@
+---
+source: crates/ferropy/tests/codegen/ordering.rs
+expression: translation
+---
+```python
+SCALE = 10
+v = 'global'
+pairs = [(1, 'b'), (0, 'a'), (1, 'a')]
+floats = [2.5, -1.0, 0.5]
+
+
+def rank(xs: list[int], words: tuple[str, ...], offset: int) -> None:
+    v = -1
+    print(sorted(xs, key=lambda v: -v), sorted(words, key=lambda w: (len(w), w)))
+    print(min(xs, key=lambda x: (x - offset) * (x - offset)), max(words, key=lambda w: len(w)))
+    print(max(xs, key=lambda x: x % 3), min(words, key=lambda w: w[-1], default='none'))
+    print(max(3, -7, 5, key=lambda x: x * x * v), v)
+    xs.sort(key=lambda x: x % 2 == 0, reverse=True)
+    print(xs)
+
+
+rank([4, -3, 1, 6, 9], ('pear', 'Fig', 'apple', 'kiwi'), 2)
+print(sorted(pairs, key=lambda p: p[0]), sorted(pairs, key=lambda p: (p[0], p[1])))
+print(sorted(floats, key=lambda f: f > 0), min(floats, key=lambda f: 1, default=None))
+print(sorted(range(6), key=lambda v: v % SCALE % 3, reverse=True), v)
+print(sorted({'b': 1, 'a': 2}.items(), key=lambda kv: kv[1]))
+print(sorted([1, 2], key=None), max([1, 2], key=None))
+ys = [3, 1, 2]
+ys.sort(key=None)
+print(ys, min(5, 2, 8, key=lambda x: -x), max(ys, key=lambda x: x % 2, default=0))
+empty: list[int] = []
+print(min(empty, key=lambda x: x, default='none'), max(empty, key=lambda x: x, default=None))
+print(sorted(ys, key=lambda v, /: -v))
+print(min(ys, key=lambda x: min(ys, key=lambda y: (x - y - 2) * (x - y - 2)) - x))
+print(max(ys, key=lambda x: max(ys, key=lambda x: -x) - x))
+```
+
+```output
+[9, 6, 4, 1, -3] ['Fig', 'kiwi', 'pear', 'apple']
+1 apple
+4 apple
+3 -1
+[4, 6, -3, 1, 9]
+[(0, 'a'), (1, 'b'), (1, 'a')] [(0, 'a'), (1, 'a'), (1, 'b')]
+[-1.0, 2.5, 0.5] 2.5
+[2, 5, 1, 4, 0, 3] global
+[('b', 1), ('a', 2)]
+[1, 2] 2
+[1, 2, 3] 8 1
+none None
+[3, 2, 1]
+3
+1
+```
+
+```rust
+use ferropy_runtime::{self as rt, Op, PyDict, PyInt, PyList, PyNumber, PyTuple, Value};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn f0(v0: PyList, v1: PyTuple, v2: PyInt) -> rt::Result<()> {
+    let v3: PyInt;
+    v3 = PyInt::from(-1i64);
+    {
+        let p0 = {
+            let values = v0.clone();
+            let reverse = false;
+            rt::order::sorted_by(
+                values,
+                reverse,
+                |item: &Value| -> rt::Result<Value> {
+                    let v4: PyNumber = item.clone().number()?;
+                    Ok(Value::from(v4.clone().negative()))
+                },
+            )?
+        };
+        let p1 = {
+            let values = v1.clone();
+            let reverse = false;
+            rt::order::sorted_by(
+                values,
+                reverse,
+                |item: &Value| -> rt::Result<Value> {
+                    let v4: String = item.clone().string()?;
+                    Ok(
+                        Value::from(
+                            PyTuple::new(
+                                vec![
+                                    Value::from(rt::strings::length(&v4)),
+                                    Value::from(v4.clone()),
+                                ],
+                            ),
+                        ),
+                    )
+                },
+            )?
+        };
+        rt::println!("{} {}", p0.to_str(PYTHON)?, p1.to_str(PYTHON)?);
+    }
+    {
+        let p0 = {
+            let values = v0.clone();
+            rt::order::min_by(
+                values.into_iter().map(Ok),
+                |item: &Value| -> rt::Result<Value> {
+                    let v4: PyNumber = item.clone().number()?;
+                    Ok(
+                        Value::from(
+                            v4
+                                .clone()
+                                .binary(Op::Sub, PyNumber::from(v2.clone()), PYTHON)?
+                                .binary(
+                                    Op::Mul,
+                                    v4
+                                        .clone()
+                                        .binary(Op::Sub, PyNumber::from(v2.clone()), PYTHON)?,
+                                    PYTHON,
+                                )?,
+                        ),
+                    )
+                },
+                PYTHON,
+            )?
+        }
+            .number()?;
+        let p1 = {
+            let values = v1.clone();
+            rt::order::max_by(
+                values.into_iter().map(Ok),
+                |item: &Value| -> rt::Result<Value> {
+                    let v4: String = item.clone().string()?;
+                    Ok(Value::from(rt::strings::length(&v4)))
+                },
+                PYTHON,
+            )?
+        }
+            .string()?;
+        rt::println!("{} {}", p0.to_str()?, p1);
+    }
+    {
+        let p0 = {
+            let values = v0.clone();
+            rt::order::max_by(
+                values.into_iter().map(Ok),
+                |item: &Value| -> rt::Result<Value> {
+                    let v4: PyNumber = item.clone().number()?;
+                    Ok(
+                        Value::from(
+                            v4
+                                .clone()
+                                .binary(Op::Mod, PyNumber::from(PyInt::from(3i64)), PYTHON)?,
+                        ),
+                    )
+                },
+                PYTHON,
+            )?
+        }
+            .number()?;
+        let p1 = {
+            let values = v1.clone();
+            let default = Value::from(String::from("none"));
+            rt::order::min_by_or(
+                values.into_iter().map(Ok),
+                |item: &Value| -> rt::Result<Value> {
+                    let v4: String = item.clone().string()?;
+                    Ok(Value::from(rt::strings::index(&v4, &PyInt::from(-1i64))?))
+                },
+                default,
+            )?
+        }
+            .string()?;
+        rt::println!("{} {}", p0.to_str()?, p1);
+    }
+    {
+        let p0 = rt::order::max_by(
+                [
+                    Value::from(PyInt::from(3i64)),
+                    Value::from(PyInt::from(-7i64)),
+                    Value::from(PyInt::from(5i64)),
+                ]
+                    .map(Ok),
+                |item: &Value| -> rt::Result<Value> {
+                    let v4: PyNumber = item.clone().number()?;
+                    Ok(
+                        Value::from(
+                            v4
+                                .clone()
+                                .binary(Op::Mul, v4.clone(), PYTHON)?
+                                .binary(Op::Mul, PyNumber::from(v3.clone()), PYTHON)?,
+                        ),
+                    )
+                },
+                PYTHON,
+            )?
+            .number()?;
+        rt::println!("{} {}", p0.to_str()?, v3.to_str()?);
+    }
+    v0.sort_by(
+        true,
+        |item: &Value| -> rt::Result<Value> {
+            let v4: PyNumber = item.clone().number()?;
+            Ok(
+                Value::from(
+                    v4
+                        .clone()
+                        .binary(Op::Mod, PyNumber::from(PyInt::from(2i64)), PYTHON)?
+                        == PyNumber::from(PyInt::from(0i64)),
+                ),
+            )
+        },
+    )?;
+    rt::println!("{}", v0.to_str(PYTHON)?);
+    Ok(())
+}
+fn run() -> rt::Result<()> {
+    let v0: PyInt;
+    let v1: String;
+    let v2: PyList;
+    let v3: PyList;
+    let v4: PyList;
+    let v5: PyList;
+    v0 = PyInt::from(10i64);
+    v1 = String::from("global");
+    v2 = PyList::new(
+        vec![
+            Value::from(
+                PyTuple::new(
+                    vec![Value::from(PyInt::from(1i64)), Value::from(String::from("b"))],
+                ),
+            ),
+            Value::from(
+                PyTuple::new(
+                    vec![Value::from(PyInt::from(0i64)), Value::from(String::from("a"))],
+                ),
+            ),
+            Value::from(
+                PyTuple::new(
+                    vec![Value::from(PyInt::from(1i64)), Value::from(String::from("a"))],
+                ),
+            ),
+        ],
+    );
+    v3 = PyList::new(
+        vec![Value::from(2.5f64), Value::from(-1.0f64), Value::from(0.5f64)],
+    );
+    f0(
+        PyList::new(
+            vec![
+                Value::from(PyInt::from(4i64)),
+                Value::from(PyInt::from(-3i64)),
+                Value::from(PyInt::from(1i64)),
+                Value::from(PyInt::from(6i64)),
+                Value::from(PyInt::from(9i64)),
+            ],
+        ),
+        PyTuple::new(
+            vec![
+                Value::from(String::from("pear")),
+                Value::from(String::from("Fig")),
+                Value::from(String::from("apple")),
+                Value::from(String::from("kiwi")),
+            ],
+        ),
+        PyInt::from(2i64),
+    )?;
+    {
+        let p0 = {
+            let values = v2.clone();
+            let reverse = false;
+            rt::order::sorted_by(
+                values,
+                reverse,
+                |item: &Value| -> rt::Result<Value> {
+                    let v4: PyTuple = item.clone().tuple()?;
+                    Ok(Value::from(v4.get(&PyInt::from(0i64))?.number()?))
+                },
+            )?
+        };
+        let p1 = {
+            let values = v2.clone();
+            let reverse = false;
+            rt::order::sorted_by(
+                values,
+                reverse,
+                |item: &Value| -> rt::Result<Value> {
+                    let v4: PyTuple = item.clone().tuple()?;
+                    Ok(
+                        Value::from(
+                            PyTuple::new(
+                                vec![
+                                    Value::from(v4.get(&PyInt::from(0i64))?.number()?),
+                                    Value::from(v4.get(&PyInt::from(1i64))?.string()?),
+                                ],
+                            ),
+                        ),
+                    )
+                },
+            )?
+        };
+        rt::println!("{} {}", p0.to_str(PYTHON)?, p1.to_str(PYTHON)?);
+    }
+    {
+        let p0 = {
+            let values = v3.clone();
+            let reverse = false;
+            rt::order::sorted_by(
+                values,
+                reverse,
+                |item: &Value| -> rt::Result<Value> {
+                    let v4: PyNumber = item.clone().number()?;
+                    Ok(Value::from(v4 > PyNumber::from(PyInt::from(0i64))))
+                },
+            )?
+        };
+        let p1 = {
+            let values = v3.clone();
+            let default = Value::None;
+            rt::order::min_by_or(
+                values.into_iter().map(Ok),
+                |item: &Value| -> rt::Result<Value> {
+                    let v4: PyNumber = item.clone().number()?;
+                    Ok(Value::from(PyInt::from(1i64)))
+                },
+                default,
+            )?
+        }
+            .optional(Value::number)?;
+        rt::println!("{} {}", p0.to_str(PYTHON)?, Value::from(p1).to_str(PYTHON)?);
+    }
+    {
+        let p0 = {
+            let values = rt::range(PyInt::from(0), PyInt::from(6i64), 1);
+            let reverse = true;
+            rt::order::sorted_by(
+                values.map(Value::from),
+                reverse,
+                |item: &Value| -> rt::Result<Value> {
+                    let v4: PyNumber = item.clone().number()?;
+                    Ok(
+                        Value::from(
+                            v4
+                                .clone()
+                                .binary(Op::Mod, PyNumber::from(v0.clone()), PYTHON)?
+                                .binary(Op::Mod, PyNumber::from(PyInt::from(3i64)), PYTHON)?,
+                        ),
+                    )
+                },
+            )?
+        };
+        rt::println!("{} {}", p0.to_str(PYTHON)?, v1);
+    }
+    rt::println!(
+        "{}",
+        {
+            let values = &PyDict::from_pairs(
+                vec![
+                    (Value::from(String::from("b")), Value::from(PyInt::from(1i64))),
+                    (Value::from(String::from("a")), Value::from(PyInt::from(2i64))),
+                ],
+                PYTHON,
+            )?;
+            let reverse = false;
+            rt::order::sorted_by(
+                values.view(rt::View::Items).collect::<rt::Result<Vec<Value>>>()?,
+                reverse,
+                |item: &Value| -> rt::Result<Value> {
+                    let v4: PyTuple = item.clone().tuple()?;
+                    Ok(Value::from(v4.get(&PyInt::from(1i64))?.number()?))
+                },
+            )?
+        }
+            .to_str(PYTHON)?,
+    );
+    {
+        let p0 = {
+            let values = PyList::new(
+                vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))],
+            );
+            let reverse = false;
+            rt::order::sorted(values, reverse)
+        };
+        let p1 = {
+            let values = PyList::new(
+                vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))],
+            );
+            rt::order::max(values, PYTHON)?
+        }
+            .number()?;
+        rt::println!("{} {}", p0.to_str(PYTHON)?, p1.to_str()?);
+    }
+    v4 = PyList::new(
+        vec![
+            Value::from(PyInt::from(3i64)),
+            Value::from(PyInt::from(1i64)),
+            Value::from(PyInt::from(2i64)),
+        ],
+    );
+    v4.sort(false);
+    {
+        let p1 = rt::order::min_by(
+                [
+                    Value::from(PyInt::from(5i64)),
+                    Value::from(PyInt::from(2i64)),
+                    Value::from(PyInt::from(8i64)),
+                ]
+                    .map(Ok),
+                |item: &Value| -> rt::Result<Value> {
+                    let v5: PyNumber = item.clone().number()?;
+                    Ok(Value::from(v5.clone().negative()))
+                },
+                PYTHON,
+            )?
+            .number()?;
+        let p2 = {
+            let values = v4.clone();
+            let default = Value::from(PyInt::from(0i64));
+            rt::order::max_by_or(
+                values.into_iter().map(Ok),
+                |item: &Value| -> rt::Result<Value> {
+                    let v5: PyNumber = item.clone().number()?;
+                    Ok(
+                        Value::from(
+                            v5
+                                .clone()
+                                .binary(Op::Mod, PyNumber::from(PyInt::from(2i64)), PYTHON)?,
+                        ),
+                    )
+                },
+                default,
+            )?
+        }
+            .number()?;
+        rt::println!("{} {} {}", v4.to_str(PYTHON)?, p1.to_str()?, p2.to_str()?);
+    }
+    v5 = PyList::new(vec![]);
+    {
+        let p0 = {
+            let values = v5.clone();
+            let default = Value::from(String::from("none"));
+            rt::order::min_by_or(
+                values.into_iter().map(Ok),
+                |item: &Value| -> rt::Result<Value> {
+                    let v6: PyNumber = item.clone().number()?;
+                    Ok(Value::from(v6.clone()))
+                },
+                default,
+            )?
+        };
+        let p1 = {
+            let values = v5.clone();
+            let default = Value::None;
+            rt::order::max_by_or(
+                values.into_iter().map(Ok),
+                |item: &Value| -> rt::Result<Value> {
+                    let v6: PyNumber = item.clone().number()?;
+                    Ok(Value::from(v6.clone()))
+                },
+                default,
+            )?
+        }
+            .optional(Value::number)?;
+        rt::println!("{} {}", p0.to_str(PYTHON)?, Value::from(p1).to_str(PYTHON)?);
+    }
+    rt::println!(
+        "{}",
+        {
+            let values = v4.clone();
+            let reverse = false;
+            rt::order::sorted_by(
+                values,
+                reverse,
+                |item: &Value| -> rt::Result<Value> {
+                    let v6: PyNumber = item.clone().number()?;
+                    Ok(Value::from(v6.clone().negative()))
+                },
+            )?
+        }
+            .to_str(PYTHON)?,
+    );
+    rt::println!(
+        "{}",
+        {
+            let values = v4.clone();
+            rt::order::min_by(
+                values.into_iter().map(Ok),
+                |item: &Value| -> rt::Result<Value> {
+                    let v6: PyNumber = item.clone().number()?;
+                    Ok(
+                        Value::from(
+                            {
+                                let values = v4.clone();
+                                rt::order::min_by(
+                                    values.into_iter().map(Ok),
+                                    |item: &Value| -> rt::Result<Value> {
+                                        let v7: PyNumber = item.clone().number()?;
+                                        Ok(
+                                            Value::from(
+                                                v6
+                                                    .clone()
+                                                    .binary(Op::Sub, v7.clone(), PYTHON)?
+                                                    .binary(Op::Sub, PyNumber::from(PyInt::from(2i64)), PYTHON)?
+                                                    .binary(
+                                                        Op::Mul,
+                                                        v6
+                                                            .clone()
+                                                            .binary(Op::Sub, v7.clone(), PYTHON)?
+                                                            .binary(
+                                                                Op::Sub,
+                                                                PyNumber::from(PyInt::from(2i64)),
+                                                                PYTHON,
+                                                            )?,
+                                                        PYTHON,
+                                                    )?,
+                                            ),
+                                        )
+                                    },
+                                    PYTHON,
+                                )?
+                            }
+                                .number()?
+                                .binary(Op::Sub, v6.clone(), PYTHON)?,
+                        ),
+                    )
+                },
+                PYTHON,
+            )?
+        }
+            .number()?
+            .to_str()?,
+    );
+    rt::println!(
+        "{}",
+        {
+            let values = v4.clone();
+            rt::order::max_by(
+                values.into_iter().map(Ok),
+                |item: &Value| -> rt::Result<Value> {
+                    let v6: PyNumber = item.clone().number()?;
+                    Ok(
+                        Value::from(
+                            {
+                                let values = v4.clone();
+                                rt::order::max_by(
+                                    values.into_iter().map(Ok),
+                                    |item: &Value| -> rt::Result<Value> {
+                                        let v7: PyNumber = item.clone().number()?;
+                                        Ok(Value::from(v7.clone().negative()))
+                                    },
+                                    PYTHON,
+                                )?
+                            }
+                                .number()?
+                                .binary(Op::Sub, v6.clone(), PYTHON)?,
+                        ),
+                    )
+                },
+                PYTHON,
+            )?
+        }
+            .number()?
+            .to_str()?,
+    );
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

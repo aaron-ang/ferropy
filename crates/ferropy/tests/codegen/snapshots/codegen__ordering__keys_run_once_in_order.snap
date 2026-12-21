@@ -1,0 +1,130 @@
+---
+source: crates/ferropy/tests/codegen/ordering.rs
+expression: translation
+---
+```python
+def trace(tag: str, value: int) -> int:
+    print(tag, value)
+    return -value
+
+
+def peek(xs: list[int], value: int) -> int:
+    print('during sort', xs, len(xs))
+    return value
+
+
+xs = [2, 3, 1]
+print(sorted(xs, key=lambda v: trace('sorted', v)))
+print(min(xs, key=lambda v: trace('min', v)), max(xs, key=lambda v: trace('max', v)))
+xs.sort(key=lambda v: peek(xs, v))
+print(xs)
+```
+
+```output
+sorted 2
+sorted 3
+sorted 1
+[3, 2, 1]
+min 2
+min 3
+min 1
+max 2
+max 3
+max 1
+3 1
+during sort [] 0
+during sort [] 0
+during sort [] 0
+[1, 2, 3]
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyInt, PyList, PyNumber, Value};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn f0(v0: &String, v1: PyNumber) -> rt::Result<PyNumber> {
+    rt::println!("{} {}", (*v0), v1.to_str()?);
+    return Ok(v1.negative());
+}
+fn f1(v0: &PyList, v1: PyNumber) -> rt::Result<PyNumber> {
+    {
+        let p2 = (*v0).length();
+        rt::println!(
+            "{} {} {}",
+            String::from("during sort"),
+            (*v0).to_str(PYTHON)?,
+            p2.to_str()?,
+        );
+    }
+    return Ok(v1);
+}
+fn run() -> rt::Result<()> {
+    let v0: PyList;
+    v0 = PyList::new(
+        vec![
+            Value::from(PyInt::from(2i64)),
+            Value::from(PyInt::from(3i64)),
+            Value::from(PyInt::from(1i64)),
+        ],
+    );
+    rt::println!(
+        "{}",
+        {
+            let values = v0.clone();
+            let reverse = false;
+            rt::order::sorted_by(
+                values,
+                reverse,
+                |item: &Value| -> rt::Result<Value> {
+                    let v1: PyNumber = item.clone().number()?;
+                    Ok(Value::from(f0(&String::from("sorted"), v1.clone())?))
+                },
+            )?
+        }
+            .to_str(PYTHON)?,
+    );
+    {
+        let p0 = {
+            let values = v0.clone();
+            rt::order::min_by(
+                values.into_iter().map(Ok),
+                |item: &Value| -> rt::Result<Value> {
+                    let v1: PyNumber = item.clone().number()?;
+                    Ok(Value::from(f0(&String::from("min"), v1.clone())?))
+                },
+                PYTHON,
+            )?
+        }
+            .number()?;
+        let p1 = {
+            let values = v0.clone();
+            rt::order::max_by(
+                values.into_iter().map(Ok),
+                |item: &Value| -> rt::Result<Value> {
+                    let v1: PyNumber = item.clone().number()?;
+                    Ok(Value::from(f0(&String::from("max"), v1.clone())?))
+                },
+                PYTHON,
+            )?
+        }
+            .number()?;
+        rt::println!("{} {}", p0.to_str()?, p1.to_str()?);
+    }
+    v0.sort_by(
+        false,
+        |item: &Value| -> rt::Result<Value> {
+            let v1: PyNumber = item.clone().number()?;
+            Ok(Value::from(f1(&v0, v1.clone())?))
+        },
+    )?;
+    rt::println!("{}", v0.to_str(PYTHON)?);
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```
