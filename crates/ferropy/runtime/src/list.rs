@@ -12,7 +12,7 @@ use num_bigint::BigInt;
 use crate::{
     PyInt, Python, Result, RuntimeError, Slice, Value,
     compare::{self, Order},
-    repeat,
+    order, repeat,
     value::{self, position},
 };
 
@@ -195,6 +195,12 @@ impl PyList {
         })?;
         self.0.borrow_mut().extend(values);
         Ok(())
+    }
+
+    /// Sort the list in place, as `list.sort` does. Equal elements keep
+    /// their order, in reverse too.
+    pub fn sort(&self, reverse: bool) {
+        order::sort(&mut self.0.borrow_mut(), reverse);
     }
 
     /// Remove and return the element at `index`, or the last element.

@@ -738,16 +738,28 @@ impl<'a> Validator<'a, '_> {
         }
     }
 
-    // The keyword arguments that the emitter accepts for a builtin callee.
+    // The keyword arguments that the emitter accepts for a builtin function
+    // or method callee.
     fn builtin_keywords(&self, callee: &Expr) -> &'static [&'static str] {
-        if ["min", "max"]
-            .iter()
-            .any(|name| analysis::builtin(self.model, callee, name))
-        {
+        let builtin = |name| analysis::builtin(self.model, callee, name);
+        if builtin("min") || builtin("max") {
             &["default"]
+        } else if builtin("sorted") || self.list_sort(callee) {
+            &["reverse"]
         } else {
             &[]
         }
+    }
+
+    fn list_sort(&self, callee: &Expr) -> bool {
+        let Expr::Attribute(attr) = callee else {
+            return false;
+        };
+        attr.attr.as_str() == "sort"
+            && attr.value.inferred_type(self.model).is_some_and(|ty| {
+                rust_type::to_rust_type(self.model.db(), &self.environment, ty)
+                    == Ok(RustType::List)
+            })
     }
 
     // Report whether a callee names, directly or through its module, a

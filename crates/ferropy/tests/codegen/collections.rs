@@ -603,8 +603,8 @@ fn repetition_errors() {
 fn rejects_unsupported_collections() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         xs = [1]
-        xs.sort()
-    "}), @"input.py:2:1: error[unsupported-operation] method `sort` of `list[int]` is not supported");
+        xs.reverse()
+    "}), @"input.py:2:1: error[unsupported-operation] method `reverse` of `list[int]` is not supported");
     insta::assert_snapshot!(differential::rejected(indoc! {"
         a, *b, *c = 1, 2, 3
         print(a, b, c)

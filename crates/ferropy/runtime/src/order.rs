@@ -6,7 +6,7 @@
 
 use std::cmp::Ordering;
 
-use crate::{PyInt, Python, Result, RuntimeError, Value};
+use crate::{PyInt, PyList, Python, Result, RuntimeError, Value};
 
 // Compare two values as Python's `<` and `==` order them.
 fn compare(a: &Value, b: &Value) -> Ordering {
@@ -62,6 +62,23 @@ fn first(values: impl IntoIterator<Item = Value>, toward: Ordering) -> Option<Va
             best
         }
     })
+}
+
+/// Return a new list of the values in order, as `sorted` does. Equal values
+/// keep their order, in reverse too.
+#[must_use]
+pub fn sorted(values: impl IntoIterator<Item = Value>, reverse: bool) -> PyList {
+    let mut values: Vec<Value> = values.into_iter().collect();
+    sort(&mut values, reverse);
+    PyList::new(values)
+}
+
+pub(crate) fn sort(values: &mut [Value], reverse: bool) {
+    if reverse {
+        values.sort_by(|a, b| compare(b, a));
+    } else {
+        values.sort_by(compare);
+    }
 }
 
 fn empty(name: &str, python: Python) -> RuntimeError {

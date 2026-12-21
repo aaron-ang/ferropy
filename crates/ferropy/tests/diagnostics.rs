@@ -169,11 +169,11 @@ fn emitter_rejections_report_in_one_run() {
 fn rejected_statements_poison_their_names() {
     let errors = report(indoc! {"
         xs = [2, 1]
-        a, b = xs.sort(), 1
+        a, b = xs.reverse(), 1
         print(a)
         print(b)
     "});
-    insta::assert_snapshot!(errors, @"input.py:2:8: error[unsupported-operation] method `sort` of `list[int]` is not supported");
+    insta::assert_snapshot!(errors, @"input.py:2:8: error[unsupported-operation] method `reverse` of `list[int]` is not supported");
 }
 
 #[test]
