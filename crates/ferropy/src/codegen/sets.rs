@@ -75,7 +75,12 @@ impl Emitter<'_, '_> {
             let items = self.generator_items(generator)?;
             return Ok(quote!(Source::fallible(#items)));
         }
-        let (code, ty) = self.expr(expr)?;
+        let value = self.expr(expr)?;
+        self.typed_source(value, expr)
+    }
+
+    /// The source of an evaluated iterable.
+    pub(super) fn typed_source(&self, (code, ty): Typed, expr: &Expr) -> Result<TokenStream> {
         let code = stmt::ungroup(code);
         match ty {
             RustType::Set | RustType::FrozenSet | RustType::Dict => Ok(quote!(Source::from(#code))),

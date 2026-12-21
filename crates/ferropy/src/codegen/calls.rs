@@ -5,6 +5,7 @@ use ruff_python_ast::{Expr, ExprAttribute, ExprCall, ExprName};
 use ruff_text_size::Ranged;
 
 use super::expr::{self, Typed};
+use super::operands::Operand;
 use super::{Emitter, Signature, Unsupported, imports, projection::Consumption, scope::Access};
 use crate::analysis;
 use crate::program::Binding;
@@ -39,7 +40,8 @@ impl Emitter<'_, '_> {
                 return self.sorted(call);
             }
             self.check_no_keywords(call)?;
-            return self.builtin(call, name.id.as_str(), args);
+            let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
+            return self.builtin(call, name.id.as_str(), &args);
         }
         if let Some(called) = self.call_function_local(call)? {
             return Ok(called);
@@ -204,43 +206,77 @@ impl Emitter<'_, '_> {
         consumption: Consumption,
     ) -> Result<Typed> {
         let receiver = self.ty(attr.value.as_ref())?;
-        let name = attr.attr.as_str();
-        if receiver.is_numeric() && name == "conjugate" && args.is_empty() {
-            let value = self.numeric(&attr.value)?;
-            return Ok((quote!(#value.conjugate()), RustType::Number));
-        }
         if receiver.is_set() {
             return self.set_method(attr, args, receiver, inferred);
         }
-        // Methods borrow the receiver, so a local is used without cloning.
-        let (value, _) = self.borrowed(&attr.value)?;
-        let (code, available) = match (receiver, name, args) {
+        let receiver = if receiver.is_numeric() {
+            Operand::Expr(&attr.value)
+        } else {
+            // Methods borrow the receiver, so a local is used without cloning.
+            let value = self.borrowed(&attr.value)?;
+            Operand::Read(value, &attr.value)
+        };
+        let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
+        let python = self.python_type(&attr.value);
+        self.method_of(
+            attr,
+            &receiver,
+            &python,
+            &attr.attr,
+            &args,
+            inferred,
+            consumption,
+        )
+    }
+
+    // Emit method `name` of a receiver whose Python type is `python`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a method call and a method value each pass every part"
+    )]
+    pub(super) fn method_of(
+        &mut self,
+        node: &impl Ranged,
+        receiver: &Operand,
+        python: &str,
+        name: &str,
+        args: &[Operand],
+        inferred: RustType,
+        consumption: Consumption,
+    ) -> Result<Typed> {
+        let ty = self.operand_type(receiver)?;
+        if ty.is_numeric() && name == "conjugate" && args.is_empty() {
+            let value = self.numeric_operand(receiver)?;
+            return Ok((quote!(#value.conjugate()), RustType::Number));
+        }
+        let (value, _) = self.borrowed_operand(receiver)?;
+        let (code, available) = match (ty, name, args) {
             (List, "append", [item]) => {
-                let item = self.boxed(item)?;
+                let item = self.boxed_operand(item)?;
                 return Ok((quote!(#value.append(#item)), RustType::None));
             }
             (List, "pop", []) => (
                 quote!(#value.pop(None)?),
-                self.mutable_item_type(&attr.value, List)?,
+                self.item_operand_type(receiver, List)?,
             ),
             (List, "pop", [index]) => {
-                let index = self.index(index)?;
+                let index = self.index_operand(index)?;
                 (
                     quote!(#value.pop(Some(#index))?),
-                    self.mutable_item_type(&attr.value, List)?,
+                    self.item_operand_type(receiver, List)?,
                 )
             }
             (Dict, "get", [key]) => {
-                let key = self.boxed(key)?;
+                let key = self.boxed_operand(key)?;
                 (
                     quote!(#value.get_or(#key, Value::None)?),
-                    self.mutable_item_type(&attr.value, Dict)?.optional(),
+                    self.item_operand_type(receiver, Dict)?.optional(),
                 )
             }
             (Dict, "get", [key, default]) => {
-                let key = self.boxed(key)?;
-                let default = self.expr(default)?;
-                let available = self.mutable_item_type(&attr.value, Dict)?.join(default.1);
+                let key = self.boxed_operand(key)?;
+                let default = self.value_operand(default)?;
+                let available = self.item_operand_type(receiver, Dict)?.join(default.1);
                 let default = expr::boxed(default);
                 (quote!(#value.get_or(#key, #default)?), available)
             }
@@ -248,7 +284,7 @@ impl Emitter<'_, '_> {
                 return Ok((quote!(rt::strings::split(&#value, None)?), List));
             }
             (RustType::String, "split", [separator]) => {
-                let separator = self.string(separator)?;
+                let separator = self.string_operand(separator)?;
                 return Ok((
                     quote!(rt::strings::split(&#value, Some(&#separator))?),
                     List,
@@ -256,7 +292,7 @@ impl Emitter<'_, '_> {
             }
             (Dict, "keys" | "values" | "items", []) => {
                 return Err(Unsupported::error(
-                    attr,
+                    node,
                     "unsupported-operation",
                     format!("`dict.{name}()` outside a `for` loop iterable"),
                     false,
@@ -264,20 +300,25 @@ impl Emitter<'_, '_> {
             }
             _ => {
                 return Err(Unsupported::error(
-                    attr,
+                    node,
                     "unsupported-operation",
-                    format!("method `{name}` of `{}`", self.python_type(&attr.value)),
+                    format!("method `{name}` of `{python}`"),
                     false,
                 ));
             }
         };
-        consumption.project(attr, code, inferred, available)
+        consumption.project(node, code, inferred, available)
     }
 
-    pub(super) fn builtin(&mut self, call: &ExprCall, name: &str, args: &[Expr]) -> Result<Typed> {
+    pub(super) fn builtin(
+        &mut self,
+        node: &impl Ranged,
+        name: &str,
+        args: &[Operand],
+    ) -> Result<Typed> {
         let result = match (name, args) {
             ("len", [arg]) => {
-                let (value, ty) = self.borrowed(arg)?;
+                let (value, ty) = self.borrowed_operand(arg)?;
                 let code = match ty {
                     RustType::String => quote!(rt::strings::length(&#value)),
                     List | Dict | Tuple | RustType::Set | RustType::FrozenSet => {
@@ -287,36 +328,36 @@ impl Emitter<'_, '_> {
                 };
                 (code, RustType::Int)
             }
-            ("isinstance", [value, classes]) => {
-                let value = self.tagged(value)?;
+            ("isinstance", [value, Operand::Expr(classes)]) => {
+                let value = self.tagged_operand(value)?;
                 let classes = self.classes(classes)?;
                 (quote!(#value.is_instance(&[#(#classes),*])), Bool)
             }
             ("repr", [arg]) => {
-                let value = self.tagged(arg)?;
+                let value = self.tagged_operand(arg)?;
                 (quote!(#value.repr(PYTHON)?), RustType::String)
             }
             ("str", [arg]) => {
-                let value = self.tagged(arg)?;
+                let value = self.tagged_operand(arg)?;
                 (quote!(#value.to_str(PYTHON)?), RustType::String)
             }
             ("complex", []) => (quote!(Complex64::default()), Complex),
             ("complex", [arg]) => {
-                let value = self.numeric(arg)?;
+                let value = self.numeric_operand(arg)?;
                 (quote!(#value.complex()?), Complex)
             }
             ("complex", [a, b]) => {
-                let (a, b) = (self.numeric(a)?, self.numeric(b)?);
+                let (a, b) = (self.numeric_operand(a)?, self.numeric_operand(b)?);
                 (quote!(#a.pair(&#b)?), Complex)
             }
             ("abs", [arg]) => {
-                let value = self.numeric(arg)?;
+                let value = self.numeric_operand(arg)?;
                 (quote!(#value.absolute()?), RustType::Number)
             }
             ("round", [arg] | [arg, _]) => {
-                let n = self.numeric(arg)?;
+                let n = self.numeric_operand(arg)?;
                 let digits = if let Some(d) = args.get(1) {
-                    let digits = self.expected(d, RustType::Int)?;
+                    let digits = self.expected_operand(d, RustType::Int)?;
                     quote!(Some(#digits))
                 } else {
                     quote!(None)
@@ -325,24 +366,24 @@ impl Emitter<'_, '_> {
             }
             ("set", []) => (quote!(PySet::new()), RustType::Set),
             ("set", [arg]) => {
-                let source = self.source(arg)?;
+                let source = self.source_operand(arg)?;
                 (quote!(PySet::from_source(#source, PYTHON)?), RustType::Set)
             }
             ("frozenset", []) => (quote!(PyFrozenSet::default()), RustType::FrozenSet),
             ("frozenset", [arg]) => {
-                let source = self.source(arg)?;
+                let source = self.source_operand(arg)?;
                 (
                     quote!(PyFrozenSet::from_source(#source, PYTHON)?),
                     RustType::FrozenSet,
                 )
             }
             ("hash", [arg]) => {
-                let value = self.tagged(arg)?;
+                let value = self.tagged_operand(arg)?;
                 (quote!(#value.hash()?), RustType::Int)
             }
             ("print", _) => {
                 return Err(Unsupported::error(
-                    call,
+                    node,
                     "unsupported-operation",
                     "`print` as a value",
                     false,
@@ -350,7 +391,7 @@ impl Emitter<'_, '_> {
             }
             _ => {
                 return Err(Unsupported::error(
-                    call,
+                    node,
                     "unsupported-operation",
                     format!("builtin `{name}`"),
                     true,

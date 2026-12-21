@@ -14,6 +14,7 @@ mod imports;
 mod library;
 mod loops;
 mod module;
+mod operands;
 mod ordering;
 mod projection;
 mod scope;
