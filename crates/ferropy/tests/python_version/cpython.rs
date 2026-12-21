@@ -17,7 +17,7 @@ fn probe(python: &str, requested: &str) -> Output {
             "--ignored",
             "--nocapture",
         ])
-        .env("FERROPY_TEST_CPYTHON", executable.trim())
+        .env("PYO3_PYTHON", executable.trim())
         .env("FERROPY_TEST_PYTHON", requested)
         .output()
         .unwrap()

@@ -64,7 +64,8 @@ fn releases_come_from_per_release() {
 fn cpython_starts_through_support() {
     let mut found = uses("support/cpython.rs", |line| {
         [
-            "FERROPY_TEST_CPYTHON",
+            "var_os(\"PYO3_PYTHON\")",
+            "var(\"PYO3_PYTHON\")",
             "Command::new(\"py",
             "Command::new(format!(\"python",
         ]
