@@ -99,7 +99,15 @@ impl Emitter<'_, '_> {
     fn value(&mut self, value: &Expr, boxed: bool) -> Result<Typed> {
         match self.ty(value)? {
             RustType::Optional(_) => self.expr(value),
-            RustType::List | RustType::Dict | RustType::Tuple if boxed => self.expr(value),
+            RustType::List
+            | RustType::Dict
+            | RustType::Tuple
+            | RustType::Set
+            | RustType::FrozenSet
+                if boxed =>
+            {
+                self.expr(value)
+            }
             _ => self.borrowed(value),
         }
     }
@@ -159,6 +167,8 @@ impl Emitter<'_, '_> {
             RustType::List
             | RustType::Dict
             | RustType::Tuple
+            | RustType::Set
+            | RustType::FrozenSet
             | RustType::None
             | RustType::Optional(_) => {
                 let value = expr::boxed((value, ty));

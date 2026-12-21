@@ -1,0 +1,198 @@
+---
+source: crates/ferropy/tests/codegen/sets.rs
+expression: translation
+---
+```python
+def f(x: int | None) -> None:
+    s = {None, 0, -1, 1.5, (None, 2), x}
+    s.add(None)
+    s.discard(x)
+    print(s, None in s, hash(None) == hash(None), hash(x) == hash(x))
+
+
+f(None)
+f(8)
+words = set(['apple', 'banana', 'cherry'])
+for word in ['date', 'elder', 'fig', 'grape', 'kiwi', 'lemon', 'mango']:
+    words.add(word)
+print(words)
+words.discard('banana')
+words.remove('fig')
+words.add('nectarine')
+print(words, 'kiwi' in words, 'fig' in words)
+more = frozenset(words) | {'olive oil', 'pa-paya', 'quince!', 'r', 's', 't', 'u', 'v'}
+print(more, len(more))
+print(hash('apple') == hash('apple'), hash(('apple', 1)) == hash(('apple', 1.0)))
+print({'', 'x', 'ab-c', 'é', '日本', 'a', 'b', 'c'}, {'it\'s', 'a, b', '{c}'})
+```
+
+```output unordered
+{(None, 2), -1, 0, 1.5} False True True
+{(None, 2), -1, 0, 1.5, None} True True True
+{'apple', 'banana', 'cherry', 'date', 'elder', 'fig', 'grape', 'kiwi', 'lemon', 'mango'}
+{'apple', 'cherry', 'date', 'elder', 'grape', 'kiwi', 'lemon', 'mango', 'nectarine'} True False
+frozenset({'apple', 'cherry', 'date', 'elder', 'grape', 'kiwi', 'lemon', 'mango', 'nectarine', 'olive oil', 'pa-paya', 'quince!', 'r', 's', 't', 'u', 'v'}) 17
+True True
+{'', 'a', 'ab-c', 'b', 'c', 'x', 'é', '日本'} {"it's", 'a, b', '{c}'}
+```
+
+```rust
+use ferropy_runtime::{
+    self as rt, PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Source, Value,
+};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn f0(v0: Option<PyInt>) -> rt::Result<()> {
+    let v1: PySet;
+    v1 = PySet::from_values(
+        vec![
+            Value::None,
+            Value::from(PyInt::from(0i64)),
+            Value::from(PyInt::from(-1i64)),
+            Value::from(1.5f64),
+            Value::from(PyTuple::new(vec![Value::None, Value::from(PyInt::from(2i64))])),
+            Value::from(v0.clone()),
+        ],
+        PYTHON,
+    )?;
+    v1.add(Value::None, PYTHON)?;
+    v1.discard(&Value::from(v0.clone()), PYTHON)?;
+    {
+        let p1 = v1.contains(&Value::None, PYTHON)?;
+        let p2 = Value::None.hash()? == Value::None.hash()?;
+        let p3 = Value::from(v0.clone()).hash()? == Value::from(v0).hash()?;
+        rt::println!(
+            "{} {} {} {}",
+            v1.to_str(PYTHON)?,
+            PyNumber::from(p1),
+            PyNumber::from(p2),
+            PyNumber::from(p3),
+        );
+    }
+    Ok(())
+}
+fn run() -> rt::Result<()> {
+    let v0: PySet;
+    let mut v1: String;
+    let v2: PyFrozenSet;
+    f0(None)?;
+    f0(Some(PyInt::from(8i64)))?;
+    v0 = PySet::from_source(
+        Source::values(
+            PyList::new(
+                vec![
+                    Value::from(String::from("apple")),
+                    Value::from(String::from("banana")),
+                    Value::from(String::from("cherry")),
+                ],
+            ),
+        ),
+        PYTHON,
+    )?;
+    for item in PyList::new(
+        vec![
+            Value::from(String::from("date")),
+            Value::from(String::from("elder")),
+            Value::from(String::from("fig")),
+            Value::from(String::from("grape")),
+            Value::from(String::from("kiwi")),
+            Value::from(String::from("lemon")),
+            Value::from(String::from("mango")),
+        ],
+    ) {
+        v1 = item.string()?;
+        v0.add(Value::from(v1), PYTHON)?;
+    }
+    rt::println!("{}", v0.to_str(PYTHON)?);
+    v0.discard(&Value::from(String::from("banana")), PYTHON)?;
+    v0.remove(&Value::from(String::from("fig")), PYTHON)?;
+    v0.add(Value::from(String::from("nectarine")), PYTHON)?;
+    {
+        let p1 = v0.contains(&Value::from(String::from("kiwi")), PYTHON)?;
+        let p2 = v0.contains(&Value::from(String::from("fig")), PYTHON)?;
+        rt::println!(
+            "{} {} {}",
+            v0.to_str(PYTHON)?,
+            PyNumber::from(p1),
+            PyNumber::from(p2),
+        );
+    }
+    v2 = PyFrozenSet::from_source(Source::from(v0), PYTHON)?
+        .union(
+            vec![
+                Source::from(
+                    PySet::from_values(
+                        vec![
+                            Value::from(String::from("olive oil")),
+                            Value::from(String::from("pa-paya")),
+                            Value::from(String::from("quince!")),
+                            Value::from(String::from("r")),
+                            Value::from(String::from("s")),
+                            Value::from(String::from("t")),
+                            Value::from(String::from("u")),
+                            Value::from(String::from("v")),
+                        ],
+                        PYTHON,
+                    )?,
+                ),
+            ],
+            PYTHON,
+        )?;
+    {
+        let p1 = v2.length();
+        rt::println!("{} {}", v2.to_str(PYTHON)?, p1.to_str()?);
+    }
+    {
+        let p0 = Value::from(String::from("apple")).hash()?
+            == Value::from(String::from("apple")).hash()?;
+        let p1 = Value::from(
+                PyTuple::new(
+                    vec![
+                        Value::from(String::from("apple")),
+                        Value::from(PyInt::from(1i64)),
+                    ],
+                ),
+            )
+            .hash()?
+            == Value::from(
+                    PyTuple::new(
+                        vec![Value::from(String::from("apple")), Value::from(1.0f64)],
+                    ),
+                )
+                .hash()?;
+        rt::println!("{} {}", PyNumber::from(p0), PyNumber::from(p1));
+    }
+    {
+        let p0 = PySet::from_values(
+            vec![
+                Value::from(String::from("")),
+                Value::from(String::from("x")),
+                Value::from(String::from("ab-c")),
+                Value::from(String::from("é")),
+                Value::from(String::from("日本")),
+                Value::from(String::from("a")),
+                Value::from(String::from("b")),
+                Value::from(String::from("c")),
+            ],
+            PYTHON,
+        )?;
+        let p1 = PySet::from_values(
+            vec![
+                Value::from(String::from("it's")),
+                Value::from(String::from("a, b")),
+                Value::from(String::from("{c}")),
+            ],
+            PYTHON,
+        )?;
+        rt::println!("{} {}", p0.to_str(PYTHON)?, p1.to_str(PYTHON)?);
+    }
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

@@ -34,6 +34,8 @@ mod ownership;
 mod python_extension;
 #[path = "codegen/repr.rs"]
 mod repr;
+#[path = "codegen/sets.rs"]
+mod sets;
 #[path = "codegen/strings.rs"]
 mod strings;
 mod support;

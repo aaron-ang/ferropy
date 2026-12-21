@@ -5,7 +5,7 @@ use std::{error::Error, fmt};
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote};
 use ty_python_semantic::Db;
-use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type};
+use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type, UnionType};
 
 /// Rust representations supported by the emitter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +28,10 @@ pub enum RustType {
     Dict,
     /// An immutable Python `tuple` of tagged values.
     Tuple,
+    /// A shared Python `set` of tagged values.
+    Set,
+    /// An immutable Python `frozenset` of tagged values.
+    FrozenSet,
     /// Python `None`.
     None,
     /// `X | None`, stored as an `Option` of the inner representation.
@@ -44,6 +48,12 @@ impl RustType {
             self,
             RustType::Bool | RustType::Int | RustType::F64 | RustType::Complex | RustType::Number
         )
+    }
+
+    /// Report whether the type is a `set` or `frozenset`.
+    #[must_use]
+    pub fn is_set(self) -> bool {
+        matches!(self, RustType::Set | RustType::FrozenSet)
     }
 
     /// Report whether generated code can copy the value instead of cloning it.
@@ -69,6 +79,8 @@ impl RustType {
             RustType::List => &RustType::List,
             RustType::Dict => &RustType::Dict,
             RustType::Tuple => &RustType::Tuple,
+            RustType::Set => &RustType::Set,
+            RustType::FrozenSet => &RustType::FrozenSet,
             // These already hold `None`.
             RustType::None | RustType::Optional(_) | RustType::Value => return self,
         })
@@ -104,6 +116,8 @@ impl fmt::Display for RustType {
             RustType::List => f.write_str("PyList"),
             RustType::Dict => f.write_str("PyDict"),
             RustType::Tuple => f.write_str("PyTuple"),
+            RustType::Set => f.write_str("PySet"),
+            RustType::FrozenSet => f.write_str("PyFrozenSet"),
             RustType::None => f.write_str("()"),
             RustType::Optional(inner) => write!(f, "Option<{inner}>"),
             RustType::Value => f.write_str("Value"),
@@ -123,6 +137,8 @@ impl ToTokens for RustType {
             RustType::List => quote!(PyList),
             RustType::Dict => quote!(PyDict),
             RustType::Tuple => quote!(PyTuple),
+            RustType::Set => quote!(PySet),
+            RustType::FrozenSet => quote!(PyFrozenSet),
             RustType::None => quote!(()),
             RustType::Optional(inner) => quote!(Option<#inner>),
             RustType::Value => quote!(Value),
@@ -135,7 +151,7 @@ impl ToTokens for RustType {
 pub enum UnsupportedType {
     /// `Any` or `Unknown`: ty could not prove a type, e.g. an unannotated parameter.
     Dynamic,
-    /// A real type the transpiler does not map yet, e.g. `set[int]`.
+    /// A real type the transpiler does not map yet, e.g. `bytes`.
     NotMapped(String),
 }
 
@@ -216,6 +232,8 @@ pub fn to_rust_type<'db>(
         (instance(KnownClass::Str), RustType::String),
         (instance(KnownClass::List), RustType::List),
         (instance(KnownClass::Dict), RustType::Dict),
+        (instance(KnownClass::Set), RustType::Set),
+        (instance(KnownClass::FrozenSet), RustType::FrozenSet),
         (
             Type::homogeneous_tuple(db, environment, instance(KnownClass::Object)),
             RustType::Tuple,
@@ -230,4 +248,39 @@ pub fn to_rust_type<'db>(
     Err(UnsupportedType::NotMapped(
         ty.display(db, environment).to_string(),
     ))
+}
+
+/// Report whether every value of `ty` is one the runtime can hash: `None`,
+/// a number, a string, a frozenset, or a tuple of such values.
+pub(crate) fn hashable<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    ty: Type<'db>,
+) -> bool {
+    if contains_dynamic(db, ty) || matches!(ty, Type::Never) {
+        return false;
+    }
+    let leaves: Vec<Type<'db>> = [
+        KnownClass::NoneType,
+        KnownClass::Int,
+        KnownClass::Float,
+        KnownClass::Complex,
+        KnownClass::Str,
+        KnownClass::FrozenSet,
+    ]
+    .into_iter()
+    .map(|class| class.to_instance(db, environment))
+    .collect();
+    // Each level of tuple nesting the type displays needs one more level here.
+    let depth = ty
+        .display(db, environment)
+        .to_string()
+        .matches("tuple")
+        .count();
+    let mut values = UnionType::from_elements(db, environment, leaves.iter().copied());
+    for _ in 0..depth {
+        let tuple = Type::homogeneous_tuple(db, environment, values);
+        values = UnionType::from_elements(db, environment, leaves.iter().copied().chain([tuple]));
+    }
+    ty.is_assignable_to(db, environment, values)
 }

@@ -52,7 +52,7 @@ pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
         Stmt::Expr(s) if !s.value.is_call_expr() && !s.value.is_string_literal_expr() => {
             unsupported("expression statement other than a call", UNPLANNED)
         }
-        Stmt::AugAssign(assign) if !arithmetic(assign.op) => {
+        Stmt::AugAssign(assign) if !translated(assign.op) => {
             unsupported(&format!("`{}=` operator", assign.op.as_str()), UNPLANNED)
         }
         Stmt::Assign(assign) if assign.targets.len() > 1 => {
@@ -131,7 +131,6 @@ pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
             unsupported("dict unpacking in a comprehension", UNPLANNED)
         }
         Expr::Lambda(_) => unsupported("lambda", PLANNED),
-        Expr::Set(_) => unsupported("set display", PLANNED),
         Expr::Starred(_) => unsupported("starred unpacking", PLANNED),
         Expr::Subscript(sub) if sub.slice.is_slice_expr() => unsupported("slicing", PLANNED),
         Expr::Dict(dict) if dict.items.iter().any(|item| item.key.is_none()) => {
@@ -152,7 +151,7 @@ pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
                 UNPLANNED,
             )
         }
-        Expr::BinOp(binary) if !arithmetic(binary.op) => {
+        Expr::BinOp(binary) if !translated(binary.op) => {
             unsupported(&format!("`{}` operator", binary.op.as_str()), UNPLANNED)
         }
         Expr::UnaryOp(unary) if unary.op == UnaryOp::Invert => {
@@ -179,10 +178,17 @@ fn asynchronous(generators: &[Comprehension]) -> bool {
     generators.iter().any(|generator| generator.is_async)
 }
 
-/// Report whether the emitter translates an augmented or binary operator.
+/// Report whether the emitter translates an arithmetic operator.
 pub(crate) fn arithmetic(op: Operator) -> bool {
     use Operator::{Add, Div, FloorDiv, Mod, Mult, Sub};
     matches!(op, Add | Sub | Mult | Div | FloorDiv | Mod)
+}
+
+// The bitwise operators `|`, `&` and `^` translate between sets only, which
+// takes types to decide.
+fn translated(op: Operator) -> bool {
+    use Operator::{BitAnd, BitOr, BitXor};
+    arithmetic(op) || matches!(op, BitOr | BitAnd | BitXor)
 }
 
 // A literal constant evaluates to an equal value every time, so a call can

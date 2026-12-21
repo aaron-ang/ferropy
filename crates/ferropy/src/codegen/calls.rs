@@ -137,6 +137,9 @@ impl Emitter<'_, '_> {
             let value = self.numeric(&attr.value)?;
             return Ok((quote!(#value.conjugate()), RustType::Number));
         }
+        if receiver.is_set() {
+            return self.set_method(attr, args, receiver, inferred);
+        }
         // Methods borrow the receiver, so a local is used without cloning.
         let (value, _) = self.borrowed(&attr.value)?;
         let (code, available) = match (receiver, name, args) {
@@ -205,7 +208,9 @@ impl Emitter<'_, '_> {
                 let (value, ty) = self.borrowed(arg)?;
                 let code = match ty {
                     RustType::String => quote!(rt::strings::length(&#value)),
-                    List | Dict | Tuple => quote!(#value.length()),
+                    List | Dict | Tuple | RustType::Set | RustType::FrozenSet => {
+                        quote!(#value.length())
+                    }
                     _ => bail!("{}: unsupported len argument", self.location(arg.start())),
                 };
                 (code, RustType::Int)
@@ -245,6 +250,23 @@ impl Emitter<'_, '_> {
                     quote!(None)
                 };
                 (quote!(#n.round(#digits)?), RustType::Number)
+            }
+            ("set", []) => (quote!(PySet::new()), RustType::Set),
+            ("set", [arg]) => {
+                let source = self.source(arg)?;
+                (quote!(PySet::from_source(#source, PYTHON)?), RustType::Set)
+            }
+            ("frozenset", []) => (quote!(PyFrozenSet::default()), RustType::FrozenSet),
+            ("frozenset", [arg]) => {
+                let source = self.source(arg)?;
+                (
+                    quote!(PyFrozenSet::from_source(#source, PYTHON)?),
+                    RustType::FrozenSet,
+                )
+            }
+            ("hash", [arg]) => {
+                let value = self.tagged(arg)?;
+                (quote!(#value.hash()?), RustType::Int)
             }
             ("print", _) => {
                 return Err(Unsupported::error(

@@ -6,7 +6,7 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
-use super::{Emitter, Unsupported, imports, projection::Consumption, scope::Access, stmt};
+use super::{Emitter, Unsupported, imports, projection::Consumption, scope::Access, sets, stmt};
 use crate::analysis::{self, ownership::Operations};
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, F64, List, Tuple};
 use crate::syntax;
@@ -48,7 +48,9 @@ pub(super) fn displayed((value, ty): Typed) -> TokenStream {
             quote!(PyNumber::from(#value))
         }
         RustType::Int | RustType::Number => quote!(#value.to_str()?),
-        List | Dict | Tuple | RustType::Value => quote!(#value.to_str(PYTHON)?),
+        List | Dict | Tuple | RustType::Set | RustType::FrozenSet | RustType::Value => {
+            quote!(#value.to_str(PYTHON)?)
+        }
         RustType::None | RustType::Optional(_) => {
             let value = boxed((value, ty));
             quote!(#value.to_str(PYTHON)?)
@@ -76,6 +78,8 @@ pub(super) fn unbox(code: TokenStream, ty: RustType) -> Typed {
         List => ("list", ty),
         Dict => ("dict", ty),
         Tuple => ("tuple", ty),
+        RustType::Set => ("set", ty),
+        RustType::FrozenSet => ("frozenset", ty),
         RustType::None => ("unit", ty),
         RustType::Optional(_) | RustType::Value => unreachable!("unions have no accessor"),
     };
@@ -392,6 +396,7 @@ impl Emitter<'_, '_> {
             Expr::Dict(dict) => self.dict(dict)?,
             Expr::ListComp(comprehension) => self.list_comprehension(comprehension)?,
             Expr::DictComp(comprehension) => self.dict_comprehension(comprehension)?,
+            Expr::Set(set) => self.set_display(set)?,
             // Cloning a list or dict handle aliases it, as Python binding does.
             Expr::Name(name) => return self.read(name, true),
             Expr::Call(call) => return self.call(call, inferred, consumption),
@@ -542,6 +547,23 @@ impl Emitter<'_, '_> {
         }
     }
 
+    // A `set` target updates in place; other targets rebind to the result.
+    pub(super) fn augmented(
+        &self,
+        operands: [&Expr; 2],
+        (a, l): Typed,
+        op: Operator,
+        (b, r): Typed,
+    ) -> Result<Typed> {
+        if l == RustType::Set
+            && r.is_set()
+            && let Some(code) = sets::augmented(&a, op, &b)
+        {
+            return Ok((code, l));
+        }
+        self.binary(operands, (a, l), op, (b, r))
+    }
+
     pub(super) fn binary(
         &self,
         operands: [&Expr; 2],
@@ -553,12 +575,11 @@ impl Emitter<'_, '_> {
         if (l, r, op) == (RustType::String, RustType::String, Add) {
             return Ok((quote!((#a + &#b)), RustType::String));
         }
-        if !syntax::arithmetic(op) {
-            bail!(
-                "{}: unsupported operator {}",
-                self.location(operands[0].start()),
-                op.as_str()
-            );
+        if l.is_set()
+            && r.is_set()
+            && let Some(code) = sets::binary(&a, op, &b)
+        {
+            return Ok((code, l));
         }
         if !supports_binary(l, op, r) {
             // Repeating a list is planned.
