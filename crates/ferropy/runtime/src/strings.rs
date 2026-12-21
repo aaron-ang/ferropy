@@ -1,5 +1,7 @@
 //! Operations on Unicode code points.
 
+use std::iter;
+
 use num_bigint::BigInt;
 use unicode_general_category::{self, GeneralCategory};
 
@@ -63,6 +65,17 @@ pub fn repeat(value: &str, count: &PyInt) -> Result<String> {
         out.push_str(value);
     }
     Ok(out)
+}
+
+/// Iterate over the code points of a string as one-character strings, as
+/// `for c in value` does.
+pub fn characters(value: String) -> impl Iterator<Item = String> {
+    let mut position = 0;
+    iter::from_fn(move || {
+        let c = value[position..].chars().next()?;
+        position += c.len_utf8();
+        Some(c.to_string())
+    })
 }
 
 /// Report whether `needle` occurs in `haystack`, as Python's `in` does.
