@@ -26,7 +26,7 @@ world ann bo! world!
 
 ```rust
 use ferropy_runtime::{self as rt, Complex64, Op, PyInt, PyNumber};
-const PYTHON: rt::Python = rt::Python::V3_12;
+const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0(mut v0: Option<String>, v1: PyInt, v2: bool) -> rt::Result<String> {
     if v0.is_none() {
         v0 = Some(String::from("world"));

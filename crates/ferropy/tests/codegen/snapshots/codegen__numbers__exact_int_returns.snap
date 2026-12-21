@@ -32,7 +32,7 @@ False 1
 
 ```rust
 use ferropy_runtime::{self as rt, PyInt, PyNumber, Value};
-const PYTHON: rt::Python = rt::Python::V3_12;
+const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0(v0: PyInt) -> rt::Result<PyInt> {
     return Ok((v0.clone() * PyInt::from(2i64)));
 }

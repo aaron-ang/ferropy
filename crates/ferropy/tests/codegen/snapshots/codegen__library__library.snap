@@ -141,7 +141,7 @@ pub fn __import__() -> rt::Result<()> {
 /// `libt`
 mod m0 {
     use ferropy_runtime::{self as rt, Op, PyDict, PyInt, PyList, PyNumber, Value};
-    pub(crate) const PYTHON: rt::Python = rt::Python::V3_12;
+    pub(crate) const PYTHON: rt::Python = rt::Python::V3_14;
     /// SCALE
     const K0: i64 = 3i64;
     thread_local! {

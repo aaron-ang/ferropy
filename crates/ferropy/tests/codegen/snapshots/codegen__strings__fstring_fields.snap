@@ -34,7 +34,7 @@ nested 3'é'
 use ferropy_runtime::{
     self as rt, Complex64, Op, PyDict, PyInt, PyList, PyNumber, PyTuple, Value,
 };
-const PYTHON: rt::Python = rt::Python::V3_12;
+const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0(v0: PyInt, v1: PyNumber, v2: String) -> rt::Result<String> {
     return Ok(
         format!(

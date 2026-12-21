@@ -34,7 +34,7 @@ True
 
 ```rust
 use ferropy_runtime::{self as rt, PyDict, PyInt, PyNumber, Value};
-const PYTHON: rt::Python = rt::Python::V3_12;
+const PYTHON: rt::Python = rt::Python::V3_14;
 fn run() -> rt::Result<()> {
     let v0: PyDict;
     let v1: PyDict;

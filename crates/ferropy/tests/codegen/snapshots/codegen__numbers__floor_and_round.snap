@@ -44,7 +44,7 @@ print(round(-35.0, -1))
 
 ```rust
 use ferropy_runtime::{self as rt, Op, PyInt, PyNumber};
-const PYTHON: rt::Python = rt::Python::V3_12;
+const PYTHON: rt::Python = rt::Python::V3_14;
 fn run() -> rt::Result<()> {
     rt::println!(
         "{}",

@@ -16,7 +16,7 @@ use super::package;
 /// A crate's manifest and its Rust files, by path relative to the crate.
 pub(super) struct Embedded {
     name: &'static str,
-    manifest: &'static str,
+    pub(super) manifest: &'static str,
     files: &'static [(&'static str, &'static str)],
     /// Embedded crates the manifest names by path: the string
     /// `"@<name>@"` stands for each one's installed copy.

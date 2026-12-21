@@ -10,10 +10,23 @@ fn manifest(path: &str) -> Table {
         .unwrap()
 }
 
+fn member(path: &str) -> Table {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+    let manifest = cargo_toml::Manifest::from_path(path).unwrap();
+    toml::to_string(&manifest).unwrap().parse().unwrap()
+}
+
+fn written(name: &str) -> Table {
+    fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("{name}/Cargo.toml.in")))
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
 #[test]
 fn written_runtime_matches_the_workspace_crate() {
-    let written = manifest("runtime/Cargo.toml.in");
-    let member = manifest("../ferropy-runtime/Cargo.toml");
+    let written = written("runtime");
+    let member = member("../ferropy-runtime/Cargo.toml");
     let workspace = manifest("../../Cargo.toml");
     assert_eq!(written["dependencies"], member["dependencies"]);
     assert_eq!(written["features"], member["features"]);
@@ -39,8 +52,8 @@ fn without_paths(dependencies: &Value) -> Value {
 // workspace's host crate.
 #[test]
 fn written_host_matches_the_workspace_crate() {
-    let written = manifest("host/Cargo.toml.in");
-    let member = manifest("../ferropy-host/Cargo.toml");
+    let written = written("host");
+    let member = member("../ferropy-host/Cargo.toml");
     assert_eq!(
         without_paths(&written["dependencies"]),
         without_paths(&member["dependencies"])
@@ -52,8 +65,8 @@ fn written_host_matches_the_workspace_crate() {
 // workspace's cpython crate.
 #[test]
 fn written_cpython_matches_the_workspace_crate() {
-    let written = manifest("cpython/Cargo.toml.in");
-    let member = manifest("../ferropy-cpython/Cargo.toml");
+    let written = written("cpython");
+    let member = member("../ferropy-cpython/Cargo.toml");
     assert_eq!(
         without_paths(&written["dependencies"]),
         without_paths(&member["dependencies"])

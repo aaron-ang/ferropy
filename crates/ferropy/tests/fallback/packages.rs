@@ -5,7 +5,9 @@ use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 use crate::support::{self, per_release};
 
-use super::common::{assert_same, build, native, rejected, run, suffix, unpacked, venv};
+use super::common::{
+    assert_same, build, native, other_release, rejected, run, suffix, unpacked, venv,
+};
 
 per_release!(free_threaded:
     bundles_installed_packages,
@@ -16,7 +18,7 @@ per_release!(free_threaded:
     preserves_site_packages_order,
 );
 
-per_release!(["3.14" python_3_14]:
+per_release!(default:
     rejects_packages_left_out,
     builds_past_doctest_imports_left_out,
     rejects_modules_without_source,
@@ -499,7 +501,7 @@ fn rejects_modules_without_source(python: &str) {
 // Packages installed for another Python release fail the build.
 fn rejects_packages_of_another_release(python: &str) {
     let dir = support::test_dir();
-    let other = if python == "3.13" { "3.14" } else { "3.13" };
+    let other = other_release(python);
     let (_, build) = rejected(&dir, "release", other, python, "import tinypkg");
     let error = build();
     assert!(
@@ -517,7 +519,7 @@ fn rejects_packages_of_another_release(python: &str) {
 // examples.
 fn builds_past_doctest_imports_of_another_release(python: &str) {
     let dir = support::test_dir();
-    let other = if python == "3.13" { "3.14" } else { "3.13" };
+    let other = other_release(python);
     venv(&dir, other);
     fs::write(dir.join("helpers.py"), "import mixed\n").unwrap();
     let program = indoc! {r#"

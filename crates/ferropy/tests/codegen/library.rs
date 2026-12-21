@@ -111,7 +111,7 @@ fn library() {
         let python = String::from_utf8(python.stdout).unwrap();
         assert_eq!(call_library(&dir, &rust), python, "{version}");
         if version == SNAPSHOT_RELEASE {
-            snapshot = Some(rust);
+            snapshot = Some(differential::snapshot_rust(&rust, &dir));
         }
     }
     insta::assert_snapshot!(snapshot.unwrap());
@@ -279,7 +279,7 @@ fn explicit_exports() {
             .unwrap();
         assert!(!output.status.success(), "internal helper was exported");
         if version == SNAPSHOT_RELEASE {
-            snapshot = Some(rust);
+            snapshot = Some(differential::snapshot_rust(&rust, &dir));
         }
     }
     insta::assert_snapshot!(snapshot.unwrap());

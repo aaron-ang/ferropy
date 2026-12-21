@@ -38,7 +38,7 @@ n 2
 
 ```rust
 use ferropy_runtime::{self as rt, Complex64, PyInt, PyNumber, Value};
-const PYTHON: rt::Python = rt::Python::V3_12;
+const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0() -> rt::Result<PyInt> {
     let mut v0: PyInt;
     v0 = PyInt::from(0i64);

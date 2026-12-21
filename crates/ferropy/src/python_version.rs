@@ -2,7 +2,6 @@
 
 use std::fmt::{self, Display, Formatter};
 use std::fs;
-use std::ops::RangeInclusive;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -12,15 +11,12 @@ use ruff_db::system::{OsSystem, SystemPath, SystemPathBuf};
 use ruff_python_ast::PythonVersion;
 use ruff_python_ast::script::ScriptTag;
 use toml::{Table, Value};
+
+use crate::config::{FREE_THREADED_PYTHON_VERSIONS, PYTHON_VERSIONS};
 use ty_python_semantic::{
     PythonEnvironment, PythonVersionFileSource, PythonVersionSource, PythonVersionWithSource,
     SitePackagesPaths,
 };
-
-// Python releases whose semantics generated programs can follow. These are
-// the CPython releases still maintained upstream, and CI compares generated
-// programs with each of them. Type inspection accepts any release ty does.
-const SUPPORTED: RangeInclusive<PythonVersion> = PythonVersion::PY311..=PythonVersion::PY315;
 
 /// A Python release and whether it is `CPython`'s free-threaded build (PEP
 /// 703), spelled as uv and `CPython` spell it: `3.14`, or `3.14t` for the
@@ -64,9 +60,21 @@ impl Release {
         if !version.free_threaded_build_available() {
             return Err(format!("Python {version} has no free-threaded build"));
         }
-        if version < PythonVersion::PY314 {
+        if !FREE_THREADED_PYTHON_VERSIONS.contains(&version) {
+            if let Some(first) = FREE_THREADED_PYTHON_VERSIONS.first()
+                && version < *first
+            {
+                return Err(format!(
+                    "ferropy supports free-threaded builds from Python {first}, not {version}"
+                ));
+            }
+            let supported = FREE_THREADED_PYTHON_VERSIONS
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
             return Err(format!(
-                "ferropy supports free-threaded builds from Python 3.14, not {version}"
+                "ferropy supports free-threaded builds for Python {supported}, not {version}"
             ));
         }
         Ok(Self {
@@ -92,14 +100,14 @@ pub(crate) struct Target {
 impl Target {
     /// Require a release whose semantics generated programs can follow.
     pub(crate) fn supported(self) -> Result<PythonVersionWithSource> {
-        if !SUPPORTED.contains(&self.python.version) {
+        if !PYTHON_VERSIONS.contains(&self.python.version) {
             bail!(
                 "Python {} from {} is unsupported; ferropy supports {} to {}. \
                  Pass --python-version to choose a supported release.",
                 self.python.version,
                 self.origin,
-                SUPPORTED.start(),
-                SUPPORTED.end()
+                PYTHON_VERSIONS.first().unwrap(),
+                PYTHON_VERSIONS.last().unwrap()
             );
         }
         Ok(self.python)

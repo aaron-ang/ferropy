@@ -302,7 +302,7 @@ fn failed_runs_remove_temporary_files(release: &str) {
 }
 
 #[cfg(unix)]
-support::per_release!(["3.14" python_3_14]: interrupted_runs_remove_temporary_files);
+support::per_release!(default: interrupted_runs_remove_temporary_files);
 
 #[cfg(unix)]
 fn interrupted_runs_remove_temporary_files(release: &str) {
@@ -323,7 +323,7 @@ fn interrupted_runs_remove_temporary_files(release: &str) {
 }
 
 #[cfg(unix)]
-support::per_release!(["3.14" python_3_14]: next_run_removes_the_files_of_a_killed_run);
+support::per_release!(default: next_run_removes_the_files_of_a_killed_run);
 
 // A killed `ferropy run` cannot remove its temporary files. The program it
 // started keeps them while it runs, and the next run removes them after.

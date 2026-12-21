@@ -1,7 +1,7 @@
 //! Match `PyO3`'s `Py_3_*` cfgs, let the benchmarks find the interpreter
 //! library that `PyO3` links, and emit the benchmarked programs with ferropy
 //! into `OUT_DIR`, so the benchmarks run the code that ferropy emits today.
-//! Programs are emitted for Python 3.12 as libraries, whose `__main__`
+//! Native programs are emitted for the default release as libraries, whose `__main__`
 //! blocks do not run. The mixed program is emitted for the release of the
 //! interpreter that `PyO3` links, which compiles its references.
 
@@ -34,7 +34,7 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let programs = manifest.join("programs");
-    let native: Release = "3.12".parse().unwrap();
+    let native: Release = ferropy::DEFAULT_PYTHON_RELEASE.parse().unwrap();
     for name in NATIVE {
         let path = programs.join(format!("{name}.py"));
         println!("cargo::rerun-if-changed={}", path.display());

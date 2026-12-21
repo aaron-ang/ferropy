@@ -37,7 +37,7 @@ print(callback())
 
 ```rust
 use ferropy_runtime::{self as rt};
-const PYTHON: rt::Python = rt::Python::V3_12;
+const PYTHON: rt::Python = rt::Python::V3_14;
 fn run() -> rt::Result<()> {
     crate::m1::run()?;
     Ok(())
@@ -145,7 +145,7 @@ mod m3 {
                 &crate::m1::G1,
                 "a",
                 "read",
-                "",
+                "a.py",
                 PYTHON,
             )?;
             crate::m1::f0()?

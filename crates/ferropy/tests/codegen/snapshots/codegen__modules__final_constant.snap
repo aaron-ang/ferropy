@@ -68,7 +68,7 @@ True False s True
 
 ```rust
 use ferropy_runtime::{self as rt, Op, PyInt, PyNumber, Value};
-const PYTHON: rt::Python = rt::Python::V3_12;
+const PYTHON: rt::Python = rt::Python::V3_14;
 /// STEP
 const K0: i64 = 3i64;
 /// LOW

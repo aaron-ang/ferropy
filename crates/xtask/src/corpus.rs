@@ -35,10 +35,7 @@ use manifest::Manifest;
 use profile::Profile;
 use report::Report;
 
-/// The Python releases ferropy supports, as `SUPPORTED` in
-/// `crates/ferropy/src/python_version.rs` lists them. The differential test
-/// compares programs on each.
-const RELEASES: [&str; 5] = ["3.11", "3.12", "3.13", "3.14", "3.15"];
+use ferropy::{DEFAULT_PYTHON_RELEASE, PYTHON_RELEASES as RELEASES};
 
 #[derive(Parser)]
 pub(crate) struct Args {
@@ -46,7 +43,7 @@ pub(crate) struct Args {
     #[arg(long, value_name = "DIR")]
     out: Option<PathBuf>,
     /// Check programs for this Python release
-    #[arg(long, value_name = "X.Y", default_value = "3.14")]
+    #[arg(long, value_name = "X.Y", default_value = DEFAULT_PYTHON_RELEASE)]
     python_version: String,
     /// Vendor the programs accepted for every supported release, with the
     /// modules beside them that they import, for the differential test

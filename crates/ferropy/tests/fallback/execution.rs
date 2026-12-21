@@ -8,9 +8,9 @@ use indoc::indoc;
 
 use crate::support::{self, Program, per_release};
 
-#[cfg(unix)]
-use super::common::venv;
 use super::common::{assert_same, build, cpython, last_line, native, run};
+#[cfg(unix)]
+use super::common::{other_release, venv};
 
 per_release!(free_threaded:
     runs_like_cpython,
@@ -284,7 +284,7 @@ fn follows_a_free_threaded_environment(python: &str) {
         &cpython(python, &dir, program.entry(), &[]),
     );
 
-    let other = if python == "3.14t" { "3.15" } else { "3.14" };
+    let other = other_release(python);
     fs::write(
         dir.join("ty.toml"),
         formatdoc! {r#"

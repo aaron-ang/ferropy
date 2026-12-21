@@ -27,7 +27,7 @@ X = 1
 
 ```rust
 use ferropy_runtime::{self as rt};
-const PYTHON: rt::Python = rt::Python::V3_12;
+const PYTHON: rt::Python = rt::Python::V3_14;
 fn run() -> rt::Result<()> {
     crate::m1::run()?;
     rt::println!(
@@ -38,7 +38,7 @@ fn run() -> rt::Result<()> {
                 &crate::m1::G0,
                 "a",
                 "f",
-                "",
+                "a.py",
                 PYTHON,
             )?;
             crate::m1::f0()?
@@ -74,7 +74,7 @@ mod m1 {
                 &crate::m2::G0,
                 "b",
                 "X",
-                "",
+                "b.py",
                 PYTHON,
             )?,
         );

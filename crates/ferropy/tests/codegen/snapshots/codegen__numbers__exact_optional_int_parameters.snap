@@ -52,7 +52,7 @@ False
 
 ```rust
 use ferropy_runtime::{self as rt, PyInt, PyNumber, Value};
-const PYTHON: rt::Python = rt::Python::V3_12;
+const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0(v0: Option<PyInt>) -> rt::Result<()> {
     rt::println!("{}", Value::from(v0.clone()).to_str(PYTHON)?);
     if !v0.is_none() {

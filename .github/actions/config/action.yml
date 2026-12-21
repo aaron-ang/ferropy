@@ -1,0 +1,43 @@
+name: Repository configuration
+description: Read standard Python version files and resolved development tool versions.
+outputs:
+  python:
+    description: Supported Python releases as a JSON array.
+    value: ${{ steps.read.outputs.python }}
+  python-install:
+    description: Regular Python releases for setup-python.
+    value: ${{ steps.read.outputs.python-install }}
+  default-python:
+    description: Representative Python release.
+    value: ${{ steps.read.outputs.default-python }}
+  codspeed:
+    description: CodSpeed version selected by Cargo.lock.
+    value: ${{ steps.read.outputs.codspeed }}
+runs:
+  using: composite
+  steps:
+    - id: read
+      shell: python
+      run: |
+        import json
+        import os
+        from pathlib import Path
+        import tomllib
+
+        lines = Path("crates/ferropy/.python-versions").read_text().splitlines()
+        versions = [line.split("#", 1)[0].strip() for line in lines]
+        versions = [version for version in versions if version]
+        regular = [version for version in versions if not version.endswith("t")]
+        default = Path("crates/ferropy/.python-version").read_text().strip()
+        assert default in regular
+        lock = tomllib.loads(Path("Cargo.lock").read_text())
+        codspeed = next(package["version"] for package in lock["package"] if package["name"] == "codspeed-divan-compat")
+        outputs = {
+            "python": json.dumps(versions),
+            "python-install": "\n".join(regular),
+            "default-python": default,
+            "codspeed": codspeed,
+        }
+        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            for name, value in outputs.items():
+                output.write(f"{name}<<FERROPY_CONFIG\n{value}\nFERROPY_CONFIG\n")

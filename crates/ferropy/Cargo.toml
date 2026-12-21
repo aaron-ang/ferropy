@@ -6,27 +6,27 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-anyhow = "1"
+anyhow = { workspace = true }
 backon = { version = "1", default-features = false, features = ["std-blocking-sleep"] }
-cargo_metadata = "0.23"
+cargo_metadata = { workspace = true }
 cbindgen = { version = "0.29", default-features = false }
-clap = { version = "4", features = ["derive"] }
+clap = { workspace = true, features = ["derive"] }
 dunce = "1"
-etcetera = "0.11"
+etcetera = { workspace = true }
 hex = "0.4"
 lddtree = "0.6"
-libsui = "0.16"
-object = { version = "0.41", default-features = false, features = ["read_core", "elf", "macho", "pe", "coff", "std"] }
+libsui = { workspace = true }
+object = { workspace = true, default-features = false, features = ["read_core", "elf", "macho", "pe", "coff", "std"] }
 pep440_rs = "0.7"
 prettyplease = { version = "0.3", features = ["verbatim"] }
 proc-macro2 = "1"
 quote = "1"
 # ty and ruff crates are internal APIs with no stability promise; keep every version pinned exactly.
-ruff_db = { version = "=0.0.24", features = ["os"] }
+ruff_db = { workspace = true, features = ["os"] }
 ruff_notebook = "=0.0.24"
-ruff_python_ast = "=0.0.24"
-ruff_python_parser = "=0.0.24"
-ruff_python_stdlib = "=0.0.24"
+ruff_python_ast = { workspace = true }
+ruff_python_parser = { workspace = true }
+ruff_python_stdlib = { workspace = true }
 ruff_text_size = "=0.0.24"
 rustc_version = "0.4"
 ruzstd = "0.9"
@@ -34,20 +34,20 @@ salsa = "=0.28.7"
 # salsa 0.28.7 accepts newer macro-rules releases that renamed the `lru` option; keep them matched.
 salsa-macro-rules = "=0.28.7"
 salsa-macros = "=0.28.7"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
 sha2 = "0.11"
 shlex = "2"
-syn = { version = "3", default-features = false, features = ["full", "parsing", "printing"] }
+syn = { workspace = true, default-features = false, features = ["full", "parsing", "printing"] }
 tar = { version = "0.4", default-features = false }
-tempfile = "3"
-toml = "1"
+tempfile = { workspace = true }
+toml = { workspace = true }
 ty_module_resolver = "=0.0.24"
 ty_python_core = "=0.0.24"
 ty_python_semantic = "=0.0.24"
 ty_vendored = "=0.0.24"
 ureq = { version = "3.5", default-features = false, features = ["rustls", "platform-verifier"] }
-zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { workspace = true, default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", default-features = false, features = ["std"] }
@@ -56,12 +56,17 @@ signal-hook = "0.4"
 [target.'cfg(windows)'.dependencies]
 ctrlc = "3"
 
+[build-dependencies]
+cargo_toml.workspace = true
+toml.workspace = true
+
 [dev-dependencies]
+cargo_toml.workspace = true
 cc = "1"
-indoc = "2"
+indoc = { workspace = true }
 insta = { version = "1.49.0", default-features = false }
-object = { version = "0.41", default-features = false, features = ["read_core", "elf", "macho", "pe", "coff", "std", "write"] }
-syn = { version = "3", default-features = false, features = ["full", "parsing", "printing", "visit-mut"] }
+object = { workspace = true, default-features = false, features = ["read_core", "elf", "macho", "pe", "coff", "std", "write"] }
+syn = { workspace = true, default-features = false, features = ["full", "parsing", "printing", "visit-mut"] }
 
 # Keep the Salsa macro crates aligned with salsa even though only transitive dependencies use them.
 [package.metadata.cargo-machete]

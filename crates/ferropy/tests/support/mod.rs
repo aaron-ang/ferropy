@@ -24,4 +24,4 @@ pub use self::{
     release::{RELEASES, SNAPSHOT_RELEASE},
 };
 #[allow(unused_imports)]
-pub(crate) use release::per_release;
+pub(crate) use release::{configured_python_releases, per_release};

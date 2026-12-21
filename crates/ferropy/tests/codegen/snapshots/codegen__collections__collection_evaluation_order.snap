@@ -35,7 +35,7 @@ print(xs)
 
 ```rust
 use ferropy_runtime::{self as rt, Op, PyDict, PyInt, PyList, PyNumber, Value};
-const PYTHON: rt::Python = rt::Python::V3_12;
+const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0(v0: PyList) -> rt::Result<PyInt> {
     v0.append(Value::from(PyInt::from(0i64)));
     return Ok((v0.length() - PyInt::from(1i64)));

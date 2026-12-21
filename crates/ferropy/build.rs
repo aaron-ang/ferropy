@@ -1,5 +1,8 @@
 //! Embed generated crates' Rust sources and license notices.
 
+#[path = "build/config.rs"]
+mod config;
+
 use std::{
     env,
     fmt::Write as _,
@@ -17,6 +20,13 @@ fn main() {
     }
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let resolved = cargo_toml::Manifest::from_path(manifest_dir.join("Cargo.toml")).unwrap();
+    let resolved: toml::Table = toml::to_string(&resolved).unwrap().parse().unwrap();
+    config::write(
+        &manifest_dir,
+        &out,
+        resolved["package"]["edition"].as_str().unwrap(),
+    );
     for name in ["runtime", "cpython", "host"] {
         let root = manifest_dir.join(name);
         println!("cargo::rerun-if-changed={}", root.display());

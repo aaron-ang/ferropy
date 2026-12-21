@@ -26,7 +26,7 @@ print(TABLE, NAMES['a'])
 
 ```rust
 use ferropy_runtime::{self as rt, PyDict, PyInt, PyList, PyTuple, Value};
-const PYTHON: rt::Python = rt::Python::V3_12;
+const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0() -> rt::Result<()> {
     rt::println!("{}", f1()?.to_str()?);
     Ok(())
