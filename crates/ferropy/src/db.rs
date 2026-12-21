@@ -26,7 +26,7 @@ use crate::exports;
 pub struct TranspilerDb {
     storage: Storage<Self>,
     marker_root: Arc<TempDir>,
-    files: Files,
+    files: Arc<Files>,
     system: OsSystem,
     vendored: VendoredFileSystem,
     rule_selection: Arc<RuleSelection>,
@@ -72,7 +72,7 @@ impl TranspilerDb {
         let db = Self {
             storage: Storage::new(None),
             marker_root: Arc::new(marker_root),
-            files: Files::default(),
+            files: Arc::default(),
             system,
             vendored,
             rule_selection: Arc::new(RuleSelection::from_registry(

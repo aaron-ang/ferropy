@@ -25,17 +25,14 @@ proc-macro2 = "1"
 quote = "1"
 # ty and ruff crates are internal APIs with no stability promise; keep every version pinned exactly.
 ruff_db = { workspace = true, features = ["os"] }
-ruff_notebook = "=0.0.24"
+ruff_notebook = "=0.0.25"
 ruff_python_ast = { workspace = true }
 ruff_python_parser = { workspace = true }
 ruff_python_stdlib = { workspace = true }
-ruff_text_size = "=0.0.24"
+ruff_text_size = "=0.0.25"
 rustc_version = "0.4"
 ruzstd = "0.9"
-salsa = "=0.28.7"
-# salsa 0.28.7 accepts newer macro-rules releases that renamed the `lru` option; keep them matched.
-salsa-macro-rules = "=0.28.7"
-salsa-macros = "=0.28.7"
+salsa = "=0.29.0"
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = "0.11"
@@ -44,10 +41,10 @@ syn = { workspace = true, default-features = false, features = ["full", "parsing
 tar = { version = "0.4", default-features = false }
 tempfile = { workspace = true }
 toml = { workspace = true }
-ty_module_resolver = "=0.0.24"
-ty_python_core = "=0.0.24"
-ty_python_semantic = "=0.0.24"
-ty_vendored = "=0.0.24"
+ty_module_resolver = "=0.0.25"
+ty_python_core = "=0.0.25"
+ty_python_semantic = "=0.0.25"
+ty_vendored = "=0.0.25"
 ureq = { version = "3.5", default-features = false, features = ["rustls", "platform-verifier"] }
 zip = { workspace = true, default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
@@ -69,10 +66,6 @@ indoc = { workspace = true }
 insta = { version = "1.49.0", default-features = false }
 object = { workspace = true, default-features = false, features = ["read_core", "elf", "macho", "pe", "coff", "std", "write"] }
 syn = { workspace = true, default-features = false, features = ["full", "parsing", "printing", "visit-mut"] }
-
-# Keep the Salsa macro crates aligned with salsa even though only transitive dependencies use them.
-[package.metadata.cargo-machete]
-ignored = ["salsa-macro-rules", "salsa-macros"]
 
 [lints]
 workspace = true
