@@ -135,6 +135,39 @@ fn supports_binary(left: RustType, op: Operator, right: RustType) -> bool {
     syntax::arithmetic(op) && left.is_numeric() && right.is_numeric()
 }
 
+fn is_sequence(ty: RustType) -> bool {
+    matches!(ty, List | Tuple | RustType::String)
+}
+
+pub(super) fn is_count(ty: RustType) -> bool {
+    matches!(ty, Bool | RustType::Int | RustType::Number)
+}
+
+// Repeat a sequence. Python evaluates the left operand first, so a count on
+// the left is evaluated before the sequence.
+fn repeat(sequence: Typed, count: Typed, count_first: bool) -> TokenStream {
+    let string = sequence.1 == RustType::String;
+    let sequence = sequence.0;
+    let count = convert(count, RustType::Int).expect("a count converts to int");
+    let call = |count: TokenStream| {
+        if string {
+            quote!(rt::strings::repeat(&#sequence, &#count)?)
+        } else {
+            quote!(#sequence.repeat(&#count)?)
+        }
+    };
+    if count_first {
+        let call = call(quote!(count));
+        let count = Operations::owned(count);
+        quote!({
+            let count = #count;
+            #call
+        })
+    } else {
+        call(count)
+    }
+}
+
 // Report whether the emitter translates an equality or ordering comparison
 // between operands of these types. Unions only test equality.
 pub(super) fn supports_comparison(op: CmpOp, left: RustType, right: RustType) -> bool {
@@ -571,6 +604,10 @@ impl Emitter<'_, '_> {
                 let values = boxed((b, r));
                 quote!(list.extend(#values)?;)
             }
+            Operator::Mult if l == List && is_count(r) => {
+                let count = convert((b, r), RustType::Int).expect("a count converts to int");
+                quote!(list.repeat_in_place(&#count)?;)
+            }
             _ => return self.binary(operands, (a, l), op, (b, r)),
         };
         let list = Operations::owned(a);
@@ -601,9 +638,13 @@ impl Emitter<'_, '_> {
         {
             return Ok((code, l));
         }
+        if op == Mult && is_sequence(l) && is_count(r) {
+            return Ok((repeat((a, l), (b, r), false), l));
+        }
+        if op == Mult && is_count(l) && is_sequence(r) {
+            return Ok((repeat((b, r), (a, l), true), r));
+        }
         if !supports_binary(l, op, r) {
-            // Repeating a list is planned.
-            let planned = op == Mult && (l == List || r == List);
             let range = operands[0].range().cover(operands[1].range());
             return Err(Unsupported::error(
                 &range,
@@ -614,7 +655,7 @@ impl Emitter<'_, '_> {
                     self.python_type(operands[0]),
                     self.python_type(operands[1])
                 ),
-                planned,
+                false,
             ));
         }
         if (l, r, op) == (Complex, Complex, Mult) {

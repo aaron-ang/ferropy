@@ -283,6 +283,89 @@ fn collection_errors() {
 }
 
 #[test]
+fn repetition() {
+    assert_translation!(indoc! {r#"
+        def n(k: int) -> int:
+            print("n", k)
+            return k
+
+        def seq() -> list[int]:
+            print("seq")
+            return [1, 2]
+
+        zeros = [0] * 3
+        print(zeros, 2 * [1, "a"], [1] * 0, [1] * -5, [1, 2] * True, False * [1])
+        print("ab" * 3, 2 * "é", "x" * 0, "x" * -1, "" * 5, "ab" * True)
+        print((1, 2) * 2, 3 * (None,), () * 4, (1,) * -2)
+        print(n(2) * seq(), seq() * n(2), n(2) * "s", "s" * n(2))
+        grid = [[0]] * 3
+        grid[0].append(1)
+        print(grid)
+        xs = [1, 2]
+        alias = xs
+        xs *= 2
+        print(xs, alias, xs == alias)
+        xs *= 1
+        print(alias)
+        xs *= 0
+        print(alias)
+        s = "ab"
+        s *= 2
+        print(s)
+        t = (1,)
+        t *= 3
+        print(t)
+        rows = [[1], [2]]
+        row = rows[0]
+        rows[0] *= 3
+        print(rows, row)
+        counts = [2, 3]
+        print("z" * counts[1], [None] * counts[0])
+        ws = [1]
+        ws *= n(3)
+        print(ws)
+        print(("a" + "b") * (1 + 1))
+
+        def grow(target: list[int]) -> int:
+            target.append(9)
+            return 2
+
+        def flag(k: int | bool) -> list[int]:
+            return [k] * k
+
+        vs = [1]
+        vs *= grow(vs)
+        print(vs)
+        vs *= True
+        print(vs, flag(2), flag(True))
+        table = {"k": [1]}
+        entry = table["k"]
+        table["k"] *= 3
+        print(table, entry)
+        words = ["ab"]
+        words[0] *= 2
+        print(words)
+    "#});
+}
+
+#[test]
+fn repetition_errors() {
+    for program in [
+        "print([1] * (9223372036854775807 + 1))\n",
+        "print(-1000000000000000000000000000000 * [1])\n",
+        "print('ab' * (9223372036854775807 + 1))\n",
+        "xs = [1]\nxs *= 9223372036854775807 + 1\n",
+        "print([1, 2] * 9223372036854775807)\n",
+        "print((1, 2) * 9223372036854775807)\n",
+        "xs = [1, 2]\nxs *= 9223372036854775807\n",
+        "print('ab' * 9223372036854775807)\n",
+        "print([] * 9223372036854775807, '' * 9223372036854775807, () * 9223372036854775807)\n",
+    ] {
+        differential::compare_messages(program);
+    }
+}
+
+#[test]
 fn rejects_unsupported_collections() {
     insta::assert_snapshot!(differential::rejected("print([1] < [2])\n"), @"input.py:1:7: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet");
     insta::assert_snapshot!(differential::rejected(indoc! {"
