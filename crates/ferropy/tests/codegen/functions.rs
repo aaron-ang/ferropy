@@ -603,6 +603,42 @@ fn function_arguments() {
     "});
 }
 
+// A lambda evaluates its defaults where the code passes it, in argument
+// order, and each call that passes no argument reads them.
+#[test]
+fn lambda_defaults() {
+    assert_translation!(indoc! {"
+        from collections.abc import Callable
+
+
+        def side(tag: str, n: int) -> int:
+            print('side', tag)
+            return n
+
+
+        def apply(g: Callable[[int], int], x: int) -> int:
+            print('apply')
+            return g(x) + g(x + 1)
+
+
+        def outer(base: int) -> int:
+            return apply(lambda v=side('v', base): v * 2, side('x', base))
+
+
+        words = ['bb', 'a', 'ccc']
+        print(apply(lambda v=side('n', 10): v + 1, side('x', 5)))
+        print(apply(x=side('x', 5), g=lambda v=side('n', 10): v + 1))
+        print(outer(4))
+        print(sorted(words, reverse=side('r', 1) == 1, key=lambda w=side('p', 0): len(w)))
+        print(sorted(words, key=lambda w=str(side('p', 2)): len(w), reverse=side('r', 1) == 1))
+        print(min([3, 1, 2], key=lambda v=side('min', 0): -v))
+        print(max(1, 5, 3, key=lambda v=side('max', 7): v % 4))
+        xs = [3, 1, 2]
+        xs.sort(key=lambda v=side('sort', 2): v % 2)
+        print(xs)
+    "});
+}
+
 // A nested function captures a `Callable` parameter and passes it on, and
 // another module's function passes through its module or a `from` import.
 #[test]
@@ -680,14 +716,14 @@ fn rejects_function_arguments() {
 
 
         print(apply(abs, 1))
-        print(apply(lambda v=1: v, 2))
         print(apply(lambda *vs: 1, 2))
+        print(apply(lambda v, n=1: v + n, 2))
         double = lambda v: v * 2
         print((lambda v: v)(1))
     "}), @"
     input.py:8:13: error[unsupported-syntax] a function the program does not define as a value is not supported yet
-    input.py:9:13: error[unsupported-syntax] lambda with a default is not supported yet
-    input.py:10:13: error[unsupported-syntax] lambda with variadic or keyword-only parameters is not supported
+    input.py:9:13: error[unsupported-syntax] lambda with variadic or keyword-only parameters is not supported
+    input.py:10:23: error[dynamic-type] `n=1` has type Unknown | Literal[1]
     input.py:11:10: error[unsupported-syntax] lambda is not supported yet
     input.py:12:7: error[unsupported-syntax] call of an expression other than a name or method is not supported
     input.py:12:8: error[unsupported-syntax] lambda is not supported yet

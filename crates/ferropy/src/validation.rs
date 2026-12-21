@@ -821,7 +821,7 @@ impl<'a> Validator<'a, '_> {
     }
 
     // Check the `key` function of an ordering call: `None`, a function, or
-    // a lambda of one parameter, whose type ty infers from the values.
+    // a lambda, whose parameter types ty infers from the values.
     fn visit_key(&mut self, key: &'a Expr) {
         let Expr::Lambda(lambda) = key else {
             if !matches!(key, Expr::NoneLiteral(_)) {
@@ -829,13 +829,16 @@ impl<'a> Validator<'a, '_> {
             }
             return;
         };
+        // The key takes one argument, and the others take their defaults.
         let single = lambda.parameters.as_deref().is_some_and(|parameters| {
-            parameters.posonlyargs.len() + parameters.args.len() == 1
-                && parameters.kwonlyargs.is_empty()
-                && parameters.vararg.is_none()
-                && parameters.kwarg.is_none()
+            let positional = parameters.posonlyargs.iter().chain(&parameters.args);
+            let required = positional
+                .clone()
+                .filter(|parameter| parameter.default.is_none())
+                .count();
+            positional.count() >= 1 && required <= 1
         });
-        if single || lambda_defaults(lambda) {
+        if single || !simple_parameters(lambda) {
             self.visit_function_value(key);
         } else {
             let construct = "`key` lambda without exactly one positional parameter";
@@ -875,22 +878,9 @@ impl<'a> Validator<'a, '_> {
     }
 
     fn visit_lambda(&mut self, lambda: &'a ExprLambda) {
-        let unsupported = if lambda_defaults(lambda) {
-            Some(Unsupported::new("lambda with a default", true))
-        } else if lambda.parameters.as_deref().is_some_and(|parameters| {
-            !parameters.kwonlyargs.is_empty()
-                || parameters.vararg.is_some()
-                || parameters.kwarg.is_some()
-        }) {
-            Some(Unsupported::new(
-                "lambda with variadic or keyword-only parameters",
-                false,
-            ))
-        } else {
-            None
-        };
-        if let Some(unsupported) = unsupported {
-            self.unsupported(lambda.range(), &unsupported);
+        if !simple_parameters(lambda) {
+            let construct = "lambda with variadic or keyword-only parameters";
+            self.unsupported(lambda.range(), &Unsupported::new(construct, false));
             self.untyped(|validator| validator.visit_expr(&lambda.body));
             return;
         }
@@ -901,6 +891,9 @@ impl<'a> Validator<'a, '_> {
             .flat_map(Parameters::iter_non_variadic_params);
         let mut typed = true;
         for parameter in parameters {
+            if let Some(default) = &parameter.default {
+                self.visit_expr(default);
+            }
             if self.typed
                 && let Some((code, reason)) =
                     self.type_error_of(parameter.inferred_type(self.model))
@@ -1097,12 +1090,12 @@ impl<'a> Validator<'a, '_> {
     }
 }
 
-// Report whether a lambda gives any parameter a default.
-fn lambda_defaults(lambda: &ExprLambda) -> bool {
-    lambda.parameters.as_deref().is_some_and(|parameters| {
-        parameters
-            .iter_non_variadic_params()
-            .any(|parameter| parameter.default.is_some())
+// Report whether a lambda takes only positional parameters.
+fn simple_parameters(lambda: &ExprLambda) -> bool {
+    lambda.parameters.as_deref().is_none_or(|parameters| {
+        parameters.kwonlyargs.is_empty()
+            && parameters.vararg.is_none()
+            && parameters.kwarg.is_none()
     })
 }
 

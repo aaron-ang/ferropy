@@ -76,13 +76,13 @@ struct Keywords<'a> {
 }
 
 impl Keywords<'_> {
-    // Order `other`, which evaluates the other keyword, and the check that
-    // the key's function is bound, as they appear in the call.
-    fn ordered(&self, guard: Option<&TokenStream>, other: &TokenStream) -> TokenStream {
+    // Order `other`, which evaluates the other keyword, and the statements
+    // that run where the key is, as they appear in the call.
+    fn ordered(&self, setup: &TokenStream, other: &TokenStream) -> TokenStream {
         if self.key_first {
-            quote!(#guard #other)
+            quote!(#setup #other)
         } else {
-            quote!(#other #guard)
+            quote!(#other #setup)
         }
     }
 }
@@ -136,7 +136,7 @@ impl Emitter<'_, '_> {
     ) -> Result<Typed> {
         let keywords = self.keywords(call, &["default", "key"])?;
         let suffix = if keywords.key.is_some() { "_by" } else { "" };
-        let (guard, key) = self.key(call, keywords.key, name)?;
+        let (setup, key) = self.key(call, keywords.key, name)?;
         let function = format_ident!("{name}{suffix}");
         let code = match call.arguments.args.as_ref() {
             [iterable] => {
@@ -153,8 +153,7 @@ impl Emitter<'_, '_> {
                     let default = self.boxed(default)?;
                     let function = format_ident!("{name}{suffix}_or");
                     let fallible = (suffix == "_by").then(|| quote!(?));
-                    let statements =
-                        keywords.ordered(guard.as_ref(), &quote!(let default = #default;));
+                    let statements = keywords.ordered(&setup, &quote!(let default = #default;));
                     quote!({
                         let values = #iterable;
                         #statements
@@ -163,7 +162,7 @@ impl Emitter<'_, '_> {
                 } else {
                     quote!({
                         let values = #iterable;
-                        #guard
+                        #setup
                         rt::order::#function(#values, #(#arguments,)* PYTHON)?
                     })
                 }
@@ -183,14 +182,14 @@ impl Emitter<'_, '_> {
                     quote!([#(#values),*])
                 };
                 let arguments = key.into_iter().collect::<Vec<_>>();
-                if let Some(guard) = guard {
+                if setup.is_empty() {
+                    quote!(rt::order::#function(#values, #(#arguments,)* PYTHON)?)
+                } else {
                     quote!({
                         let values = #values;
-                        #guard
+                        #setup
                         rt::order::#function(values, #(#arguments,)* PYTHON)?
                     })
-                } else {
-                    quote!(rt::order::#function(#values, #(#arguments,)* PYTHON)?)
                 }
             }
             _ => bail!("{}: invalid `{name}` call", self.location(call.start())),
@@ -204,11 +203,11 @@ impl Emitter<'_, '_> {
             bail!("{}: invalid `sorted` call", self.location(call.start()))
         };
         let keywords = self.keywords(call, &["reverse", "key"])?;
-        let (guard, key) = self.key(call, keywords.key, "sorted")?;
+        let (setup, key) = self.key(call, keywords.key, "sorted")?;
         let (iterable, source) = self.ordered_iterable(call, iterable, "sorted", key.is_some())?;
         let values = source.iterate(&quote!(values));
         let reverse = self.reverse(keywords.reverse)?;
-        let statements = keywords.ordered(guard.as_ref(), &quote!(let reverse = #reverse;));
+        let statements = keywords.ordered(&setup, &quote!(let reverse = #reverse;));
         let sorted = if let Some(key) = key {
             quote!(rt::order::sorted_by(#values, reverse, #key)?)
         } else {
@@ -230,7 +229,7 @@ impl Emitter<'_, '_> {
             bail!("{}: invalid `list.sort` call", self.location(call.start()));
         }
         let keywords = self.keywords(call, &["reverse", "key"])?;
-        let (guard, key) = self.key(call, keywords.key, "list.sort")?;
+        let (setup, key) = self.key(call, keywords.key, "list.sort")?;
         if key.is_none() {
             let db = self.model.db();
             let environment = self.model.program_environment();
@@ -242,17 +241,17 @@ impl Emitter<'_, '_> {
         }
         let (list, _) = self.borrowed(&attr.value)?;
         let reverse = self.reverse(keywords.reverse)?;
-        let sort = match (key, guard) {
-            (Some(key), Some(guard)) => {
-                let statements = keywords.ordered(Some(&guard), &quote!(let reverse = #reverse;));
+        let sort = match key {
+            Some(key) if !setup.is_empty() => {
+                let statements = keywords.ordered(&setup, &quote!(let reverse = #reverse;));
                 quote!({
                     let list = &#list;
                     #statements
                     list.sort_by(reverse, #key)?
                 })
             }
-            (Some(key), None) => quote!(#list.sort_by(#reverse, #key)?),
-            (None, _) => quote!(#list.sort(#reverse)),
+            Some(key) => quote!(#list.sort_by(#reverse, #key)?),
+            None => quote!(#list.sort(#reverse)),
         };
         Ok((sort, RustType::None))
     }
@@ -389,19 +388,20 @@ impl Emitter<'_, '_> {
     }
 
     // Emit a `key` function as a closure from a value to its key, which
-    // must have a total order, and the check that its function is bound.
+    // must have a total order, after the statements that run where the key
+    // is.
     fn key(
         &mut self,
         call: &ExprCall,
         key: Option<&Expr>,
         name: &str,
-    ) -> Result<(Option<TokenStream>, Option<TokenStream>)> {
+    ) -> Result<(TokenStream, Option<TokenStream>)> {
         let Some(key) = key else {
-            return Ok((None, None));
+            return Ok((TokenStream::new(), None));
         };
         let db = self.model.db();
         let environment = self.model.program_environment();
-        let (guard, closure) = self.key_function(key)?;
+        let (setup, closure) = self.key_function(key)?;
         let types = match key {
             Expr::Lambda(lambda) => key_types(&self.model, &lambda.body),
             _ => self.returned_type(key).map(|ty| vec![ty]),
@@ -427,7 +427,7 @@ impl Emitter<'_, '_> {
                 tuple,
             ));
         }
-        Ok((guard, Some(closure)))
+        Ok((setup, Some(closure)))
     }
 
     // The type that the return annotation of a first-party function or a

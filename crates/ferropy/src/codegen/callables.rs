@@ -15,9 +15,9 @@ use crate::rust_type::{Callable, RustType};
 
 // What a function value returns for its arguments.
 struct Body {
-    // The check that the function is bound, which runs where the function
-    // is passed.
-    guard: Option<TokenStream>,
+    // The statements that run where the code passes the function: the
+    // check that it is bound, or a lambda's defaults.
+    setup: TokenStream,
     // The statements that bind a lambda's parameters.
     bindings: TokenStream,
     value: Typed,
@@ -89,16 +89,16 @@ impl Emitter<'_, '_> {
 
     // Emit the function that a call passes for a parameter of type
     // `callable`: a lambda, a first-party function, or the function that a
-    // `Callable` parameter holds.
+    // `Callable` parameter holds, after the statements that must run first.
     pub(super) fn function_argument(
         &mut self,
         expr: &Expr,
         callable: &'static Callable,
-    ) -> Result<TokenStream> {
+    ) -> Result<(TokenStream, TokenStream)> {
         if let Some((code, found)) = self.function_local(expr)
             && found == callable
         {
-            return Ok(code);
+            return Ok((TokenStream::new(), code));
         }
         let ids = (0..callable.params.len())
             .map(|index| format_ident!("arg{index}"))
@@ -109,7 +109,7 @@ impl Emitter<'_, '_> {
             .map(|(id, &ty)| (quote!(#id), ty))
             .collect::<Vec<_>>();
         let Body {
-            guard,
+            setup,
             bindings,
             value,
         } = self.function_body(expr, args)?;
@@ -126,26 +126,20 @@ impl Emitter<'_, '_> {
         } else {
             quote!(&(#closure))
         };
-        Ok(match guard {
-            Some(guard) => quote!({ #guard #function }),
-            None => function,
-        })
+        Ok((setup, function))
     }
 
     // Emit the `key` function of an ordering call as a closure from a value
-    // to its key, and the check, if any, that the call runs first.
-    pub(super) fn key_function(
-        &mut self,
-        key: &Expr,
-    ) -> Result<(Option<TokenStream>, TokenStream)> {
+    // to its key, after the statements that must run first.
+    pub(super) fn key_function(&mut self, key: &Expr) -> Result<(TokenStream, TokenStream)> {
         let Body {
-            guard,
+            setup,
             bindings,
             value,
         } = self.function_body(key, vec![(quote!(item.clone()), RustType::Value)])?;
         let value = expr::boxed(value);
         let closure = quote!(|item: &Value| -> rt::Result<Value> { #bindings Ok(#value) });
-        Ok((guard, closure))
+        Ok((setup, closure))
     }
 
     fn function_body(&mut self, function: &Expr, args: Vec<Typed>) -> Result<Body> {
@@ -158,7 +152,7 @@ impl Emitter<'_, '_> {
                 values.push(self.converted(arg, ty, function.start())?);
             }
             return Ok(Body {
-                guard: None,
+                setup: TokenStream::new(),
                 bindings: TokenStream::new(),
                 value: (quote!(#code(#(#values),*)?), callable.returns),
             });
@@ -172,7 +166,7 @@ impl Emitter<'_, '_> {
             bail!("{}: expected a function", self.location(function.start()));
         };
         Ok(Body {
-            guard,
+            setup: guard.unwrap_or_default(),
             bindings: TokenStream::new(),
             value: self.invoke_values(function, sig, args)?,
         })
@@ -188,6 +182,17 @@ impl Emitter<'_, '_> {
         if parameters.len() != args.len() {
             bail!("{}: invalid lambda", self.location(lambda.start()));
         }
+        // Python evaluates every default where the lambda is. ty types a
+        // parameter that only its default sets as `Unknown`, so every
+        // parameter takes an argument and no call reads a default.
+        let mut setup = TokenStream::new();
+        for default in parameters
+            .iter()
+            .filter_map(|parameter| parameter.default.as_deref())
+        {
+            let (code, _) = self.expr(default)?;
+            setup.extend(quote!(let _ = #code;));
+        }
         let mut params = Vec::new();
         let mut values = Vec::new();
         for (parameter, arg) in parameters.iter().zip(args) {
@@ -198,7 +203,7 @@ impl Emitter<'_, '_> {
         let types = params.iter().map(|&(_, ty)| ty).collect::<Vec<_>>();
         self.lambda_scope(&params, |emitter, ids| {
             Ok(Body {
-                guard: None,
+                setup,
                 bindings: quote!(#(let #ids: #types = #values;)*),
                 value: emitter.expr(&lambda.body)?,
             })

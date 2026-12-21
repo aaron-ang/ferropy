@@ -591,6 +591,7 @@ impl Emitter<'_, '_> {
         let mut arguments = self.capture_arguments(&mut sig, call.start())?;
         let mut reachable = vec![true; sig.params.len()];
         let mut sources = vec![None; sig.params.len()];
+        let mut emitted = Vec::new();
         for &(index, arg) in &bound {
             sources[index] = Some(arg);
             if analysis::unreachable(&self.model, arg.range()) {
@@ -598,14 +599,22 @@ impl Emitter<'_, '_> {
                 arguments[index] = Some((arg.start(), (quote!(unreachable!()), sig.params[index])));
                 continue;
             }
-            let mut value = match sig.params[index] {
+            let (setup, value) = match sig.params[index] {
                 RustType::Callable(callable) => {
-                    (self.function_argument(arg, callable)?, sig.params[index])
+                    let (setup, function) = self.function_argument(arg, callable)?;
+                    (setup, (function, sig.params[index]))
                 }
-                _ if sig.borrowed[index] => self.borrowed(arg)?,
-                _ => self.expr(arg)?,
+                _ if sig.borrowed[index] => (TokenStream::new(), self.borrowed(arg)?),
+                _ => (TokenStream::new(), self.expr(arg)?),
             };
-            if !ordered && !self.stable(arg) {
+            emitted.push((index, arg, setup, value));
+        }
+        // A function's setup runs where the code passes it, so the arguments
+        // around it go to temporaries in order too.
+        let staged = !ordered || emitted.iter().any(|(_, _, setup, _)| !setup.is_empty());
+        for (index, arg, setup, mut value) in emitted {
+            temporaries.push(setup);
+            if staged && !self.stable(arg) {
                 let temporary = format_ident!("a{index}");
                 let code = stmt::ungroup(value.0);
                 temporaries.push(quote!(let #temporary = #code;));
@@ -619,7 +628,7 @@ impl Emitter<'_, '_> {
             }
         }
         let call = self.call_copy(sig, arguments, &reachable, &sources)?;
-        Ok(if temporaries.is_empty() {
+        Ok(if temporaries.iter().all(TokenStream::is_empty) {
             call
         } else {
             let (code, ty) = call;

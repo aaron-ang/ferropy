@@ -371,7 +371,6 @@ fn rejects_unordered_values() {
         print(sorted(mixed, key=lambda m: m))
         print(sorted(pairs, key=lambda *p: 0))
         print(sorted(pairs, key=lambda *, p: 0))
-        print(sorted(pairs, key=lambda p=(0, ''): p[0]))
         f = lambda v: v
     "}), @r#"
     input.py:7:11: error[unsupported-operation] ordering `tuple[Unknown, ...]` values with `max` is not supported yet
@@ -393,13 +392,12 @@ fn rejects_unordered_values() {
     input.py:25:7: error[unsupported-operation] ordering by `float` keys with `sorted` is not supported
     input.py:26:7: error[unsupported-operation] ordering by `tuple[int, str]` keys with `min` is not supported yet
     input.py:27:23: error[unsupported-syntax] a function the program does not define as a value is not supported yet
-    input.py:28:25: error[unsupported-syntax] lambda with a default is not supported yet
+    input.py:28:35: error[dynamic-type] `q=1` has type Unknown | Literal[1]
     input.py:29:7: error[unsupported-operation] ordering by `float` keys with `min` is not supported
     input.py:30:7: error[unsupported-operation] ordering by `int | str` keys with `sorted` is not supported
-    input.py:31:25: error[unsupported-syntax] `key` lambda without exactly one positional parameter is not supported
+    input.py:31:25: error[unsupported-syntax] lambda with variadic or keyword-only parameters is not supported
     input.py:32:7: error[no-matching-overload] No overload of function `sorted` matches arguments
-    input.py:32:25: error[unsupported-syntax] `key` lambda without exactly one positional parameter is not supported
-    input.py:33:25: error[unsupported-syntax] lambda with a default is not supported yet
-    input.py:34:5: error[unsupported-syntax] lambda is not supported yet
+    input.py:32:25: error[unsupported-syntax] lambda with variadic or keyword-only parameters is not supported
+    input.py:33:5: error[unsupported-syntax] lambda is not supported yet
     "#);
 }
