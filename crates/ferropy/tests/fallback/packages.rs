@@ -11,6 +11,8 @@ per_release!(free_threaded:
     bundles_installed_packages,
     imports_only_what_runs,
     deferred_imports_preserve_runtime_results,
+    deferred_imports_bundle_local_dependencies,
+    deferred_encoded_imports_bundle_dependencies,
     preserves_site_packages_order,
 );
 
@@ -277,6 +279,118 @@ fn deferred_imports_preserve_runtime_results(python: &str) {
             support::text_mode(output)
         );
     }
+}
+
+fn deferred_imports_bundle_local_dependencies(python: &str) {
+    let dir = support::test_dir();
+    let site = venv(&dir, python);
+    fs::write(
+        site.join("bridge.py"),
+        indoc! {"
+            import shadowed
+            import fractions
+            from localpkg import extra
+        "},
+    )
+    .unwrap();
+    fs::write(site.join("localdep.py"), "VALUE = 7\n").unwrap();
+    fs::write(dir.join("fractions.py"), "VALUE = 11\n").unwrap();
+    fs::create_dir(dir.join("localpkg")).unwrap();
+    fs::write(dir.join("localpkg/__init__.py"), "VALUE = 0\n").unwrap();
+    fs::write(dir.join("localpkg/extra.py"), "VALUE = 13\n").unwrap();
+    fs::write(dir.join("shadowed.py"), "from localhelper import VALUE\n").unwrap();
+    fs::write(dir.join("localhelper.py"), "from localdep import VALUE\n").unwrap();
+    fs::write(
+        site.join("lazy.py"),
+        indoc! {"
+            def load():
+                import bridge
+                return bridge.shadowed.VALUE + bridge.fractions.VALUE + bridge.extra.VALUE
+        "},
+    )
+    .unwrap();
+    let binary = build(
+        &dir,
+        [(
+            "app.py",
+            indoc! {"
+                import localpkg
+                import lazy
+                print(localpkg.VALUE + lazy.load())
+            "},
+        )],
+        python,
+    );
+    let actual = run(&mut native(&binary));
+    let expected = run(support::cpython(python)
+        .current_dir(&dir)
+        .env("PYTHONPATH", &site)
+        .arg("app.py"));
+    assert_same(python, &actual, &expected);
+    assert_eq!(
+        String::from_utf8_lossy(&actual.stdout),
+        support::text_mode("31\n")
+    );
+}
+
+fn deferred_encoded_imports_bundle_dependencies(python: &str) {
+    let dir = support::test_dir();
+    let site = venv(&dir, python);
+    let source = indoc! {b"
+        # coding: latin-1
+        from encodeddep import VALUE
+        NAME = '\xe9'
+    "};
+    fs::write(site.join("latin.py"), source).unwrap();
+    fs::write(site.join("encodeddep.py"), "from transitive import VALUE\n").unwrap();
+    fs::write(site.join("transitive.py"), "VALUE = 7\n").unwrap();
+    fs::create_dir(site.join("encodeddep-1.0.dist-info")).unwrap();
+    fs::write(
+        site.join("encodeddep-1.0.dist-info/METADATA"),
+        "Metadata-Version: 2.1\nName: encodeddep\nVersion: 1.0\n",
+    )
+    .unwrap();
+    fs::write(
+        site.join("encodeddep-1.0.dist-info/RECORD"),
+        "encodeddep.py,,\nencodeddep-1.0.dist-info/METADATA,,\nencodeddep-1.0.dist-info/RECORD,,\n",
+    )
+    .unwrap();
+    fs::write(
+        site.join("lazy.py"),
+        indoc! {"
+            def load():
+                import importlib.metadata
+                import latin
+                print(ord(latin.NAME), latin.VALUE, importlib.metadata.version('encodeddep'))
+        "},
+    )
+    .unwrap();
+    let binary = build(
+        &dir,
+        [(
+            "app.py",
+            indoc! {"
+                import lazy
+                lazy.load()
+            "},
+        )],
+        python,
+    );
+    let cache = dir.join("cache");
+    let actual = run(native(&binary).env("FERROPY_CACHE_DIR", &cache));
+    let expected = run(support::cpython(python)
+        .current_dir(&dir)
+        .env("PYTHONPATH", &site)
+        .arg("app.py"));
+    assert_same(python, &actual, &expected);
+    assert_eq!(
+        String::from_utf8_lossy(&actual.stdout),
+        support::text_mode("233 7 1.0\n")
+    );
+    let [(root, _)] = &unpacked(&cache)[..] else {
+        panic!("{python}: expected one unpacked program");
+    };
+    assert_eq!(fs::read(root.join("program/latin.py")).unwrap(), source);
 }
 
 // An import of a module with no Python source to run, as a compiled

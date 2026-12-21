@@ -42,7 +42,7 @@ use crate::syntax;
 /// # Errors
 ///
 /// Returns an error if the program's Python environment or an installed
-/// file cannot be read, or the errors of `target` or `stdlib`.
+/// file cannot be read, or the errors of `target`, `stdlib` or `decode`.
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is an independent input of the walk"
@@ -58,6 +58,7 @@ pub(crate) fn installed(
     include: &[ModuleName],
     target: &dyn Fn() -> Result<Target>,
     stdlib: &dyn Fn() -> Result<StandardLibrary>,
+    decode: &dyn Fn(&SystemPath) -> Result<Option<String>>,
     report: &mut Report,
 ) -> Result<Vec<(PathBuf, String)>> {
     let tops = own_packages(db, root, program);
@@ -109,6 +110,7 @@ pub(crate) fn installed(
         minor: python.minor,
         missing,
         target,
+        decode,
         described: OnceCell::new(),
         stdlib_extensions: library.map_or_default(|library| library.extensions),
         program: program.iter().map(|(file, ..)| *file).collect(),
@@ -117,6 +119,7 @@ pub(crate) fn installed(
         queue: VecDeque::new(),
         seen: HashMap::new(),
         reached: Vec::new(),
+        local: HashSet::new(),
         extensions: Vec::new(),
         imported: 0,
         namespaces: BTreeSet::new(),
@@ -124,28 +127,7 @@ pub(crate) fn installed(
         unknown: Vec::new(),
     };
     search.run(program, doctests.then_some(python), include)?;
-    // A doctest example that cannot run an installed module fails alone.
-    let first = search
-        .reached
-        .iter()
-        .map(|(_, _, origin)| *origin)
-        .filter(|&origin| !search.origins[origin].doctest)
-        .min();
-    if let Some(origin) = first
-        && let Some(environment) = &environment
-        && let Some(release) = environment.release()
-        && release.version != python
-    {
-        search.rejected.push((
-            origin,
-            format!(
-                "{} from {}, which has Python {}, in a program that targets Python {python}",
-                search.origins[origin].what(),
-                environment.origin(),
-                release.version
-            ),
-        ));
-    }
+    search.environment(environment.as_ref(), python);
     let roots = sites
         .iter()
         .filter_map(|site| dunce::canonicalize(site).ok())
@@ -161,7 +143,8 @@ pub(crate) fn installed(
     // files of the same top-level name, so extension modules load without
     // those.
     files.retain(|name, _| {
-        name.starts_with("ferropy-licenses/") || name != "__main__.py" && outside(top(name))
+        name.starts_with("ferropy-licenses/")
+            || name != "__main__.py" && (search.local.contains(name) || outside(top(name)))
     });
     search.check(&files)?;
     if search.report(report) || files.is_empty() && search.namespaces.is_empty() {
@@ -192,6 +175,7 @@ struct Search<'db> {
     minor: u8,
     missing: &'db [&'db str],
     target: &'db dyn Fn() -> Result<Target>,
+    decode: &'db dyn Fn(&SystemPath) -> Result<Option<String>>,
     described: OnceCell<Target>,
     stdlib_extensions: HashSet<String>,
     program: HashSet<File>,
@@ -202,6 +186,7 @@ struct Search<'db> {
     // functions lead to it.
     seen: HashMap<ModuleName, bool>,
     reached: Vec<(SystemPathBuf, String, usize)>,
+    local: HashSet<String>,
     extensions: Vec<(SystemPathBuf, String, SystemPathBuf, usize, bool)>,
     // How many of `extensions` the program's imports reach, before the
     // walk of native distributions.
@@ -239,6 +224,44 @@ struct Import {
 }
 
 impl Search<'_> {
+    fn environment(&mut self, environment: Option<&Environment>, python: PythonVersion) {
+        // A doctest example that cannot run an installed module fails alone.
+        let first = self
+            .reached
+            .iter()
+            .map(|(_, _, origin)| *origin)
+            .filter(|&origin| !self.origins[origin].doctest)
+            .min();
+        if let Some(origin) = first
+            && let Some(environment) = environment
+            && let Some(release) = environment.release()
+            && release.version != python
+        {
+            self.rejected.push((
+                origin,
+                format!(
+                    "{} from {}, which has Python {}, in a program that targets Python {python}",
+                    self.origins[origin].what(),
+                    environment.origin(),
+                    release.version
+                ),
+            ));
+        }
+    }
+
+    pub(super) fn reach(
+        &mut self,
+        path: SystemPathBuf,
+        archived: String,
+        root: &SystemPath,
+        origin: usize,
+    ) {
+        if root == self.root {
+            self.local.insert(archived.clone());
+        }
+        self.reached.push((path, archived, origin));
+    }
+
     // Follow the imports of the program's modules, of their doctest examples
     // on the release `doctests` gives if the program runs them, and of the
     // modules `include` names, which resolve as imports in the entry file do.
@@ -428,22 +451,26 @@ impl Search<'_> {
         if let Some(module) = module
             && search_path.is_some_and(SearchPath::is_first_party)
         {
-            if installed
-                && !deferred
-                && module
+            if !installed
+                || module
                     .file(db)
-                    .is_some_and(|file| !self.program.contains(&file))
+                    .is_some_and(|file| self.program.contains(&file))
             {
+                return Ok(());
+            }
+            if !deferred {
                 self.rejected.push((
                     origin,
                     format!(
                         "{what}, which imports `{top}` from the program's directory, {EMBEDDED}"
                     ),
                 ));
+                return Ok(());
             }
-            return Ok(());
         }
-        if self.standard_library(import, search_path) {
+        if !search_path.is_some_and(SearchPath::is_first_party)
+            && self.standard_library(import, search_path)
+        {
             return Ok(());
         }
         let Some(module) = module else {
@@ -457,6 +484,19 @@ impl Search<'_> {
         let (Some(source), Some(search_path)) = (module.file(db), search_path) else {
             return self.namespace(file, name, origin, &what, deferred);
         };
+        self.source(import, source, search_path)
+    }
+
+    fn source(&mut self, import: &Import, source: File, search_path: &SearchPath) -> Result<()> {
+        let &Import {
+            ref name,
+            file,
+            origin,
+            deferred,
+            ..
+        } = import;
+        let db = self.db;
+        let what = self.origins[origin].what();
         let path = source
             .path(db)
             .as_system_path()
@@ -468,37 +508,40 @@ impl Search<'_> {
             self.provide(compiled, origin, &what, deferred);
             return Ok(());
         }
-        self.reached
-            .push((path.to_path_buf(), archive_name(path, root)?, origin));
+        self.reach(path.to_path_buf(), archive_name(path, root)?, root, origin);
         let bytes =
             disk::read(path.as_std_path())?.with_context(|| format!("cannot read {path}"))?;
-        match source::parse(&bytes) {
-            Ok(parsed) => {
-                let body = parsed.as_ref().map_or(&[][..], |parsed| parsed.suite());
-                for (stmt, in_function) in program::runtime_imports(body) {
-                    let deferred = deferred || in_function;
-                    for (imported, _) in self.candidates(source, stmt) {
-                        if self.queues(&imported, deferred) {
-                            self.queue.push_back(Import {
-                                name: imported,
-                                file: source,
-                                origin,
-                                installed: true,
-                                deferred,
-                            });
-                        }
-                    }
+        let parsed = match source::parse(&bytes) {
+            Ok(parsed) => parsed,
+            Err(encoding) if !deferred => {
+                self.rejected.push((
+                    origin,
+                    format!(
+                        "{what}, which runs `{name}` from source that declares the `{encoding}` \
+                         encoding, {EMBEDDED}"
+                    ),
+                ));
+                return Ok(());
+            }
+            // Only dependency discovery uses decoded text; the archive keeps the raw bytes.
+            Err(_) => {
+                (self.decode)(path)?.and_then(|text| ruff_python_parser::parse_module(&text).ok())
+            }
+        };
+        let body = parsed.as_ref().map_or(&[][..], |parsed| parsed.suite());
+        for (stmt, in_function) in program::runtime_imports(body) {
+            let deferred = deferred || in_function;
+            for (imported, _) in self.candidates(source, stmt) {
+                if self.queues(&imported, deferred) {
+                    self.queue.push_back(Import {
+                        name: imported,
+                        file: source,
+                        origin,
+                        installed: true,
+                        deferred,
+                    });
                 }
             }
-            Err(encoding) if !deferred => self.rejected.push((
-                origin,
-                format!(
-                    "{what}, which runs `{name}` from source that declares the `{encoding}` \
-                     encoding, {EMBEDDED}"
-                ),
-            )),
-            // Keep the raw source for CPython to decode when the deferred import runs.
-            Err(_) => {}
         }
         Ok(())
     }

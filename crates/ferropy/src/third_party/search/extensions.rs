@@ -150,7 +150,7 @@ impl Search<'_> {
     pub(super) fn provide(&mut self, absent: Absent, origin: usize, what: &str, deferred: bool) {
         match absent {
             Absent::Extension(path, archived, root) => {
-                self.reached.push((path.clone(), archived.clone(), origin));
+                self.reach(path.clone(), archived.clone(), &root, origin);
                 self.extensions
                     .push((path, archived, root, origin, deferred));
             }

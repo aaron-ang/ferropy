@@ -246,8 +246,8 @@ pub struct Sources {
 /// Returns an error if the file cannot be opened, the release cannot be resolved,
 /// a name in `include` is not a module name, the Python environment cannot be read
 /// or uses a
-/// free-threaded build that ferropy cannot run, and the errors of `target`
-/// or `stdlib`.
+/// free-threaded build that ferropy cannot run, and the errors of `target`,
+/// `stdlib` or `decode`.
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is an independent input of the build"
@@ -260,6 +260,7 @@ pub(crate) fn sources(
     include: &[String],
     target: &dyn Fn(Release) -> Result<third_party::Target>,
     stdlib: &dyn Fn(Release) -> Result<third_party::StandardLibrary>,
+    decode: &dyn Fn(Release, &SystemPath) -> Result<Option<String>>,
     native: bool,
 ) -> Result<Sources> {
     let requested = python.map(|release| release.version);
@@ -330,6 +331,7 @@ pub(crate) fn sources(
         &include,
         &|| target(release),
         &|| stdlib(release),
+        &|path| decode(release, path),
         &mut report,
     );
     if let Err(report) = report.check() {
