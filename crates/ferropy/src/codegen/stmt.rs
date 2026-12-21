@@ -445,10 +445,25 @@ impl Emitter<'_, '_> {
     // Python evaluates the container and key once, reads the item, then
     // evaluates the right side.
     fn augment_item(&mut self, assign: &StmtAugAssign, sub: &ExprSubscript) -> Result<()> {
-        if matches!(*sub.slice, Expr::Slice(_)) {
-            bail!("{}: slicing is unsupported", self.location(sub.start()));
-        }
         let (container, ty) = self.expr(&sub.value)?;
+        if let Expr::Slice(slice) = sub.slice.as_ref() {
+            self.slice_target(sub, ty)?;
+            let slice = self.slice(slice)?;
+            let left = (
+                Operations::allocate(quote!(target.slice(slice))),
+                RustType::List,
+            );
+            let right = self.expr(&assign.value)?;
+            let value = self.augmented([&assign.target, &assign.value], left, assign.op, right)?;
+            let value = expr::boxed(value);
+            self.push(quote!({
+                let target = #container;
+                let slice = #slice;
+                let value = #value;
+                target.assign_slice(slice, value)?;
+            }));
+            return Ok(());
+        }
         let (key, read, write) = match ty {
             RustType::List => (
                 self.expected(&sub.slice, RustType::Int)?,

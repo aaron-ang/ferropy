@@ -93,13 +93,48 @@ fn rejects_slice_assignment_to_dicts() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         d: dict[slice, list[int]] = {}
         d[1:2] = [3]
-    "}), @"input.py:2:1: error[unsupported-operation] assigning to a slice of `dict[slice[Any, Any, Any], list[int]]` is not supported");
+        d[1:2] += [3]
+    "}), @"
+    input.py:2:1: error[unsupported-operation] assigning to a slice of `dict[slice[Any, Any, Any], list[int]]` is not supported
+    input.py:3:1: error[unsupported-operation] assigning to a slice of `dict[slice[Any, Any, Any], list[int]]` is not supported
+    ");
 }
 
 #[test]
-fn rejects_augmented_slice_assignment() {
-    insta::assert_snapshot!(differential::rejected(indoc! {"
-        xs = [1, 2]
-        xs[:1] += [3]
-    "}), @"input.py:2:1: error[unsupported-syntax] augmented assignment to a slice is not supported");
+fn augmented_slice_assignment() {
+    assert_translation!(indoc! {r#"
+        def f(n: int) -> int:
+            print("f", n)
+            return n
+
+        def g(xs: list[int]) -> list[int]:
+            print("g", xs)
+            xs.append(9)
+            return [7, 8]
+
+        xs = [1, 2, 3, 4]
+        xs[1:3] += [5, 6]
+        print(xs)
+        xs[:0] += []
+        print(xs)
+        xs[f(0):f(2)] += g(xs)
+        print(xs)
+        xs[::2] += []
+        print(xs)
+        xs[:2] += xs
+        print(xs)
+        xs[-1:] += (0, 0)
+        print(xs)
+        ys: list[int | str] = [1, "a"]
+        ys[len(ys):] += ["b", 2]
+        print(ys)
+    "#});
+}
+
+#[test]
+fn augmented_slice_assignment_errors() {
+    differential::compare_messages(indoc! {"
+        xs = [1, 2, 3]
+        xs[::2] += [4]
+    "});
 }

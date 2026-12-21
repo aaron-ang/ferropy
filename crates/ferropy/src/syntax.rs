@@ -52,9 +52,6 @@ pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
         Stmt::Expr(s) if !s.value.is_call_expr() && !s.value.is_string_literal_expr() => {
             unsupported("expression statement other than a call", UNPLANNED)
         }
-        Stmt::AugAssign(assign) if matches!(assign.target.as_ref(), Expr::Subscript(sub) if sub.slice.is_slice_expr()) => {
-            unsupported("augmented assignment to a slice", UNPLANNED)
-        }
         Stmt::AugAssign(assign) if !translated(assign.op) => {
             unsupported(&format!("`{}=` operator", assign.op.as_str()), UNPLANNED)
         }
