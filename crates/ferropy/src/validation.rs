@@ -7,14 +7,14 @@ use std::{collections::HashSet, mem, ptr};
 use ruff_db::{parsed::ParsedModuleRef, source};
 use ruff_python_ast::{
     Alias, CmpOp, Comprehension, Decorator, ExceptHandler, Expr, ExprCall, ExprContext,
-    ExprGenerator, ExprLambda, ExprList, ExprStarred, ExprTuple, Keyword, Parameter, Parameters,
-    Stmt, StmtFor, StmtFunctionDef, StmtImportFrom, UnaryOp,
+    ExprGenerator, ExprLambda, ExprList, ExprStarred, ExprTuple, Keyword, Parameter, Stmt, StmtFor,
+    StmtFunctionDef, StmtImportFrom, UnaryOp,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextLen, TextRange};
 use ty_python_semantic::{
     HasType, SemanticModel,
-    types::{ProgramEnvironment, Type},
+    types::{KnownClass, ProgramEnvironment, Type},
 };
 
 use crate::{
@@ -888,36 +888,61 @@ impl<'a> Validator<'a, '_> {
         }
     }
 
+    // Check a lambda whose parameters take the types ty infers from where
+    // it is passed. ty types a variadic parameter's elements, and a
+    // parameter that only its default sets, as `Unknown`.
     fn visit_lambda(&mut self, lambda: &'a ExprLambda) {
-        if !simple_parameters(lambda) {
+        let mut typed = true;
+        if let Some(parameters) = lambda.parameters.as_deref() {
+            for parameter in parameters.iter_non_variadic_params() {
+                if let Some(default) = &parameter.default {
+                    self.visit_expr(default);
+                }
+            }
+            for parameter in parameters {
+                let variadic = parameter.is_variadic();
+                let parameter = parameter.as_parameter();
+                let ty = parameter.inferred_type(self.model);
+                let error = match ty {
+                    Some(ty) if variadic && self.dynamic_elements(ty) => {
+                        let ty = ty.display(self.model.db(), &self.environment);
+                        Some(("dynamic-type", format!("has type {ty}")))
+                    }
+                    _ => self.type_error_of(ty),
+                };
+                if self.typed
+                    && let Some((code, reason)) = error
+                {
+                    self.add(parameter, code, &reason);
+                    typed = false;
+                }
+            }
+        }
+        if typed && !simple_parameters(lambda) {
             let construct = "lambda with variadic or keyword-only parameters";
             self.unsupported(lambda.range(), &Unsupported::new(construct, false));
-            self.untyped(|validator| validator.visit_expr(&lambda.body));
-            return;
-        }
-        let parameters = lambda
-            .parameters
-            .as_deref()
-            .into_iter()
-            .flat_map(Parameters::iter_non_variadic_params);
-        let mut typed = true;
-        for parameter in parameters {
-            if let Some(default) = &parameter.default {
-                self.visit_expr(default);
-            }
-            if self.typed
-                && let Some((code, reason)) =
-                    self.type_error_of(parameter.inferred_type(self.model))
-            {
-                self.add(parameter, code, &reason);
-                typed = false;
-            }
+            typed = false;
         }
         if typed {
             self.visit_expr(&lambda.body);
         } else {
             self.untyped(|validator| validator.visit_expr(&lambda.body));
         }
+    }
+
+    // Report whether a tuple or dict that a variadic parameter collects has
+    // elements of a dynamic type.
+    fn dynamic_elements(&self, ty: Type<'_>) -> bool {
+        let db = self.model.db();
+        [KnownClass::Tuple, KnownClass::Dict]
+            .into_iter()
+            .find_map(|class| ty.known_specialization(db, &self.environment, class))
+            .is_some_and(|specialization| {
+                specialization
+                    .types(db)
+                    .iter()
+                    .any(|&ty| rust_type::contains_dynamic(db, ty))
+            })
     }
 
     fn list_sort(&self, callee: &Expr) -> bool {

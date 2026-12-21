@@ -414,12 +414,12 @@ fn rejects_unordered_values() {
     input.py:27:7: error[unsupported-operation] ordering by `tuple[int, str]` keys with `min` is not supported yet
     input.py:28:7: error[unsupported-operation] ordering by the keys that `abs` returns with `max` is not supported
     input.py:29:7: error[unsupported-operation] ordering by the keys that `list.pop` returns with `min` is not supported
-    input.py:30:35: error[dynamic-type] `q=1` has type Unknown | Literal[1]
+    input.py:30:35: error[dynamic-type] `q` has type Unknown | Literal[1]
     input.py:31:7: error[unsupported-operation] ordering by `float` keys with `min` is not supported
     input.py:32:7: error[unsupported-operation] ordering by `int | str` keys with `sorted` is not supported
-    input.py:33:25: error[unsupported-syntax] lambda with variadic or keyword-only parameters is not supported
+    input.py:33:32: error[dynamic-type] `*p` has type tuple[Unknown, ...]
     input.py:34:7: error[no-matching-overload] No overload of function `sorted` matches arguments
-    input.py:34:25: error[unsupported-syntax] lambda with variadic or keyword-only parameters is not supported
+    input.py:34:35: error[dynamic-type] `p` has type Unknown
     input.py:35:5: error[unsupported-syntax] lambda is not supported yet
     input.py:37:7: error[unsupported-type] `max(sized, key=len)` has type Sized
     "#);

@@ -765,8 +765,8 @@ fn rejects_function_arguments() {
         print((lambda v: v)(1))
     "}), @"
     input.py:8:13: error[unsupported-operation] builtin `int` is not supported yet
-    input.py:9:13: error[unsupported-syntax] lambda with variadic or keyword-only parameters is not supported
-    input.py:10:23: error[dynamic-type] `n=1` has type Unknown | Literal[1]
+    input.py:9:20: error[dynamic-type] `*vs` has type tuple[Unknown, ...]
+    input.py:10:23: error[dynamic-type] `n` has type Unknown | Literal[1]
     input.py:11:10: error[unsupported-syntax] lambda is not supported yet
     input.py:12:7: error[unsupported-syntax] call of an expression other than a name or method is not supported
     input.py:12:8: error[unsupported-syntax] lambda is not supported yet
