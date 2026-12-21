@@ -306,8 +306,8 @@ pub(crate) fn sources(
         if doctest {
             continue;
         }
-        if !module.parsed.has_valid_syntax() {
-            syntax.extend(Report::from_ty(&module.model));
+        if let Some(invalid) = Report::invalid_syntax(&module.model) {
+            syntax.extend(invalid);
             continue;
         }
         report_missing(module, missing, &mut report);

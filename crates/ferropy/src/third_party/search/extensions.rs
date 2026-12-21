@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     ffi::OsStr,
+    mem,
     path::{Path, PathBuf},
 };
 
@@ -197,6 +198,7 @@ impl Search<'_> {
     // file that cannot be read still fails the build, as anywhere in the
     // environment.
     pub(super) fn native(&mut self, index: &Index, entry: File) -> Result<()> {
+        let syntax = mem::take(&mut self.syntax);
         self.imported = self.extensions.len();
         let (rejected, unknown) = (self.rejected.len(), self.unknown.len());
         let owners: BTreeMap<_, _> = self
@@ -210,7 +212,7 @@ impl Search<'_> {
         for (owner, origin) in owners {
             for (_, name) in index.files(owner)? {
                 if let Some(module) = module_name(&name)
-                    && self.queues(&module, true)
+                    && self.queues(&module, true, self.origins[origin].doctest)
                 {
                     self.queue.push_back(Import {
                         name: module,
@@ -227,6 +229,7 @@ impl Search<'_> {
         }
         self.rejected.truncate(rejected);
         self.unknown.truncate(unknown);
+        self.syntax = syntax;
         Ok(())
     }
 
@@ -259,7 +262,7 @@ impl Search<'_> {
     }
 
     fn shadowed(&self, index: &Index, owner: usize, name: &str) -> Result<bool> {
-        let Some(&entry) = self.program.iter().next() else {
+        let Some(&entry) = self.program.keys().next() else {
             return Ok(false);
         };
         let mut parts: Vec<_> = name.split('/').collect();

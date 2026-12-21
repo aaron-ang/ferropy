@@ -4,7 +4,7 @@ use indoc::indoc;
 
 use crate::support::{self, per_release};
 
-use super::common::{HELLO, assert_same, build, cpython, native, run};
+use super::common::{HELLO, assert_same, build, cpython, native, run, venv};
 
 per_release!(free_threaded:
     rejects_invalid_local_syntax,
@@ -204,16 +204,91 @@ fn rebuilds_a_running_binary(python: &str) {
     assert!(running.wait().unwrap().success());
 }
 
+const INVALID_LOCAL_PROGRAMS: &[(&str, bool, &str)] = &[
+    ("value = )\n", false, "app.py"),
+    ("import broken\n", false, "broken.py"),
+    ("def untyped(x): return x\n", true, "broken.py"),
+    ("import lazy\n", false, "broken.py"),
+    (
+        indoc! {"
+            import lazy
+            lazy.load()
+        "},
+        false,
+        "broken.py",
+    ),
+    (
+        indoc! {r#"
+            import doctest
+            import lazy
+
+            def examples(x):
+                """
+                >>> import bridge
+                """
+                return x
+
+            doctest.testmod()
+            lazy.load()
+        "#},
+        false,
+        "broken.py",
+    ),
+    (
+        indoc! {r#"
+            import doctest
+            import lazy
+
+            def examples(x):
+                """
+                >>> import broken
+                """
+                return x
+
+            doctest.testmod()
+            lazy.load()
+        "#},
+        false,
+        "broken.py",
+    ),
+    (
+        indoc! {r#"
+            import doctest
+            import lazy
+
+            def examples(x):
+                """
+                >>> import localbridge
+                """
+                return x
+
+            doctest.testmod()
+            lazy.load()
+        "#},
+        false,
+        "broken.py",
+    ),
+];
+
 fn rejects_invalid_local_syntax(python: &str) {
     for backend in ["auto", "source"] {
-        for (entry, include, invalid) in [
-            ("value = )\n", false, "app.py"),
-            ("import broken\n", false, "broken.py"),
-            ("def untyped(x): return x\n", true, "broken.py"),
-        ] {
+        for &(entry, include, invalid) in INVALID_LOCAL_PROGRAMS {
             let dir = support::test_dir();
             fs::write(dir.join("app.py"), entry).unwrap();
             fs::write(dir.join("broken.py"), "value = )\n").unwrap();
+            fs::write(dir.join("localbridge.py"), "import broken\n").unwrap();
+            if entry.contains("import lazy") {
+                let site = venv(&dir, python);
+                fs::write(site.join("bridge.py"), "import localbridge\n").unwrap();
+                fs::write(
+                    site.join("lazy.py"),
+                    indoc! {"
+                        def load():
+                            import bridge
+                    "},
+                )
+                .unwrap();
+            }
             let mut command = support::ferropy(&dir);
             command.args([
                 "build",
@@ -248,12 +323,26 @@ fn rejects_invalid_local_syntax(python: &str) {
 
 fn preserves_deferred_import_errors(python: &str) {
     let dir = support::test_dir();
+    let site = venv(&dir, python);
+    fs::write(
+        site.join("lazy.py"),
+        indoc! {"
+            def load():
+                import deferred_broken
+        "},
+    )
+    .unwrap();
     let program = indoc! {r#"
         import doctest
 
         def untyped(x):
             """
             >>> import broken
+            Traceback (most recent call last):
+            ...
+            SyntaxError: unmatched ')'
+            >>> import lazy
+            >>> lazy.load()
             Traceback (most recent call last):
             ...
             SyntaxError: unmatched ')'
@@ -265,10 +354,17 @@ fn preserves_deferred_import_errors(python: &str) {
     "#};
     let binary = build(
         &dir,
-        [("app.py", program), ("broken.py", "value = )\n")],
+        [
+            ("app.py", program),
+            ("broken.py", "value = )\n"),
+            ("deferred_broken.py", "value = )\n"),
+        ],
         python,
     );
     let actual = run(&mut native(&binary));
-    let expected = cpython(python, &dir, "app.py", &[]);
+    let expected = run(support::cpython(python)
+        .current_dir(&dir)
+        .env("PYTHONPATH", &site)
+        .arg("app.py"));
     assert_same(python, &actual, &expected);
 }
