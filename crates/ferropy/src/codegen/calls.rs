@@ -284,11 +284,8 @@ impl Emitter<'_, '_> {
                 return Ok((quote!(rt::strings::split(&#value, None)?), List));
             }
             (RustType::String, "split", [separator]) => {
-                let separator = self.string_operand(separator)?;
-                return Ok((
-                    quote!(rt::strings::split(&#value, Some(&#separator))?),
-                    List,
-                ));
+                let separator = self.separator_operand(separator)?;
+                return Ok((quote!(rt::strings::split(&#value, #separator)?), List));
             }
             (Dict, "keys" | "values" | "items", []) => {
                 return Err(Unsupported::error(
@@ -324,6 +321,7 @@ impl Emitter<'_, '_> {
                     List | Dict | Tuple | RustType::Set | RustType::FrozenSet => {
                         quote!(#value.length())
                     }
+                    RustType::Value => quote!(#value.length()?),
                     _ => bail!("{}: unsupported len argument", self.location(arg.start())),
                 };
                 (code, RustType::Int)

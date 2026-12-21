@@ -91,12 +91,15 @@ impl Emitter<'_, '_> {
         self.expected_operand(operand, RustType::Number)
     }
 
-    pub(super) fn string_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
+    // The separator of `str.split`, where `None` splits on whitespace.
+    pub(super) fn separator_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
         let (value, ty) = self.borrowed_operand(operand)?;
-        if ty != RustType::String {
-            bail!("{}: expected a string", self.location(operand.start()));
-        }
-        Ok(value)
+        Ok(match ty {
+            RustType::String => quote!(Some(&#value)),
+            RustType::Optional(RustType::String) => quote!(#value.as_deref()),
+            RustType::None => expr::discard(&value, quote!(None)),
+            _ => bail!("{}: expected a separator", self.location(operand.start())),
+        })
     }
 
     pub(super) fn index_operand(&mut self, operand: &Operand) -> Result<TokenStream> {

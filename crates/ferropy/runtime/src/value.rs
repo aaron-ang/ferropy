@@ -4,7 +4,7 @@ use std::{array, mem};
 
 use crate::{
     Complex64, ListIter, PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python,
-    Result, RuntimeError, Truth, TupleIter, compare, format, hash, key, repr,
+    Result, RuntimeError, Truth, TupleIter, compare, format, hash, key, repr, strings,
 };
 
 /// A builtin class that `isinstance` can test.
@@ -325,6 +325,25 @@ impl Value {
             Self::List(list) => Ok(SequenceIter::List(list.into_iter())),
             Self::Tuple(tuple) => Ok(SequenceIter::Tuple(tuple.into_iter())),
             other => Err(other.mismatch("a list or tuple")),
+        }
+    }
+
+    /// The length of a string or container, as `len` returns it.
+    ///
+    /// # Errors
+    /// Raises a type error for any other kind.
+    pub fn length(&self) -> Result<PyInt> {
+        match self {
+            Self::Str(value) => Ok(strings::length(value)),
+            Self::List(list) => Ok(list.length()),
+            Self::Dict(dict) => Ok(dict.length()),
+            Self::Tuple(tuple) => Ok(tuple.length()),
+            Self::Set(set) => Ok(set.length()),
+            Self::FrozenSet(set) => Ok(set.length()),
+            other => Err(RuntimeError::owned(format!(
+                "TypeError: object of type '{}' has no len()",
+                other.type_name()
+            ))),
         }
     }
 
