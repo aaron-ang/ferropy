@@ -125,7 +125,7 @@ impl Source {
     }
 }
 
-impl Emitter<'_, '_> {
+impl<'db> Emitter<'_, 'db> {
     // Emit `min` or `max` over one iterable, with an optional default, or
     // over two or more arguments.
     pub(super) fn extreme(
@@ -136,12 +136,13 @@ impl Emitter<'_, '_> {
     ) -> Result<Typed> {
         let keywords = self.keywords(call, &["default", "key"])?;
         let suffix = if keywords.key.is_some() { "_by" } else { "" };
-        let (setup, key) = self.key(call, keywords.key, name)?;
         let function = format_ident!("{name}{suffix}");
         let code = match call.arguments.args.as_ref() {
             [iterable] => {
-                let (iterable, source) =
-                    self.ordered_iterable(call, iterable, name, key.is_some())?;
+                let keyed = keywords.key.is_some();
+                let (iterable, source, items) =
+                    self.ordered_iterable(call, iterable, name, keyed)?;
+                let (setup, key) = self.key(call, keywords.key, name, items)?;
                 let values = if key.is_some() {
                     source.items(&quote!(values))
                 } else {
@@ -168,6 +169,13 @@ impl Emitter<'_, '_> {
                 }
             }
             [_, _, ..] if keywords.default.is_none() => {
+                let items = call
+                    .arguments
+                    .args
+                    .iter()
+                    .map(|arg| arg.inferred_type(&self.model))
+                    .collect();
+                let (setup, key) = self.key(call, keywords.key, name, items)?;
                 if key.is_none() {
                     let result = call.inferred_type(&self.model).map(|ty| vec![ty]);
                     self.check_ordered(call, result, name, &call.arguments.args[0])?;
@@ -203,8 +211,9 @@ impl Emitter<'_, '_> {
             bail!("{}: invalid `sorted` call", self.location(call.start()))
         };
         let keywords = self.keywords(call, &["reverse", "key"])?;
-        let (setup, key) = self.key(call, keywords.key, "sorted")?;
-        let (iterable, source) = self.ordered_iterable(call, iterable, "sorted", key.is_some())?;
+        let keyed = keywords.key.is_some();
+        let (iterable, source, items) = self.ordered_iterable(call, iterable, "sorted", keyed)?;
+        let (setup, key) = self.key(call, keywords.key, "sorted", items)?;
         let values = source.iterate(&quote!(values));
         let reverse = self.reverse(keywords.reverse)?;
         let statements = keywords.ordered(&setup, &quote!(let reverse = #reverse;));
@@ -229,15 +238,15 @@ impl Emitter<'_, '_> {
             bail!("{}: invalid `list.sort` call", self.location(call.start()));
         }
         let keywords = self.keywords(call, &["reverse", "key"])?;
-        let (setup, key) = self.key(call, keywords.key, "list.sort")?;
+        let db = self.model.db();
+        let environment = self.model.program_environment();
+        let items = attr
+            .value
+            .inferred_type(&self.model)
+            .and_then(|ty| arguments(db, &environment, ty, &[KnownClass::List], 0));
+        let (setup, key) = self.key(call, keywords.key, "list.sort", items.clone())?;
         if key.is_none() {
-            let db = self.model.db();
-            let environment = self.model.program_environment();
-            let types = attr
-                .value
-                .inferred_type(&self.model)
-                .and_then(|ty| arguments(db, &environment, ty, &[KnownClass::List], 0));
-            self.check_ordered(call, types, "list.sort", &attr.value)?;
+            self.check_ordered(call, items, "list.sort", &attr.value)?;
         }
         let (list, _) = self.borrowed(&attr.value)?;
         let reverse = self.reverse(keywords.reverse)?;
@@ -257,20 +266,22 @@ impl Emitter<'_, '_> {
     }
 
     // Emit an iterable of values whose order is total: a list, a tuple, a
-    // `range`, or a dict or one of its views.
+    // `range`, or a dict or one of its views. Return the types of its values
+    // too, where ty exposes them.
     fn ordered_iterable(
         &mut self,
         call: &ExprCall,
         iterable: &Expr,
         name: &str,
         keyed: bool,
-    ) -> Result<(TokenStream, Source)> {
+    ) -> Result<(TokenStream, Source, Option<Vec<Type<'db>>>)> {
         let db = self.model.db();
         let environment = self.model.program_environment();
         if let Expr::Call(range) = iterable
             && analysis::builtin(&self.model, &range.func, "range")
         {
-            return Ok((self.range(range)?, Source::Range));
+            let int = KnownClass::Int.to_instance(db, &environment);
+            return Ok((self.range(range)?, Source::Range, Some(vec![int])));
         }
         if let Some((dict, code, view)) = self.dict_view(iterable)? {
             // Dict keys are distinct, and distinct keys of a totally ordered
@@ -280,9 +291,11 @@ impl Emitter<'_, '_> {
                 .inferred_type(&self.model)
                 .and_then(|ty| arguments(db, &environment, ty, &[KnownClass::Dict], index));
             if !keyed {
-                self.check_ordered(call, types, name, iterable)?;
+                self.check_ordered(call, types.clone(), name, iterable)?;
             }
-            return Ok((quote!(&#code), Source::View(view)));
+            // A key receives each item whole, as a tuple.
+            let items = if view == "Items" { None } else { types };
+            return Ok((quote!(&#code), Source::View(view), items));
         }
         let (values, ty) = self.expr(iterable)?;
         let types = iterable.inferred_type(&self.model).and_then(|ty| {
@@ -309,9 +322,9 @@ impl Emitter<'_, '_> {
             }
         };
         if !keyed {
-            self.check_ordered(call, types, name, iterable)?;
+            self.check_ordered(call, types.clone(), name, iterable)?;
         }
-        Ok((values, source))
+        Ok((values, source, types))
     }
 
     // Report values whose order is not total, or an iterable, such as an
@@ -389,19 +402,57 @@ impl Emitter<'_, '_> {
 
     // Emit a `key` function as a closure from a value to its key, which
     // must have a total order, after the statements that run where the key
-    // is.
+    // is. `items` are the types of the values, where ty exposes them.
     fn key(
         &mut self,
         call: &ExprCall,
         key: Option<&Expr>,
         name: &str,
+        items: Option<Vec<Type<'db>>>,
     ) -> Result<(TokenStream, Option<TokenStream>)> {
         let Some(key) = key else {
             return Ok((TokenStream::new(), None));
         };
         let db = self.model.db();
         let environment = self.model.program_environment();
-        let (setup, closure) = self.key_function(key)?;
+        // ty can type the values by what the key accepts, such as `Sized`
+        // for `len`, which only a tagged value represents.
+        let mut item = None;
+        for &ty in items.iter().flatten() {
+            let ty = rust_type::to_rust_type(db, &environment, ty).unwrap_or(RustType::Value);
+            item = Some(item.map_or(ty, |item: RustType| item.join(ty)));
+        }
+        let (setup, closure, returns) = self.key_function(key, item.unwrap_or(RustType::Value))?;
+        if self.builtin_function(key) {
+            // A builtin's key is ordered when its representation is: a
+            // number is when ty proves every value an `int`, as `abs` keeps.
+            let int = KnownClass::Int.to_instance(db, &environment);
+            let integers = items.is_some_and(|items| {
+                items
+                    .into_iter()
+                    .all(|ty| ty.is_assignable_to(db, &environment, int))
+            });
+            return match returns {
+                RustType::Bool | RustType::Int | RustType::String => Ok((setup, Some(closure))),
+                RustType::Number if integers => Ok((setup, Some(closure))),
+                _ => {
+                    let function = match key {
+                        Expr::Attribute(attr) => match attr.value.as_ref() {
+                            Expr::Name(class) => format!("{}.{}", class.id, attr.attr),
+                            _ => attr.attr.to_string(),
+                        },
+                        Expr::Name(name) => name.id.to_string(),
+                        _ => bail!("{}: expected a builtin", self.location(key.start())),
+                    };
+                    Err(Unsupported::error(
+                        call,
+                        "unsupported-operation",
+                        format!("ordering by the keys that `{function}` returns with `{name}`"),
+                        false,
+                    ))
+                }
+            };
+        }
         let types = match key {
             Expr::Lambda(lambda) => key_types(&self.model, &lambda.body),
             _ => self.returned_type(key).map(|ty| vec![ty]),

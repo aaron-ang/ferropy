@@ -4,6 +4,7 @@ use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use ruff_python_ast::{CmpOp, Expr, ExprAttribute, ExprSet, Operator};
+use ruff_text_size::{Ranged, TextRange};
 
 use super::expr::{Typed, unbox};
 use super::{Emitter, Unsupported, stmt};
@@ -76,28 +77,7 @@ impl Emitter<'_, '_> {
             return Ok(quote!(Source::fallible(#items)));
         }
         let value = self.expr(expr)?;
-        self.typed_source(value, expr)
-    }
-
-    /// The source of an evaluated iterable.
-    pub(super) fn typed_source(&self, (code, ty): Typed, expr: &Expr) -> Result<TokenStream> {
-        let code = stmt::ungroup(code);
-        match ty {
-            RustType::Set | RustType::FrozenSet | RustType::Dict => Ok(quote!(Source::from(#code))),
-            RustType::List | RustType::Tuple => Ok(quote!(Source::values(#code))),
-            RustType::String => Ok(quote!(Source::values(
-                rt::strings::characters(#code).map(Value::from)
-            ))),
-            _ => Err(Unsupported::error(
-                expr,
-                "unsupported-operation",
-                format!(
-                    "iterating over a value of type `{}`",
-                    self.python_type(expr)
-                ),
-                false,
-            )),
-        }
+        typed_source(value, expr.range(), Some(self.python_type(expr)))
     }
 
     fn sources(&mut self, args: &[Expr]) -> Result<TokenStream> {
@@ -197,5 +177,31 @@ impl Emitter<'_, '_> {
             CmpOp::GtE => quote!(#a.is_superset(Source::from(#b), PYTHON)?),
             _ => unreachable!("only equality and ordering compare sets"),
         })
+    }
+}
+
+// The source of an evaluated iterable at `node`, whose Python type is
+// `python` when known.
+pub(super) fn typed_source(
+    (code, ty): Typed,
+    node: TextRange,
+    python: Option<String>,
+) -> Result<TokenStream> {
+    let code = stmt::ungroup(code);
+    match ty {
+        RustType::Set | RustType::FrozenSet | RustType::Dict => Ok(quote!(Source::from(#code))),
+        RustType::List | RustType::Tuple => Ok(quote!(Source::values(#code))),
+        RustType::String => Ok(quote!(Source::values(
+            rt::strings::characters(#code).map(Value::from)
+        ))),
+        _ => Err(Unsupported::error(
+            &node,
+            "unsupported-operation",
+            python.map_or_else(
+                || "iterating over a value whose type is not proven".to_owned(),
+                |python| format!("iterating over a value of type `{python}`"),
+            ),
+            false,
+        )),
     }
 }

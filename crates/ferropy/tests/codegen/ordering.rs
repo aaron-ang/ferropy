@@ -215,6 +215,22 @@ fn ordering_by_function_keys() {
 }
 
 #[test]
+fn ordering_by_builtin_keys() {
+    assert_translation!(indoc! {"
+        words: list[str] = ['ccc', 'a', 'bb', 'cb']
+        nested = [[1, 2], [], [3]]
+        print(sorted(words, key=len), max(words, key=len), min('ab', 'c', key=len))
+        print(sorted([3, -1, 2, -5], key=abs), min(range(-3, 2), key=abs), max([True, -2], key=abs))
+        print(sorted([10, 9, 100], key=str), max(nested, key=len), min(nested, key=len, default=None))
+        words.sort(key=len, reverse=True)
+        print(words, sorted(['a', 1, 'b'], key=str), sorted({'bb': 1, 'a': 2}, key=len))
+        print(sorted([[1], 'ab', (1, 2, 3), {}], key=len))
+        lengths = {'a': [1, 2, 3], 'b': []}
+        print(sorted(lengths.items(), key=len), max({1: 'a', 2: 'b'}.items(), key=repr))
+    "});
+}
+
+#[test]
 fn keys_see_the_values_as_they_iterate() {
     assert_translation!(indoc! {"
         def shrink(xs: list[int], value: int) -> int:
@@ -342,6 +358,7 @@ fn rejects_unordered_values() {
         floats = [1.5, 2.0]
         mixed: list[int | str] = [1, 'a']
         pairs = [(1, 'a'), (2, 'b')]
+        nested = [[1], [2]]
 
 
         def loose(a: tuple, b: tuple[int, ...], c: tuple[int, str]) -> None:
@@ -366,38 +383,44 @@ fn rejects_unordered_values() {
         print(sorted(floats, key=lambda f: f))
         print(min(pairs, key=lambda p: p))
         print(max(floats, key=abs))
+        print(min(nested, key=list.pop))
         print(sorted(pairs, key=lambda p, q=1: p[0]))
         print(min(floats, key=lambda f: (f, 1)))
         print(sorted(mixed, key=lambda m: m))
         print(sorted(pairs, key=lambda *p: 0))
         print(sorted(pairs, key=lambda *, p: 0))
         f = lambda v: v
+        sized = ['a', 'bc']
+        print(max(sized, key=len))
+        sized.sort(key=len)
     "}), @r#"
-    input.py:7:11: error[unsupported-operation] ordering `tuple[Unknown, ...]` values with `max` is not supported yet
-    input.py:8:11: error[unsupported-operation] ordering `tuple[int, ...]` values with `min` is not supported yet
-    input.py:9:11: error[unsupported-operation] ordering `int | str` values with `sorted` is not supported
-    input.py:12:7: error[unsupported-operation] ordering `float` values with `min` is not supported
-    input.py:13:7: error[unsupported-operation] ordering `int | str` values with `max` is not supported
-    input.py:14:7: error[unsupported-operation] ordering `tuple[int, str]` values with `min` is not supported yet
-    input.py:15:7: error[unsupported-operation] ordering `Literal[1] | float*` values with `max` is not supported
-    input.py:16:11: error[unsupported-operation] `min` over `Literal["abc"]` is not supported yet
-    input.py:17:7: error[unsupported-operation] ordering `float` values with `sorted` is not supported
-    input.py:18:1: error[unsupported-operation] ordering `float` values with `list.sort` is not supported
-    input.py:19:14: error[unsupported-operation] `sorted` over `Literal["cba"]` is not supported yet
-    input.py:20:7: error[unsupported-operation] ordering `tuple[int, str]` values with `sorted` is not supported yet
-    input.py:21:7: error[unsupported-operation] ordering `float` values with `min` is not supported
-    input.py:22:7: error[unsupported-operation] ordering `float` values with `max` is not supported
-    input.py:23:7: error[unsupported-operation] ordering `float` values with `sorted` is not supported
-    input.py:24:1: error[unsupported-operation] ordering `float` values with `list.sort` is not supported
-    input.py:25:7: error[unsupported-operation] ordering by `float` keys with `sorted` is not supported
-    input.py:26:7: error[unsupported-operation] ordering by `tuple[int, str]` keys with `min` is not supported yet
-    input.py:27:23: error[unsupported-syntax] a function the program does not define as a value is not supported yet
-    input.py:28:35: error[dynamic-type] `q=1` has type Unknown | Literal[1]
-    input.py:29:7: error[unsupported-operation] ordering by `float` keys with `min` is not supported
-    input.py:30:7: error[unsupported-operation] ordering by `int | str` keys with `sorted` is not supported
-    input.py:31:25: error[unsupported-syntax] lambda with variadic or keyword-only parameters is not supported
-    input.py:32:7: error[no-matching-overload] No overload of function `sorted` matches arguments
-    input.py:32:25: error[unsupported-syntax] lambda with variadic or keyword-only parameters is not supported
-    input.py:33:5: error[unsupported-syntax] lambda is not supported yet
+    input.py:8:11: error[unsupported-operation] ordering `tuple[Unknown, ...]` values with `max` is not supported yet
+    input.py:9:11: error[unsupported-operation] ordering `tuple[int, ...]` values with `min` is not supported yet
+    input.py:10:11: error[unsupported-operation] ordering `int | str` values with `sorted` is not supported
+    input.py:13:7: error[unsupported-operation] ordering `float` values with `min` is not supported
+    input.py:14:7: error[unsupported-operation] ordering `int | str` values with `max` is not supported
+    input.py:15:7: error[unsupported-operation] ordering `tuple[int, str]` values with `min` is not supported yet
+    input.py:16:7: error[unsupported-operation] ordering `Literal[1] | float*` values with `max` is not supported
+    input.py:17:11: error[unsupported-operation] `min` over `Literal["abc"]` is not supported yet
+    input.py:18:7: error[unsupported-operation] ordering `float` values with `sorted` is not supported
+    input.py:19:1: error[unsupported-operation] ordering `float` values with `list.sort` is not supported
+    input.py:20:14: error[unsupported-operation] `sorted` over `Literal["cba"]` is not supported yet
+    input.py:21:7: error[unsupported-operation] ordering `tuple[int, str]` values with `sorted` is not supported yet
+    input.py:22:7: error[unsupported-operation] ordering `float` values with `min` is not supported
+    input.py:23:7: error[unsupported-operation] ordering `float` values with `max` is not supported
+    input.py:24:7: error[unsupported-operation] ordering `float` values with `sorted` is not supported
+    input.py:25:1: error[unsupported-operation] ordering `float` values with `list.sort` is not supported
+    input.py:26:7: error[unsupported-operation] ordering by `float` keys with `sorted` is not supported
+    input.py:27:7: error[unsupported-operation] ordering by `tuple[int, str]` keys with `min` is not supported yet
+    input.py:28:7: error[unsupported-operation] ordering by the keys that `abs` returns with `max` is not supported
+    input.py:29:7: error[unsupported-operation] ordering by the keys that `list.pop` returns with `min` is not supported
+    input.py:30:35: error[dynamic-type] `q=1` has type Unknown | Literal[1]
+    input.py:31:7: error[unsupported-operation] ordering by `float` keys with `min` is not supported
+    input.py:32:7: error[unsupported-operation] ordering by `int | str` keys with `sorted` is not supported
+    input.py:33:25: error[unsupported-syntax] lambda with variadic or keyword-only parameters is not supported
+    input.py:34:7: error[no-matching-overload] No overload of function `sorted` matches arguments
+    input.py:34:25: error[unsupported-syntax] lambda with variadic or keyword-only parameters is not supported
+    input.py:35:5: error[unsupported-syntax] lambda is not supported yet
+    input.py:37:7: error[unsupported-type] `max(sized, key=len)` has type Sized
     "#);
 }

@@ -603,6 +603,49 @@ fn function_arguments() {
     "});
 }
 
+#[test]
+fn builtin_function_arguments() {
+    assert_translation!(indoc! {"
+        from collections.abc import Callable
+
+
+        def size(g: Callable[[str], int], s: str) -> int:
+            return g(s)
+
+
+        def number(g: Callable[[int], int], x: int) -> int:
+            return g(x)
+
+
+        def text(g: Callable[[float], str], x: float) -> str:
+            return g(x)
+
+
+        def words(g: Callable[[str], list[str]], s: str) -> list[str]:
+            return g(s)
+
+
+        def push(g: Callable[[list[int], int], None], xs: list[int]) -> None:
+            g(xs, 4)
+
+
+        def take(g: Callable[[list[int]], int], xs: list[int]) -> int:
+            return g(xs)
+
+
+        def cut(g: Callable[[str, str | None], list[str]], sep: str | None) -> None:
+            print(g('a,b c', sep), 'x y'.split(sep))
+
+
+        xs = [1, 2, 3]
+        push(list.append, xs)
+        print(size(len, 'abc'), number(abs, -4), number(round, 7), text(str, 1.5), text(repr, 2.0))
+        print(words(str.split, 'a b  c'), take(list.pop, xs), xs, number(int.conjugate, 3))
+        cut(str.split, None)
+        cut(str.split, ',')
+    "});
+}
+
 // A lambda evaluates its defaults where the code passes it, in argument
 // order, and each call that passes no argument reads them.
 #[test]
@@ -715,13 +758,13 @@ fn rejects_function_arguments() {
             return g(x)
 
 
-        print(apply(abs, 1))
+        print(apply(int, 1))
         print(apply(lambda *vs: 1, 2))
         print(apply(lambda v, n=1: v + n, 2))
         double = lambda v: v * 2
         print((lambda v: v)(1))
     "}), @"
-    input.py:8:13: error[unsupported-syntax] a function the program does not define as a value is not supported yet
+    input.py:8:13: error[unsupported-operation] builtin `int` is not supported yet
     input.py:9:13: error[unsupported-syntax] lambda with variadic or keyword-only parameters is not supported
     input.py:10:23: error[dynamic-type] `n=1` has type Unknown | Literal[1]
     input.py:11:10: error[unsupported-syntax] lambda is not supported yet
@@ -730,6 +773,10 @@ fn rejects_function_arguments() {
     ");
     insta::assert_snapshot!(differential::rejected(indoc! {"
         from collections.abc import Callable
+
+
+        def lower(g: Callable[[str], str]) -> str:
+            return g('A')
 
 
         def by(g: Callable[[int], float], xs: list[int]) -> list[int]:
@@ -748,15 +795,16 @@ fn rejects_function_arguments() {
             return apply(later, 1)
 
 
-        print(early())
+        print(early(), lower(str.lower))
 
 
         def later(x: int) -> int:
             return x
     "}), @"
-    input.py:5:12: error[unsupported-operation] ordering by `float` keys with `sorted` is not supported
-    input.py:9:12: error[unsupported-operation] ordering by `tuple[int, str]` keys with `max` is not supported yet
-    input.py:17:18: error[possibly-unbound] passing `later` where its `def` may not have run is not supported
+    input.py:9:12: error[unsupported-operation] ordering by `float` keys with `sorted` is not supported
+    input.py:13:12: error[unsupported-operation] ordering by `tuple[int, str]` keys with `max` is not supported yet
+    input.py:21:18: error[possibly-unbound] passing `later` where its `def` may not have run is not supported
+    input.py:24:22: error[unsupported-operation] method `lower` of `str` is not supported
     ");
 }
 

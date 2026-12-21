@@ -9,7 +9,8 @@ use ruff_text_size::Ranged;
 
 use super::expr::{self, Typed};
 use super::functions::boundary;
-use super::{Emitter, Signature};
+use super::operands::Operand;
+use super::{Emitter, Signature, Unsupported, projection::Consumption};
 use crate::analysis;
 use crate::rust_type::{Callable, RustType};
 
@@ -88,8 +89,9 @@ impl Emitter<'_, '_> {
     }
 
     // Emit the function that a call passes for a parameter of type
-    // `callable`: a lambda, a first-party function, or the function that a
-    // `Callable` parameter holds, after the statements that must run first.
+    // `callable`: a lambda, a first-party function, a builtin, or the
+    // function that a `Callable` parameter holds, after the statements that
+    // must run first.
     pub(super) fn function_argument(
         &mut self,
         expr: &Expr,
@@ -112,7 +114,7 @@ impl Emitter<'_, '_> {
             setup,
             bindings,
             value,
-        } = self.function_body(expr, args)?;
+        } = self.function_body(expr, args, callable.returns)?;
         let returns = callable.returns;
         let value = self.converted(value, returns, expr.start())?;
         let params = &callable.params;
@@ -130,19 +132,101 @@ impl Emitter<'_, '_> {
     }
 
     // Emit the `key` function of an ordering call as a closure from a value
-    // to its key, after the statements that must run first.
-    pub(super) fn key_function(&mut self, key: &Expr) -> Result<(TokenStream, TokenStream)> {
+    // to its key, after the statements that must run first. A builtin
+    // receives the value as `item`, the representation of the values.
+    pub(super) fn key_function(
+        &mut self,
+        key: &Expr,
+        item: RustType,
+    ) -> Result<(TokenStream, TokenStream, RustType)> {
+        let arg = if self.builtin_function(key) {
+            expr::unbox(quote!(item.clone()), item)
+        } else {
+            (quote!(item.clone()), RustType::Value)
+        };
         let Body {
             setup,
             bindings,
             value,
-        } = self.function_body(key, vec![(quote!(item.clone()), RustType::Value)])?;
+        } = self.function_body(key, vec![arg], RustType::Value)?;
+        let returns = value.1;
         let value = expr::boxed(value);
         let closure = quote!(|item: &Value| -> rt::Result<Value> { #bindings Ok(#value) });
-        Ok((setup, closure))
+        Ok((setup, closure, returns))
     }
 
-    fn function_body(&mut self, function: &Expr, args: Vec<Typed>) -> Result<Body> {
+    // Report whether `function` names a builtin function or class, or a
+    // method of a builtin class, which run as a call of them does.
+    pub(super) fn builtin_function(&self, function: &Expr) -> bool {
+        match function {
+            Expr::Name(name) => analysis::builtin(&self.model, function, &name.id),
+            Expr::Attribute(attr) => analysis::builtin_class(&self.model, &attr.value).is_some(),
+            _ => false,
+        }
+    }
+
+    // Call a builtin function, class or method with arguments that are
+    // already evaluated, as a call of it does. A method takes its receiver
+    // first.
+    fn builtin_value(
+        &mut self,
+        function: &Expr,
+        args: Vec<Typed>,
+        returns: RustType,
+    ) -> Result<Typed> {
+        let at = function.start();
+        let mut operands = args.into_iter().map(|arg| Operand::Value(arg, at));
+        match function {
+            Expr::Name(name) => self.builtin(function, &name.id, &operands.collect::<Vec<_>>()),
+            Expr::Attribute(attr) => {
+                let Some(Operand::Value((code, ty), _)) = operands.next() else {
+                    return Err(Unsupported::error(
+                        function,
+                        "unsupported-operation",
+                        format!("method `{}` without a receiver", attr.attr),
+                        false,
+                    ));
+                };
+                let class = match analysis::builtin_class(&self.model, &attr.value) {
+                    Some("Str") => RustType::String,
+                    Some("List") => RustType::List,
+                    Some("Dict") => RustType::Dict,
+                    Some("Tuple") => RustType::Tuple,
+                    _ => RustType::Number,
+                };
+                let receiver = if ty == RustType::Value {
+                    expr::unbox(code, class)
+                } else {
+                    (code, ty)
+                };
+                let python = match attr.value.as_ref() {
+                    Expr::Name(class) => class.id.to_string(),
+                    _ => bail!("{}: expected a builtin class", self.location(at)),
+                };
+                let args = operands.collect::<Vec<_>>();
+                let receiver = Operand::Value(receiver, at);
+                // The caller converts the result to `returns`, checking an
+                // item's kind.
+                self.method_of(
+                    function,
+                    &receiver,
+                    &python,
+                    &attr.attr,
+                    &args,
+                    returns,
+                    Consumption::Tagged,
+                )
+            }
+            _ => bail!("{}: expected a builtin", self.location(at)),
+        }
+    }
+
+    fn function_body(
+        &mut self,
+        function: &Expr,
+        args: Vec<Typed>,
+        returns: RustType,
+    ) -> Result<Body> {
         if let Expr::Lambda(lambda) = function {
             return self.lambda_body(lambda, args);
         }
@@ -155,6 +239,13 @@ impl Emitter<'_, '_> {
                 setup: TokenStream::new(),
                 bindings: TokenStream::new(),
                 value: (quote!(#code(#(#values),*)?), callable.returns),
+            });
+        }
+        if self.builtin_function(function) {
+            return Ok(Body {
+                setup: TokenStream::new(),
+                bindings: TokenStream::new(),
+                value: self.builtin_value(function, args, returns)?,
             });
         }
         let found = match function {

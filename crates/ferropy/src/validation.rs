@@ -367,7 +367,8 @@ impl<'a> Validator<'a, '_> {
     }
 
     // Report a type error once, where it starts: not at an expression whose
-    // operand has the same error, and not at a read of a reported name.
+    // operand has the same error, and not at a read of a reported name. A
+    // function that a call passes as a value has no reported type.
     fn check_type(&mut self, expr: &Expr) {
         if !self.typed {
             return;
@@ -379,8 +380,10 @@ impl<'a> Validator<'a, '_> {
             self.ty_errors.contains(&expr.range())
                 || self.tainted_read(expr)
                 || operands(expr).into_iter().any(|operand| {
-                    self.type_error(operand)
-                        .is_some_and(|(found, _)| found == code)
+                    !self.function_value(operand)
+                        && self
+                            .type_error(operand)
+                            .is_some_and(|(found, _)| found == code)
                 })
         };
         if code != "missing-type" && inherited() {
@@ -848,11 +851,19 @@ impl<'a> Validator<'a, '_> {
     }
 
     // Report whether an expression is a function that a call passes as a
-    // value: a lambda, a function the program defines, or a `Callable`
-    // parameter.
+    // value: a lambda, a function the program defines, a `Callable`
+    // parameter, or a builtin function, class or method, which the emitter
+    // calls as a call of it does.
     fn function_value(&self, expr: &Expr) -> bool {
         match expr {
             Expr::Lambda(_) => true,
+            Expr::Name(name) if analysis::builtin(self.model, expr, &name.id) => matches!(
+                expr.inferred_type(self.model),
+                Some(Type::FunctionLiteral(_) | Type::ClassLiteral(_))
+            ),
+            Expr::Attribute(attr) if analysis::builtin_class(self.model, &attr.value).is_some() => {
+                true
+            }
             Expr::Name(_) | Expr::Attribute(_) => match expr.inferred_type(self.model) {
                 Some(Type::FunctionLiteral(_)) => self.own_function(expr),
                 Some(Type::Callable(_)) => matches!(expr, Expr::Name(_)),
