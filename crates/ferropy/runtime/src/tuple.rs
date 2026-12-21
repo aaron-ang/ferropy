@@ -5,7 +5,9 @@ use std::rc::Rc;
 use num_bigint::BigInt;
 
 use crate::{
-    PyInt, Python, Result, RuntimeError, Slice, Value, compare, repeat,
+    PyInt, Python, Result, RuntimeError, Slice, Value,
+    compare::{self, Order},
+    repeat,
     value::{self, position},
 };
 
@@ -79,6 +81,16 @@ impl PyTuple {
     /// Raises `RecursionError` when comparing tuples that contain themselves.
     pub fn equals(&self, other: &Self) -> Result<bool> {
         compare::equal(&self.clone().into(), &other.clone().into())
+    }
+
+    /// Order this tuple against another, as Python's `<`, `<=`, `>` and `>=`
+    /// do.
+    ///
+    /// # Errors
+    /// Raises a type error for elements that do not support the operator,
+    /// and `RecursionError` when comparing tuples that contain themselves.
+    pub fn compare(&self, other: &Self, op: Order) -> Result<bool> {
+        compare::order(&self.clone().into(), &other.clone().into(), op)
     }
 
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
