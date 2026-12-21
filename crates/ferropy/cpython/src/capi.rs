@@ -6,15 +6,6 @@ use std::ffi::c_int;
 
 use pyo3::ffi;
 
-/// `PyDict_WatchCallback`.
-#[cfg(Py_3_12)]
-pub(crate) type DictCallback = unsafe extern "C" fn(
-    event: c_int,
-    dict: *mut ffi::PyObject,
-    key: *mut ffi::PyObject,
-    value: *mut ffi::PyObject,
-) -> c_int;
-
 /// `PyFunction_WatchCallback`.
 #[cfg(Py_3_12)]
 pub(crate) type FunctionCallback = unsafe extern "C" fn(
@@ -57,10 +48,6 @@ libpython! {
     unsafe extern "C" {
         #[cfg(feature = "extension")]
         pub(crate) fn PyMethod_New(func: *mut ffi::PyObject, instance: *mut ffi::PyObject) -> *mut ffi::PyObject;
-        #[cfg(Py_3_12)]
-        pub(crate) fn PyDict_AddWatcher(callback: DictCallback) -> c_int;
-        #[cfg(Py_3_12)]
-        pub(crate) fn PyDict_Watch(watcher: c_int, dict: *mut ffi::PyObject) -> c_int;
         #[cfg(Py_3_12)]
         pub(crate) fn PyFunction_AddWatcher(callback: FunctionCallback) -> c_int;
         #[cfg(Py_3_12)]

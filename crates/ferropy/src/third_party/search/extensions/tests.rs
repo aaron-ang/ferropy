@@ -84,13 +84,16 @@ fn distribution_files_preserve_search_path_precedence() {
         minor: 14,
         missing: &[],
         target: &target,
+        decode: &|_| unreachable!("shadowed extension has no source to decode"),
         described: OnceCell::new(),
         stdlib_extensions: HashSet::new(),
-        program: HashSet::from([entry]),
+        program: HashMap::from([(entry, false)]),
         archives: Vec::new(),
         origins: Vec::new(),
         queue: VecDeque::new(),
         seen: HashMap::new(),
+        local: HashSet::new(),
+        syntax: HashSet::new(),
         reached: vec![
             (
                 SystemPath::from_std_path(&roots[0].join("first.py"))

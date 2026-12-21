@@ -1,20 +1,7 @@
 //! Global names, looked up as `LOAD_GLOBAL` looks them up: in the module's
 //! dict, then in the builtins dict.
-//!
-//! On 3.12 and later, a dict watcher counts every change to a dict that a
-//! lookup read, and each name caches its value until the count moves, so
-//! rebinding a global or a builtin takes effect at once. 3.11 has no dict
-//! watchers and looks names up on every access.
-//!
-//! A watcher runs before its dict changes. The GIL keeps a lookup from
-//! running between the count moving and the change landing, so no lookup
-//! caches a stale value under the new count. A free-threaded build has no
-//! such guarantee, so native code must not run there until the cache is
-//! made safe without the GIL.
 
 use std::ffi::CStr;
-#[cfg(Py_3_12)]
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use pyo3::{
     Bound, Py, PyAny, PyErr, PyResult, Python,
@@ -28,21 +15,9 @@ use pyo3::{
 
 use crate::errors;
 
-/// One global name that native code reads, with its cached value.
+/// One global name that native code reads.
 pub struct Global {
     name: Interned,
-    #[cfg(Py_3_12)]
-    cache: Mutex<Option<Cached>>,
-}
-
-// The changes counted when the value was read, and the dicts it was read
-// from, compared by identity.
-#[cfg(Py_3_12)]
-struct Cached {
-    changes: u64,
-    globals: usize,
-    builtins: usize,
-    value: Py<PyAny>,
 }
 
 impl Global {
@@ -51,8 +26,6 @@ impl Global {
     pub const fn new(name: &'static str) -> Self {
         Self {
             name: Interned::new(name),
-            #[cfg(Py_3_12)]
-            cache: Mutex::new(None),
         }
     }
 
@@ -69,48 +42,9 @@ impl Global {
         globals: &Bound<'py, PyDict>,
         builtins: &Bound<'py, PyDict>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let py = globals.py();
-        #[cfg(not(Py_3_12))]
-        return self.lookup(py, globals, builtins);
-        #[cfg(Py_3_12)]
-        {
-            let key = (globals.as_ptr() as usize, builtins.as_ptr() as usize);
-            if let Some(cached) = &*self.lock()
-                && cached.changes == watcher::changes()
-                && (cached.globals, cached.builtins) == key
-            {
-                return Ok(cached.value.bind(py).clone());
-            }
-            // Watch the dicts before the lookup, which can run Python code
-            // that changes them. Without a watcher, as when every slot is
-            // taken, load uncached: `LOAD_GLOBAL` cannot fail that way.
-            let watched = watcher::watch(globals) && watcher::watch(builtins);
-            let changes = watcher::changes();
-            let value = self.lookup(py, globals, builtins)?;
-            if watched {
-                let cached = Cached {
-                    changes,
-                    globals: key.0,
-                    builtins: key.1,
-                    value: value.clone().unbind(),
-                };
-                // Drop the replaced value after the lock is released, since
-                // its finalizer can run Python code.
-                let replaced = self.lock().replace(cached);
-                drop(replaced);
-            }
-            Ok(value)
-        }
+        self.lookup(globals.py(), globals, builtins)
     }
 
-    // The lock is never held while Python code runs, so a thread that
-    // waits for it never waits while holding the GIL that the holder needs.
-    #[cfg(Py_3_12)]
-    fn lock(&self) -> MutexGuard<'_, Option<Cached>> {
-        self.cache.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    #[cold]
     fn lookup<'py>(
         &self,
         py: Python<'py>,
@@ -189,58 +123,4 @@ fn builtin(py: Python<'_>, name: &CStr) -> Option<Py<PyAny>> {
         (*raw).m_self == module.as_ptr() && CStr::from_ptr((*(*raw).m_ml).ml_name) == name
     };
     genuine.then(|| function.unbind())
-}
-
-#[cfg(Py_3_12)]
-mod watcher {
-    use std::{
-        ffi::c_int,
-        sync::atomic::{AtomicU64, Ordering},
-    };
-
-    use pyo3::{Bound, PyErr, ffi, sync::PyOnceLock, types::PyDict};
-
-    use crate::capi;
-
-    static CHANGES: AtomicU64 = AtomicU64::new(0);
-    static WATCHER: PyOnceLock<Option<c_int>> = PyOnceLock::new();
-
-    // Every event, including a dict's deallocation, may change what a
-    // cached lookup would find.
-    unsafe extern "C" fn changed(
-        _: c_int,
-        _: *mut ffi::PyObject,
-        _: *mut ffi::PyObject,
-        _: *mut ffi::PyObject,
-    ) -> c_int {
-        CHANGES.fetch_add(1, Ordering::Relaxed);
-        0
-    }
-
-    pub(super) fn changes() -> u64 {
-        CHANGES.load(Ordering::Relaxed)
-    }
-
-    // Whether `dict` is watched. The watcher is registered once: if every
-    // slot is taken, no dict is ever watched, and the error is cleared.
-    pub(super) fn watch(dict: &Bound<'_, PyDict>) -> bool {
-        let py = dict.py();
-        let watcher = *WATCHER.get_or_init(py, || {
-            // SAFETY: the GIL is held and the callback never fails.
-            let watcher = unsafe { capi::PyDict_AddWatcher(changed) };
-            (watcher >= 0).then_some(watcher).or_else(|| {
-                PyErr::take(py);
-                None
-            })
-        });
-        let Some(watcher) = watcher else {
-            return false;
-        };
-        // SAFETY: the GIL is held and `dict` is a live dict.
-        if unsafe { capi::PyDict_Watch(watcher, dict.as_ptr()) } < 0 {
-            PyErr::take(py);
-            return false;
-        }
-        true
-    }
 }

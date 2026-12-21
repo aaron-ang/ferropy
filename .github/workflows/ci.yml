@@ -179,27 +179,22 @@ jobs:
         with:
           tool: nextest
       - name: Run the embedded interpreter's tests
-        env:
+        env: &test-python
           FERROPY_TEST_PYTHON: ${{ matrix.python }}
-          FERROPY_TEST_CPYTHON: ${{ steps.python.outputs.python-path || steps.free-threaded.outputs.python-path }}
+          PYO3_PYTHON: ${{ steps.python.outputs.python-path || steps.free-threaded.outputs.python-path }}
         run: cargo nextest run -p ferropy --locked --all-features --test fallback
-      - name: Run the selected Python release's library and example tests
-        env:
-          FERROPY_TEST_PYTHON: ${{ matrix.python }}
-          FERROPY_TEST_CPYTHON: ${{ steps.python.outputs.python-path || steps.free-threaded.outputs.python-path }}
-        run: cargo nextest run -p ferropy --locked --all-features --test codegen -E 'test(::python_3_)'
+      - name: Run the selected Python release's library, example and interpreter tests
+        env: *test-python
+        run: cargo nextest run -p ferropy --locked --all-features --test codegen --test python_version -E 'test(::python_3_)'
       # PyO3 builds against each release's object layouts. Only programs
       # that fall back run on the free-threaded builds.
       - name: Run the CPython layer's tests
         if: ${{ !endsWith(matrix.python, 't') }}
-        env:
-          FERROPY_TEST_PYTHON: ${{ matrix.python }}
-          PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
+        env: *test-python
         run: cargo nextest run -p ferropy-cpython --locked --all-features
       - name: Lint the CPython layer for this release
         if: runner.os == 'Linux' && !endsWith(matrix.python, 't')
-        env:
-          PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
+        env: *test-python
         run: |
           rustup component add clippy
           cargo clippy -p ferropy-cpython --locked --all-targets --all-features -- -D clippy::pedantic -D warnings

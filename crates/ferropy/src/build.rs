@@ -282,6 +282,7 @@ pub fn emit_mixed(
         &[],
         &fallback::target,
         &fallback::stdlib,
+        &fallback::decode,
         true,
     )?;
     let mixed = sources
@@ -409,6 +410,7 @@ fn fall_back(program: &Program, options: &Options) -> Result<(PathBuf, Vec<PathB
         &options.include,
         &fallback::target,
         &fallback::stdlib,
+        &fallback::decode,
         options.backend == Backend::Auto,
     )?;
     let lock = lock::acquire(&program.build_dir, &program.name)?;

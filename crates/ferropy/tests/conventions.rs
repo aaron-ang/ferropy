@@ -62,15 +62,18 @@ fn releases_come_from_per_release() {
 
 #[test]
 fn cpython_starts_through_support() {
-    let found = uses("support/cpython.rs", |line| {
+    let mut found = uses("support/cpython.rs", |line| {
         [
-            "FERROPY_TEST_CPYTHON",
+            "var_os(\"PYO3_PYTHON\")",
+            "var(\"PYO3_PYTHON\")",
             "Command::new(\"py",
             "Command::new(format!(\"python",
         ]
         .iter()
         .any(|pattern| line.contains(pattern))
     });
+    // The override's regression tests deliberately configure its environment.
+    found.retain(|entry| !entry.starts_with("python_version/cpython.rs:"));
     assert!(
         found.is_empty(),
         "start CPython with support::cpython, which finds each release:\n{}",

@@ -43,7 +43,7 @@ You need:
   On Linux and macOS, `uv python install 3.14t` installs `python3.14t`,
   which the tests run. On Windows, `py` does not find uv's builds, so run
   each free-threaded release on its own, with `FERROPY_TEST_PYTHON` set to
-  the release and `FERROPY_TEST_CPYTHON` to the path `uv python find` prints
+  the release and `PYO3_PYTHON` to the path `uv python find` prints
   for it, as CI does.
 
 ```bash
@@ -97,6 +97,15 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D clippy::pedantic -D warnings
 cargo nextest run --workspace --all-features --locked
 cargo test --workspace --doc --all-features --locked
+```
+
+To select one release, set `FERROPY_TEST_PYTHON` to the expected release and
+`PYO3_PYTHON` to its interpreter path. Both the differential tests and PyO3 use
+that interpreter; the tests reject a mismatched release or threading mode.
+For example:
+
+```sh
+FERROPY_TEST_PYTHON=3.14 PYO3_PYTHON="$(command -v python3.14)" cargo nextest run --workspace --locked --all-features
 ```
 
 Set `FERROPY_OPTIMIZED=1` to compile test programs with optimizations, as one

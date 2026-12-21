@@ -24,6 +24,7 @@ per_release!(classes_like_cpython);
 per_release!(loops_like_cpython);
 per_release!(collections_like_cpython);
 per_release!(identity_like_cpython);
+per_release!(global_lifetime_like_cpython);
 per_release!(native_lists_like_cpython);
 per_release!(["3.14t" python_3_14t]: runs_free_threaded_from_source);
 per_release!(emits_native_sources);
@@ -307,6 +308,19 @@ fn identity_like_cpython(python: &str) {
         "so all 36 of its 36 units run from source in the embedded CPython interpreter"
     } else {
         "so 4 of its 36 units run from source in the embedded CPython interpreter"
+    };
+    assert!(warning.contains(expected), "{warning}");
+    same_output(&dir, &binary, &program, python);
+}
+
+fn global_lifetime_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::from(include_str!("../fixtures/global_lifetime.py"));
+    let (binary, warning) = build(&dir, &program, python);
+    let expected = if python == "3.11" {
+        "so all 3 of its 3 units run from source"
+    } else {
+        "so 1 of its 3 units run from source"
     };
     assert!(warning.contains(expected), "{warning}");
     same_output(&dir, &binary, &program, python);

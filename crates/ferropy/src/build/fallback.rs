@@ -35,7 +35,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use ruff_db::system::SystemPathBuf;
+use ruff_db::system::{SystemPath, SystemPathBuf};
 use serde_json::Value;
 
 use self::distribution::Python;
@@ -143,6 +143,37 @@ pub(super) fn stdlib(release: Release) -> Result<StandardLibrary> {
         .cloned()
         .collect();
     Ok(StandardLibrary { root, extensions })
+}
+
+/// Decode source with the bundled interpreter without executing the module.
+///
+/// # Errors
+///
+/// Returns an error if the interpreter cannot be fetched or run.
+pub(super) fn decode(release: Release, path: &SystemPath) -> Result<Option<String>> {
+    const SCRIPT: &str = "\
+import json, sys, tokenize
+try:
+    with tokenize.open(sys.argv[1]) as source:
+        text = source.read()
+except (SyntaxError, UnicodeError, LookupError):
+    text = None
+print(json.dumps(text))
+";
+    let python = distribution::fetch(release)?;
+    let executable = executable(&python, &metadata(&python)?)?;
+    let output = Command::new(&executable)
+        .args(["-I", "-S", "-c", SCRIPT])
+        .arg(path.as_std_path())
+        .output()
+        .with_context(|| format!("cannot decode {path}"))?;
+    if !output.status.success() {
+        bail!(
+            "cannot decode {path}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    serde_json::from_slice(&output.stdout).with_context(|| format!("cannot read decoded {path}"))
 }
 
 /// Describe the interpreter that runs programs on `release`, as its

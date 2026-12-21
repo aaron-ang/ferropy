@@ -17,7 +17,7 @@ use ruff_db::{
         render::{ConciseRenderer, FullRenderer, Renderer},
     },
     files::File,
-    source,
+    parsed, source,
     system::SystemPath,
 };
 use ruff_notebook::NotebookIndex;
@@ -58,6 +58,12 @@ pub(crate) fn position(db: &dyn SourceDb, file: File, offset: TextSize) -> Strin
 impl Report {
     pub(crate) fn from_ty(model: &SemanticModel) -> Self {
         Self(model.db().check_file(model.file()))
+    }
+
+    pub(crate) fn invalid_syntax(model: &SemanticModel) -> Option<Self> {
+        let db = model.db();
+        let parsed = parsed::parsed_module(db, model.python_file()).load(db);
+        (!parsed.has_valid_syntax()).then(|| Self::from_ty(model))
     }
 
     pub(crate) fn from_ty_all<'m, 'db: 'm>(

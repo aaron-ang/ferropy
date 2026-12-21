@@ -10,6 +10,9 @@ use super::common::{assert_same, build, native, rejected, run, suffix, unpacked,
 per_release!(free_threaded:
     bundles_installed_packages,
     imports_only_what_runs,
+    deferred_imports_preserve_runtime_results,
+    deferred_imports_bundle_local_dependencies,
+    deferred_encoded_imports_bundle_dependencies,
     preserves_site_packages_order,
 );
 
@@ -21,6 +24,7 @@ per_release!(["3.14" python_3_14]:
     builds_past_doctest_imports_of_another_release,
     rejects_source_it_cannot_read,
     rejects_installed_imports_of_program_modules,
+    rejects_eager_imports_also_reached_deferred,
 );
 
 const PACKAGE: &[(&str, &str)] = &[(
@@ -211,6 +215,184 @@ fn imports_only_what_runs(python: &str) {
     assert!(archived.iter().any(|name| name == "program/heavy.py"));
 }
 
+fn deferred_imports_preserve_runtime_results(python: &str) {
+    let dir = support::test_dir();
+    let site = venv(&dir, python);
+    fs::write(site.join("latin.py"), b"# coding: latin-1\nNAME = '\xe9'\n").unwrap();
+    fs::write(site.join("bridge.py"), "import shadowed\n").unwrap();
+    fs::write(
+        dir.join("shadowed.py"),
+        "raise ImportError('unavailable')\n",
+    )
+    .unwrap();
+    fs::write(
+        site.join("lazy.py"),
+        indoc! {"
+            def load():
+                import latin
+                print(ord(latin.NAME))
+                try:
+                    import bridge
+                except ImportError:
+                    print('failed')
+        "},
+    )
+    .unwrap();
+    let program = indoc! {r#"
+        import doctest
+
+        def examples(x):
+            """
+            >>> import latin
+            >>> print(ord(latin.NAME))
+            233
+            >>> try:
+            ...     import bridge
+            ... except ImportError:
+            ...     print('failed')
+            failed
+            """
+            return x
+
+        print(doctest.testmod().failed)
+    "#};
+    for (name, source, output) in [
+        (
+            "function.py",
+            indoc! {"
+                import lazy
+                lazy.load()
+            "},
+            "233\nfailed\n",
+        ),
+        ("examples.py", program, "0\n"),
+    ] {
+        let binary = build(&dir, [(name, source)], python);
+        let actual = run(&mut native(&binary));
+        let expected = run(support::cpython(python)
+            .current_dir(&dir)
+            .env("PYTHONPATH", &site)
+            .arg(name));
+        assert_same(python, &actual, &expected);
+        assert_eq!(
+            String::from_utf8_lossy(&actual.stdout),
+            support::text_mode(output)
+        );
+    }
+}
+
+fn deferred_imports_bundle_local_dependencies(python: &str) {
+    let dir = support::test_dir();
+    let site = venv(&dir, python);
+    fs::write(
+        site.join("bridge.py"),
+        indoc! {"
+            import shadowed
+            import fractions
+            from localpkg import extra
+        "},
+    )
+    .unwrap();
+    fs::write(site.join("localdep.py"), "VALUE = 7\n").unwrap();
+    fs::write(dir.join("fractions.py"), "VALUE = 11\n").unwrap();
+    fs::create_dir(dir.join("localpkg")).unwrap();
+    fs::write(dir.join("localpkg/__init__.py"), "VALUE = 0\n").unwrap();
+    fs::write(dir.join("localpkg/extra.py"), "VALUE = 13\n").unwrap();
+    fs::write(dir.join("shadowed.py"), "from localhelper import VALUE\n").unwrap();
+    fs::write(dir.join("localhelper.py"), "from localdep import VALUE\n").unwrap();
+    fs::write(
+        site.join("lazy.py"),
+        indoc! {"
+            def load():
+                import bridge
+                return bridge.shadowed.VALUE + bridge.fractions.VALUE + bridge.extra.VALUE
+        "},
+    )
+    .unwrap();
+    let binary = build(
+        &dir,
+        [(
+            "app.py",
+            indoc! {"
+                import localpkg
+                import lazy
+                print(localpkg.VALUE + lazy.load())
+            "},
+        )],
+        python,
+    );
+    let actual = run(&mut native(&binary));
+    let expected = run(support::cpython(python)
+        .current_dir(&dir)
+        .env("PYTHONPATH", &site)
+        .arg("app.py"));
+    assert_same(python, &actual, &expected);
+    assert_eq!(
+        String::from_utf8_lossy(&actual.stdout),
+        support::text_mode("31\n")
+    );
+}
+
+fn deferred_encoded_imports_bundle_dependencies(python: &str) {
+    let dir = support::test_dir();
+    let site = venv(&dir, python);
+    let source = indoc! {b"
+        # coding: latin-1
+        from encodeddep import VALUE
+        NAME = '\xe9'
+    "};
+    fs::write(site.join("latin.py"), source).unwrap();
+    fs::write(site.join("encodeddep.py"), "from transitive import VALUE\n").unwrap();
+    fs::write(site.join("transitive.py"), "VALUE = 7\n").unwrap();
+    fs::create_dir(site.join("encodeddep-1.0.dist-info")).unwrap();
+    fs::write(
+        site.join("encodeddep-1.0.dist-info/METADATA"),
+        "Metadata-Version: 2.1\nName: encodeddep\nVersion: 1.0\n",
+    )
+    .unwrap();
+    fs::write(
+        site.join("encodeddep-1.0.dist-info/RECORD"),
+        "encodeddep.py,,\nencodeddep-1.0.dist-info/METADATA,,\nencodeddep-1.0.dist-info/RECORD,,\n",
+    )
+    .unwrap();
+    fs::write(
+        site.join("lazy.py"),
+        indoc! {"
+            def load():
+                import importlib.metadata
+                import latin
+                print(ord(latin.NAME), latin.VALUE, importlib.metadata.version('encodeddep'))
+        "},
+    )
+    .unwrap();
+    let binary = build(
+        &dir,
+        [(
+            "app.py",
+            indoc! {"
+                import lazy
+                lazy.load()
+            "},
+        )],
+        python,
+    );
+    let cache = dir.join("cache");
+    let actual = run(native(&binary).env("FERROPY_CACHE_DIR", &cache));
+    let expected = run(support::cpython(python)
+        .current_dir(&dir)
+        .env("PYTHONPATH", &site)
+        .arg("app.py"));
+    assert_same(python, &actual, &expected);
+    assert_eq!(
+        String::from_utf8_lossy(&actual.stdout),
+        support::text_mode("233 7 1.0\n")
+    );
+    let [(root, _)] = &unpacked(&cache)[..] else {
+        panic!("{python}: expected one unpacked program");
+    };
+    assert_eq!(fs::read(root.join("program/latin.py")).unwrap(), source);
+}
+
 // An import of a module with no Python source to run, as a compiled
 // extension, bytecode or a zip archive provides, fails the build.
 fn rejects_modules_without_source(python: &str) {
@@ -374,7 +556,8 @@ fn rejects_source_it_cannot_read(python: &str) {
 // fails the build.
 fn rejects_installed_imports_of_program_modules(python: &str) {
     let dir = support::test_dir();
-    let (_, build) = rejected(&dir, "shadowed", python, python, "import tinypkg");
+    let (site, build) = rejected(&dir, "shadowed", python, python, "import tinypkg");
+    fs::write(site.join("tinypkg/__init__.py"), "import tinydep\n").unwrap();
     fs::write(dir.join("shadowed/tinydep.py"), "").unwrap();
     let error = build();
     assert!(
@@ -397,6 +580,37 @@ fn rejects_installed_imports_of_program_modules(python: &str) {
         ),
         "{error}"
     );
+}
+
+fn rejects_eager_imports_also_reached_deferred(python: &str) {
+    for (name, fragment) in [
+        (
+            "latin",
+            "which runs `latin` from source that declares the `latin-1` encoding",
+        ),
+        (
+            "bridge",
+            "which imports `shadowed` from the program's directory",
+        ),
+    ] {
+        let dir = support::test_dir();
+        let (site, build) = rejected(&dir, "eager", python, python, "import eager");
+        fs::write(site.join("latin.py"), b"# coding: latin-1\nNAME = '\xe9'\n").unwrap();
+        fs::write(site.join("bridge.py"), "import shadowed\n").unwrap();
+        fs::write(dir.join("eager/shadowed.py"), "").unwrap();
+        fs::write(
+            site.join("eager.py"),
+            formatdoc! {"
+                def load():
+                    import {name}
+
+                import {name}
+            "},
+        )
+        .unwrap();
+        let error = build();
+        assert!(error.contains(fragment), "{error}");
+    }
 }
 
 fn preserves_site_packages_order(python: &str) {

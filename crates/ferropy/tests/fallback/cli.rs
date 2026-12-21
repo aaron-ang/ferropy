@@ -4,9 +4,12 @@ use indoc::indoc;
 
 use crate::support::{self, per_release};
 
-use super::common::{HELLO, build, native};
-#[cfg(target_os = "linux")]
-use super::common::{assert_same, cpython, run};
+use super::common::{HELLO, assert_same, build, cpython, native, run, venv};
+
+per_release!(free_threaded:
+    rejects_invalid_local_syntax,
+    preserves_deferred_import_errors,
+);
 
 per_release!(["3.14" python_3_14]:
     ignores_files_beside_the_binary,
@@ -199,4 +202,169 @@ fn rebuilds_a_running_binary(python: &str) {
     stdout.read_line(&mut line).unwrap();
     assert_eq!(line, "first\n");
     assert!(running.wait().unwrap().success());
+}
+
+const INVALID_LOCAL_PROGRAMS: &[(&str, bool, &str)] = &[
+    ("value = )\n", false, "app.py"),
+    ("import broken\n", false, "broken.py"),
+    ("def untyped(x): return x\n", true, "broken.py"),
+    ("import lazy\n", false, "broken.py"),
+    (
+        indoc! {"
+            import lazy
+            lazy.load()
+        "},
+        false,
+        "broken.py",
+    ),
+    (
+        indoc! {r#"
+            import doctest
+            import lazy
+
+            def examples(x):
+                """
+                >>> import bridge
+                """
+                return x
+
+            doctest.testmod()
+            lazy.load()
+        "#},
+        false,
+        "broken.py",
+    ),
+    (
+        indoc! {r#"
+            import doctest
+            import lazy
+
+            def examples(x):
+                """
+                >>> import broken
+                """
+                return x
+
+            doctest.testmod()
+            lazy.load()
+        "#},
+        false,
+        "broken.py",
+    ),
+    (
+        indoc! {r#"
+            import doctest
+            import lazy
+
+            def examples(x):
+                """
+                >>> import localbridge
+                """
+                return x
+
+            doctest.testmod()
+            lazy.load()
+        "#},
+        false,
+        "broken.py",
+    ),
+];
+
+fn rejects_invalid_local_syntax(python: &str) {
+    for backend in ["auto", "source"] {
+        for &(entry, include, invalid) in INVALID_LOCAL_PROGRAMS {
+            let dir = support::test_dir();
+            fs::write(dir.join("app.py"), entry).unwrap();
+            fs::write(dir.join("broken.py"), "value = )\n").unwrap();
+            fs::write(dir.join("localbridge.py"), "import broken\n").unwrap();
+            if entry.contains("import lazy") {
+                let site = venv(&dir, python);
+                fs::write(site.join("bridge.py"), "import localbridge\n").unwrap();
+                fs::write(
+                    site.join("lazy.py"),
+                    indoc! {"
+                        def load():
+                            import bridge
+                    "},
+                )
+                .unwrap();
+            }
+            let mut command = support::ferropy(&dir);
+            command.args([
+                "build",
+                "--python-version",
+                python,
+                "--backend",
+                backend,
+                "--output-format",
+                "concise",
+                "-o",
+                "output",
+                "app.py",
+            ]);
+            if include {
+                command.args(["--include", "broken"]);
+            }
+            let output = command.output().unwrap();
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(output.status.code(), Some(1), "{error}");
+            assert_eq!(output.stdout.as_slice(), b"");
+            insta::allow_duplicates! {
+                insta::assert_snapshot!(error.replace(invalid, "invalid.py"), @"
+                invalid.py:1:9: error[invalid-syntax] Expected an expression
+                invalid.py:1:10: error[invalid-syntax] Expected a statement
+                ");
+            }
+            assert!(!dir.join("output").exists());
+            assert!(!dir.join(".ferropy").exists());
+        }
+    }
+}
+
+fn preserves_deferred_import_errors(python: &str) {
+    let dir = support::test_dir();
+    let site = venv(&dir, python);
+    fs::write(
+        site.join("lazy.py"),
+        indoc! {"
+            def load():
+                import deferred_broken
+        "},
+    )
+    .unwrap();
+    let program = indoc! {r#"
+        import doctest
+
+        def untyped(x):
+            """
+            >>> import broken
+            Traceback (most recent call last):
+            ...
+            SyntaxError: unmatched ')'
+            >>> import lazy
+            >>> lazy.load()
+            Traceback (most recent call last):
+            ...
+            SyntaxError: unmatched ')'
+            """
+            import absent
+            return x
+
+        print(doctest.testmod().failed)
+    "#};
+    let binary = build(
+        &dir,
+        [
+            ("app.py", program),
+            ("broken.py", "value = )\n"),
+            ("deferred_broken.py", "value = )\n"),
+        ],
+        python,
+    );
+    let actual = run(&mut native(&binary));
+    let expected = run(support::cpython(python)
+        .current_dir(&dir)
+        .env("PYTHONPATH", &site)
+        .arg("app.py"));
+    assert_same(python, &actual, &expected);
 }
