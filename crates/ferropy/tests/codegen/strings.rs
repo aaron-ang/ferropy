@@ -51,6 +51,72 @@ fn unicode() {
 }
 
 #[test]
+fn string_iteration() {
+    assert_translation!(indoc! {r#"
+        def empty() -> str:
+            return ""
+
+        def word() -> str:
+            print("word")
+            return "héllo"
+
+        def backwards() -> str:
+            out = ""
+            for c in s:
+                out = c + out
+            return out
+
+        def count(s: str) -> int:
+            n = 0
+            for c in s:
+                if c == "l":
+                    continue
+                if c == "o":
+                    break
+                n += 1
+            return n
+
+        s = "ab"
+        for c in s:
+            s = s + c
+            print(c, s)
+        for c in word():
+            print(c)
+        for c in empty():
+            print("never")
+        print(count("helloworld"))
+        xs = ["x", "y"]
+        for xs[0] in "pq":
+            print(xs)
+        last: str | None = None
+        for last in "mn":
+            pass
+        print(last)
+        for ch in "a😀b":
+            print(ch, len(ch))
+        for i in range(2):
+            for ch in "xy":
+                print(i, ch)
+        for (a,) in "xy":
+            print(a)
+        y: int | str = 3
+        for y in "pq":
+            pass
+        print(y)
+        print(backwards())
+        for c in s + "!":
+            print(c)
+        print([c + c for c in word()])
+        print({c: i for i in range(2) for c in "aba"})
+        for c in (d + "!" for d in "xy"):
+            print(c)
+        letters = set("abca")
+        letters.update("bd")
+        print(len(letters), len({c for c in "xyx"}), "b" in frozenset("abc"))
+    "#});
+}
+
+#[test]
 fn string_index_errors() {
     for args in [
         "'', 0",

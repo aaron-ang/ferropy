@@ -7,7 +7,10 @@ use ruff_python_ast::{Expr, ExprCall, ExprName, Stmt, StmtFor};
 use ruff_text_size::Ranged;
 use syn::Lifetime;
 
-use super::{Emitter, Unsupported, expr, stmt::Source};
+use super::{
+    Emitter, Unsupported, expr,
+    stmt::{self, Source},
+};
 use crate::analysis::{self, deletions, ownership::Operations};
 use crate::rust_type::RustType::{self, Dict, Int, List, Tuple};
 
@@ -18,6 +21,8 @@ enum Binding<'a> {
     Fallible,
     // A number copied out of a list.
     Number,
+    // A one-character `String` taken from a `str`.
+    Character,
     Boxed,
 }
 
@@ -128,12 +133,12 @@ impl Emitter<'_, '_> {
                 });
             }
             RustType::String => {
-                return Err(Unsupported::error(
-                    iter,
-                    "unsupported-operation",
-                    "iterating over a `str`",
-                    true,
-                ));
+                let iterable = stmt::ungroup(iterable);
+                return Ok(Head {
+                    iterable: quote!(rt::strings::characters(#iterable)),
+                    binding: Binding::Character,
+                    target,
+                });
             }
             _ => bail!(
                 "{}: unsupported iterable {}",
@@ -170,6 +175,13 @@ impl Emitter<'_, '_> {
             Binding::Number => {
                 self.push(quote!(let item = item?;));
                 self.assign_target(head.target, quote!(item), Source::Typed(RustType::Number))
+            }
+            Binding::Character if head.target.is_tuple_expr() => {
+                self.push(quote!(let item = Value::from(item);));
+                self.bind_item(head.target)
+            }
+            Binding::Character => {
+                self.assign_target(head.target, quote!(item), Source::Typed(RustType::String))
             }
             Binding::Boxed => self.bind_item(head.target),
         }

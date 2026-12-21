@@ -285,9 +285,6 @@ fn rejects_unsupported_comprehensions() {
         print(set((a for a in range(2)), (b for b in range(2))))
     "}), @"input.py:1:7: error[no-matching-overload] No overload of `set.__init__` matches arguments");
     insta::assert_snapshot!(differential::rejected(indoc! {"
-        print([c for c in 'abc'])
-    "}), @"input.py:1:19: error[unsupported-operation] iterating over a `str` is not supported yet");
-    insta::assert_snapshot!(differential::rejected(indoc! {"
         def f(items: list[list[int]], mixed: list[int | list[int]]) -> None:
             print({x for x in items})
             print([{y for y in mixed} for _ in range(2)])
