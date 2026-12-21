@@ -1,0 +1,104 @@
+//! Python slices of sequences, as `CPython`'s `PySlice_Unpack` and
+//! `PySlice_AdjustIndices` compute them.
+
+use num_traits::Signed;
+
+use crate::{PyInt, Result, RuntimeError};
+
+/// The bounds of a slice such as `xs[lower:upper:step]`, with omitted
+/// bounds as `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Slice {
+    lower: Option<isize>,
+    upper: Option<isize>,
+    step: isize,
+}
+
+/// The positions a slice selects in a sequence of a given length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Indices {
+    pub(crate) first: isize,
+    pub(crate) step: isize,
+    pub(crate) len: usize,
+}
+
+// Bounds beyond the address space select the same positions as the largest
+// representable ones, so `CPython` clamps them.
+fn clamp(bound: &PyInt) -> isize {
+    match bound.small() {
+        Some(n) => isize::try_from(n).unwrap_or(if n < 0 { isize::MIN } else { isize::MAX }),
+        None if bound.big().is_some_and(Signed::is_negative) => isize::MIN,
+        None => isize::MAX,
+    }
+}
+
+impl Slice {
+    /// Evaluate a slice's bounds.
+    ///
+    /// # Errors
+    /// Raises a value error for a zero step.
+    pub fn new(lower: Option<PyInt>, upper: Option<PyInt>, step: Option<PyInt>) -> Result<Self> {
+        let step = match step.map(|n| clamp(&n)) {
+            None => 1,
+            Some(0) => return Err(RuntimeError::new("ValueError: slice step cannot be zero")),
+            // Negating the step must not overflow.
+            Some(n) => n.max(-isize::MAX),
+        };
+        Ok(Self {
+            lower: lower.map(|n| clamp(&n)),
+            upper: upper.map(|n| clamp(&n)),
+            step,
+        })
+    }
+
+    pub(crate) fn indices(self, len: usize) -> Indices {
+        let length = isize::try_from(len).expect("a sequence fits in the address space");
+        let step = self.step;
+        let adjust = |bound: Option<isize>, omitted: isize| match bound {
+            None => omitted,
+            Some(n) if n < 0 && n + length < 0 => {
+                if step < 0 {
+                    -1
+                } else {
+                    0
+                }
+            }
+            Some(n) if n < 0 => n + length,
+            Some(n) if n >= length => {
+                if step < 0 {
+                    length - 1
+                } else {
+                    length
+                }
+            }
+            Some(n) => n,
+        };
+        let (begin, end) = if step < 0 {
+            (adjust(self.lower, length - 1), adjust(self.upper, -1))
+        } else {
+            (adjust(self.lower, 0), adjust(self.upper, length))
+        };
+        let count = if step < 0 && end < begin {
+            (begin - end - 1) / -step + 1
+        } else if step > 0 && begin < end {
+            (end - begin - 1) / step + 1
+        } else {
+            0
+        };
+        Indices {
+            first: begin,
+            step,
+            len: count.unsigned_abs(),
+        }
+    }
+}
+
+impl Indices {
+    /// The selected positions, in order.
+    pub(crate) fn positions(self) -> impl Iterator<Item = usize> {
+        (0..self.len).map(move |i| {
+            let i = isize::try_from(i).expect("a count fits in the address space");
+            (self.first + i * self.step).unsigned_abs()
+        })
+    }
+}

@@ -5,7 +5,7 @@ use std::rc::Rc;
 use num_bigint::BigInt;
 
 use crate::{
-    PyInt, Python, Result, RuntimeError, Value, compare,
+    PyInt, Python, Result, RuntimeError, Slice, Value, compare,
     value::{self, position},
 };
 
@@ -34,6 +34,17 @@ impl PyTuple {
         position(index, self.0.len())
             .map(|i| self.0[i].clone())
             .ok_or(RuntimeError::new("IndexError: tuple index out of range"))
+    }
+
+    /// The elements a slice selects, as a tuple. Selecting every element
+    /// returns this tuple, as `CPython` does.
+    #[must_use]
+    pub fn slice(&self, slice: Slice) -> Self {
+        let indices = slice.indices(self.0.len());
+        if indices.step == 1 && indices.len == self.0.len() {
+            return self.clone();
+        }
+        Self(indices.positions().map(|i| self.0[i].clone()).collect())
     }
 
     /// Report whether an element is `value` or equals it, as Python's `in` does.
