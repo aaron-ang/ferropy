@@ -694,6 +694,37 @@ fn fallback_spreads_to_callers_and_uses() {
 }
 
 #[test]
+fn rejected_nested_functions_fall_back_with_their_outer_function() {
+    let notes = fallback_notes([(
+        "input.py",
+        indoc! {"
+            def outer(n: int) -> int:
+                k = 1
+
+                def rejected() -> int:
+                    return k + n
+
+                k = 2
+                return rejected()
+
+
+            def native(n: int) -> int:
+                def accepted() -> int:
+                    return n
+
+                return accepted()
+
+
+            print(outer(1), native(2))
+        "},
+    )]);
+    insta::assert_snapshot!(notes, @"
+    input.py:1:5: `outer` needs the interpreter: it has an error
+    input.py:18:7: the top level of `__main__` needs the interpreter: it calls `outer`, which needs the interpreter
+    ");
+}
+
+#[test]
 fn fallback_spreads_across_modules() {
     let notes = fallback_notes([
         (

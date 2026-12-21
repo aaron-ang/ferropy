@@ -39,6 +39,44 @@ fn function_import_cycle() {
 }
 
 #[test]
+fn nested_function_in_an_import_cycle() {
+    assert_translation!([
+        (
+            "input.py",
+            indoc! {"
+                import a
+                print(a.total(2))
+            "}
+        ),
+        (
+            "a.py",
+            indoc! {"
+                import b
+
+
+                def base() -> int:
+                    return 10
+
+
+                def total(n: int) -> int:
+                    return b.helper(n)
+            "},
+        ),
+        (
+            "b.py",
+            indoc! {"
+                def helper(n: int) -> int:
+                    def add(k: int) -> int:
+                        import a
+                        return a.base() + n * k
+
+                    return add(3)
+            "},
+        ),
+    ]);
+}
+
+#[test]
 fn deferred_first_import() {
     // The deferred edge may be the first one the loader sees.
     assert_translation!([

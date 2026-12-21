@@ -53,6 +53,11 @@ fn main() {
         let text = value.map_or_else(|| "None".to_owned(), |n| n.to_str().unwrap());
         rt::println!("{text}");
     }
+    rt::println!(
+        "{} {}",
+        libt::scaled(int(2)).unwrap(),
+        libt::scaled(truth()).unwrap()
+    );
     // Module state belongs to the thread that called first.
     let error = std::thread::spawn(|| libt::tally("y".into()).map(drop))
         .join()

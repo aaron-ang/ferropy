@@ -1,0 +1,49 @@
+---
+source: crates/ferropy/tests/codegen/functions.rs
+expression: translation
+---
+```python
+def outer(x: int | None) -> int:
+    if x is None:
+        return 0
+
+    def read() -> int:
+        return x + 1
+
+    return read()
+
+
+print(outer(None))
+print(outer(4))
+```
+
+```output
+0
+5
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyInt};
+fn f0(v0: &Option<PyInt>) -> rt::Result<PyInt> {
+    if v0.is_none() {
+        return Ok(PyInt::from(0i64));
+    }
+    return Ok(f1(v0.clone())?);
+}
+fn f1(v0: Option<PyInt>) -> rt::Result<PyInt> {
+    return Ok((v0.unwrap() + PyInt::from(1i64)));
+}
+fn run() -> rt::Result<()> {
+    rt::println!("{}", f0(&None)?.to_str()?);
+    rt::println!("{}", f0(&Some(PyInt::from(4i64)))?.to_str()?);
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

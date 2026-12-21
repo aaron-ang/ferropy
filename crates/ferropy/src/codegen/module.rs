@@ -3,10 +3,10 @@ use std::collections::HashSet;
 use anyhow::Result;
 use proc_macro2::{Ident, Span, TokenStream, TokenTree};
 use quote::{format_ident, quote};
-use ruff_python_ast::Stmt;
+use ruff_python_ast::{Stmt, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextRange};
 
-use super::{Crate, Emitter, Shared, Unsupported};
+use super::{Crate, Emitter, Shared, Unsupported, functions};
 use crate::analysis;
 use crate::program::Program;
 
@@ -34,18 +34,20 @@ pub(super) fn emit_module(
     let mut items = TokenStream::new();
     for &stmt in &suite {
         if let Stmt::FunctionDef(def) = stmt {
-            if emitter
-                .shared
-                .undeclared
-                .contains(&(index, def.name.range()))
-            {
-                emitter.scope(|scope| scope.check_body(def))?;
-            } else {
-                items.extend(emitter.scope(|scope| scope.function(def))?);
-                if emitter.functions[def.name.as_str()].needs_wide {
-                    items.extend(emitter.scope(|scope| scope.wide_function(def))?);
-                }
+            let nested: Vec<_> = functions::nested_functions(&emitter.model, def)
+                .into_iter()
+                .map(|nested| (nested, functions::nested_key(def, &nested.name)))
+                .collect();
+            emitter.nested = nested
+                .iter()
+                .map(|(nested, key)| (nested.name.to_string(), key.clone()))
+                .collect();
+            let key = def.name.to_string();
+            items.extend(emit_function(&mut emitter, def, &key)?);
+            for (nested, key) in &nested {
+                items.extend(emit_function(&mut emitter, nested, key)?);
             }
+            emitter.nested.clear();
         }
     }
     items.extend(emitter.scope(|scope| {
@@ -120,6 +122,21 @@ pub(super) fn emit_module(
         rejected: emitter.rejected,
         silenced: emitter.silenced,
     })
+}
+
+// Emit a function and any wide copy of it, or only check the body of one
+// that did not declare.
+fn emit_function(emitter: &mut Emitter, def: &StmtFunctionDef, key: &str) -> Result<TokenStream> {
+    let range = (emitter.module, def.name.range());
+    if !emitter.functions.contains_key(key) || emitter.shared.undeclared.contains(&range) {
+        emitter.scope(|scope| scope.check_body(def))?;
+        return Ok(TokenStream::new());
+    }
+    let mut items = emitter.scope(|scope| scope.function(def, key))?;
+    if emitter.functions[key].needs_wide {
+        items.extend(emitter.scope(|scope| scope.wide_function(def, key))?);
+    }
+    Ok(items)
 }
 
 // A module whose code runs on import also gets `reset`, which unbinds every

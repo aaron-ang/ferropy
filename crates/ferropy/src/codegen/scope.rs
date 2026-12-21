@@ -180,6 +180,22 @@ impl Emitter<'_, '_> {
         Some((quote!(#id), local.ty))
     }
 
+    // Read the value of a local that a nested function reads, at its
+    // storage type.
+    pub(super) fn captured(&self, name: &str) -> Option<Typed> {
+        let local = self
+            .locals
+            .get(name)
+            .filter(|_| self.bound.contains(name) && !self.poisoned.contains(name))?;
+        let id = local.id();
+        let value = if local.ty.is_copy() {
+            quote!(#id)
+        } else {
+            quote!(#id.clone())
+        };
+        Some((value, local.ty))
+    }
+
     // Read a local at the type ty narrows it to. A borrowed read returns the
     // local itself when no conversion is needed, so the caller must not move it.
     pub(super) fn read(&mut self, name: &ExprName, owned: bool) -> Result<Typed> {

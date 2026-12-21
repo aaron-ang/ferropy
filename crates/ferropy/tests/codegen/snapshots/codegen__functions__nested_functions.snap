@@ -1,0 +1,139 @@
+---
+source: crates/ferropy/tests/codegen/functions.rs
+expression: translation
+---
+```python
+SCALE = 10
+
+
+def outer(n: int, items: list[int]) -> int:
+    k = n * 2
+
+    def add(y: int) -> int:
+        return y + k
+
+    def total(xs: list[int], start: int = 0) -> int:
+        acc = start
+        for x in xs:
+            acc = add(acc + x)
+        return acc
+
+    def fact(m: int) -> int:
+        if m <= 1:
+            return 1
+        return m * fact(m - 1)
+
+    def push(v: int) -> None:
+        items.append(v * SCALE)
+
+    push(add(1))
+    push(n)
+    return total(items, start=fact(3)) + add(y=0)
+
+
+def same_names() -> int:
+    def add(y: int) -> int:
+        return y - 1
+
+    return add(1)
+
+
+def add(y: int) -> int:
+    return y * 100
+
+
+xs: list[int] = []
+print(outer(3, xs), xs)
+print(outer(True, [1]))
+print(same_names(), add(1))
+```
+
+```output
+124 [70, 30]
+55
+0 100
+```
+
+```rust
+use ferropy_runtime::{self as rt, Op, PyInt, PyList, PyNumber, Value};
+const PYTHON: rt::Python = rt::Python::V3_14;
+thread_local! {
+    /// SCALE
+    static G0: rt::Global<PyInt> = const { rt::Global::new() };
+}
+fn f0(v0: PyNumber, v1: PyList) -> rt::Result<PyNumber> {
+    let v2: PyNumber;
+    v2 = v0.clone().binary(Op::Mul, PyNumber::from(PyInt::from(2i64)), PYTHON)?;
+    f4(v1.clone(), f1(v2.clone(), PyNumber::from(PyInt::from(1i64)))?)?;
+    f4(v1.clone(), v0)?;
+    return Ok(
+        f2(v2.clone(), v1, f3(PyInt::from(3i64))?)?
+            .binary(Op::Add, f1(v2.clone(), PyNumber::from(PyInt::from(0i64)))?, PYTHON)?,
+    );
+}
+fn f1(v0: PyNumber, v1: PyNumber) -> rt::Result<PyNumber> {
+    return Ok(v1.binary(Op::Add, v0, PYTHON)?);
+}
+fn f2(v0: PyNumber, v1: PyList, v2: PyInt) -> rt::Result<PyNumber> {
+    let mut v3: PyNumber;
+    let mut v4: PyNumber;
+    v3 = PyNumber::from(v2);
+    for item in v1.iter_with(Value::to_number) {
+        let item = item?;
+        v4 = item;
+        v3 = f1(v0.clone(), v3.binary(Op::Add, v4, PYTHON)?)?;
+    }
+    return Ok(v3);
+}
+fn f3(v0: PyInt) -> rt::Result<PyInt> {
+    if v0 <= PyInt::from(1i64) {
+        return Ok(PyInt::from(1i64));
+    }
+    return Ok((v0.clone() * f3((v0 - PyInt::from(1i64)))?));
+}
+fn f4(v0: PyList, v1: PyNumber) -> rt::Result<()> {
+    v0.append(
+        Value::from(
+            v1.binary(Op::Mul, PyNumber::from(rt::Global::name(&G0, "SCALE")?), PYTHON)?,
+        ),
+    );
+    Ok(())
+}
+fn f5() -> rt::Result<PyInt> {
+    return Ok(f6(PyInt::from(1i64))?);
+}
+fn f6(v0: PyInt) -> rt::Result<PyInt> {
+    return Ok((v0 - PyInt::from(1i64)));
+}
+fn f7(v0: PyInt) -> rt::Result<PyInt> {
+    return Ok((v0 * PyInt::from(100i64)));
+}
+fn run() -> rt::Result<()> {
+    let v0: PyList;
+    rt::Global::store(&G0, PyInt::from(10i64));
+    v0 = PyList::new(vec![]);
+    {
+        let p0 = f0(PyNumber::from(PyInt::from(3i64)), v0.clone())?;
+        rt::println!("{} {}", p0.to_str()?, v0.to_str(PYTHON)?);
+    }
+    rt::println!(
+        "{}",
+        f0(PyNumber::from(true), PyList::new(vec![Value::from(PyInt::from(1i64))]))?
+            .to_str()?,
+    );
+    {
+        let p0 = f5()?;
+        let p1 = f7(PyInt::from(1i64))?;
+        rt::println!("{} {}", p0.to_str()?, p1.to_str()?);
+    }
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

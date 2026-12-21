@@ -3,7 +3,7 @@ use proc_macro2::{Literal, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
     Expr, ExprCall, ExprList, ExprSubscript, ExprTuple, Identifier, Operator, Stmt, StmtAssign,
-    StmtAugAssign, StmtIf,
+    StmtAugAssign, StmtFunctionDef, StmtIf,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
@@ -67,8 +67,12 @@ impl Emitter<'_, '_> {
                 (self.loop_depth, self.folding, self.bound) = (loop_depth, folding, bound);
             }
         }
-        // A def's defaults assign no names, and its body binds its own.
-        if stmt.is_function_def_stmt() {
+        // A def's defaults assign no names, and its body binds its own. A
+        // rejected nested def leaves its name without a function to call.
+        if let Stmt::FunctionDef(def) = stmt {
+            if self.returns.is_some() {
+                self.poison(&def.name);
+            }
             return Ok(());
         }
         for name in analysis::stored_names(stmt) {
@@ -156,6 +160,17 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
+    fn function_definition(&mut self, def: &StmtFunctionDef) -> Result<()> {
+        let key = if self.returns.is_none() {
+            def.name.to_string()
+        } else {
+            let key = self.nested.get(def.name.as_str());
+            key.ok_or_else(|| anyhow!("{}: undeclared function", self.location(def.start())))?
+                .clone()
+        };
+        self.store_defaults(def, &key)
+    }
+
     pub(super) fn stmt(&mut self, stmt: &Stmt) -> Result<()> {
         match stmt {
             Stmt::Assign(assign) => self.assignment(assign)?,
@@ -190,7 +205,7 @@ impl Emitter<'_, '_> {
                 });
             }
             Stmt::Pass(_) => {}
-            Stmt::FunctionDef(def) if self.returns.is_none() => self.store_defaults(def)?,
+            Stmt::FunctionDef(def) => self.function_definition(def)?,
             // CPython keeps a docstring in `__doc__`, which reads reject, and
             // discards any other string literal statement.
             Stmt::Expr(s) if s.value.is_string_literal_expr() => {}
