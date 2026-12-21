@@ -51,6 +51,11 @@ when the program fails this check. The first such build downloads CPython
 for the target release. Pass `--strict` to either command to fail instead.
 Library builds always use strict mode.
 
+Native boolean parameters and returns require a proven boolean value. A read
+from tagged container storage may lack that proof, even with a `bool` annotation.
+Ferropy rejects an implicit conversion in strict mode and uses CPython otherwise.
+Python annotations do not convert values to booleans.
+
 Open an issue with a small example if you need a construct compiled.
 
 [Why Ferropy embeds CPython](fallback.md) explains the execution model.

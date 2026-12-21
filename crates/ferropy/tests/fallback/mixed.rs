@@ -26,6 +26,7 @@ per_release!(collections_like_cpython);
 per_release!(identity_like_cpython);
 per_release!(global_lifetime_like_cpython);
 per_release!(native_lists_like_cpython);
+per_release!(boolean_boundaries_like_cpython);
 per_release!(["3.14t" python_3_14t]: runs_free_threaded_from_source);
 per_release!(emits_native_sources);
 
@@ -455,4 +456,11 @@ fn emits_native_sources(python: &str) {
     assert!(fs::metadata(native.join("references/0")).unwrap().len() > 0);
     let sites = fs::read_to_string(native.join("sites/0")).unwrap();
     assert!(sites.starts_with("[Site {"), "{sites}");
+}
+
+fn boolean_boundaries_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::from(include_str!("../fixtures/boolean_boundaries.py"));
+    let (binary, _) = build(&dir, &program, python);
+    same_output(&dir, &binary, &program, python);
 }

@@ -4,7 +4,7 @@ use quote::{format_ident, quote};
 use ruff_python_ast::{
     BoolOp, CmpOp, Expr, ExprAttribute, ExprUnaryOp, Int, Number, Operator, UnaryOp,
 };
-use ruff_text_size::{Ranged, TextSize};
+use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::{Emitter, Unsupported, imports, scope::Access, stmt};
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, F64, List, Tuple};
@@ -97,7 +97,6 @@ pub(super) fn convert((code, ty): Typed, target: RustType) -> Option<TokenStream
             let number = number((code, ty));
             quote!(#number.integer()?)
         }
-        (RustType::Number, Bool) => quote!(#code.truth()),
         (_, RustType::Value) => boxed((code, ty)),
         (RustType::Value, _) => {
             let unboxed = unbox(code, target);
@@ -106,10 +105,6 @@ pub(super) fn convert((code, ty): Typed, target: RustType) -> Option<TokenStream
         (RustType::None, RustType::Optional(_)) => discard(&code, quote!(None)),
         (RustType::Optional(inner), RustType::Optional(RustType::Number)) if inner.is_numeric() => {
             quote!(#code.map(PyNumber::from))
-        }
-        // An unboxed optional `bool` stays tagged until ty's type needs it.
-        (RustType::Optional(RustType::Number), RustType::Optional(Bool)) => {
-            quote!(#code.map(|v| v.truth()))
         }
         (RustType::Optional(_), _) => return None,
         (_, RustType::Optional(inner)) => {
@@ -251,8 +246,25 @@ impl Emitter<'_, '_> {
         at: TextSize,
     ) -> Result<TokenStream> {
         let found = value.1;
-        convert(value, target)
-            .ok_or_else(|| anyhow!("{}: expected {target}, got {found}", self.location(at)))
+        convert(value, target).ok_or_else(|| {
+            if target == Bool || target == Bool.optional() {
+                let target = if target == Bool {
+                    "bool"
+                } else {
+                    "bool | None"
+                };
+                Unsupported::error(
+                    &TextRange::empty(at),
+                    "unsupported-operation",
+                    format!(
+                        "implicitly converting a value with an unproven runtime kind to `{target}`"
+                    ),
+                    false,
+                )
+            } else {
+                anyhow!("{}: expected {target}, got {found}", self.location(at))
+            }
+        })
     }
 
     pub(super) fn truth(&mut self, expr: &Expr) -> Result<TokenStream> {
