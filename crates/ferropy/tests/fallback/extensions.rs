@@ -19,7 +19,7 @@ per_release!(free_threaded:
 // Free-threaded CPython cannot run modules built for the stable ABI.
 per_release!(runs_stable_abi_extension_modules,);
 
-per_release!(["3.14" python_3_14]:
+per_release!(default:
     rejects_extension_modules_that_cannot_load,
 );
 
@@ -55,11 +55,54 @@ const HELPER: &str = if cfg!(windows) {
     "fixture.libs/libfixture_helper.so"
 };
 
+fn configure_workspace(sources: &Path) {
+    for member in ["", "helper", "native"] {
+        let member = sources.join(member);
+        fs::copy(member.join("Cargo.toml.in"), member.join("Cargo.toml")).unwrap();
+    }
+    let configuration: toml::Table = include_str!("../../../../Cargo.lock").parse().unwrap();
+    let path = sources.join("Cargo.toml");
+    let mut manifest: toml::Table = fs::read_to_string(&path).unwrap().parse().unwrap();
+    let workspace = manifest
+        .get_mut("workspace")
+        .unwrap()
+        .as_table_mut()
+        .unwrap();
+    workspace.insert(
+        "package".to_owned(),
+        toml::Value::Table(toml::toml! {
+            edition = (ferropy::RUST_EDITION)
+        }),
+    );
+    workspace.insert(
+        "dependencies".to_owned(),
+        toml::Value::Table(
+            ["pyo3-ffi", "pyo3-build-config"]
+                .map(|name| {
+                    let package = configuration["package"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|package| package["name"].as_str() == Some(name))
+                        .unwrap();
+                    (
+                        name.to_owned(),
+                        toml::Value::String(format!("={}", package["version"].as_str().unwrap())),
+                    )
+                })
+                .into_iter()
+                .collect(),
+        ),
+    );
+    fs::write(path, toml::to_string(&manifest).unwrap()).unwrap();
+}
+
 // Build and install the fixture as a repaired wheel, reusing a target
 // directory per interpreter release and feature set.
 fn install_extension(dir: &Path, site: &Path, python: &str, features: &[&str]) {
     let sources = dir.join("extensions");
     copy(&support::fixture("extensions"), &sources);
+    configure_workspace(&sources);
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
     fs::copy(workspace, sources.join("Cargo.lock")).unwrap();
     let abi3 = features.contains(&"abi3");

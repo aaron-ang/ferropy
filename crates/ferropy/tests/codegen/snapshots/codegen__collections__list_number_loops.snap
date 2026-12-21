@@ -28,7 +28,7 @@ True
 
 ```rust
 use ferropy_runtime::{self as rt, Op, PyInt, PyList, PyNumber, Value};
-const PYTHON: rt::Python = rt::Python::V3_12;
+const PYTHON: rt::Python = rt::Python::V3_14;
 fn run() -> rt::Result<()> {
     let v0: PyList;
     let mut v1: PyNumber;

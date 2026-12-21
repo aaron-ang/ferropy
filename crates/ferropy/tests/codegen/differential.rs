@@ -8,6 +8,9 @@ use std::{
     process::{Command, Output},
 };
 
+use proc_macro2::{Literal, TokenTree};
+use syn::LitStr;
+
 use super::native;
 use crate::support::{self, Program, RELEASES, SNAPSHOT_RELEASE};
 
@@ -151,7 +154,7 @@ pub fn translation(program: impl Into<Program>) -> String {
             None => outputs.push((vec![version], stdout)),
         }
         if version == SNAPSHOT_RELEASE {
-            rust = Some(code);
+            rust = Some(snapshot_rust(&code, &dir));
         }
     }
     let rust = rust.unwrap();
@@ -185,6 +188,38 @@ pub fn translation(program: impl Into<Program>) -> String {
     let rust_source = rust.strip_suffix('\n').unwrap_or(&rust);
     write!(translation, "```rust\n{rust_source}\n```").unwrap();
     translation
+}
+
+pub fn snapshot_rust(rust: &str, dir: &Path) -> String {
+    let dir = dunce::canonicalize(dir).unwrap();
+    let tokens = native::map_tokens(rust.parse().unwrap(), &mut |token| {
+        if let TokenTree::Literal(literal) = &token
+            && let Ok(string) = syn::parse2::<LitStr>(TokenTree::Literal(literal.clone()).into())
+            && let Ok(relative) = Path::new(&string.value()).strip_prefix(&dir)
+        {
+            return TokenTree::Literal(Literal::string(
+                &relative.to_string_lossy().replace('\\', "/"),
+            ));
+        }
+        token
+    });
+    prettyplease::unparse(&syn::parse2(tokens).unwrap())
+}
+
+#[test]
+fn snapshots_redact_paths_inside_macros_and_expressions() {
+    let dir = support::test_dir();
+    let file = dir.join("source.py");
+    let code = format!("fn main() {{ consume({file:?}); println!(\"{{}}\", {file:?}); }}");
+    assert_eq!(
+        snapshot_rust(&code, &dir),
+        indoc::indoc! {r#"
+        fn main() {
+            consume("source.py");
+            println!("{}", "source.py");
+        }
+    "#}
+    );
 }
 
 // Snapshot the translation of `program`, named after the calling test.

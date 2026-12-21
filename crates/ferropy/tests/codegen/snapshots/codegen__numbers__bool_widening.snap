@@ -18,7 +18,7 @@ PyInt Op Complex64
 
 ```rust
 use ferropy_runtime::{self as rt, Op, PyInt, PyNumber};
-const PYTHON: rt::Python = rt::Python::V3_12;
+const PYTHON: rt::Python = rt::Python::V3_14;
 fn run() -> rt::Result<()> {
     let mut v0: PyNumber;
     v0 = PyNumber::from(true);

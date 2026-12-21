@@ -7,7 +7,7 @@
 
 ## Design principles
 
-- Rely on ty and ruff for correctness instead of reimplementing what they prove, and prefer an established, maintained crate or our own crates over hand-written code. When ty cannot prove a construct safe, reject it rather than emulate CPython at runtime.
+- Rely on ty and ruff for correctness instead of reimplementing what they prove, and use existing workspace code or an established, maintained crate for nontrivial functionality before writing our own. When ty cannot prove a construct safe, reject it rather than emulate CPython at runtime.
 - Match CPython exactly. Give every supported construct a differential test on every supported Python release.
 - Report every rejection from the strict gate. Name the construct, build the message with the shared helper, and keep issue numbers out of messages. Treat any other emitter failure as an internal error.
 - Keep the runtime crate independent of the transpiler: it never depends on ty, ruff, salsa or PyO3. The transpiler embeds the runtime, and generated code depends on that embedded copy.

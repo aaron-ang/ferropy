@@ -17,6 +17,8 @@
 // run on the free-threaded builds. A check that also runs on them adds
 // `python_3_14t` and `python_3_15t`, as in `per_release!(free_threaded: check)`,
 // and one that runs only on them uses `per_release!(free_threaded_only: check)`.
+include!(concat!(env!("OUT_DIR"), "/python_releases.rs"));
+
 macro_rules! per_release {
     ($($check:ident),* $(,)?) => {
         $crate::support::per_release!(@releases per_release @tests $($check),*);
@@ -27,32 +29,20 @@ macro_rules! per_release {
     (free_threaded_only: $($check:ident),* $(,)?) => {
         $crate::support::per_release!(@free_threaded per_release @tests $($check),*);
     };
+    (@releases $macro:ident @$arm:ident $($args:tt)*) => {
+        $crate::support::configured_python_releases! { @regular $macro @$arm $($args)* }
+    };
+    (default: $($check:ident),* $(,)?) => {
+        $crate::support::configured_python_releases!(@default per_release @tests $($check),*);
+    };
     ($releases:tt: $($check:ident),* $(,)?) => {
         $crate::support::per_release!(@tests $releases $($check),*);
-    };
-    (@releases $macro:ident @$arm:ident $($args:tt)*) => {
-        $crate::support::$macro! {
-            @$arm [
-                "3.11" python_3_11,
-                "3.12" python_3_12,
-                "3.13" python_3_13,
-                "3.14" python_3_14,
-                "3.15" python_3_15,
-            ]
-            $($args)*
-        }
     };
     (@names [$($python:literal $name:ident),* $(,)?]) => {
         [$($python),*]
     };
     (@free_threaded $macro:ident @$arm:ident $($args:tt)*) => {
-        $crate::support::$macro! {
-            @$arm [
-                "3.14t" python_3_14t,
-                "3.15t" python_3_15t,
-            ]
-            $($args)*
-        }
+        $crate::support::configured_python_releases!(@free_threaded $macro @$arm $($args)*);
     };
     (@with_free_threaded $releases:tt $($check:ident),*) => {
         $crate::support::per_release!(
@@ -81,9 +71,6 @@ macro_rules! per_release {
 
 pub(crate) use per_release;
 
-// The supported CPython releases, oldest first. `per_release!` holds the
-// list, so the two cannot disagree.
-pub const RELEASES: [&str; 5] = per_release!(@releases per_release @names);
-
-// The release whose generated Rust the codegen snapshots show.
-pub const SNAPSHOT_RELEASE: &str = "3.12";
+pub const RELEASES: [&str; ferropy::PYTHON_RELEASES.len()] =
+    per_release!(@releases per_release @names);
+pub use ferropy::DEFAULT_PYTHON_RELEASE as SNAPSHOT_RELEASE;

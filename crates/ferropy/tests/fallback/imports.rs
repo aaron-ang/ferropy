@@ -21,7 +21,7 @@ per_release!(free_threaded:
     preserves_a_local_export_marker,
 );
 
-per_release!(["3.14" python_3_14]:
+per_release!(default:
     rejects_unknown_includes,
 );
 

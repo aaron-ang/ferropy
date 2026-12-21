@@ -16,13 +16,26 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
-  DEFAULT_PYTHON: &default-python "3.14"
   RUSTUP_TOOLCHAIN: stable
   CARGO_PROFILE_DEV_DEBUG: "0"
   # Pull requests restore main's caches and save none.
   SAVE_CACHE: ${{ github.ref == 'refs/heads/main' }}
 
 jobs:
+  configuration:
+    if: &requested-ci github.event.action != 'labeled' || github.event.label.name == 'CI-build-full'
+    runs-on: ubuntu-latest
+    outputs:
+      python: ${{ steps.config.outputs.python }}
+      python-install: ${{ steps.config.outputs.python-install }}
+      default-python: ${{ steps.config.outputs.default-python }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/config
+        id: config
+
   lint:
     if: &regular-ci github.event.action != 'labeled'
     runs-on: ubuntu-latest
@@ -31,7 +44,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install stable Rust
-        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ env.SAVE_CACHE }}
@@ -44,6 +57,8 @@ jobs:
         run: cargo machete
       - name: Run Clippy
         run: cargo clippy --workspace --locked --all-targets --all-features -- -D clippy::pedantic -D warnings
+      - name: Check generated manifests
+        run: cargo xtask codegen --check
       - name: Check public API documentation
         env:
           RUSTDOCFLAGS: "-D warnings -D missing_docs"
@@ -55,6 +70,7 @@ jobs:
           ! grep -E '^(ty|ruff|salsa|pyo3)' runtime-deps.txt
 
   tests:
+    needs: configuration
     if: *regular-ci
     strategy:
       fail-fast: false
@@ -74,15 +90,11 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
-          python-version: |
-            3.11
-            3.12
-            3.13
-            3.14
-            3.15
+          python-version: ${{ needs.configuration.outputs.python-install }}
           allow-prereleases: true
       - name: Install stable Rust
-        run: rustup toolchain install stable --profile minimal
+        shell: bash
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ env.SAVE_CACHE }}
@@ -100,11 +112,12 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         env:
           FERROPY_OPTIMIZED: "1"
-          FERROPY_TEST_PYTHON: ${{ env.DEFAULT_PYTHON }}
+          FERROPY_TEST_PYTHON: ${{ needs.configuration.outputs.default-python }}
         run: cargo nextest run -p ferropy --locked --all-features --test codegen -E 'not test(examples::)'
 
   embedded:
-    if: github.event.action != 'labeled' || github.event.label.name == 'CI-build-full'
+    needs: configuration
+    if: *requested-ci
     strategy:
       fail-fast: false
       matrix:
@@ -117,16 +130,17 @@ jobs:
             '["ubuntu-latest", "macos-latest", "windows-latest"]' ||
             '["ubuntu-latest", "windows-latest"]'
           ) }}
-        python: ["3.11", "3.12", "3.13", "3.14", "3.15", "3.14t", "3.15t"]
+        python: ${{ fromJSON(needs.configuration.outputs.python) }}
         exclude:
           - os: ${{ github.event.action == 'labeled' && 'macos-latest' || '' }}
-            python: *default-python
+            python: ${{ needs.configuration.outputs.default-python }}
         include:
           - os: ${{ (github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'CI-build-full')) && 'macos-15-intel' || 'macos-latest' }}
-            python: *default-python
+            python: ${{ needs.configuration.outputs.default-python }}
     runs-on: ${{ matrix.os }}
     # Outside `target`, which rust-cache strips.
     env:
+      DEFAULT_PYTHON: ${{ needs.configuration.outputs.default-python }}
       FERROPY_CACHE_DIR: ${{ github.workspace }}/.ferropy-cache
     steps:
       - uses: actions/checkout@v7
@@ -155,7 +169,7 @@ jobs:
         id: rust
         shell: bash
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt
           echo "version=$(rustc --version | cut -d ' ' -f 2)" >> "$GITHUB_OUTPUT"
       # One Rust cache per OS and architecture. The crates that differ by release rebuild quickly.
       - uses: Swatinem/rust-cache@v2
@@ -222,10 +236,12 @@ jobs:
           key: ${{ steps.host.outputs.cache-primary-key }}
 
   corpus-build:
+    needs: configuration
     if: *regular-ci
     name: Corpus build
     runs-on: ubuntu-latest
     env:
+      DEFAULT_PYTHON: ${{ needs.configuration.outputs.default-python }}
       FERROPY_CACHE_DIR: ${{ github.workspace }}/.ferropy-cache
     steps:
       - uses: actions/checkout@v7
@@ -235,7 +251,7 @@ jobs:
         id: rust
         shell: bash
         run: |
-          rustup toolchain install stable --profile minimal
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           echo "version=$(rustc --version | cut -d ' ' -f 2)" >> "$GITHUB_OUTPUT"
       - uses: Swatinem/rust-cache@v2
         with:
@@ -292,20 +308,21 @@ jobs:
 
   corpus:
     name: Corpus shard ${{ matrix.shard }}
-    needs: corpus-build
+    needs: [configuration, corpus-build]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4]
     env:
+      DEFAULT_PYTHON: ${{ needs.configuration.outputs.default-python }}
       FERROPY_CACHE_DIR: ${{ github.workspace }}/.ferropy-cache
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Install stable Rust
-        run: rustup toolchain install stable --profile minimal
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       # No file pins the corpus's dependencies to key a cache on.
       - uses: astral-sh/setup-uv@v10.4.2
         with:
@@ -326,7 +343,7 @@ jobs:
         run: >-
           target/debug/xtask corpus --ferropy target/release/ferropy
           --python-version "$DEFAULT_PYTHON"
-          --shard ${{ matrix.shard }}/4 --out corpus-shard
+          --shard ${{ matrix.shard }}/${{ strategy.job-total }} --out corpus-shard
       - uses: actions/upload-artifact@v7
         with:
           name: corpus-shard-${{ matrix.shard }}
@@ -360,7 +377,7 @@ jobs:
   # The ruleset requires this job by name.
   conclusion:
     name: ${{ github.event.action == 'labeled' && 'Full matrix conclusion' || 'conclusion' }}
-    needs: [lint, tests, embedded]
+    needs: [configuration, lint, tests, embedded]
     if: always() && (github.event.action != 'labeled' || github.event.label.name == 'CI-build-full')
     runs-on: ubuntu-latest
     steps:

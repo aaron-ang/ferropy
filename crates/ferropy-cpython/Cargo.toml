@@ -19,16 +19,16 @@ extension = ["pyo3/macros"]
 
 [dependencies]
 ferropy-runtime = { path = "../ferropy-runtime", default-features = false }
-pyo3 = { version = "=0.30.1", default-features = false, features = ["num-bigint"] }
+pyo3 = { workspace = true, default-features = false, features = ["num-bigint"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
 
 [dev-dependencies]
-indoc = "2"
+indoc = { workspace = true }
 
 [build-dependencies]
-pyo3-build-config = "=0.30.1"
+pyo3-build-config = { workspace = true }
 
 [lints]
 workspace = true

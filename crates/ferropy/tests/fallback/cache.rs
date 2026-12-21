@@ -23,14 +23,14 @@ per_release!(free_threaded:
     builds_one_program_concurrently,
 );
 
-per_release!(["3.14" python_3_14]:
+per_release!(default:
     unpacks_once_when_runs_race,
     reports_a_cache_it_cannot_write,
     rejects_a_cache_that_splits_its_home,
 );
 
 #[cfg(unix)]
-per_release!(["3.14" python_3_14]:
+per_release!(default:
     reuses_prelinked_interpreter,
 );
 

@@ -6,9 +6,8 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
-# The sources live in the ferropy package, which must contain them to embed
-# them. Its runtime/Cargo.toml.in builds the same sources outside this
-# workspace and must list the same dependencies.
+# The compiler embeds these sources and derives their standalone manifest
+# from this package.
 [lib]
 path = "../ferropy/runtime/src/lib.rs"
 

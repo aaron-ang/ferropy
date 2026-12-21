@@ -49,7 +49,7 @@ pub fn runtime_args() -> &'static [String] {
             "-p",
             "ferropy-runtime",
         ]);
-        let mut args = vec!["--edition=2024".to_owned()];
+        let mut args = vec![format!("--edition={}", ferropy::RUST_EDITION)];
         if optimized() {
             cargo.arg("--release");
             args.push("-Copt-level=3".to_owned());
@@ -193,18 +193,31 @@ impl VisitMut for Dereference {
 
 // syn leaves macro arguments as tokens, so rewrite them there.
 fn dereference(tokens: TokenStream) -> TokenStream {
+    map_tokens(tokens, &mut |token| match token {
+        TokenTree::Ident(ident) if ident == "PYTHON" => {
+            TokenTree::Group(Group::new(Delimiter::Parenthesis, quote::quote!(*PYTHON)))
+        }
+        token => token,
+    })
+}
+
+pub fn map_tokens(
+    tokens: TokenStream,
+    transform: &mut impl FnMut(TokenTree) -> TokenTree,
+) -> TokenStream {
     tokens
         .into_iter()
-        .map(|token| match token {
-            TokenTree::Ident(ident) if ident == "PYTHON" => {
-                TokenTree::Group(Group::new(Delimiter::Parenthesis, quote::quote!(*PYTHON)))
-            }
-            TokenTree::Group(group) => {
-                let mut inner = Group::new(group.delimiter(), dereference(group.stream()));
-                inner.set_span(group.span());
-                TokenTree::Group(inner)
-            }
-            token => token,
+        .map(|token| {
+            let token = match token {
+                TokenTree::Group(group) => {
+                    let mut inner =
+                        Group::new(group.delimiter(), map_tokens(group.stream(), transform));
+                    inner.set_span(group.span());
+                    TokenTree::Group(inner)
+                }
+                token => token,
+            };
+            transform(token)
         })
         .collect()
 }

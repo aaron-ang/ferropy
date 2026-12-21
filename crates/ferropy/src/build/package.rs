@@ -1,6 +1,7 @@
 mod cdylib;
 
 use std::{
+    fmt::Write as _,
     fs,
     io::Write as _,
     path::{Path, PathBuf},
@@ -9,7 +10,9 @@ use std::{
 use anyhow::{Context, Result};
 use syn::Ident;
 
-use crate::codegen::Crate;
+use crate::{RUST_EDITION, codegen::Crate};
+
+use super::embedded;
 
 pub(super) fn write(dir: &Path, name: &str, code: &str, runtime: &Path, kind: Crate) -> Result<()> {
     let src = prepare(dir)?;
@@ -53,12 +56,15 @@ pub(super) fn write_python(
     build_script: &str,
 ) -> Result<()> {
     let cpython = runtime_path(cpython)?;
+    let manifest: toml::Table = embedded::CPYTHON.manifest.parse()?;
+    let mut pyo3 = manifest["dependencies"]["pyo3"].clone();
+    pyo3["features"] = toml::Value::Array(["extension-module", "macros"].map(Into::into).to_vec());
     let dependencies = toml::toml! {
         "ferropy-cpython" = { path = (cpython), features = ["extension"] }
-        pyo3 = { version = "=0.30.1", "default-features" = false, features = ["extension-module", "macros"] }
+        pyo3 = (pyo3)
     };
-    let build_dependencies = toml::toml! { "pyo3-build-config" = "=0.30.1" };
-    write_cdylib(dir, name, code, &dependencies, Some(&build_dependencies))?;
+    let build_dependencies = manifest["build-dependencies"].as_table().unwrap();
+    write_cdylib(dir, name, code, &dependencies, Some(build_dependencies))?;
     write_if_changed(&dir.join("build.rs"), build_script)
 }
 
@@ -117,24 +123,26 @@ pub(super) fn write_mixed(
     // so the program runs it too. Its build dependencies are the host's.
     // `ferropy_cpython::guard` catches a panic in native code to end the
     // process through `Py_FatalError`, which needs unwinding.
+    let host_manifest: toml::Table = embedded::HOST.manifest.parse()?;
+    let pyo3 = &host_manifest["dependencies"]["pyo3"];
+    let mut build_dependencies = String::new();
+    for (name, value) in host_manifest["build-dependencies"].as_table().unwrap() {
+        writeln!(build_dependencies, "{name} = {value}")?;
+    }
     let manifest = format!(
         "[package]
 name = \"{package_name}\"
-version = \"0.0.0\"
-edition = \"2024\"
+edition = \"{RUST_EDITION}\"
 publish = false
 build = {build}
 
 [dependencies]
 ferropy-cpython = {{ path = {cpython} }}
 ferropy-host = {{ path = {host} }}
-pyo3 = {{ version = \"=0.30.1\", default-features = false }}
+pyo3 = {pyo3}
 
 [build-dependencies]
-object = {{ version = \"0.41\", default-features = false, features = [\"read_core\", \"elf\", \"macho\", \"std\"] }}
-serde_json = \"1\"
-tempfile = \"3\"
-
+{build_dependencies}
 [lints.rust]
 warnings = \"allow\"
 
@@ -212,8 +220,7 @@ fn binary_manifest(dir: &Path, name: &str, runtime: &Path) -> Result<String> {
     Ok(format!(
         "[package]
 name = \"{package_name}\"
-version = \"0.0.0\"
-edition = \"2024\"
+edition = \"{RUST_EDITION}\"
 publish = false
 
 [dependencies]
@@ -239,8 +246,7 @@ fn library_manifest(name: &str, runtime: &Path) -> Result<String> {
     Ok(format!(
         "[package]
 name = \"{crate_name}\"
-version = \"0.0.0\"
-edition = \"2024\"
+edition = \"{RUST_EDITION}\"
 publish = false
 
 [dependencies]

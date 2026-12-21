@@ -12,8 +12,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # The release that the benchmarks calling into CPython link.
-  DEFAULT_PYTHON: &default-python "3.14"
   RUSTUP_TOOLCHAIN: stable
 
 jobs:
@@ -28,12 +26,14 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: ./.github/actions/config
+        id: config
       - uses: actions/setup-python@v7
         id: python
         with:
-          python-version: *default-python
+          python-version: ${{ steps.config.outputs.default-python }}
       - name: Install stable Rust
-        run: rustup toolchain install stable --profile minimal
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref_name == github.event.repository.default_branch }}
@@ -41,8 +41,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          # Keep in step with the codspeed-divan-compat version.
-          tool: cargo-codspeed@6.1.0
+          tool: cargo-codspeed@${{ steps.config.outputs.codspeed }}
 
       - name: Build the benchmarks
         env:

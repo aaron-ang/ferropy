@@ -3,6 +3,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 
 use super::{crate_name, package_name};
+use crate::RUST_EDITION;
 
 pub(super) fn manifest(
     dir: &Path,
@@ -16,8 +17,7 @@ pub(super) fn manifest(
     let mut manifest = toml::toml! {
         [package]
         name = (package)
-        version = "0.0.0"
-        edition = "2024"
+        edition = (RUST_EDITION)
         publish = false
 
         [lib]

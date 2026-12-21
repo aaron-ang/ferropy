@@ -33,7 +33,7 @@ def read() -> int:
 
 ```rust
 use ferropy_runtime::{self as rt};
-const PYTHON: rt::Python = rt::Python::V3_12;
+const PYTHON: rt::Python = rt::Python::V3_14;
 fn run() -> rt::Result<()> {
     crate::m1::run()?;
     crate::m2::run()?;
@@ -44,7 +44,7 @@ fn run() -> rt::Result<()> {
                 &crate::m2::G0,
                 "b",
                 "read",
-                "",
+                "b.py",
                 PYTHON,
             )?;
             crate::m2::f0()?
@@ -54,7 +54,7 @@ fn run() -> rt::Result<()> {
             &crate::m1::G0,
             "a",
             "X",
-            "",
+            "a.py",
             PYTHON,
         )?;
         rt::println!("{} {}", p0.to_str()?, p1.to_str()?);
@@ -113,7 +113,7 @@ mod m1 {
                     &crate::m2::G0,
                     "b",
                     "read",
-                    "",
+                    "b.py",
                     PYTHON,
                 )?;
                 crate::m2::f0()?
@@ -143,7 +143,7 @@ mod m2 {
                 &crate::m1::G0,
                 "a",
                 "X",
-                "",
+                "a.py",
                 PYTHON,
             )?,
         );

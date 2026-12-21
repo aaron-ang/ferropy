@@ -44,7 +44,7 @@ True False True False
 use ferropy_runtime::{
     self as rt, Complex64, Op, PyDict, PyInt, PyList, PyNumber, PyTuple, Value,
 };
-const PYTHON: rt::Python = rt::Python::V3_12;
+const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0() -> rt::Result<PyNumber> {
     return Ok(
         rt::constant(

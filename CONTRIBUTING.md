@@ -36,8 +36,8 @@ You need:
 - [cargo-insta](https://insta.rs) to review snapshots
 - [cargo-machete](https://github.com/bnjbvr/cargo-machete) to check for
   unused dependencies
-- every Python release in the `python-version` list of
-  [`.github/workflows/ci.yml`](.github/workflows/ci.yml). Tests run
+- every Python release in
+  [`crates/ferropy/.python-versions`](crates/ferropy/.python-versions). Tests run
   `pythonX.Y` on Linux and macOS and `py -X.Y` on Windows.
 - the free-threaded releases in the `embedded` job's matrix, such as 3.14t.
   On Linux and macOS, `uv python install 3.14t` installs `python3.14t`,
@@ -74,11 +74,21 @@ cargo rustc --locked -p ferropy --bin ferropy -- \
   never depend on ty, ruff, salsa or PyO3.
 - `crates/xtask` holds repository tasks. Run them with `cargo xtask`.
 - `docs` holds user guides, compiler architecture and comparisons with other tools.
-- `examples` holds runnable workflows. The Python 3.14 CI jobs smoke-test those
+- `examples` holds runnable workflows. The default Python CI jobs smoke-test those
   files directly; detailed regressions stay in the existing fixtures.
 
 See [how the compiler works](docs/architecture.md) for the analysis and runtime
 paths, and the [README](README.md#documentation) for user documentation.
+
+Cargo workspace metadata and shared dependency requirements live in the root
+[`Cargo.toml`](Cargo.toml). Run `cargo xtask codegen` after changing the embedded
+runtime, CPython or host crate's manifest; CI checks the generated standalone
+manifests with `cargo xtask codegen --check`.
+
+[`crates/ferropy/.python-versions`](crates/ferropy/.python-versions) declares
+supported releases. [`crates/ferropy/.python-version`](crates/ferropy/.python-version)
+selects the default used by CI, tools and generated-Rust snapshots. Build scripts
+and CI read these files directly.
 
 ## Running checks
 
@@ -105,7 +115,9 @@ that interpreter; the tests reject a mismatched release or threading mode.
 For example:
 
 ```sh
-FERROPY_TEST_PYTHON=3.14 PYO3_PYTHON="$(command -v python3.14)" cargo nextest run --workspace --locked --all-features
+export FERROPY_TEST_PYTHON="$(cat crates/ferropy/.python-version)"
+export PYO3_PYTHON="$(command -v "python$FERROPY_TEST_PYTHON")"
+cargo nextest run --workspace --locked --all-features
 ```
 
 Set `FERROPY_OPTIMIZED=1` to compile test programs with optimizations, as one
@@ -116,7 +128,7 @@ and shared library.
 To run only the example workflows:
 
 ```sh
-FERROPY_TEST_PYTHON=3.14 cargo nextest run -p ferropy --test codegen -E 'test(examples::)'
+cargo nextest run -p ferropy --test codegen -E 'test(examples::)'
 ```
 
 The Rust workflow also checks its caller with `cargo fmt`, using the edition

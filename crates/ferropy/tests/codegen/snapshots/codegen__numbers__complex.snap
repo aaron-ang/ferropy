@@ -33,7 +33,7 @@ True
 
 ```rust
 use ferropy_runtime::{self as rt, Complex64, Op, PyInt, PyNumber};
-const PYTHON: rt::Python = rt::Python::V3_12;
+const PYTHON: rt::Python = rt::Python::V3_14;
 fn run() -> rt::Result<()> {
     let v0: Complex64;
     v0 = PyNumber::from(PyInt::from(3i64)).pair(&PyNumber::from(PyInt::from(4i64)))?;

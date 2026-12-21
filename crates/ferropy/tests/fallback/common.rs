@@ -20,6 +20,14 @@ pub(super) const FLAGS: &[(&str, &str)] = &[
     ("PYTHONDEVMODE", "1"),
 ];
 
+pub(super) fn other_release(python: &str) -> &'static str {
+    support::RELEASES
+        .into_iter()
+        .rev()
+        .find(|release| *release != python.trim_end_matches('t'))
+        .expect("this check needs two supported Python releases")
+}
+
 pub(super) fn venv(dir: &Path, python: &str) -> PathBuf {
     let venv = dir.join(".venv");
     let site = if cfg!(windows) {

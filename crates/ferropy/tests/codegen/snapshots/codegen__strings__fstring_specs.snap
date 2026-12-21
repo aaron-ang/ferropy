@@ -59,7 +59,7 @@ inf|       inf|+inf|inf%|inf|INF|0000000inf|inf|inf|inf|INF|inf      |inf nan|  
 
 ```rust
 use ferropy_runtime::{self as rt, Complex64, Op, PyInt, PyNumber, Value};
-const PYTHON: rt::Python = rt::Python::V3_12;
+const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0(v0: PyInt) -> rt::Result<String> {
     return Ok(
         format!(

@@ -5,6 +5,7 @@
 mod analysis;
 pub mod build;
 pub mod codegen;
+mod config;
 mod cpython;
 pub mod db;
 pub mod diagnostics;
@@ -20,4 +21,7 @@ pub mod types_dump;
 mod units;
 mod validation;
 
+pub use config::{
+    DEFAULT_PYTHON_RELEASE, FREE_THREADED_PYTHON_RELEASES, PYTHON_RELEASES, RUST_EDITION,
+};
 pub use python_version::Release;

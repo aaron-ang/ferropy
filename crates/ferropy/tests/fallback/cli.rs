@@ -11,18 +11,18 @@ per_release!(free_threaded:
     preserves_deferred_import_errors,
 );
 
-per_release!(["3.14" python_3_14]:
+per_release!(default:
     ignores_files_beside_the_binary,
     reports_only_why_a_build_falls_back,
 );
 
 #[cfg(unix)]
-per_release!(["3.14" python_3_14]:
+per_release!(default:
     rebuilds_a_running_binary,
 );
 
 #[cfg(target_os = "linux")]
-per_release!(["3.14" python_3_14]:
+per_release!(default:
     strips_the_host,
 );
 

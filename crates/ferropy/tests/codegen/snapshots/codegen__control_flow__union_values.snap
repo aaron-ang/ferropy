@@ -43,7 +43,7 @@ True False
 
 ```rust
 use ferropy_runtime::{self as rt, Op, PyInt, PyList, PyNumber, Value};
-const PYTHON: rt::Python = rt::Python::V3_12;
+const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0(v0: Value) -> rt::Result<String> {
     if v0.is_instance(&[rt::Class::Int]) {
         return Ok(

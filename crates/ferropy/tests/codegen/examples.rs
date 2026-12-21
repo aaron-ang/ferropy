@@ -3,7 +3,7 @@ use std::{env, fs, path::Path, process::Command};
 use super::differential;
 use crate::support::{self, per_release};
 
-per_release!(["3.14" python_3_14]: workflows);
+per_release!(default: workflows);
 
 fn workflows(python: &str) {
     let dir = support::test_dir();

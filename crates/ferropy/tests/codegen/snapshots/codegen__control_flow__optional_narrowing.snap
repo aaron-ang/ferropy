@@ -62,7 +62,7 @@ True True
 
 ```rust
 use ferropy_runtime::{self as rt, Op, PyDict, PyInt, PyList, PyNumber, Value};
-const PYTHON: rt::Python = rt::Python::V3_12;
+const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0(v0: PyList, v1: PyInt) -> rt::Result<Option<PyInt>> {
     let mut v2: PyInt;
     for item in rt::range(PyInt::from(0), v0.length(), 1) {

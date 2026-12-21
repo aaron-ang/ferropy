@@ -32,7 +32,7 @@ True
 
 ```rust
 use ferropy_runtime::{self as rt, PyDict, PyInt, PyList, PyNumber, Value};
-const PYTHON: rt::Python = rt::Python::V3_12;
+const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0(v0: Option<bool>) -> rt::Result<Option<bool>> {
     return Ok(v0);
 }
