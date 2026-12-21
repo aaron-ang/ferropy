@@ -93,6 +93,7 @@ jobs:
           python-version: ${{ needs.configuration.outputs.python-install }}
           allow-prereleases: true
       - name: Install stable Rust
+        shell: bash
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - uses: Swatinem/rust-cache@v2
         with:
