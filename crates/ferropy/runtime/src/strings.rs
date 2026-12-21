@@ -5,7 +5,7 @@ use std::iter;
 use num_bigint::BigInt;
 use unicode_general_category::{self, GeneralCategory};
 
-use crate::{PyInt, PyList, Result, RuntimeError, Slice, Value, format::MEMORY, repeat};
+use crate::{PyInt, PyList, Python, Result, RuntimeError, Slice, Value, format::MEMORY, repeat};
 
 /// Count code points, including combining marks.
 #[must_use]
@@ -65,6 +65,19 @@ pub fn repeat(value: &str, count: &PyInt) -> Result<String> {
         out.push_str(value);
     }
     Ok(out)
+}
+
+/// Join the `str` of each value with spaces, as `print(*values)` writes
+/// them.
+///
+/// # Errors
+/// Raises the error that converting a value to `str` raises.
+pub fn join_str(values: &[Value], python: Python) -> Result<String> {
+    let texts = values
+        .iter()
+        .map(|value| value.to_str(python))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(texts.join(" "))
 }
 
 /// Iterate over the code points of a string as one-character strings, as

@@ -392,6 +392,20 @@ fn starred_elements() {
 }
 
 #[test]
+fn starred_print() {
+    assert_translation!(indoc! {"
+        xs = [1, 2.5, True, None]
+        t = ('a', [1, 'b'])
+        print(*xs)
+        print(*t, 0, *'hi')
+        print(*[])
+        print(0, *xs, xs.append(3), *xs)
+        words: list[str] = []
+        print(*words, *words)
+    "});
+}
+
+#[test]
 fn starred_target_errors() {
     differential::compare_messages(indoc! {"
         def split(xs: list[int]) -> list[int]:

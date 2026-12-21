@@ -6,7 +6,7 @@ use std::{collections::HashSet, mem, ptr};
 
 use ruff_db::{parsed::ParsedModuleRef, source};
 use ruff_python_ast::{
-    Alias, Arguments, CmpOp, Comprehension, Decorator, ExceptHandler, Expr, ExprCall, ExprContext,
+    Alias, CmpOp, Comprehension, Decorator, ExceptHandler, Expr, ExprCall, ExprContext,
     ExprGenerator, ExprList, ExprStarred, ExprTuple, Keyword, Stmt, StmtFor, StmtFunctionDef,
     StmtImportFrom, UnaryOp,
     visitor::{self, Visitor},
@@ -185,7 +185,7 @@ impl<'a> Validator<'a, '_> {
             && analysis::builtin(self.model, &call.func, "range")
         {
             self.check_syntax(iter);
-            self.visit_arguments(&call.arguments);
+            self.visit_call_arguments(call);
             if !target.is_name_expr() {
                 self.unsupported(
                     target.range(),
@@ -438,6 +438,17 @@ impl<'a> Validator<'a, '_> {
     }
 
     fn visit_call_arguments(&mut self, call: &'a ExprCall) {
+        // The emitter spreads starred arguments only into `print`.
+        if !analysis::builtin(self.model, &call.func, "print") {
+            for arg in call
+                .arguments
+                .args
+                .iter()
+                .filter(|arg| arg.is_starred_expr())
+            {
+                self.unsupported(arg.range(), &syntax::starred_argument());
+            }
+        }
         if !self.consumes_arguments(call) {
             self.visit_arguments(&call.arguments);
             return;
@@ -1016,13 +1027,6 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             }
             _ => visitor::walk_stmt(self, stmt),
         }
-    }
-
-    fn visit_arguments(&mut self, arguments: &'a Arguments) {
-        for arg in arguments.args.iter().filter(|arg| arg.is_starred_expr()) {
-            self.unsupported(arg.range(), &syntax::starred_argument());
-        }
-        visitor::walk_arguments(self, arguments);
     }
 
     fn visit_keyword(&mut self, keyword: &'a Keyword) {

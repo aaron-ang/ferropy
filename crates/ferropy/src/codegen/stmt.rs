@@ -300,6 +300,13 @@ impl Emitter<'_, '_> {
     // literals cannot change or raise while arguments run, so only other
     // expressions, including global reads, need temporaries.
     fn print(&mut self, args: &[Expr]) -> Result<()> {
+        if args.iter().any(Expr::is_starred_expr) {
+            let values = self.elements(args)?;
+            let text = Operations::owned(quote!(rt::strings::join_str(&#values, PYTHON)?));
+            let print = Operations::formatted(quote!(rt::println!("{}", #text)));
+            self.push(quote!(#print;));
+            return Ok(());
+        }
         let mut temporaries = Vec::new();
         let mut printables = Vec::new();
         for (i, arg) in args.iter().enumerate() {
