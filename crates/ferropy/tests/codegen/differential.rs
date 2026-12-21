@@ -129,12 +129,21 @@ pub fn compare_messages(source: &str) {
 // the stdout, once per group of releases that print the same, and the Rust
 // for `SNAPSHOT_RELEASE`.
 pub fn translation(program: impl Into<Program>) -> String {
-    let program = program.into();
+    render(&program.into(), false)
+}
+
+// As `translation`, but compare and record the stdout with each set
+// display sorted, since sets print in no fixed order.
+pub fn unordered_translation(program: impl Into<Program>) -> String {
+    render(&program.into(), true)
+}
+
+fn render(program: &Program, unordered: bool) -> String {
     let mut rust = None;
     let mut outputs: Vec<(Vec<&str>, String)> = Vec::new();
     let dir = support::test_dir();
     for version in RELEASES {
-        let (code, python, native) = execute(&dir, &program, version);
+        let (code, python, native) = execute(&dir, program, version);
         for output in [&python, &native] {
             assert!(
                 output.status.success(),
@@ -142,13 +151,16 @@ pub fn translation(program: impl Into<Program>) -> String {
                 String::from_utf8_lossy(&output.stderr)
             );
         }
-        let stdout = String::from_utf8(native.stdout).unwrap();
-        assert_eq!(
-            stdout,
-            String::from_utf8(python.stdout).unwrap(),
-            "{program:?} on {version}"
-        );
-        let stdout = stdout.replace("\r\n", "\n");
+        let canonical = |stdout: Vec<u8>| {
+            let stdout = String::from_utf8(stdout).unwrap().replace("\r\n", "\n");
+            if unordered {
+                support::unordered(&stdout)
+            } else {
+                stdout
+            }
+        };
+        let stdout = canonical(native.stdout);
+        assert_eq!(stdout, canonical(python.stdout), "{program:?} on {version}");
         match outputs.iter_mut().find(|(_, output)| *output == stdout) {
             Some((versions, _)) => versions.push(version),
             None => outputs.push((vec![version], stdout)),
@@ -170,11 +182,15 @@ pub fn translation(program: impl Into<Program>) -> String {
         }
     }
     let label = |versions: &[&str]| {
-        if outputs.len() == 1 {
-            String::new()
-        } else {
-            format!(" {}", versions.join(" "))
+        let mut label = String::new();
+        if unordered {
+            label.push_str(" unordered");
         }
+        if outputs.len() > 1 {
+            label.push(' ');
+            label.push_str(&versions.join(" "));
+        }
+        label
     };
     for (versions, stdout) in &outputs {
         let newline = if stdout.is_empty() || stdout.ends_with('\n') {
@@ -222,6 +238,20 @@ fn snapshots_redact_paths_inside_macros_and_expressions() {
     );
 }
 
+#[test]
+fn unordered_output_sorts_only_set_displays() {
+    assert_eq!(
+        support::unordered("{3, 1, 2} {'b': 1, 'a': 2} frozenset({'y, x', 'a'})\n[{2, 1}] {} {"),
+        "{1, 2, 3} {'b': 1, 'a': 2} frozenset({'a', 'y, x'})\n[{1, 2}] {} {"
+    );
+    assert_eq!(
+        support::unordered("{1: {(2, 1), (1, 2)}}"),
+        "{1: {(1, 2), (2, 1)}}"
+    );
+    assert!(support::has_set("x {1: {2, 1}}"));
+    assert!(!support::has_set("{1: 2} {} {x} it's {"));
+}
+
 // Snapshot the translation of `program`, named after the calling test.
 macro_rules! assert_translation {
     ($program:expr) => {{
@@ -230,6 +260,15 @@ macro_rules! assert_translation {
     }};
 }
 pub(crate) use assert_translation;
+
+// As `assert_translation!`, for a program that prints sets.
+macro_rules! assert_unordered_translation {
+    ($program:expr) => {{
+        let translation = $crate::differential::unordered_translation($program);
+        insta::assert_snapshot!(translation);
+    }};
+}
+pub(crate) use assert_unordered_translation;
 
 // The concise errors that `check` and `build` both report for a program the
 // strict gate rejects, without the fallback notes, which

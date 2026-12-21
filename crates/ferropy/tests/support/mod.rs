@@ -10,6 +10,7 @@ mod dirs;
 mod process;
 mod program;
 mod release;
+mod unordered;
 
 // The index. A binary that uses none of a module's helpers would otherwise
 // warn about its re-export.
@@ -22,6 +23,7 @@ pub use self::{
     process::{Outcome, exe, run_within, stdout, text_mode},
     program::{Program, fixture},
     release::{RELEASES, SNAPSHOT_RELEASE},
+    unordered::{has_set, unordered},
 };
 #[allow(unused_imports)]
 pub(crate) use release::{configured_python_releases, per_release};

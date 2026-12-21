@@ -3,6 +3,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[allow(dead_code)]
+#[path = "support/unordered.rs"]
+mod unordered;
+
 // The Rust sources of the integration tests, by path relative to `tests/`,
 // without the fixtures, which are inputs.
 fn sources() -> Vec<(String, String)> {
@@ -56,6 +60,31 @@ fn releases_come_from_per_release() {
         found.is_empty(),
         "generate per-release tests with support::per_release!, which \
          gates them on FERROPY_TEST_PYTHON:\n{}",
+        found.join("\n")
+    );
+}
+
+// Sets print in no fixed order, so a translation that prints one must
+// compare its output with `assert_unordered_translation!`.
+#[test]
+fn printed_sets_compare_unordered() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/codegen/snapshots");
+    let mut found = Vec::new();
+    for entry in fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let snapshot = fs::read_to_string(&path).unwrap();
+        for block in snapshot.split("```output").skip(1) {
+            let (label, rest) = block.split_once('\n').unwrap();
+            let output = rest.split("```").next().unwrap();
+            if !label.split(' ').any(|word| word == "unordered") && unordered::has_set(output) {
+                found.push(path.file_name().unwrap().to_string_lossy().into_owned());
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "print sets through assert_unordered_translation!, since they print in \
+         no fixed order:\n{}",
         found.join("\n")
     );
 }
