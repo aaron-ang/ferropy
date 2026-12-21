@@ -6,6 +6,7 @@ use std::{
     mem, result,
 };
 
+use foldhash::fast::RandomState;
 use num_bigint::BigInt;
 use num_traits::FromPrimitive;
 
@@ -18,19 +19,39 @@ pub(crate) struct Key(pub(crate) Value);
 
 impl Key {
     pub(crate) fn new(value: Value) -> Result<Self> {
-        check_hashable(&value)?;
+        Self::checked(value).map_err(unhashable)
+    }
+
+    /// Wrap `value`, or name the type of its first unhashable part.
+    pub(crate) fn checked(value: Value) -> result::Result<Self, Unhashable> {
+        walk(&value, |value| match value {
+            Value::List(_) | Value::Dict(_) | Value::Set(_) => Err(Unhashable(value.type_name())),
+            _ => Ok(()),
+        })?;
         Ok(Self(value))
+    }
+
+    /// The hash that every set and `hash` use.
+    pub(crate) fn shared_hash(&self) -> u64 {
+        shared_hash(self)
     }
 }
 
-fn check_hashable(value: &Value) -> Result<()> {
-    walk(value, |value| match value {
-        Value::List(_) | Value::Dict(_) => Err(RuntimeError::owned(format!(
-            "TypeError: unhashable type: '{}'",
-            value.type_name()
-        ))),
-        _ => Ok(()),
-    })
+/// Hash `value` under a key fixed for the thread, so that sets agree on
+/// where each element goes.
+pub(crate) fn shared_hash(value: &impl Hash) -> u64 {
+    thread_local! {
+        static STATE: RandomState = RandomState::default();
+    }
+    STATE.with(|state| state.hash_one(value))
+}
+
+/// The type of an object that cannot be hashed, as `unhashable type` names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Unhashable(pub(crate) &'static str);
+
+pub(crate) fn unhashable(Unhashable(name): Unhashable) -> RuntimeError {
+    RuntimeError::owned(format!("TypeError: unhashable type: '{name}'"))
 }
 
 // Visit `value` and its nested tuple elements in preorder, stopping at the
@@ -119,6 +140,10 @@ fn hash_one<H: Hasher>(value: &Value, state: &mut H) {
             2_u8.hash(state);
             tuple.values().len().hash(state);
         }
+        Value::FrozenSet(set) => {
+            4_u8.hash(state);
+            set.hash().hash(state);
+        }
         number => {
             NUMBER_TAG.hash(state);
             match number {
@@ -130,7 +155,8 @@ fn hash_one<H: Hasher>(value: &Value, state: &mut H) {
                     z.re.to_bits().hash(state);
                     z.im.to_bits().hash(state);
                 }
-                // Lists and dicts are unhashable, so they never become keys.
+                // Lists, dicts and sets are unhashable, so they never become
+                // keys.
                 _ => {}
             }
         }

@@ -3,8 +3,8 @@
 use std::{array, mem};
 
 use crate::{
-    Complex64, PyDict, PyInt, PyList, PyNumber, PyTuple, Python, Result, RuntimeError, Truth,
-    compare, format, repr,
+    Complex64, PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python, Result,
+    RuntimeError, Truth, compare, format, hash, key, repr,
 };
 
 /// A builtin class that `isinstance` can test.
@@ -26,6 +26,10 @@ pub enum Class {
     Dict,
     /// `tuple`.
     Tuple,
+    /// `set`.
+    Set,
+    /// `frozenset`.
+    FrozenSet,
 }
 
 /// A Python value whose kind is checked when it leaves a container.
@@ -49,6 +53,10 @@ pub enum Value {
     Dict(PyDict),
     /// An immutable `tuple`.
     Tuple(PyTuple),
+    /// A shared `set`.
+    Set(PySet),
+    /// An immutable `frozenset`.
+    FrozenSet(PyFrozenSet),
 }
 
 macro_rules! conversion {
@@ -121,6 +129,8 @@ impl Value {
             Self::List(_) => "list",
             Self::Dict(_) => "dict",
             Self::Tuple(_) => "tuple",
+            Self::Set(_) => "set",
+            Self::FrozenSet(_) => "frozenset",
         }
     }
 
@@ -139,7 +149,13 @@ impl Value {
             Self::Int(n) => Some(PyNumber::Int(n.clone())),
             Self::Float(f) => Some(PyNumber::Float(*f)),
             Self::Complex(z) => Some(PyNumber::Complex(*z)),
-            Self::None | Self::Str(_) | Self::List(_) | Self::Dict(_) | Self::Tuple(_) => None,
+            Self::None
+            | Self::Str(_)
+            | Self::List(_)
+            | Self::Dict(_)
+            | Self::Tuple(_)
+            | Self::Set(_)
+            | Self::FrozenSet(_) => None,
         }
     }
 
@@ -154,10 +170,13 @@ impl Value {
             Self::Int(n) => Ok(PyNumber::Int(n)),
             Self::Float(f) => Ok(PyNumber::Float(f)),
             Self::Complex(z) => Ok(PyNumber::Complex(z)),
-            other
-            @ (Self::None | Self::Str(_) | Self::List(_) | Self::Dict(_) | Self::Tuple(_)) => {
-                Err(other.mismatch("a number"))
-            }
+            other @ (Self::None
+            | Self::Str(_)
+            | Self::List(_)
+            | Self::Dict(_)
+            | Self::Tuple(_)
+            | Self::Set(_)
+            | Self::FrozenSet(_)) => Err(other.mismatch("a number")),
         }
     }
 
@@ -205,6 +224,20 @@ impl Value {
         "tuple",
         Tuple
     );
+    unbox!(
+        /// Unbox a `set` handle.
+        set,
+        PySet,
+        "set",
+        Set
+    );
+    unbox!(
+        /// Unbox a `frozenset`.
+        frozenset,
+        PyFrozenSet,
+        "frozenset",
+        FrozenSet
+    );
 
     /// Unbox a value that may be `None`, unboxing anything else with `unbox`.
     ///
@@ -245,6 +278,8 @@ impl Value {
                     | (Class::List, Self::List(_))
                     | (Class::Dict, Self::Dict(_))
                     | (Class::Tuple, Self::Tuple(_))
+                    | (Class::Set, Self::Set(_))
+                    | (Class::FrozenSet, Self::FrozenSet(_))
             )
         })
     }
@@ -271,6 +306,8 @@ impl Value {
             Self::Tuple(tuple) => tuple.unpack(python),
             Self::List(list) => unpack(&list.snapshot(), true, python),
             Self::Dict(dict) => unpack(&dict.keys(), true, python),
+            Self::Set(set) => unpack(&set.keys(), true, python),
+            Self::FrozenSet(set) => unpack(&set.keys(), true, python),
             Self::Str(s) => {
                 let chars = s.chars().map(|c| Self::Str(c.into())).collect::<Vec<_>>();
                 unpack(&chars, false, python)
@@ -293,13 +330,22 @@ impl Value {
         compare::equal(self, other)
     }
 
+    /// Hash the value as Python's `hash` does.
+    ///
+    /// # Errors
+    /// Raises a type error for an unhashable value.
+    pub fn hash(&self) -> Result<PyInt> {
+        let hash = hash::hash(self).map_err(key::unhashable)?;
+        Ok(PyInt::from(hash))
+    }
+
     /// Format the value as Python's `repr` does.
     ///
     /// # Errors
     /// Raises a value error for an integer with more than 4300 digits.
     /// Raises a recursion error when container nesting exceeds the repr limit.
     pub fn repr(&self, python: Python) -> Result<String> {
-        repr::render(self).map_err(|error| error.exception(python))
+        repr::render(self, python).map_err(|error| error.exception(python))
     }
 
     /// Format the value as Python's `str` does.
@@ -324,7 +370,12 @@ impl Value {
     pub fn format(&self, spec: &str, python: Python) -> Result<String> {
         match self {
             Self::Str(s) => format::string(s, spec, python),
-            Self::None | Self::List(_) | Self::Dict(_) | Self::Tuple(_) => {
+            Self::None
+            | Self::List(_)
+            | Self::Dict(_)
+            | Self::Tuple(_)
+            | Self::Set(_)
+            | Self::FrozenSet(_) => {
                 format::object(self.type_name(), spec)?;
                 self.repr(python)
             }
@@ -369,6 +420,8 @@ pub(crate) fn release(mut pending: Vec<Value>) {
             Value::List(mut list) => list.take_unique(&mut pending),
             Value::Dict(mut dict) => dict.take_unique(&mut pending),
             Value::Tuple(mut tuple) => tuple.take_unique(&mut pending),
+            Value::Set(mut set) => set.take_unique(&mut pending),
+            Value::FrozenSet(mut set) => set.take_unique(&mut pending),
             _ => {}
         }
     }
@@ -379,7 +432,10 @@ pub(crate) fn take_containers<'a>(
     out: &mut Vec<Value>,
 ) {
     for value in values {
-        if matches!(value, Value::List(_) | Value::Dict(_) | Value::Tuple(_)) {
+        if matches!(
+            value,
+            Value::List(_) | Value::Dict(_) | Value::Tuple(_) | Value::Set(_) | Value::FrozenSet(_)
+        ) {
             out.push(mem::replace(value, Value::None));
         }
     }

@@ -62,7 +62,10 @@ impl PyDict {
             return Ok(value.clone());
         }
         // A failed key repr must not mask the original missing-key exception.
-        let text = repr::render(&key.0).unwrap_or_else(|_| "<exception str() failed>".into());
+        // The dict does not know the release, which decides only how deep a
+        // frozenset key may nest before its repr fails.
+        let text = repr::render(&key.0, Python::V3_12)
+            .unwrap_or_else(|_| "<exception str() failed>".into());
         Err(RuntimeError::owned(format!("KeyError: {text}")))
     }
 

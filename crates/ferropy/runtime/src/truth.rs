@@ -1,6 +1,6 @@
 use num_traits::Zero;
 
-use crate::{Complex64, PyDict, PyInt, PyList, PyNumber, PyTuple, Value};
+use crate::{Complex64, PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Value};
 
 /// Python truth testing without consuming a value.
 pub trait Truth {
@@ -69,6 +69,18 @@ impl Truth for PyTuple {
     }
 }
 
+impl Truth for PySet {
+    fn truth(&self) -> bool {
+        self.len() != 0
+    }
+}
+
+impl Truth for PyFrozenSet {
+    fn truth(&self) -> bool {
+        self.len() != 0
+    }
+}
+
 impl<T: Truth> Truth for Option<T> {
     fn truth(&self) -> bool {
         self.as_ref().is_some_and(Truth::truth)
@@ -98,6 +110,8 @@ impl Truth for Value {
             Self::List(value) => value.truth(),
             Self::Dict(value) => value.truth(),
             Self::Tuple(value) => value.truth(),
+            Self::Set(value) => value.truth(),
+            Self::FrozenSet(value) => value.truth(),
         }
     }
 }
