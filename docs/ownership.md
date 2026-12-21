@@ -31,7 +31,7 @@ analysis must not treat narrowing as proof that an alias cannot mutate an item.
 ## Evaluation and borrow lifetimes
 
 Evaluate a call's receiver and arguments in Python order before borrowing the
-receiver's contents for mutation. Assignment evaluates its value before its
+receiver's contents for mutation. Plain assignment evaluates its value before its
 target's container and key. Evaluation can call code that mutates the receiver,
 returns an alias, or raises an exception. No `Ref` or `RefMut` may survive across
 such an evaluation. Runtime accessors return owned values or cloned handles,
