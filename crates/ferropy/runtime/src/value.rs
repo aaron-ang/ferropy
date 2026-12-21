@@ -3,8 +3,8 @@
 use std::{array, mem};
 
 use crate::{
-    Complex64, PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python, Result,
-    RuntimeError, Truth, compare, format, hash, key, repr,
+    Complex64, ListIter, PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python,
+    Result, RuntimeError, Truth, TupleIter, compare, format, hash, key, repr,
 };
 
 /// A builtin class that `isinstance` can test.
@@ -113,6 +113,27 @@ macro_rules! unbox {
             }
         }
     };
+}
+
+/// An iterator over a list or tuple. It reads a list live, as `CPython`'s
+/// list iterator does.
+#[derive(Debug, Clone)]
+pub enum SequenceIter {
+    /// A list's elements.
+    List(ListIter),
+    /// A tuple's elements.
+    Tuple(TupleIter),
+}
+
+impl Iterator for SequenceIter {
+    type Item = Value;
+
+    fn next(&mut self) -> Option<Value> {
+        match self {
+            Self::List(values) => values.next(),
+            Self::Tuple(values) => values.next(),
+        }
+    }
 }
 
 impl Value {
@@ -292,6 +313,18 @@ impl Value {
         match self {
             Self::None => Ok(()),
             other => Err(other.mismatch("None")),
+        }
+    }
+
+    /// Iterate a list or tuple, as iterating a sequence does.
+    ///
+    /// # Errors
+    /// Raises a type error for any other kind.
+    pub fn sequence_iter(self) -> Result<SequenceIter> {
+        match self {
+            Self::List(list) => Ok(SequenceIter::List(list.into_iter())),
+            Self::Tuple(tuple) => Ok(SequenceIter::Tuple(tuple.into_iter())),
+            other => Err(other.mismatch("a list or tuple")),
         }
     }
 

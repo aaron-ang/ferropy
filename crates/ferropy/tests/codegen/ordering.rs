@@ -105,8 +105,14 @@ fn sort_receivers_and_unions() {
             print(grid, xs, min(xs), sorted(xs, reverse=True))
 
 
+        def either(values: list[int] | tuple[str, ...]) -> None:
+            print(sorted(values), min(values, default=None), max(values))
+
+
         tidy([[1, 3, 2], [0]], ['b', 'a'])
         tidy([[]], [2, 1])
+        either([3, 1, 2])
+        either(('b', 'c', 'a'))
     "});
 }
 

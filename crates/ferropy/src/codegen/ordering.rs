@@ -55,6 +55,7 @@ fn arguments<'db>(
 // itself is evaluated.
 enum Source {
     Values,
+    Boxed,
     Range,
     View(&'static str),
 }
@@ -64,6 +65,7 @@ impl Source {
     fn iterate(&self, iterable: &TokenStream) -> TokenStream {
         match self {
             Self::Values => iterable.clone(),
+            Self::Boxed => quote!(#iterable.sequence_iter()?),
             Self::Range => quote!(#iterable.map(Value::from)),
             Self::View(view) => {
                 let view = format_ident!("{view}");
@@ -194,16 +196,22 @@ impl Emitter<'_, '_> {
                 0,
             )
         });
-        if !matches!(ty, RustType::List | RustType::Tuple) {
-            return Err(Unsupported::error(
-                iterable,
-                "unsupported-operation",
-                format!("`{name}` over `{}`", self.python_type(iterable)),
-                true,
-            ));
-        }
+        // A union of lists and tuples is boxed; `types` is only present when
+        // every member is one of them.
+        let source = match ty {
+            RustType::List | RustType::Tuple => Source::Values,
+            RustType::Value if types.is_some() => Source::Boxed,
+            _ => {
+                return Err(Unsupported::error(
+                    iterable,
+                    "unsupported-operation",
+                    format!("`{name}` over `{}`", self.python_type(iterable)),
+                    true,
+                ));
+            }
+        };
         self.check_ordered(call, types, name, iterable)?;
-        Ok((values, Source::Values))
+        Ok((values, source))
     }
 
     // Report values whose order is not total, or an iterable, such as an
