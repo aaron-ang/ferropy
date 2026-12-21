@@ -198,6 +198,20 @@ fn eager_cycle_remains_rejected_when_first_seen_through_a_function() {
     ]), @"b.py:1:8: error[import-cycle] import cycle (`a` -> `b` -> `a`) is not supported");
 }
 
+#[test]
+fn reports_independent_eager_cycles_once_in_source_order() {
+    insta::assert_snapshot!(differential::rejected([
+        ("input.py", "import a\nimport c\n"),
+        ("a.py", "import b\nimport b\n"),
+        ("b.py", "import a\n"),
+        ("c.py", "import d\n"),
+        ("d.py", "import c\n"),
+    ]), @"
+    b.py:1:8: error[import-cycle] import cycle (`a` -> `b` -> `a`) is not supported
+    d.py:1:8: error[import-cycle] import cycle (`c` -> `d` -> `c`) is not supported
+    ");
+}
+
 // A module that `a.py` imports midway, which calls back into `a` and so
 // sees only the names `a` bound before the import.
 const CALLBACK: (&str, &str) = (

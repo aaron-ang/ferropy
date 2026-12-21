@@ -19,6 +19,7 @@ lddtree = "0.6"
 libsui = { workspace = true }
 object = { workspace = true, default-features = false, features = ["read_core", "elf", "macho", "pe", "coff", "std"] }
 pep440_rs = "0.7"
+petgraph = { version = "0.8", default-features = false, features = ["std", "graphmap"] }
 prettyplease = { version = "0.3", features = ["verbatim"] }
 proc-macro2 = "1"
 quote = "1"
