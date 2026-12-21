@@ -633,3 +633,27 @@ fn deletion_matches_cpython() {
     assert_eq!(dict.to_str(Python::V3_12).unwrap(), "{0: 0, 2: 20, 1: 5}");
     assert_eq!(dict.delete(int(7)).unwrap_err().to_string(), "KeyError: 7");
 }
+
+#[test]
+fn values_unpack_around_a_starred_target() {
+    let list = || Value::List(PyList::new(vec![int(1), int(2), int(3), int(4)]));
+    let ([a], rest, [b]) = list().unpack_starred().unwrap();
+    assert_eq!(repr([a, Value::List(rest), b]), ["1", "[2, 3]", "4"]);
+    let ([], rest, [a, b, c, d]) = list().unpack_starred().unwrap();
+    assert_eq!(repr([Value::List(rest), a, d]), ["[]", "1", "4"]);
+    assert_eq!(repr([b, c]), ["2", "3"]);
+    let ([a], rest, []) = Value::Str("xyz".into()).unpack_starred().unwrap();
+    assert_eq!(repr([a, Value::List(rest)]), ["'x'", "['y', 'z']"]);
+    let error = Value::Tuple(PyTuple::new(vec![int(1)]))
+        .unpack_starred::<1, 2>()
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "ValueError: not enough values to unpack (expected at least 3, got 1)"
+    );
+    let error = int(1).unpack_starred::<1, 0>().unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "TypeError: cannot unpack non-iterable int object"
+    );
+}

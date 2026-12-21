@@ -308,14 +308,8 @@ impl Value {
             Self::Dict(dict) => unpack(&dict.keys(), true, python),
             Self::Set(set) => unpack(&set.keys(), true, python),
             Self::FrozenSet(set) => unpack(&set.keys(), true, python),
-            Self::Str(s) => {
-                let chars = s.chars().map(|c| Self::Str(c.into())).collect::<Vec<_>>();
-                unpack(&chars, false, python)
-            }
-            other => Err(RuntimeError::owned(format!(
-                "TypeError: cannot unpack non-iterable {} object",
-                other.type_name()
-            ))),
+            Self::Str(s) => unpack(&characters(&s), false, python),
+            other => Err(other.not_iterable()),
         }
     }
 
@@ -327,9 +321,39 @@ impl Value {
             Self::List(list) => list.snapshot(),
             Self::Tuple(tuple) => tuple.values().to_vec(),
             Self::Dict(dict) => dict.keys(),
-            Self::Str(s) => s.chars().map(|c| Self::Str(c.into())).collect(),
+            Self::Set(set) => set.keys(),
+            Self::FrozenSet(set) => set.keys(),
+            Self::Str(s) => characters(&s),
             _ => return None,
         })
+    }
+
+    /// Unpack `B` leading and `A` trailing elements, as an assignment target
+    /// with a starred name does, and collect the elements between them in a
+    /// list.
+    ///
+    /// # Errors
+    /// Raises a value error when there are fewer than `B + A` elements, and
+    /// a type error for a value that is not iterable.
+    pub fn unpack_starred<const B: usize, const A: usize>(
+        self,
+    ) -> Result<([Value; B], PyList, [Value; A])> {
+        match self {
+            Self::Tuple(tuple) => tuple.unpack_starred(),
+            Self::List(list) => unpack_starred(list.snapshot()),
+            Self::Dict(dict) => unpack_starred(dict.keys()),
+            Self::Set(set) => unpack_starred(set.keys()),
+            Self::FrozenSet(set) => unpack_starred(set.keys()),
+            Self::Str(s) => unpack_starred(characters(&s)),
+            other => Err(other.not_iterable()),
+        }
+    }
+
+    fn not_iterable(&self) -> RuntimeError {
+        RuntimeError::owned(format!(
+            "TypeError: cannot unpack non-iterable {} object",
+            self.type_name()
+        ))
     }
 
     /// Compare with another value, as Python's `==` does. Numbers compare
@@ -423,6 +447,29 @@ pub(crate) fn unpack<const N: usize>(
         )));
     }
     Ok(array::from_fn(|i| values[i].clone()))
+}
+
+pub(crate) fn unpack_starred<const B: usize, const A: usize>(
+    mut values: Vec<Value>,
+) -> Result<([Value; B], PyList, [Value; A])> {
+    let len = values.len();
+    if len < B + A {
+        return Err(RuntimeError::owned(format!(
+            "ValueError: not enough values to unpack (expected at least {}, got {len})",
+            B + A
+        )));
+    }
+    let after = values.split_off(len - A);
+    let rest = values.split_off(B);
+    Ok((exact(values), PyList::new(rest), exact(after)))
+}
+
+fn exact<const N: usize>(values: Vec<Value>) -> [Value; N] {
+    values.try_into().expect("split to length")
+}
+
+fn characters(s: &str) -> Vec<Value> {
+    s.chars().map(|c| Value::Str(c.into())).collect()
 }
 
 // Drain nested containers iteratively, as CPython's trashcan does.
