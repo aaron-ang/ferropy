@@ -32,6 +32,8 @@ mod modules;
 mod native;
 #[path = "codegen/numbers.rs"]
 mod numbers;
+#[path = "codegen/ordering.rs"]
+mod ordering;
 #[path = "codegen/ownership.rs"]
 mod ownership;
 #[path = "codegen/python.rs"]

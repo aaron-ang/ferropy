@@ -722,9 +722,11 @@ impl<'a> Validator<'a, '_> {
             }
         }
         let own = self.own_function(&call.func);
+        let builtin = self.builtin_keywords(&call.func);
         for keyword in &call.arguments.keywords {
             let accepted = match &keyword.arg {
                 Some(name) if print => matches!(name.as_str(), "sep" | "end"),
+                Some(name) if builtin.contains(&name.as_str()) => true,
                 Some(_) => own,
                 None => false,
             };
@@ -733,6 +735,18 @@ impl<'a> Validator<'a, '_> {
             } else {
                 self.visit_keyword(keyword);
             }
+        }
+    }
+
+    // The keyword arguments that the emitter accepts for a builtin callee.
+    fn builtin_keywords(&self, callee: &Expr) -> &'static [&'static str] {
+        if ["min", "max"]
+            .iter()
+            .any(|name| analysis::builtin(self.model, callee, name))
+        {
+            &["default"]
+        } else {
+            &[]
         }
     }
 

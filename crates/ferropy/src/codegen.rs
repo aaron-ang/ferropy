@@ -13,6 +13,7 @@ mod imports;
 mod library;
 mod loops;
 mod module;
+mod ordering;
 mod projection;
 mod scope;
 mod sets;
