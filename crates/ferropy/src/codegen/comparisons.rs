@@ -43,6 +43,9 @@ impl Emitter<'_, '_> {
                 op.as_str()
             );
         }
+        if self.ty(left)?.is_set() && self.ty(right)?.is_set() {
+            return self.set_comparison(*op, left, right);
+        }
         let ordering = !matches!(op, CmpOp::Eq | CmpOp::NotEq);
         let union = |ty| matches!(ty, RustType::Optional(_) | RustType::Value);
         if !ordering && (union(self.ty(left)?) || union(self.ty(right)?)) {
@@ -141,13 +144,14 @@ impl Emitter<'_, '_> {
             let haystack = self.string(right)?;
             return Ok(quote!(rt::strings::contains(&#needle, &#haystack)));
         }
-        if !matches!(haystack, List | Dict | Tuple) {
+        if !matches!(haystack, List | Dict | Tuple) && !haystack.is_set() {
             bail!(
                 "{}: unsupported membership test",
                 self.location(cmp.start())
             );
         }
         let needle = self.boxed(left)?;
+        let python = haystack.is_set().then(|| quote!(, PYTHON));
         // Reading a local in place has no side effects, so it can follow the
         // needle directly. Unwrapping or unboxing it can fail, so it cannot.
         if let Expr::Name(name) = right {
@@ -156,10 +160,10 @@ impl Emitter<'_, '_> {
                 .stored(name)
                 .is_some_and(|(place, _)| self.ownership.same_place(&place, &haystack))
             {
-                return Ok(quote!(#haystack.contains(&#needle)?));
+                return Ok(quote!(#haystack.contains(&#needle #python)?));
             }
         }
         let (haystack, _) = self.expr(right)?;
-        Ok(quote!(({ let needle = #needle; #haystack.contains(&needle)? })))
+        Ok(quote!(({ let needle = #needle; #haystack.contains(&needle #python)? })))
     }
 }

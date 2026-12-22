@@ -6,8 +6,8 @@ use std::{collections::HashSet, mem, ptr};
 
 use ruff_db::{parsed::ParsedModuleRef, source};
 use ruff_python_ast::{
-    Alias, CmpOp, Comprehension, Decorator, ExceptHandler, Expr, ExprList, ExprTuple, Keyword,
-    Stmt, StmtFunctionDef, StmtImportFrom, UnaryOp,
+    Alias, CmpOp, Comprehension, Decorator, ExceptHandler, Expr, ExprCall, ExprList, ExprTuple,
+    Keyword, Stmt, StmtFunctionDef, StmtImportFrom, UnaryOp,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextLen, TextRange};
@@ -430,6 +430,61 @@ impl<'a> Validator<'a, '_> {
                 }
             }
             _ => {}
+        }
+    }
+
+    // A set element must hash, and the runtime hashes only some types.
+    fn check_hashable(&mut self, expr: &Expr) {
+        if !self.typed {
+            return;
+        }
+        let kind = |validator: &Self, expr: &Expr| {
+            expr.inferred_type(validator.model).and_then(|ty| {
+                rust_type::to_rust_type(validator.model.db(), &validator.environment, ty).ok()
+            })
+        };
+        let is_set =
+            |validator: &Self, expr: &Expr| kind(validator, expr).is_some_and(RustType::is_set);
+        let method = |call: &ExprCall, names: &[&str]| match call.func.as_ref() {
+            Expr::Attribute(attr) => {
+                names.contains(&attr.attr.as_str()) && is_set(self, &attr.value)
+            }
+            _ => false,
+        };
+        let checks: Vec<(&Expr, Role)> = match expr {
+            Expr::Set(set) => set.elts.iter().map(|elt| (elt, Role::Element)).collect(),
+            Expr::Compare(compare) => compare
+                .ops
+                .iter()
+                .zip(compare.operands.windows(2))
+                .filter(|(op, pair)| {
+                    matches!(op, CmpOp::In | CmpOp::NotIn) && is_set(self, &pair[1])
+                })
+                .map(|(_, pair)| (&pair[0], Role::Needle))
+                .collect(),
+            Expr::Call(call) if method(call, &["add"]) => args(call, Role::Element),
+            Expr::Call(call) if method(call, &["discard", "remove"]) => args(call, Role::Needle),
+            _ => Vec::new(),
+        };
+        let db = self.model.db();
+        for (value, role) in checks {
+            let Some(ty) = value.inferred_type(self.model) else {
+                continue;
+            };
+            if self.type_error(value).is_some() {
+                continue;
+            }
+            let display = ty.display(db, &self.environment);
+            let hashable = rust_type::hashable(db, &self.environment, ty);
+            match role {
+                // `CPython` looks up a set as the equal frozenset.
+                Role::Needle if kind(self, value) == Some(RustType::Set) => {}
+                Role::Element | Role::Needle if !hashable => {
+                    let reason = format!("has type {display}, which is not provably hashable");
+                    self.add(value, "unhashable-type", &reason);
+                }
+                Role::Element | Role::Needle => {}
+            }
         }
     }
 
@@ -879,6 +934,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
         if !reported {
             self.check_type(expr);
             self.check_operands(expr);
+            self.check_hashable(expr);
         }
         match expr {
             // One report covers a chain of attributes such as `os.path.sep`.
@@ -947,4 +1003,17 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             _ => visitor::walk_expr(self, expr),
         }
     }
+}
+
+// What a set does with a value.
+#[derive(Clone, Copy)]
+enum Role {
+    // Stores it.
+    Element,
+    // Looks it up.
+    Needle,
+}
+
+fn args(call: &ExprCall, role: Role) -> Vec<(&Expr, Role)> {
+    call.arguments.args.iter().map(|arg| (arg, role)).collect()
 }

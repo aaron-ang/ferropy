@@ -18,13 +18,14 @@ use ferropy::{
     diagnostics::OutputFormat,
 };
 
-const NATIVE: [&str; 6] = [
+const NATIVE: [&str; 7] = [
     "numeric",
     "calls",
     "strings",
     "containers",
     "lists",
     "arguments",
+    "sets",
 ];
 
 fn main() {

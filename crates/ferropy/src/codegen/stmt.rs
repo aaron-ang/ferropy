@@ -180,7 +180,7 @@ impl Emitter<'_, '_> {
                     let left = self.expr(&assign.target)?;
                     let right = self.expr(&assign.value)?;
                     let (value, ty) =
-                        self.binary([&assign.target, &assign.value], left, assign.op, right)?;
+                        self.augmented([&assign.target, &assign.value], left, assign.op, right)?;
                     self.assign(name, value, ty)?;
                 }
                 Expr::Subscript(sub) => self.augment_item(assign, sub)?,
@@ -469,7 +469,7 @@ impl Emitter<'_, '_> {
         let left =
             Consumption::Typed.project(sub, quote!(target.get(#read)?), inferred, available)?;
         let right = self.expr(&assign.value)?;
-        let value = self.binary([&assign.target, &assign.value], left, assign.op, right)?;
+        let value = self.augmented([&assign.target, &assign.value], left, assign.op, right)?;
         let value = expr::boxed(value);
         self.push(quote!({
             let target = #container;

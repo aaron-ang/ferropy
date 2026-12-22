@@ -1,0 +1,238 @@
+---
+source: crates/ferropy/tests/codegen/sets.rs
+expression: translation
+---
+```python
+print({2305843009213693951, 1, 33, 2305843009213693952, 1.5, 5, (1, 2), 9, 17, -2, -1})
+print({0.5, 1.0, 0.0, -0.0, 1e300, 1e-300, 1.25})
+print({1j, 3j, -1j, 1.0, 1, 0j, -0j})
+print({(1, (2, 3)), (1, 2, 3), (), ('a',), frozenset({1, 2})})
+print({True, 1, 1.0}, {False, 0, 0.0, -0.0}, {(1, 2.0), (True, 2)})
+print(len({1, 1.0, True, 1 + 0j}), frozenset({1, 2}) in {frozenset({2.0, 1.0})})
+```
+
+```output unordered
+{(1, 2), -1, -2, 1, 1.5, 17, 2305843009213693951, 2305843009213693952, 33, 5, 9}
+{0.0, 0.5, 1.0, 1.25, 1e+300, 1e-300}
+{(-0-1j), 0j, 1.0, 1j, 3j}
+{('a',), (), (1, (2, 3)), (1, 2, 3), frozenset({1, 2})}
+{True} {False} {(1, 2.0)}
+1 True
+```
+
+```rust
+use ferropy_runtime::{
+    self as rt, Complex64, Op, PyFrozenSet, PyInt, PyNumber, PySet, PyTuple, Source,
+    Value,
+};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn run() -> rt::Result<()> {
+    rt::println!(
+        "{}",
+        PySet::from_values(
+                vec![
+                    Value::from(PyInt::from(2305843009213693951i64)),
+                    Value::from(PyInt::from(1i64)),
+                    Value::from(PyInt::from(33i64)),
+                    Value::from(PyInt::from(2305843009213693952i64)),
+                    Value::from(1.5f64),
+                    Value::from(PyInt::from(5i64)),
+                    Value::from(
+                        PyTuple::new(
+                            vec![
+                                Value::from(PyInt::from(1i64)),
+                                Value::from(PyInt::from(2i64)),
+                            ],
+                        ),
+                    ),
+                    Value::from(PyInt::from(9i64)),
+                    Value::from(PyInt::from(17i64)),
+                    Value::from(PyInt::from(-2i64)),
+                    Value::from(PyInt::from(-1i64)),
+                ],
+                PYTHON,
+            )?
+            .to_str(PYTHON)?,
+    );
+    rt::println!(
+        "{}",
+        PySet::from_values(
+                vec![
+                    Value::from(0.5f64),
+                    Value::from(1.0f64),
+                    Value::from(0.0f64),
+                    Value::from(-0.0f64),
+                    Value::from(1e300f64),
+                    Value::from(1e-300f64),
+                    Value::from(1.25f64),
+                ],
+                PYTHON,
+            )?
+            .to_str(PYTHON)?,
+    );
+    rt::println!(
+        "{}",
+        PySet::from_values(
+                vec![
+                    Value::from(Complex64::new(0.0f64, 1.0f64)),
+                    Value::from(Complex64::new(0.0f64, 3.0f64)),
+                    Value::from(-Complex64::new(0.0f64, 1.0f64)),
+                    Value::from(1.0f64),
+                    Value::from(PyInt::from(1i64)),
+                    Value::from(Complex64::new(0.0f64, 0.0f64)),
+                    Value::from(-Complex64::new(0.0f64, 0.0f64)),
+                ],
+                PYTHON,
+            )?
+            .to_str(PYTHON)?,
+    );
+    rt::println!(
+        "{}",
+        PySet::from_values(
+                vec![
+                    Value::from(
+                        PyTuple::new(
+                            vec![
+                                Value::from(PyInt::from(1i64)),
+                                Value::from(
+                                    PyTuple::new(
+                                        vec![
+                                            Value::from(PyInt::from(2i64)),
+                                            Value::from(PyInt::from(3i64)),
+                                        ],
+                                    ),
+                                ),
+                            ],
+                        ),
+                    ),
+                    Value::from(
+                        PyTuple::new(
+                            vec![
+                                Value::from(PyInt::from(1i64)),
+                                Value::from(PyInt::from(2i64)),
+                                Value::from(PyInt::from(3i64)),
+                            ],
+                        ),
+                    ),
+                    Value::from(PyTuple::new(vec![])),
+                    Value::from(PyTuple::new(vec![Value::from(String::from("a"))])),
+                    Value::from(
+                        PyFrozenSet::from_source(
+                            Source::from(
+                                PySet::from_values(
+                                    vec![
+                                        Value::from(PyInt::from(1i64)),
+                                        Value::from(PyInt::from(2i64)),
+                                    ],
+                                    PYTHON,
+                                )?,
+                            ),
+                            PYTHON,
+                        )?,
+                    ),
+                ],
+                PYTHON,
+            )?
+            .to_str(PYTHON)?,
+    );
+    {
+        let p0 = PySet::from_values(
+            vec![Value::from(true), Value::from(PyInt::from(1i64)), Value::from(1.0f64)],
+            PYTHON,
+        )?;
+        let p1 = PySet::from_values(
+            vec![
+                Value::from(false),
+                Value::from(PyInt::from(0i64)),
+                Value::from(0.0f64),
+                Value::from(-0.0f64),
+            ],
+            PYTHON,
+        )?;
+        let p2 = PySet::from_values(
+            vec![
+                Value::from(
+                    PyTuple::new(
+                        vec![Value::from(PyInt::from(1i64)), Value::from(2.0f64)],
+                    ),
+                ),
+                Value::from(
+                    PyTuple::new(vec![Value::from(true), Value::from(PyInt::from(2i64))]),
+                ),
+            ],
+            PYTHON,
+        )?;
+        rt::println!(
+            "{} {} {}",
+            p0.to_str(PYTHON)?,
+            p1.to_str(PYTHON)?,
+            p2.to_str(PYTHON)?,
+        );
+    }
+    {
+        let p0 = PySet::from_values(
+                vec![
+                    Value::from(PyInt::from(1i64)),
+                    Value::from(1.0f64),
+                    Value::from(true),
+                    Value::from(
+                        rt::constant(
+                            PyNumber::from(PyInt::from(1i64))
+                                .binary(
+                                    Op::Add,
+                                    PyNumber::from(Complex64::new(0.0f64, 0.0f64)),
+                                    PYTHON,
+                                )?,
+                            332,
+                        ),
+                    ),
+                ],
+                PYTHON,
+            )?
+            .length();
+        let p1 = {
+            let needle = Value::from(
+                PyFrozenSet::from_source(
+                    Source::from(
+                        PySet::from_values(
+                            vec![
+                                Value::from(PyInt::from(1i64)),
+                                Value::from(PyInt::from(2i64)),
+                            ],
+                            PYTHON,
+                        )?,
+                    ),
+                    PYTHON,
+                )?,
+            );
+            PySet::from_values(
+                    vec![
+                        Value::from(
+                            PyFrozenSet::from_source(
+                                Source::from(
+                                    PySet::from_values(
+                                        vec![Value::from(2.0f64), Value::from(1.0f64)],
+                                        PYTHON,
+                                    )?,
+                                ),
+                                PYTHON,
+                            )?,
+                        ),
+                    ],
+                    PYTHON,
+                )?
+                .contains(&needle, PYTHON)?
+        };
+        rt::println!("{} {}", p0.to_str()?, PyNumber::from(p1));
+    }
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

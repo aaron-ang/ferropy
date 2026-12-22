@@ -1,0 +1,136 @@
+---
+source: crates/ferropy/tests/codegen/sets.rs
+expression: translation
+---
+```python
+print(hash(0), hash(-1), hash(-2), hash(2305843009213693951), hash(2305843009213693952))
+print(hash(-2305843009213693953), hash(1000000000000000000000000000000), hash(-1000000000000000000000000000000))
+print(hash(True), hash(False), hash(1.0), hash(0.5), hash(-1.5), hash(0.1), hash(1e300))
+print(hash(1e309), hash(-1e309), hash(5e-324), hash(-0.0))
+print(hash(1j), hash(1.5 - 2.5j), hash(-1 + 0j), hash(0.1 + 0.2j))
+```
+
+```output
+0 -2 -2 0 1
+-2 465258685558744706 -465258685558744706
+1 0 1 1152921504606846976 -1152921504606846977 230584300921369408 1224995262755759164
+314159 -314159 16777216 0
+1000003 -2305843009215693957 -2 1614090106475185856
+```
+
+```rust
+use ferropy_runtime::{self as rt, Complex64, Op, PyInt, PyNumber, Value};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn run() -> rt::Result<()> {
+    {
+        let p0 = Value::from(PyInt::from(0i64)).hash()?;
+        let p1 = Value::from(PyInt::from(-1i64)).hash()?;
+        let p2 = Value::from(PyInt::from(-2i64)).hash()?;
+        let p3 = Value::from(PyInt::from(2305843009213693951i64)).hash()?;
+        let p4 = Value::from(PyInt::from(2305843009213693952i64)).hash()?;
+        rt::println!(
+            "{} {} {} {} {}",
+            p0.to_str()?,
+            p1.to_str()?,
+            p2.to_str()?,
+            p3.to_str()?,
+            p4.to_str()?,
+        );
+    }
+    {
+        let p0 = Value::from(PyInt::from(-2305843009213693953i64)).hash()?;
+        let p1 = Value::from("1000000000000000000000000000000".parse::<PyInt>()?)
+            .hash()?;
+        let p2 = Value::from(-"1000000000000000000000000000000".parse::<PyInt>()?)
+            .hash()?;
+        rt::println!("{} {} {}", p0.to_str()?, p1.to_str()?, p2.to_str()?);
+    }
+    {
+        let p0 = Value::from(true).hash()?;
+        let p1 = Value::from(false).hash()?;
+        let p2 = Value::from(1.0f64).hash()?;
+        let p3 = Value::from(0.5f64).hash()?;
+        let p4 = Value::from(-1.5f64).hash()?;
+        let p5 = Value::from(0.1f64).hash()?;
+        let p6 = Value::from(1e300f64).hash()?;
+        rt::println!(
+            "{} {} {} {} {} {} {}",
+            p0.to_str()?,
+            p1.to_str()?,
+            p2.to_str()?,
+            p3.to_str()?,
+            p4.to_str()?,
+            p5.to_str()?,
+            p6.to_str()?,
+        );
+    }
+    {
+        let p0 = Value::from(f64::INFINITY).hash()?;
+        let p1 = Value::from(-f64::INFINITY).hash()?;
+        let p2 = Value::from(5e-324f64).hash()?;
+        let p3 = Value::from(-0.0f64).hash()?;
+        rt::println!(
+            "{} {} {} {}",
+            p0.to_str()?,
+            p1.to_str()?,
+            p2.to_str()?,
+            p3.to_str()?,
+        );
+    }
+    {
+        let p0 = Value::from(Complex64::new(0.0f64, 1.0f64)).hash()?;
+        let p1 = Value::from(
+                rt::constant(
+                    PyNumber::from(1.5f64)
+                        .binary(
+                            Op::Sub,
+                            PyNumber::from(Complex64::new(0.0f64, 2.5f64)),
+                            PYTHON,
+                        )?,
+                    371,
+                ),
+            )
+            .hash()?;
+        let p2 = Value::from(
+                rt::constant(
+                    PyNumber::from(PyInt::from(-1i64))
+                        .binary(
+                            Op::Add,
+                            PyNumber::from(Complex64::new(0.0f64, 0.0f64)),
+                            PYTHON,
+                        )?,
+                    389,
+                ),
+            )
+            .hash()?;
+        let p3 = Value::from(
+                rt::constant(
+                    PyNumber::from(0.1f64)
+                        .binary(
+                            Op::Add,
+                            PyNumber::from(Complex64::new(0.0f64, 0.2f64)),
+                            PYTHON,
+                        )?,
+                    404,
+                ),
+            )
+            .hash()?;
+        rt::println!(
+            "{} {} {} {}",
+            p0.to_str()?,
+            p1.to_str()?,
+            p2.to_str()?,
+            p3.to_str()?,
+        );
+    }
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

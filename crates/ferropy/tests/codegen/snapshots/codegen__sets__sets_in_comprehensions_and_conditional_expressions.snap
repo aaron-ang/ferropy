@@ -1,0 +1,225 @@
+---
+source: crates/ferropy/tests/codegen/sets.rs
+expression: translation
+---
+```python
+x = 1
+print(set([y for y in {9, 1, 25, 17, 33}]))
+print(set([a + b for a in {1, 9, 17} for b in {17, 9, 1}]))
+print({v: v * 2 for v in {5}})
+total = 0
+for z in (w for w in {9, 1, 25, 17, 34}):
+    total += z
+print(total)
+print({1, 9, 17} if {17, 9, 1} else 0)
+print({3, 11, 19} if x else {19, 11, 3}, {11, 3, 19})
+total = 0
+for q in ({2, 10, 18} if x else {18, 10, 2}):
+    total += q
+print(total)
+```
+
+```output unordered
+{1, 17, 25, 33, 9}
+{10, 18, 2, 26, 34}
+{5: 10}
+86
+{1, 17, 9}
+{11, 19, 3} {11, 19, 3}
+30
+```
+
+```rust
+use ferropy_runtime::{
+    self as rt, Op, PyDict, PyInt, PyList, PyNumber, PySet, Source, Truth, Value,
+};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn run() -> rt::Result<()> {
+    let v0: PyInt;
+    let mut v1: PyNumber;
+    let mut v2: PyNumber;
+    let mut v3: PyNumber;
+    v0 = PyInt::from(1i64);
+    rt::println!(
+        "{}",
+        PySet::from_source(
+                Source::values({
+                    let mut r0 = Vec::new();
+                    for item in PySet::from_values(
+                        vec![
+                            Value::from(PyInt::from(9i64)),
+                            Value::from(PyInt::from(1i64)),
+                            Value::from(PyInt::from(25i64)),
+                            Value::from(PyInt::from(17i64)),
+                            Value::from(PyInt::from(33i64)),
+                        ],
+                        PYTHON,
+                    )? {
+                        let item = item?;
+                        let c0_0: PyNumber = item.number()?;
+                        r0.push(Value::from(c0_0.clone()));
+                    }
+                    PyList::new(r0)
+                }),
+                PYTHON,
+            )?
+            .to_str(PYTHON)?,
+    );
+    rt::println!(
+        "{}",
+        PySet::from_source(
+                Source::values({
+                    let mut r0 = Vec::new();
+                    for item in PySet::from_values(
+                        vec![
+                            Value::from(PyInt::from(1i64)),
+                            Value::from(PyInt::from(9i64)),
+                            Value::from(PyInt::from(17i64)),
+                        ],
+                        PYTHON,
+                    )? {
+                        let item = item?;
+                        let c0_0: PyNumber = item.number()?;
+                        for item in PySet::from_values(
+                            vec![
+                                Value::from(PyInt::from(17i64)),
+                                Value::from(PyInt::from(9i64)),
+                                Value::from(PyInt::from(1i64)),
+                            ],
+                            PYTHON,
+                        )? {
+                            let item = item?;
+                            let c0_1: PyNumber = item.number()?;
+                            r0.push(
+                                Value::from(
+                                    c0_0.clone().binary(Op::Add, c0_1.clone(), PYTHON)?,
+                                ),
+                            );
+                        }
+                    }
+                    PyList::new(r0)
+                }),
+                PYTHON,
+            )?
+            .to_str(PYTHON)?,
+    );
+    rt::println!(
+        "{}",
+        {
+            let r0 = PyDict::new();
+            for item in PySet::from_values(
+                vec![Value::from(PyInt::from(5i64))],
+                PYTHON,
+            )? {
+                let item = item?;
+                let c0_0: PyNumber = item.number()?;
+                r0.set(
+                    Value::from(c0_0.clone()),
+                    Value::from(
+                        c0_0
+                            .clone()
+                            .binary(Op::Mul, PyNumber::from(PyInt::from(2i64)), PYTHON)?,
+                    ),
+                )?;
+            }
+            r0
+        }
+            .to_str(PYTHON)?,
+    );
+    v1 = PyNumber::from(PyInt::from(0i64));
+    for item in PySet::from_values(
+        vec![
+            Value::from(PyInt::from(9i64)),
+            Value::from(PyInt::from(1i64)),
+            Value::from(PyInt::from(25i64)),
+            Value::from(PyInt::from(17i64)),
+            Value::from(PyInt::from(34i64)),
+        ],
+        PYTHON,
+    )? {
+        let item = item?;
+        let c0_0: PyNumber = item.number()?;
+        let item = c0_0.clone();
+        v2 = item;
+        v1 = v1.clone().binary(Op::Add, v2.clone(), PYTHON)?;
+    }
+    rt::println!("{}", v1.to_str()?);
+    rt::println!(
+        "{}",
+        (if Truth::truth(
+            &PySet::from_values(
+                vec![
+                    Value::from(PyInt::from(17i64)),
+                    Value::from(PyInt::from(9i64)),
+                    Value::from(PyInt::from(1i64)),
+                ],
+                PYTHON,
+            )?,
+        ) {
+            Value::from(
+                PySet::from_values(
+                    vec![
+                        Value::from(PyInt::from(1i64)),
+                        Value::from(PyInt::from(9i64)),
+                        Value::from(PyInt::from(17i64)),
+                    ],
+                    PYTHON,
+                )?,
+            )
+        } else {
+            Value::from(PyInt::from(0i64))
+        })
+            .to_str(PYTHON)?,
+    );
+    {
+        let p0 = if Truth::truth(&v0) {
+            PySet::from_values(
+                vec![
+                    Value::from(PyInt::from(3i64)),
+                    Value::from(PyInt::from(11i64)),
+                    Value::from(PyInt::from(19i64)),
+                ],
+                PYTHON,
+            )?
+        } else {
+            unreachable!()
+        };
+        let p1 = PySet::from_values(
+            vec![
+                Value::from(PyInt::from(11i64)),
+                Value::from(PyInt::from(3i64)),
+                Value::from(PyInt::from(19i64)),
+            ],
+            PYTHON,
+        )?;
+        rt::println!("{} {}", p0.to_str(PYTHON)?, p1.to_str(PYTHON)?);
+    }
+    v1 = PyNumber::from(PyInt::from(0i64));
+    for item in (if Truth::truth(&v0) {
+        PySet::from_values(
+            vec![
+                Value::from(PyInt::from(2i64)),
+                Value::from(PyInt::from(10i64)),
+                Value::from(PyInt::from(18i64)),
+            ],
+            PYTHON,
+        )?
+    } else {
+        unreachable!()
+    }) {
+        let item = item?;
+        v3 = item.number()?;
+        v1 = v1.clone().binary(Op::Add, v3.clone(), PYTHON)?;
+    }
+    rt::println!("{}", v1.to_str()?);
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

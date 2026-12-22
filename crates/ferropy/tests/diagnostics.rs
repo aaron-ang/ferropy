@@ -92,7 +92,7 @@ fn mixed_reports_each_error_once() {
     assert_eq!(full, concise(files), "reports differ between runs");
     insta::assert_snapshot!(support::errors(&full), @r#"
     input.py:1:8: error[unsupported-syntax] importing `json` from outside the source root is not supported yet
-    input.py:4:25: error[unsupported-type] `set[float]` has type set[float]
+    input.py:4:25: error[unsupported-type] `range` has type range
     input.py:11:5: error[missing-annotation] unannotated return for `untyped`
     input.py:11:13: error[missing-annotation] unannotated parameter `x`
     input.py:15:10: error[dynamic-type] `json.loads("{}")` has type Any
@@ -105,7 +105,7 @@ fn unsupported_constructs_in_source_order() {
         ys = [v * 2 for v in [1, 2]]
         g = lambda v: v
         print(f"{1:>3}", end="")
-        s = {1, 2}
+        s = b"ab"
         class P:
             pass
         n = 2 ** 3
@@ -114,7 +114,7 @@ fn unsupported_constructs_in_source_order() {
     insta::assert_snapshot!(errors, @"
     input.py:2:5: error[unsupported-syntax] lambda is not supported yet
     input.py:3:18: error[unsupported-syntax] keyword argument is not supported yet
-    input.py:4:5: error[unsupported-syntax] set display is not supported yet
+    input.py:4:5: error[unsupported-syntax] bytes literal is not supported
     input.py:5:7: error[unsupported-syntax] class definition is not supported yet
     input.py:7:5: error[unsupported-syntax] `**` operator is not supported
     input.py:8:7: error[unsupported-syntax] slicing is not supported yet
@@ -189,15 +189,15 @@ fn combines_ty_and_mapping_errors() {
         print(missing)
         def f(x):
             return x
-        values: frozenset[int] = frozenset()
+        values: range = range(0)
     "});
     // ty's unresolved name is not also reported as dynamic.
     insta::assert_snapshot!(errors, @"
     input.py:1:7: error[unresolved-reference] Name `missing` used when not defined
     input.py:2:5: error[missing-annotation] unannotated return for `f`
     input.py:2:7: error[missing-annotation] unannotated parameter `x`
-    input.py:4:9: error[unsupported-type] `frozenset[int]` has type frozenset[int]
-    input.py:4:26: error[unsupported-type] `frozenset()` has type frozenset[int]
+    input.py:4:9: error[unsupported-type] `range` has type range
+    input.py:4:17: error[unsupported-type] `range(0)` has type range
     ");
 }
 
@@ -206,11 +206,11 @@ fn unicode_columns_and_multiline_expressions() {
     let errors = report("é = 1; print(missing)\n");
     insta::assert_snapshot!(errors, @"input.py:1:14: error[unresolved-reference] Name `missing` used when not defined");
     let errors = report(indoc! {"
-        x = frozenset(
-         [1, 2]
+        x = range(
+         2
         )
     "});
-    insta::assert_snapshot!(errors, @r"input.py:1:5: error[unsupported-type] `frozenset(\n [1, 2]\n)` has type frozenset[int]");
+    insta::assert_snapshot!(errors, @r"input.py:1:5: error[unsupported-type] `range(\n 2\n)` has type range");
 }
 
 #[test]
@@ -302,10 +302,7 @@ fn comprehension_reported_as_construct() {
         def f(n: int) -> set[int]:
             return {i for i in range(n) if n}
     "});
-    insta::assert_snapshot!(errors, @"
-    input.py:1:18: error[unsupported-type] `set[int]` has type set[int]
-    input.py:2:12: error[unsupported-syntax] set comprehension is not supported yet
-    ");
+    insta::assert_snapshot!(errors, @"input.py:2:12: error[unsupported-syntax] set comprehension is not supported yet");
 }
 
 #[test]
@@ -542,13 +539,13 @@ fn emitter_rejections_report_with_type_errors() {
             return xs < xs
 
 
-        values = frozenset([1])
+        values = range(1)
         print("a" * len([1]))
     "#});
     insta::assert_snapshot!(errors, @r#"
     input.py:2:12: error[invalid-explicit-return] Return type does not match returned value: expected `int`, found `Literal["a"]`
     input.py:6:12: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
-    input.py:9:10: error[unsupported-type] `frozenset([1])` has type frozenset[int]
+    input.py:9:10: error[unsupported-type] `range(1)` has type range
     input.py:10:7: error[unsupported-operation] `*` between `Literal["a"]` and `int` is not supported
     "#);
 }
@@ -556,12 +553,12 @@ fn emitter_rejections_report_with_type_errors() {
 #[test]
 fn rejected_statements_report_once() {
     let errors = report(indoc! {"
-        pair = frozenset([1, 2])
+        pair = range(2)
         a, b = pair
         print(a, b, [1] < [2])
     "});
     insta::assert_snapshot!(errors, @"
-    input.py:1:8: error[unsupported-type] `frozenset([1, 2])` has type frozenset[int]
+    input.py:1:8: error[unsupported-type] `range(2)` has type range
     input.py:3:13: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
     ");
 }
@@ -581,14 +578,14 @@ fn emitter_rejections_report_across_modules() {
         (
             "util.py",
             indoc! {"
-                ITEMS = frozenset([1])
+                ITEMS = range(1)
                 print('a' * len([1]))
             "},
         ),
     ]);
     insta::assert_snapshot!(errors, @r#"
     input.py:4:7: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
-    util.py:1:9: error[unsupported-type] `frozenset([1])` has type frozenset[int]
+    util.py:1:9: error[unsupported-type] `range(1)` has type range
     util.py:2:7: error[unsupported-operation] `*` between `Literal["a"]` and `int` is not supported
     "#);
 }
@@ -647,11 +644,11 @@ fn rejected_signatures_keep_rejections_in_their_bodies() {
 fn compound_headers_report_with_their_bodies() {
     let errors = report(indoc! {"
         if [1] < [2]:
-            items = frozenset([1])
+            items = range(1)
     "});
     insta::assert_snapshot!(errors, @"
     input.py:1:4: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
-    input.py:2:13: error[unsupported-type] `frozenset([1])` has type frozenset[int]
+    input.py:2:13: error[unsupported-type] `range(1)` has type range
     ");
 }
 
@@ -714,7 +711,7 @@ fn fallback_spreads_across_modules() {
             "util.py",
             indoc! {"
                 def helper() -> int:
-                    items = {1}
+                    items = range(1)
                     return 1
 
 
@@ -820,7 +817,7 @@ fn fallback_keeps_errors_on_native_calls() {
 
 
             def user() -> None:
-                s = frozenset(items())
+                s = range(len(items()))
 
 
             user()
@@ -838,7 +835,7 @@ fn fallback_spreads_to_readers_of_fallen_top_levels() {
         "input.py",
         indoc! {"
             def rejected() -> int:
-                items = {1}
+                items = range(1)
                 return 1
 
 
@@ -1141,7 +1138,7 @@ fn fallback_spells_names_as_written_on_one_line() {
             "util.py",
             indoc! {"
                 def h() -> int:
-                    items = frozenset([1])
+                    items = range(1)
                     return 1
             "},
         ),

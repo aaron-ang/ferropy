@@ -18,6 +18,7 @@ program!(strings);
 program!(containers);
 program!(lists);
 program!(arguments);
+program!(sets);
 
 // The allocator that strict binaries install.
 #[global_allocator]
@@ -76,4 +77,11 @@ fn lists(bencher: divan::Bencher) {
 #[divan::bench]
 fn arguments() -> PyNumber {
     arguments::pass_containers(divan::black_box(int(1000))).unwrap()
+}
+
+/// `distinct` in `sets.py`: adding int elements, membership tests and
+/// iterating a set.
+#[divan::bench]
+fn sets() -> PyNumber {
+    sets::distinct(divan::black_box(int(10_000))).unwrap()
 }

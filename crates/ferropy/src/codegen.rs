@@ -15,6 +15,7 @@ mod loops;
 mod module;
 mod projection;
 mod scope;
+mod sets;
 mod state;
 mod stmt;
 

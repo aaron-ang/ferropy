@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PROGRAMS: [&str; 9] = [
+const PROGRAMS: [&str; 10] = [
     "numeric",
     "calls",
     "strings",
@@ -32,6 +32,7 @@ const PROGRAMS: [&str; 9] = [
     "globals",
     "constants",
     "locals",
+    "sets",
 ];
 
 fn main() {

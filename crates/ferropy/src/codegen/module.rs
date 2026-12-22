@@ -161,10 +161,13 @@ pub(super) fn runtime_imports(used: &HashSet<String>) -> TokenStream {
         "Complex64",
         "Op",
         "PyDict",
+        "PyFrozenSet",
         "PyInt",
         "PyList",
         "PyNumber",
+        "PySet",
         "PyTuple",
+        "Source",
         "Truth",
         "Value",
     ]

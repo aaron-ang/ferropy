@@ -14,8 +14,8 @@ use crate::rust_type::RustType::{self, Dict, Int, List, Tuple};
 // How a loop binds its target from each `item`.
 enum Binding<'a> {
     Range(&'a ExprName),
-    // A dict view yields a result per item.
-    View,
+    // A dict view or a set yields a result per item.
+    Fallible,
     // A number copied out of a list.
     Number,
     Boxed,
@@ -84,13 +84,20 @@ impl Emitter<'_, '_> {
             let view = format_ident!("{view}");
             return Ok(Head {
                 iterable: quote!(#dict.view(rt::View::#view)),
-                binding: Binding::View,
+                binding: Binding::Fallible,
                 target,
             });
         }
         let (iterable, ty) = self.expr(iter)?;
         match ty {
             List | Tuple => {}
+            RustType::Set | RustType::FrozenSet => {
+                return Ok(Head {
+                    iterable,
+                    binding: Binding::Fallible,
+                    target,
+                });
+            }
             RustType::String => {
                 return Err(Unsupported::error(
                     iter,
@@ -127,7 +134,7 @@ impl Emitter<'_, '_> {
     pub(super) fn bind_head(&mut self, head: &Head) -> Result<()> {
         match head.binding {
             Binding::Range(name) => self.assign(name, quote!(item), Int),
-            Binding::View => {
+            Binding::Fallible => {
                 self.push(quote!(let item = item?;));
                 self.bind_item(head.target)
             }
