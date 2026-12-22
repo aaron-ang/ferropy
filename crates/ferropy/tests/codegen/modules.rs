@@ -537,3 +537,41 @@ fn imported_bool_arguments() {
         ),
     ]);
 }
+
+#[test]
+fn final_module_binding_overrides_a_conditional_import() {
+    assert_translation!([
+        (
+            "input.py",
+            indoc! {"
+                from facade import value as result
+                print(result())
+            "}
+        ),
+        (
+            "facade.py",
+            indoc! {"
+                def flag() -> bool:
+                    return True
+
+                if flag():
+                    from other import value
+                from helper import value
+            "}
+        ),
+        (
+            "helper.py",
+            indoc! {"
+                def value() -> int:
+                    return 1
+            "}
+        ),
+        (
+            "other.py",
+            indoc! {"
+                def value() -> int:
+                    return 2
+            "}
+        ),
+    ]);
+}
