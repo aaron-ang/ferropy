@@ -359,44 +359,24 @@ impl Emitter<'_, '_> {
             };
             printables.push(expr::displayed((value, ty)));
         }
+        let unused = !starred && args.len() < 2;
         for (name, value) in keywords {
-            let (piece, default, id) = match name {
-                Some("sep") => (&mut separator, " ", format_ident!("sep")),
-                Some("end") => (&mut end, "\n", format_ident!("end")),
+            match name {
+                Some("sep") => {
+                    if let Some(piece) = self.print_piece("sep", value, unused, &mut temporaries)? {
+                        separator = piece;
+                    }
+                }
+                Some("end") => {
+                    if let Some(piece) = self.print_piece("end", value, false, &mut temporaries)? {
+                        end = piece;
+                    }
+                }
                 _ => bail!(
                     "{}: unsupported print keyword",
                     self.location(value.start())
                 ),
-            };
-            *piece = match value {
-                Expr::StringLiteral(literal) => Piece::Text(literal.value.to_str().to_owned()),
-                Expr::NoneLiteral(_) => Piece::Text(default.to_owned()),
-                // A separator between fewer than two arguments is unused.
-                _ if name == Some("sep") && !starred && args.len() < 2 => {
-                    let (code, _) = self.expr(value)?;
-                    let code = ungroup(code);
-                    temporaries.push(quote!(let _ = #code;));
-                    continue;
-                }
-                _ => {
-                    let code = match self.expr(value)? {
-                        (code, RustType::String) => code,
-                        (code, RustType::Optional(inner)) if *inner == RustType::String => {
-                            quote!(#code.unwrap_or_else(|| String::from(#default)))
-                        }
-                        (code, RustType::None) => {
-                            expr::discard(&code, quote!(String::from(#default)))
-                        }
-                        _ => bail!(
-                            "{}: print keywords take a string or None",
-                            self.location(value.start())
-                        ),
-                    };
-                    let code = ungroup(code);
-                    temporaries.push(quote!(let #id = #code;));
-                    Piece::Value(quote!(#id))
-                }
-            };
+            }
         }
         if let Some(spread) = spread {
             printables.push(separator.join(&spread));
@@ -445,6 +425,45 @@ impl Emitter<'_, '_> {
             format!("{action} a slice of `{}`", self.python_type(&sub.value)),
             false,
         ))
+    }
+
+    // Translate a `sep` or `end` value, or return `None` when only its
+    // effects matter: a separator between fewer than two arguments is unused.
+    fn print_piece(
+        &mut self,
+        name: &str,
+        value: &Expr,
+        unused: bool,
+        temporaries: &mut Vec<TokenStream>,
+    ) -> Result<Option<Piece>> {
+        let default = if name == "sep" { " " } else { "\n" };
+        Ok(Some(match value {
+            Expr::StringLiteral(literal) => Piece::Text(literal.value.to_str().to_owned()),
+            Expr::NoneLiteral(_) => Piece::Text(default.to_owned()),
+            _ if unused => {
+                let (code, _) = self.expr(value)?;
+                let code = ungroup(code);
+                temporaries.push(quote!(let _ = #code;));
+                return Ok(None);
+            }
+            _ => {
+                let code = match self.expr(value)? {
+                    (code, RustType::String) => code,
+                    (code, RustType::Optional(inner)) if *inner == RustType::String => {
+                        quote!(#code.unwrap_or_else(|| String::from(#default)))
+                    }
+                    (code, RustType::None) => expr::discard(&code, quote!(String::from(#default))),
+                    _ => bail!(
+                        "{}: print keywords take a string or None",
+                        self.location(value.start())
+                    ),
+                };
+                let code = ungroup(code);
+                let id = format_ident!("{name}");
+                temporaries.push(quote!(let #id = #code;));
+                Piece::Value(quote!(#id))
+            }
+        }))
     }
 
     // Report whether evaluating `expr` neither raises nor changes its value
