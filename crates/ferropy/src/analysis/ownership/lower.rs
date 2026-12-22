@@ -390,6 +390,7 @@ impl Lower<'_> {
     }
 
     fn binary(&mut self, binary: &ExprBinary) -> Option<()> {
+        let start = self.body.events.len();
         self.expr(&binary.left)?;
         if matches!(binary.op, BinOp::And(_) | BinOp::Or(_)) {
             let skipped = self.cursor.clone();
@@ -398,6 +399,17 @@ impl Lower<'_> {
             self.nop();
         } else {
             self.expr(&binary.right)?;
+            if matches!(
+                binary.op,
+                BinOp::Eq(_)
+                    | BinOp::Ne(_)
+                    | BinOp::Lt(_)
+                    | BinOp::Le(_)
+                    | BinOp::Gt(_)
+                    | BinOp::Ge(_)
+            ) {
+                self.deferred(start);
+            }
         }
         Some(())
     }

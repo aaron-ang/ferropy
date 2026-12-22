@@ -69,3 +69,17 @@ fn call_conventions_across_modules() {
 fn borrowed_truth_tests() {
     assert_translation!(include_str!("../fixtures/ownership_truth.py"));
 }
+
+#[test]
+fn comparison_retains_operand_borrow() {
+    assert_translation!(indoc! {"
+        def take(x: str) -> str:
+            return x
+
+        def equal(a: str) -> bool:
+            result = a == take(a)
+            return result
+
+        print(equal('x'))
+    "});
+}
