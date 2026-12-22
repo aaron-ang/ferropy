@@ -54,11 +54,23 @@ impl Emitter<'_, '_> {
         receiver: &Expr,
         container: RustType,
     ) -> Result<RustType> {
-        let (class, position) = match container {
-            RustType::List => (KnownClass::List, 0),
-            RustType::Dict => (KnownClass::Dict, 1),
+        match container {
+            RustType::List => self.type_argument(receiver, KnownClass::List, 0),
+            RustType::Dict => self.type_argument(receiver, KnownClass::Dict, 1),
             _ => unreachable!("only mutable builtin containers have item projections"),
-        };
+        }
+    }
+
+    pub(super) fn dict_key_type(&self, receiver: &Expr) -> Result<RustType> {
+        self.type_argument(receiver, KnownClass::Dict, 0)
+    }
+
+    fn type_argument(
+        &self,
+        receiver: &Expr,
+        class: KnownClass,
+        position: usize,
+    ) -> Result<RustType> {
         let db = self.model.db();
         let env = self.model.program_environment();
         let ty = receiver

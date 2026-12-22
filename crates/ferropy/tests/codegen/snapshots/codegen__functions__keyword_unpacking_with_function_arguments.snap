@@ -1,0 +1,113 @@
+---
+source: crates/ferropy/tests/codegen/functions.rs
+expression: translation
+---
+```python
+from collections.abc import Callable
+
+
+def apply(x: int, f: Callable[[int], int]) -> int:
+    return f(x)
+
+
+def double(v: int) -> int:
+    return v * 2
+
+
+numbers: dict[str, int] = {'x': -3}
+print(apply(f=double, **numbers), apply(**numbers, f=lambda v: v + 1))
+```
+
+```output
+-6 -2
+```
+
+```rust
+use ferropy_runtime::{self as rt, Op, PyDict, PyInt, PyNumber, Value};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn f0(
+    v0: PyNumber,
+    v1: &(impl Fn(PyNumber) -> rt::Result<PyNumber> + ?Sized),
+) -> rt::Result<PyNumber> {
+    return Ok(v1(v0)?);
+}
+fn f1(v0: PyNumber) -> rt::Result<PyNumber> {
+    return Ok(v0.binary(Op::Mul, PyNumber::from(PyInt::from(2i64)), PYTHON)?);
+}
+fn run() -> rt::Result<()> {
+    let v0: PyDict;
+    v0 = PyDict::from_pairs(
+        vec![(Value::from(String::from("x")), Value::from(PyInt::from(-3i64)))],
+        PYTHON,
+    )?;
+    {
+        let p0 = {
+            let mut keywords = rt::arguments::Keywords::new("__main__.apply()");
+            let a1 = &(|arg0: PyNumber| -> rt::Result<PyNumber> { Ok(f1(arg0)?) });
+            keywords.named(&["f"])?;
+            keywords.unpack(&v0)?;
+            let mut bound = keywords
+                .bind(
+                    "apply",
+                    &[
+                        rt::arguments::Parameter::new(
+                            "x",
+                            rt::arguments::Kind::Positional,
+                            true,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "f",
+                            rt::arguments::Kind::Positional,
+                            true,
+                        ),
+                    ],
+                    &[false, true],
+                    PYTHON,
+                )?;
+            f0(bound.required(0).number()?, a1)?
+        };
+        let p1 = {
+            let mut keywords = rt::arguments::Keywords::new("__main__.apply()");
+            keywords.unpack(&v0)?;
+            let a1 = &(|arg0: PyNumber| -> rt::Result<PyNumber> {
+                let v1: PyNumber = arg0;
+                Ok(
+                    v1
+                        .clone()
+                        .binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?,
+                )
+            });
+            keywords.named(&["f"])?;
+            let mut bound = keywords
+                .bind(
+                    "apply",
+                    &[
+                        rt::arguments::Parameter::new(
+                            "x",
+                            rt::arguments::Kind::Positional,
+                            true,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "f",
+                            rt::arguments::Kind::Positional,
+                            true,
+                        ),
+                    ],
+                    &[false, true],
+                    PYTHON,
+                )?;
+            f0(bound.required(0).number()?, a1)?
+        };
+        rt::println!("{} {}", p0.to_str()?, p1.to_str()?);
+    }
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

@@ -56,14 +56,22 @@ pub(super) struct Signature {
     pub(super) captures: Vec<Capture>,
     pub(super) params: Vec<RustType>,
     pub(super) borrowed: Vec<bool>,
-    // The names keyword arguments bind, which positional-only parameters
+    // The name of each parameter and how a call passes it, which captures
     // lack.
-    pub(super) names: Vec<Option<String>>,
+    pub(super) names: Vec<Option<(String, Kind)>>,
     pub(super) defaults: Vec<Option<Fallback>>,
     pub(super) returns: RustType,
     // A library wrapper or another wide body can call this function with
     // an argument outside the narrow signature.
     pub(super) needs_wide: bool,
+}
+
+// How a call can pass a parameter.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    PositionalOnly,
+    Positional,
+    KeywordOnly,
 }
 
 // A value that a nested function reads from a function around it.
@@ -99,9 +107,10 @@ impl Signature {
 
     // The index of the parameter a keyword argument binds.
     pub(super) fn keyword(&self, arg: &str) -> Option<usize> {
-        self.names
-            .iter()
-            .position(|name| name.as_deref() == Some(arg))
+        self.names.iter().position(|name| {
+            name.as_ref()
+                .is_some_and(|(name, kind)| name == arg && *kind != Kind::PositionalOnly)
+        })
     }
 
     pub(super) fn path(&self, from: usize, wide: bool) -> TokenStream {
