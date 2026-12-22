@@ -539,6 +539,17 @@ fn validates_cache_permissions(python: &str) {
     fs::set_permissions(&cache, fs::Permissions::from_mode(0o700)).unwrap();
 
     let entry = unpacked(&cache).pop().unwrap().0;
+    fs::remove_dir_all(&entry).unwrap();
+    fs::create_dir(&entry).unwrap();
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = run(native(&binary).env("FERROPY_CACHE_DIR", &cache));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::metadata(&entry).unwrap().mode() & 0o777, 0o700);
+
     fs::set_permissions(&entry, fs::Permissions::from_mode(0o755)).unwrap();
     let output = run(native(&binary).env("FERROPY_CACHE_DIR", &cache));
     assert!(!output.status.success());

@@ -111,16 +111,13 @@ fn unpack(archive: &[u8], run: &Path, hash: &str) -> Result<(PathBuf, File), Box
             .write(true),
     )?;
     gate.lock()?;
-    // A private extraction root protects archive members without scanning every file.
-    if dir.try_exists()? {
-        policy.verifier().secure_dir(&dir)
-            .map_err(|error| format!("unsafe cache entry {}: {error}; remove this entry or set FERROPY_CACHE_DIR to a private directory", dir.display()))?;
-    }
     let marker = dir.join(COMPLETE);
     if !marker.is_file() {
         extract(archive, run, &dir, &policy)?;
     }
-    policy.verifier().secure_dir(&dir)?;
+    // A private extraction root protects archive members without scanning every file.
+    policy.verifier().secure_dir(&dir)
+        .map_err(|error| format!("unsafe cache entry {}: {error}; remove this entry or set FERROPY_CACHE_DIR to a private directory", dir.display()))?;
     let lease = checked.open(Path::new(hash).join(COMPLETE), File::options().read(true))?;
     lease.lock_shared()?;
     Ok((dir, lease))
