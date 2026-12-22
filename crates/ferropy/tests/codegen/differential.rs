@@ -112,14 +112,15 @@ pub fn compare_error(program: impl Into<Program>, class: &str) {
 
 // Compare stdout, the exit status and the final stderr line, which holds
 // any exception and its message, on every release.
-pub fn compare_messages(source: &str) {
+pub fn compare_messages(program: impl Into<Program>) {
+    let program = program.into();
     let dir = support::test_dir();
     for version in RELEASES {
-        let (_, python, native) = execute(&dir, source, version);
+        let (_, python, native) = execute(&dir, &program, version);
         assert_eq!(
             support::Outcome::of(&native),
             support::Outcome::of(&python),
-            "{source} on {version}"
+            "{program:?} on {version}"
         );
     }
 }

@@ -9,7 +9,7 @@ use anyhow::{Context, Result, anyhow};
 use ruff_db::files::{self, File};
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_ast::{
-    Alias, Expr, ExprName, ExprRef, PythonVersion, Stmt, helpers,
+    Alias, Expr, ExprName, ExprRef, PythonVersion, Stmt, StmtFunctionDef, helpers,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
@@ -115,6 +115,50 @@ pub(crate) fn reachable<'s>(model: &SemanticModel, body: &'s [Stmt]) -> Vec<&'s 
         .collect()
 }
 
+/// The functions that the reachable def statements in `body` define in its
+/// scope, in source order, including those in blocks such as an `if`.
+pub(crate) fn scope_functions<'s>(
+    model: &SemanticModel,
+    body: &'s [Stmt],
+) -> Vec<&'s StmtFunctionDef> {
+    struct Defs<'m, 'db, 's> {
+        model: &'m SemanticModel<'db>,
+        found: Vec<&'s StmtFunctionDef>,
+    }
+    impl<'s> Visitor<'s> for Defs<'_, '_, 's> {
+        fn visit_stmt(&mut self, stmt: &'s Stmt) {
+            if unreachable(self.model, stmt.range()) {
+                return;
+            }
+            match stmt {
+                Stmt::FunctionDef(def) => self.found.push(def),
+                Stmt::ClassDef(_) => {}
+                _ => visitor::walk_stmt(self, stmt),
+            }
+        }
+
+        fn visit_expr(&mut self, _: &'s Expr) {}
+    }
+    let mut defs = Defs {
+        model,
+        found: Vec::new(),
+    };
+    defs.visit_body(body);
+    defs.found
+}
+
+/// Report whether every binding that reaches `name` is a `def` statement.
+pub(crate) fn names_function(model: &SemanticModel, name: &ExprName) -> bool {
+    let db: &dyn ty_python_core::Db = model.db();
+    model.reaching_definitions(name).is_some_and(|reaching| {
+        let definitions = reaching.definitions();
+        !definitions.is_empty()
+            && definitions
+                .iter()
+                .all(|definition| definition.kind(db).is_function_def())
+    })
+}
+
 pub(crate) fn module_level(model: &SemanticModel, name: &ExprName) -> bool {
     let db: &dyn ty_python_core::Db = model.db();
     model.reaching_definitions(name).is_some_and(|reaching| {
@@ -126,7 +170,7 @@ pub(crate) fn module_level(model: &SemanticModel, name: &ExprName) -> bool {
     })
 }
 
-/// Collect the names that `stmt` assigns or imports in its scope.
+/// Collect the names that `stmt` assigns, defines or imports in its scope.
 pub(crate) fn stored_names(stmt: &Stmt) -> Vec<&str> {
     struct Stores<'e>(Vec<&'e str>);
     impl<'e> Visitor<'e> for Stores<'e> {
@@ -142,6 +186,15 @@ pub(crate) fn stored_names(stmt: &Stmt) -> Vec<&str> {
         fn visit_alias(&mut self, alias: &'e Alias) {
             let name = alias.asname.as_ref().unwrap_or(&alias.name);
             self.0.push(name.split('.').next().unwrap_or_default());
+        }
+
+        // A def binds its name, and its body binds its own scope.
+        fn visit_stmt(&mut self, stmt: &'e Stmt) {
+            if let Stmt::FunctionDef(def) = stmt {
+                self.0.push(def.name.as_str());
+            } else {
+                visitor::walk_stmt(self, stmt);
+            }
         }
     }
 

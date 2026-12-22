@@ -123,7 +123,7 @@ impl Module {
         python: Python,
     ) -> Result<T> {
         if !Self::running(key) {
-            return Global::import(global, module, name);
+            return Global::import(global, module, name, origin);
         }
         Global::load(global).ok_or_else(|| {
             let missing = format!("ImportError: cannot import name '{name}' from");
@@ -249,15 +249,21 @@ impl<T: Clone + 'static> Global<T> {
         })
     }
 
-    /// Read the name for `from module import name`.
+    /// Read the name for `from module import name`, where `origin` is the
+    /// path of the module's file.
     ///
     /// # Errors
     ///
     /// Raises `ImportError` if the module has not assigned the name.
-    pub fn import(key: &'static LocalKey<Self>, module: &str, name: &str) -> Result<T> {
+    pub fn import(
+        key: &'static LocalKey<Self>,
+        module: &str,
+        name: &str,
+        origin: &str,
+    ) -> Result<T> {
         Self::load(key).ok_or_else(|| {
             RuntimeError::owned(format!(
-                "ImportError: cannot import name '{name}' from '{module}'"
+                "ImportError: cannot import name '{name}' from '{module}' ({origin})"
             ))
         })
     }

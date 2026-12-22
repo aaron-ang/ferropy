@@ -206,7 +206,10 @@ mod m3 {
     }
     fn body() -> rt::Result<()> {
         crate::m2::run()?;
-        rt::Global::store(&G1, rt::Global::import(&crate::m2::G0, "config", "SCALE")?);
+        rt::Global::store(
+            &G1,
+            rt::Global::import(&crate::m2::G0, "config", "SCALE", "config.py")?,
+        );
         rt::Global::store(&G0, crate::m2::f0(PyInt::from(2i64))?);
         rt::Module::finish(&MODULE);
         Ok(())

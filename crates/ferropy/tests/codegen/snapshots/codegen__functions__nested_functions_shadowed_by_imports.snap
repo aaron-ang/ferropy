@@ -1,0 +1,82 @@
+---
+source: crates/ferropy/tests/codegen/functions.rs
+expression: translation
+---
+```python
+# main.py
+def outer() -> int:
+    def g() -> int:
+        return 2
+
+    def inner() -> int:
+        from helpers import g
+
+        return g()
+
+    return inner() * 10 + g()
+
+
+print(outer())
+```
+
+```python
+# helpers.py
+def g() -> int:
+    return 1
+```
+
+```output
+12
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyInt};
+fn f0() -> rt::Result<PyInt> {
+    return Ok(((f2()? * PyInt::from(10i64)) + f1()?));
+}
+fn f1() -> rt::Result<PyInt> {
+    return Ok(PyInt::from(2i64));
+}
+fn f2() -> rt::Result<PyInt> {
+    crate::m1::run()?;
+    return Ok(crate::m1::f0()?);
+}
+fn run() -> rt::Result<()> {
+    rt::println!("{}", f0()?.to_str()?);
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+/// `helpers`
+mod m1 {
+    use ferropy_runtime::{self as rt, PyInt};
+    fn reset() {}
+    pub(crate) fn f0() -> rt::Result<PyInt> {
+        return Ok(PyInt::from(1i64));
+    }
+    thread_local! {
+        pub(crate) static MODULE: rt::Module = const { rt::Module::new() };
+    }
+    pub(crate) fn run() -> rt::Result<()> {
+        if !rt::Module::start(&MODULE) {
+            return Ok(());
+        }
+        let result = body();
+        if result.is_err() {
+            rt::Module::fail(&MODULE);
+            reset();
+        }
+        result
+    }
+    fn body() -> rt::Result<()> {
+        rt::Module::finish(&MODULE);
+        Ok(())
+    }
+}
+```

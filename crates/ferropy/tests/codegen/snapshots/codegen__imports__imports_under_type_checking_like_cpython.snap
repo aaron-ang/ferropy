@@ -58,7 +58,7 @@ fn run() -> rt::Result<()> {
     crate::m1::run()?;
     if rt::Global::name(&G0, "TYPE_CHECKING")? {
         crate::m2::run()?;
-        v0 = rt::Global::import(&crate::m2::G0, "loud", "VALUE")?;
+        v0 = rt::Global::import(&crate::m2::G0, "loud", "VALUE", "loud.py")?;
     }
     {
         let p0 = f0()?;

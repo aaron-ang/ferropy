@@ -1,4 +1,4 @@
-//! Names a nested function reads from the function that encloses it.
+//! Names a nested function reads from the functions that enclose it.
 
 use ruff_db::parsed::ParsedModuleRef;
 use ruff_python_ast::{
@@ -9,16 +9,18 @@ use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::{definition::DefinitionKind, place::ScopedPlaceId, semantic_index};
 use ty_python_semantic::SemanticModel;
 
-/// A name that a nested function reads from the function around it.
+/// A name that a nested function reads from a function around it.
 pub(crate) struct Free<'a> {
     /// The first read of the name in the nested function.
     pub(crate) name: &'a ExprName,
-    /// The targets of every binding of the name in the enclosing function.
+    /// The range of the enclosing function that binds the name.
+    pub(crate) binder: TextRange,
+    /// The targets of every binding of the name in that function.
     pub(crate) bindings: Vec<TextRange>,
 }
 
-/// The names `def` reads from the function around it, in the order it
-/// first reads them.
+/// The names `def` and the functions nested in it read from the functions
+/// around it, in the order it first reads them.
 pub(crate) fn free_names<'a>(
     model: &SemanticModel,
     parsed: &ParsedModuleRef,
@@ -50,6 +52,10 @@ pub(crate) fn free_names<'a>(
         let ScopedPlaceId::Symbol(_) = place else {
             continue;
         };
+        let Some(binder) = index.scope(scope).node().as_function() else {
+            continue;
+        };
+        let binder = binder.node(parsed).range();
         let bindings = index
             .use_def_map(db, scope)
             .definitions_with_usage()
@@ -64,7 +70,11 @@ pub(crate) fn free_names<'a>(
             })
             .map(|(_, binding, _)| binding.kind(db).target_range(parsed))
             .collect();
-        free.push(Free { name, bindings });
+        free.push(Free {
+            name,
+            binder,
+            bindings,
+        });
     }
     free
 }

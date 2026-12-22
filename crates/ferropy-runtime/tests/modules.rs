@@ -28,8 +28,8 @@ fn globals_raise_python_errors_until_bound() {
         "AttributeError: module 'm' has no attribute 'x'"
     );
     assert_eq!(
-        error(Global::import(&VALUE, "m", "x")),
-        "ImportError: cannot import name 'x' from 'm'"
+        error(Global::import(&VALUE, "m", "x", "/src/m.py")),
+        "ImportError: cannot import name 'x' from 'm' (/src/m.py)"
     );
     Global::store(&VALUE, 3);
     assert_eq!(Global::name(&VALUE, "x").unwrap(), 3);

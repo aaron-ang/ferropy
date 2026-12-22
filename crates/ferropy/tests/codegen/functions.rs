@@ -452,6 +452,355 @@ fn nested_functions_in_modules() {
     ]);
 }
 
+// A capture from a grandparent passes through the function in between, even
+// where that function binds the same name itself.
+#[test]
+fn nested_functions_at_depth() {
+    assert_translation!(indoc! {"
+        def outer(n: int) -> int:
+            k = n * 2
+
+            def helper() -> int:
+                return k + 1
+
+            def middle(m: int) -> int:
+                j = m + 1
+
+                def leaf(x: int) -> int:
+                    return x + k + j
+
+                def twice(x: int) -> int:
+                    return leaf(x) + leaf(x + 1)
+
+                def deepest() -> int:
+                    def bottom(y: int) -> int:
+                        return y * k + helper()
+
+                    return bottom(j)
+
+                return twice(m) + deepest()
+
+            def shadow() -> int:
+                k = 1000
+
+                def inner() -> int:
+                    return helper() + k
+
+                return inner()
+
+            return middle(n) + shadow()
+
+
+        def again(n: int) -> int:
+            def middle(m: int) -> int:
+                def leaf(x: int) -> int:
+                    return x - 1
+
+                return leaf(m)
+
+            return middle(n)
+
+
+        def countdown(n: int) -> int:
+            def middle(m: int) -> int:
+                def leaf(x: int) -> int:
+                    if x <= 0:
+                        return 0
+                    return middle(x - 1) + leaf(x - 1) + 1
+
+                return leaf(m)
+
+            return middle(n)
+
+
+        print(outer(1), outer(True), again(5), countdown(4))
+    "});
+}
+
+#[test]
+fn nested_function_defaults_at_depth() {
+    assert_translation!(indoc! {"
+        def trace(tag: str, value: int) -> int:
+            print('default', tag)
+            return value
+
+
+        def outer(n: int) -> list[int]:
+            def middle(m: int) -> list[int]:
+                def collect(x: int, into: list[int] = [n], step: int = trace('step', m)) -> list[int]:
+                    into.append(x * step)
+                    return into
+
+                def again(x: int) -> list[int]:
+                    return collect(x)
+
+                collect(1)
+                again(2)
+                return collect(3, step=1)
+
+            print(middle(n + 1))
+            return middle(n + 2)
+
+
+        print(outer(1))
+    "});
+}
+
+// A def in a block defines the function only when the block runs, as often
+// as it runs, and evaluates its defaults each time.
+#[test]
+fn function_definitions_in_blocks() {
+    assert_translation!(indoc! {"
+        def pick(n: int) -> bool:
+            return n > 1
+
+
+        if pick(2):
+            def first(x: int) -> int:
+                return x + 1
+
+            print(first(1))
+        elif pick(3):
+            def second(x: int) -> int:
+                return x + 2
+
+            print(second(1))
+        else:
+            def third(x: int) -> int:
+                return x + 3
+
+            print(third(1))
+
+        for i in range(3):
+            def scaled(x: int, by: int = i) -> int:
+                return x * by
+
+            print(scaled(10), scaled(10, 2))
+
+        count = 0
+        while count < 2:
+            def step(x: int) -> int:
+                return x + 1
+
+            count = step(count)
+
+        if True:
+            def present() -> int:
+                return first(5)
+
+        print(present())
+
+
+        def later() -> int:
+            return first(10) + present()
+
+
+        def inside(flag: bool, n: int) -> int:
+            total = 0
+            if flag:
+                def add(x: int) -> int:
+                    return x + n
+            else:
+                return -1
+            total = add(total)
+            for j in range(n):
+                def times(x: int, by: int = j) -> int:
+                    return x * by + 1
+
+                total = times(total) + add(0)
+            while total < 100:
+                def grow(x: int) -> int:
+                    return x * 2 + n
+
+                total = grow(total)
+            return total
+
+
+        print(later(), inside(True, 3), inside(False, 3))
+    "});
+}
+
+// A function reads a def from a module-level block through module state,
+// which holds no function until the block runs.
+#[test]
+fn function_definitions_in_blocks_raise_until_they_run() {
+    differential::compare_program_message(
+        indoc! {"
+            def pick(n: int) -> bool:
+                return n > 1
+
+
+            def use() -> int:
+                return late(1)
+
+
+            if pick(2):
+                def late(x: int) -> int:
+                    return x
+
+            print(use())
+            if pick(1):
+                def never(x: int) -> int:
+                    return x
+
+
+            def broken() -> int:
+                return never(1)
+
+
+            print(broken())
+        "},
+        "NameError: name 'never' is not defined",
+    );
+}
+
+#[test]
+fn function_definitions_in_module_blocks() {
+    let shapes = (
+        "shapes.py",
+        indoc! {"
+            def pick(n: int) -> bool:
+                return n > 1
+
+
+            if pick(2):
+                def area(x: int) -> int:
+                    return x * x
+
+            if pick(1):
+                def perimeter(x: int) -> int:
+                    return 4 * x
+        "},
+    );
+    assert_translation!([
+        (
+            "main.py",
+            indoc! {"
+                import shapes
+                from shapes import area
+
+
+                def total(x: int) -> int:
+                    return shapes.area(x) + area(x)
+
+
+                print(shapes.area(2), area(3), total(4))
+            "},
+        ),
+        shapes,
+    ]);
+    differential::compare_program_message(
+        [
+            (
+                "main.py",
+                indoc! {"
+                    import shapes
+
+                    print(shapes.area(2))
+                    print(shapes.perimeter(2))
+                "},
+            ),
+            shapes,
+        ],
+        "AttributeError: module 'shapes' has no attribute 'perimeter'",
+    );
+    // CPython names the module's file, which lies in the test's directory.
+    differential::compare_messages([
+        (
+            "main.py",
+            indoc! {"
+                from shapes import area, perimeter
+
+                print(area(2), perimeter(2))
+            "},
+        ),
+        shapes,
+    ]);
+    differential::compare_messages([
+        (
+            "main.py",
+            indoc! {"
+                import cycle
+                import back
+
+                print(back.get())
+            "},
+        ),
+        (
+            "cycle.py",
+            indoc! {"
+                import back
+
+
+                def pick() -> bool:
+                    return back.LIMIT > 9
+
+
+                if pick():
+                    def later() -> int:
+                        return 1
+            "},
+        ),
+        (
+            "back.py",
+            indoc! {"
+                LIMIT = 1
+
+
+                def get() -> int:
+                    from cycle import later
+
+                    return later()
+            "},
+        ),
+    ]);
+}
+
+// A nested function or a def in a block can be passed where a function is
+// expected.
+#[test]
+fn nested_functions_as_function_values() {
+    assert_translation!(indoc! {"
+        from collections.abc import Callable
+
+
+        def apply(g: Callable[[int], int], x: int) -> int:
+            return g(x)
+
+
+        def pick(n: int) -> bool:
+            return n > 1
+
+
+        def outer(n: int, words: list[str]) -> list[str]:
+            def middle() -> list[str]:
+                def key(w: str) -> int:
+                    return -len(w) * n
+
+                def inc(v: int) -> int:
+                    return v + n
+
+                print(apply(inc, 1))
+                return sorted(words, key=key)
+
+            return middle()
+
+
+        if pick(2):
+            def double(v: int) -> int:
+                return v * 2
+
+            print(apply(double, 4))
+
+
+        def later() -> int:
+            return apply(double, 5)
+
+
+        print(outer(2, ['a', 'ccc', 'bb']), later())
+    "});
+}
+
 #[test]
 fn rejects_closures_over_rebound_names() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
@@ -541,12 +890,197 @@ fn rejects_closures_over_rebound_names() {
     input.py:25:16: error[unsupported-syntax] closure over `h`, which `later` binds in a block or after the `def` is not supported
     input.py:25:22: error[unsupported-syntax] closure over `m`, which `later` binds in a block or after the `def` is not supported
     input.py:36:16: error[unsupported-syntax] closure over `n`, which `parameter` rebinds is not supported
-    input.py:45:13: error[unsupported-syntax] nested function is not supported yet
     input.py:50:9: error[unsupported-syntax] redefinition of function `g` is not supported
-    input.py:54:13: error[unsupported-syntax] function definition inside a block is not supported
     input.py:61:12: error[unsupported-syntax] importing `math` from outside the source root is not supported yet
     input.py:64:16: error[unsupported-syntax] closure over `math`, which `imports` imports is not supported
     input.py:74:9: error[unsupported-syntax] export marker on a nested function is not supported
+    ");
+}
+
+// Within its own scope, a call must follow the def on every path. A def
+// that runs in a block or after another def is not bound before it on every
+// path, so a nested function cannot read it.
+#[test]
+fn nested_functions_shadowed_by_imports() {
+    assert_translation!([
+        (
+            "main.py",
+            indoc! {"
+                def outer() -> int:
+                    def g() -> int:
+                        return 2
+
+                    def inner() -> int:
+                        from helpers import g
+
+                        return g()
+
+                    return inner() * 10 + g()
+
+
+                print(outer())
+            "},
+        ),
+        ("helpers.py", "def g() -> int:\n    return 1\n"),
+    ]);
+}
+
+#[test]
+fn rejects_nested_functions_named_like_imports() {
+    insta::assert_snapshot!(differential::rejected([
+        (
+            "main.py",
+            indoc! {"
+                def same(flag: bool) -> int:
+                    from helpers import g
+
+                    if flag:
+                        def g() -> int:
+                            return 2
+
+                    return g()
+
+
+                def grand() -> int:
+                    def g() -> int:
+                        return 2
+
+                    def middle() -> int:
+                        from helpers import g
+
+                        def leaf() -> int:
+                            return g()
+
+                        return leaf()
+
+                    return g() + middle()
+
+
+                print(same(False), grand())
+            "},
+        ),
+        ("helpers.py", "def g() -> int:\n    return 1\n"),
+    ]), @"
+    main.py:5:13: error[unsupported-syntax] function `g` with the name of an import is not supported
+    main.py:19:20: error[unsupported-syntax] closure over `g`, which `middle` imports is not supported
+    ");
+}
+
+#[test]
+fn rejects_function_definitions_that_may_not_run() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from ferropy import export
+
+
+        def pick(n: int) -> bool:
+            return n > 1
+
+
+        if pick(1):
+            def maybe() -> int:
+                return 1
+
+        print(maybe())
+
+
+        def local(flag: bool) -> int:
+            if flag:
+                def inner() -> int:
+                    return 2
+
+            return inner()
+
+
+        def looped(n: int) -> int:
+            for i in range(n):
+                def read() -> int:
+                    return i
+
+                print(read())
+            return 0
+
+
+        def emptied(n: int) -> int:
+            for i in range(n):
+                def each() -> int:
+                    return 1
+
+            return each()
+
+
+        def sibling(flag: bool) -> int:
+            if flag:
+                def first() -> int:
+                    return 1
+
+            def second() -> int:
+                return first()
+
+            return second()
+
+
+        def branches(flag: bool) -> int:
+            if flag:
+                def either() -> int:
+                    return 1
+            else:
+                def either() -> int:
+                    return 2
+
+            return either()
+
+
+        def grand(n: int) -> int:
+            def middle() -> int:
+                def leaf() -> int:
+                    return k
+
+                return leaf()
+
+            k = n
+            return middle()
+
+
+        def passing(flag: bool) -> list[int]:
+            if flag:
+                def key(v: int) -> int:
+                    return v
+
+            return sorted([1], key=key)
+
+
+        while pick(3):
+            def stopped() -> int:
+                return 3
+
+            break
+        print(stopped())
+
+        if pick(2):
+            @export
+            def marked() -> int:
+                return 1
+
+        try:
+            def tried() -> int:
+                return 1
+        finally:
+            pass
+        print(tried())
+        print(local(True), looped(1), emptied(1), sibling(True), branches(True), grand(1))
+        print(passing(True))
+    "}), @"
+    input.py:12:7: error[possibly-unbound] calling `maybe` where its `def` may not have run is not supported
+    input.py:20:12: error[possibly-unbound] calling `inner` where its `def` may not have run is not supported
+    input.py:26:20: error[unsupported-syntax] closure over `i`, which `looped` binds in a block or after the `def` is not supported
+    input.py:37:12: error[possibly-unbound] calling `each` where its `def` may not have run is not supported
+    input.py:46:16: error[unsupported-syntax] closure over `first`, which `sibling` binds in a block or after the `def` is not supported
+    input.py:56:13: error[unsupported-syntax] redefinition of function `either` is not supported
+    input.py:65:20: error[unsupported-syntax] closure over `k`, which `grand` binds in a block or after the `def` is not supported
+    input.py:78:28: error[possibly-unbound] passing `key` where its `def` may not have run is not supported
+    input.py:86:7: error[possibly-unbound] calling `stopped` where its `def` may not have run is not supported
+    input.py:90:9: error[unsupported-syntax] export marker on a function defined in a block is not supported
+    input.py:93:1: error[unsupported-syntax] `try` statement is not supported yet
     ");
 }
 

@@ -6,7 +6,7 @@ use std::{collections::HashSet, ptr};
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprAttribute, ExprName, Stmt, StmtFunctionDef};
+use ruff_python_ast::{Alias, Expr, ExprAttribute, ExprName, Stmt, StmtFunctionDef};
 use ruff_text_size::Ranged;
 use ty_python_core::definition::DefinitionKind;
 use ty_python_semantic::{HasType, types::Type};
@@ -147,7 +147,8 @@ impl Emitter<'_, '_> {
                     self.bind(name.as_str(), name.range(), value, ty)?;
                 }
                 Some(source)
-                    if self.program.modules[source].cyclic
+                    if (self.program.modules[source].cyclic
+                        || self.block_function(source, alias))
                         && matches!(ty, Some(Type::FunctionLiteral(_))) =>
                 {
                     let (check, _) = self.read_global(
@@ -166,6 +167,20 @@ impl Emitter<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    // Report whether `module` binds the name that `alias` imports by a def
+    // in a block, which may not have run.
+    fn block_function(&self, module: usize, alias: &Alias) -> bool {
+        match self.program.binding(module, &alias.name) {
+            Binding::Function(source, def) => {
+                source == module
+                    && self.shared.signatures[source]
+                        .get(def.name.as_str())
+                        .is_some_and(|sig| sig.block)
+            }
+            _ => false,
+        }
     }
 
     // Bind a name that an import gives no runtime value. Module state

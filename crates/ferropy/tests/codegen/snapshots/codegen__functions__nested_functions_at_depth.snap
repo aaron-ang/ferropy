@@ -1,0 +1,169 @@
+---
+source: crates/ferropy/tests/codegen/functions.rs
+expression: translation
+---
+```python
+def outer(n: int) -> int:
+    k = n * 2
+
+    def helper() -> int:
+        return k + 1
+
+    def middle(m: int) -> int:
+        j = m + 1
+
+        def leaf(x: int) -> int:
+            return x + k + j
+
+        def twice(x: int) -> int:
+            return leaf(x) + leaf(x + 1)
+
+        def deepest() -> int:
+            def bottom(y: int) -> int:
+                return y * k + helper()
+
+            return bottom(j)
+
+        return twice(m) + deepest()
+
+    def shadow() -> int:
+        k = 1000
+
+        def inner() -> int:
+            return helper() + k
+
+        return inner()
+
+    return middle(n) + shadow()
+
+
+def again(n: int) -> int:
+    def middle(m: int) -> int:
+        def leaf(x: int) -> int:
+            return x - 1
+
+        return leaf(m)
+
+    return middle(n)
+
+
+def countdown(n: int) -> int:
+    def middle(m: int) -> int:
+        def leaf(x: int) -> int:
+            if x <= 0:
+                return 0
+            return middle(x - 1) + leaf(x - 1) + 1
+
+        return leaf(m)
+
+    return middle(n)
+
+
+print(outer(1), outer(True), again(5), countdown(4))
+```
+
+```output
+1021 1021 4 15
+```
+
+```rust
+use ferropy_runtime::{self as rt, Op, PyInt, PyNumber};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn f0(v0: PyNumber) -> rt::Result<PyNumber> {
+    let v1: PyNumber;
+    v1 = v0.clone().binary(Op::Mul, PyNumber::from(PyInt::from(2i64)), PYTHON)?;
+    return Ok(f2(v1.clone(), v0)?.binary(Op::Add, f7(v1.clone())?, PYTHON)?);
+}
+fn f1(v0: PyNumber) -> rt::Result<PyNumber> {
+    return Ok(v0.binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?);
+}
+fn f2(v0: PyNumber, v1: PyNumber) -> rt::Result<PyNumber> {
+    let v2: PyNumber;
+    v2 = v1.clone().binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?;
+    return Ok(
+        f4(v0.clone(), v2.clone(), v1)?
+            .binary(Op::Add, f5(v0.clone(), v2.clone())?, PYTHON)?,
+    );
+}
+fn f3(v0: PyNumber, v1: PyNumber, v2: PyNumber) -> rt::Result<PyNumber> {
+    return Ok(v2.binary(Op::Add, v0, PYTHON)?.binary(Op::Add, v1, PYTHON)?);
+}
+fn f4(v0: PyNumber, v1: PyNumber, v2: PyNumber) -> rt::Result<PyNumber> {
+    return Ok(
+        f3(v0.clone(), v1.clone(), v2.clone())?
+            .binary(
+                Op::Add,
+                f3(
+                    v0.clone(),
+                    v1.clone(),
+                    v2.binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?,
+                )?,
+                PYTHON,
+            )?,
+    );
+}
+fn f5(v0: PyNumber, v1: PyNumber) -> rt::Result<PyNumber> {
+    return Ok(f6(v0.clone(), v1)?);
+}
+fn f6(v0: PyNumber, v1: PyNumber) -> rt::Result<PyNumber> {
+    return Ok(
+        v1.binary(Op::Mul, v0.clone(), PYTHON)?.binary(Op::Add, f1(v0.clone())?, PYTHON)?,
+    );
+}
+fn f7(v0: PyNumber) -> rt::Result<PyNumber> {
+    let v1: PyInt;
+    v1 = PyInt::from(1000i64);
+    return Ok(f8(v0.clone(), v1.clone())?);
+}
+fn f8(v0: PyNumber, v1: PyInt) -> rt::Result<PyNumber> {
+    return Ok(f1(v0.clone())?.binary(Op::Add, PyNumber::from(v1), PYTHON)?);
+}
+fn f9(v0: PyInt) -> rt::Result<PyInt> {
+    return Ok(f10(v0)?);
+}
+fn f10(v0: PyInt) -> rt::Result<PyInt> {
+    return Ok(f11(v0)?);
+}
+fn f11(v0: PyInt) -> rt::Result<PyInt> {
+    return Ok((v0 - PyInt::from(1i64)));
+}
+fn f12(v0: PyInt) -> rt::Result<PyInt> {
+    return Ok(f13(v0)?);
+}
+fn f13(v0: PyInt) -> rt::Result<PyInt> {
+    return Ok(f14(v0)?);
+}
+fn f14(v0: PyInt) -> rt::Result<PyInt> {
+    if v0 <= PyInt::from(0i64) {
+        return Ok(PyInt::from(0i64));
+    }
+    return Ok(
+        ((f13((v0.clone() - PyInt::from(1i64)))? + f14((v0 - PyInt::from(1i64)))?)
+            + PyInt::from(1i64)),
+    );
+}
+fn run() -> rt::Result<()> {
+    {
+        let p0 = f0(PyNumber::from(PyInt::from(1i64)))?;
+        let p1 = f0(PyNumber::from(true))?;
+        let p2 = f9(PyInt::from(5i64))?;
+        let p3 = f12(PyInt::from(4i64))?;
+        rt::println!(
+            "{} {} {} {}",
+            p0.to_str()?,
+            p1.to_str()?,
+            p2.to_str()?,
+            p3.to_str()?,
+        );
+    }
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

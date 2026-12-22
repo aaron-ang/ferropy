@@ -48,9 +48,12 @@ pub(super) struct Signature {
     // End of the last statement before this def that could call a function.
     pub(super) last_effect: TextSize,
     pub(super) index: usize,
-    // The names a nested function reads from the function around it, which
-    // every call passes first.
-    pub(super) captures: Vec<String>,
+    // Whether the def is in a block, which binds the name only on the paths
+    // that run it.
+    pub(super) block: bool,
+    // The values a nested function reads from the functions around it,
+    // which every call passes first.
+    pub(super) captures: Vec<Capture>,
     pub(super) params: Vec<RustType>,
     pub(super) borrowed: Vec<bool>,
     // The names keyword arguments bind, which positional-only parameters
@@ -61,6 +64,19 @@ pub(super) struct Signature {
     // A library wrapper or another wide body can call this function with
     // an argument outside the narrow signature.
     pub(super) needs_wide: bool,
+}
+
+// A value that a nested function reads from a function around it.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Capture {
+    // The local that holds the value in the function that binds it.
+    pub(super) local: String,
+    // A name for the value that no other value shares, under which a
+    // function that only passes it on binds it.
+    pub(super) id: String,
+    // Whether the function or one nested in it reads the value by name,
+    // which binds it under `local`.
+    pub(super) direct: bool,
 }
 
 // The value a call passes for a parameter it gives no argument.
@@ -110,9 +126,13 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) shared: &'a mut Shared,
     pub(super) site: u32,
     pub(super) functions: HashMap<String, Signature>,
-    // The keys of the functions defined in the function being emitted, by
-    // name, including those that did not declare.
+    // The keys of the functions defined in the function being emitted and
+    // in the functions around it, by name, including those that did not
+    // declare.
     pub(super) nested: HashMap<String, String>,
+    // The names of the functions defined in the function being emitted,
+    // which a call finds bound only on the paths that ran the def.
+    pub(super) defined: HashSet<String>,
     pub(super) returns: Option<RustType>,
     // The function whose signature the scope's parameters follow, while
     // they can still widen.
@@ -167,6 +187,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             site,
             functions,
             nested: HashMap::new(),
+            defined: HashSet::new(),
             returns: None,
             function: None,
             wide_body: false,

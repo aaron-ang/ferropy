@@ -91,7 +91,7 @@ impl Emitter<'_, '_> {
             ));
         };
         let mut guard = self.guard_module(&attr.value)?;
-        if self.program.modules[module].cyclic {
+        if self.program.modules[module].cyclic || (sig.block && sig.module == module) {
             let (check, _) = self.read_global(
                 module,
                 attr.attr.as_str(),
@@ -117,13 +117,19 @@ impl Emitter<'_, '_> {
         if self.poisoned.contains(name.id.as_str()) {
             return Ok(None);
         }
-        let nested = self.nested.get(name.id.as_str());
+        let nested = self
+            .nested
+            .get(name.id.as_str())
+            .filter(|_| analysis::names_function(&self.model, name));
         let (sig, guard) = if let Some(key) = nested {
             // A nested function that did not declare is in a rejected
             // program.
             let Some(sig) = self.functions.get(key).cloned() else {
                 return Ok(None);
             };
+            if self.defined.contains(name.id.as_str()) && !self.bound.contains(name.id.as_str()) {
+                return Err(unrun(name, verb));
+            }
             (sig, None)
         } else if let Some(found) = self.imported_function(node, name, verb)? {
             found
@@ -165,7 +171,12 @@ impl Emitter<'_, '_> {
             ));
         };
         // A callback during initialization can precede a later def.
-        let guard = if self.program.modules[self.module].cyclic {
+        let guard = if sig.block && self.returns.is_none() {
+            if !self.bound.contains(name.id.as_str()) {
+                return Err(unrun(name, verb));
+            }
+            None
+        } else if sig.block || self.program.modules[self.module].cyclic {
             self.guard(name)?
         } else {
             if self.returns.is_some() && analysis::module_level(&self.model, name) {
@@ -174,12 +185,7 @@ impl Emitter<'_, '_> {
                 // call is safe too if nothing between the two defs can
                 // invoke the caller, even indirectly.
                 if name.start() < sig.last_effect {
-                    return Err(Unsupported::error(
-                        name,
-                        "possibly-unbound",
-                        format!("{verb} `{}` where its `def` may not have run", name.id),
-                        false,
-                    ));
+                    return Err(unrun(name, verb));
                 }
             }
             None
@@ -417,4 +423,15 @@ impl Emitter<'_, '_> {
         }
         Ok(classes)
     }
+}
+
+// Reject `verb` applied to the function `name` where some path may not have
+// run its def.
+fn unrun(name: &ExprName, verb: &str) -> anyhow::Error {
+    Unsupported::error(
+        name,
+        "possibly-unbound",
+        format!("{verb} `{}` where its `def` may not have run", name.id),
+        false,
+    )
 }
