@@ -1,18 +1,41 @@
 use std::{
     fs,
+    hash::{DefaultHasher, Hash as _, Hasher as _},
     ops::Deref,
     path::{Path, PathBuf},
     sync::OnceLock,
     thread,
 };
 
+use etcetera::BaseStrategy as _;
+use fs_mistrust::Mistrust;
 use tempfile::TempDir;
 
 fn root() -> &'static Path {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
     ROOT.get_or_init(|| {
         let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ferropy");
-        fs::create_dir_all(&root).unwrap();
+        #[cfg(unix)]
+        let policy = Mistrust::builder()
+            .ignore_environment()
+            .trust_no_group_id()
+            .build()
+            .unwrap();
+        #[cfg(not(unix))]
+        let policy = Mistrust::builder().ignore_environment().build().unwrap();
+        let verifier = policy.verifier();
+        if verifier.clone().make_secure_dir(&root).is_ok() {
+            return root;
+        }
+        // A shared checkout may have writable ancestors; keep reusable artifacts in the user's cache.
+        let mut namespace = DefaultHasher::new();
+        root.hash(&mut namespace);
+        let root = etcetera::choose_base_strategy()
+            .unwrap()
+            .cache_dir()
+            .join("ferropy-tests")
+            .join(format!("{:016x}", namespace.finish()));
+        verifier.make_secure_dir(&root).unwrap();
         root
     })
 }

@@ -142,6 +142,7 @@ jobs:
     env:
       DEFAULT_PYTHON: ${{ needs.configuration.outputs.default-python }}
       FERROPY_CACHE_DIR: ${{ github.workspace }}/.ferropy-cache
+      FERROPY_TEST_ROOT: target/tmp/ferropy
     steps:
       - uses: actions/checkout@v7
         with:
@@ -181,12 +182,16 @@ jobs:
         with:
           path: ${{ env.FERROPY_CACHE_DIR }}/python/*.tar.zst
           key: cpython-archive-${{ matrix.os }}-${{ matrix.python }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution/**') }}
+      - name: Prepare private test artifacts
+        if: runner.os != 'Windows'
+        shell: bash
+        run: install -d -m700 "$FERROPY_TEST_ROOT"
       # A change to the host restores its last build, and Cargo rebuilds what
       # changed. A new Rust, CPython build or Cargo.lock starts over.
       - uses: actions/cache/restore@v6
         id: host
         with:
-          path: target/tmp/ferropy/target/ferropy
+          path: ${{ env.FERROPY_TEST_ROOT }}/target/ferropy
           key: host-${{ matrix.os }}-${{ matrix.python }}-${{ steps.rust.outputs.version }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution/**', 'Cargo.lock') }}-${{ hashFiles('crates/ferropy/host/**', 'crates/ferropy/src/build/**') }}
           restore-keys: host-${{ matrix.os }}-${{ matrix.python }}-${{ steps.rust.outputs.version }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution/**', 'Cargo.lock') }}-
       - uses: taiki-e/install-action@v2
@@ -216,7 +221,7 @@ jobs:
         if: runner.os == 'macOS' && matrix.python == env.DEFAULT_PYTHON
         working-directory: ${{ runner.temp }}
         env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target/tmp/ferropy/target
+          CARGO_TARGET_DIR: ${{ github.workspace }}/${{ env.FERROPY_TEST_ROOT }}/target
         run: |
           printf 'def untyped(x):\n    return x\n\nprint(untyped(1))\n' > signed.py
           "$GITHUB_WORKSPACE/target/debug/ferropy" build --python-version "$DEFAULT_PYTHON" signed.py
@@ -232,7 +237,7 @@ jobs:
       - uses: actions/cache/save@v6
         if: ${{ !cancelled() && env.SAVE_CACHE == 'true' && steps.host.outputs.cache-hit != 'true' }}
         with:
-          path: target/tmp/ferropy/target/ferropy
+          path: ${{ env.FERROPY_TEST_ROOT }}/target/ferropy
           key: ${{ steps.host.outputs.cache-primary-key }}
 
   corpus-build:

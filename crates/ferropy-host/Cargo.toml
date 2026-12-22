@@ -23,6 +23,7 @@ bench = false
 [dependencies]
 etcetera = { workspace = true }
 ferropy-cpython = { path = "../ferropy-cpython" }
+fs-mistrust = { workspace = true }
 libsui = { workspace = true }
 pyo3 = { workspace = true, default-features = false }
 tempfile = { workspace = true }
