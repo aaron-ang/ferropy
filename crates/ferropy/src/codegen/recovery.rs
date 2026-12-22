@@ -176,6 +176,8 @@ impl<'db> Emitter<'_, 'db> {
         impl<'a> Visitor<'a> for Expressions<'a> {
             fn visit_stmt(&mut self, _: &'a Stmt) {}
 
+            fn visit_annotation(&mut self, _: &'a Expr) {}
+
             fn visit_expr(&mut self, expr: &'a Expr) {
                 self.0.push(expr);
                 visitor::walk_expr(self, expr);

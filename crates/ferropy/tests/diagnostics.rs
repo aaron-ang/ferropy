@@ -1179,6 +1179,15 @@ fn rejected_operand_keeps_independent_emitter_rejections() {
 }
 
 #[test]
+fn recovery_does_not_emit_type_annotations_as_values() {
+    insta::assert_snapshot!(report(indoc! {"
+        def values() -> list[int]:
+            xs: list[int] = [2**70]
+            return xs
+    "}), @"input.py:2:22: error[unsupported-syntax] `**` operator is not supported");
+}
+
+#[test]
 fn independent_rejections_keep_comprehension_bindings() {
     insta::allow_duplicates! {
         for source in [
