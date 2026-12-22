@@ -6,7 +6,7 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
-use super::{Emitter, Unsupported, imports, scope::Access, stmt};
+use super::{Emitter, Unsupported, collections, imports, scope::Access, stmt};
 use crate::analysis::{self, ownership::Operations};
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, F64, List, Tuple};
 use crate::syntax;
@@ -394,7 +394,13 @@ impl Emitter<'_, '_> {
                         RustType::String,
                     )
                 } else {
-                    unbox(quote!(#container.get(#key)?), inferred)
+                    let projected = if matches!(ty, List | Dict) {
+                        let available = self.mutable_item_type(&sub.value, ty);
+                        collections::checked_projection(sub, inferred, available)?
+                    } else {
+                        inferred
+                    };
+                    unbox(quote!(#container.get(#key)?), projected)
                 });
             }
             Expr::UnaryOp(unary) if unary.op == UnaryOp::Not => {

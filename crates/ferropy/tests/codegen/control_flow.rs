@@ -484,8 +484,9 @@ fn optional_narrowing() {
                 print(item, repr(item))
             else:
                 print('none', repr(item))
-        if items[0] is not None:
-            print(items[0] + 1)
+        first_item = items[0]
+        if first_item is not None:
+            print(first_item + 1)
         n: int | None = None
         while n is None or n < 3:
             if n is None:

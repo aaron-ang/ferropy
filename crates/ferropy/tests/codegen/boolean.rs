@@ -23,7 +23,7 @@ fn rejects_implicit_boolean_coercion() {
         if isinstance(xs[0], bool):
             alias[0] = 5
             take(xs[0])
-    "}), @"input.py:8:10: error[unsupported-operation] implicitly converting a value with an unproven runtime kind to `bool | None` is not supported");
+    "}), @"input.py:8:10: error[unsupported-operation] narrowing a mutable container item without proving its current kind is not supported");
     insta::assert_snapshot!(differential::rejected(indoc! {"
         def take(xs: list[int]) -> bool:
             alias = xs
