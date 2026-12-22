@@ -3,8 +3,8 @@
 use std::{array, mem};
 
 use crate::{
-    Complex64, PyDict, PyInt, PyList, PyNumber, PyTuple, Python, Result, RuntimeError, compare,
-    format, repr,
+    Complex64, PyDict, PyInt, PyList, PyNumber, PyTuple, Python, Result, RuntimeError, Truth,
+    compare, format, repr,
 };
 
 /// A builtin class that `isinstance` can test.
@@ -227,14 +227,7 @@ impl Value {
     /// containers are false.
     #[must_use]
     pub fn truth(&self) -> bool {
-        match self {
-            Self::None => false,
-            Self::Str(s) => !s.is_empty(),
-            Self::List(list) => list.len() > 0,
-            Self::Dict(dict) => dict.len() > 0,
-            Self::Tuple(tuple) => !tuple.values().is_empty(),
-            number => number.as_number().is_some_and(|number| number.truth()),
-        }
+        Truth::truth(self)
     }
 
     /// Report whether the value is an instance of any of `classes`, as
