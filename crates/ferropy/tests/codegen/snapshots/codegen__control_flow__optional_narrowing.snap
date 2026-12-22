@@ -36,8 +36,9 @@ for item in items:
         print(item, repr(item))
     else:
         print('none', repr(item))
-if items[0] is not None:
-    print(items[0] + 1)
+first_item = items[0]
+if first_item is not None:
+    print(first_item + 1)
 n: int | None = None
 while n is None or n < 3:
     if n is None:
@@ -86,7 +87,8 @@ fn run() -> rt::Result<()> {
     let v3: Option<PyNumber>;
     let v4: PyList;
     let mut v5: Option<PyNumber>;
-    let mut v6: Option<PyInt>;
+    let v6: Option<PyNumber>;
+    let mut v7: Option<PyInt>;
     v0 = f0(
         &PyList::new(
             vec![
@@ -174,25 +176,25 @@ fn run() -> rt::Result<()> {
             }
         }
     }
-    if !v4.get(&PyInt::from(0i64))?.optional(Value::number)?.is_none() {
+    v6 = v4.get(&PyInt::from(0i64))?.optional(Value::number)?;
+    if !v6.is_none() {
         rt::println!(
             "{}",
-            v4
-                .get(&PyInt::from(0i64))?
-                .number()?
+            v6
+                .unwrap()
                 .binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?
                 .to_str()?,
         );
     }
-    v6 = None;
-    while v6.is_none() || (v6.clone().unwrap() < PyInt::from(3i64)) {
-        if v6.is_none() {
-            v6 = Some(PyInt::from(0i64));
+    v7 = None;
+    while v7.is_none() || (v7.clone().unwrap() < PyInt::from(3i64)) {
+        if v7.is_none() {
+            v7 = Some(PyInt::from(0i64));
         } else {
-            v6 = Some(v6.unwrap() + PyInt::from(1i64));
+            v7 = Some(v7.unwrap() + PyInt::from(1i64));
         }
     }
-    rt::println!("{}", v6.unwrap().to_str()?);
+    rt::println!("{}", v7.unwrap().to_str()?);
     Ok(())
 }
 #[global_allocator]

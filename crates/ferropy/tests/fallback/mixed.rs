@@ -27,6 +27,7 @@ per_release!(identity_like_cpython);
 per_release!(global_lifetime_like_cpython);
 per_release!(native_lists_like_cpython);
 per_release!(boolean_boundaries_like_cpython);
+per_release!(mutable_projections_like_cpython);
 per_release!(["3.14t" python_3_14t]: runs_free_threaded_from_source);
 per_release!(emits_native_sources);
 
@@ -461,6 +462,13 @@ fn emits_native_sources(python: &str) {
 fn boolean_boundaries_like_cpython(python: &str) {
     let dir = support::test_dir();
     let program = Program::from(include_str!("../fixtures/boolean_boundaries.py"));
+    let (binary, _) = build(&dir, &program, python);
+    same_output(&dir, &binary, &program, python);
+}
+
+fn mutable_projections_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::from(include_str!("../fixtures/stale_mutable_projections.py"));
     let (binary, _) = build(&dir, &program, python);
     same_output(&dir, &binary, &program, python);
 }

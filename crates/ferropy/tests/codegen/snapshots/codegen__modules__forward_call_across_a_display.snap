@@ -68,7 +68,7 @@ fn run() -> rt::Result<()> {
     )?;
     f0()?;
     {
-        let p1 = v1.get(Value::from(String::from("a")))?.list()?;
+        let p1 = v1.get(Value::from(String::from("a")))?;
         rt::println!("{} {}", v0.to_str(PYTHON)?, p1.to_str(PYTHON)?);
     }
     Ok(())

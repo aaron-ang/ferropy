@@ -1,18 +1,22 @@
-use super::expr::unbox;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprAttribute, ExprCall};
 use ruff_text_size::Ranged;
 
-use super::expr::Typed;
-use super::{Emitter, Unsupported, imports, scope::Access};
+use super::expr::{self, Typed};
+use super::{Emitter, Unsupported, imports, projection::Consumption, scope::Access};
 use crate::analysis;
 use crate::program::Binding;
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, List, Tuple};
 
 impl Emitter<'_, '_> {
-    pub(super) fn call(&mut self, call: &ExprCall, inferred: RustType) -> Result<Typed> {
+    pub(super) fn call(
+        &mut self,
+        call: &ExprCall,
+        inferred: RustType,
+        consumption: Consumption,
+    ) -> Result<Typed> {
         if !call.arguments.keywords.is_empty() {
             bail!("{}: keyword arguments", self.location(call.start()))
         }
@@ -56,7 +60,7 @@ impl Emitter<'_, '_> {
                 }
                 return Ok(imports::guarded(guard, self.invoke(call, sig, &attr.attr)?));
             }
-            return self.method(attr, args, inferred);
+            return self.method(attr, args, inferred, consumption);
         }
         let Expr::Name(name) = call.func.as_ref() else {
             bail!("{}: expected direct call", self.location(call.start()))
@@ -123,6 +127,7 @@ impl Emitter<'_, '_> {
         attr: &ExprAttribute,
         args: &[Expr],
         inferred: RustType,
+        consumption: Consumption,
     ) -> Result<Typed> {
         let receiver = self.ty(attr.value.as_ref())?;
         let name = attr.attr.as_str();
@@ -132,24 +137,35 @@ impl Emitter<'_, '_> {
         }
         // Methods borrow the receiver, so a local is used without cloning.
         let (value, _) = self.borrowed(&attr.value)?;
-        let code = match (receiver, name, args) {
+        let (code, available) = match (receiver, name, args) {
             (List, "append", [item]) => {
                 let item = self.boxed(item)?;
                 return Ok((quote!(#value.append(#item)), RustType::None));
             }
-            (List, "pop", []) => quote!(#value.pop(None)?),
+            (List, "pop", []) => (
+                quote!(#value.pop(None)?),
+                self.mutable_item_type(&attr.value, List)?,
+            ),
             (List, "pop", [index]) => {
                 let index = self.index(index)?;
-                quote!(#value.pop(Some(#index))?)
+                (
+                    quote!(#value.pop(Some(#index))?),
+                    self.mutable_item_type(&attr.value, List)?,
+                )
             }
             (Dict, "get", [key]) => {
                 let key = self.boxed(key)?;
-                quote!(#value.get_or(#key, Value::None)?)
+                (
+                    quote!(#value.get_or(#key, Value::None)?),
+                    self.mutable_item_type(&attr.value, Dict)?.optional(),
+                )
             }
             (Dict, "get", [key, default]) => {
                 let key = self.boxed(key)?;
-                let default = self.boxed(default)?;
-                quote!(#value.get_or(#key, #default)?)
+                let default = self.expr(default)?;
+                let available = self.mutable_item_type(&attr.value, Dict)?.join(default.1);
+                let default = expr::boxed(default);
+                (quote!(#value.get_or(#key, #default)?), available)
             }
             (RustType::String, "split", []) => {
                 return Ok((quote!(rt::strings::split(&#value, None)?), List));
@@ -178,7 +194,7 @@ impl Emitter<'_, '_> {
                 ));
             }
         };
-        Ok(unbox(code, inferred))
+        consumption.project(attr, code, inferred, available)
     }
 
     pub(super) fn builtin(&mut self, call: &ExprCall, name: &str, args: &[Expr]) -> Result<Typed> {

@@ -1,0 +1,98 @@
+---
+source: crates/ferropy/tests/codegen/collections.rs
+expression: translation
+---
+```python
+xs: list[int | str] = [1]
+alias = xs
+item = xs[0]
+if isinstance(item, int):
+    alias[0] = 'new'
+    print(item + 1)
+print(xs[0])
+
+d: dict[str, int | str] = {'key': 'old'}
+value = d.get('key')
+d['key'] = 3
+print(value, d.get('key'), xs.pop())
+
+values: list[int | str] = [1]
+other = values
+if isinstance(values[0], int):
+    other[0] = 'changed'
+    print(values[0])
+```
+
+```output
+2
+new
+old 3 new
+changed
+```
+
+```rust
+use ferropy_runtime::{self as rt, Op, PyDict, PyInt, PyList, PyNumber, Value};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn run() -> rt::Result<()> {
+    let v0: PyList;
+    let v1: PyList;
+    let v2: Value;
+    let v3: PyDict;
+    let v4: Value;
+    let v5: PyList;
+    let v6: PyList;
+    v0 = PyList::new(vec![Value::from(PyInt::from(1i64))]);
+    v1 = v0.clone();
+    v2 = v0.get(&PyInt::from(0i64))?;
+    if v2.is_instance(&[rt::Class::Int]) {
+        {
+            let value = Value::from(String::from("new"));
+            v1.set(&PyInt::from(0i64), value)?;
+        }
+        rt::println!(
+            "{}",
+            v2
+                .number()?
+                .binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?
+                .to_str()?,
+        );
+    }
+    rt::println!("{}", v0.get(&PyInt::from(0i64))?.to_str(PYTHON)?);
+    v3 = PyDict::from_pairs(
+        vec![(Value::from(String::from("key")), Value::from(String::from("old")))],
+    )?;
+    v4 = v3.get_or(Value::from(String::from("key")), Value::None)?;
+    {
+        let value = Value::from(PyInt::from(3i64));
+        v3.set(Value::from(String::from("key")), value)?;
+    }
+    {
+        let p1 = v3.get_or(Value::from(String::from("key")), Value::None)?;
+        let p2 = v0.pop(None)?;
+        rt::println!(
+            "{} {} {}",
+            v4.to_str(PYTHON)?,
+            p1.to_str(PYTHON)?,
+            p2.to_str(PYTHON)?,
+        );
+    }
+    v5 = PyList::new(vec![Value::from(PyInt::from(1i64))]);
+    v6 = v5.clone();
+    if v5.get(&PyInt::from(0i64))?.is_instance(&[rt::Class::Int]) {
+        {
+            let value = Value::from(String::from("changed"));
+            v6.set(&PyInt::from(0i64), value)?;
+        }
+        rt::println!("{}", v5.get(&PyInt::from(0i64))?.to_str(PYTHON)?);
+    }
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

@@ -56,6 +56,11 @@ from tagged container storage may lack that proof, even with a `bool` annotation
 Ferropy rejects an implicit conversion in strict mode and uses CPython otherwise.
 Python annotations do not convert values to booleans.
 
+A type check on a list or dict item can become stale if the container changes.
+When an operation needs the narrowed kind, read the item into a local variable
+and check that variable. Strict mode can reject a second read whose kind it
+cannot prove.
+
 Open an issue with a small example if you need a construct compiled.
 
 [Why Ferropy embeds CPython](fallback.md) explains the execution model.
