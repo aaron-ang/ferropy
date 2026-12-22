@@ -256,7 +256,7 @@ mod m0 {
         let v0: PyList;
         crate::m1::run()?;
         v0 = rt::Global::import(&crate::m1::G0, "state", "attempts")?;
-        rt::Global::store(&G0, PyDict::new());
+        rt::Global::store(&G0, PyDict::new(PYTHON));
         rt::println!("{} {}", String::from("loading"), String::from("libt"));
         v0.append(Value::from(PyInt::from(0i64)));
         rt::println!(

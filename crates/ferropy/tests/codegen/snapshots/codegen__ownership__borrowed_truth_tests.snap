@@ -181,12 +181,13 @@ fn run() -> rt::Result<()> {
         rt::println!("{} {}", PyNumber::from(p0), PyNumber::from(p1));
     }
     {
-        let p0 = f4(&PyDict::new())?;
+        let p0 = f4(&PyDict::new(PYTHON))?;
         let p1 = f4(
             &PyDict::from_pairs(
                 vec![
                     (Value::from(String::from("value")), Value::from(PyInt::from(1i64))),
                 ],
+                PYTHON,
             )?,
         )?;
         rt::println!("{} {}", PyNumber::from(p0), PyNumber::from(p1));

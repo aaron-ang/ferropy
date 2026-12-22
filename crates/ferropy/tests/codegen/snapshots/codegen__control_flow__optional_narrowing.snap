@@ -138,6 +138,7 @@ fn run() -> rt::Result<()> {
     }
     v2 = PyDict::from_pairs(
         vec![(Value::from(String::from("a")), Value::from(PyInt::from(1i64)))],
+        PYTHON,
     )?;
     v3 = v2
         .get_or(Value::from(String::from("a")), Value::None)?

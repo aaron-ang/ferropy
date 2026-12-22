@@ -14,7 +14,7 @@ use num_bigint::BigInt;
 
 use crate::{
     PyDict, PyInt, PyTuple, Python, Result, RuntimeError, Value, compare,
-    key::{self, Key, Unhashable},
+    key::{self, Key},
     value,
 };
 
@@ -125,22 +125,9 @@ impl Table {
     }
 }
 
-/// An unhashable element's `TypeError`, as Python 3.14 words it for sets.
-fn element_error(name: &str, error: Unhashable, python: Python) -> RuntimeError {
-    if python >= Python::V3_14 {
-        RuntimeError::owned(format!(
-            "TypeError: cannot use '{name}' as a set element (unhashable type: '{}')",
-            error.0
-        ))
-    } else {
-        key::unhashable(error)
-    }
-}
-
 // An element that a set stores, adds, discards or looks up.
 fn element(value: Value, python: Python) -> Result<Key> {
-    let name = value.type_name();
-    Key::checked(value).map_err(|error| element_error(name, error, python))
+    Key::stored(value, "a set element", python)
 }
 
 // An element hashed as `hash` does, which `intersection` reports plainly.

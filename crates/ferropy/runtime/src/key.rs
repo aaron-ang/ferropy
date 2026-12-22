@@ -10,7 +10,7 @@ use foldhash::fast::RandomState;
 use num_bigint::BigInt;
 use num_traits::FromPrimitive;
 
-use crate::{PyInt, PyTuple, Result, RuntimeError, Value, compare};
+use crate::{PyInt, PyTuple, Python, Result, RuntimeError, Value, compare};
 
 /// A hashable dict key or set element. Equal keys hash equally across
 /// `bool`, `int`, `float` and `complex`, as in Python.
@@ -18,10 +18,6 @@ use crate::{PyInt, PyTuple, Result, RuntimeError, Value, compare};
 pub(crate) struct Key(pub(crate) Value);
 
 impl Key {
-    pub(crate) fn new(value: Value) -> Result<Self> {
-        Self::checked(value).map_err(unhashable)
-    }
-
     /// Wrap `value`, or name the type of its first unhashable part.
     pub(crate) fn checked(value: Value) -> result::Result<Self, Unhashable> {
         walk(&value, |value| match value {
@@ -29,6 +25,22 @@ impl Key {
             _ => Ok(()),
         })?;
         Ok(Self(value))
+    }
+
+    /// Wrap `value` to store it as `role`. From 3.14 on, the unhashable
+    /// error also names the type of `value`.
+    pub(crate) fn stored(value: Value, role: &str, python: Python) -> Result<Self> {
+        let name = value.type_name();
+        Self::checked(value).map_err(|error| {
+            if python >= Python::V3_14 {
+                RuntimeError::owned(format!(
+                    "TypeError: cannot use '{name}' as {role} (unhashable type: '{}')",
+                    error.0
+                ))
+            } else {
+                unhashable(error)
+            }
+        })
     }
 
     /// The hash that every set and `hash` use.

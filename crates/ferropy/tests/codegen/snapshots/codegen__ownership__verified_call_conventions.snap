@@ -125,6 +125,7 @@ fn run() -> rt::Result<()> {
                             Value::from(PyInt::from(2i64)),
                         ),
                     ],
+                    PYTHON,
                 )?,
             )?
             .to_str()?,

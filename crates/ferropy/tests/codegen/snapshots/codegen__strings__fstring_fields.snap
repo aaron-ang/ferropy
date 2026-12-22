@@ -95,6 +95,7 @@ fn run() -> rt::Result<()> {
             "{} {} {} o={} {} {} {} {} {}",
             PyDict::from_pairs(
                     vec![(Value::from(String::from("k")), Value::from(2.5f64))],
+                    PYTHON,
                 )?
                 .to_str(PYTHON)?,
             Value::from(v1).to_str(PYTHON)?,

@@ -60,6 +60,7 @@ fn run() -> rt::Result<()> {
     rt::println!("{}", v0.get(&PyInt::from(0i64))?.to_str(PYTHON)?);
     v3 = PyDict::from_pairs(
         vec![(Value::from(String::from("key")), Value::from(String::from("old")))],
+        PYTHON,
     )?;
     v4 = v3.get_or(Value::from(String::from("key")), Value::None)?;
     {

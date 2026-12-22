@@ -121,7 +121,7 @@ fn methods_accept_any_iterable() {
 #[test]
 fn in_place_methods_update_the_receiver() {
     let u = set(0..5);
-    let dict = PyDict::new();
+    let dict = PyDict::new(PYTHON);
     for (key, value) in [(10, 1), (9, 2), (-3, 3)] {
         dict.set(int(key), int(value)).unwrap();
     }

@@ -76,7 +76,7 @@ fn run() -> rt::Result<()> {
     rt::println!(
         "{}",
         {
-            let r0 = PyDict::new();
+            let r0 = PyDict::new(PYTHON);
             for item in f1()?.iter_with(Value::to_number) {
                 let item = item?;
                 let c0_0: PyNumber = item;
