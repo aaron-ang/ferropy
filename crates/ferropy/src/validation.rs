@@ -64,6 +64,22 @@ fn check_library(program: &Program, report: &mut Report) {
             );
         }
     }
+    let suite = entry.parsed.suite();
+    for def in analysis::scope_functions(&entry.model, suite) {
+        let top_level = suite
+            .iter()
+            .any(|stmt| matches!(stmt, Stmt::FunctionDef(top) if ptr::eq(top, def)));
+        // The module check reports a marked def in a block.
+        if !top_level && exports::selected(program, def) && !exports::marked(program, 0, def) {
+            let construct = format!("a library function `{}` defined in a block", def.name);
+            report.add(
+                entry.model.file(),
+                def.name.range(),
+                "unsupported-syntax",
+                Unsupported::new(construct, false).message(),
+            );
+        }
+    }
     for (index, module) in program.modules.iter().enumerate() {
         if !module.cyclic {
             continue;
