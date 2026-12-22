@@ -1,5 +1,6 @@
 //! Python value semantics for generated Rust programs.
 
+pub mod arguments;
 mod compare;
 pub mod complex;
 mod dict;
@@ -24,6 +25,7 @@ mod slice;
 pub mod small_int;
 pub mod stdio;
 pub mod strings;
+mod suggestions;
 mod truth;
 mod tuple;
 mod value;
