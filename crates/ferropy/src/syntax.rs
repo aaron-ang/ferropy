@@ -101,6 +101,11 @@ pub(crate) fn keyword_argument() -> Unsupported {
     Unsupported::new("keyword argument", PLANNED)
 }
 
+// Every starred argument, reported at the argument rather than its call.
+pub(crate) fn starred_argument() -> Unsupported {
+    Unsupported::new("starred argument", PLANNED)
+}
+
 /// Name an unsupported expression, judged by its syntax alone.
 pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
     let unsupported = |construct: &str, planned| Some(Unsupported::new(construct, planned));
@@ -119,9 +124,6 @@ pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
             unsupported("dict unpacking in a comprehension", UNPLANNED)
         }
         Expr::Lambda(_) => unsupported("lambda", PLANNED),
-        Expr::Starred(starred) if starred.ctx.is_load() => {
-            unsupported("starred unpacking", PLANNED)
-        }
         Expr::Dict(dict) if dict.items.iter().any(|item| item.key.is_none()) => {
             unsupported("dict unpacking", UNPLANNED)
         }

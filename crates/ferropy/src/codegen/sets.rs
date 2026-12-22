@@ -66,7 +66,7 @@ fn call(
 impl Emitter<'_, '_> {
     pub(super) fn set_display(&mut self, set: &ExprSet) -> Result<TokenStream> {
         let elements = self.elements(&set.elts)?;
-        Ok(quote!(PySet::from_values(vec![#(#elements),*], PYTHON)?))
+        Ok(quote!(PySet::from_values(#elements, PYTHON)?))
     }
 
     /// An iterable that a set constructor or method consumes.
