@@ -109,6 +109,10 @@ static void *thread_entry(void *unused) {
 
 int main(void) {
     scalar_results();
+    bool named_result = false;
+    assert(ferropy_finance_parameter_names(true, true, true, true, true, true, true, true,
+                                           &named_result, NULL) == FERROPY_FINANCE_OK);
+    assert(named_result);
     conversions();
     exceptions();
     uint32_t status = ferropy_finance_identity(1.0, NULL, NULL);

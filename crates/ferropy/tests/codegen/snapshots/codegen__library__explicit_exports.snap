@@ -1,9 +1,17 @@
 ---
 source: crates/ferropy/tests/codegen/library.rs
+assertion_line: 285
 expression: snapshot.unwrap()
 ---
 pub use ferropy_runtime as rt;
 /// `@ferropy.export def greet(name: str) -> str`
+///
+/// Return a greeting for the supplied name.
+///
+/// The returned string includes the module's greeting prefix.
+///
+/// Example:
+///     greet("Ada")
 ///
 /// Every argument must satisfy its Python annotation. Arguments with
 /// a default in Python are required here.
@@ -12,8 +20,11 @@ pub use ferropy_runtime as rt;
 ///
 /// Returns the exception the function, or the module's code on the
 /// first call, raised.
-pub fn greet(name: ::std::string::String) -> rt::Result<::std::string::String> {
+pub fn greet(
+    name: impl ::std::convert::Into<::std::string::String>,
+) -> rt::Result<::std::string::String> {
     m0::enter()?;
+    let name = name.into();
     m0::f1(name)
 }
 /// `@mark def _chosen() -> int`

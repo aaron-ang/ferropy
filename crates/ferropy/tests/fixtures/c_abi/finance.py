@@ -5,6 +5,10 @@ print("loaded")
 
 @export
 def calculate_tax(amount: float) -> float:
+    """Calculate tax on the supplied amount.
+
+    The rate is fixed at twenty percent.
+    """
     return amount * 0.2
 
 
@@ -40,3 +44,9 @@ def boolean_result() -> float:
 
 def unselected(value: int) -> int:
     return value + 1
+
+
+@export
+def parameter_names(double: bool, double_: bool, result: bool, error: bool,
+                    _leading: bool, réel: bool, restrict: bool, NULL: bool) -> bool:
+    return double and double_ and result and error and _leading and réel and restrict and NULL

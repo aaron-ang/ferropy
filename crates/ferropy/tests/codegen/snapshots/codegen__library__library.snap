@@ -1,5 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen/library.rs
+assertion_line: 117
 expression: snapshot.unwrap()
 ---
 pub use ferropy_runtime as rt;
@@ -12,8 +13,11 @@ pub use ferropy_runtime as rt;
 ///
 /// Returns the exception the function, or the module's code on the
 /// first call, raised.
-pub fn tally(word: ::std::string::String) -> rt::Result<rt::PyNumber> {
+pub fn tally(
+    word: impl ::std::convert::Into<::std::string::String>,
+) -> rt::Result<rt::PyNumber> {
     m0::enter()?;
+    let word = word.into();
     m0::f0(word)
 }
 /// `def type(x: int, step: int = 1) -> int`

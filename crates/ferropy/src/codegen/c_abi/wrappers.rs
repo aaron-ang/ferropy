@@ -1,14 +1,15 @@
+use std::collections::HashSet;
+
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::{format_ident, quote};
 
 use super::signatures::{Function, Scalar};
+use crate::codegen::library;
 
 pub(super) fn function(function: &Function) -> TokenStream {
     let name = Ident::new(&function.symbol, Span::call_site());
     let inner = Ident::new_raw(&function.definition.name, Span::call_site());
-    let parameters: Vec<_> = (0..function.parameters.len())
-        .map(|index| format_ident!("argument{index}"))
-        .collect();
+    let parameters = parameters(function);
     let types = function.parameters.iter().map(|scalar| scalar.ty());
     let values = parameters
         .iter()
@@ -40,6 +41,16 @@ pub(super) fn function(function: &Function) -> TokenStream {
         " Call the selected Python function `{}`.",
         function.definition.name
     );
+    let documentation = library::documentation(function.definition);
+    let doc = format!(
+        "{doc} {}",
+        documentation
+            .lines()
+            .take_while(|line| !line.trim().is_empty())
+            .flat_map(str::split_whitespace)
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
     quote! {
         #[doc = #doc]
         ///
@@ -67,4 +78,43 @@ impl Scalar {
             Self::Bool => quote!(bool),
         }
     }
+}
+
+fn parameters(function: &Function) -> Vec<Ident> {
+    let mut taken = HashSet::from(["result".to_owned(), "error".to_owned()]);
+    function
+        .definition
+        .parameters
+        .iter_non_variadic_params()
+        .enumerate()
+        .map(|(index, parameter)| {
+            let original = parameter.name().as_str();
+            // C reserves leading underscores; cbindgen uses trailing underscores to escape keywords.
+            let mut base = original.trim_matches('_').to_owned();
+            while base.contains("__") {
+                base = base.replace("__", "_");
+            }
+            if matches!(
+                base.as_str(),
+                "self" | "Self" | "super" | "crate" | "restrict"
+            ) {
+                base.push('2');
+            }
+            if !base.starts_with(|c: char| c.is_ascii_alphabetic())
+                || !base.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                base = format!("parameter{index}");
+            }
+            if base.chars().any(|c| c.is_ascii_uppercase()) {
+                base.insert_str(0, "py_");
+            }
+            let mut name = base.clone();
+            let mut suffix = 2;
+            while !taken.insert(name.clone()) {
+                name = format!("{base}{suffix}");
+                suffix += 1;
+            }
+            format_ident!("r#{}", name)
+        })
+        .collect()
 }

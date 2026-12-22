@@ -6,8 +6,8 @@ fn main() {
         rt::println!("{error}");
     }
     let int = |n: i64| rt::PyNumber::from(rt::PyInt::from(n));
-    let first = libt::tally("x".into()).unwrap();
-    let second = libt::tally("x".into()).unwrap();
+    let first = libt::tally("x").unwrap();
+    let second = libt::tally(String::from("x")).unwrap();
     let next = libt::r#type(int(41), int(1)).unwrap();
     let difference = libt::r#gen(int(5), int(2)).unwrap();
     rt::println!(
@@ -74,7 +74,7 @@ fn main() {
         libt::doubled(int(3)).unwrap().to_str().unwrap()
     );
     // Module state belongs to the thread that called first.
-    let error = std::thread::spawn(|| libt::tally("y".into()).map(drop))
+    let error = std::thread::spawn(|| libt::tally("y").map(drop))
         .join()
         .unwrap()
         .unwrap_err();
