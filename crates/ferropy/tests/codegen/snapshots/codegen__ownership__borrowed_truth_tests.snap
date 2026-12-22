@@ -1,0 +1,241 @@
+---
+source: crates/ferropy/tests/codegen/ownership.rs
+expression: translation
+---
+```python
+def integer(value: int) -> bool:
+    return not not value
+
+
+def number(value: int | float | complex) -> bool:
+    return not not value
+
+
+def text(value: str) -> bool:
+    return not not value
+
+
+def sequence(value: list[int]) -> bool:
+    return not not value
+
+
+def mapping(value: dict[str, int]) -> bool:
+    return not not value
+
+
+def pair(value: tuple[int, ...]) -> bool:
+    return not not value
+
+
+def optional(value: str | None) -> bool:
+    return not not value
+
+
+def tagged(value: int | str | None) -> bool:
+    return not not value
+
+
+print(not None, not not None)
+print(integer(0), integer(1208925819614629174706176), integer(True))
+for value in [0, 1, 0.0, -0.0, 2.5, 0j, 2j, 1e309 - 1e309]:
+    print(number(value))
+print(text(""), text("rust"))
+print(sequence([]), sequence([1]))
+print(mapping({}), mapping({"value": 1}))
+print(pair(()), pair((0, 0)))
+print(optional(None), optional(""), optional("python"))
+print(tagged(None), tagged(0), tagged(1), tagged(""), tagged("native"))
+
+
+def mark(value: list[int]) -> list[int]:
+    value.append(1)
+    return value
+
+
+def short_circuit(value: list[int], events: list[int]) -> None:
+    if value and mark(events):
+        print("and")
+    if value or mark(events):
+        print("or")
+    print(not (value and mark(events)), events)
+
+
+short_circuit([], [])
+short_circuit([1], [])
+```
+
+```output
+True False
+False True True
+False
+True
+False
+False
+True
+False
+True
+True
+False True
+False True
+False True
+False True
+False False True
+False False True False True
+or
+True [1]
+and
+or
+False [1, 1]
+```
+
+```rust
+use ferropy_runtime::{
+    self as rt, Complex64, PyDict, PyInt, PyList, PyNumber, PyTuple, Truth, Value,
+};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn f0(v0: &PyNumber) -> rt::Result<bool> {
+    return Ok((!(!Truth::truth(&(*v0)))));
+}
+fn f1(v0: &PyNumber) -> rt::Result<bool> {
+    return Ok((!(!Truth::truth(&(*v0)))));
+}
+fn f2(v0: &String) -> rt::Result<bool> {
+    return Ok((!(!Truth::truth(&(*v0)))));
+}
+fn f3(v0: &PyList) -> rt::Result<bool> {
+    return Ok((!(!Truth::truth(&(*v0)))));
+}
+fn f4(v0: &PyDict) -> rt::Result<bool> {
+    return Ok((!(!Truth::truth(&(*v0)))));
+}
+fn f5(v0: &PyTuple) -> rt::Result<bool> {
+    return Ok((!(!Truth::truth(&(*v0)))));
+}
+fn f6(v0: &Option<String>) -> rt::Result<bool> {
+    return Ok((!(!Truth::truth(&(*v0)))));
+}
+fn f7(v0: &Value) -> rt::Result<bool> {
+    return Ok((!(!Truth::truth(&(*v0)))));
+}
+fn f8(v0: PyList) -> rt::Result<PyList> {
+    v0.append(Value::from(PyInt::from(1i64)));
+    return Ok(v0);
+}
+fn f9(v0: &PyList, v1: PyList) -> rt::Result<()> {
+    if Truth::truth(&(*v0)) && Truth::truth(&f8(v1.clone())?) {
+        rt::println!("{}", String::from("and"));
+    }
+    if Truth::truth(&(*v0)) || Truth::truth(&f8(v1.clone())?) {
+        rt::println!("{}", String::from("or"));
+    }
+    {
+        let p0 = !(Truth::truth(&(*v0)) && Truth::truth(&f8(v1.clone())?));
+        rt::println!("{} {}", PyNumber::from(p0), v1.to_str(PYTHON)?);
+    }
+    Ok(())
+}
+fn run() -> rt::Result<()> {
+    let mut v0: PyNumber;
+    {
+        let p0 = !Truth::truth(&());
+        let p1 = !(!Truth::truth(&()));
+        rt::println!("{} {}", PyNumber::from(p0), PyNumber::from(p1));
+    }
+    {
+        let p0 = f0(&PyNumber::from(PyInt::from(0i64)))?;
+        let p1 = f0(&PyNumber::from("1208925819614629174706176".parse::<PyInt>()?))?;
+        let p2 = f0(&PyNumber::from(true))?;
+        rt::println!(
+            "{} {} {}",
+            PyNumber::from(p0),
+            PyNumber::from(p1),
+            PyNumber::from(p2),
+        );
+    }
+    for item in PyList::new(
+            vec![
+                Value::from(PyInt::from(0i64)),
+                Value::from(PyInt::from(1i64)),
+                Value::from(0.0f64),
+                Value::from(-0.0f64),
+                Value::from(2.5f64),
+                Value::from(Complex64::new(0.0f64, 0.0f64)),
+                Value::from(Complex64::new(0.0f64, 2.0f64)),
+                Value::from(rt::constant(f64::INFINITY - f64::INFINITY, 684)),
+            ],
+        )
+        .iter_with(Value::to_number)
+    {
+        let item = item?;
+        v0 = item;
+        rt::println!("{}", PyNumber::from(f1(&v0)?));
+    }
+    {
+        let p0 = f2(&String::from(""))?;
+        let p1 = f2(&String::from("rust"))?;
+        rt::println!("{} {}", PyNumber::from(p0), PyNumber::from(p1));
+    }
+    {
+        let p0 = f3(&PyList::new(vec![]))?;
+        let p1 = f3(&PyList::new(vec![Value::from(PyInt::from(1i64))]))?;
+        rt::println!("{} {}", PyNumber::from(p0), PyNumber::from(p1));
+    }
+    {
+        let p0 = f4(&PyDict::new())?;
+        let p1 = f4(
+            &PyDict::from_pairs(
+                vec![
+                    (Value::from(String::from("value")), Value::from(PyInt::from(1i64))),
+                ],
+            )?,
+        )?;
+        rt::println!("{} {}", PyNumber::from(p0), PyNumber::from(p1));
+    }
+    {
+        let p0 = f5(&PyTuple::new(vec![]))?;
+        let p1 = f5(
+            &PyTuple::new(
+                vec![Value::from(PyInt::from(0i64)), Value::from(PyInt::from(0i64))],
+            ),
+        )?;
+        rt::println!("{} {}", PyNumber::from(p0), PyNumber::from(p1));
+    }
+    {
+        let p0 = f6(&None)?;
+        let p1 = f6(&Some(String::from("")))?;
+        let p2 = f6(&Some(String::from("python")))?;
+        rt::println!(
+            "{} {} {}",
+            PyNumber::from(p0),
+            PyNumber::from(p1),
+            PyNumber::from(p2),
+        );
+    }
+    {
+        let p0 = f7(&Value::None)?;
+        let p1 = f7(&Value::from(PyInt::from(0i64)))?;
+        let p2 = f7(&Value::from(PyInt::from(1i64)))?;
+        let p3 = f7(&Value::from(String::from("")))?;
+        let p4 = f7(&Value::from(String::from("native")))?;
+        rt::println!(
+            "{} {} {} {} {}",
+            PyNumber::from(p0),
+            PyNumber::from(p1),
+            PyNumber::from(p2),
+            PyNumber::from(p3),
+            PyNumber::from(p4),
+        );
+    }
+    f9(&PyList::new(vec![]), PyList::new(vec![]))?;
+    f9(&PyList::new(vec![Value::from(PyInt::from(1i64))]), PyList::new(vec![]))?;
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

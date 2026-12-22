@@ -98,13 +98,13 @@ fn f0(v0: PyNumber) -> rt::Result<String> {
 }
 fn f1(v0: PyNumber) -> rt::Result<PyNumber> {
     rt::println!("{}", v0.to_str()?);
-    return Ok(v0.clone());
+    return Ok(v0);
 }
 fn f2(v0: PyNumber) -> rt::Result<PyNumber> {
-    return Ok(f1(v0.clone())?);
+    return Ok(f1(v0)?);
 }
 fn f3(v0: PyNumber) -> rt::Result<PyNumber> {
-    return Ok(f1(v0.clone())?);
+    return Ok(f1(v0)?);
 }
 fn f4(mut v0: PyNumber) -> rt::Result<()> {
     if v0 > PyNumber::from(PyInt::from(0i64)) {
@@ -118,21 +118,19 @@ fn f5(v0: PyNumber) -> rt::Result<PyInt> {
     if v0 <= PyNumber::from(PyInt::from(0i64)) {
         return Ok(PyInt::from(0i64));
     }
-    return Ok(
-        f6(v0.clone().binary(Op::Sub, PyNumber::from(PyInt::from(1i64)), PYTHON)?)?,
-    );
+    return Ok(f6(v0.binary(Op::Sub, PyNumber::from(PyInt::from(1i64)), PYTHON)?)?);
 }
 fn f6(v0: PyNumber) -> rt::Result<PyInt> {
-    return Ok(f5(v0.clone())?);
+    return Ok(f5(v0)?);
 }
 fn f7(v0: PyInt) -> rt::Result<PyInt> {
-    return Ok((v0.clone() * PyInt::from(2i64)));
+    return Ok((v0 * PyInt::from(2i64)));
 }
 fn f8(v0: PyNumber) -> rt::Result<PyNumber> {
-    return Ok(v0.clone());
+    return Ok(v0);
 }
 fn f9(v0: PyNumber) -> rt::Result<PyNumber> {
-    return Ok(v0.clone().binary(Op::Div, PyNumber::from(PyInt::from(2i64)), PYTHON)?);
+    return Ok(v0.binary(Op::Div, PyNumber::from(PyInt::from(2i64)), PYTHON)?);
 }
 fn run() -> rt::Result<()> {
     let v0: bool;
@@ -153,10 +151,10 @@ fn run() -> rt::Result<()> {
     v0 = false;
     rt::println!("{}", f0(PyNumber::from(v0))?);
     v1 = PyList::new(vec![Value::from(true), Value::from(PyInt::from(2i64))]);
-    for item in v1.clone().iter_with(Value::to_number) {
+    for item in v1.iter_with(Value::to_number) {
         let item = item?;
         v2 = item;
-        rt::println!("{}", f0(v2.clone())?);
+        rt::println!("{}", f0(v2)?);
     }
     {
         let p0 = f8(PyNumber::from(PyInt::from(3i64)))?;

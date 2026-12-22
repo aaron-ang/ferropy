@@ -34,10 +34,7 @@ fn run() -> rt::Result<()> {
         v0 = item;
         for item in rt::range(PyInt::from(1i64), PyInt::from(3i64), 1) {
             v1 = item;
-            rt::println!(
-                "{}",
-                ((v0.clone() * PyInt::from(10i64)) + v1.clone()).to_str()?,
-            );
+            rt::println!("{}", ((v0.clone() * PyInt::from(10i64)) + v1).to_str()?);
         }
     }
     Ok(())

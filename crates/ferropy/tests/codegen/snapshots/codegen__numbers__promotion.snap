@@ -33,13 +33,13 @@ True
 ```rust
 use ferropy_runtime::{self as rt, PyInt, PyNumber};
 fn f0(v0: PyInt) -> rt::Result<PyInt> {
-    return Ok((v0.clone() + PyInt::from(1i64)));
+    return Ok((v0 + PyInt::from(1i64)));
 }
 fn run() -> rt::Result<()> {
     let mut v0: PyInt;
     let mut v1: PyInt;
     v0 = PyInt::from(9223372036854775807i64);
-    v0 = v0.clone() + PyInt::from(1i64);
+    v0 = v0 + PyInt::from(1i64);
     rt::println!("{}", v0.to_str()?);
     rt::println!("{}", (-PyInt::from(-9223372036854775808i64)).to_str()?);
     rt::println!(
@@ -58,8 +58,8 @@ fn run() -> rt::Result<()> {
         v1 = item;
         rt::println!("{}", v1.to_str()?);
     }
-    v0 = f0(v0.clone())?;
-    v0 = v0.clone() + f0(v0.clone())?;
+    v0 = f0(v0)?;
+    v0 = v0.clone() + f0(v0)?;
     rt::println!("{}", v0.to_str()?);
     Ok(())
 }

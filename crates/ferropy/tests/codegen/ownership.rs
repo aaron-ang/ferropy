@@ -1,6 +1,7 @@
 use indoc::indoc;
 
 use crate::differential::{self, assert_translation};
+use crate::support::Program;
 
 #[test]
 fn mutable_aliases() {
@@ -9,6 +10,17 @@ fn mutable_aliases() {
 
 #[test]
 fn failing_mutation_arguments() {
+    differential::compare_program_message(
+        indoc! {"
+            def transfer_then_fail(xs: list[int]) -> list[int]:
+                alias = xs
+                alias.append(alias[0])
+                return alias
+
+            transfer_then_fail([])
+        "},
+        "IndexError: list index out of range",
+    );
     differential::compare_program_message(
         indoc! {"
             def take(xs: list[int]) -> int:
@@ -31,4 +43,29 @@ fn failing_mutation_arguments() {
         "},
         "KeyError: 'missing'",
     );
+}
+
+#[test]
+fn verified_handle_moves() {
+    assert_translation!(include_str!("../fixtures/ownership_moves.py"));
+}
+
+#[test]
+fn verified_control_flow_moves() {
+    assert_translation!(include_str!("../fixtures/ownership_control_flow.py"));
+}
+
+#[test]
+fn verified_call_conventions() {
+    assert_translation!(include_str!("../fixtures/ownership_calls.py"));
+}
+
+#[test]
+fn call_conventions_across_modules() {
+    assert_translation!(Program::fixture("ownership_modules", "input.py"));
+}
+
+#[test]
+fn borrowed_truth_tests() {
+    assert_translation!(include_str!("../fixtures/ownership_truth.py"));
 }

@@ -8,6 +8,7 @@ use ruff_python_ast::{
 };
 
 use super::{Emitter, expr, expr::Typed};
+use crate::analysis::ownership::Operations;
 use crate::rust_type::RustType;
 
 // A `format!` template and its arguments, in source order.
@@ -33,7 +34,7 @@ impl Template {
     fn format(self) -> TokenStream {
         let text = Literal::string(&self.text);
         let args = self.args;
-        quote!(format!(#text, #(#args),*))
+        Operations::formatted(quote!(format!(#text, #(#args),*)))
     }
 }
 
@@ -103,9 +104,14 @@ impl Emitter<'_, '_> {
         }
     }
 
-    fn spec(&mut self, spec: &InterpolatedStringFormatSpec) -> Result<TokenStream> {
+    fn spec_template(&mut self, spec: &InterpolatedStringFormatSpec) -> Result<Template> {
         let mut template = Template::default();
         self.template(&spec.elements, &mut template)?;
+        Ok(template)
+    }
+
+    fn spec(&mut self, spec: &InterpolatedStringFormatSpec) -> Result<TokenStream> {
+        let template = self.spec_template(spec)?;
         if template.args.is_empty() {
             let text = template.literal;
             return Ok(quote!(#text));
@@ -128,12 +134,12 @@ impl Emitter<'_, '_> {
             let dynamic = spec.elements.interpolations().next().is_some();
             if dynamic && self.python() < PythonVersion::PY313 {
                 let (owned, ty) = self.expr(value)?;
-                let spec = self.spec(spec)?;
+                let spec = self.spec_template(spec)?.format();
                 let text = converted((quote!(value), ty), conversion, true);
                 return Ok(quote!({
                     let value = #owned;
                     let spec = #spec;
-                    rt::format::string(&#text, spec, PYTHON)?
+                    rt::format::string(&#text, &spec, PYTHON)?
                 }));
             }
             let typed = self.value(value, false)?;

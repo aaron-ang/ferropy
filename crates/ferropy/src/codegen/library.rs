@@ -106,7 +106,18 @@ fn wrapper(def: &StmtFunctionDef, id: &Ident, signature: &Signature, header: &st
         }
     }
     // The public interface keeps the annotation's full range of values.
-    let call = quote!(m0::#inner(#(#params),*));
+    let arguments = params
+        .iter()
+        .zip(&signature.borrowed)
+        .map(|(param, &borrowed)| {
+            if borrowed {
+                quote!(&#param)
+            } else {
+                quote!(#param)
+            }
+        })
+        .collect::<Vec<_>>();
+    let call = quote!(m0::#inner(#(#arguments),*));
     let exact = match signature.returns {
         RustType::Int => quote!(#call.map(rt::PyNumber::from)),
         RustType::Optional(RustType::Int) => quote!(#call.map(|v| v.map(rt::PyNumber::from))),
@@ -122,7 +133,7 @@ fn wrapper(def: &StmtFunctionDef, id: &Ident, signature: &Signature, header: &st
                     #bindings
                     #exact
                 }
-                (#(#narrowed,)*) => m0::#outer(#(#params),*),
+                (#(#narrowed,)*) => m0::#outer(#(#arguments),*),
             }
         }
     };

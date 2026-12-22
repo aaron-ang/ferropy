@@ -81,7 +81,7 @@ fn f0(v0: PyInt) -> rt::Result<PyInt> {
     crate::m1::run()?;
     crate::m1::run()?;
     v1 = rt::Global::import(&crate::m1::G0, "helper", "VALUE")?;
-    return Ok((crate::m1::f0(v0.clone())? + crate::m1::f0(v1.clone())?));
+    return Ok((crate::m1::f0(v0)? + crate::m1::f0(v1)?));
 }
 fn f1() -> rt::Result<PyInt> {
     return Ok({
@@ -152,7 +152,7 @@ mod m1 {
         rt::Global::clear(&G0);
     }
     pub(crate) fn f0(v0: PyInt) -> rt::Result<PyInt> {
-        return Ok((v0.clone() * PyInt::from(2i64)));
+        return Ok((v0 * PyInt::from(2i64)));
     }
     thread_local! {
         pub(crate) static MODULE: rt::Module = const { rt::Module::new() };
@@ -206,7 +206,7 @@ mod m3 {
     pub(crate) fn f0(v0: PyInt) -> rt::Result<PyInt> {
         crate::m1::run()?;
         return Ok(
-            (((v0.clone() * PyInt::from(3i64))
+            (((v0 * PyInt::from(3i64))
                 + rt::Global::attribute(&crate::m1::G0, "helper", "VALUE")?)
                 - PyInt::from(10i64)),
         );

@@ -1,0 +1,142 @@
+---
+source: crates/ferropy/tests/codegen/ownership.rs
+expression: translation
+---
+```python
+def extend(dst: list[int], src: list[int]) -> None:
+    dst.append(src[0])
+
+
+def first(xs: list[int], n: int) -> None:
+    if n > 0:
+        second(xs, n - 1)
+    else:
+        xs.append(4)
+
+
+def second(xs: list[int], n: int) -> None:
+    if n > 0:
+        first(xs, n - 1)
+    else:
+        xs.append(5)
+
+
+def retained(xs: list[int]) -> list[int]:
+    return xs
+
+
+def forward(xs: list[int]) -> list[int]:
+    return retained(xs)
+
+
+def rebind(xs: list[int], replace: bool) -> None:
+    if replace:
+        xs = [7]
+    xs.append(6)
+    print(xs)
+
+
+def observe(table: dict[str, int]) -> int:
+    return table["value"]
+
+
+xs = [1]
+extend(xs, xs)
+first(xs, 3)
+print(xs)
+alias = forward(xs)
+alias.append(9)
+print(xs, alias)
+rebind(xs, True)
+rebind(xs, False)
+print(xs)
+print(observe({"value": 2}))
+```
+
+```output
+[1, 1, 5]
+[1, 1, 5, 9] [1, 1, 5, 9]
+[7, 6]
+[1, 1, 5, 9, 6]
+[1, 1, 5, 9, 6]
+2
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyDict, PyInt, PyList, PyNumber, Value};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn f0(v0: &PyList, v1: &PyList) -> rt::Result<()> {
+    (*v0).append(Value::from((*v1).get(&PyInt::from(0i64))?.number()?));
+    Ok(())
+}
+fn f1(v0: &PyList, v1: PyInt) -> rt::Result<()> {
+    if v1 > PyInt::from(0i64) {
+        f2(&(*v0), (v1 - PyInt::from(1i64)))?;
+    } else {
+        (*v0).append(Value::from(PyInt::from(4i64)));
+    }
+    Ok(())
+}
+fn f2(v0: &PyList, v1: PyInt) -> rt::Result<()> {
+    if v1 > PyInt::from(0i64) {
+        f1(&(*v0), (v1 - PyInt::from(1i64)))?;
+    } else {
+        (*v0).append(Value::from(PyInt::from(5i64)));
+    }
+    Ok(())
+}
+fn f3(v0: PyList) -> rt::Result<PyList> {
+    return Ok(v0);
+}
+fn f4(v0: PyList) -> rt::Result<PyList> {
+    return Ok(f3(v0)?);
+}
+fn f5(mut v0: PyList, v1: bool) -> rt::Result<()> {
+    if v1 {
+        v0 = PyList::new(vec![Value::from(PyInt::from(7i64))]);
+    }
+    v0.append(Value::from(PyInt::from(6i64)));
+    rt::println!("{}", v0.to_str(PYTHON)?);
+    Ok(())
+}
+fn f6(v0: &PyDict) -> rt::Result<PyNumber> {
+    return Ok((*v0).get(Value::from(String::from("value")))?.number()?);
+}
+fn run() -> rt::Result<()> {
+    let v0: PyList;
+    let v1: PyList;
+    v0 = PyList::new(vec![Value::from(PyInt::from(1i64))]);
+    f0(&v0, &v0)?;
+    f1(&v0, PyInt::from(3i64))?;
+    rt::println!("{}", v0.to_str(PYTHON)?);
+    v1 = f4(v0.clone())?;
+    v1.append(Value::from(PyInt::from(9i64)));
+    rt::println!("{} {}", v0.to_str(PYTHON)?, v1.to_str(PYTHON)?);
+    f5(v0.clone(), true)?;
+    f5(v0.clone(), false)?;
+    rt::println!("{}", v0.to_str(PYTHON)?);
+    rt::println!(
+        "{}",
+        f6(
+                &PyDict::from_pairs(
+                    vec![
+                        (
+                            Value::from(String::from("value")),
+                            Value::from(PyInt::from(2i64)),
+                        ),
+                    ],
+                )?,
+            )?
+            .to_str()?,
+    );
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

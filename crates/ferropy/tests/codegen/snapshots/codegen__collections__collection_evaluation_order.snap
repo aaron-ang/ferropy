@@ -36,12 +36,12 @@ print(xs)
 ```rust
 use ferropy_runtime::{self as rt, Op, PyDict, PyInt, PyList, PyNumber, Value};
 const PYTHON: rt::Python = rt::Python::V3_14;
-fn f0(v0: PyList) -> rt::Result<PyInt> {
-    v0.append(Value::from(PyInt::from(0i64)));
-    return Ok((v0.length() - PyInt::from(1i64)));
+fn f0(v0: &PyList) -> rt::Result<PyInt> {
+    (*v0).append(Value::from(PyInt::from(0i64)));
+    return Ok(((*v0).length() - PyInt::from(1i64)));
 }
-fn f1(v0: PyList) -> rt::Result<PyInt> {
-    v0.pop(None)?.number()?;
+fn f1(v0: &PyList) -> rt::Result<PyInt> {
+    (*v0).pop(None)?.number()?;
     return Ok(PyInt::from(7i64));
 }
 fn run() -> rt::Result<()> {
@@ -62,8 +62,8 @@ fn run() -> rt::Result<()> {
         v0.set(&PyInt::from(0i64), value)?;
     }
     {
-        let value = Value::from(f1(v0.clone())?);
-        v0.set(&f0(v0.clone())?, value)?;
+        let value = Value::from(f1(&v0)?);
+        v0.set(&f0(&v0)?, value)?;
     }
     rt::println!("{}", v0.to_str(PYTHON)?);
     v1 = PyDict::from_pairs(

@@ -33,7 +33,7 @@ starting
 ```
 
 ```rust
-use ferropy_runtime::{self as rt, PyInt, PyNumber};
+use ferropy_runtime::{self as rt, PyInt, Truth};
 fn f0() -> rt::Result<PyInt> {
     return Ok(f1()?);
 }
@@ -41,8 +41,8 @@ fn f1() -> rt::Result<PyInt> {
     return Ok(PyInt::from(99i64));
 }
 fn f2(v0: PyInt) -> rt::Result<PyInt> {
-    if PyNumber::from(v0.clone()).truth() {
-        return Ok(f2((v0.clone() - PyInt::from(1i64)))?);
+    if Truth::truth(&v0) {
+        return Ok(f2((v0 - PyInt::from(1i64)))?);
     }
     return Ok(f0()?);
 }

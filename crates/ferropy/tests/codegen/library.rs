@@ -5,7 +5,7 @@ use std::{fs, path::Path, process::Command};
 use indoc::indoc;
 
 use super::{differential, native};
-use crate::support::{self, RELEASES, SNAPSHOT_RELEASE};
+use crate::support::{self, Program, RELEASES, SNAPSHOT_RELEASE};
 
 support::per_release!(rejects_type_only_marker);
 
@@ -241,7 +241,7 @@ fn build_library_command() {
 #[test]
 fn explicit_exports() {
     let dir = support::test_dir();
-    support::Program::fixture("library_exports", "libt.py").write(&dir);
+    Program::fixture("library_exports", "libt.py").write(&dir);
     let caller = support::fixture("library_exports/caller.rs");
     let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("python");
     let mut snapshot = None;
@@ -312,4 +312,35 @@ fn identity_decorator(python: &str) {
             .args(["-c", source]),
     );
     assert_eq!(output, support::text_mode("ok\n"));
+}
+
+#[test]
+fn borrowed_handles_in_wide_wrappers() {
+    let mut snapshot = None;
+    for version in RELEASES {
+        let dir = support::test_dir();
+        Program::fixture("ownership_library", "libt.py").write(&dir);
+        support::stdout(differential::ferropy(&dir, "check").args([
+            "--lib",
+            "--python-version",
+            version,
+            "libt.py",
+        ]));
+        let rust = fs::read_to_string(dir.join(".ferropy/libt.lib/src/lib.rs")).unwrap();
+        let python = differential::cpython(version, &dir.join("caller.py"));
+        assert!(python.status.success(), "{python:?}");
+        assert_eq!(
+            call_library_from(
+                &dir,
+                &rust,
+                &support::fixture("ownership_library/caller.rs")
+            ),
+            String::from_utf8(python.stdout).unwrap(),
+            "{version}",
+        );
+        if version == SNAPSHOT_RELEASE {
+            snapshot = Some(rust);
+        }
+    }
+    insta::assert_snapshot!(snapshot.unwrap());
 }

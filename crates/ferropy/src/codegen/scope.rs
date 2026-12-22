@@ -1,5 +1,7 @@
 //! Assign stable slots and emit declarations for Python function locals.
 
+use std::mem;
+
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
@@ -12,7 +14,7 @@ use super::{
     expr::{self, Typed},
     stmt,
 };
-use crate::analysis;
+use crate::analysis::{self, ownership::Operations};
 use crate::rust_type::RustType;
 
 // How code reads a module-level name kept as state, which decides the
@@ -35,8 +37,21 @@ pub(super) struct Local {
 }
 
 impl Local {
-    fn id(&self) -> Ident {
+    pub(super) fn id(&self) -> Ident {
         format_ident!("v{}", self.slot)
+    }
+
+    pub(super) fn borrowable(&self) -> bool {
+        !self.mutable && !self.ty.is_copy()
+    }
+
+    pub(super) fn argument(&self, borrowed: bool) -> TokenStream {
+        if borrowed {
+            let (id, ty) = (self.id(), self.ty);
+            quote!(#id: &#ty)
+        } else {
+            self.declaration()
+        }
     }
 
     pub(super) fn declaration(&self) -> TokenStream {
@@ -70,6 +85,7 @@ impl Emitter<'_, '_> {
         self.widened.clear();
         loop {
             self.retry = false;
+            self.ownership = Operations::default();
             // Each pass checks the whole scope again.
             self.rejected.truncate(rejected);
             self.silenced.truncate(silenced);
@@ -153,7 +169,9 @@ impl Emitter<'_, '_> {
         };
         let id = self.locals[key].id();
         let place = if owned && !storage.is_copy() {
-            quote!(#id.clone())
+            self.ownership.read(id.clone(), name.range())
+        } else if !storage.is_copy() {
+            self.ownership.borrow(id.clone(), name.range())
         } else {
             quote!(#id)
         };
@@ -165,12 +183,22 @@ impl Emitter<'_, '_> {
                 let value = if inner.is_copy() {
                     quote!(#id.unwrap())
                 } else {
-                    quote!(#id.clone().unwrap())
+                    let place = if owned {
+                        place.clone()
+                    } else {
+                        self.ownership.read(id.clone(), name.range())
+                    };
+                    quote!(#place.unwrap())
                 };
                 (value, *inner)
             }
             RustType::Value if narrowed != RustType::Value => {
-                expr::unbox(quote!(#id.clone()), narrowed)
+                let place = if owned {
+                    place
+                } else {
+                    self.ownership.read(id.clone(), name.range())
+                };
+                expr::unbox(place, narrowed)
             }
             // A tagged number stays tagged when ty narrows it.
             _ => (place, storage),
@@ -391,6 +419,7 @@ impl Emitter<'_, '_> {
         let id = local.id();
         self.bound.insert(key.to_owned());
         self.poisoned.remove(key);
+        let value = Operations::owned(value);
         let value = stmt::ungroup(value);
         self.push(quote!(#id = #value;));
         Ok(())
@@ -425,6 +454,25 @@ impl Emitter<'_, '_> {
             .mutable = true;
         self.push(quote!(#id.push_str(#text);));
         Ok(true)
+    }
+
+    pub(super) fn finish_body(
+        &mut self,
+        parameters: &[Ident],
+        borrowed: &[Ident],
+        body: &TokenStream,
+    ) -> Result<TokenStream> {
+        let locals = self.finish_scope(parameters.len());
+        let operations = mem::take(&mut self.ownership);
+        operations.finish(
+            parameters,
+            borrowed,
+            quote!(#locals #body),
+            !self.shared.rejected()
+                && self.rejected.is_empty()
+                && !self.retry
+                && !self.shared.retry,
+        )
     }
 
     // Hoist declarations because Python locals have function scope.

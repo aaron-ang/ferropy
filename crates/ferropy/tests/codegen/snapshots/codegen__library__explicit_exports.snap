@@ -58,7 +58,7 @@ mod m0 {
         return Ok(String::from("Hello, "));
     }
     pub(crate) fn f1(v0: String) -> rt::Result<String> {
-        return Ok((f0()? + &v0.clone()));
+        return Ok((f0()? + &v0));
     }
     pub(crate) fn f2() -> rt::Result<PyInt> {
         return Ok(PyInt::from(7i64));

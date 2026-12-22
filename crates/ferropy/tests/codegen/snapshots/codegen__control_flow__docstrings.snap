@@ -43,11 +43,11 @@ fn f0(v0: PyInt) -> rt::Result<PyInt> {
     let mut v1: PyInt;
     let mut v2: PyInt;
     v1 = PyInt::from(0i64);
-    for item in rt::range(PyInt::from(0), v0.clone(), 1) {
+    for item in rt::range(PyInt::from(0), v0, 1) {
         v2 = item;
-        v1 = v1.clone() + PyInt::from(K0);
+        v1 = v1 + PyInt::from(K0);
     }
-    return Ok(v1.clone());
+    return Ok(v1);
 }
 fn f1() -> rt::Result<()> {
     Ok(())

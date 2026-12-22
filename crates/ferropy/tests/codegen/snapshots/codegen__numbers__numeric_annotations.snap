@@ -36,19 +36,19 @@ True
 use ferropy_runtime::{self as rt, Complex64, Op, PyInt, PyNumber, Value};
 const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0(v0: PyNumber) -> rt::Result<PyNumber> {
-    return Ok(v0.clone());
+    return Ok(v0);
 }
 fn f1(v0: PyNumber) -> rt::Result<PyNumber> {
-    return Ok(v0.clone());
+    return Ok(v0);
 }
 fn f2(v0: PyNumber) -> rt::Result<PyNumber> {
-    return Ok(v0.clone());
+    return Ok(v0);
 }
 fn f3(v0: Option<PyNumber>, v1: Option<PyNumber>) -> rt::Result<Option<PyNumber>> {
     if !v0.is_none() {
-        return Ok(Some(v0.clone().unwrap()));
+        return Ok(Some(v0.unwrap()));
     }
-    return Ok(v1.clone());
+    return Ok(v1);
 }
 fn run() -> rt::Result<()> {
     {

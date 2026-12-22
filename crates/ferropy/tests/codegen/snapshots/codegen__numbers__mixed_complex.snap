@@ -39,7 +39,7 @@ print(complex(inf, inf) * complex(1, 0))
 use ferropy_runtime::{self as rt, Complex64, Op, PyInt, PyNumber};
 const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0(v0: PyNumber, v1: PyNumber) -> rt::Result<PyNumber> {
-    return Ok(v0.clone().binary(Op::Mul, v1.clone(), PYTHON)?);
+    return Ok(v0.binary(Op::Mul, v1, PYTHON)?);
 }
 fn run() -> rt::Result<()> {
     let v0: f64;

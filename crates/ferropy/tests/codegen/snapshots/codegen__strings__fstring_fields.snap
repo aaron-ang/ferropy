@@ -35,23 +35,23 @@ use ferropy_runtime::{
     self as rt, Complex64, Op, PyDict, PyInt, PyList, PyNumber, PyTuple, Value,
 };
 const PYTHON: rt::Python = rt::Python::V3_14;
-fn f0(v0: PyInt, v1: PyNumber, v2: String) -> rt::Result<String> {
+fn f0(v0: &PyInt, v1: &PyNumber, v2: &String) -> rt::Result<String> {
     return Ok(
         format!(
             "n={} x={} s={} {} {{braces}} n={} x = {} s={} s={}",
-            v0.to_str()?,
-            v1.to_str()?,
-            rt::strings::repr(&v2),
-            rt::strings::ascii(&rt::strings::repr(&v2)),
-            v0.to_str()?,
-            v1.to_str()?,
-            v2,
-            v2,
+            (*v0).to_str()?,
+            (*v1).to_str()?,
+            rt::strings::repr(&(*v2)),
+            rt::strings::ascii(&rt::strings::repr(&(*v2))),
+            (*v0).to_str()?,
+            (*v1).to_str()?,
+            (*v2),
+            (*v2),
         ),
     );
 }
-fn f1(v0: PyList) -> rt::Result<String> {
-    v0.append(Value::from(v0.length()));
+fn f1(v0: &PyList) -> rt::Result<String> {
+    (*v0).append(Value::from((*v0).length()));
     return Ok(String::from("+"));
 }
 fn run() -> rt::Result<()> {
@@ -63,18 +63,18 @@ fn run() -> rt::Result<()> {
     v2 = String::from("é");
     rt::println!(
         "{}",
-        f0(PyInt::from(7i64), PyNumber::from(1e16f64), String::from("café"))?,
+        f0(&PyInt::from(7i64), &PyNumber::from(1e16f64), &String::from("café"))?,
     );
     rt::println!(
         "{}",
-        f0(PyInt::from(-3i64), PyNumber::from(-0.0f64), String::from("it's"))?,
+        f0(&PyInt::from(-3i64), &PyNumber::from(-0.0f64), &String::from("it's"))?,
     );
     rt::println!(
         "{}",
         format!(
             "{}{}{} {} {}",
             v0.to_str(PYTHON)?,
-            f1(v0.clone())?,
+            f1(&v0)?,
             v0.to_str(PYTHON)?,
             rt::strings::ascii(
                 &PyList::new(

@@ -61,21 +61,21 @@ True True
 ```
 
 ```rust
-use ferropy_runtime::{self as rt, Op, PyDict, PyInt, PyList, PyNumber, Value};
+use ferropy_runtime::{self as rt, Op, PyDict, PyInt, PyList, PyNumber, Truth, Value};
 const PYTHON: rt::Python = rt::Python::V3_14;
-fn f0(v0: PyList, v1: PyInt) -> rt::Result<Option<PyInt>> {
+fn f0(v0: &PyList, v1: &PyInt) -> rt::Result<Option<PyInt>> {
     let mut v2: PyInt;
-    for item in rt::range(PyInt::from(0), v0.length(), 1) {
+    for item in rt::range(PyInt::from(0), (*v0).length(), 1) {
         v2 = item;
-        if v0.get(&v2)?.number()? == PyNumber::from(v1.clone()) {
-            return Ok(Some(v2.clone()));
+        if (*v0).get(&v2)?.number()? == PyNumber::from((*v1).clone()) {
+            return Ok(Some(v2));
         }
     }
     return Ok(None);
 }
-fn f1(v0: PyList) -> rt::Result<Option<String>> {
-    if v0.length() > PyInt::from(0i64) {
-        return Ok(Some(v0.get(&PyInt::from(0i64))?.string()?));
+fn f1(v0: &PyList) -> rt::Result<Option<String>> {
+    if (*v0).length() > PyInt::from(0i64) {
+        return Ok(Some((*v0).get(&PyInt::from(0i64))?.string()?));
     }
     Ok(None)
 }
@@ -88,22 +88,22 @@ fn run() -> rt::Result<()> {
     let mut v5: Option<PyNumber>;
     let mut v6: Option<PyInt>;
     v0 = f0(
-        PyList::new(
+        &PyList::new(
             vec![
                 Value::from(PyInt::from(4i64)),
                 Value::from(PyInt::from(5i64)),
                 Value::from(PyInt::from(6i64)),
             ],
         ),
-        PyInt::from(5i64),
+        &PyInt::from(5i64),
     )?;
     {
         let p1 = f0(
-            PyList::new(vec![Value::from(PyInt::from(1i64))]),
-            PyInt::from(9i64),
+            &PyList::new(vec![Value::from(PyInt::from(1i64))]),
+            &PyInt::from(9i64),
         )?;
-        let p2 = f1(PyList::new(vec![]))?;
-        let p3 = f1(PyList::new(vec![Value::from(String::from("a"))]))?;
+        let p2 = f1(&PyList::new(vec![]))?;
+        let p3 = f1(&PyList::new(vec![Value::from(String::from("a"))]))?;
         rt::println!(
             "{} {} {} {}",
             Value::from(v0.clone()).to_str(PYTHON)?,
@@ -115,11 +115,11 @@ fn run() -> rt::Result<()> {
     if !v0.is_none() {
         rt::println!("{}", (v0.clone().unwrap() + PyInt::from(1i64)).to_str()?);
     }
-    if Value::from(v0.clone()).truth() {
-        rt::println!("{} {}", String::from("truthy"), v0.clone().unwrap().to_str()?);
+    if Truth::truth(&v0) {
+        rt::println!("{} {}", String::from("truthy"), v0.unwrap().to_str()?);
     }
-    v1 = f0(PyList::new(vec![Value::from(PyInt::from(0i64))]), PyInt::from(0i64))?;
-    if !Value::from(v1.clone()).truth() {
+    v1 = f0(&PyList::new(vec![Value::from(PyInt::from(0i64))]), &PyInt::from(0i64))?;
+    if !Truth::truth(&v1) {
         {
             let p2 = v1.is_none();
             let p3 = Value::from(v1.clone()).equals(&Value::from(PyInt::from(0i64)))?;
@@ -127,7 +127,7 @@ fn run() -> rt::Result<()> {
             rt::println!(
                 "{} {} {} {} {}",
                 String::from("falsy"),
-                Value::from(v1.clone()).to_str(PYTHON)?,
+                Value::from(v1).to_str(PYTHON)?,
                 PyNumber::from(p2),
                 PyNumber::from(p3),
                 PyNumber::from(p4),
@@ -151,7 +151,7 @@ fn run() -> rt::Result<()> {
             .is_none();
         rt::println!(
             "{} {} {} {}",
-            Value::from(v3.clone()).to_str(PYTHON)?,
+            Value::from(v3).to_str(PYTHON)?,
             Value::from(p1).to_str(PYTHON)?,
             PyNumber::from(p2),
             PyNumber::from(p3),
@@ -165,11 +165,11 @@ fn run() -> rt::Result<()> {
         if !v5.is_none() {
             {
                 let p1 = Value::from(v5.clone().unwrap()).repr(PYTHON)?;
-                rt::println!("{} {}", v5.clone().unwrap().to_str()?, p1);
+                rt::println!("{} {}", v5.unwrap().to_str()?, p1);
             }
         } else {
             {
-                let p1 = Value::None.repr(PYTHON)?;
+                let p1 = Value::from(()).repr(PYTHON)?;
                 rt::println!("{} {}", String::from("none"), p1);
             }
         }
@@ -189,10 +189,10 @@ fn run() -> rt::Result<()> {
         if v6.is_none() {
             v6 = Some(PyInt::from(0i64));
         } else {
-            v6 = Some(v6.clone().unwrap() + PyInt::from(1i64));
+            v6 = Some(v6.unwrap() + PyInt::from(1i64));
         }
     }
-    rt::println!("{}", v6.clone().unwrap().to_str()?);
+    rt::println!("{}", v6.unwrap().to_str()?);
     Ok(())
 }
 #[global_allocator]

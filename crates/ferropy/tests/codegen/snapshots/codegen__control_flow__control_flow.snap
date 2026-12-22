@@ -43,18 +43,18 @@ fn f0() -> rt::Result<PyInt> {
     let mut v0: PyInt;
     v0 = PyInt::from(0i64);
     loop {
-        v0 = v0.clone() + PyInt::from(1i64);
+        v0 = v0 + PyInt::from(1i64);
         if v0.clone().modulo(PyInt::from(2i64), PYTHON)? == PyInt::from(0i64) {
             break;
         }
     }
-    return Ok(v0.clone());
+    return Ok(v0);
 }
-fn f1(v0: PyInt) -> rt::Result<()> {
-    if v0 < PyInt::from(0i64) {
+fn f1(v0: &PyInt) -> rt::Result<()> {
+    if (*v0) < PyInt::from(0i64) {
         return Ok(());
     }
-    rt::println!("{} {}", String::from("n"), v0.to_str()?);
+    rt::println!("{} {}", String::from("n"), (*v0).to_str()?);
     Ok(())
 }
 fn run() -> rt::Result<()> {
@@ -66,8 +66,8 @@ fn run() -> rt::Result<()> {
         }
         rt::println!("{}", v0.to_str()?);
     }
-    f1(PyInt::from(-1i64))?;
-    f1(f0()?)?;
+    f1(&PyInt::from(-1i64))?;
+    f1(&f0()?)?;
     rt::println!(
         "{} {} {} {} {} {}",
         PyInt::from(1i64).to_str()?,

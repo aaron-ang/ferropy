@@ -62,30 +62,32 @@ consume {'value': 5, 'copy': 5}
 ```rust
 use ferropy_runtime::{self as rt, PyDict, PyInt, PyList, PyNumber, Value};
 const PYTHON: rt::Python = rt::Python::V3_14;
-fn f0(v0: PyList, v1: PyList) -> rt::Result<()> {
-    v0.append(Value::from(v1.get(&PyInt::from(0i64))?.number()?));
+fn f0(v0: &PyList, v1: &PyList) -> rt::Result<()> {
+    (*v0).append(Value::from((*v1).get(&PyInt::from(0i64))?.number()?));
     Ok(())
 }
 fn f1(v0: PyList) -> rt::Result<PyList> {
-    return Ok(v0.clone());
+    return Ok(v0);
 }
-fn f2(v0: PyList) -> rt::Result<PyNumber> {
-    rt::println!("{} {}", String::from("take"), v0.to_str(PYTHON)?);
-    return Ok(v0.pop(None)?.number()?);
+fn f2(v0: &PyList) -> rt::Result<PyNumber> {
+    rt::println!("{} {}", String::from("take"), (*v0).to_str(PYTHON)?);
+    return Ok((*v0).pop(None)?.number()?);
 }
-fn f3(v0: PyDict, v1: PyDict) -> rt::Result<()> {
+fn f3(v0: &PyDict, v1: &PyDict) -> rt::Result<()> {
     {
-        let value = Value::from(v1.get(Value::from(String::from("value")))?.number()?);
-        v0.set(Value::from(String::from("copy")), value)?;
+        let value = Value::from(
+            (*v1).get(Value::from(String::from("value")))?.number()?,
+        );
+        (*v0).set(Value::from(String::from("copy")), value)?;
     }
     Ok(())
 }
 fn f4(v0: PyDict) -> rt::Result<PyDict> {
-    return Ok(v0.clone());
+    return Ok(v0);
 }
-fn f5(v0: PyDict) -> rt::Result<PyNumber> {
-    rt::println!("{} {}", String::from("consume"), v0.to_str(PYTHON)?);
-    return Ok(v0.get(Value::from(String::from("value")))?.number()?);
+fn f5(v0: &PyDict) -> rt::Result<PyNumber> {
+    rt::println!("{} {}", String::from("consume"), (*v0).to_str(PYTHON)?);
+    return Ok((*v0).get(Value::from(String::from("value")))?.number()?);
 }
 fn run() -> rt::Result<()> {
     let mut v0: PyList;
@@ -95,28 +97,28 @@ fn run() -> rt::Result<()> {
     let v4: PyDict;
     let v5: PyDict;
     v0 = PyList::new(vec![Value::from(PyInt::from(3i64))]);
-    f0(v0.clone(), v0.clone())?;
+    f0(&v0, &v0)?;
     v1 = f1(v0.clone())?;
-    v2 = PyList::new(vec![Value::from(v0.clone())]);
+    v2 = PyList::new(vec![Value::from(v0)]);
     v0 = PyList::new(vec![Value::from(PyInt::from(7i64))]);
-    v1.append(Value::from(f2(v2.get(&PyInt::from(0i64))?.list()?)?));
+    v1.append(Value::from(f2(&v2.get(&PyInt::from(0i64))?.list()?)?));
     rt::println!("{} {} {}", v0.to_str(PYTHON)?, v1.to_str(PYTHON)?, v2.to_str(PYTHON)?);
     v2.get(&PyInt::from(0i64))?.list()?.append(Value::from(PyInt::from(4i64)));
     rt::println!("{} {} {}", v0.to_str(PYTHON)?, v1.to_str(PYTHON)?, v2.to_str(PYTHON)?);
     v3 = PyDict::from_pairs(
         vec![(Value::from(String::from("value")), Value::from(PyInt::from(5i64)))],
     )?;
-    f3(v3.clone(), v3.clone())?;
+    f3(&v3, &v3)?;
     v4 = f4(v3.clone())?;
     v5 = PyDict::from_pairs(
-        vec![(Value::from(String::from("inner")), Value::from(v3.clone()))],
+        vec![(Value::from(String::from("inner")), Value::from(v3))],
     )?;
     v3 = PyDict::from_pairs(
         vec![(Value::from(String::from("value")), Value::from(PyInt::from(9i64)))],
     )?;
     {
         let value = Value::from(
-            f5(v5.get(Value::from(String::from("inner")))?.dict()?)?,
+            f5(&v5.get(Value::from(String::from("inner")))?.dict()?)?,
         );
         v4.set(Value::from(String::from("next")), value)?;
     }

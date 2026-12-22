@@ -38,6 +38,7 @@ use ty_module_resolver::{ImportingFile, ModuleName};
 
 use self::module::{declare_globals, emit_module, identifiers, runtime_imports};
 use self::state::{Emitter, Shared, Signature};
+use crate::analysis::ownership::Operations;
 use crate::db::TranspilerDb;
 use crate::diagnostics::{OutputFormat, Report};
 use crate::program::{self, Module, Program};
@@ -618,6 +619,7 @@ struct Emission {
 }
 
 fn pretty(code: TokenStream) -> Result<String> {
+    let code = Operations::render(code)?;
     let file = syn::parse2::<syn::File>(code)?;
     Ok(prettyplease::unparse(&file))
 }

@@ -5,7 +5,7 @@ use ruff_python_ast::{Expr, ExprCall, Stmt, StmtFor};
 use ruff_text_size::Ranged;
 
 use super::{Emitter, Unsupported, expr, stmt::Source};
-use crate::analysis;
+use crate::analysis::{self, ownership::Operations};
 use crate::rust_type::RustType::{self, Dict, Int, List, Tuple};
 
 impl Emitter<'_, '_> {
@@ -42,7 +42,8 @@ impl Emitter<'_, '_> {
                 scope.push(quote!(let item = item?;));
                 scope.bind_item(&stmt.target)
             })?;
-            self.push(quote!(for item in #dict.view(rt::View::#view) { #body }));
+            let iterable = Operations::iterator(quote!(#dict.view(rt::View::#view)));
+            self.push(quote!(for item in #iterable { #body }));
             return Ok(());
         }
         let (iterable, ty) = self.expr(&stmt.iter)?;
@@ -72,10 +73,12 @@ impl Emitter<'_, '_> {
                 scope.push(quote!(let item = item?;));
                 scope.assign_target(&stmt.target, quote!(item), Source::Typed(RustType::Number))
             })?;
-            self.push(quote!(for item in #iterable.iter_with(Value::to_number) { #body }));
+            let iterable = Operations::iterator(quote!(#iterable.iter_with(Value::to_number)));
+            self.push(quote!(for item in #iterable { #body }));
             return Ok(());
         }
         let body = self.loop_body(&stmt.body, |scope| scope.bind_item(&stmt.target))?;
+        let iterable = Operations::iterator(iterable);
         self.push(quote!(for item in #iterable { #body }));
         Ok(())
     }
@@ -137,7 +140,8 @@ impl Emitter<'_, '_> {
         // Python evaluates the bounds once, before the first iteration.
         let step = Literal::i64_unsuffixed(step);
         let body = self.loop_body(&stmt.body, |scope| scope.assign(name, quote!(item), Int))?;
-        self.push(quote!(for item in rt::range(#start, #end, #step) { #body }));
+        let iterable = Operations::iterator(quote!(rt::range(#start, #end, #step)));
+        self.push(quote!(for item in #iterable { #body }));
         Ok(())
     }
 

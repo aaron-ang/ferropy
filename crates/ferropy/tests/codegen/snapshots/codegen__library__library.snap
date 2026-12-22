@@ -88,9 +88,9 @@ pub fn describe_pair(
             y @ (None | ::std::option::Option::Some(rt::PyNumber::Int(_))),
         ) => {
             let y = y.map(rt::PyNumber::integer).transpose()?;
-            m0::f5(x, y)
+            m0::f5(&x, y)
         }
-        (x, y) => m0::f5_wide(x, y),
+        (x, y) => m0::f5_wide(&x, y),
     }
 }
 /// `def descend(n: int) -> int`
@@ -163,22 +163,22 @@ mod m0 {
         }
         return Ok(
             rt::Global::name(&G0, "counts")?
-                .get(Value::from(v0.clone()))?
+                .get(Value::from(v0))?
                 .number()?
                 .binary(Op::Mul, PyNumber::from(PyInt::from(K0)), PYTHON)?,
         );
     }
     pub(crate) fn f1(v0: PyInt, v1: PyInt) -> rt::Result<PyInt> {
-        return Ok((v0.clone() + v1.clone()));
+        return Ok((v0 + v1));
     }
     pub(crate) fn f1_wide(v0: PyNumber, v1: PyNumber) -> rt::Result<PyNumber> {
-        return Ok(v0.clone().binary(Op::Add, v1.clone(), PYTHON)?);
+        return Ok(v0.binary(Op::Add, v1, PYTHON)?);
     }
     pub(crate) fn f2(v0: PyInt, v1: PyInt) -> rt::Result<PyInt> {
-        return Ok((v0.clone() - v1.clone()));
+        return Ok((v0 - v1));
     }
     pub(crate) fn f2_wide(v0: PyNumber, v1: PyNumber) -> rt::Result<PyNumber> {
-        return Ok(v0.clone().binary(Op::Sub, v1.clone(), PYTHON)?);
+        return Ok(v0.binary(Op::Sub, v1, PYTHON)?);
     }
     pub(crate) fn f3(v0: PyInt) -> rt::Result<String> {
         return Ok(
@@ -200,45 +200,43 @@ mod m0 {
     pub(crate) fn f4() -> rt::Result<PyInt> {
         return Ok(PyInt::from(0i64));
     }
-    pub(crate) fn f5(v0: PyInt, v1: Option<PyInt>) -> rt::Result<String> {
-        return Ok(format!("{} {}", v0.to_str()?, Value::from(v1.clone()).repr(PYTHON)?));
+    pub(crate) fn f5(v0: &PyInt, v1: Option<PyInt>) -> rt::Result<String> {
+        return Ok(format!("{} {}", (*v0).to_str()?, Value::from(v1).repr(PYTHON)?));
     }
-    pub(crate) fn f5_wide(v0: PyNumber, v1: Option<PyNumber>) -> rt::Result<String> {
-        return Ok(format!("{} {}", v0.to_str()?, Value::from(v1.clone()).repr(PYTHON)?));
+    pub(crate) fn f5_wide(v0: &PyNumber, v1: Option<PyNumber>) -> rt::Result<String> {
+        return Ok(format!("{} {}", (*v0).to_str()?, Value::from(v1).repr(PYTHON)?));
     }
     pub(crate) fn f6(v0: PyInt) -> rt::Result<PyInt> {
-        return Ok(crate::m1::f0(PyInt::from(1i64), v0.clone(), PyInt::from(0i64))?);
+        return Ok(crate::m1::f0(&PyInt::from(1i64), v0, PyInt::from(0i64))?);
     }
     pub(crate) fn f6_wide(v0: PyNumber) -> rt::Result<PyNumber> {
         return Ok(
             crate::m1::f0_wide(
-                PyNumber::from(PyInt::from(1i64)),
-                v0.clone(),
+                &PyNumber::from(PyInt::from(1i64)),
+                v0,
                 PyNumber::from(PyInt::from(0i64)),
             )?,
         );
     }
     pub(crate) fn f7(v0: PyInt) -> rt::Result<PyInt> {
         if v0 <= PyInt::from(1i64) {
-            return Ok(f6(v0.clone())?);
+            return Ok(f6(v0)?);
         }
-        return Ok(f7((v0.clone() - PyInt::from(1i64)))?);
+        return Ok(f7((v0 - PyInt::from(1i64)))?);
     }
     pub(crate) fn f7_wide(v0: PyNumber) -> rt::Result<PyNumber> {
         if v0 <= PyNumber::from(PyInt::from(1i64)) {
-            return Ok(f6_wide(v0.clone())?);
+            return Ok(f6_wide(v0)?);
         }
         return Ok(
-            f7_wide(
-                v0.clone().binary(Op::Sub, PyNumber::from(PyInt::from(1i64)), PYTHON)?,
-            )?,
+            f7_wide(v0.binary(Op::Sub, PyNumber::from(PyInt::from(1i64)), PYTHON)?)?,
         );
     }
     pub(crate) fn f8(v0: Option<PyInt>) -> rt::Result<Option<PyInt>> {
-        return Ok(v0.clone());
+        return Ok(v0);
     }
     pub(crate) fn f8_wide(v0: Option<PyNumber>) -> rt::Result<Option<PyNumber>> {
-        return Ok(v0.clone());
+        return Ok(v0);
     }
     thread_local! {
         pub(crate) static MODULE: rt::Module = const { rt::Module::new() };
@@ -282,7 +280,7 @@ mod m0 {
 }
 /// `state`
 mod m1 {
-    use ferropy_runtime::{self as rt, PyInt, PyList, PyNumber};
+    use ferropy_runtime::{self as rt, PyInt, PyList, PyNumber, Truth};
     thread_local! {
         /// attempts
         pub(crate) static G0: rt::Global<PyList> = const { rt::Global::new() };
@@ -290,21 +288,21 @@ mod m1 {
     fn reset() {
         rt::Global::clear(&G0);
     }
-    pub(crate) fn f0(v0: PyInt, v1: PyInt, v2: PyInt) -> rt::Result<PyInt> {
-        if PyNumber::from(v0.clone()).truth() {
-            return Ok(v1.clone());
+    pub(crate) fn f0(v0: &PyInt, v1: PyInt, v2: PyInt) -> rt::Result<PyInt> {
+        if Truth::truth(&(*v0)) {
+            return Ok(v1);
         }
-        return Ok(v2.clone());
+        return Ok(v2);
     }
     pub(crate) fn f0_wide(
-        v0: PyNumber,
+        v0: &PyNumber,
         v1: PyNumber,
         v2: PyNumber,
     ) -> rt::Result<PyNumber> {
-        if v0.clone().truth() {
-            return Ok(v1.clone());
+        if Truth::truth(&(*v0)) {
+            return Ok(v1);
         }
-        return Ok(v2.clone());
+        return Ok(v2);
     }
     thread_local! {
         pub(crate) static MODULE: rt::Module = const { rt::Module::new() };

@@ -188,6 +188,7 @@ impl Emitter<'_, '_> {
             name: def.name.to_string(),
             last_effect,
             index: self.functions.len(),
+            borrowed: params.iter().map(|ty| !ty.is_copy()).collect(),
             params,
             defaults,
             returns: self.ty(annotation)?,
@@ -235,7 +236,7 @@ impl Emitter<'_, '_> {
     pub(super) fn function(&mut self, def: &StmtFunctionDef) -> Result<TokenStream> {
         let sig = self.functions[def.name.as_str()].clone();
         self.function = Some(sig.name.clone());
-        let item = self.emit_function(def, &sig.id(), &sig.params, sig.returns);
+        let item = self.emit_function(def, &sig.id(), &sig.params, sig.returns, &sig.borrowed);
         self.function = None;
         item
     }
@@ -248,8 +249,16 @@ impl Emitter<'_, '_> {
             return Ok(TokenStream::new());
         }
         self.wide_body = true;
-        let item = self.emit_function(def, &wide_id(&sig), &params, boundary(sig.returns));
+        self.function = Some(sig.name.clone());
+        let item = self.emit_function(
+            def,
+            &wide_id(&sig),
+            &params,
+            boundary(sig.returns),
+            &sig.borrowed,
+        );
         self.wide_body = false;
+        self.function = None;
         item
     }
 
@@ -259,6 +268,7 @@ impl Emitter<'_, '_> {
         id: &Ident,
         params: &[RustType],
         returns: RustType,
+        passing: &[bool],
     ) -> Result<TokenStream> {
         for (param, &ty) in def.parameters.iter_non_variadic_params().zip(params) {
             self.bind_parameter(param.name().as_str(), ty);
@@ -278,20 +288,51 @@ impl Emitter<'_, '_> {
                 },
             );
         }
+        let borrowed = def
+            .parameters
+            .iter_non_variadic_params()
+            .zip(passing)
+            .map(|(param, &passing)| {
+                let local = &self.locals[param.name().as_str()];
+                passing
+                    && local.borrowable()
+                    && !self.ownership.consumes(&local.id())
+                    && !self.shared.rejected()
+                    && self.rejected.is_empty()
+            })
+            .collect::<Vec<_>>();
+        if borrowed != passing {
+            let name = self.function.clone().expect("declared function");
+            self.update_signature(self.module, &name, |sig| {
+                for (passing, &borrowed) in sig.borrowed.iter_mut().zip(&borrowed) {
+                    *passing &= borrowed;
+                }
+            });
+        }
         let args = def
             .parameters
             .iter_non_variadic_params()
-            .map(|p| self.locals[p.name().as_str()].declaration())
+            .zip(&borrowed)
+            .map(|(p, &borrowed)| self.locals[p.name().as_str()].argument(borrowed))
             .collect::<Vec<_>>();
         // Other modules call a module's functions, and a library's root calls
         // its entry module's.
         let visibility =
             (self.module != 0 || self.shared.kind == Crate::Library).then(|| quote!(pub(crate)));
-        let locals = self.finish_scope(params.len());
+        let places = def
+            .parameters
+            .iter_non_variadic_params()
+            .map(|p| self.locals[p.name().as_str()].id())
+            .collect::<Vec<_>>();
+        let borrowed_places = places
+            .iter()
+            .zip(&borrowed)
+            .filter_map(|(place, &borrowed)| borrowed.then_some(place.clone()))
+            .collect::<Vec<_>>();
+        let body = self.finish_body(&places, &borrowed_places, &body)?;
         self.returns = None;
         Ok(quote! {
             #visibility fn #id(#(#args),*) -> rt::Result<#returns> {
-                #locals
                 #body
             }
         })
@@ -353,7 +394,11 @@ impl Emitter<'_, '_> {
                 arguments.push((quote!(unreachable!()), ty));
                 continue;
             }
-            let value = self.expr(arg)?;
+            let value = if sig.borrowed[index] {
+                self.borrowed(arg)?
+            } else {
+                self.expr(arg)?
+            };
             let target = boundary(ty);
             if target != ty && ty.join(value.1) != ty {
                 if self.wide_body {
@@ -377,16 +422,34 @@ impl Emitter<'_, '_> {
             sig.returns = boundary(sig.returns);
         }
         let mut values = Vec::with_capacity(sig.params.len());
-        for ((arg, value), &ty) in args.iter().zip(arguments).zip(&sig.params) {
-            values.push(self.converted(value, ty, arg.start())?);
+        for (index, ((arg, value), &ty)) in args.iter().zip(arguments).zip(&sig.params).enumerate()
+        {
+            let value = if sig.borrowed[index]
+                && value.1 != ty
+                && matches!(arg, Expr::Name(name) if self.stored(name).is_some())
+            {
+                self.expr(arg)?
+            } else {
+                value
+            };
+            let value = self.converted(value, ty, arg.start())?;
+            values.push(if sig.borrowed[index] {
+                quote!(&#value)
+            } else {
+                value
+            });
         }
-        for (default, &ty) in sig.defaults[given..].iter().zip(&sig.params[given..]) {
+        for ((default, &ty), &borrowed) in sig.defaults[given..]
+            .iter()
+            .zip(&sig.params[given..])
+            .zip(&sig.borrowed[given..])
+        {
             let default = default
                 .clone()
                 .expect("every missing argument has a default");
-            values.push(
-                expr::convert(default, ty).expect("a default converts to its parameter's type"),
-            );
+            let value =
+                expr::convert(default, ty).expect("a default converts to its parameter's type");
+            values.push(if borrowed { quote!(&#value) } else { value });
         }
         let id = sig.path(self.module, wide);
         Ok((quote!(#id(#(#values),*)?), sig.returns))

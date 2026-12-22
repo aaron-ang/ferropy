@@ -12,6 +12,7 @@ cargo_metadata = { workspace = true }
 cbindgen = { version = "0.29", default-features = false }
 clap = { workspace = true, features = ["derive"] }
 csv = "1"
+datafrog = "2"
 dunce = "1"
 etcetera = { workspace = true }
 hex = "0.4"
@@ -20,6 +21,7 @@ libsui = { workspace = true }
 object = { workspace = true, default-features = false, features = ["read_core", "elf", "macho", "pe", "coff", "std"] }
 pep440_rs = "0.7"
 petgraph = { version = "0.8", default-features = false, features = ["std", "graphmap"] }
+polonius-engine = "0.13"
 prettyplease = { version = "0.3", features = ["verbatim"] }
 proc-macro2 = "1"
 quote = "1"

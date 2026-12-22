@@ -31,8 +31,8 @@ True True True True
 ```rust
 use ferropy_runtime::{self as rt, PyInt, PyList, PyNumber, PyTuple, Value};
 const PYTHON: rt::Python = rt::Python::V3_14;
-fn f0(v0: PyList, v1: PyInt) -> rt::Result<()> {
-    v0.append(Value::from(v1.clone()));
+fn f0(v0: &PyList, v1: PyInt) -> rt::Result<()> {
+    (*v0).append(Value::from(v1));
     Ok(())
 }
 fn run() -> rt::Result<()> {
@@ -44,7 +44,7 @@ fn run() -> rt::Result<()> {
         vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))],
     );
     v1 = v0.clone();
-    f0(v1.clone(), PyInt::from(3i64))?;
+    f0(&v1, PyInt::from(3i64))?;
     v2 = PyList::new(
         vec![
             Value::from(v0.clone()),

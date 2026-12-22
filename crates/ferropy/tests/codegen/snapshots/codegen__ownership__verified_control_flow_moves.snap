@@ -1,0 +1,392 @@
+---
+source: crates/ferropy/tests/codegen/ownership.rs
+expression: translation
+---
+```python
+def branch(xs: list[int], take: bool) -> list[int]:
+    count = len(xs)
+    alias = xs
+    if take and count > 0:
+        alias.append(xs[0])
+        return alias
+    else:
+        return xs
+
+
+def join(xs: list[int], take: bool) -> list[int]:
+    if take:
+        alias = xs
+    else:
+        alias = [7]
+    print(xs)
+    return alias
+
+
+def loop(xs: list[int], stop: bool) -> list[int]:
+    alias = xs
+    for i in range(3):
+        alias = xs
+        if stop and i == 1:
+            break
+        xs = [i]
+        if i == 0:
+            continue
+        alias.append(xs[0])
+    print(xs)
+    return alias
+
+
+def while_loop(xs: list[int]) -> list[int]:
+    i = 0
+    alias = xs
+    while i < 3:
+        alias = xs
+        xs = [i]
+        i += 1
+        if i == 2:
+            continue
+        alias.append(i)
+    print(xs)
+    return alias
+
+
+def nested(xs: list[int]) -> list[list[int]]:
+    result = [xs, xs]
+    xs.append(8)
+    return result
+
+
+def immutable(n: int, text: str) -> tuple[int, str]:
+    count = n + 1
+    value = text
+    value += text
+    return count, value
+
+
+def optional(text: str | None) -> str:
+    if text is None:
+        return "missing"
+    return text
+
+
+def tagged(value: list[int] | str) -> str:
+    if isinstance(value, str):
+        return value
+    return f"{value}: {len(value)}"
+
+
+def arguments(xs: list[int]) -> None:
+    print(xs, nested(xs), xs)
+    print(f"{xs} {nested(xs)} {xs}")
+
+
+def unpack(xs: list[int], ys: list[int]) -> tuple[list[int], list[int]]:
+    xs, ys = ys, xs
+    return xs, ys
+
+
+def format_spec(xs: list[int]) -> str:
+    xs.append(len(xs))
+    return ""
+
+
+def formatted(xs: list[int]) -> str:
+    return f"{xs!s:{format_spec(xs)}}"
+
+
+def controls(take: bool) -> None:
+    xs = [1, 2]
+    print(branch(xs, take), xs)
+    print(join(xs, take), xs)
+    print(loop(xs, take), xs)
+
+
+controls(False)
+controls(True)
+xs = [1]
+print(while_loop(xs), xs)
+print(nested(xs), xs)
+print(immutable(1208925819614629174706176, "rust"))
+print(optional(None), optional("python"))
+print(tagged("text"), tagged(xs))
+arguments(xs)
+print(unpack(xs, xs), xs)
+
+print(formatted(xs), xs)
+
+
+def selected(xs: list[int], ys: list[int], take: bool) -> list[int]:
+    return xs if take else ys
+
+
+left = [1]
+right = [2]
+selected(left, right, False).append(7)
+selected(left, right, True).append(8)
+print(left, right)
+```
+
+```output 3.11 3.12
+[1, 2] [1, 2]
+[1, 2]
+[7] [1, 2]
+[2]
+[1, 2] [1, 2]
+[1, 2, 1] [1, 2, 1]
+[1, 2, 1]
+[1, 2, 1] [1, 2, 1]
+[0]
+[0] [1, 2, 1]
+[2]
+[1, 3] [1, 1]
+[[1, 1, 8], [1, 1, 8]] [1, 1, 8]
+(1208925819614629174706177, 'rustrust')
+missing python
+text [1, 1, 8]: 3
+[1, 1, 8, 8] [[1, 1, 8, 8], [1, 1, 8, 8]] [1, 1, 8, 8]
+[1, 1, 8, 8] [[1, 1, 8, 8, 8], [1, 1, 8, 8, 8]] [1, 1, 8, 8, 8]
+([1, 1, 8, 8, 8], [1, 1, 8, 8, 8]) [1, 1, 8, 8, 8]
+[1, 1, 8, 8, 8, 5] [1, 1, 8, 8, 8, 5]
+[1, 8] [2, 7]
+```
+
+```output 3.13 3.14 3.15
+[1, 2] [1, 2]
+[1, 2]
+[7] [1, 2]
+[2]
+[1, 2] [1, 2]
+[1, 2, 1] [1, 2, 1]
+[1, 2, 1]
+[1, 2, 1] [1, 2, 1]
+[0]
+[0] [1, 2, 1]
+[2]
+[1, 3] [1, 1]
+[[1, 1, 8], [1, 1, 8]] [1, 1, 8]
+(1208925819614629174706177, 'rustrust')
+missing python
+text [1, 1, 8]: 3
+[1, 1, 8, 8] [[1, 1, 8, 8], [1, 1, 8, 8]] [1, 1, 8, 8]
+[1, 1, 8, 8] [[1, 1, 8, 8, 8], [1, 1, 8, 8, 8]] [1, 1, 8, 8, 8]
+([1, 1, 8, 8, 8], [1, 1, 8, 8, 8]) [1, 1, 8, 8, 8]
+[1, 1, 8, 8, 8] [1, 1, 8, 8, 8, 5]
+[1, 8] [2, 7]
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyInt, PyList, PyTuple, Value};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn f0(v0: PyList, v1: bool) -> rt::Result<PyList> {
+    let v2: PyInt;
+    let v3: PyList;
+    v2 = v0.length();
+    v3 = v0.clone();
+    if v1 && (v2 > PyInt::from(0i64)) {
+        v3.append(Value::from(v0.get(&PyInt::from(0i64))?.number()?));
+        return Ok(v3);
+    } else {
+        return Ok(v0);
+    }
+}
+fn f1(v0: PyList, v1: bool) -> rt::Result<PyList> {
+    let mut v2: PyList;
+    if v1 {
+        v2 = v0.clone();
+    } else {
+        v2 = PyList::new(vec![Value::from(PyInt::from(7i64))]);
+    }
+    rt::println!("{}", v0.to_str(PYTHON)?);
+    return Ok(v2);
+}
+fn f2(mut v0: PyList, v1: bool) -> rt::Result<PyList> {
+    let mut v2: PyList;
+    let mut v3: PyInt;
+    v2 = v0.clone();
+    for item in rt::range(PyInt::from(0), PyInt::from(3i64), 1) {
+        v3 = item;
+        v2 = v0.clone();
+        if v1 && (v3 == PyInt::from(1i64)) {
+            break;
+        }
+        v0 = PyList::new(vec![Value::from(v3.clone())]);
+        if v3 == PyInt::from(0i64) {
+            continue;
+        }
+        v2.append(Value::from(v0.get(&PyInt::from(0i64))?.number()?));
+    }
+    rt::println!("{}", v0.to_str(PYTHON)?);
+    return Ok(v2);
+}
+fn f3(mut v0: PyList) -> rt::Result<PyList> {
+    let mut v1: PyInt;
+    let mut v2: PyList;
+    v1 = PyInt::from(0i64);
+    v2 = v0.clone();
+    while v1 < PyInt::from(3i64) {
+        v2 = v0;
+        v0 = PyList::new(vec![Value::from(v1.clone())]);
+        v1 = v1 + PyInt::from(1i64);
+        if v1 == PyInt::from(2i64) {
+            continue;
+        }
+        v2.append(Value::from(v1.clone()));
+    }
+    rt::println!("{}", v0.to_str(PYTHON)?);
+    return Ok(v2);
+}
+fn f4(v0: PyList) -> rt::Result<PyList> {
+    let v1: PyList;
+    v1 = PyList::new(vec![Value::from(v0.clone()), Value::from(v0.clone())]);
+    v0.append(Value::from(PyInt::from(8i64)));
+    return Ok(v1);
+}
+fn f5(v0: PyInt, v1: String) -> rt::Result<PyTuple> {
+    let v2: PyInt;
+    let mut v3: String;
+    v2 = v0 + PyInt::from(1i64);
+    v3 = v1.clone();
+    v3.push_str(&v1);
+    return Ok(PyTuple::new(vec![Value::from(v2), Value::from(v3)]));
+}
+fn f6(v0: Option<String>) -> rt::Result<String> {
+    if v0.is_none() {
+        return Ok(String::from("missing"));
+    }
+    return Ok(v0.unwrap());
+}
+fn f7(v0: Value) -> rt::Result<String> {
+    if v0.is_instance(&[rt::Class::Str]) {
+        return Ok(v0.string()?);
+    }
+    return Ok(
+        format!(
+            "{}: {}",
+            v0.clone().list()?.to_str(PYTHON)?,
+            v0.list()?.length().to_str()?,
+        ),
+    );
+}
+fn f8(v0: PyList) -> rt::Result<()> {
+    {
+        let p1 = f4(v0.clone())?;
+        rt::println!(
+            "{} {} {}",
+            v0.to_str(PYTHON)?,
+            p1.to_str(PYTHON)?,
+            v0.to_str(PYTHON)?,
+        );
+    }
+    rt::println!(
+        "{}",
+        format!(
+            "{} {} {}",
+            v0.to_str(PYTHON)?,
+            f4(v0.clone())?.to_str(PYTHON)?,
+            v0.to_str(PYTHON)?,
+        ),
+    );
+    Ok(())
+}
+fn f9(mut v0: PyList, mut v1: PyList) -> rt::Result<PyTuple> {
+    {
+        let t0 = v1;
+        let t1 = v0;
+        v0 = t0;
+        v1 = t1;
+    }
+    return Ok(PyTuple::new(vec![Value::from(v0), Value::from(v1)]));
+}
+fn f10(v0: &PyList) -> rt::Result<String> {
+    (*v0).append(Value::from((*v0).length()));
+    return Ok(String::from(""));
+}
+fn f11(v0: &PyList) -> rt::Result<String> {
+    return Ok(
+        format!(
+            "{}",
+            rt::format::string(
+                &(*v0).to_str(PYTHON)?,
+                &format!("{}", f10(&(*v0))?),
+                PYTHON,
+            )?,
+        ),
+    );
+}
+fn f12(v0: bool) -> rt::Result<()> {
+    let v1: PyList;
+    v1 = PyList::new(
+        vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))],
+    );
+    {
+        let p0 = f0(v1.clone(), v0)?;
+        rt::println!("{} {}", p0.to_str(PYTHON)?, v1.to_str(PYTHON)?);
+    }
+    {
+        let p0 = f1(v1.clone(), v0)?;
+        rt::println!("{} {}", p0.to_str(PYTHON)?, v1.to_str(PYTHON)?);
+    }
+    {
+        let p0 = f2(v1.clone(), v0)?;
+        rt::println!("{} {}", p0.to_str(PYTHON)?, v1.to_str(PYTHON)?);
+    }
+    Ok(())
+}
+fn f13(v0: PyList, v1: PyList, v2: bool) -> rt::Result<PyList> {
+    return Ok((if v2 { v0 } else { v1 }));
+}
+fn run() -> rt::Result<()> {
+    let v0: PyList;
+    let v1: PyList;
+    let v2: PyList;
+    f12(false)?;
+    f12(true)?;
+    v0 = PyList::new(vec![Value::from(PyInt::from(1i64))]);
+    {
+        let p0 = f3(v0.clone())?;
+        rt::println!("{} {}", p0.to_str(PYTHON)?, v0.to_str(PYTHON)?);
+    }
+    {
+        let p0 = f4(v0.clone())?;
+        rt::println!("{} {}", p0.to_str(PYTHON)?, v0.to_str(PYTHON)?);
+    }
+    rt::println!(
+        "{}",
+        f5("1208925819614629174706176".parse::<PyInt>()?, String::from("rust"))?
+            .to_str(PYTHON)?,
+    );
+    {
+        let p0 = f6(None)?;
+        let p1 = f6(Some(String::from("python")))?;
+        rt::println!("{} {}", p0, p1);
+    }
+    {
+        let p0 = f7(Value::from(String::from("text")))?;
+        let p1 = f7(Value::from(v0.clone()))?;
+        rt::println!("{} {}", p0, p1);
+    }
+    f8(v0.clone())?;
+    {
+        let p0 = f9(v0.clone(), v0.clone())?;
+        rt::println!("{} {}", p0.to_str(PYTHON)?, v0.to_str(PYTHON)?);
+    }
+    {
+        let p0 = f11(&v0)?;
+        rt::println!("{} {}", p0, v0.to_str(PYTHON)?);
+    }
+    v1 = PyList::new(vec![Value::from(PyInt::from(1i64))]);
+    v2 = PyList::new(vec![Value::from(PyInt::from(2i64))]);
+    f13(v1.clone(), v2.clone(), false)?.append(Value::from(PyInt::from(7i64)));
+    f13(v1.clone(), v2.clone(), true)?.append(Value::from(PyInt::from(8i64)));
+    rt::println!("{} {}", v1.to_str(PYTHON)?, v2.to_str(PYTHON)?);
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

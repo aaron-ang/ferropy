@@ -27,24 +27,24 @@ world ann bo! world!
 ```rust
 use ferropy_runtime::{self as rt, Complex64, Op, PyInt, PyNumber};
 const PYTHON: rt::Python = rt::Python::V3_14;
-fn f0(mut v0: Option<String>, v1: PyInt, v2: bool) -> rt::Result<String> {
+fn f0(mut v0: Option<String>, v1: &PyInt, v2: bool) -> rt::Result<String> {
     if v0.is_none() {
         v0 = Some(String::from("world"));
     }
-    if v2 || (v1 > PyInt::from(2i64)) {
-        return Ok((v0.clone().unwrap() + &String::from("!")));
+    if v2 || ((*v1) > PyInt::from(2i64)) {
+        return Ok((v0.unwrap() + &String::from("!")));
     }
-    return Ok(v0.clone().unwrap());
+    return Ok(v0.unwrap());
 }
 fn f1(v0: PyNumber, v1: PyNumber) -> rt::Result<PyNumber> {
-    return Ok(v0.clone().binary(Op::Mul, v1.clone(), PYTHON)?);
+    return Ok(v0.binary(Op::Mul, v1, PYTHON)?);
 }
 fn run() -> rt::Result<()> {
     {
-        let p0 = f0(None, PyInt::from(2i64), false)?;
-        let p1 = f0(Some(String::from("ann")), PyInt::from(2i64), false)?;
-        let p2 = f0(Some(String::from("bo")), PyInt::from(3i64), false)?;
-        let p3 = f0(None, PyInt::from(1i64), true)?;
+        let p0 = f0(None, &PyInt::from(2i64), false)?;
+        let p1 = f0(Some(String::from("ann")), &PyInt::from(2i64), false)?;
+        let p2 = f0(Some(String::from("bo")), &PyInt::from(3i64), false)?;
+        let p3 = f0(None, &PyInt::from(1i64), true)?;
         rt::println!("{} {} {} {}", p0, p1, p2, p3);
     }
     {

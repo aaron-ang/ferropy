@@ -28,11 +28,11 @@ True False
 use ferropy_runtime::{self as rt, PyDict, PyInt, PyNumber, PyTuple, Value};
 fn f0(v0: PyInt, mut v1: PyTuple) -> rt::Result<PyTuple> {
     let mut v2: PyInt;
-    for item in rt::range(PyInt::from(0), v0.clone(), 1) {
+    for item in rt::range(PyInt::from(0), v0, 1) {
         v2 = item;
-        v1 = PyTuple::new(vec![Value::from(v1.clone())]);
+        v1 = PyTuple::new(vec![Value::from(v1)]);
     }
-    return Ok(v1.clone());
+    return Ok(v1);
 }
 fn run() -> rt::Result<()> {
     let v0: PyTuple;
@@ -45,7 +45,7 @@ fn run() -> rt::Result<()> {
     )?;
     {
         let p0 = v1.contains(&Value::from(v0.clone()))?;
-        let p1 = v1.get(Value::from(v0.clone()))?.number()?;
+        let p1 = v1.get(Value::from(v0))?.number()?;
         let p2 = v1.length();
         rt::println!("{} {} {}", PyNumber::from(p0), p1.to_str()?, p2.to_str()?);
     }
