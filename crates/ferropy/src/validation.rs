@@ -1072,6 +1072,9 @@ impl<'a> Validator<'a, '_> {
             }
             let name = &free.name.id;
             let construct = match free.bindings.as_slice() {
+                _ if deletes(&outer.body, name) => {
+                    format!("closure over `{name}`, which `{}` deletes", outer.name)
+                }
                 [binding] if bound_before(outer, def, *binding) => continue,
                 [binding] if imports(outer, *binding) => {
                     format!("closure over `{name}`, which `{}` imports", outer.name)
@@ -1184,6 +1187,43 @@ fn bound_before(outer: &StmtFunctionDef, def: &StmtFunctionDef, binding: TextRan
                     Stmt::Assign(_) | Stmt::AnnAssign(_) | Stmt::FunctionDef(_)
                 ) && stmt.range().contains_range(binding)
             })
+}
+
+// Report whether a `del` statement in `body` deletes `name`, outside nested
+// scopes.
+fn deletes(body: &[Stmt], name: &str) -> bool {
+    struct Deletes<'n> {
+        name: &'n str,
+        found: bool,
+    }
+
+    impl<'a> Visitor<'a> for Deletes<'_> {
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            match stmt {
+                Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
+                Stmt::Delete(delete) => {
+                    for target in &delete.targets {
+                        self.visit_expr(target);
+                    }
+                }
+                _ => visitor::walk_stmt(self, stmt),
+            }
+        }
+
+        fn visit_expr(&mut self, expr: &'a Expr) {
+            match expr {
+                Expr::Name(target) if target.ctx == ExprContext::Del => {
+                    self.found |= target.id == self.name;
+                }
+                Expr::Lambda(_) => {}
+                _ => visitor::walk_expr(self, expr),
+            }
+        }
+    }
+
+    let mut deletes = Deletes { name, found: false };
+    deletes.visit_body(body);
+    deletes.found
 }
 
 // Report whether an import directly in the body of `outer` binds a name.

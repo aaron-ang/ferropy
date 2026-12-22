@@ -897,6 +897,48 @@ fn rejects_closures_over_rebound_names() {
     ");
 }
 
+#[test]
+fn rejects_closures_over_deleted_names() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def once() -> int:
+            x = 1
+
+            def g() -> int:
+                return x
+
+            del x
+            return g()
+
+
+        def sometimes(flag: bool) -> int:
+            def g() -> int:
+                return 1
+
+            def h() -> int:
+                return g()
+
+            if flag:
+                del g
+            return h()
+
+
+        def direct(flag: bool) -> int:
+            def g() -> int:
+                return 1
+
+            if flag:
+                del g
+            return g()
+
+
+        print(once(), sometimes(True), direct(True))
+    "}), @"
+    input.py:5:16: error[unsupported-syntax] closure over `x`, which `once` deletes is not supported
+    input.py:16:16: error[unsupported-syntax] closure over `g`, which `sometimes` deletes is not supported
+    input.py:29:12: error[possibly-unbound] calling `g` where its `def` may not have run is not supported
+    ");
+}
+
 // Within its own scope, a call must follow the def on every path. A def
 // that runs in a block or after another def is not bound before it on every
 // path, so a nested function cannot read it.
