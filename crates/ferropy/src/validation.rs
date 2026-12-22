@@ -388,6 +388,11 @@ impl<'a> Validator<'a, '_> {
     // operand has the same error, and not at a read of a reported name. A
     // function that a call passes as a value has no reported type.
     fn check_type(&mut self, expr: &Expr) {
+        self.check_type_from(expr, &operands(expr));
+    }
+
+    // Check the type of `expr`, which can inherit an error from `operands`.
+    fn check_type_from(&mut self, expr: &Expr, operands: &[&Expr]) {
         if !self.typed {
             return;
         }
@@ -397,7 +402,7 @@ impl<'a> Validator<'a, '_> {
         let inherited = || {
             self.ty_errors.contains(&expr.range())
                 || self.tainted_read(expr)
-                || operands(expr).into_iter().any(|operand| {
+                || operands.iter().any(|operand| {
                     !self.function_value(operand)
                         && self
                             .type_error(operand)
@@ -508,7 +513,13 @@ impl<'a> Validator<'a, '_> {
             return false;
         }
         if attr.ctx.is_load() {
-            self.check_type(expr);
+            // The module reports a value's error where it binds the value,
+            // but a function's only where the function is used.
+            if let Some(Type::FunctionLiteral(_)) = expr.inferred_type(self.model) {
+                self.check_type_from(expr, &[]);
+            } else {
+                self.check_type(expr);
+            }
         } else {
             let unsupported = Unsupported::new("assigning to another module's attribute", false);
             self.unsupported(expr.range(), &unsupported);

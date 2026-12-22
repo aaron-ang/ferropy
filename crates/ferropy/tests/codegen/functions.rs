@@ -1370,4 +1370,25 @@ fn rejects_function_values() {
     input.py:15:7: error[unsupported-syntax] attribute access is not supported yet
     input.py:16:9: error[unsupported-type] `f` has type def f(x: int) -> int
     ");
+    insta::assert_snapshot!(differential::rejected([
+        (
+            "input.py",
+            indoc! {"
+                import shapes
+
+                print(shapes.area)
+                alias = shapes.area
+            "},
+        ),
+        (
+            "shapes.py",
+            indoc! {"
+                def area() -> int:
+                    return 1
+            "},
+        ),
+    ]), @"
+    input.py:3:7: error[unsupported-type] `shapes.area` has type def area() -> int
+    input.py:4:9: error[unsupported-type] `shapes.area` has type def area() -> int
+    ");
 }

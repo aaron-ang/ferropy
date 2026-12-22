@@ -186,6 +186,7 @@ fn library_rejections() {
     );
     insta::assert_snapshot!(error, @"
     mutation.py:2:1: error[unsupported-syntax] assigning to another module's attribute is not supported
+    mutation.py:2:18: error[unsupported-type] `ferropy.export` has type def export[_F](function: _F) -> _F
     mutation.py:2:1: info[fallback] the top level of `mutation` needs the interpreter: it has an error
     mutation.py:4:5: info[fallback] `value` needs the interpreter: it reads `ferropy`, which code in the interpreter binds
     ");
