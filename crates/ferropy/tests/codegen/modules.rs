@@ -113,6 +113,18 @@ fn rejects_call_before_definition() {
             return g()
 
 
+        BASE = 1
+        X = [BASE, f()]
+
+
+        def g() -> int:
+            return 1
+    "}), @"input.py:2:12: error[possibly-unbound] calling `g` where its `def` may not have run is not supported");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def f() -> int:
+            return g()
+
+
         def h(x: int = f()) -> None:
             pass
 
@@ -151,6 +163,26 @@ fn rejects_call_before_definition() {
         def g() -> int:
             return 99
     "}), @"input.py:5:12: error[possibly-unbound] calling `g` where its `def` may not have run is not supported");
+}
+
+#[test]
+fn forward_call_across_defaults_that_read_names() {
+    assert_translation!(indoc! {"
+        def main() -> int:
+            return later() + later([5])
+
+
+        BASE = [1, 2]
+        LIMIT = BASE
+        SCALE: int = 3
+
+
+        def later(xs: list[int] = LIMIT, scale: int = SCALE) -> int:
+            return len(xs) * scale
+
+
+        print(main())
+    "});
 }
 
 #[test]
