@@ -1051,7 +1051,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             Expr::Lambda(lambda) => {
                 self.untyped(|validator| validator.visit_expr(&lambda.body));
             }
-            // A slice has its own type, which the slicing report covers.
+            // A slice object has no Rust type. Only its bounds are values.
             Expr::Subscript(sub) if let Expr::Slice(slice) = sub.slice.as_ref() => {
                 self.visit_expr(&sub.value);
                 for bound in [&slice.lower, &slice.upper, &slice.step]

@@ -3,13 +3,14 @@
 use std::{
     cell::{Ref, RefCell},
     iter::FusedIterator,
+    mem,
     rc::Rc,
 };
 
 use num_bigint::BigInt;
 
 use crate::{
-    PyInt, Python, Result, RuntimeError, Value, compare,
+    PyInt, Python, Result, RuntimeError, Slice, Value, compare,
     value::{self, position},
 };
 
@@ -57,10 +58,70 @@ impl PyList {
         Ok(())
     }
 
+    /// Copy the elements a slice selects into a new list.
+    #[must_use]
+    pub fn slice(&self, slice: Slice) -> Self {
+        let values = self.0.borrow();
+        let indices = slice.indices(values.len());
+        Self::new(indices.positions().map(|i| values[i].clone()).collect())
+    }
+
+    /// Replace the elements a slice selects with the elements of an
+    /// iterable, as `xs[i:j] = values` does. A slice with step 1 can change
+    /// the list's length; any other slice must select as many elements as
+    /// `values` has.
+    ///
+    /// # Errors
+    /// Raises a value error when an extended slice and `values` differ in
+    /// length, and a type error when `values` is not iterable.
+    pub fn assign_slice(&self, slice: Slice, values: Value) -> Result<()> {
+        let indices = slice.indices(self.len());
+        let values = values
+            .elements()
+            .ok_or(RuntimeError::new(if indices.step == 1 {
+                "TypeError: can only assign an iterable"
+            } else {
+                "TypeError: must assign iterable to extended slice"
+            }))?;
+        let mut items = self.0.borrow_mut();
+        let removed: Vec<Value> = if indices.step == 1 {
+            let start = indices.first.unsigned_abs();
+            items.splice(start..start + indices.len, values).collect()
+        } else if values.len() == indices.len {
+            indices
+                .positions()
+                .zip(values)
+                .map(|(i, value)| mem::replace(&mut items[i], value))
+                .collect()
+        } else {
+            return Err(RuntimeError::owned(format!(
+                "ValueError: attempt to assign sequence of size {} to extended slice of size {}",
+                values.len(),
+                indices.len
+            )));
+        };
+        drop(items);
+        value::release(removed);
+        Ok(())
+    }
+
     /// Append an element.
     #[inline]
     pub fn append(&self, value: Value) {
         self.0.borrow_mut().push(value);
+    }
+
+    /// Append the elements of an iterable, as `xs += values` does.
+    ///
+    /// # Errors
+    /// Raises a type error when `values` is not iterable.
+    pub fn extend(&self, values: Value) -> Result<()> {
+        let type_name = values.type_name();
+        let values = values.elements().ok_or_else(|| {
+            RuntimeError::owned(format!("TypeError: '{type_name}' object is not iterable"))
+        })?;
+        self.0.borrow_mut().extend(values);
+        Ok(())
     }
 
     /// Remove and return the element at `index`, or the last element.

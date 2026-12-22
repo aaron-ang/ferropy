@@ -3,7 +3,7 @@
 use num_bigint::BigInt;
 use unicode_general_category::{self, GeneralCategory};
 
-use crate::{PyInt, PyList, Result, RuntimeError, Value};
+use crate::{PyInt, PyList, Result, RuntimeError, Slice, Value};
 
 /// Count code points, including combining marks.
 #[must_use]
@@ -26,6 +26,18 @@ pub fn index(value: &str, index: &PyInt) -> Result<String> {
     }
     .map(|c| c.to_string())
     .ok_or(ERROR)
+}
+
+/// The code points a slice selects.
+#[must_use]
+pub fn slice(value: &str, slice: Slice) -> String {
+    let indices = slice.indices(value.chars().count());
+    if indices.step == 1 {
+        let start = indices.first.unsigned_abs();
+        return value.chars().skip(start).take(indices.len).collect();
+    }
+    let chars = value.chars().collect::<Vec<_>>();
+    indices.positions().map(|i| chars[i]).collect()
 }
 
 /// Report whether `needle` occurs in `haystack`, as Python's `in` does.

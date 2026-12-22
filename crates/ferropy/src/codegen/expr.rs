@@ -402,6 +402,9 @@ impl Emitter<'_, '_> {
             Expr::Name(name) => return self.read(name, true),
             Expr::Call(call) => return self.call(call, inferred, consumption),
             Expr::Attribute(attr) => return self.attribute(attr, inferred),
+            Expr::Subscript(sub) if let Expr::Slice(slice) = sub.slice.as_ref() => {
+                self.sliced(sub, slice)?
+            }
             Expr::Subscript(sub) => {
                 let (container, ty, key) = self.subscript(sub)?;
                 return Ok(if ty == RustType::String {
@@ -548,7 +551,8 @@ impl Emitter<'_, '_> {
         }
     }
 
-    // A `set` target updates in place; other targets rebind to the result.
+    // A `set` or `list` target updates in place, so every alias sees the
+    // change; other targets rebind to the result.
     pub(super) fn augmented(
         &self,
         operands: [&Expr; 2],
@@ -562,7 +566,22 @@ impl Emitter<'_, '_> {
         {
             return Ok((code, l));
         }
-        self.binary(operands, (a, l), op, (b, r))
+        let update = match op {
+            Operator::Add if l == List => {
+                let values = boxed((b, r));
+                quote!(list.extend(#values)?;)
+            }
+            _ => return self.binary(operands, (a, l), op, (b, r)),
+        };
+        let list = Operations::owned(a);
+        Ok((
+            quote!({
+                let list = #list;
+                #update
+                list
+            }),
+            l,
+        ))
     }
 
     pub(super) fn binary(

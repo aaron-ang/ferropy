@@ -132,7 +132,6 @@ pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
         }
         Expr::Lambda(_) => unsupported("lambda", PLANNED),
         Expr::Starred(_) => unsupported("starred unpacking", PLANNED),
-        Expr::Subscript(sub) if sub.slice.is_slice_expr() => unsupported("slicing", PLANNED),
         Expr::Dict(dict) if dict.items.iter().any(|item| item.key.is_none()) => {
             unsupported("dict unpacking", UNPLANNED)
         }

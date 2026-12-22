@@ -319,6 +319,19 @@ impl Value {
         }
     }
 
+    /// The elements that iterating the value yields, read now, or `None`
+    /// for a value that is not iterable. A dict yields its keys and a
+    /// string its characters.
+    pub(crate) fn elements(self) -> Option<Vec<Value>> {
+        Some(match self {
+            Self::List(list) => list.snapshot(),
+            Self::Tuple(tuple) => tuple.values().to_vec(),
+            Self::Dict(dict) => dict.keys(),
+            Self::Str(s) => s.chars().map(|c| Self::Str(c.into())).collect(),
+            _ => return None,
+        })
+    }
+
     /// Compare with another value, as Python's `==` does. Numbers compare
     /// across kinds, containers compare by contents, and an element matches
     /// itself before `==` is tried.

@@ -1,0 +1,240 @@
+---
+source: crates/ferropy/tests/codegen/slicing.rs
+expression: translation
+---
+```python
+def f(n: int) -> int:
+    print("f", n)
+    return n
+
+def g() -> list[int | str]:
+    print("g")
+    return [7, 8]
+
+ys: list[int | str] = [1, 2, 3, 4, 5]
+ys[1:3] = [20, 30, 40]
+print(ys)
+ys[:0] = (7, 8)
+print(ys)
+ys[len(ys):] = "ab"
+print(ys)
+ys[::2] = [0, 0, 0, 0, 0]
+print(ys)
+ys[5:1] = [9]
+print(ys)
+ys[:] = ys
+print(ys)
+ys[f(0):f(1)] = g()
+print(ys)
+ys[f(0):f(4):f(2)] = g()
+print(ys)
+zs: list[int | str] = [1, 2, 3]
+zs[1:2] = []
+print(zs)
+zs[::-1] = [5, 6]
+print(zs)
+zs[::-1] = zs
+print(zs)
+zs[0:0] = {"k": 1, "m": 2}
+print(zs)
+a, zs[1:] = 1, [2]
+print(a, zs)
+```
+
+```output
+[1, 20, 30, 40, 4, 5]
+[7, 8, 1, 20, 30, 40, 4, 5]
+[7, 8, 1, 20, 30, 40, 4, 5, 'a', 'b']
+[0, 8, 0, 20, 0, 40, 0, 5, 0, 'b']
+[0, 8, 0, 20, 0, 9, 40, 0, 5, 0, 'b']
+[0, 8, 0, 20, 0, 9, 40, 0, 5, 0, 'b']
+g
+f 0
+f 1
+[7, 8, 8, 0, 20, 0, 9, 40, 0, 5, 0, 'b']
+g
+f 0
+f 4
+f 2
+[7, 8, 8, 0, 20, 0, 9, 40, 0, 5, 0, 'b']
+[1, 3]
+[6, 5]
+[5, 6]
+['k', 'm', 5, 6]
+1 ['k', 2]
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyDict, PyInt, PyList, PyTuple, Value};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn f0(v0: PyInt) -> rt::Result<PyInt> {
+    rt::println!("{} {}", String::from("f"), v0.to_str()?);
+    return Ok(v0);
+}
+fn f1() -> rt::Result<PyList> {
+    rt::println!("{}", String::from("g"));
+    return Ok(
+        PyList::new(vec![Value::from(PyInt::from(7i64)), Value::from(PyInt::from(8i64))]),
+    );
+}
+fn run() -> rt::Result<()> {
+    let v0: PyList;
+    let v1: PyList;
+    let v2: PyInt;
+    v0 = PyList::new(
+        vec![
+            Value::from(PyInt::from(1i64)),
+            Value::from(PyInt::from(2i64)),
+            Value::from(PyInt::from(3i64)),
+            Value::from(PyInt::from(4i64)),
+            Value::from(PyInt::from(5i64)),
+        ],
+    );
+    {
+        let value = Value::from(
+            PyList::new(
+                vec![
+                    Value::from(PyInt::from(20i64)),
+                    Value::from(PyInt::from(30i64)),
+                    Value::from(PyInt::from(40i64)),
+                ],
+            ),
+        );
+        v0.assign_slice(
+            rt::Slice::new(Some(PyInt::from(1i64)), Some(PyInt::from(3i64)), None)?,
+            value,
+        )?;
+    }
+    rt::println!("{}", v0.to_str(PYTHON)?);
+    {
+        let value = Value::from(
+            PyTuple::new(
+                vec![Value::from(PyInt::from(7i64)), Value::from(PyInt::from(8i64))],
+            ),
+        );
+        v0.assign_slice(rt::Slice::new(None, Some(PyInt::from(0i64)), None)?, value)?;
+    }
+    rt::println!("{}", v0.to_str(PYTHON)?);
+    {
+        let value = Value::from(String::from("ab"));
+        v0.assign_slice(rt::Slice::new(Some(v0.length()), None, None)?, value)?;
+    }
+    rt::println!("{}", v0.to_str(PYTHON)?);
+    {
+        let value = Value::from(
+            PyList::new(
+                vec![
+                    Value::from(PyInt::from(0i64)),
+                    Value::from(PyInt::from(0i64)),
+                    Value::from(PyInt::from(0i64)),
+                    Value::from(PyInt::from(0i64)),
+                    Value::from(PyInt::from(0i64)),
+                ],
+            ),
+        );
+        v0.assign_slice(rt::Slice::new(None, None, Some(PyInt::from(2i64)))?, value)?;
+    }
+    rt::println!("{}", v0.to_str(PYTHON)?);
+    {
+        let value = Value::from(PyList::new(vec![Value::from(PyInt::from(9i64))]));
+        v0.assign_slice(
+            rt::Slice::new(Some(PyInt::from(5i64)), Some(PyInt::from(1i64)), None)?,
+            value,
+        )?;
+    }
+    rt::println!("{}", v0.to_str(PYTHON)?);
+    {
+        let value = Value::from(v0.clone());
+        v0.assign_slice(rt::Slice::new(None, None, None)?, value)?;
+    }
+    rt::println!("{}", v0.to_str(PYTHON)?);
+    {
+        let value = Value::from(f1()?);
+        v0.assign_slice(
+            rt::Slice::new(
+                Some(f0(PyInt::from(0i64))?),
+                Some(f0(PyInt::from(1i64))?),
+                None,
+            )?,
+            value,
+        )?;
+    }
+    rt::println!("{}", v0.to_str(PYTHON)?);
+    {
+        let value = Value::from(f1()?);
+        v0.assign_slice(
+            rt::Slice::new(
+                Some(f0(PyInt::from(0i64))?),
+                Some(f0(PyInt::from(4i64))?),
+                Some(f0(PyInt::from(2i64))?),
+            )?,
+            value,
+        )?;
+    }
+    rt::println!("{}", v0.to_str(PYTHON)?);
+    v1 = PyList::new(
+        vec![
+            Value::from(PyInt::from(1i64)),
+            Value::from(PyInt::from(2i64)),
+            Value::from(PyInt::from(3i64)),
+        ],
+    );
+    {
+        let value = Value::from(PyList::new(vec![]));
+        v1.assign_slice(
+            rt::Slice::new(Some(PyInt::from(1i64)), Some(PyInt::from(2i64)), None)?,
+            value,
+        )?;
+    }
+    rt::println!("{}", v1.to_str(PYTHON)?);
+    {
+        let value = Value::from(
+            PyList::new(
+                vec![Value::from(PyInt::from(5i64)), Value::from(PyInt::from(6i64))],
+            ),
+        );
+        v1.assign_slice(rt::Slice::new(None, None, Some(PyInt::from(-1i64)))?, value)?;
+    }
+    rt::println!("{}", v1.to_str(PYTHON)?);
+    {
+        let value = Value::from(v1.clone());
+        v1.assign_slice(rt::Slice::new(None, None, Some(PyInt::from(-1i64)))?, value)?;
+    }
+    rt::println!("{}", v1.to_str(PYTHON)?);
+    {
+        let value = Value::from(
+            PyDict::from_pairs(
+                vec![
+                    (Value::from(String::from("k")), Value::from(PyInt::from(1i64))),
+                    (Value::from(String::from("m")), Value::from(PyInt::from(2i64))),
+                ],
+                PYTHON,
+            )?,
+        );
+        v1.assign_slice(
+            rt::Slice::new(Some(PyInt::from(0i64)), Some(PyInt::from(0i64)), None)?,
+            value,
+        )?;
+    }
+    rt::println!("{}", v1.to_str(PYTHON)?);
+    {
+        let t0 = PyInt::from(1i64);
+        let t1 = PyList::new(vec![Value::from(PyInt::from(2i64))]);
+        v2 = t0;
+        v1.assign_slice(
+            rt::Slice::new(Some(PyInt::from(1i64)), None, None)?,
+            Value::from(t1),
+        )?;
+    }
+    rt::println!("{} {}", v2.to_str()?, v1.to_str(PYTHON)?);
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

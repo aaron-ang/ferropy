@@ -1,5 +1,6 @@
 use ferropy_runtime::{
-    Complex64, PyDict, PyInt, PyList, PyNumber, PyTuple, Python, Value, View, constant, fresh,
+    Complex64, PyDict, PyInt, PyList, PyNumber, PyTuple, Python, Slice, Value, View, constant,
+    fresh,
 };
 
 fn int(n: i64) -> Value {
@@ -556,4 +557,53 @@ fn deep_repr_raises_instead_of_overflowing() {
     );
     let error = PyDict::new(Python::V3_12).get(tuple).unwrap_err();
     assert_eq!(error.to_string(), "KeyError: <exception str() failed>");
+}
+
+#[test]
+fn slices_clamp_bounds_as_cpython_does() {
+    let list = PyList::new((0..5).map(int).collect());
+    let big = || Some("1180591620717411303424".parse::<PyInt>().unwrap());
+    let slice = |start: Option<PyInt>, stop: Option<PyInt>, step: Option<i64>| {
+        Slice::new(start, stop, step.map(PyInt::from)).unwrap()
+    };
+    let cases = [
+        (slice(None, None, Some(i64::MIN)), "[4]"),
+        (slice(big().map(|n| -n), big(), None), "[0, 1, 2, 3, 4]"),
+        (slice(big(), None, Some(-1)), "[4, 3, 2, 1, 0]"),
+        (slice(big().map(|n| -n), None, Some(-1)), "[]"),
+        (slice(Some(1.into()), Some((-1).into()), Some(2)), "[1, 3]"),
+    ];
+    for (slice, expected) in cases {
+        assert_eq!(list.slice(slice).to_str(Python::V3_12).unwrap(), expected);
+    }
+    let error = Slice::new(None, None, Some(0.into())).unwrap_err();
+    assert_eq!(error.to_string(), "ValueError: slice step cannot be zero");
+}
+
+#[test]
+fn slice_assignment_reads_its_values_first() {
+    let list = PyList::new((0..5).map(int).collect());
+    let middle = Slice::new(Some(1.into()), Some(3.into()), None).unwrap();
+    list.assign_slice(middle, Value::List(list.clone()))
+        .unwrap();
+    assert_eq!(
+        list.to_str(Python::V3_12).unwrap(),
+        "[0, 0, 1, 2, 3, 4, 3, 4]"
+    );
+    let every_other = Slice::new(None, None, Some(2.into())).unwrap();
+    let error = list.assign_slice(every_other, Value::Str("ab".into()));
+    assert_eq!(
+        error.unwrap_err().to_string(),
+        "ValueError: attempt to assign sequence of size 2 to extended slice of size 4"
+    );
+}
+
+#[test]
+fn lists_extend_in_place() {
+    let list = PyList::new(vec![int(1)]);
+    list.extend(Value::List(list.clone())).unwrap();
+    list.extend(Value::Str("ab".into())).unwrap();
+    assert_eq!(list.to_str(Python::V3_12).unwrap(), "[1, 1, 'a', 'b']");
+    let error = list.extend(int(1)).unwrap_err();
+    assert_eq!(error.to_string(), "TypeError: 'int' object is not iterable");
 }
