@@ -5,13 +5,18 @@ use ruff_python_ast::{Expr, ExprAttribute, ExprCall};
 use ruff_text_size::Ranged;
 
 use super::expr::{self, Typed};
-use super::{Emitter, Unsupported, collections, imports, scope::Access};
+use super::{Emitter, Unsupported, imports, projection::Consumption, scope::Access};
 use crate::analysis;
 use crate::program::Binding;
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, List, Tuple};
 
 impl Emitter<'_, '_> {
-    pub(super) fn call(&mut self, call: &ExprCall, inferred: RustType) -> Result<Typed> {
+    pub(super) fn call(
+        &mut self,
+        call: &ExprCall,
+        inferred: RustType,
+        consumption: Consumption,
+    ) -> Result<Typed> {
         if !call.arguments.keywords.is_empty() {
             bail!("{}: keyword arguments", self.location(call.start()))
         }
@@ -55,7 +60,7 @@ impl Emitter<'_, '_> {
                 }
                 return Ok(imports::guarded(guard, self.invoke(call, sig, &attr.attr)?));
             }
-            return self.method(attr, args, inferred);
+            return self.method(attr, args, inferred, consumption);
         }
         let Expr::Name(name) = call.func.as_ref() else {
             bail!("{}: expected direct call", self.location(call.start()))
@@ -122,6 +127,7 @@ impl Emitter<'_, '_> {
         attr: &ExprAttribute,
         args: &[Expr],
         inferred: RustType,
+        consumption: Consumption,
     ) -> Result<Typed> {
         let receiver = self.ty(attr.value.as_ref())?;
         let name = attr.attr.as_str();
@@ -138,26 +144,26 @@ impl Emitter<'_, '_> {
             }
             (List, "pop", []) => (
                 quote!(#value.pop(None)?),
-                self.mutable_item_type(&attr.value, List),
+                self.mutable_item_type(&attr.value, List)?,
             ),
             (List, "pop", [index]) => {
                 let index = self.index(index)?;
                 (
                     quote!(#value.pop(Some(#index))?),
-                    self.mutable_item_type(&attr.value, List),
+                    self.mutable_item_type(&attr.value, List)?,
                 )
             }
             (Dict, "get", [key]) => {
                 let key = self.boxed(key)?;
                 (
                     quote!(#value.get_or(#key, Value::None)?),
-                    self.mutable_item_type(&attr.value, Dict).optional(),
+                    self.mutable_item_type(&attr.value, Dict)?.optional(),
                 )
             }
             (Dict, "get", [key, default]) => {
                 let key = self.boxed(key)?;
                 let default = self.expr(default)?;
-                let available = self.mutable_item_type(&attr.value, Dict).join(default.1);
+                let available = self.mutable_item_type(&attr.value, Dict)?.join(default.1);
                 let default = expr::boxed(default);
                 (quote!(#value.get_or(#key, #default)?), available)
             }
@@ -188,8 +194,7 @@ impl Emitter<'_, '_> {
                 ));
             }
         };
-        let projected = collections::checked_projection(attr, inferred, available)?;
-        Ok(expr::unbox(code, projected))
+        consumption.project(attr, code, inferred, available)
     }
 
     pub(super) fn builtin(&mut self, call: &ExprCall, name: &str, args: &[Expr]) -> Result<Typed> {

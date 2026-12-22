@@ -25,6 +25,12 @@ def optional_projection(items: list[str | None]) -> None:
         print(value)
 
 
+def repeated_optional_projection(items: list[int | None]) -> None:
+    if items[0] is not None:
+        print(items[0] + 1)
+
+
 list_projection([1])
 print(dict_projection({"item": 1}))
 optional_projection(["present"])
+repeated_optional_projection([1])

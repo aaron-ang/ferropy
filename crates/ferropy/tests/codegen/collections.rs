@@ -361,6 +361,7 @@ fn rejects_stale_mutable_item_projections() {
     input.py:8:16: error[unsupported-operation] narrowing a mutable container item without proving its current kind is not supported
     input.py:16:17: error[unsupported-operation] narrowing a mutable container item without proving its current kind is not supported
     input.py:24:17: error[unsupported-operation] narrowing a mutable container item without proving its current kind is not supported
+    input.py:30:15: error[unsupported-operation] narrowing a mutable container item without proving its current kind is not supported
     "
     );
 }
@@ -386,5 +387,41 @@ fn captured_mutable_items_keep_their_kind() {
         if isinstance(values[0], int):
             other[0] = 'changed'
             print(values[0])
+    "});
+}
+
+#[test]
+fn tag_aware_consumers_read_current_mutable_items() {
+    assert_translation!(indoc! {"
+        items: list[int | str] = [1]
+        alias = items
+        if isinstance(items[0], int):
+            alias[0] = 'changed'
+            print(items[0], repr(items[0]), str(items[0]), isinstance(items[0], str))
+
+        nested: list[list[int] | list[str]] = [[1]]
+        other = nested
+        if isinstance(nested[0][0], int):
+            other[0] = ['nested']
+            print(nested[0][0], repr(nested[0][0]), str(nested[0][0]))
+    "});
+}
+
+#[test]
+fn tag_aware_consumers_read_current_mutable_method_results() {
+    assert_translation!(indoc! {"
+        table: dict[str, int | str] = {'key': 1}
+        alias = table
+        if isinstance(table.get('key'), int):
+            alias['key'] = 'changed'
+            print(table.get('key'), repr(table.get('key')), str(table.get('key')))
+            print(isinstance(table.get('key'), str), table.get('key', 0))
+            print(table.get('missing'), table.get('missing', 'default'))
+
+        items: list[int | str] = [1, 'last', 'last', 'last']
+        other = items
+        if isinstance(items[0], int):
+            other[0] = 'changed'
+            print(items.pop(), repr(items.pop()), str(items.pop()), isinstance(items.pop(), str))
     "});
 }

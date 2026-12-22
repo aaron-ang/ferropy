@@ -1,0 +1,80 @@
+use anyhow::{Result, anyhow};
+use proc_macro2::TokenStream;
+use ruff_python_ast::Expr;
+use ruff_text_size::Ranged;
+use ty_python_semantic::{HasType, types::KnownClass};
+
+use super::{
+    Emitter, Unsupported,
+    expr::{self, Typed},
+};
+use crate::rust_type::{self, RustType};
+
+#[derive(Clone, Copy)]
+pub(super) enum Consumption {
+    Typed,
+    Tagged,
+}
+
+fn storage(ty: RustType) -> RustType {
+    match ty {
+        RustType::Optional(inner) => storage(*inner).optional(),
+        ty if ty.is_numeric() => RustType::Number,
+        ty => ty,
+    }
+}
+
+impl Consumption {
+    pub(super) fn project(
+        self,
+        node: &impl Ranged,
+        code: TokenStream,
+        inferred: RustType,
+        available: RustType,
+    ) -> Result<Typed> {
+        let inferred_storage = storage(inferred);
+        if inferred_storage.join(storage(available)) == inferred_storage {
+            return Ok(expr::unbox(code, inferred));
+        }
+        match self {
+            Self::Tagged => Ok((code, RustType::Value)),
+            Self::Typed => Err(Unsupported::error(
+                node,
+                "unsupported-operation",
+                "narrowing a mutable container item without proving its current kind",
+                false,
+            )),
+        }
+    }
+}
+
+impl Emitter<'_, '_> {
+    pub(super) fn mutable_item_type(
+        &self,
+        receiver: &Expr,
+        container: RustType,
+    ) -> Result<RustType> {
+        let (class, position) = match container {
+            RustType::List => (KnownClass::List, 0),
+            RustType::Dict => (KnownClass::Dict, 1),
+            _ => unreachable!("only mutable builtin containers have item projections"),
+        };
+        let db = self.model.db();
+        let env = self.model.program_environment();
+        let ty = receiver
+            .inferred_type(&self.model)
+            .ok_or_else(|| anyhow!("{}: missing type", self.location(receiver.start())))?;
+        let Some(specialization) = ty.known_specialization(db, &env, class) else {
+            return Ok(RustType::Value);
+        };
+        let item = specialization.types(db)[position];
+        rust_type::to_rust_type(db, &env, item).map_err(|error| {
+            Unsupported::error(
+                receiver,
+                "unsupported-operation",
+                format!("reading a mutable container item with {error}"),
+                false,
+            )
+        })
+    }
+}

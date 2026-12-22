@@ -6,7 +6,7 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
-use super::{Emitter, Unsupported, collections, imports, scope::Access, stmt};
+use super::{Emitter, Unsupported, imports, projection::Consumption, scope::Access, stmt};
 use crate::analysis::{self, ownership::Operations};
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, F64, List, Tuple};
 use crate::syntax;
@@ -299,7 +299,7 @@ impl Emitter<'_, '_> {
         if self.ty(expr)? == RustType::Value {
             Ok(self.borrowed(expr)?.0)
         } else {
-            self.boxed(expr)
+            Ok(boxed(self.observed(expr)?))
         }
     }
 
@@ -340,7 +340,15 @@ impl Emitter<'_, '_> {
     }
 
     pub(super) fn expr(&mut self, expr: &Expr) -> Result<Typed> {
-        let (value, ty) = self.emit_expr(expr)?;
+        self.expression(expr, Consumption::Typed)
+    }
+
+    pub(super) fn observed(&mut self, expr: &Expr) -> Result<Typed> {
+        self.expression(expr, Consumption::Tagged)
+    }
+
+    fn expression(&mut self, expr: &Expr, consumption: Consumption) -> Result<Typed> {
+        let (value, ty) = self.emit_expr(expr, consumption)?;
         let value = if matches!(
             expr,
             Expr::NumberLiteral(_)
@@ -357,7 +365,7 @@ impl Emitter<'_, '_> {
         Ok((value, ty))
     }
 
-    fn emit_expr(&mut self, expr: &Expr) -> Result<Typed> {
+    fn emit_expr(&mut self, expr: &Expr, consumption: Consumption) -> Result<Typed> {
         if !self.folding && matches!(expr, Expr::UnaryOp(_) | Expr::BinOp(_)) && folds(expr) {
             return self.constant(expr);
         }
@@ -384,7 +392,7 @@ impl Emitter<'_, '_> {
             Expr::Dict(dict) => self.dict(dict)?,
             // Cloning a list or dict handle aliases it, as Python binding does.
             Expr::Name(name) => return self.read(name, true),
-            Expr::Call(call) => return self.call(call, inferred),
+            Expr::Call(call) => return self.call(call, inferred, consumption),
             Expr::Attribute(attr) => return self.attribute(attr, inferred),
             Expr::Subscript(sub) => {
                 let (container, ty, key) = self.subscript(sub)?;
@@ -394,13 +402,13 @@ impl Emitter<'_, '_> {
                         RustType::String,
                     )
                 } else {
-                    let projected = if matches!(ty, List | Dict) {
-                        let available = self.mutable_item_type(&sub.value, ty);
-                        collections::checked_projection(sub, inferred, available)?
+                    let code = quote!(#container.get(#key)?);
+                    if matches!(ty, List | Dict) {
+                        let available = self.mutable_item_type(&sub.value, ty)?;
+                        consumption.project(sub, code, inferred, available)?
                     } else {
-                        inferred
-                    };
-                    unbox(quote!(#container.get(#key)?), projected)
+                        unbox(code, inferred)
+                    }
                 });
             }
             Expr::UnaryOp(unary) if unary.op == UnaryOp::Not => {

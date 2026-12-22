@@ -7,7 +7,7 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange};
 
-use super::{Emitter, Unsupported, collections, expr};
+use super::{Emitter, Unsupported, expr, projection::Consumption};
 use crate::analysis::{self, flow, ownership::Operations};
 use crate::rust_type::RustType;
 
@@ -314,17 +314,16 @@ impl Emitter<'_, '_> {
                 }
                 _ => is_literal(arg),
             };
-            let observed = self.observed_item(arg)?;
             let (value, ty) = if args.len() > 1 && !stable {
-                let (code, ty) = observed.map_or_else(|| self.expr(arg), Ok)?;
+                let (code, ty) = self.observed(arg)?;
                 let (temporary, code) = (format_ident!("p{i}"), ungroup(code));
                 temporaries.push(quote!(let #temporary = #code;));
                 (quote!(#temporary), ty)
-            } else if let Some(observed) = observed {
-                observed
-            } else if matches!(self.ty(arg)?, RustType::Optional(_)) {
+            } else if !matches!(arg, Expr::Name(_))
+                || matches!(self.ty(arg)?, RustType::Optional(_))
+            {
                 // Boxing an optional local takes ownership, so read a copy.
-                self.expr(arg)?
+                self.observed(arg)?
             } else {
                 self.borrowed(arg)?
             };
@@ -461,10 +460,10 @@ impl Emitter<'_, '_> {
             ),
         };
         let key = ungroup(key);
-        let available = self.mutable_item_type(&sub.value, ty);
+        let available = self.mutable_item_type(&sub.value, ty)?;
         let inferred = self.ty(assign.target.as_ref())?;
-        let projected = collections::checked_projection(sub, inferred, available)?;
-        let left = expr::unbox(quote!(target.get(#read)?), projected);
+        let left =
+            Consumption::Typed.project(sub, quote!(target.get(#read)?), inferred, available)?;
         let right = self.expr(&assign.value)?;
         let value = self.binary([&assign.target, &assign.value], left, assign.op, right)?;
         let value = expr::boxed(value);

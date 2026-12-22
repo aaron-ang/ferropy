@@ -12,6 +12,7 @@ mod imports;
 mod library;
 mod loops;
 mod module;
+mod projection;
 mod scope;
 mod state;
 mod stmt;
