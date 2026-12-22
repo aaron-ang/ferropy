@@ -2,7 +2,7 @@ use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    BoolOp, CmpOp, Expr, ExprAttribute, ExprUnaryOp, Int, Number, Operator, UnaryOp,
+    BoolOp, CmpOp, Expr, ExprAttribute, ExprBoolOp, ExprUnaryOp, Int, Number, Operator, UnaryOp,
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
@@ -11,6 +11,12 @@ use crate::rust_type::RustType::{self, Bool, Complex, Dict, F64, List, Tuple};
 use crate::{analysis, syntax};
 
 pub(super) type Typed = (TokenStream, RustType);
+
+#[derive(Clone, Copy)]
+enum BooleanContext {
+    Condition,
+    Value,
+}
 
 pub(super) fn number((code, ty): Typed) -> TokenStream {
     if ty == RustType::Number {
@@ -271,6 +277,9 @@ impl Emitter<'_, '_> {
         if analysis::unreachable(&self.model, expr.range()) {
             return Ok(quote!(unreachable!()));
         }
+        if let Expr::BoolOp(boolean) = expr {
+            return self.boolean(boolean, BooleanContext::Condition);
+        }
         if self.ty(expr)? == RustType::Value {
             let value = self.borrowed(expr)?.0;
             return Ok(quote!(#value.truth()));
@@ -391,16 +400,7 @@ impl Emitter<'_, '_> {
             }
             // Python returns an operand, so only `bool` operands keep its value.
             Expr::BoolOp(boolean) if inferred == Bool => {
-                let join = match boolean.op {
-                    BoolOp::And => quote!(&&),
-                    BoolOp::Or => quote!(||),
-                };
-                let mut tests = Vec::new();
-                for (i, value) in boolean.values.iter().enumerate() {
-                    let test = self.truth(value)?;
-                    tests.push(if i == 0 { test } else { quote!(#join #test) });
-                }
-                quote!((#(#tests)*))
+                self.boolean(boolean, BooleanContext::Value)?
             }
             Expr::BoolOp(boolean) => {
                 let op = match boolean.op {
@@ -428,6 +428,26 @@ impl Emitter<'_, '_> {
             _ => bail!("{}: unsupported expression", self.location(expr.start())),
         };
         Ok((code, inferred))
+    }
+
+    fn boolean(&mut self, boolean: &ExprBoolOp, context: BooleanContext) -> Result<TokenStream> {
+        let join = match boolean.op {
+            BoolOp::And => quote!(&&),
+            BoolOp::Or => quote!(||),
+        };
+        let mut tests = Vec::new();
+        for (index, value) in boolean.values.iter().enumerate() {
+            let test = match context {
+                BooleanContext::Condition => self.truth(value)?,
+                BooleanContext::Value => self.expected(value, Bool)?,
+            };
+            tests.push(if index == 0 {
+                test
+            } else {
+                quote!(#join #test)
+            });
+        }
+        Ok(quote!((#(#tests)*)))
     }
 
     fn unary(&mut self, expr: &Expr, unary: &ExprUnaryOp) -> Result<Typed> {
