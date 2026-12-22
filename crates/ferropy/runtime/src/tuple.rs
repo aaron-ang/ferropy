@@ -5,7 +5,7 @@ use std::rc::Rc;
 use num_bigint::BigInt;
 
 use crate::{
-    PyInt, Python, Result, RuntimeError, Slice, Value,
+    PyInt, PyList, Python, Result, RuntimeError, Slice, Value,
     compare::{self, Order},
     repeat,
     value::{self, position},
@@ -113,6 +113,18 @@ impl PyTuple {
     /// Raises a value error when the length differs from `N`.
     pub fn unpack<const N: usize>(&self, python: Python) -> Result<[Value; N]> {
         value::unpack(&self.0, true, python)
+    }
+
+    /// Unpack `B` leading and `A` trailing elements, as an assignment target
+    /// with a starred name does, and collect the elements between them in a
+    /// list.
+    ///
+    /// # Errors
+    /// Raises a value error when there are fewer than `B + A` elements.
+    pub fn unpack_starred<const B: usize, const A: usize>(
+        &self,
+    ) -> Result<([Value; B], PyList, [Value; A])> {
+        value::unpack_starred(self.0.to_vec())
     }
 
     pub(crate) fn values(&self) -> &[Value] {

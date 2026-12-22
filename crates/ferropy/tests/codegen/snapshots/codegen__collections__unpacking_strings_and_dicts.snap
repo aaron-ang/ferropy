@@ -1,0 +1,148 @@
+---
+source: crates/ferropy/tests/codegen/collections.rs
+expression: translation
+---
+```python
+def keys(d: dict[str, int]) -> str:
+    first, second = d
+    return first + second
+
+a, b = 'xy'
+print(a, b)
+d = {'k': 1, 'j': 2}
+k1, k2 = d
+print(k1, k2, keys({'p': 3, 'q': 4}))
+d['k'] = 5
+d['i'] = 6
+k3, *rest = d
+*init, c = 'abc'
+print(k3, rest, init, c)
+x, = {5}
+y, *more = frozenset([1, 2])
+print(x, len(more))
+```
+
+```output
+x y
+k j pq
+k ['j', 'i'] ['a', 'b'] c
+5 1
+```
+
+```rust
+use ferropy_runtime::{
+    self as rt, PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet, Source, Value,
+};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn f0(v0: PyDict) -> rt::Result<String> {
+    let v1: String;
+    let v2: String;
+    {
+        let [t0, t1] = Value::from(v0).unpack(PYTHON)?;
+        v1 = t0.string()?;
+        v2 = t1.string()?;
+    }
+    return Ok((v1 + &v2));
+}
+fn run() -> rt::Result<()> {
+    let v0: String;
+    let v1: String;
+    let v2: PyDict;
+    let v3: String;
+    let v4: String;
+    let v5: String;
+    let v6: PyList;
+    let v7: PyList;
+    let v8: String;
+    let v9: PyNumber;
+    let v10: PyNumber;
+    let v11: PyList;
+    {
+        let [t0, t1] = Value::from(String::from("xy")).unpack(PYTHON)?;
+        v0 = t0.string()?;
+        v1 = t1.string()?;
+    }
+    rt::println!("{} {}", v0, v1);
+    v2 = PyDict::from_pairs(
+        vec![
+            (Value::from(String::from("k")), Value::from(PyInt::from(1i64))),
+            (Value::from(String::from("j")), Value::from(PyInt::from(2i64))),
+        ],
+        PYTHON,
+    )?;
+    {
+        let [t0, t1] = Value::from(v2.clone()).unpack(PYTHON)?;
+        v3 = t0.string()?;
+        v4 = t1.string()?;
+    }
+    {
+        let p2 = f0(
+            PyDict::from_pairs(
+                vec![
+                    (Value::from(String::from("p")), Value::from(PyInt::from(3i64))),
+                    (Value::from(String::from("q")), Value::from(PyInt::from(4i64))),
+                ],
+                PYTHON,
+            )?,
+        )?;
+        rt::println!("{} {} {}", v3, v4, p2);
+    }
+    {
+        let value = Value::from(PyInt::from(5i64));
+        v2.set(Value::from(String::from("k")), value)?;
+    }
+    {
+        let value = Value::from(PyInt::from(6i64));
+        v2.set(Value::from(String::from("i")), value)?;
+    }
+    {
+        let ([t0], t1, []) = Value::from(v2).unpack_starred()?;
+        v5 = t0.string()?;
+        v6 = t1;
+    }
+    {
+        let ([], t0, [t1]) = Value::from(String::from("abc")).unpack_starred()?;
+        v7 = t0;
+        v8 = t1.string()?;
+    }
+    rt::println!("{} {} {} {}", v5, v6.to_str(PYTHON)?, v7.to_str(PYTHON)?, v8);
+    {
+        let [t0] = Value::from(
+                PySet::from_values(vec![Value::from(PyInt::from(5i64))], PYTHON)?,
+            )
+            .unpack(PYTHON)?;
+        v9 = t0.number()?;
+    }
+    {
+        let ([t0], t1, []) = Value::from(
+                PyFrozenSet::from_source(
+                    Source::values(
+                        PyList::new(
+                            vec![
+                                Value::from(PyInt::from(1i64)),
+                                Value::from(PyInt::from(2i64)),
+                            ],
+                        ),
+                    ),
+                    PYTHON,
+                )?,
+            )
+            .unpack_starred()?;
+        v10 = t0.number()?;
+        v11 = t1;
+    }
+    {
+        let p1 = v11.length();
+        rt::println!("{} {}", v9.to_str()?, p1.to_str()?);
+    }
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

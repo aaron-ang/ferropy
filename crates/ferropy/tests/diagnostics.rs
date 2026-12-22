@@ -121,38 +121,37 @@ fn unsupported_constructs_in_source_order() {
 
 #[test]
 fn emitter_rejections_report_in_one_run() {
-    let errors = report(indoc! {r#"
+    let errors = report(indoc! {"
         def f() -> int:
             return n
 
         n = 1
         xs = [1, 2]
         print('1'.isdigit())
-        a, b = "ab"
         xs.sort()
         y = print(1)
         while True:
             m = 1
             break
         print(m)
-    "#});
+    "});
     insta::assert_snapshot!(errors, @r#"
     input.py:6:7: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
-    input.py:7:8: error[unsupported-operation] unpacking a value of type `Literal["ab"]` is not supported
-    input.py:8:1: error[unsupported-operation] method `sort` of `list[int]` is not supported
-    input.py:9:5: error[unsupported-operation] `print` as a value is not supported
-    input.py:13:7: error[possibly-unbound] reading `m` before every path assigns it is not supported
+    input.py:7:1: error[unsupported-operation] method `sort` of `list[int]` is not supported
+    input.py:8:5: error[unsupported-operation] `print` as a value is not supported
+    input.py:12:7: error[possibly-unbound] reading `m` before every path assigns it is not supported
     "#);
 }
 
 #[test]
 fn rejected_statements_poison_their_names() {
     let errors = report(indoc! {"
-        a, b = 'ab'
+        xs = [2, 1]
+        a, b = xs.sort(), 1
         print(a)
         print(b)
     "});
-    insta::assert_snapshot!(errors, @r#"input.py:1:8: error[unsupported-operation] unpacking a value of type `Literal["ab"]` is not supported"#);
+    insta::assert_snapshot!(errors, @"input.py:2:8: error[unsupported-operation] method `sort` of `list[int]` is not supported");
 }
 
 #[test]
@@ -339,15 +338,12 @@ fn cascades_report_their_cause_once() {
     input.py:1:8: error[unsupported-syntax] importing `os.path` from outside the source root is not supported yet
     input.py:2:7: error[unsupported-syntax] attribute access is not supported yet
     ");
-    // ty's error at an iterable covers the loop targets.
+    // ty's error at an iterable covers reads of the loop targets.
     insta::assert_snapshot!(report(indoc! {"
         xs = [1, 2]
         for i, (a, b) in xs:
-            print(i)
-    "}), @"
-    input.py:2:5: error[unsupported-syntax] nested unpacking is not supported
-    input.py:2:18: error[not-iterable] Object of type `int` is not iterable
-    ");
+            print(i, a + b)
+    "}), @"input.py:2:18: error[not-iterable] Object of type `int` is not iterable");
     insta::assert_snapshot!(report(indoc! {"
         for [a] in range(3):
             print(a)
@@ -881,7 +877,7 @@ fn fallback_follows_globals_across_modules() {
                     return util.Y
             "},
         ),
-        ("util.py", "X, Y = 'ab'\n"),
+        ("util.py", "X, Y = 'a'.upper(), 'b'\n"),
     ]);
     insta::assert_snapshot!(notes, @"
     input.py:2:18: the top level of `__main__` needs the interpreter: it reads `X`, which code in the interpreter binds
@@ -896,7 +892,7 @@ fn fallback_ignores_scopes_that_shadow_rejected_globals() {
     let notes = fallback_notes([(
         "input.py",
         indoc! {"
-            a, b = 'ab'
+            a, b = 'a'.upper(), 'b'
 
 
             def assigned() -> str:
@@ -992,7 +988,7 @@ fn fallback_spreads_through_star_imports() {
                     print(X)
             "},
         ),
-        ("util.py", "X, Y = 'ab'\n"),
+        ("util.py", "X, Y = 'a'.upper(), 'b'\n"),
     ]);
     insta::assert_snapshot!(notes, @"
     input.py:1:1: the top level of `__main__` needs the interpreter: it has an error

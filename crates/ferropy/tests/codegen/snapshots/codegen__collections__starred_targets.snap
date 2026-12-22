@@ -1,0 +1,240 @@
+---
+source: crates/ferropy/tests/codegen/collections.rs
+expression: translation
+---
+```python
+def split(xs: list[int]) -> tuple[int, list[int]]:
+    first, *rest = xs
+    return first, rest
+
+first, *rest = [1, 2, 3, 4]
+print(first, rest, split([7, 8, 9]))
+*init, last = (1, 'two', 3.0)
+print(init, last)
+a, *middle, z = [1.5, 2.5]
+print(a, middle, z)
+x, *empty = (5,)
+empty.append(6)
+print(x, empty)
+lists: dict[str, list[int]] = {}
+n, *lists['k'] = 1, 2, 3
+print(n, lists)
+for p, *q in [(1, 2, 3), (4, 5, 6)]:
+    print(p, q)
+for k, *v in {'a': 1}.items():
+    print(k, v)
+for c, *cs in ['xyz', 'w']:
+    print(c, cs)
+for key, *keys in [{'i': 1, 'j': 2}]:
+    print(key, keys)
+b, *bs = 1, 2
+print(b, bs)
+```
+
+```output
+1 [2, 3, 4] (7, [8, 9])
+[1, 'two'] 3.0
+1.5 [] 2.5
+5 [6]
+1 {'k': [2, 3]}
+1 [2, 3]
+4 [5, 6]
+a [1]
+x ['y', 'z']
+w []
+i ['j']
+1 [2]
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyDict, PyInt, PyList, PyNumber, PyTuple, Value};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn f0(v0: PyList) -> rt::Result<PyTuple> {
+    let v1: PyNumber;
+    let v2: PyList;
+    {
+        let ([t0], t1, []) = Value::from(v0).unpack_starred()?;
+        v1 = t0.number()?;
+        v2 = t1;
+    }
+    return Ok(PyTuple::new(vec![Value::from(v1), Value::from(v2)]));
+}
+fn run() -> rt::Result<()> {
+    let v0: PyNumber;
+    let v1: PyList;
+    let v2: PyList;
+    let v3: PyNumber;
+    let v4: PyNumber;
+    let v5: PyList;
+    let v6: PyNumber;
+    let v7: PyNumber;
+    let v8: PyList;
+    let v9: PyDict;
+    let v10: PyNumber;
+    let mut v11: PyNumber;
+    let mut v12: PyList;
+    let mut v13: String;
+    let mut v14: PyList;
+    let mut v15: String;
+    let mut v16: PyList;
+    let mut v17: String;
+    let mut v18: PyList;
+    let v19: PyNumber;
+    let v20: PyList;
+    {
+        let ([t0], t1, []) = Value::from(
+                PyList::new(
+                    vec![
+                        Value::from(PyInt::from(1i64)),
+                        Value::from(PyInt::from(2i64)),
+                        Value::from(PyInt::from(3i64)),
+                        Value::from(PyInt::from(4i64)),
+                    ],
+                ),
+            )
+            .unpack_starred()?;
+        v0 = t0.number()?;
+        v1 = t1;
+    }
+    {
+        let p2 = f0(
+            PyList::new(
+                vec![
+                    Value::from(PyInt::from(7i64)),
+                    Value::from(PyInt::from(8i64)),
+                    Value::from(PyInt::from(9i64)),
+                ],
+            ),
+        )?;
+        rt::println!("{} {} {}", v0.to_str()?, v1.to_str(PYTHON)?, p2.to_str(PYTHON)?);
+    }
+    {
+        let ([], t0, [t1]) = PyTuple::new(
+                vec![
+                    Value::from(PyInt::from(1i64)),
+                    Value::from(String::from("two")),
+                    Value::from(3.0f64),
+                ],
+            )
+            .unpack_starred()?;
+        v2 = t0;
+        v3 = t1.number()?;
+    }
+    rt::println!("{} {}", v2.to_str(PYTHON)?, v3.to_str()?);
+    {
+        let ([t0], t1, [t2]) = Value::from(
+                PyList::new(vec![Value::from(1.5f64), Value::from(2.5f64)]),
+            )
+            .unpack_starred()?;
+        v4 = t0.number()?;
+        v5 = t1;
+        v6 = t2.number()?;
+    }
+    rt::println!("{} {} {}", v4.to_str()?, v5.to_str(PYTHON)?, v6.to_str()?);
+    {
+        let ([t0], t1, []) = PyTuple::new(vec![Value::from(PyInt::from(5i64))])
+            .unpack_starred()?;
+        v7 = t0.number()?;
+        v8 = t1;
+    }
+    v8.append(Value::from(PyInt::from(6i64)));
+    rt::println!("{} {}", v7.to_str()?, v8.to_str(PYTHON)?);
+    v9 = PyDict::new(PYTHON);
+    {
+        let ([t0], t1, []) = PyTuple::new(
+                vec![
+                    Value::from(PyInt::from(1i64)),
+                    Value::from(PyInt::from(2i64)),
+                    Value::from(PyInt::from(3i64)),
+                ],
+            )
+            .unpack_starred()?;
+        v10 = t0.number()?;
+        v9.set(Value::from(String::from("k")), Value::from(t1))?;
+    }
+    rt::println!("{} {}", v10.to_str()?, v9.to_str(PYTHON)?);
+    for item in PyList::new(
+        vec![
+            Value::from(
+                PyTuple::new(
+                    vec![
+                        Value::from(PyInt::from(1i64)),
+                        Value::from(PyInt::from(2i64)),
+                        Value::from(PyInt::from(3i64)),
+                    ],
+                ),
+            ),
+            Value::from(
+                PyTuple::new(
+                    vec![
+                        Value::from(PyInt::from(4i64)),
+                        Value::from(PyInt::from(5i64)),
+                        Value::from(PyInt::from(6i64)),
+                    ],
+                ),
+            ),
+        ],
+    ) {
+        let ([t0], t1, []) = item.unpack_starred()?;
+        v11 = t0.number()?;
+        v12 = t1;
+        rt::println!("{} {}", v11.to_str()?, v12.to_str(PYTHON)?);
+    }
+    for item in PyDict::from_pairs(
+            vec![(Value::from(String::from("a")), Value::from(PyInt::from(1i64)))],
+            PYTHON,
+        )?
+        .view(rt::View::Items)
+    {
+        let item = item?;
+        let ([t0], t1, []) = item.unpack_starred()?;
+        v13 = t0.string()?;
+        v14 = t1;
+        rt::println!("{} {}", v13, v14.to_str(PYTHON)?);
+    }
+    for item in PyList::new(
+        vec![Value::from(String::from("xyz")), Value::from(String::from("w"))],
+    ) {
+        let ([t0], t1, []) = item.unpack_starred()?;
+        v15 = t0.string()?;
+        v16 = t1;
+        rt::println!("{} {}", v15, v16.to_str(PYTHON)?);
+    }
+    for item in PyList::new(
+        vec![
+            Value::from(
+                PyDict::from_pairs(
+                    vec![
+                        (Value::from(String::from("i")), Value::from(PyInt::from(1i64))),
+                        (Value::from(String::from("j")), Value::from(PyInt::from(2i64))),
+                    ],
+                    PYTHON,
+                )?,
+            ),
+        ],
+    ) {
+        let ([t0], t1, []) = item.unpack_starred()?;
+        v17 = t0.string()?;
+        v18 = t1;
+        rt::println!("{} {}", v17, v18.to_str(PYTHON)?);
+    }
+    {
+        let ([t0], t1, []) = PyTuple::new(
+                vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))],
+            )
+            .unpack_starred()?;
+        v19 = t0.number()?;
+        v20 = t1;
+    }
+    rt::println!("{} {}", v19.to_str()?, v20.to_str(PYTHON)?);
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

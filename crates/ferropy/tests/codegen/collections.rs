@@ -189,6 +189,200 @@ fn tuples() {
 }
 
 #[test]
+fn unpacking_strings_and_dicts() {
+    assert_translation!(indoc! {"
+        def keys(d: dict[str, int]) -> str:
+            first, second = d
+            return first + second
+
+        a, b = 'xy'
+        print(a, b)
+        d = {'k': 1, 'j': 2}
+        k1, k2 = d
+        print(k1, k2, keys({'p': 3, 'q': 4}))
+        d['k'] = 5
+        d['i'] = 6
+        k3, *rest = d
+        *init, c = 'abc'
+        print(k3, rest, init, c)
+        x, = {5}
+        y, *more = frozenset([1, 2])
+        print(x, len(more))
+    "});
+}
+
+#[test]
+fn unpacking_string_and_dict_errors() {
+    differential::compare_messages(indoc! {"
+        def pair(s: str) -> str:
+            a, b = s
+            return a + b
+
+        print(pair('xy'))
+        print(pair('xyz'))
+    "});
+    differential::compare_messages(indoc! {"
+        def pair(d: dict[int, int]) -> int:
+            a, b = d
+            return a + b
+
+        print(pair({1: 1, 2: 2}))
+        print(pair({1: 1, 2: 2, 3: 3}))
+    "});
+    differential::compare_messages(indoc! {"
+        def pair(s: str) -> str:
+            a, b = s
+            return a + b
+
+        print(pair('x'))
+    "});
+    differential::compare_messages(indoc! {"
+        def pair(s: set[int]) -> int:
+            a, b = s
+            return a + b
+
+        print(pair({1, 2}))
+        print(pair({1, 2, 3}))
+    "});
+}
+
+#[test]
+fn starred_targets() {
+    assert_translation!(indoc! {"
+        def split(xs: list[int]) -> tuple[int, list[int]]:
+            first, *rest = xs
+            return first, rest
+
+        first, *rest = [1, 2, 3, 4]
+        print(first, rest, split([7, 8, 9]))
+        *init, last = (1, 'two', 3.0)
+        print(init, last)
+        a, *middle, z = [1.5, 2.5]
+        print(a, middle, z)
+        x, *empty = (5,)
+        empty.append(6)
+        print(x, empty)
+        lists: dict[str, list[int]] = {}
+        n, *lists['k'] = 1, 2, 3
+        print(n, lists)
+        for p, *q in [(1, 2, 3), (4, 5, 6)]:
+            print(p, q)
+        for k, *v in {'a': 1}.items():
+            print(k, v)
+        for c, *cs in ['xyz', 'w']:
+            print(c, cs)
+        for key, *keys in [{'i': 1, 'j': 2}]:
+            print(key, keys)
+        b, *bs = 1, 2
+        print(b, bs)
+    "});
+}
+
+#[test]
+fn nested_targets() {
+    assert_translation!(indoc! {"
+        a, *(b, c) = [1, 2, 3]
+        print(a, b, c)
+        (d, *e), f = [1, 2, 3], 4
+        print(d, e, f)
+        [g, h] = 'xy'
+        print(g, h)
+        (i, j), (k, l) = (1, 2), [3, 4]
+        print(i, j, k, l)
+        ((m, n), o), p = ((1, 2), 3), 4
+        print(m, n, o, p)
+        pairs = [(1, (2, 3)), (4, (5, 6))]
+        for q, (r, s) in pairs:
+            print(q, r, s)
+        for [t, u] in [[7, 8]]:
+            print(t, u)
+        for [c4] in 'xy':
+            print(c4)
+        for a5, *b5 in 'xy':
+            print(a5, b5)
+        for *c5, in 'xy':
+            print(c5)
+        for *[d5], in 'xy':
+            print(d5)
+        x, (y, *z) = 0, 'abc'
+        print(x, y, z)
+        w = 1
+        (w, v), u = (w + 1, w), w
+        print(w, v, u)
+        ys = [0, 0, 0]
+        (ys[0], b2), c2 = [1, 2], 3
+        i2, (j2, ys[i2]) = 1, (2, 9)
+        print(ys, b2, c2, i2, j2)
+        nested: list[list[list[int]]] = [[[1, 2], [3, 4]], [[5]]]
+        ((a3, b3), (c3, d3)), e3 = nested
+        print(a3, b3, c3, d3, e3)
+        names = {'ab': 1, 'cd': 2}
+        for f3, g3 in names:
+            print(f3, g3)
+        for k3, (h3, i3) in {'p': (1, 2)}.items():
+            print(k3, h3, i3)
+
+        def either(x: str | list[str]) -> str:
+            m3, n3 = x
+            (o3, p3), q3 = x, 1
+            return m3 + n3 + o3 + p3
+
+        print(either('xy'), either(['u', 'v']))
+    "});
+}
+
+#[test]
+fn nested_target_errors() {
+    differential::compare_messages(indoc! {"
+        def split(xs: list[list[int]]) -> int:
+            (a, b), c = xs
+            return a + b + c[0]
+
+        print(split([[1, 2], [3]]))
+        print(split([[1], [2]]))
+    "});
+    differential::compare_messages(indoc! {"
+        def split(xs: list[list[int]]) -> int:
+            (a, b), c = xs
+            return a + b + c[0]
+
+        print(split([[1, 2, 3], [4]]))
+    "});
+    differential::compare_messages(indoc! {"
+        def split(xs: list[str]) -> str:
+            (a, b), c = xs
+            return a + b + c
+
+        print(split(['abc', 'd']))
+    "});
+    differential::compare_messages(indoc! {"
+        def split(xs: list[list[int]]) -> int:
+            (a, *b, c), d = xs
+            return a + c
+
+        print(split([[1, 2, 3], [4]]))
+        print(split([[1], [4]]))
+    "});
+}
+
+#[test]
+fn starred_target_errors() {
+    differential::compare_messages(indoc! {"
+        def split(xs: list[int]) -> list[int]:
+            a, *b, c = xs
+            return b
+
+        print(split([1, 2]))
+        print(split([1]))
+    "});
+    differential::compare_messages(indoc! {"
+        words: list[str] = ['ab', 'c']
+        for first, *rest, last in words:
+            print(first, rest, last)
+    "});
+}
+
+#[test]
 fn dicts() {
     assert_translation!(indoc! {r"
         d = {1: 'a', True: 'b', 1.0: 'c'}
@@ -371,6 +565,17 @@ fn rejects_unsupported_collections() {
         xs = [1]
         xs.sort()
     "}), @"input.py:2:1: error[unsupported-operation] method `sort` of `list[int]` is not supported");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        a, *b, *c = 1, 2, 3
+        print(a, b, c)
+    "}), @"input.py:1:1: error[invalid-syntax] Two starred expressions in assignment");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        xs = [1]
+        print([*xs], *xs)
+    "}), @"
+    input.py:2:8: error[unsupported-syntax] starred unpacking is not supported yet
+    input.py:2:14: error[unsupported-syntax] starred unpacking is not supported yet
+    ");
     // `or` returns an operand, which only a `bool` can represent here.
     insta::assert_snapshot!(differential::rejected(indoc! {"
         xs = [0, 5]

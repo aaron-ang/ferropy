@@ -52,12 +52,12 @@ fn f0(v0: &PyDict, v1: &PyDict) -> rt::Result<()> {
         v2 = t0.string()?;
         v5 = t1.tuple()?;
         {
-            let [t0, t1] = v5.clone().unpack(PYTHON)?;
+            let [t0, t1] = v5.unpack(PYTHON)?;
             v6 = t0.number()?;
             v7 = t1.number()?;
         }
         {
-            let p1 = v6.clone().binary(Op::Add, v7.clone(), PYTHON)?;
+            let p1 = v6.binary(Op::Add, v7, PYTHON)?;
             rt::println!("{} {}", v2, p1.to_str()?);
         }
     }

@@ -7,8 +7,8 @@ use std::{collections::HashSet, mem, ptr};
 use ruff_db::{parsed::ParsedModuleRef, source};
 use ruff_python_ast::{
     Alias, CmpOp, Comprehension, Decorator, ExceptHandler, Expr, ExprCall, ExprContext,
-    ExprGenerator, ExprList, ExprTuple, Keyword, Stmt, StmtFor, StmtFunctionDef, StmtImportFrom,
-    UnaryOp,
+    ExprGenerator, ExprList, ExprStarred, ExprTuple, Keyword, Stmt, StmtFor, StmtFunctionDef,
+    StmtImportFrom, UnaryOp,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextLen, TextRange};
@@ -243,9 +243,6 @@ impl<'a> Validator<'a, '_> {
     // Visit an assignment target. Names assigned a value with a type error
     // repeat that error, so they are tainted instead of reported.
     fn visit_target(&mut self, target: &'a Expr, value: Option<&Expr>) {
-        if let Some(unsupported) = syntax::target(target, false) {
-            self.unsupported(target.range(), &unsupported);
-        }
         if value.is_some_and(|value| {
             self.type_error(value).is_some() || self.ty_errors.contains(&value.range())
         }) {
@@ -1039,7 +1036,9 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             return;
         }
         // An unpacking target has no type of its own. Check each element instead.
-        if let Expr::Tuple(ExprTuple { ctx, .. }) | Expr::List(ExprList { ctx, .. }) = expr
+        if let Expr::Tuple(ExprTuple { ctx, .. })
+        | Expr::List(ExprList { ctx, .. })
+        | Expr::Starred(ExprStarred { ctx, .. }) = expr
             && ctx.is_store()
         {
             visitor::walk_expr(self, expr);
