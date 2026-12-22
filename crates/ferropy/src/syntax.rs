@@ -1,7 +1,10 @@
 //! Name the Python constructs the emitter never translates, whatever their
 //! types, and whether a milestone plans each one.
 
-use ruff_python_ast::{CmpOp, Expr, Operator, Stmt, StmtFunctionDef, UnaryOp};
+use ruff_python_ast::{
+    CmpOp, Comprehension, Expr, ExprGenerator, ExprListComp, Operator, Stmt, StmtFunctionDef,
+    UnaryOp,
+};
 
 /// A construct the emitter does not translate.
 #[derive(Debug)]
@@ -114,10 +117,19 @@ pub(crate) fn keyword_argument() -> Unsupported {
 pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
     let unsupported = |construct: &str, planned| Some(Unsupported::new(construct, planned));
     match expr {
-        Expr::ListComp(_) => unsupported("list comprehension", PLANNED),
         Expr::SetComp(_) => unsupported("set comprehension", PLANNED),
-        Expr::DictComp(_) => unsupported("dict comprehension", PLANNED),
-        Expr::Generator(_) => unsupported("generator expression", PLANNED),
+        Expr::ListComp(ExprListComp { generators, .. })
+        | Expr::Generator(ExprGenerator { generators, .. })
+            if asynchronous(generators) =>
+        {
+            unsupported("asynchronous comprehension", UNPLANNED)
+        }
+        Expr::DictComp(comprehension) if asynchronous(&comprehension.generators) => {
+            unsupported("asynchronous comprehension", UNPLANNED)
+        }
+        Expr::DictComp(comprehension) if comprehension.key.is_none() => {
+            unsupported("dict unpacking in a comprehension", UNPLANNED)
+        }
         Expr::Lambda(_) => unsupported("lambda", PLANNED),
         Expr::Set(_) => unsupported("set display", PLANNED),
         Expr::Starred(_) => unsupported("starred unpacking", PLANNED),
@@ -161,6 +173,10 @@ pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
         Expr::IpyEscapeCommand(_) => unsupported("IPython escape command", UNPLANNED),
         _ => None,
     }
+}
+
+fn asynchronous(generators: &[Comprehension]) -> bool {
+    generators.iter().any(|generator| generator.is_async)
 }
 
 /// Report whether the emitter translates an augmented or binary operator.

@@ -4,6 +4,7 @@ pub(crate) mod c_abi;
 mod calls;
 mod collections;
 mod comparisons;
+mod comprehensions;
 mod expr;
 mod finals;
 mod fstring;

@@ -45,12 +45,15 @@ impl Emitter<'_, '_> {
         struct Stores<'e>(Vec<&'e str>);
         impl<'e> Visitor<'e> for Stores<'e> {
             fn visit_expr(&mut self, expr: &'e Expr) {
-                if let Expr::Name(name) = expr
-                    && name.ctx.is_store()
-                {
-                    self.0.push(name.id.as_str());
+                match expr {
+                    Expr::Name(name) if name.ctx.is_store() => self.0.push(name.id.as_str()),
+                    // A comprehension's targets bind its own scope.
+                    Expr::ListComp(_)
+                    | Expr::SetComp(_)
+                    | Expr::DictComp(_)
+                    | Expr::Generator(_) => {}
+                    _ => visitor::walk_expr(self, expr),
                 }
-                visitor::walk_expr(self, expr);
             }
 
             fn visit_alias(&mut self, alias: &'e Alias) {
@@ -111,7 +114,7 @@ impl Emitter<'_, '_> {
         })
     }
 
-    fn condition(&mut self, expr: &Expr) -> Result<TokenStream> {
+    pub(super) fn condition(&mut self, expr: &Expr) -> Result<TokenStream> {
         Ok(ungroup(self.truth(expr)?))
     }
 
@@ -187,8 +190,9 @@ impl Emitter<'_, '_> {
                 ),
             },
             Stmt::Break(_) | Stmt::Continue(_) if self.loop_depth > 0 => {
+                let label = &self.label;
                 self.push(if stmt.is_break_stmt() {
-                    quote!(break;)
+                    quote!(break #label;)
                 } else {
                     quote!(continue;)
                 });
@@ -204,7 +208,7 @@ impl Emitter<'_, '_> {
                     bail!("{}: loop else is unsupported", self.location(stmt.start()));
                 }
                 let test = self.condition(&stmt.test)?;
-                let body = self.loop_body(&stmt.body, |_| Ok(()))?;
+                let body = self.loop_body(&stmt.body, None, |_| Ok(()))?;
                 self.push(if is_true_literal(&test) {
                     quote!(loop { #body })
                 } else {

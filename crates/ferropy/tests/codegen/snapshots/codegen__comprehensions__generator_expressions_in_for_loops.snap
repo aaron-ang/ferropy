@@ -1,0 +1,195 @@
+---
+source: crates/ferropy/tests/codegen/comprehensions.rs
+expression: translation
+---
+```python
+def show(label: str, value: int) -> int:
+    print(label, value)
+    return value
+
+
+for y in (show('yield', x) for x in range(4) if x != 1):
+    print('body', y)
+    if y == 2:
+        continue
+    if y == 3:
+        break
+    print('after', y)
+
+total = 0
+for a, b in ((x, x * x) for x in [1, 2, 3]):
+    for c in (b - z for z in range(a)):
+        total += c
+print(total)
+
+n = 1
+for v in (x + n for x in range(3)):
+    n = 10
+    print(v)
+empty: dict[str, int] = {}
+for w in (k for k in empty):
+    print(w)
+for i in (i * j for i in range(3) for j in range(3) if i):
+    if i > 3:
+        break
+    print(i)
+for i in (j for j in range(2)):
+    if i:
+        break
+    print(i)
+for name in (s + '!' for s in ['a', 'b']):
+    while True:
+        break
+    print(name)
+```
+
+```output
+yield 0
+body 0
+after 0
+yield 2
+body 2
+yield 3
+body 3
+32
+1
+11
+12
+0
+1
+2
+0
+2
+0
+a!
+b!
+```
+
+```rust
+use ferropy_runtime::{
+    self as rt, Op, PyDict, PyInt, PyList, PyNumber, PyTuple, Truth, Value,
+};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn f0(v0: &String, v1: PyInt) -> rt::Result<PyInt> {
+    rt::println!("{} {}", (*v0), v1.to_str()?);
+    return Ok(v1);
+}
+fn run() -> rt::Result<()> {
+    let mut v0: PyInt;
+    let mut v1: PyNumber;
+    let mut v2: PyNumber;
+    let mut v3: PyNumber;
+    let mut v4: PyNumber;
+    let mut v5: PyInt;
+    let mut v6: PyInt;
+    let v7: PyDict;
+    let mut v8: String;
+    let mut v9: PyInt;
+    let mut v10: String;
+    for item in rt::range(PyInt::from(0), PyInt::from(4i64), 1) {
+        let c0_0: PyInt = item;
+        if c0_0 != PyInt::from(1i64) {
+            let item = f0(&String::from("yield"), c0_0.clone())?;
+            v0 = item;
+            rt::println!("{} {}", String::from("body"), v0.to_str()?);
+            if v0 == PyInt::from(2i64) {
+                continue;
+            }
+            if v0 == PyInt::from(3i64) {
+                break;
+            }
+            rt::println!("{} {}", String::from("after"), v0.to_str()?);
+        }
+    }
+    v1 = PyNumber::from(PyInt::from(0i64));
+    for item in PyList::new(
+            vec![
+                Value::from(PyInt::from(1i64)),
+                Value::from(PyInt::from(2i64)),
+                Value::from(PyInt::from(3i64)),
+            ],
+        )
+        .iter_with(Value::to_number)
+    {
+        let item = item?;
+        let c0_0: PyNumber = item;
+        let item = Value::from(
+            PyTuple::new(
+                vec![
+                    Value::from(c0_0.clone()),
+                    Value::from(c0_0.clone().binary(Op::Mul, c0_0.clone(), PYTHON)?),
+                ],
+            ),
+        );
+        let [t0, t1] = item.unpack(PYTHON)?;
+        v2 = t0.number()?;
+        v3 = t1.number()?;
+        for item in rt::range(PyInt::from(0), v2.clone().integer()?, 1) {
+            let c0_0: PyInt = item;
+            let item = v3.clone().binary(Op::Sub, PyNumber::from(c0_0.clone()), PYTHON)?;
+            v4 = item;
+            v1 = v1.clone().binary(Op::Add, v4.clone(), PYTHON)?;
+        }
+    }
+    rt::println!("{}", v1.to_str()?);
+    v5 = PyInt::from(1i64);
+    for item in rt::range(PyInt::from(0), PyInt::from(3i64), 1) {
+        let c0_0: PyInt = item;
+        let item = c0_0.clone() + v5.clone();
+        v6 = item;
+        v5 = PyInt::from(10i64);
+        rt::println!("{}", v6.to_str()?);
+    }
+    v7 = PyDict::new();
+    for item in v7.view(rt::View::Keys) {
+        let item = item?;
+        let c0_0: String = item.string()?;
+        let item = c0_0.clone();
+        v8 = item;
+        rt::println!("{}", v8);
+    }
+    'l0: for item in rt::range(PyInt::from(0), PyInt::from(3i64), 1) {
+        let c0_0: PyInt = item;
+        for item in rt::range(PyInt::from(0), PyInt::from(3i64), 1) {
+            let c0_1: PyInt = item;
+            if Truth::truth(&c0_0) {
+                let item = c0_0.clone() * c0_1.clone();
+                v9 = item;
+                if v9 > PyInt::from(3i64) {
+                    break 'l0;
+                }
+                rt::println!("{}", v9.to_str()?);
+            }
+        }
+    }
+    for item in rt::range(PyInt::from(0), PyInt::from(2i64), 1) {
+        let c0_0: PyInt = item;
+        let item = c0_0.clone();
+        v9 = item;
+        if Truth::truth(&v9) {
+            break;
+        }
+        rt::println!("{}", v9.to_str()?);
+    }
+    for item in PyList::new(
+        vec![Value::from(String::from("a")), Value::from(String::from("b"))],
+    ) {
+        let c0_0: String = item.string()?;
+        let item = c0_0.clone() + &String::from("!");
+        v10 = item;
+        loop {
+            break;
+        }
+        rt::println!("{}", v10);
+    }
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

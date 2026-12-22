@@ -1,0 +1,140 @@
+---
+source: crates/ferropy/tests/codegen/comprehensions.rs
+expression: translation
+---
+```python
+def show(label: str, value: int) -> int:
+    print(label, value)
+    return value
+
+
+def items() -> list[int]:
+    print('items')
+    return [1, 2]
+
+
+print([show('element', x) for x in items() if show('test', x) > 1])
+print({show('key', x): show('value', -x) for x in items()})
+print([show('inner', y) for x in items() for y in [show('iterable', x)]])
+xs = [1, 2]
+print([xs.append(x) for x in xs if len(xs) < 5], xs)
+```
+
+```output
+items
+test 1
+test 2
+element 2
+[2]
+items
+key 1
+value -1
+key 2
+value -2
+{1: -1, 2: -2}
+items
+iterable 1
+inner 1
+iterable 2
+inner 2
+[1, 2]
+[None, None, None] [1, 2, 1, 2, 1]
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyDict, PyInt, PyList, PyNumber, Value};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn f0(v0: &String, v1: PyNumber) -> rt::Result<PyNumber> {
+    rt::println!("{} {}", (*v0), v1.to_str()?);
+    return Ok(v1);
+}
+fn f1() -> rt::Result<PyList> {
+    rt::println!("{}", String::from("items"));
+    return Ok(
+        PyList::new(vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))]),
+    );
+}
+fn run() -> rt::Result<()> {
+    let v0: PyList;
+    rt::println!(
+        "{}",
+        {
+            let mut r0 = Vec::new();
+            for item in f1()?.iter_with(Value::to_number) {
+                let item = item?;
+                let c0_0: PyNumber = item;
+                if f0(&String::from("test"), c0_0.clone())?
+                    > PyNumber::from(PyInt::from(1i64))
+                {
+                    r0.push(Value::from(f0(&String::from("element"), c0_0.clone())?));
+                }
+            }
+            PyList::new(r0)
+        }
+            .to_str(PYTHON)?,
+    );
+    rt::println!(
+        "{}",
+        {
+            let r0 = PyDict::new();
+            for item in f1()?.iter_with(Value::to_number) {
+                let item = item?;
+                let c0_0: PyNumber = item;
+                r0.set(
+                    Value::from(f0(&String::from("key"), c0_0.clone())?),
+                    Value::from(f0(&String::from("value"), c0_0.clone().negative())?),
+                )?;
+            }
+            r0
+        }
+            .to_str(PYTHON)?,
+    );
+    rt::println!(
+        "{}",
+        {
+            let mut r0 = Vec::new();
+            for item in f1()?.iter_with(Value::to_number) {
+                let item = item?;
+                let c0_0: PyNumber = item;
+                for item in PyList::new(
+                        vec![Value::from(f0(&String::from("iterable"), c0_0.clone())?)],
+                    )
+                    .iter_with(Value::to_number)
+                {
+                    let item = item?;
+                    let c0_1: PyNumber = item;
+                    r0.push(Value::from(f0(&String::from("inner"), c0_1.clone())?));
+                }
+            }
+            PyList::new(r0)
+        }
+            .to_str(PYTHON)?,
+    );
+    v0 = PyList::new(
+        vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))],
+    );
+    {
+        let p0 = {
+            let mut r0 = Vec::new();
+            for item in v0.clone().iter_with(Value::to_number) {
+                let item = item?;
+                let c0_0: PyNumber = item;
+                if v0.length() < PyInt::from(5i64) {
+                    r0.push(Value::from(v0.append(Value::from(c0_0.clone()))));
+                }
+            }
+            PyList::new(r0)
+        };
+        rt::println!("{} {}", p0.to_str(PYTHON)?, v0.to_str(PYTHON)?);
+    }
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

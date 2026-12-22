@@ -390,6 +390,8 @@ impl Emitter<'_, '_> {
                 quote!(PyTuple::new(vec![#(#elements),*]))
             }
             Expr::Dict(dict) => self.dict(dict)?,
+            Expr::ListComp(comprehension) => self.list_comprehension(comprehension)?,
+            Expr::DictComp(comprehension) => self.dict_comprehension(comprehension)?,
             // Cloning a list or dict handle aliases it, as Python binding does.
             Expr::Name(name) => return self.read(name, true),
             Expr::Call(call) => return self.call(call, inferred, consumption),

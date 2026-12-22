@@ -1,0 +1,164 @@
+---
+source: crates/ferropy/tests/codegen/comprehensions.rs
+expression: translation
+---
+```python
+x = [1, 2, 3]
+y = 10
+print([x for x in x], x)
+print([[x + y for y in range(2)] for x in x], y)
+print([y for x in x for y in range(x)], y)
+
+
+def shadow(x: int) -> list[int]:
+    values = [x * 2 for x in range(x)]
+    values.append(x)
+    return values
+
+
+print(shadow(3))
+pairs = [(1, 'a'), (2, 'b')]
+print([[c for _, c in pairs] for _, c in pairs])
+```
+
+```output
+[1, 2, 3] [1, 2, 3]
+[[1, 2], [2, 3], [3, 4]] 10
+[0, 0, 1, 0, 1, 2] 10
+[0, 2, 4, 3]
+[['a', 'b'], ['a', 'b']]
+```
+
+```rust
+use ferropy_runtime::{self as rt, Op, PyInt, PyList, PyNumber, PyTuple, Value};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn f0(v0: PyInt) -> rt::Result<PyList> {
+    let v1: PyList;
+    v1 = {
+        let mut r0 = Vec::new();
+        for item in rt::range(PyInt::from(0), v0.clone(), 1) {
+            let c0_0: PyInt = item;
+            r0.push(Value::from(c0_0.clone() * PyInt::from(2i64)));
+        }
+        PyList::new(r0)
+    };
+    v1.append(Value::from(v0));
+    return Ok(v1);
+}
+fn run() -> rt::Result<()> {
+    let v0: PyList;
+    let v1: PyInt;
+    let v2: PyList;
+    v0 = PyList::new(
+        vec![
+            Value::from(PyInt::from(1i64)),
+            Value::from(PyInt::from(2i64)),
+            Value::from(PyInt::from(3i64)),
+        ],
+    );
+    v1 = PyInt::from(10i64);
+    {
+        let p0 = {
+            let mut r0 = Vec::new();
+            for item in v0.clone().iter_with(Value::to_number) {
+                let item = item?;
+                let c0_0: PyNumber = item;
+                r0.push(Value::from(c0_0.clone()));
+            }
+            PyList::new(r0)
+        };
+        rt::println!("{} {}", p0.to_str(PYTHON)?, v0.to_str(PYTHON)?);
+    }
+    {
+        let p0 = {
+            let mut r0 = Vec::new();
+            for item in v0.clone().iter_with(Value::to_number) {
+                let item = item?;
+                let c0_0: PyNumber = item;
+                r0.push(
+                    Value::from({
+                        let mut r1 = Vec::new();
+                        for item in rt::range(PyInt::from(0), PyInt::from(2i64), 1) {
+                            let c1_0: PyInt = item;
+                            r1.push(
+                                Value::from(
+                                    c0_0
+                                        .clone()
+                                        .binary(Op::Add, PyNumber::from(c1_0.clone()), PYTHON)?,
+                                ),
+                            );
+                        }
+                        PyList::new(r1)
+                    }),
+                );
+            }
+            PyList::new(r0)
+        };
+        rt::println!("{} {}", p0.to_str(PYTHON)?, v1.to_str()?);
+    }
+    {
+        let p0 = {
+            let mut r0 = Vec::new();
+            for item in v0.clone().iter_with(Value::to_number) {
+                let item = item?;
+                let c0_0: PyNumber = item;
+                for item in rt::range(PyInt::from(0), c0_0.clone().integer()?, 1) {
+                    let c0_1: PyInt = item;
+                    r0.push(Value::from(c0_1.clone()));
+                }
+            }
+            PyList::new(r0)
+        };
+        rt::println!("{} {}", p0.to_str(PYTHON)?, v1.to_str()?);
+    }
+    rt::println!("{}", f0(PyInt::from(3i64))?.to_str(PYTHON)?);
+    v2 = PyList::new(
+        vec![
+            Value::from(
+                PyTuple::new(
+                    vec![Value::from(PyInt::from(1i64)), Value::from(String::from("a"))],
+                ),
+            ),
+            Value::from(
+                PyTuple::new(
+                    vec![Value::from(PyInt::from(2i64)), Value::from(String::from("b"))],
+                ),
+            ),
+        ],
+    );
+    rt::println!(
+        "{}",
+        {
+            let mut r0 = Vec::new();
+            for item in v2.clone() {
+                let [t0, t1] = item.unpack(PYTHON)?;
+                let c0_0: PyNumber = t0.number()?;
+                let c0_1: String = t1.string()?;
+                r0.push(
+                    Value::from({
+                        let mut r1 = Vec::new();
+                        for item in v2.clone() {
+                            let [t0, t1] = item.unpack(PYTHON)?;
+                            let c1_0: PyNumber = t0.number()?;
+                            let c1_1: String = t1.string()?;
+                            r1.push(Value::from(c1_1.clone()));
+                        }
+                        PyList::new(r1)
+                    }),
+                );
+            }
+            PyList::new(r0)
+        }
+            .to_str(PYTHON)?,
+    );
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```
