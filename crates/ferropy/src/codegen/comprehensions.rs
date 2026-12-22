@@ -7,7 +7,8 @@ use anyhow::{Result, bail};
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    Comprehension, ExceptHandler, Expr, ExprDictComp, ExprGenerator, ExprListComp, Stmt, StmtFor,
+    Comprehension, ExceptHandler, Expr, ExprDictComp, ExprGenerator, ExprListComp, ExprSetComp,
+    Stmt, StmtFor,
 };
 use ruff_text_size::Ranged;
 use syn::Lifetime;
@@ -109,6 +110,16 @@ impl Emitter<'_, '_> {
             Ok(())
         })?;
         Ok(quote!({ let mut #result = Vec::new(); #loops PyList::new(#result) }))
+    }
+
+    pub(super) fn set_comprehension(&mut self, comprehension: &ExprSetComp) -> Result<TokenStream> {
+        let result = self.result();
+        let loops = self.comprehension(&comprehension.generators, None, |scope| {
+            let element = scope.boxed(&comprehension.elt)?;
+            scope.push(quote!(#result.add(#element, PYTHON)?;));
+            Ok(())
+        })?;
+        Ok(quote!({ let #result = PySet::new(); #loops #result }))
     }
 
     // Python evaluates each key before its value.

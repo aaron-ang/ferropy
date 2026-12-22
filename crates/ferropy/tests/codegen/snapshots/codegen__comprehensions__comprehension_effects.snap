@@ -15,6 +15,7 @@ def items() -> list[int]:
 
 print([show('element', x) for x in items() if show('test', x) > 1])
 print({show('key', x): show('value', -x) for x in items()})
+print({show('element', x) for x in items() if show('test', x) > 1})
 print([show('inner', y) for x in items() for y in [show('iterable', x)]])
 xs = [1, 2]
 print([xs.append(x) for x in xs if len(xs) < 5], xs)
@@ -33,6 +34,11 @@ key 2
 value -2
 {1: -1, 2: -2}
 items
+test 1
+test 2
+element 2
+{2}
+items
 iterable 1
 inner 1
 iterable 2
@@ -42,7 +48,7 @@ inner 2
 ```
 
 ```rust
-use ferropy_runtime::{self as rt, PyDict, PyInt, PyList, PyNumber, Value};
+use ferropy_runtime::{self as rt, PyDict, PyInt, PyList, PyNumber, PySet, Value};
 const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0(v0: &String, v1: PyNumber) -> rt::Result<PyNumber> {
     rt::println!("{} {}", (*v0), v1.to_str()?);
@@ -84,6 +90,26 @@ fn run() -> rt::Result<()> {
                     Value::from(f0(&String::from("key"), c0_0.clone())?),
                     Value::from(f0(&String::from("value"), c0_0.clone().negative())?),
                 )?;
+            }
+            r0
+        }
+            .to_str(PYTHON)?,
+    );
+    rt::println!(
+        "{}",
+        {
+            let r0 = PySet::new();
+            for item in f1()?.iter_with(Value::to_number) {
+                let item = item?;
+                let c0_0: PyNumber = item;
+                if f0(&String::from("test"), c0_0.clone())?
+                    > PyNumber::from(PyInt::from(1i64))
+                {
+                    r0.add(
+                        Value::from(f0(&String::from("element"), c0_0.clone())?),
+                        PYTHON,
+                    )?;
+                }
             }
             r0
         }
