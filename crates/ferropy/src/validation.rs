@@ -6,8 +6,9 @@ use std::{collections::HashSet, mem, ptr};
 
 use ruff_db::{parsed::ParsedModuleRef, source};
 use ruff_python_ast::{
-    Alias, CmpOp, Comprehension, Decorator, ExceptHandler, Expr, ExprCall, ExprList, ExprTuple,
-    Keyword, Stmt, StmtFunctionDef, StmtImportFrom, UnaryOp,
+    Alias, CmpOp, Comprehension, Decorator, ExceptHandler, Expr, ExprCall, ExprContext,
+    ExprGenerator, ExprList, ExprTuple, Keyword, Stmt, StmtFor, StmtFunctionDef, StmtImportFrom,
+    UnaryOp,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextLen, TextRange};
@@ -151,18 +152,10 @@ struct Validator<'a, 'db> {
 }
 
 impl<'a> Validator<'a, '_> {
-    fn visit_iteration(&mut self, iter: &'a Expr, target: &'a Expr, statement: bool) {
+    fn visit_iteration(&mut self, iter: &'a Expr, target: &'a Expr) {
         let mut value = iter;
-        if let Expr::Generator(generator) = iter
-            && statement
-        {
-            // A `for` loop consumes the generator, so it needs no type.
-            if !self.check_syntax(iter) {
-                for comprehension in &generator.generators {
-                    self.visit_comprehension(comprehension);
-                }
-                self.visit_expr(&generator.elt);
-            }
+        if let Expr::Generator(generator) = iter {
+            self.visit_consumed(iter, generator);
             value = &generator.elt;
         } else if let Expr::Call(call) = iter
             && analysis::builtin(self.model, &call.func, "range")
@@ -310,15 +303,103 @@ impl<'a> Validator<'a, '_> {
         true
     }
 
-    // Report a generator expression, which only a `for` statement consumes,
-    // and its parts.
+    // Visit a generator expression that its consumer iterates where it is
+    // written, so the generator itself needs no type.
+    fn visit_consumed(&mut self, expr: &'a Expr, generator: &'a ExprGenerator) {
+        if !self.check_syntax(expr) {
+            for comprehension in &generator.generators {
+                self.visit_comprehension(comprehension);
+            }
+            self.visit_expr(&generator.elt);
+        }
+    }
+
+    // A generator expression in a clause of a `for` statement's generator
+    // yields while the body runs, from copies of the variables it reads.
+    // Report one that reads a variable the loop rebinds.
+    fn check_rebound_reads(&mut self, stmt: &'a StmtFor) {
+        let Expr::Generator(generator) = stmt.iter.as_ref() else {
+            return;
+        };
+        let mut rebound = names(&stmt.target, ExprContext::Store);
+        rebound.extend(stmt.body.iter().flat_map(analysis::stored_names));
+        for clause in &generator.generators {
+            if !clause.iter.is_generator_expr() {
+                continue;
+            }
+            let own = names(&clause.iter, ExprContext::Store);
+            let reads = names(&clause.iter, ExprContext::Load);
+            if reads
+                .iter()
+                .any(|name| !own.contains(name) && rebound.contains(name))
+            {
+                let unsupported = Unsupported::new(
+                    "generator expression in a `for` statement's generator that reads a variable the loop assigns",
+                    true,
+                );
+                self.unsupported(clause.iter.range(), &unsupported);
+            }
+        }
+    }
+
+    // Report whether a call iterates each positional argument where it is
+    // written: `set`, `frozenset` or a set method that takes iterables.
+    fn consumes_arguments(&self, call: &ExprCall) -> bool {
+        if !call.arguments.keywords.is_empty() {
+            return false;
+        }
+        if ["set", "frozenset"]
+            .iter()
+            .any(|name| analysis::builtin(self.model, &call.func, name))
+        {
+            return true;
+        }
+        let Expr::Attribute(attr) = call.func.as_ref() else {
+            return false;
+        };
+        let consumer = matches!(
+            attr.attr.as_str(),
+            "union"
+                | "intersection"
+                | "difference"
+                | "symmetric_difference"
+                | "issubset"
+                | "issuperset"
+                | "isdisjoint"
+                | "update"
+                | "intersection_update"
+                | "difference_update"
+                | "symmetric_difference_update"
+        );
+        consumer
+            && attr.value.inferred_type(self.model).is_some_and(|ty| {
+                rust_type::to_rust_type(self.model.db(), &self.environment, ty)
+                    .is_ok_and(RustType::is_set)
+            })
+    }
+
+    fn visit_call_arguments(&mut self, call: &'a ExprCall) {
+        if !self.consumes_arguments(call) {
+            self.visit_arguments(&call.arguments);
+            return;
+        }
+        for arg in &call.arguments.args {
+            match arg {
+                Expr::Generator(generator) => self.visit_consumed(arg, generator),
+                _ => self.visit_expr(arg),
+            }
+        }
+    }
+
+    // Report a generator expression that nothing consumes where it is
+    // written, and its parts.
     fn stray_generator(&mut self, expr: &'a Expr) -> bool {
         if !expr.is_generator_expr() {
             return false;
         }
         if !self.check_syntax(expr) {
             let unsupported = Unsupported::new(
-                "generator expression other than a `for` statement's iterable",
+                "generator expression outside a `for` statement, a comprehension, `set()`, `frozenset()` or a set method",
                 true,
             );
             self.unsupported(expr.range(), &unsupported);
@@ -710,6 +791,25 @@ fn imported<'a>(model: &SemanticModel, parsed: &'a ParsedModuleRef) -> HashSet<&
     names
 }
 
+// The names that `expr` reads or binds, as `ctx` says, including in its
+// comprehensions.
+fn names(expr: &Expr, ctx: ExprContext) -> HashSet<&str> {
+    struct Names<'e>(ExprContext, HashSet<&'e str>);
+    impl<'e> Visitor<'e> for Names<'e> {
+        fn visit_expr(&mut self, expr: &'e Expr) {
+            if let Expr::Name(name) = expr
+                && name.ctx == self.0
+            {
+                self.1.insert(name.id.as_str());
+            }
+            visitor::walk_expr(self, expr);
+        }
+    }
+    let mut names = Names(ctx, HashSet::new());
+    names.visit_expr(expr);
+    names.1
+}
+
 // The operands whose types an expression's own type derives from. A call
 // derives from its arguments and its receiver, not from its callee.
 fn operands(expr: &Expr) -> Vec<&Expr> {
@@ -767,7 +867,8 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 self.visit_arguments(&call.arguments);
             }
             Stmt::For(s) => {
-                self.visit_iteration(&s.iter, &s.target, true);
+                self.check_rebound_reads(s);
+                self.visit_iteration(&s.iter, &s.target);
                 self.visit_body(&s.body);
                 self.visit_body(&s.orelse);
             }
@@ -875,7 +976,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
     }
 
     fn visit_comprehension(&mut self, comprehension: &'a Comprehension) {
-        self.visit_iteration(&comprehension.iter, &comprehension.target, false);
+        self.visit_iteration(&comprehension.iter, &comprehension.target);
         for condition in &comprehension.ifs {
             self.visit_expr(condition);
         }
@@ -999,7 +1100,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                     }
                     other => self.visit_expr(other),
                 }
-                self.visit_arguments(&call.arguments);
+                self.visit_call_arguments(call);
             }
             _ => visitor::walk_expr(self, expr),
         }
