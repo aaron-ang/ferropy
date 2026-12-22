@@ -39,6 +39,10 @@ impl Emitter<'_, '_> {
             if name.id.as_str() == "sorted" {
                 return self.sorted(call);
             }
+            if name.id.as_str() == "print" {
+                let print = self.print(call)?;
+                return Ok((quote!({ #print }), RustType::None));
+            }
             self.check_no_keywords(call)?;
             let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
             return self.builtin(call, name.id.as_str(), &args);

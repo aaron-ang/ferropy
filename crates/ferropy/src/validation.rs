@@ -1568,7 +1568,8 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                     }
                     other => self.visit_expr(other),
                 }
-                self.visit_call_arguments(call, false);
+                let print = analysis::builtin(self.model, &call.func, "print");
+                self.visit_call_arguments(call, print);
             }
             _ => visitor::walk_expr(self, expr),
         }

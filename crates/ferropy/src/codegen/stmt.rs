@@ -162,6 +162,17 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
+    fn call_statement(&mut self, expr: &Expr, call: &ExprCall) -> Result<()> {
+        let code = if analysis::builtin(&self.model, &call.func, "print") {
+            self.print(call)?
+        } else {
+            let (value, _) = self.expr(expr)?;
+            quote!(#value;)
+        };
+        self.push(code);
+        Ok(())
+    }
+
     fn function_definition(&mut self, def: &StmtFunctionDef) -> Result<()> {
         let key = if self.returns.is_none() {
             def.name.to_string()
@@ -266,12 +277,7 @@ impl Emitter<'_, '_> {
                 self.push(quote!(return Ok(#value);));
             }
             Stmt::Expr(s) if let Expr::Call(call) = s.value.as_ref() => {
-                if analysis::builtin(&self.model, &call.func, "print") {
-                    self.print(call)?;
-                } else {
-                    let (value, _) = self.expr(&s.value)?;
-                    self.push(quote!(#value;));
-                }
+                self.call_statement(&s.value, call)?;
             }
             _ => bail!("{}: unsupported statement", self.location(stmt.start())),
         }
@@ -321,7 +327,7 @@ impl Emitter<'_, '_> {
     // to text, so a later argument can mutate an earlier container. Only
     // arguments that are not stable, including global reads, need
     // temporaries.
-    fn print(&mut self, call: &ExprCall) -> Result<()> {
+    pub(super) fn print(&mut self, call: &ExprCall) -> Result<TokenStream> {
         let args = &call.arguments.args;
         let mut separator = Piece::Text(" ".to_owned());
         let mut end = Piece::Text("\n".to_owned());
@@ -396,12 +402,11 @@ impl Emitter<'_, '_> {
             printables.push(separator.join(&spread));
         }
         let print = printed(printables, &separator, &end);
-        self.push(if temporaries.is_empty() {
+        Ok(if temporaries.is_empty() {
             print
         } else {
             quote!({ #(#temporaries)* #print })
-        });
-        Ok(())
+        })
     }
 
     // Collect the values of starred arguments, or return `None` when there
