@@ -2,8 +2,8 @@
 //! types, and whether a milestone plans each one.
 
 use ruff_python_ast::{
-    CmpOp, Comprehension, Expr, ExprGenerator, ExprListComp, ExprSetComp, Keyword, Operator, Stmt,
-    StmtFunctionDef, UnaryOp,
+    CmpOp, Comprehension, Expr, ExprGenerator, ExprList, ExprListComp, ExprSetComp, ExprTuple,
+    Keyword, Operator, Stmt, StmtFunctionDef, UnaryOp,
 };
 
 /// A construct the emitter does not translate.
@@ -126,6 +126,11 @@ pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
         Expr::DictComp(comprehension) if comprehension.key.is_none() => {
             unsupported("dict unpacking in a comprehension", UNPLANNED)
         }
+        Expr::Tuple(ExprTuple { elts, ctx, .. }) | Expr::List(ExprList { elts, ctx, .. })
+            if ctx.is_store() =>
+        {
+            star_unpacking(elts)
+        }
         Expr::Dict(dict) if dict.items.iter().any(|item| item.key.is_none()) => {
             unsupported("dict unpacking", UNPLANNED)
         }
@@ -167,6 +172,25 @@ pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
     }
 }
 
+fn star_unpacking(targets: &[Expr]) -> Option<Unsupported> {
+    let star = targets.iter().position(Expr::is_starred_expr)?;
+    star_counts(star, targets.len() - star - 1)
+        .map(|construct| Unsupported::new(construct, UNPLANNED))
+}
+
+// CPython's compiler packs the counts of targets around a star into one
+// C `int` operand, `before | after << 8`, and raises a `SyntaxError` for
+// counts that do not fit.
+fn star_counts(before: usize, after: usize) -> Option<&'static str> {
+    if before >= 1 << 8 {
+        Some("more than 255 targets before a starred target")
+    } else if after >= (i32::MAX >> 8) as usize {
+        Some("more than 8388606 targets after a starred target")
+    } else {
+        None
+    }
+}
+
 fn asynchronous(generators: &[Comprehension]) -> bool {
     generators.iter().any(|generator| generator.is_async)
 }
@@ -199,3 +223,6 @@ pub(crate) fn constant(expr: &Expr) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod tests;

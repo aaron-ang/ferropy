@@ -1547,6 +1547,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
         | Expr::Starred(ExprStarred { ctx, .. }) = expr
             && ctx.is_store()
         {
+            self.check_syntax(expr);
             visitor::walk_expr(self, expr);
             return;
         }
