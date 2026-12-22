@@ -3,7 +3,7 @@
 use num_bigint::BigInt;
 use unicode_general_category::{self, GeneralCategory};
 
-use crate::{PyInt, PyList, Result, RuntimeError, Slice, Value};
+use crate::{PyInt, PyList, Result, RuntimeError, Slice, Value, format::MEMORY, repeat};
 
 /// Count code points, including combining marks.
 #[must_use]
@@ -38,6 +38,31 @@ pub fn slice(value: &str, slice: Slice) -> String {
     }
     let chars = value.chars().collect::<Vec<_>>();
     indices.positions().map(|i| chars[i]).collect()
+}
+
+/// Repeat a string `count` times, as `s * n` does.
+///
+/// # Errors
+/// Raises an overflow error for a count outside the index range or a result
+/// longer than the index range, and a memory error for a result that does
+/// not fit in memory.
+pub fn repeat(value: &str, count: &PyInt) -> Result<String> {
+    let count = repeat::count(count)?;
+    if value.is_empty() || count == 0 {
+        return Ok(String::new());
+    }
+    if value.chars().count() > isize::MAX.unsigned_abs() / count {
+        return Err(RuntimeError::new(
+            "OverflowError: repeated string is too long",
+        ));
+    }
+    let size = value.len().checked_mul(count).ok_or(MEMORY)?;
+    let mut out = String::new();
+    out.try_reserve_exact(size).map_err(|_| MEMORY)?;
+    for _ in 0..count {
+        out.push_str(value);
+    }
+    Ok(out)
 }
 
 /// Report whether `needle` occurs in `haystack`, as Python's `in` does.

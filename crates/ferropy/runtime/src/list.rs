@@ -10,7 +10,7 @@ use std::{
 use num_bigint::BigInt;
 
 use crate::{
-    PyInt, Python, Result, RuntimeError, Slice, Value, compare,
+    PyInt, Python, Result, RuntimeError, Slice, Value, compare, repeat,
     value::{self, position},
 };
 
@@ -101,6 +101,33 @@ impl PyList {
             )));
         };
         drop(items);
+        value::release(removed);
+        Ok(())
+    }
+
+    /// Build a new list that repeats this one `count` times, as `xs * n` does.
+    ///
+    /// # Errors
+    /// Raises an overflow error for a count outside the index range and a
+    /// memory error for a result that does not fit in memory.
+    pub fn repeat(&self, count: &PyInt) -> Result<Self> {
+        let count = repeat::count(count)?;
+        let values = repeat::repeat(&self.items(), count)?;
+        Ok(Self::new(values))
+    }
+
+    /// Repeat this list `count` times in place, as `xs *= n` does.
+    ///
+    /// # Errors
+    /// Raises an overflow error for a count outside the index range and a
+    /// memory error for a result that does not fit in memory.
+    pub fn repeat_in_place(&self, count: &PyInt) -> Result<()> {
+        let count = repeat::count(count)?;
+        if count == 1 {
+            return Ok(());
+        }
+        let values = repeat::repeat(&self.items(), count)?;
+        let removed = mem::replace(&mut *self.0.borrow_mut(), values);
         value::release(removed);
         Ok(())
     }

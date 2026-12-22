@@ -399,9 +399,9 @@ fn rejected_names_do_not_hide_other_rejections() {
         def f(c: bool, n: int) -> int:
             x = 1
             if c:
-                x = "a" * n
+                x = "a%d" % n
             else:
-                print("b" * x)
+                print("b%d" % x)
             return 1
 
 
@@ -409,19 +409,19 @@ fn rejected_names_do_not_hide_other_rejections() {
     "#});
     // A read of a rejected name goes on to the statement's other rejections.
     insta::assert_snapshot!(errors, @r#"
-    input.py:4:13: error[unsupported-operation] `*` between `Literal["a"]` and `int` is not supported
-    input.py:6:15: error[unsupported-operation] `*` between `Literal["b"]` and `Literal[1]` is not supported
+    input.py:4:13: error[unsupported-operation] `%` between `Literal["a%d"]` and `int` is not supported
+    input.py:6:15: error[unsupported-operation] `%` between `Literal["b%d"]` and `Literal[1]` is not supported
     "#);
     let errors = report(indoc! {r#"
         def f(n: int) -> int:
-            x = "a" * n
+            x = "a%d" % n
             return len(x) + ([1] < [2])
 
 
         print(f(1))
     "#});
     insta::assert_snapshot!(errors, @r#"
-    input.py:2:9: error[unsupported-operation] `*` between `Literal["a"]` and `int` is not supported
+    input.py:2:9: error[unsupported-operation] `%` between `Literal["a%d"]` and `int` is not supported
     input.py:3:22: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
     "#);
 }
@@ -518,15 +518,6 @@ fn statement_reports_cover_their_headers() {
 }
 
 #[test]
-fn list_repetition_is_planned_on_either_side() {
-    let errors = report(indoc! {"
-        xs = 3 * [0]
-        print(xs)
-    "});
-    insta::assert_snapshot!(errors, @"input.py:1:6: error[unsupported-operation] `*` between `Literal[3]` and `list[int]` is not supported yet");
-}
-
-#[test]
 fn emitter_rejections_report_with_type_errors() {
     let errors = report(indoc! {r#"
         def wrong() -> int:
@@ -538,13 +529,13 @@ fn emitter_rejections_report_with_type_errors() {
 
 
         values = range(1)
-        print("a" * len([1]))
+        print("a%d" % len([1]))
     "#});
     insta::assert_snapshot!(errors, @r#"
     input.py:2:12: error[invalid-explicit-return] Return type does not match returned value: expected `int`, found `Literal["a"]`
     input.py:6:12: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
     input.py:9:10: error[unsupported-type] `range(1)` has type range
-    input.py:10:7: error[unsupported-operation] `*` between `Literal["a"]` and `int` is not supported
+    input.py:10:7: error[unsupported-operation] `%` between `Literal["a%d"]` and `int` is not supported
     "#);
 }
 
@@ -577,14 +568,14 @@ fn emitter_rejections_report_across_modules() {
             "util.py",
             indoc! {"
                 ITEMS = range(1)
-                print('a' * len([1]))
+                print('a%d' % len([1]))
             "},
         ),
     ]);
     insta::assert_snapshot!(errors, @r#"
     input.py:4:7: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
     util.py:1:9: error[unsupported-type] `range(1)` has type range
-    util.py:2:7: error[unsupported-operation] `*` between `Literal["a"]` and `int` is not supported
+    util.py:2:7: error[unsupported-operation] `%` between `Literal["a%d"]` and `int` is not supported
     "#);
 }
 

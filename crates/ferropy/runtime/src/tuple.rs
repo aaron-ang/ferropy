@@ -5,7 +5,7 @@ use std::rc::Rc;
 use num_bigint::BigInt;
 
 use crate::{
-    PyInt, Python, Result, RuntimeError, Slice, Value, compare,
+    PyInt, Python, Result, RuntimeError, Slice, Value, compare, repeat,
     value::{self, position},
 };
 
@@ -24,6 +24,19 @@ impl PyTuple {
     #[must_use]
     pub fn length(&self) -> PyInt {
         BigInt::from(self.0.len()).into()
+    }
+
+    /// Repeat this tuple `count` times, as `t * n` does.
+    ///
+    /// # Errors
+    /// Raises an overflow error for a count outside the index range and a
+    /// memory error for a result that does not fit in memory.
+    pub fn repeat(&self, count: &PyInt) -> Result<Self> {
+        let count = repeat::count(count)?;
+        if count == 1 {
+            return Ok(self.clone());
+        }
+        Ok(Self::new(repeat::repeat(&self.0, count)?))
     }
 
     /// Read an element, counting from the end for negative indices.
