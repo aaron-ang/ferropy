@@ -337,8 +337,13 @@ impl Emitter<'_, '_> {
         });
         let evaluated = keywords
             .clone()
-            .filter(|(_, value)| !value.is_string_literal_expr() && !value.is_none_literal_expr())
+            .filter(|(_, value)| {
+                !value.is_string_literal_expr()
+                    && !value.is_none_literal_expr()
+                    && !value.is_boolean_literal_expr()
+            })
             .count();
+        let mut flush = Flush::Never;
         let mut temporaries = Vec::new();
         let mut printables = Vec::new();
         let spread = self.print_spread(args, evaluated, &mut temporaries)?;
@@ -362,6 +367,7 @@ impl Emitter<'_, '_> {
         let unused = !starred && args.len() < 2;
         for (name, value) in keywords {
             match name {
+                Some("flush") => flush = self.print_flush(value, &mut temporaries)?,
                 Some("sep") => {
                     if let Some(piece) = self.print_piece("sep", value, unused, &mut temporaries)? {
                         separator = piece;
@@ -382,6 +388,11 @@ impl Emitter<'_, '_> {
             printables.push(separator.join(&spread));
         }
         let print = printed(printables, &separator, &end);
+        let print = match flush {
+            Flush::Never => print,
+            Flush::Always => quote!(#print rt::stdio::flush();),
+            Flush::Value => quote!(#print if flush { rt::stdio::flush(); }),
+        };
         Ok(if temporaries.is_empty() {
             print
         } else {
@@ -425,6 +436,18 @@ impl Emitter<'_, '_> {
             format!("{action} a slice of `{}`", self.python_type(&sub.value)),
             false,
         ))
+    }
+
+    fn print_flush(&mut self, value: &Expr, temporaries: &mut Vec<TokenStream>) -> Result<Flush> {
+        Ok(match value {
+            Expr::BooleanLiteral(literal) if literal.value => Flush::Always,
+            Expr::BooleanLiteral(_) => Flush::Never,
+            _ => {
+                let truth = self.truth(value)?;
+                temporaries.push(quote!(let flush = #truth;));
+                Flush::Value
+            }
+        })
     }
 
     // Translate a `sep` or `end` value, or return `None` when only its
@@ -700,6 +723,12 @@ impl Emitter<'_, '_> {
         }));
         Ok(())
     }
+}
+
+enum Flush {
+    Never,
+    Always,
+    Value,
 }
 
 fn printed(printables: Vec<TokenStream>, separator: &Piece, end: &Piece) -> TokenStream {

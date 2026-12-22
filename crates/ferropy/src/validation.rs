@@ -786,8 +786,8 @@ impl<'a> Validator<'a, '_> {
     }
 
     // Visit a call's arguments. The emitter passes keyword arguments and
-    // `**` mappings to the program's own functions, and `print`'s `sep` and
-    // `end`, and reports the others.
+    // `**` mappings to the program's own functions, and `print`'s `sep`,
+    // `end` and `flush`, and reports the others.
     fn visit_call_arguments(&mut self, call: &'a ExprCall, print: bool) {
         // The emitter spreads starred arguments only into `print`.
         if !analysis::builtin(self.model, &call.func, "print") {
@@ -822,7 +822,7 @@ impl<'a> Validator<'a, '_> {
         let builtin = self.builtin_keywords(&call.func);
         for keyword in &call.arguments.keywords {
             let accepted = match &keyword.arg {
-                Some(name) if print => matches!(name.as_str(), "sep" | "end"),
+                Some(name) if print => matches!(name.as_str(), "sep" | "end" | "flush"),
                 Some(name) if builtin.contains(&name.as_str()) => true,
                 Some(_) | None => own,
             };

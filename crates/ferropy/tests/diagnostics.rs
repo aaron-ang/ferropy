@@ -124,7 +124,7 @@ fn unsupported_constructs_in_source_order() {
     let errors = report(indoc! {r#"
         ys = [v * 2 for v in [1, 2]]
         g = lambda v: v
-        print(f"{1:>3}", flush=True)
+        print(f"{1:>3}", file=None)
         s = b"ab"
         class P:
             pass
