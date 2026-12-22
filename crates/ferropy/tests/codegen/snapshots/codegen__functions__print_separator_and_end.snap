@@ -1,0 +1,132 @@
+---
+source: crates/ferropy/tests/codegen/functions.rs
+expression: translation
+---
+```python
+def pick(flag: bool) -> str | None:
+    if flag:
+        return '+'
+    return None
+
+
+def grow() -> str:
+    xs.append(2)
+    return ' | '
+
+
+print(1, 2, 3, sep=', ')
+print('a', 'b', sep='')
+print('no newline', end='')
+print(' continued')
+print(1, 2, sep=None, end=None)
+print('x', 'y', sep='{}', end=' }\n')
+s = '-'
+e = '!\n'
+print(1, 2, 3, sep=s, end=e)
+print(1, 2, sep=pick(True), end=pick(False))
+print(end='')
+print(sep=pick(True))
+print('one', sep=pick(False))
+xs = [1]
+print(xs, len(xs), sep=grow())
+print('tail', end='')
+```
+
+```output
+1, 2, 3
+ab
+no newline continued
+1 2
+x{}y }
+1-2-3!
+1+2
+
+one
+[1, 2] | 1
+tail
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyInt, PyList, Value};
+const PYTHON: rt::Python = rt::Python::V3_14;
+thread_local! {
+    /// xs
+    static G0: rt::Global<PyList> = const { rt::Global::new() };
+}
+fn f0(v0: bool) -> rt::Result<Option<String>> {
+    if v0 {
+        return Ok(Some(String::from("+")));
+    }
+    return Ok(None);
+}
+fn f1() -> rt::Result<String> {
+    rt::Global::name(&G0, "xs")?.append(Value::from(PyInt::from(2i64)));
+    return Ok(String::from(" | "));
+}
+fn run() -> rt::Result<()> {
+    let v0: String;
+    let v1: String;
+    rt::println!(
+        "{}, {}, {}",
+        PyInt::from(1i64).to_str()?,
+        PyInt::from(2i64).to_str()?,
+        PyInt::from(3i64).to_str()?,
+    );
+    rt::println!("{}{}", String::from("a"), String::from("b"));
+    rt::print!("{}", String::from("no newline"));
+    rt::println!("{}", String::from(" continued"));
+    rt::println!("{} {}", PyInt::from(1i64).to_str()?, PyInt::from(2i64).to_str()?);
+    rt::print!("{}{{}}{} }}\n", String::from("x"), String::from("y"));
+    v0 = String::from("-");
+    v1 = String::from("!\n");
+    {
+        let sep = v0.clone();
+        let end = v1.clone();
+        rt::print!(
+            "{}{}{}{}{}{}",
+            PyInt::from(1i64).to_str()?,
+            sep,
+            PyInt::from(2i64).to_str()?,
+            sep,
+            PyInt::from(3i64).to_str()?,
+            end,
+        );
+    }
+    {
+        let sep = f0(true)?.unwrap_or_else(|| String::from(" "));
+        let end = f0(false)?.unwrap_or_else(|| String::from("\n"));
+        rt::print!(
+            "{}{}{}{}",
+            PyInt::from(1i64).to_str()?,
+            sep,
+            PyInt::from(2i64).to_str()?,
+            end,
+        );
+    }
+    {
+        let _ = f0(true)?;
+        rt::println!();
+    }
+    {
+        let _ = f0(false)?;
+        rt::println!("{}", String::from("one"));
+    }
+    rt::Global::store(&G0, PyList::new(vec![Value::from(PyInt::from(1i64))]));
+    {
+        let p0 = rt::Global::name(&G0, "xs")?;
+        let p1 = rt::Global::name(&G0, "xs")?.length();
+        let sep = f1()?;
+        rt::println!("{}{}{}", p0.to_str(PYTHON)?, sep, p1.to_str()?);
+    }
+    rt::print!("{}", String::from("tail"));
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

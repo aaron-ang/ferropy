@@ -224,7 +224,7 @@ impl Lower<'_> {
         let name = mac.path.segments.last()?.ident.to_string();
         if !matches!(
             name.as_str(),
-            "vec" | "format" | "println" | "eprintln" | "unreachable"
+            "vec" | "format" | "print" | "println" | "eprintln" | "unreachable"
         ) {
             return None;
         }

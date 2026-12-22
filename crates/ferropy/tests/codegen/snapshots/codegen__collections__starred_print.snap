@@ -54,6 +54,7 @@ fn run() -> rt::Result<()> {
                 values.extend(Value::from(v0.clone()).starred()?);
                 values
             },
+            " ",
             PYTHON,
         )?,
     );
@@ -67,6 +68,7 @@ fn run() -> rt::Result<()> {
                 values.extend(Value::from(String::from("hi")).starred()?);
                 values
             },
+            " ",
             PYTHON,
         )?,
     );
@@ -78,6 +80,7 @@ fn run() -> rt::Result<()> {
                 values.extend(Value::from(PyList::new(vec![])).starred()?);
                 values
             },
+            " ",
             PYTHON,
         )?,
     );
@@ -92,6 +95,7 @@ fn run() -> rt::Result<()> {
                 values.extend(Value::from(v0.clone()).starred()?);
                 values
             },
+            " ",
             PYTHON,
         )?,
     );
@@ -105,6 +109,7 @@ fn run() -> rt::Result<()> {
                 values.extend(Value::from(v2).starred()?);
                 values
             },
+            " ",
             PYTHON,
         )?,
     );

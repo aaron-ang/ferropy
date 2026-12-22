@@ -111,7 +111,6 @@ fn starred_arguments_are_rejected() {
         for i in range(*t):
             print(i)
         y = print(*xs)
-        print(*xs, sep='')
     "});
     insta::assert_snapshot!(errors, @"
     input.py:6:9: error[unsupported-syntax] starred argument is not supported yet
@@ -119,7 +118,6 @@ fn starred_arguments_are_rejected() {
     input.py:6:50: error[unsupported-syntax] starred argument is not supported yet
     input.py:7:16: error[unsupported-syntax] starred argument is not supported yet
     input.py:9:5: error[unsupported-operation] `print` as a value is not supported
-    input.py:10:12: error[unsupported-syntax] keyword argument is not supported yet
     ");
 }
 
@@ -128,7 +126,7 @@ fn unsupported_constructs_in_source_order() {
     let errors = report(indoc! {r#"
         ys = [v * 2 for v in [1, 2]]
         g = lambda v: v
-        print(f"{1:>3}", end="")
+        print(f"{1:>3}", flush=True)
         s = b"ab"
         class P:
             pass

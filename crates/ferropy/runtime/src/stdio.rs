@@ -2,7 +2,7 @@
 //!
 //! Python writes both streams in text mode, which turns every `"\n"` into
 //! the platform's line separator: `"\r\n"` on Windows. Generated programs
-//! print through [`println!`](crate::println) and
+//! print through [`print!`](crate::print), [`println!`](crate::println) and
 //! [`eprintln!`](crate::eprintln), which do the same and write unchanged
 //! elsewhere.
 
@@ -13,6 +13,14 @@ use std::{
     io::{self, ErrorKind, Write},
     process,
 };
+
+/// Print to standard output, translating line ends as Python does.
+#[macro_export]
+macro_rules! print {
+    ($($arg:tt)*) => {
+        $crate::stdio::print(::core::format_args!($($arg)*))
+    };
+}
 
 /// Print a line to standard output, translating line ends as Python does.
 #[macro_export]

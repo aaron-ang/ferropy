@@ -1,0 +1,56 @@
+---
+source: crates/ferropy/tests/codegen/functions.rs
+expression: translation
+---
+```python
+def trace(tag: str, text: str) -> str:
+    print('argument', tag)
+    return text
+
+
+def show(a: int, b: int, sep: str) -> None:
+    print(a, b, end=trace('end', '.\n'), sep=trace('sep', sep))
+    print(a, b, sep=sep)
+
+
+show(1, 2, '+')
+```
+
+```output
+argument end
+argument sep
+1+2.
+1+2
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyInt};
+fn f0(v0: &String, v1: String) -> rt::Result<String> {
+    rt::println!("{} {}", String::from("argument"), (*v0));
+    return Ok(v1);
+}
+fn f1(v0: &PyInt, v1: &PyInt, v2: String) -> rt::Result<()> {
+    {
+        let end = f0(&String::from("end"), String::from(".\n"))?;
+        let sep = f0(&String::from("sep"), v2.clone())?;
+        rt::print!("{}{}{}{}", (*v0).to_str()?, sep, (*v1).to_str()?, end);
+    }
+    {
+        let sep = v2;
+        rt::println!("{}{}{}", (*v0).to_str()?, sep, (*v1).to_str()?);
+    }
+    Ok(())
+}
+fn run() -> rt::Result<()> {
+    f1(&PyInt::from(1i64), &PyInt::from(2i64), String::from("+"))?;
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

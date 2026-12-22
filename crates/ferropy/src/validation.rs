@@ -185,7 +185,7 @@ impl<'a> Validator<'a, '_> {
             && analysis::builtin(self.model, &call.func, "range")
         {
             self.check_syntax(iter);
-            self.visit_call_arguments(call);
+            self.visit_call_arguments(call, false);
             if !target.is_name_expr() {
                 self.unsupported(
                     target.range(),
@@ -696,8 +696,9 @@ impl<'a> Validator<'a, '_> {
     }
 
     // Visit a call's arguments. The emitter passes keyword arguments to the
-    // program's own functions, and reports the others.
-    fn visit_call_arguments(&mut self, call: &'a ExprCall) {
+    // program's own functions and `print`'s `sep` and `end`, and reports
+    // the others.
+    fn visit_call_arguments(&mut self, call: &'a ExprCall, print: bool) {
         // The emitter spreads starred arguments only into `print`.
         if !analysis::builtin(self.model, &call.func, "print") {
             for arg in call
@@ -718,7 +719,11 @@ impl<'a> Validator<'a, '_> {
         }
         let own = self.own_function(&call.func);
         for keyword in &call.arguments.keywords {
-            let accepted = keyword.arg.is_some() && own;
+            let accepted = match &keyword.arg {
+                Some(name) if print => matches!(name.as_str(), "sep" | "end"),
+                Some(_) => own,
+                None => false,
+            };
             if accepted {
                 self.visit_expr(&keyword.value);
             } else {
@@ -964,7 +969,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                     && analysis::builtin(self.model, &call.func, "print") =>
             {
                 self.check_syntax(&s.value);
-                self.visit_call_arguments(call);
+                self.visit_call_arguments(call, true);
             }
             Stmt::For(s) => {
                 self.check_rebound_reads(s);
@@ -1191,7 +1196,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                     }
                     other => self.visit_expr(other),
                 }
-                self.visit_call_arguments(call);
+                self.visit_call_arguments(call, false);
             }
             _ => visitor::walk_expr(self, expr),
         }

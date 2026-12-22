@@ -2,7 +2,8 @@ use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Literal, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    Expr, ExprList, ExprSubscript, ExprTuple, Operator, Stmt, StmtAssign, StmtAugAssign, StmtIf,
+    Expr, ExprCall, ExprList, ExprSubscript, ExprTuple, Identifier, Operator, Stmt, StmtAssign,
+    StmtAugAssign, StmtIf,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
@@ -242,10 +243,7 @@ impl Emitter<'_, '_> {
             }
             Stmt::Expr(s) if let Expr::Call(call) = s.value.as_ref() => {
                 if analysis::builtin(&self.model, &call.func, "print") {
-                    if !call.arguments.keywords.is_empty() {
-                        bail!("{}: print keywords", self.location(stmt.start()))
-                    }
-                    self.print(&call.arguments.args)?;
+                    self.print(call)?;
                 } else {
                     let (value, _) = self.expr(&s.value)?;
                     self.push(quote!(#value;));
@@ -295,21 +293,28 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    // Python evaluates every argument before it converts any to text, so a
-    // later argument can mutate an earlier container. Only arguments that
-    // are not stable, including global reads, need temporaries.
-    fn print(&mut self, args: &[Expr]) -> Result<()> {
-        if args.iter().any(Expr::is_starred_expr) {
-            let values = self.elements(args)?;
-            let text = Operations::owned(quote!(rt::strings::join_str(&#values, PYTHON)?));
-            let print = Operations::formatted(quote!(rt::println!("{}", #text)));
-            self.push(quote!(#print;));
-            return Ok(());
-        }
+    // Python evaluates every argument, keywords last, before it converts any
+    // to text, so a later argument can mutate an earlier container. Only
+    // arguments that are not stable, including global reads, need
+    // temporaries.
+    fn print(&mut self, call: &ExprCall) -> Result<()> {
+        let args = &call.arguments.args;
+        let mut separator = Piece::Text(" ".to_owned());
+        let mut end = Piece::Text("\n".to_owned());
+        let keywords = call.arguments.keywords.iter().map(|keyword| {
+            let name = keyword.arg.as_ref().map(Identifier::as_str);
+            (name, &keyword.value)
+        });
+        let evaluated = keywords
+            .clone()
+            .filter(|(_, value)| !value.is_string_literal_expr() && !value.is_none_literal_expr())
+            .count();
         let mut temporaries = Vec::new();
         let mut printables = Vec::new();
-        for (i, arg) in args.iter().enumerate() {
-            let (value, ty) = if args.len() > 1 && !self.stable(arg) {
+        let spread = self.print_spread(args, evaluated, &mut temporaries)?;
+        let starred = spread.is_some();
+        for (i, arg) in args.iter().enumerate().filter(|_| !starred) {
+            let (value, ty) = if args.len() + evaluated > 1 && !self.stable(arg) {
                 let (code, ty) = self.observed(arg)?;
                 let (temporary, code) = (format_ident!("p{i}"), ungroup(code));
                 temporaries.push(quote!(let #temporary = #code;));
@@ -324,19 +329,80 @@ impl Emitter<'_, '_> {
             };
             printables.push(expr::displayed((value, ty)));
         }
-        if printables.is_empty() {
-            self.push(quote!(rt::println!();));
-            return Ok(());
+        for (name, value) in keywords {
+            let (piece, default, id) = match name {
+                Some("sep") => (&mut separator, " ", format_ident!("sep")),
+                Some("end") => (&mut end, "\n", format_ident!("end")),
+                _ => bail!(
+                    "{}: unsupported print keyword",
+                    self.location(value.start())
+                ),
+            };
+            *piece = match value {
+                Expr::StringLiteral(literal) => Piece::Text(literal.value.to_str().to_owned()),
+                Expr::NoneLiteral(_) => Piece::Text(default.to_owned()),
+                // A separator between fewer than two arguments is unused.
+                _ if name == Some("sep") && !starred && args.len() < 2 => {
+                    let (code, _) = self.expr(value)?;
+                    let code = ungroup(code);
+                    temporaries.push(quote!(let _ = #code;));
+                    continue;
+                }
+                _ => {
+                    let code = match self.expr(value)? {
+                        (code, RustType::String) => code,
+                        (code, RustType::Optional(inner)) if *inner == RustType::String => {
+                            quote!(#code.unwrap_or_else(|| String::from(#default)))
+                        }
+                        (code, RustType::None) => {
+                            expr::discard(&code, quote!(String::from(#default)))
+                        }
+                        _ => bail!(
+                            "{}: print keywords take a string or None",
+                            self.location(value.start())
+                        ),
+                    };
+                    let code = ungroup(code);
+                    temporaries.push(quote!(let #id = #code;));
+                    Piece::Value(quote!(#id))
+                }
+            };
         }
-        let format = Literal::string(&vec!["{}"; printables.len()].join(" "));
-        let print = Operations::formatted(quote!(rt::println!(#format, #(#printables),*)));
-        let print = quote!(#print;);
+        if let Some(spread) = spread {
+            printables.push(separator.join(&spread));
+        }
+        let print = printed(printables, &separator, &end);
         self.push(if temporaries.is_empty() {
             print
         } else {
             quote!({ #(#temporaries)* #print })
         });
         Ok(())
+    }
+
+    // Collect the values of starred arguments, or return `None` when there
+    // are none. CPython unpacks a lone starred argument only when it calls
+    // `print`, after the keywords run.
+    fn print_spread(
+        &mut self,
+        args: &[Expr],
+        evaluated: usize,
+        temporaries: &mut Vec<TokenStream>,
+    ) -> Result<Option<TokenStream>> {
+        Ok(match args {
+            _ if !args.iter().any(Expr::is_starred_expr) => None,
+            [Expr::Starred(starred)] if evaluated > 0 => {
+                let iterable = self.starred(starred)?;
+                temporaries.push(quote!(let p0 = #iterable;));
+                Some(quote!(p0.starred()?))
+            }
+            _ if evaluated == 0 => Some(self.elements(args)?),
+            _ => {
+                let values = self.elements(args)?;
+                temporaries.push(quote!(let p0 = #values;));
+                Some(quote!(p0))
+            }
+        })
     }
 
     // ty accepts slice keys for a dict, which only lists support here.
@@ -585,6 +651,64 @@ impl Emitter<'_, '_> {
             target.set(#write, value)?;
         }));
         Ok(())
+    }
+}
+
+fn printed(printables: Vec<TokenStream>, separator: &Piece, end: &Piece) -> TokenStream {
+    let mut format = String::new();
+    let mut values = Vec::new();
+    for (i, printable) in printables.into_iter().enumerate() {
+        if i > 0 {
+            separator.write(&mut format, &mut values);
+        }
+        format.push_str("{}");
+        values.push(printable);
+    }
+    // The common `end` keeps the line macro.
+    if matches!(end, Piece::Text(text) if text == "\n") {
+        if format.is_empty() {
+            quote!(rt::println!();)
+        } else {
+            let format = Literal::string(&format);
+            let print = Operations::formatted(quote!(rt::println!(#format, #(#values),*)));
+            quote!(#print;)
+        }
+    } else {
+        end.write(&mut format, &mut values);
+        if format.is_empty() {
+            TokenStream::new()
+        } else {
+            let format = Literal::string(&format);
+            let print = Operations::formatted(quote!(rt::print!(#format, #(#values),*)));
+            quote!(#print;)
+        }
+    }
+}
+
+// Text that `print` writes between or after its arguments.
+enum Piece {
+    Text(String),
+    Value(TokenStream),
+}
+
+impl Piece {
+    // Join the `str` of each of `values` with this separator.
+    fn join(&self, values: &TokenStream) -> TokenStream {
+        let separator = match self {
+            Self::Text(text) => quote!(#text),
+            Self::Value(value) => quote!(&#value),
+        };
+        Operations::owned(quote!(rt::strings::join_str(&#values, #separator, PYTHON)?))
+    }
+
+    fn write(&self, format: &mut String, values: &mut Vec<TokenStream>) {
+        match self {
+            Self::Text(text) => format.push_str(&text.replace('{', "{{").replace('}', "}}")),
+            Self::Value(value) => {
+                format.push_str("{}");
+                values.push(value.clone());
+            }
+        }
     }
 }
 

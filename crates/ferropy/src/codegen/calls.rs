@@ -123,8 +123,8 @@ impl Emitter<'_, '_> {
         Ok(imports::guarded(guard, self.invoke(call, sig, &name.id)?))
     }
 
-    // Only the program's own functions take keyword arguments. The strict
-    // gate reports the others.
+    // The strict gate reports keyword arguments to callees other than the
+    // program's own functions and `print` statements.
     fn check_no_keywords(&self, call: &ExprCall) -> Result<()> {
         if call.arguments.keywords.is_empty() {
             Ok(())

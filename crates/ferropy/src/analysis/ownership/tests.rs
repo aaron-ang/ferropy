@@ -43,6 +43,7 @@ fn retains_receiver_and_argument_borrows_until_calls_finish() {
         quote!(f(&xs, #read);),
         quote!(rt::println!("{} {}", #read, xs);),
         quote!(rt::println!("{} {}", xs, #read);),
+        quote!(rt::print!("{} {}", xs, #read);),
         quote!(rt::println!("{}", format!("{} {}", xs, #read));),
     ] {
         let body = inspect(tokens.clone(), &reads);
