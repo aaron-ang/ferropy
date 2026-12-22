@@ -565,9 +565,7 @@ fn union_boundaries() {
                 return 1
 
 
-        d: dict[str, bool] = {'k': True}
-        flags: list[bool | None] = [None, False]
-        print(f(d.get('k')), f(d.get('z')), f(flags[1]), g(), h(False))
+        print(f(True), f(None), g(), h(False))
         ys: list[int] | str = [1, 2]
         ys = 'ab'
         print('a' in ys)

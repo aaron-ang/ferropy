@@ -1,0 +1,54 @@
+---
+source: crates/ferropy/tests/codegen/boolean.rs
+expression: translation
+---
+```python
+def run(items: list[int]) -> None:
+    alias = items
+    if isinstance(items[0], bool):
+        alias[0] = 5
+        value: bool = items[0]
+        print(value)
+        value = False
+        print(value)
+
+run([True])
+```
+
+```output
+5
+False
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyInt, PyList, PyNumber, Value};
+fn f0(v0: PyList) -> rt::Result<()> {
+    let v1: PyList;
+    let mut v2: PyNumber;
+    v1 = v0.clone();
+    if Value::from(v0.get(&PyInt::from(0i64))?.number()?).is_instance(&[rt::Class::Bool])
+    {
+        {
+            let value = Value::from(PyInt::from(5i64));
+            v1.set(&PyInt::from(0i64), value)?;
+        }
+        v2 = v0.get(&PyInt::from(0i64))?.number()?;
+        rt::println!("{}", v2.to_str()?);
+        v2 = PyNumber::from(false);
+        rt::println!("{}", v2.to_str()?);
+    }
+    Ok(())
+}
+fn run() -> rt::Result<()> {
+    f0(PyList::new(vec![Value::from(true)]))?;
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```
