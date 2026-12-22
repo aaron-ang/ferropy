@@ -369,10 +369,6 @@ fn repetition_errors() {
 fn rejects_unsupported_collections() {
     insta::assert_snapshot!(differential::rejected("print([1] < [2])\n"), @"input.py:1:7: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet");
     insta::assert_snapshot!(differential::rejected(indoc! {"
-        for c in 'ab':
-            print(c)
-    "}), @"input.py:1:10: error[unsupported-operation] iterating over a `str` is not supported yet");
-    insta::assert_snapshot!(differential::rejected(indoc! {"
         xs = [1]
         xs.sort()
     "}), @"input.py:2:1: error[unsupported-operation] method `sort` of `list[int]` is not supported");

@@ -126,8 +126,6 @@ fn emitter_rejections_report_in_one_run() {
             return n
 
         n = 1
-        for c in 'ab':
-            print(c)
         xs = [1, 2]
         print([1] < [2])
         a, b = "ab"
@@ -139,12 +137,11 @@ fn emitter_rejections_report_in_one_run() {
         print(m)
     "#});
     insta::assert_snapshot!(errors, @r#"
-    input.py:5:10: error[unsupported-operation] iterating over a `str` is not supported yet
-    input.py:8:7: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
-    input.py:9:8: error[unsupported-operation] unpacking a value of type `Literal["ab"]` is not supported
-    input.py:10:1: error[unsupported-operation] method `sort` of `list[int]` is not supported
-    input.py:11:5: error[unsupported-operation] `print` as a value is not supported
-    input.py:15:7: error[possibly-unbound] reading `m` before every path assigns it is not supported
+    input.py:6:7: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
+    input.py:7:8: error[unsupported-operation] unpacking a value of type `Literal["ab"]` is not supported
+    input.py:8:1: error[unsupported-operation] method `sort` of `list[int]` is not supported
+    input.py:9:5: error[unsupported-operation] `print` as a value is not supported
+    input.py:13:7: error[possibly-unbound] reading `m` before every path assigns it is not supported
     "#);
 }
 

@@ -197,14 +197,7 @@ fn rejects_what_sets_cannot_reproduce() {
     input.py:4:11: error[unhashable-type] `items` has type list[int], which is not provably hashable
     input.py:5:11: error[unhashable-type] `items` has type list[int], which is not provably hashable
     ");
-    insta::assert_snapshot!(differential::rejected(indoc! {"
-        print(1 | 2)
-        for c in set('abc'):
-            print(c)
-    "}), @"
-    input.py:1:7: error[unsupported-operation] `|` between `Literal[1]` and `Literal[2]` is not supported
-    input.py:2:14: error[unsupported-operation] iterating over a `str` is not supported yet
-    ");
+    insta::assert_snapshot!(differential::rejected("print(1 | 2)\n"), @"input.py:1:7: error[unsupported-operation] `|` between `Literal[1]` and `Literal[2]` is not supported");
 }
 
 #[test]

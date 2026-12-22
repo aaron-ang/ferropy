@@ -242,13 +242,13 @@ fn shadowed_print() {
 }
 
 #[test]
-fn rejects_a_shadowed_range_that_returns_a_str() {
-    insta::assert_snapshot!(differential::rejected(indoc! {"
+fn shadowed_range() {
+    assert_translation!(indoc! {"
         def range(n: int) -> str:
-            return 'a'
+            return 'ab'
         for i in range(2):
             print(i)
-    "}), @"input.py:3:10: error[unsupported-operation] iterating over a `str` is not supported yet");
+    "});
 }
 
 #[test]

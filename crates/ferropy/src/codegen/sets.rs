@@ -80,12 +80,9 @@ impl Emitter<'_, '_> {
         match ty {
             RustType::Set | RustType::FrozenSet | RustType::Dict => Ok(quote!(Source::from(#code))),
             RustType::List | RustType::Tuple => Ok(quote!(Source::values(#code))),
-            RustType::String => Err(Unsupported::error(
-                expr,
-                "unsupported-operation",
-                "iterating over a `str`",
-                true,
-            )),
+            RustType::String => Ok(quote!(Source::values(
+                rt::strings::characters(#code).map(Value::from)
+            ))),
             _ => Err(Unsupported::error(
                 expr,
                 "unsupported-operation",
