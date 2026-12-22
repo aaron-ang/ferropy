@@ -27,6 +27,7 @@ mod truth;
 mod tuple;
 mod value;
 
+pub use compare::Order;
 pub use dict::{DictIter, PyDict, View};
 pub use error::{Result, RuntimeError};
 pub use generator::{Items, chained, generate, skipped, yielded};

@@ -68,9 +68,17 @@ impl Emitter<'_, '_> {
                 quote!((!#test))
             });
         }
+        if l == r && ordering && matches!(l, List | Tuple) {
+            let order = match op {
+                CmpOp::Lt => quote!(Lt),
+                CmpOp::LtE => quote!(Le),
+                CmpOp::Gt => quote!(Gt),
+                CmpOp::GtE => quote!(Ge),
+                _ => unreachable!("an ordering operator"),
+            };
+            return Ok(quote!(#a.compare(&#b, rt::Order::#order)?));
+        }
         if !supports_comparison(*op, l, r) {
-            // Ordering containers is planned.
-            let planned = ordering && [l, r].iter().any(|ty| matches!(ty, List | Dict | Tuple));
             return Err(Unsupported::error(
                 cmp,
                 "unsupported-operation",
@@ -80,7 +88,7 @@ impl Emitter<'_, '_> {
                     self.python_type(right),
                     op.as_str()
                 ),
-                planned,
+                false,
             ));
         }
         let op = comparator(*op);

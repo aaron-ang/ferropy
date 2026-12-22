@@ -1,4 +1,5 @@
-//! Python `==` for tagged values, with `CPython`'s identity shortcut.
+//! Python comparisons for tagged values: `==` with `CPython`'s identity
+//! shortcut, and the ordering operators.
 //!
 //! `CPython` compares container elements with `PyObject_RichCompareBool`, which
 //! treats identical objects as equal before calling `==`. Two distinct
@@ -6,6 +7,8 @@
 //! with `RecursionError`. The comparison here walks an explicit stack, so deep
 //! nesting cannot overflow the Rust stack, and it raises the same error once a
 //! pair of containers recurs inside its own comparison.
+
+use std::cmp::Ordering;
 
 use crate::{PyDict, PyList, PyTuple, Result, RuntimeError, Value, identity, set};
 
@@ -183,4 +186,106 @@ fn run(first: Step) -> Result<bool> {
 fn recurs(stack: &[Frame], frame: &Frame) -> bool {
     let depth = stack.len();
     depth > 0 && stack[(1 << depth.ilog2()) - 1].pair() == frame.pair()
+}
+
+/// A Python ordering operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Order {
+    /// `<`.
+    Lt,
+    /// `<=`.
+    Le,
+    /// `>`.
+    Gt,
+    /// `>=`.
+    Ge,
+}
+
+impl Order {
+    fn symbol(self) -> &'static str {
+        match self {
+            Self::Lt => "<",
+            Self::Le => "<=",
+            Self::Gt => ">",
+            Self::Ge => ">=",
+        }
+    }
+
+    fn holds(self, ordering: Ordering) -> bool {
+        match self {
+            Self::Lt => ordering.is_lt(),
+            Self::Le => ordering.is_le(),
+            Self::Gt => ordering.is_gt(),
+            Self::Ge => ordering.is_ge(),
+        }
+    }
+}
+
+/// Order two values as Python's `<`, `<=`, `>` and `>=` do. Lists and tuples
+/// compare their first unequal elements, found as `==` finds them, or else
+/// their lengths, as `CPython`'s `list_richcompare` and `tuple_richcompare`
+/// do.
+///
+/// # Errors
+/// Raises a type error for values that do not support the operator, and
+/// `RecursionError` as [`equal`] does.
+pub(crate) fn order(a: &Value, b: &Value, op: Order) -> Result<bool> {
+    let (mut a, mut b) = (a.clone(), b.clone());
+    // Each pair determines the next, so a repeated pair recurs forever.
+    // Brent's cycle detection compares each pair with a checkpoint.
+    let mut checkpoint = None;
+    for steps in 1usize.. {
+        let (pair, lengths, unequal) = match (&a, &b) {
+            (Value::List(x), Value::List(y)) => {
+                let pair = (x.id(), y.id());
+                let (x, y) = (x.items(), y.items());
+                (pair, (x.len(), y.len()), first_unequal(&x, &y)?)
+            }
+            (Value::Tuple(x), Value::Tuple(y)) => {
+                let pair = (x.id(), y.id());
+                let (x, y) = (x.values(), y.values());
+                (pair, (x.len(), y.len()), first_unequal(x, y)?)
+            }
+            _ => return order_scalars(&a, &b, op),
+        };
+        if checkpoint == Some(pair) {
+            return Err(RECURSION);
+        }
+        if steps.is_power_of_two() {
+            checkpoint = Some(pair);
+        }
+        match unequal {
+            Some(next) => (a, b) = next,
+            None => return Ok(op.holds(lengths.0.cmp(&lengths.1))),
+        }
+    }
+    unreachable!("the pairs repeat before the step count overflows")
+}
+
+fn first_unequal(x: &[Value], y: &[Value]) -> Result<Option<(Value, Value)>> {
+    for (a, b) in x.iter().zip(y) {
+        if !matches(a, b)? {
+            return Ok(Some((a.clone(), b.clone())));
+        }
+    }
+    Ok(None)
+}
+
+fn order_scalars(a: &Value, b: &Value, op: Order) -> Result<bool> {
+    let unsupported = || {
+        RuntimeError::owned(format!(
+            "TypeError: '{}' not supported between instances of '{}' and '{}'",
+            op.symbol(),
+            a.type_name(),
+            b.type_name()
+        ))
+    };
+    match (a, b) {
+        (Value::Str(x), Value::Str(y)) => Ok(op.holds(x.cmp(y))),
+        (Value::Complex(_), _) | (_, Value::Complex(_)) => Err(unsupported()),
+        _ => match (a.as_number(), b.as_number()) {
+            (Some(x), Some(y)) => Ok(x.partial_cmp(&y).is_some_and(|o| op.holds(o))),
+            _ => Err(unsupported()),
+        },
+    }
 }

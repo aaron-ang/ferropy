@@ -1,0 +1,414 @@
+---
+source: crates/ferropy/tests/codegen/collections.rs
+expression: translation
+---
+```python
+def f(tag: str, xs: list[int]) -> list[int]:
+    print(tag)
+    return xs
+
+inf = 1e400
+nan = inf - inf
+a = [1, 2, 3]
+b = [1, 2, 4]
+print(a < b, a <= b, a > b, a >= b, a < a, a <= a)
+print([1, 2] < [1, 2, 0], [1, 2, 0] > [1, 2], [] < [0], [] <= [], [0] > [])
+p: list[float] = [1.5]
+q: list[float] = [2]
+r: list[float] = [100000000000000000000]
+t: list[float] = [1e20]
+u: list[int] = [True]
+print(p < q, u < [2], q <= [2.0], r > t, r >= t, [-1] < u)
+print([nan] < [nan], [nan] <= [nan], [nan, 1] < [nan, 2])
+same = [nan]
+print(same <= same, [same[0], 1] < [same[0], 2])
+print((1, "a") < (1, "b"), (1,) < (1, 0), ("b",) > ("a", "z"), () < (0,))
+print([[1, 2], [3]] < [[1, 2], [4]], [(1, 2)] < [(1, 3)], ((1, [2]),) < ((1, [3]),))
+print(["é"] < ["z"], ["a"] < ["ab"], ["B"] < ["a"])
+print(f("left", [1]) < f("right", [2]))
+words: list[str] = ["b", "a"]
+if words > ["a"]:
+    print("greater")
+grid: list[list[int]] = [[1], [2]]
+print(grid[0] < grid[1], grid[1] >= grid[0])
+mixed: list[int | str] = [1, "a"]
+other: list[int | str] = [1, "b"]
+print(mixed < other)
+```
+
+```output
+True True False False False True
+True True True True True
+True True True False True True
+False True True
+True True
+True True True True
+True True True
+False True True
+left
+right
+True
+greater
+True True
+True
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyInt, PyList, PyNumber, PyTuple, Value};
+fn f0(v0: &String, v1: PyList) -> rt::Result<PyList> {
+    rt::println!("{}", (*v0));
+    return Ok(v1);
+}
+fn run() -> rt::Result<()> {
+    let v0: f64;
+    let v1: f64;
+    let v2: PyList;
+    let v3: PyList;
+    let v4: PyList;
+    let v5: PyList;
+    let v6: PyList;
+    let v7: PyList;
+    let v8: PyList;
+    let v9: PyList;
+    let v10: PyList;
+    let v11: PyList;
+    let v12: PyList;
+    let v13: PyList;
+    v0 = f64::INFINITY;
+    v1 = rt::fresh(v0 - v0);
+    v2 = PyList::new(
+        vec![
+            Value::from(PyInt::from(1i64)),
+            Value::from(PyInt::from(2i64)),
+            Value::from(PyInt::from(3i64)),
+        ],
+    );
+    v3 = PyList::new(
+        vec![
+            Value::from(PyInt::from(1i64)),
+            Value::from(PyInt::from(2i64)),
+            Value::from(PyInt::from(4i64)),
+        ],
+    );
+    {
+        let p0 = v2.compare(&v3, rt::Order::Lt)?;
+        let p1 = v2.compare(&v3, rt::Order::Le)?;
+        let p2 = v2.compare(&v3, rt::Order::Gt)?;
+        let p3 = v2.compare(&v3, rt::Order::Ge)?;
+        let p4 = v2.compare(&v2, rt::Order::Lt)?;
+        let p5 = v2.compare(&v2, rt::Order::Le)?;
+        rt::println!(
+            "{} {} {} {} {} {}",
+            PyNumber::from(p0),
+            PyNumber::from(p1),
+            PyNumber::from(p2),
+            PyNumber::from(p3),
+            PyNumber::from(p4),
+            PyNumber::from(p5),
+        );
+    }
+    {
+        let p0 = PyList::new(
+                vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))],
+            )
+            .compare(
+                &PyList::new(
+                    vec![
+                        Value::from(PyInt::from(1i64)),
+                        Value::from(PyInt::from(2i64)),
+                        Value::from(PyInt::from(0i64)),
+                    ],
+                ),
+                rt::Order::Lt,
+            )?;
+        let p1 = PyList::new(
+                vec![
+                    Value::from(PyInt::from(1i64)),
+                    Value::from(PyInt::from(2i64)),
+                    Value::from(PyInt::from(0i64)),
+                ],
+            )
+            .compare(
+                &PyList::new(
+                    vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))],
+                ),
+                rt::Order::Gt,
+            )?;
+        let p2 = PyList::new(vec![])
+            .compare(&PyList::new(vec![Value::from(PyInt::from(0i64))]), rt::Order::Lt)?;
+        let p3 = PyList::new(vec![]).compare(&PyList::new(vec![]), rt::Order::Le)?;
+        let p4 = PyList::new(vec![Value::from(PyInt::from(0i64))])
+            .compare(&PyList::new(vec![]), rt::Order::Gt)?;
+        rt::println!(
+            "{} {} {} {} {}",
+            PyNumber::from(p0),
+            PyNumber::from(p1),
+            PyNumber::from(p2),
+            PyNumber::from(p3),
+            PyNumber::from(p4),
+        );
+    }
+    v4 = PyList::new(vec![Value::from(1.5f64)]);
+    v5 = PyList::new(vec![Value::from(PyInt::from(2i64))]);
+    v6 = PyList::new(vec![Value::from("100000000000000000000".parse::<PyInt>()?)]);
+    v7 = PyList::new(vec![Value::from(1e20f64)]);
+    v8 = PyList::new(vec![Value::from(true)]);
+    {
+        let p0 = v4.compare(&v5, rt::Order::Lt)?;
+        let p1 = v8
+            .compare(&PyList::new(vec![Value::from(PyInt::from(2i64))]), rt::Order::Lt)?;
+        let p2 = v5.compare(&PyList::new(vec![Value::from(2.0f64)]), rt::Order::Le)?;
+        let p3 = v6.compare(&v7, rt::Order::Gt)?;
+        let p4 = v6.compare(&v7, rt::Order::Ge)?;
+        let p5 = PyList::new(vec![Value::from(PyInt::from(-1i64))])
+            .compare(&v8, rt::Order::Lt)?;
+        rt::println!(
+            "{} {} {} {} {} {}",
+            PyNumber::from(p0),
+            PyNumber::from(p1),
+            PyNumber::from(p2),
+            PyNumber::from(p3),
+            PyNumber::from(p4),
+            PyNumber::from(p5),
+        );
+    }
+    {
+        let p0 = PyList::new(vec![Value::from(v1)])
+            .compare(&PyList::new(vec![Value::from(v1)]), rt::Order::Lt)?;
+        let p1 = PyList::new(vec![Value::from(v1)])
+            .compare(&PyList::new(vec![Value::from(v1)]), rt::Order::Le)?;
+        let p2 = PyList::new(vec![Value::from(v1), Value::from(PyInt::from(1i64))])
+            .compare(
+                &PyList::new(vec![Value::from(v1), Value::from(PyInt::from(2i64))]),
+                rt::Order::Lt,
+            )?;
+        rt::println!(
+            "{} {} {}",
+            PyNumber::from(p0),
+            PyNumber::from(p1),
+            PyNumber::from(p2),
+        );
+    }
+    v9 = PyList::new(vec![Value::from(v1)]);
+    {
+        let p0 = v9.compare(&v9, rt::Order::Le)?;
+        let p1 = PyList::new(
+                vec![
+                    Value::from(v9.get(&PyInt::from(0i64))?.number()?),
+                    Value::from(PyInt::from(1i64)),
+                ],
+            )
+            .compare(
+                &PyList::new(
+                    vec![
+                        Value::from(v9.get(&PyInt::from(0i64))?.number()?),
+                        Value::from(PyInt::from(2i64)),
+                    ],
+                ),
+                rt::Order::Lt,
+            )?;
+        rt::println!("{} {}", PyNumber::from(p0), PyNumber::from(p1));
+    }
+    {
+        let p0 = PyTuple::new(
+                vec![Value::from(PyInt::from(1i64)), Value::from(String::from("a"))],
+            )
+            .compare(
+                &PyTuple::new(
+                    vec![Value::from(PyInt::from(1i64)), Value::from(String::from("b"))],
+                ),
+                rt::Order::Lt,
+            )?;
+        let p1 = PyTuple::new(vec![Value::from(PyInt::from(1i64))])
+            .compare(
+                &PyTuple::new(
+                    vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(0i64))],
+                ),
+                rt::Order::Lt,
+            )?;
+        let p2 = PyTuple::new(vec![Value::from(String::from("b"))])
+            .compare(
+                &PyTuple::new(
+                    vec![Value::from(String::from("a")), Value::from(String::from("z"))],
+                ),
+                rt::Order::Gt,
+            )?;
+        let p3 = PyTuple::new(vec![])
+            .compare(
+                &PyTuple::new(vec![Value::from(PyInt::from(0i64))]),
+                rt::Order::Lt,
+            )?;
+        rt::println!(
+            "{} {} {} {}",
+            PyNumber::from(p0),
+            PyNumber::from(p1),
+            PyNumber::from(p2),
+            PyNumber::from(p3),
+        );
+    }
+    {
+        let p0 = PyList::new(
+                vec![
+                    Value::from(
+                        PyList::new(
+                            vec![
+                                Value::from(PyInt::from(1i64)),
+                                Value::from(PyInt::from(2i64)),
+                            ],
+                        ),
+                    ),
+                    Value::from(PyList::new(vec![Value::from(PyInt::from(3i64))])),
+                ],
+            )
+            .compare(
+                &PyList::new(
+                    vec![
+                        Value::from(
+                            PyList::new(
+                                vec![
+                                    Value::from(PyInt::from(1i64)),
+                                    Value::from(PyInt::from(2i64)),
+                                ],
+                            ),
+                        ),
+                        Value::from(PyList::new(vec![Value::from(PyInt::from(4i64))])),
+                    ],
+                ),
+                rt::Order::Lt,
+            )?;
+        let p1 = PyList::new(
+                vec![
+                    Value::from(
+                        PyTuple::new(
+                            vec![
+                                Value::from(PyInt::from(1i64)),
+                                Value::from(PyInt::from(2i64)),
+                            ],
+                        ),
+                    ),
+                ],
+            )
+            .compare(
+                &PyList::new(
+                    vec![
+                        Value::from(
+                            PyTuple::new(
+                                vec![
+                                    Value::from(PyInt::from(1i64)),
+                                    Value::from(PyInt::from(3i64)),
+                                ],
+                            ),
+                        ),
+                    ],
+                ),
+                rt::Order::Lt,
+            )?;
+        let p2 = PyTuple::new(
+                vec![
+                    Value::from(
+                        PyTuple::new(
+                            vec![
+                                Value::from(PyInt::from(1i64)),
+                                Value::from(
+                                    PyList::new(vec![Value::from(PyInt::from(2i64))]),
+                                ),
+                            ],
+                        ),
+                    ),
+                ],
+            )
+            .compare(
+                &PyTuple::new(
+                    vec![
+                        Value::from(
+                            PyTuple::new(
+                                vec![
+                                    Value::from(PyInt::from(1i64)),
+                                    Value::from(
+                                        PyList::new(vec![Value::from(PyInt::from(3i64))]),
+                                    ),
+                                ],
+                            ),
+                        ),
+                    ],
+                ),
+                rt::Order::Lt,
+            )?;
+        rt::println!(
+            "{} {} {}",
+            PyNumber::from(p0),
+            PyNumber::from(p1),
+            PyNumber::from(p2),
+        );
+    }
+    {
+        let p0 = PyList::new(vec![Value::from(String::from("é"))])
+            .compare(&PyList::new(vec![Value::from(String::from("z"))]), rt::Order::Lt)?;
+        let p1 = PyList::new(vec![Value::from(String::from("a"))])
+            .compare(
+                &PyList::new(vec![Value::from(String::from("ab"))]),
+                rt::Order::Lt,
+            )?;
+        let p2 = PyList::new(vec![Value::from(String::from("B"))])
+            .compare(&PyList::new(vec![Value::from(String::from("a"))]), rt::Order::Lt)?;
+        rt::println!(
+            "{} {} {}",
+            PyNumber::from(p0),
+            PyNumber::from(p1),
+            PyNumber::from(p2),
+        );
+    }
+    rt::println!(
+        "{}",
+        PyNumber::from(
+            f0(&String::from("left"), PyList::new(vec![Value::from(PyInt::from(1i64))]))?
+                .compare(
+                    &f0(
+                        &String::from("right"),
+                        PyList::new(vec![Value::from(PyInt::from(2i64))]),
+                    )?,
+                    rt::Order::Lt,
+                )?,
+        ),
+    );
+    v10 = PyList::new(
+        vec![Value::from(String::from("b")), Value::from(String::from("a"))],
+    );
+    if v10.compare(&PyList::new(vec![Value::from(String::from("a"))]), rt::Order::Gt)? {
+        rt::println!("{}", String::from("greater"));
+    }
+    v11 = PyList::new(
+        vec![
+            Value::from(PyList::new(vec![Value::from(PyInt::from(1i64))])),
+            Value::from(PyList::new(vec![Value::from(PyInt::from(2i64))])),
+        ],
+    );
+    {
+        let p0 = v11
+            .get(&PyInt::from(0i64))?
+            .list()?
+            .compare(&v11.get(&PyInt::from(1i64))?.list()?, rt::Order::Lt)?;
+        let p1 = v11
+            .get(&PyInt::from(1i64))?
+            .list()?
+            .compare(&v11.get(&PyInt::from(0i64))?.list()?, rt::Order::Ge)?;
+        rt::println!("{} {}", PyNumber::from(p0), PyNumber::from(p1));
+    }
+    v12 = PyList::new(
+        vec![Value::from(PyInt::from(1i64)), Value::from(String::from("a"))],
+    );
+    v13 = PyList::new(
+        vec![Value::from(PyInt::from(1i64)), Value::from(String::from("b"))],
+    );
+    rt::println!("{}", PyNumber::from(v12.compare(&v13, rt::Order::Lt)?));
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```
