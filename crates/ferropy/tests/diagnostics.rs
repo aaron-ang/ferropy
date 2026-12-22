@@ -107,14 +107,19 @@ fn starred_arguments_are_rejected() {
 
         xs = [1, 2]
         t = (1,)
-        print([*xs], *xs)
         print(f(*xs), isinstance(*t, int), isinstance(1, *(int,)))
+        for i in range(*t):
+            print(i)
+        y = print(*xs)
+        print(*xs, sep='')
     "});
     insta::assert_snapshot!(errors, @"
-    input.py:6:14: error[unsupported-syntax] starred argument is not supported yet
-    input.py:7:9: error[unsupported-syntax] starred argument is not supported yet
-    input.py:7:26: error[unsupported-syntax] starred argument is not supported yet
-    input.py:7:50: error[unsupported-syntax] starred argument is not supported yet
+    input.py:6:9: error[unsupported-syntax] starred argument is not supported yet
+    input.py:6:26: error[unsupported-syntax] starred argument is not supported yet
+    input.py:6:50: error[unsupported-syntax] starred argument is not supported yet
+    input.py:7:16: error[unsupported-syntax] starred argument is not supported yet
+    input.py:9:5: error[unsupported-operation] `print` as a value is not supported
+    input.py:10:12: error[unsupported-syntax] keyword argument is not supported yet
     ");
 }
 
