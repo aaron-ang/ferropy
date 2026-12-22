@@ -20,6 +20,7 @@ use crate::diagnostics;
 use crate::program::Program;
 use crate::rust_type::{self, RustType};
 
+#[derive(Clone)]
 pub(super) struct Shared {
     pub(super) signatures: Vec<HashMap<String, Signature>>,
     pub(super) constants: HashMap<(usize, String), finals::Constant>,

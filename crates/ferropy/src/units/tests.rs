@@ -48,7 +48,7 @@ fn notes(files: &[(&str, &str)], failures: &[(&str, &str, usize)]) -> Vec<String
         })
         .collect();
     let mut report = Report::default();
-    super::report(&program, &mut report, &silenced);
+    super::report_strict(&program, &mut report, &silenced);
     let rendered = report
         .render(&db, file, path, OutputFormat::Concise)
         .to_string();
@@ -1016,4 +1016,47 @@ fn mixed_methods_are_units() {
             "<top>: native",
         ]
     );
+}
+
+#[test]
+fn checks_shadowing_modules_from_a_relative_entry() {
+    let path = SystemPath::new("tests/fixtures/local_typing_extensions/app.py");
+    let report = codegen::emit_rust(
+        path,
+        Some(PythonVersion::PY312.into()),
+        OutputFormat::Concise,
+        Crate::Binary,
+    )
+    .unwrap_err()
+    .to_string();
+    let notes = report
+        .lines()
+        .filter_map(|line| line.split_once("info[fallback] ").map(|(_, note)| note))
+        .collect::<Vec<_>>();
+    insta::assert_snapshot!(notes.join("\n"), @"
+    the top level of `__main__` needs the interpreter: ty cannot prove its types
+    the top level of `helper` needs the interpreter: a module's top level
+    the top level of `typing_extensions` needs the interpreter: a module's top level
+    ");
+}
+
+#[test]
+fn rejects_unsupported_shadow_module_initializers() {
+    let path = SystemPath::new("tests/fixtures/rejected_shadow/app.py");
+    let report = codegen::emit_rust(
+        path,
+        Some(PythonVersion::PY312.into()),
+        OutputFormat::Concise,
+        Crate::Binary,
+    )
+    .unwrap_err()
+    .to_string();
+    let errors = report
+        .lines()
+        .filter_map(|line| line.split_once("error[").map(|(_, error)| error))
+        .collect::<Vec<_>>();
+    insta::assert_snapshot!(errors.join("\n"), @r#"
+    unsupported-syntax] importing `typing_extensions` from outside the source root is not supported yet
+    dynamic-type] `eval("1")` has type Any
+    "#);
 }

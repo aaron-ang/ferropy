@@ -38,6 +38,7 @@ use ruff_python_ast::{PythonVersion, Stmt};
 use ruff_text_size::{Ranged as _, TextRange, TextSize};
 
 pub(crate) use self::sites::{Candidate, ConstantUse, Site, Span};
+use crate::Release;
 use crate::diagnostics::Report;
 use crate::program::Program;
 use crate::units::{self, Mode, Placement};
@@ -134,16 +135,15 @@ pub(crate) fn emit(
     program: &Program,
     report: &Report,
     files: &[Vec<String>],
-    version: PythonVersion,
+    release: Release,
 ) -> Result<Option<Mixed>> {
     let (emitted, dynamic, blocked) = functions(program)?;
-    let placements = units::mixed(program, report, &dynamic, &blocked);
+    let placements = placements(program, report, &dynamic, &blocked, release, |module| {
+        files[module].is_empty()
+    });
     let modes: Vec<(String, Mode)> = placements
         .iter()
-        .map(|placement| {
-            let mode = mode(placement, files[placement.module].is_empty(), version);
-            (name(program, placement), mode)
-        })
+        .map(|placement| (name(program, placement), placement.mode.clone()))
         .collect();
     let mut modules: Vec<Vec<TokenStream>> = vec![Vec::new(); program.modules.len()];
     let mut functions = Vec::new();
@@ -310,6 +310,42 @@ fn functions(program: &Program) -> Result<Functions> {
     Ok((emitted, dynamic, blocked))
 }
 
+fn placements<'a>(
+    program: &'a Program,
+    report: &Report,
+    dynamic: &[(usize, TextRange)],
+    blocked: &[(usize, TextRange, String)],
+    release: Release,
+    outside: impl Fn(usize) -> bool,
+) -> Vec<Placement<'a>> {
+    let mut placements = units::mixed(program, report, dynamic, blocked);
+    for placement in &mut placements {
+        placement.mode = mode(placement, outside(placement.module), release);
+    }
+    placements
+}
+
+/// Add fallback notes using the same native emission and placement as a build.
+///
+/// # Errors
+///
+/// Returns internal native-emitter failures instead of hiding them in notes.
+pub(crate) fn report(program: &Program, report: &mut Report, release: Release) -> Result<()> {
+    let (_, dynamic, blocked) = functions(program)?;
+    let model = &program.modules[0].model;
+    let root = model
+        .file()
+        .path(model.db())
+        .as_system_path()
+        .and_then(|path| path.parent())
+        .context("entry has no parent directory")?;
+    let placements = placements(program, report, &dynamic, &blocked, release, |module| {
+        program.relative_module_path(module, root).is_none()
+    });
+    units::report(program, report, &placements);
+    Ok(())
+}
+
 // A Rust module for each module with native functions, which holds their
 // items and the globals they read.
 fn rust_modules(
@@ -341,8 +377,18 @@ fn rust_modules(
         })
 }
 
+pub(crate) fn source_only_target(release: Release) -> Option<&'static str> {
+    if release.version < PythonVersion::PY312 {
+        Some("a function on Python 3.11")
+    } else if release.free_threaded {
+        Some("a function on free-threaded Python")
+    } else {
+        None
+    }
+}
+
 // Each module's top level runs from source for now.
-fn mode(placement: &Placement, outside: bool, version: PythonVersion) -> Mode {
+fn mode(placement: &Placement, outside: bool, release: Release) -> Mode {
     match (&placement.mode, placement.function) {
         (Mode::Native, None) => {
             Mode::Proven(TextRange::default(), "a module's top level".to_owned())
@@ -351,10 +397,9 @@ fn mode(placement: &Placement, outside: bool, version: PythonVersion) -> Mode {
             TextRange::default(),
             "a module outside the program's directory".to_owned(),
         ),
-        // Without a function watcher, no function runs natively.
-        (Mode::Native, Some(_)) if version < PythonVersion::PY312 => {
-            Mode::Proven(TextRange::default(), "a function on Python 3.11".to_owned())
-        }
+        (Mode::Native, Some(_)) => source_only_target(release).map_or(Mode::Native, |reason| {
+            Mode::Proven(TextRange::default(), reason.to_owned())
+        }),
         (mode, _) => mode.clone(),
     }
 }

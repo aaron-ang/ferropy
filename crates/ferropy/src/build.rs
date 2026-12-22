@@ -226,10 +226,9 @@ pub fn emit(program: &Program, options: &Options) -> Result<()> {
 }
 
 fn package(program: &Program, options: &Options) -> Result<(PathBuf, File)> {
-    let python = options.python.map(|release| release.version);
     let code = codegen::emit_rust(
         &program.entry,
-        python,
+        options.python,
         options.format,
         program.target.crate_kind(),
     )?;

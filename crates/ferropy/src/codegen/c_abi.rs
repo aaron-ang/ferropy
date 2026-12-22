@@ -24,7 +24,7 @@ pub(crate) fn emit(
         ),
         Checked::Rejected(mut report, silenced) => {
             if let Some(silenced) = silenced {
-                units::report(program, &mut report, &silenced);
+                units::report_strict(program, &mut report, &silenced);
             }
             (None, report)
         }

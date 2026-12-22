@@ -25,7 +25,11 @@ use crate::program::Program;
 /// interpreter, given the program's errors in `report` and the ranges where
 /// the emitter failed without reporting an error. The program must parse:
 /// parser recovery invents statements that no unit runs.
-pub(crate) fn report(program: &Program, report: &mut Report, silenced: &[(usize, TextRange)]) {
+pub(crate) fn report_strict(
+    program: &Program,
+    report: &mut Report,
+    silenced: &[(usize, TextRange)],
+) {
     let (mut units, _) = classify(program, report, silenced, false, |_| true);
     spread::fall_back(&mut units, |_| true);
     for unit in units {
@@ -49,6 +53,31 @@ pub(crate) fn report(program: &Program, report: &mut Report, silenced: &[(usize,
             ),
         };
         report.note(module.model.file(), anchor, cause, "fallback", message);
+    }
+}
+
+/// Report the source units selected by the mixed emitter's placement plan.
+pub(crate) fn report(program: &Program, report: &mut Report, placements: &[Placement<'_>]) {
+    for placement in placements {
+        let (range, reason) = match &placement.mode {
+            Mode::Native => continue,
+            Mode::Proven(range, reason) | Mode::Unproven(range, reason) => (*range, reason),
+        };
+        let module = &program.modules[placement.module];
+        let (anchor, label) = match (placement.function, placement.class) {
+            (Some(def), Some(class)) => {
+                (def.name.range(), format!("`{}.{}`", class.name, def.name))
+            }
+            (Some(def), None) => (def.name.range(), format!("`{}`", def.name)),
+            (None, _) => (range, format!("the top level of `{}`", module.name)),
+        };
+        report.note(
+            module.model.file(),
+            anchor,
+            (!range.is_empty() && range != anchor).then_some(range),
+            "fallback",
+            format!("{label} needs the interpreter: {reason}"),
+        );
     }
 }
 

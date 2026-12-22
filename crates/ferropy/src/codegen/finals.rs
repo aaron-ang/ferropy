@@ -6,6 +6,7 @@ use super::{Emitter, Shared, expr::Typed, functions};
 use crate::rust_type::RustType;
 use crate::{analysis, syntax};
 
+#[derive(Clone)]
 pub(super) struct Constant {
     slot: usize,
     // The Rust type of the item, which a read converts to `ty`.

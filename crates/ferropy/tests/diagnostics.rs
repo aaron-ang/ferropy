@@ -15,7 +15,11 @@ fn concise(program: impl Into<Program>) -> String {
 }
 
 fn fallback_notes(program: impl Into<Program>) -> String {
-    concise(program)
+    fallback_notes_from(&concise(program))
+}
+
+fn fallback_notes_from(output: &str) -> String {
+    output
         .lines()
         .filter_map(|line| line.split_once(" info[fallback] "))
         .fold(String::new(), |mut notes, (position, message)| {
@@ -68,7 +72,7 @@ fn full_format_shows_code_frames() {
     2 |     return n * 2
       |
 
-    info[fallback]: the top level of `__main__` needs the interpreter: it has an error
+    info[fallback]: the top level of `__main__` needs the interpreter: ty cannot prove its types
      --> input.py:5:14
       |
     5 | print(double("a"))
@@ -683,7 +687,7 @@ fn fallback_spreads_to_callers_and_uses() {
         "},
     )]);
     insta::assert_snapshot!(notes, @"
-    input.py:1:5: `rejected` needs the interpreter: it has an error
+    input.py:1:5: `rejected` needs the interpreter: ty cannot prove its types
     input.py:5:5: `caller` needs the interpreter: it calls `rejected`, which needs the interpreter
     input.py:9:5: `user` needs the interpreter: it uses `rejected`, which needs the interpreter
     input.py:17:5: `chained` needs the interpreter: it calls `caller`, which needs the interpreter
@@ -753,10 +757,8 @@ fn fallback_spreads_across_modules() {
         ),
     ]);
     insta::assert_snapshot!(notes, @"
-    input.py:2:18: the top level of `__main__` needs the interpreter: it uses `wrapper`, which needs the interpreter
-    input.py:5:5: `main` needs the interpreter: it calls `util.helper`, which needs the interpreter
-    util.py:1:5: `helper` needs the interpreter: it has an error
-    util.py:6:5: `wrapper` needs the interpreter: it calls `helper`, which needs the interpreter
+    input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level
+    util.py:1:1: the top level of `util` needs the interpreter: a module's top level
     ");
 }
 
@@ -772,10 +774,7 @@ fn fallback_covers_emitter_rejections() {
             print(is_digit())
         "},
     )]);
-    insta::assert_snapshot!(notes, @"
-    input.py:1:5: `is_digit` needs the interpreter: it has an error
-    input.py:5:7: the top level of `__main__` needs the interpreter: it calls `is_digit`, which needs the interpreter
-    ");
+    insta::assert_snapshot!(notes, @"input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level");
 }
 
 #[test]
@@ -815,7 +814,7 @@ fn full_format_marks_fallback_causes() {
     6 |     rejected(1)
       |     ^^^^^^^^^^^
 
-    info[fallback]: `rejected` needs the interpreter: it has an error
+    info[fallback]: `rejected` needs the interpreter: ty cannot prove its types
      --> input.py:1:5
       |
     1 | def rejected(x):
@@ -855,10 +854,7 @@ fn fallback_keeps_errors_on_native_calls() {
             user()
         "},
     )]);
-    insta::assert_snapshot!(notes, @"
-    input.py:5:5: `user` needs the interpreter: it has an error
-    input.py:9:1: the top level of `__main__` needs the interpreter: it calls `user`, which needs the interpreter
-    ");
+    insta::assert_snapshot!(notes, @"input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level");
 }
 
 #[test]
@@ -878,11 +874,7 @@ fn fallback_spreads_to_readers_of_fallen_top_levels() {
                 return X
         "},
     )]);
-    insta::assert_snapshot!(notes, @"
-    input.py:1:5: `rejected` needs the interpreter: it has an error
-    input.py:6:5: the top level of `__main__` needs the interpreter: it calls `rejected`, which needs the interpreter
-    input.py:9:5: `reader` needs the interpreter: it reads `X`, which code in the interpreter binds
-    ");
+    insta::assert_snapshot!(notes, @"input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level");
 }
 
 #[test]
@@ -903,9 +895,8 @@ fn fallback_spreads_to_readers_of_global_rebindings() {
         "},
     )]);
     insta::assert_snapshot!(notes, @"
-    input.py:1:1: the top level of `__main__` needs the interpreter: it binds `x`, which code in the interpreter also binds
-    input.py:4:5: `setter` needs the interpreter: it has an error
-    input.py:9:5: `reader` needs the interpreter: it reads `x`, which code in the interpreter binds
+    input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level
+    input.py:4:5: `setter` needs the interpreter: a `global` statement
     ");
 }
 
@@ -930,10 +921,8 @@ fn fallback_follows_globals_across_modules() {
         ("util.py", "X, Y = 'a'.upper(), 'b'\n"),
     ]);
     insta::assert_snapshot!(notes, @"
-    input.py:2:18: the top level of `__main__` needs the interpreter: it reads `X`, which code in the interpreter binds
-    input.py:5:5: `imported` needs the interpreter: it reads `X`, which code in the interpreter binds
-    input.py:9:5: `attribute` needs the interpreter: it reads `util.Y`, which code in the interpreter binds
-    util.py:1:8: the top level of `util` needs the interpreter: it has an error
+    input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level
+    util.py:1:1: the top level of `util` needs the interpreter: a module's top level
     ");
 }
 
@@ -958,10 +947,7 @@ fn fallback_ignores_scopes_that_shadow_rejected_globals() {
                 return a
         "},
     )]);
-    insta::assert_snapshot!(notes, @"
-    input.py:1:8: the top level of `__main__` needs the interpreter: it has an error
-    input.py:13:5: `reader` needs the interpreter: it reads `a`, which code in the interpreter binds
-    ");
+    insta::assert_snapshot!(notes, @"input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level");
 }
 
 #[test]
@@ -992,10 +978,9 @@ fn fallback_spreads_through_classes_and_decorators() {
         "},
     )]);
     insta::assert_snapshot!(notes, @"
-    input.py:1:7: the top level of `__main__` needs the interpreter: it has an error
-    input.py:6:5: `deco` needs the interpreter: it has an error
-    input.py:11:5: `decorated` needs the interpreter: it has an error
-    input.py:15:5: `method` needs the interpreter: it calls `C`, which needs the interpreter
+    input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level
+    input.py:6:5: `deco` needs the interpreter: ty cannot prove its types
+    input.py:11:5: `decorated` needs the interpreter: it uses `deco`, which needs the interpreter
     input.py:19:5: `caller` needs the interpreter: it calls `decorated`, which needs the interpreter
     ");
 }
@@ -1019,9 +1004,8 @@ fn fallback_records_names_that_decorators_bind() {
         "},
     )]);
     insta::assert_snapshot!(notes, @"
-    input.py:1:7: the top level of `__main__` needs the interpreter: it has an error
-    input.py:6:5: `f` needs the interpreter: it has an error
-    input.py:10:5: `reader` needs the interpreter: it reads `d`, which code in the interpreter binds
+    input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level
+    input.py:6:5: `f` needs the interpreter: ty cannot prove its types
     ");
 }
 
@@ -1041,9 +1025,8 @@ fn fallback_spreads_through_star_imports() {
         ("util.py", "X, Y = 'a'.upper(), 'b'\n"),
     ]);
     insta::assert_snapshot!(notes, @"
-    input.py:1:1: the top level of `__main__` needs the interpreter: it has an error
-    input.py:4:5: `reader` needs the interpreter: it reads `X`, which code in the interpreter binds
-    util.py:1:8: the top level of `util` needs the interpreter: it has an error
+    input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level
+    util.py:1:1: the top level of `util` needs the interpreter: a module's top level
     ");
 }
 
@@ -1067,12 +1050,7 @@ fn fallback_assumes_external_star_imports_bind_every_global() {
                 return n * 2
         "},
     )]);
-    insta::assert_snapshot!(notes, @"
-    input.py:1:1: the top level of `__main__` needs the interpreter: it has an error
-    input.py:4:5: `area` needs the interpreter: it reads `float`, which `from math import *` may bind
-    input.py:8:5: `show` needs the interpreter: it calls `print`, which `from math import *` may bind
-    input.py:12:5: `double` needs the interpreter: it reads `int`, which `from math import *` may bind
-    ");
+    insta::assert_snapshot!(notes, @"input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level");
 }
 
 #[test]
@@ -1092,9 +1070,8 @@ fn fallback_follows_external_star_imports_through_star_imports() {
         ("util.py", "from math import *\n"),
     ]);
     insta::assert_snapshot!(notes, @"
-    input.py:1:1: the top level of `__main__` needs the interpreter: it has an error
-    input.py:4:5: `area` needs the interpreter: it reads `pi`, which code in the interpreter binds
-    util.py:1:1: the top level of `util` needs the interpreter: it has an error
+    input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level
+    util.py:1:1: the top level of `util` needs the interpreter: a module's top level
     ");
 }
 
@@ -1115,9 +1092,8 @@ fn fallback_follows_external_star_imports_through_named_imports() {
         ("util.py", "from math import *\n"),
     ]);
     insta::assert_snapshot!(notes, @"
-    input.py:1:18: the top level of `__main__` needs the interpreter: it reads `pi`, which `from math import *` may bind
-    input.py:4:5: `area` needs the interpreter: it reads `pi`, which `from math import *` may bind
-    util.py:1:1: the top level of `util` needs the interpreter: it has an error
+    input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level
+    util.py:1:1: the top level of `util` needs the interpreter: a module's top level
     ");
 }
 
@@ -1141,9 +1117,8 @@ fn fallback_records_module_attribute_stores() {
         ("util.py", "X: int = 1\n"),
     ]);
     insta::assert_snapshot!(notes, @"
-    input.py:4:5: `reset` needs the interpreter: it has an error
-    input.py:8:5: `reader` needs the interpreter: it reads `util.X`, which code in the interpreter binds
-    util.py:1:1: the top level of `util` needs the interpreter: it binds `X`, which code in the interpreter also binds
+    input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level
+    util.py:1:1: the top level of `util` needs the interpreter: a module's top level
     ");
 }
 
@@ -1176,8 +1151,70 @@ fn fallback_spells_names_as_written_on_one_line() {
         ),
     ]);
     insta::assert_snapshot!(notes, @"
-    input.py:5:5: `aliased` needs the interpreter: it calls `u.h`, which needs the interpreter
-    input.py:9:5: `split` needs the interpreter: it calls `util.h`, which needs the interpreter
-    util.py:1:5: `h` needs the interpreter: it has an error
+    input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level
+    util.py:1:1: the top level of `util` needs the interpreter: a module's top level
+    ");
+}
+
+#[test]
+fn mixed_placement_notes_include_methods() {
+    let notes = fallback_notes(include_str!("fixtures/mixed_placement.py"));
+    insta::assert_snapshot!(notes, @"
+    input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level
+    input.py:5:9: `Example.source` needs the interpreter: ty cannot prove its types
+    ");
+}
+
+#[test]
+fn rejected_operand_keeps_independent_emitter_rejections() {
+    let errors = report(indoc! {"
+        rejected = range(1)
+        print(rejected, [1] < [2], 'a' * len([1]))
+    "});
+    insta::assert_snapshot!(errors, @r#"
+    input.py:1:12: error[unsupported-type] `range(1)` has type range
+    input.py:2:17: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
+    input.py:2:28: error[unsupported-operation] `*` between `Literal["a"]` and `int` is not supported
+    "#);
+}
+
+#[test]
+fn independent_rejections_keep_comprehension_bindings() {
+    insta::allow_duplicates! {
+        for source in [
+            "values = ['a' * len([x]) for x in [1] if [x] < [x]]\n",
+            "values = {'a' * len([x]) for x in [1] if [x] < [x]}\n",
+        ] {
+            insta::assert_snapshot!(report(source), @r#"
+            input.py:1:11: error[unsupported-operation] `*` between `Literal["a"]` and `int` is not supported
+            input.py:1:42: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
+            "#);
+        }
+    }
+}
+
+#[test]
+fn rejected_module_value_reports_at_source() {
+    let errors = report(Program::fixture("poisoned_imports", "input.py"));
+    insta::assert_snapshot!(errors, @"
+    helper.py:1:5: error[missing-annotation] unannotated return for `unknown`
+    helper.py:1:13: error[missing-annotation] unannotated parameter `value`
+    helper.py:5:9: error[dynamic-type] `unknown(3)` has type Unknown
+    helper.py:6:10: error[unsupported-type] `range(1)` has type range
+    ");
+}
+
+#[test]
+fn free_threaded_placement_notes_keep_functions_on_source() {
+    let output = support::rejection(
+        include_str!("fixtures/mixed_placement.py"),
+        &["--output-format", "concise", "--python-version", "3.14t"],
+    );
+    let notes = fallback_notes_from(&output);
+    insta::assert_snapshot!(notes, @"
+    input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level
+    input.py:2:9: `Example.native` needs the interpreter: a function on free-threaded Python
+    input.py:5:9: `Example.source` needs the interpreter: ty cannot prove its types
+    input.py:8:5: `native` needs the interpreter: a function on free-threaded Python
     ");
 }

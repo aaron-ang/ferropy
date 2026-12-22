@@ -41,7 +41,7 @@ fn main() {
         println!("cargo::rerun-if-changed={}", path.display());
         let code = codegen::emit_rust(
             system(&path),
-            Some(native.version),
+            Some(native),
             OutputFormat::Concise,
             Crate::Library,
         )

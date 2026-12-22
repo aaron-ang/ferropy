@@ -29,6 +29,15 @@ pub struct Release {
     pub free_threaded: bool,
 }
 
+impl From<PythonVersion> for Release {
+    fn from(version: PythonVersion) -> Self {
+        Self {
+            version,
+            free_threaded: false,
+        }
+    }
+}
+
 impl FromStr for Release {
     type Err = String;
 
