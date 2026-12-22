@@ -105,6 +105,50 @@ impl PyList {
         Ok(())
     }
 
+    /// Remove an element, counting from the end for negative indices, as
+    /// `del xs[i]` does.
+    ///
+    /// # Errors
+    /// Raises an index error outside the list.
+    pub fn delete(&self, index: &PyInt) -> Result<()> {
+        let mut values = self.0.borrow_mut();
+        let i = position(index, values.len()).ok_or(RuntimeError::new(
+            "IndexError: list assignment index out of range",
+        ))?;
+        let removed = values.remove(i);
+        drop(values);
+        value::release(vec![removed]);
+        Ok(())
+    }
+
+    /// Remove the elements a slice selects, as `del xs[i:j]` does.
+    pub fn delete_slice(&self, slice: Slice) {
+        let mut values = self.0.borrow_mut();
+        let indices = slice.indices(values.len());
+        let removed: Vec<Value> = if indices.step == 1 {
+            let start = indices.first.unsigned_abs();
+            values.drain(start..start + indices.len).collect()
+        } else {
+            let mut selected = vec![false; values.len()];
+            for i in indices.positions() {
+                selected[i] = true;
+            }
+            let mut kept = Vec::with_capacity(values.len() - indices.len);
+            let mut removed = Vec::with_capacity(indices.len);
+            for (value, selected) in values.drain(..).zip(selected) {
+                if selected {
+                    removed.push(value);
+                } else {
+                    kept.push(value);
+                }
+            }
+            *values = kept;
+            removed
+        };
+        drop(values);
+        value::release(removed);
+    }
+
     /// Append an element.
     #[inline]
     pub fn append(&self, value: Value) {

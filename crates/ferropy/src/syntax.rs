@@ -39,7 +39,6 @@ pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
         Stmt::Try(_) => unsupported("`try` statement", PLANNED),
         Stmt::Raise(_) => unsupported("`raise` statement", PLANNED),
         Stmt::With(_) => unsupported("`with` statement", PLANNED),
-        Stmt::Delete(_) => unsupported("`del` statement", PLANNED),
         Stmt::Global(_) => unsupported("`global` statement", UNPLANNED),
         Stmt::Nonlocal(_) => unsupported("`nonlocal` statement", UNPLANNED),
         Stmt::Assert(_) => unsupported("`assert` statement", UNPLANNED),

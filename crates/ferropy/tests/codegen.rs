@@ -14,6 +14,8 @@ mod control_flow;
 mod corpus;
 #[path = "codegen/cycles.rs"]
 mod cycles;
+#[path = "codegen/deletion.rs"]
+mod deletion;
 #[path = "codegen/differential.rs"]
 mod differential;
 #[path = "codegen/examples.rs"]

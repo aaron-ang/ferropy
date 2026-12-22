@@ -8,7 +8,7 @@ use ruff_text_size::Ranged;
 use syn::Lifetime;
 
 use super::{Emitter, Unsupported, expr, stmt::Source};
-use crate::analysis::{self, ownership::Operations};
+use crate::analysis::{self, deletions, ownership::Operations};
 use crate::rust_type::RustType::{self, Dict, Int, List, Tuple};
 
 // How a loop binds its target from each `item`.
@@ -44,12 +44,18 @@ impl Head<'_> {
 
 impl Emitter<'_, '_> {
     // Zero iterations establish no bindings. Bind the item before the body.
+    // A name that the body may leave deleted where it ends or continues is
+    // unbound in later iterations and after the loop, and one it may leave
+    // deleted where it breaks is unbound after the loop.
     pub(super) fn loop_body(
         &mut self,
         body: &[Stmt],
         label: Option<Lifetime>,
         prologue: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<TokenStream> {
+        let deleted = deletions::in_loop(body);
+        self.bound
+            .retain(|name| !deleted.repeated.contains(name.as_str()));
         let before = self.bound.clone();
         let outer = mem::replace(&mut self.label, label);
         self.loop_depth += 1;
@@ -60,7 +66,17 @@ impl Emitter<'_, '_> {
         self.loop_depth -= 1;
         self.label = outer;
         self.bound = before;
+        self.bound
+            .retain(|name| !deleted.broken.contains(name.as_str()));
         code
+    }
+
+    // Treat the names that `body` may leave deleted for its next iteration
+    // as unbound.
+    pub(super) fn forget_deleted(&mut self, body: &[Stmt]) {
+        let deleted = deletions::in_loop(body);
+        self.bound
+            .retain(|name| !deleted.repeated.contains(name.as_str()));
     }
 
     pub(super) fn for_loop(&mut self, stmt: &StmtFor) -> Result<()> {

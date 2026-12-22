@@ -607,3 +607,29 @@ fn lists_extend_in_place() {
     let error = list.extend(int(1)).unwrap_err();
     assert_eq!(error.to_string(), "TypeError: 'int' object is not iterable");
 }
+
+#[test]
+fn deletion_matches_cpython() {
+    let list = PyList::new((0..8).map(int).collect());
+    let big = || Some("1180591620717411303424".parse::<PyInt>().unwrap());
+    list.delete_slice(Slice::new(None, None, Some(i64::MIN.into())).unwrap());
+    list.delete_slice(Slice::new(big().map(|n| -n), Some(1.into()), None).unwrap());
+    list.delete_slice(Slice::new(big(), None, Some((-3).into())).unwrap());
+    assert_eq!(list.to_str(Python::V3_12).unwrap(), "[1, 2, 4, 5]");
+    list.delete(&(-3).into()).unwrap();
+    let error = list.delete(&3.into()).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "IndexError: list assignment index out of range"
+    );
+    assert_eq!(list.to_str(Python::V3_12).unwrap(), "[1, 4, 5]");
+
+    let dict = PyDict::new(Python::V3_12);
+    for n in 0..3 {
+        dict.set(int(n), int(n * 10)).unwrap();
+    }
+    dict.delete(int(1)).unwrap();
+    dict.set(int(1), int(5)).unwrap();
+    assert_eq!(dict.to_str(Python::V3_12).unwrap(), "{0: 0, 2: 20, 1: 5}");
+    assert_eq!(dict.delete(int(7)).unwrap_err().to_string(), "KeyError: 7");
+}
