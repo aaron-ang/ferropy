@@ -71,6 +71,10 @@ impl Emitter<'_, '_> {
 
     /// An iterable that a set constructor or method consumes.
     pub(super) fn source(&mut self, expr: &Expr) -> Result<TokenStream> {
+        if let Expr::Generator(generator) = expr {
+            let items = self.generator_items(generator)?;
+            return Ok(quote!(Source::fallible(#items)));
+        }
         let (code, ty) = self.expr(expr)?;
         let code = stmt::ungroup(code);
         match ty {

@@ -146,6 +146,26 @@ fn comprehension_errors() {
     );
     differential::compare_program_message(
         indoc! {"
+            d = {'a': 1}
+            print(set(d[k] for k in ['a', 'b']))
+        "},
+        "KeyError: 'b'",
+    );
+    differential::compare_program_message(
+        indoc! {"
+            def key(k: str) -> str:
+                print(k)
+                return k
+
+
+            d = {'a': 1, 'c': 3}
+            s: set[int] = set()
+            s.update(d[key(k)] for k in ['a', 'b', 'c'])
+        "},
+        "KeyError: 'b'",
+    );
+    differential::compare_program_message(
+        indoc! {"
             xs = [1, 2]
             print([xs[x] for x in range(3)])
         "},
@@ -198,16 +218,72 @@ fn generator_expressions_in_for_loops() {
 }
 
 #[test]
+fn generator_expressions_in_calls_and_comprehensions() {
+    assert_unordered_translation!(indoc! {"
+        def squares(n: int) -> set[int]:
+            return set(i * i for i in range(n) if i != 2)
+
+
+        def grid(xs: list[int], n: int) -> frozenset[tuple[int, int]]:
+            return frozenset((x, y) for x in xs if x > 0 for y in range(x) if y < n)
+
+
+        print(squares(5), grid([2, -1, 3], 2))
+        s: set[int] = {1, 2}
+        s.update(x + 10 for x in s.copy())
+        print(s, s.union(y for y in [7, 7]), s.isdisjoint(z for z in range(3)))
+        print([w * 2 for w in (v + 1 for v in [1, 2, 3]) if w != 3])
+        print(set(frozenset(b for b in range(a)) for a in range(3)))
+        print([set(q for q in range(p)) for p in range(3)])
+    "});
+}
+
+#[test]
+fn generator_expressions_stay_lazy() {
+    assert_translation!(indoc! {"
+        def show(label: str, value: int) -> int:
+            print(label, value)
+            return value
+
+
+        def items() -> list[int]:
+            print('items')
+            return [1, 2, 3]
+
+
+        print({0}.issubset(show('element', x) for x in items()))
+        print({2}.isdisjoint(show('x', x) for x in items() if show('test', x) > 0))
+        print(set(show('inner', y) for x in items() if x < 2 for y in [show('iterable', x)]))
+        xs = [1, 2]
+        print(len(set(xs.append(x) for x in xs if len(xs) < 5)), xs)
+        k = 1
+        for y in (w for w in (show('z', z * k) for z in items())):
+            print('body', y)
+            j = k + 1
+    "});
+}
+
+#[test]
 fn rejects_unsupported_comprehensions() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         g = (x for x in range(3))
         print(sum(x for x in range(3)))
         print([x for x in (y for y in range(3))])
+        k = 1
+        for y in (w for w in (z * k for z in range(3))):
+            k = 10
+        n = 0
+        for n in (v for u in range(2) for v in (u + n for _ in range(1))):
+            pass
     "}), @"
-    input.py:1:5: error[unsupported-syntax] generator expression other than a `for` statement's iterable is not supported yet
-    input.py:2:11: error[unsupported-syntax] generator expression other than a `for` statement's iterable is not supported yet
-    input.py:3:19: error[unsupported-syntax] generator expression other than a `for` statement's iterable is not supported yet
+    input.py:1:5: error[unsupported-syntax] generator expression outside a `for` statement, a comprehension, `set()`, `frozenset()` or a set method is not supported yet
+    input.py:2:11: error[unsupported-syntax] generator expression outside a `for` statement, a comprehension, `set()`, `frozenset()` or a set method is not supported yet
+    input.py:5:22: error[unsupported-syntax] generator expression in a `for` statement's generator that reads a variable the loop assigns is not supported yet
+    input.py:8:40: error[unsupported-syntax] generator expression in a `for` statement's generator that reads a variable the loop assigns is not supported yet
     ");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        print(set((a for a in range(2)), (b for b in range(2))))
+    "}), @"input.py:1:7: error[no-matching-overload] No overload of `set.__init__` matches arguments");
     insta::assert_snapshot!(differential::rejected(indoc! {"
         print([c for c in 'abc'])
     "}), @"input.py:1:19: error[unsupported-operation] iterating over a `str` is not supported yet");

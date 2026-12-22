@@ -1,10 +1,11 @@
 //! Emit comprehensions as loops in a block, with their own scope, and a
 //! generator expression that a `for` loop consumes as loops around its body.
+//! Any other generator expression becomes a lazy iterator chain.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use anyhow::{Result, bail};
-use proc_macro2::{Ident, Span, TokenStream};
+use proc_macro2::{Ident, Span, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
     Comprehension, ExceptHandler, Expr, ExprDictComp, ExprGenerator, ExprListComp, ExprSetComp,
@@ -175,6 +176,78 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
+    // A generator expression that its consumer iterates where it is
+    // written, as an iterator of results. The first iterable is evaluated
+    // here, and each later step runs when the consumer asks for an item.
+    // A `gen` block can replace the chain once Rust stabilizes them (#262).
+    pub(super) fn generator_items(&mut self, generator: &ExprGenerator) -> Result<TokenStream> {
+        let (first, rest) = generator
+            .generators
+            .split_first()
+            .expect("a generator expression has a generator");
+        let head = self.head(&first.iter, &first.target)?;
+        self.comprehensions.push(Frame::new(&generator.generators));
+        let step = self.lazy_step(&head, first, rest, &generator.elt);
+        self.comprehensions.pop();
+        Ok(head.flat_map(&step?))
+    }
+
+    // The closure that maps an item of `head` to the items it yields. It
+    // owns clones of the variables it reads from outside, so the iterator
+    // outlives the scope that creates it.
+    fn lazy_step(
+        &mut self,
+        head: &Head,
+        generator: &Comprehension,
+        rest: &[Comprehension],
+        element: &Expr,
+    ) -> Result<TokenStream> {
+        let depth = self.comprehensions.len() - 1;
+        let outer: HashSet<String> = self.comprehensions[depth]
+            .bound
+            .values()
+            .map(|(place, _)| place.to_string())
+            .collect();
+        let body = self.capture(|scope| {
+            scope.bind_head(head)?;
+            for condition in &generator.ifs {
+                let test = scope.condition(condition)?;
+                scope.push(quote!(if !(#test) { return Ok(rt::skipped()); }));
+            }
+            let items = match rest.split_first() {
+                None => {
+                    let element = scope.boxed(element)?;
+                    quote!(rt::yielded(#element))
+                }
+                Some((next, rest)) => {
+                    let head = scope.head(&next.iter, &next.target)?;
+                    let step = scope.lazy_step(&head, next, rest, element)?;
+                    let items = head.flat_map(&step);
+                    quote!(rt::chained(#items))
+                }
+            };
+            scope.push(quote!(Ok(#items)));
+            Ok(())
+        })?;
+        let mut captured = BTreeSet::new();
+        captures(
+            self.ownership.places(body.clone())?,
+            depth,
+            &outer,
+            &mut captured,
+        );
+        let clones = captured.iter().map(|name| {
+            let id = Ident::new(name, Span::call_site());
+            let value = if is_local(name) {
+                self.ownership.read(id.clone(), generator.range())
+            } else {
+                quote!(#id.clone())
+            };
+            quote!(let #id = #value;)
+        });
+        Ok(quote!({ #(#clones)* move |item| rt::generate(|| { #body }) }))
+    }
+
     // Emit the loops of a comprehension, running `finish` for each item.
     // The first iterable is evaluated in the enclosing scope.
     fn comprehension(
@@ -222,6 +295,34 @@ impl Emitter<'_, '_> {
         body.extend(inner);
         self.push(head.wrap(label, &body));
         Ok(())
+    }
+}
+
+// Collect the variables that code inside the generator at `depth` reads
+// from outside its current step: locals, the variables of enclosing
+// comprehensions and the targets in `outer` that earlier steps bound.
+fn is_local(name: &str) -> bool {
+    name.strip_prefix('v')
+        .is_some_and(|slot| !slot.is_empty() && slot.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn captures(code: TokenStream, depth: usize, outer: &HashSet<String>, out: &mut BTreeSet<String>) {
+    for tree in code {
+        match tree {
+            TokenTree::Group(group) => captures(group.stream(), depth, outer, out),
+            TokenTree::Ident(id) => {
+                let name = id.to_string();
+                let enclosing = name
+                    .strip_prefix('c')
+                    .and_then(|rest| rest.split_once('_'))
+                    .and_then(|(frame, _)| frame.parse::<usize>().ok())
+                    .is_some_and(|frame| frame < depth);
+                if is_local(&name) || enclosing || outer.contains(&name) {
+                    out.insert(name);
+                }
+            }
+            _ => {}
+        }
     }
 }
 

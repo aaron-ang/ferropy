@@ -6,6 +6,7 @@ mod dict;
 mod error;
 mod float;
 pub mod format;
+mod generator;
 mod hash;
 mod identity;
 mod int;
@@ -26,6 +27,7 @@ mod value;
 
 pub use dict::{DictIter, PyDict, View};
 pub use error::{Result, RuntimeError};
+pub use generator::{Items, chained, generate, skipped, yielded};
 pub use identity::{Identity, constant, fresh};
 pub use int::{IntRepr, PyInt};
 pub use list::{ListIter, PyList};

@@ -299,10 +299,10 @@ fn dynamic_annotations_report_once() {
 #[test]
 fn comprehension_reported_as_construct() {
     let errors = report(indoc! {"
-        def f(n: int) -> set[int]:
-            return set(i for i in range(n) if n)
+        def f(n: int) -> int:
+            return sum(i for i in range(n) if n)
     "});
-    insta::assert_snapshot!(errors, @"input.py:2:16: error[unsupported-syntax] generator expression other than a `for` statement's iterable is not supported yet");
+    insta::assert_snapshot!(errors, @"input.py:2:16: error[unsupported-syntax] generator expression outside a `for` statement, a comprehension, `set()`, `frozenset()` or a set method is not supported yet");
 }
 
 #[test]

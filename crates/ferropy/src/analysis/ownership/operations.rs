@@ -63,6 +63,15 @@ impl Operations {
         value
     }
 
+    /// Expand `tokens` with every read cloning, to inspect the places they name.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `tokens` holds a malformed operation.
+    pub(crate) fn places(&self, tokens: TokenStream) -> Result<TokenStream> {
+        self.expand(tokens, &Analysis::default(), &[])
+    }
+
     pub(crate) fn consumes(&self, place: &Ident) -> bool {
         self.0.iter().any(|read| read.owned && &read.place == place)
     }

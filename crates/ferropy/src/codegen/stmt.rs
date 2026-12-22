@@ -2,7 +2,7 @@ use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Literal, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    Alias, Expr, ExprSubscript, Operator, Stmt, StmtAssign, StmtAugAssign, StmtIf,
+    Expr, ExprSubscript, Operator, Stmt, StmtAssign, StmtAugAssign, StmtIf,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
@@ -42,26 +42,6 @@ impl Emitter<'_, '_> {
     // possibly unbound, and reads of them take ty's type without repeating
     // the rejection.
     pub(super) fn checked(&mut self, stmt: &Stmt) -> Result<()> {
-        struct Stores<'e>(Vec<&'e str>);
-        impl<'e> Visitor<'e> for Stores<'e> {
-            fn visit_expr(&mut self, expr: &'e Expr) {
-                match expr {
-                    Expr::Name(name) if name.ctx.is_store() => self.0.push(name.id.as_str()),
-                    // A comprehension's targets bind its own scope.
-                    Expr::ListComp(_)
-                    | Expr::SetComp(_)
-                    | Expr::DictComp(_)
-                    | Expr::Generator(_) => {}
-                    _ => visitor::walk_expr(self, expr),
-                }
-            }
-
-            fn visit_alias(&mut self, alias: &'e Alias) {
-                let name = alias.asname.as_ref().unwrap_or(&alias.name);
-                self.0.push(name.split('.').next().unwrap_or_default());
-            }
-        }
-
         let (loop_depth, folding) = (self.loop_depth, self.folding);
         let bound = self.bound.clone();
         let result = self.stmt(stmt);
@@ -86,9 +66,7 @@ impl Emitter<'_, '_> {
                 (self.loop_depth, self.folding, self.bound) = (loop_depth, folding, bound);
             }
         }
-        let mut stores = Stores(Vec::new());
-        stores.visit_stmt(stmt);
-        for name in stores.0 {
+        for name in analysis::stored_names(stmt) {
             self.poison(name);
         }
         Ok(())

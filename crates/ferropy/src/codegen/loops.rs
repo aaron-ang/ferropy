@@ -34,6 +34,12 @@ impl Head<'_> {
         let label = label.map(|label| quote!(#label:));
         quote!(#label for item in #iterable { #body })
     }
+
+    // Map each item lazily to the items `closure` returns for it.
+    pub(super) fn flat_map(&self, closure: &TokenStream) -> TokenStream {
+        let iterable = &self.iterable;
+        quote!(#iterable.into_iter().flat_map(#closure))
+    }
 }
 
 impl Emitter<'_, '_> {
@@ -79,6 +85,13 @@ impl Emitter<'_, '_> {
             && analysis::builtin(&self.model, &call.func, "range")
         {
             return self.range_head(iter, target, call);
+        }
+        if let Expr::Generator(generator) = iter {
+            return Ok(Head {
+                iterable: self.generator_items(generator)?,
+                binding: Binding::Fallible,
+                target,
+            });
         }
         if let Some((dict, view)) = self.dict_view(iter)? {
             let view = format_ident!("{view}");

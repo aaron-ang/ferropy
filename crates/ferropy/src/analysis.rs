@@ -1,4 +1,4 @@
-//! File loading, builtin resolution and reachability shared by analysis and emission.
+//! File loading, builtin resolution, reachability and bound names shared by analysis and emission.
 
 pub(crate) mod flow;
 pub(crate) mod ownership;
@@ -6,7 +6,10 @@ pub(crate) mod ownership;
 use anyhow::{Context, Result, anyhow};
 use ruff_db::files::{self, File};
 use ruff_db::system::{SystemPath, SystemPathBuf};
-use ruff_python_ast::{Expr, ExprName, ExprRef, PythonVersion, Stmt, helpers};
+use ruff_python_ast::{
+    Alias, Expr, ExprName, ExprRef, PythonVersion, Stmt, helpers,
+    visitor::{self, Visitor},
+};
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::{SemanticModel, TypeQualifiers, types::ide_support};
 
@@ -118,4 +121,28 @@ pub(crate) fn module_level(model: &SemanticModel, name: &ExprName) -> bool {
                 .iter()
                 .all(|definition| definition.file_scope(db).is_global())
     })
+}
+
+/// Collect the names that `stmt` assigns or imports in its scope.
+pub(crate) fn stored_names(stmt: &Stmt) -> Vec<&str> {
+    struct Stores<'e>(Vec<&'e str>);
+    impl<'e> Visitor<'e> for Stores<'e> {
+        fn visit_expr(&mut self, expr: &'e Expr) {
+            match expr {
+                Expr::Name(name) if name.ctx.is_store() => self.0.push(name.id.as_str()),
+                // A comprehension's targets bind its own scope.
+                Expr::ListComp(_) | Expr::SetComp(_) | Expr::DictComp(_) | Expr::Generator(_) => {}
+                _ => visitor::walk_expr(self, expr),
+            }
+        }
+
+        fn visit_alias(&mut self, alias: &'e Alias) {
+            let name = alias.asname.as_ref().unwrap_or(&alias.name);
+            self.0.push(name.split('.').next().unwrap_or_default());
+        }
+    }
+
+    let mut stores = Stores(Vec::new());
+    stores.visit_stmt(stmt);
+    stores.0
 }
