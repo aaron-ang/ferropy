@@ -25,7 +25,7 @@ fn f0(v0: bool) -> rt::Result<String> {
     } else {
         v1 = String::from("b");
     }
-    return Ok(v1.clone());
+    return Ok(v1);
 }
 fn run() -> rt::Result<()> {
     rt::println!("{}", f0(false)?);

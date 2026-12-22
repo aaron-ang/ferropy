@@ -27,26 +27,26 @@ p 7
 ```rust
 use ferropy_runtime::{self as rt, Op, PyDict, PyInt, PyNumber, PyTuple, Value};
 const PYTHON: rt::Python = rt::Python::V3_14;
-fn f0(v0: PyDict, v1: PyDict) -> rt::Result<()> {
+fn f0(v0: &PyDict, v1: &PyDict) -> rt::Result<()> {
     let mut v2: String;
     let mut v3: PyNumber;
     let mut v4: PyTuple;
     let mut v5: PyTuple;
     let mut v6: PyNumber;
     let mut v7: PyNumber;
-    for item in v0.view(rt::View::Items) {
+    for item in (*v0).view(rt::View::Items) {
         let item = item?;
         let [t0, t1] = item.unpack(PYTHON)?;
         v2 = t0.string()?;
         v3 = t1.number()?;
         rt::println!("{} {}", v2, v3.to_str()?);
     }
-    for item in v0.view(rt::View::Items) {
+    for item in (*v0).view(rt::View::Items) {
         let item = item?;
         v4 = item.tuple()?;
         rt::println!("{}", v4.to_str(PYTHON)?);
     }
-    for item in v1.view(rt::View::Items) {
+    for item in (*v1).view(rt::View::Items) {
         let item = item?;
         let [t0, t1] = item.unpack(PYTHON)?;
         v2 = t0.string()?;
@@ -65,13 +65,13 @@ fn f0(v0: PyDict, v1: PyDict) -> rt::Result<()> {
 }
 fn run() -> rt::Result<()> {
     f0(
-        PyDict::from_pairs(
+        &PyDict::from_pairs(
             vec![
                 (Value::from(String::from("x")), Value::from(PyInt::from(1i64))),
                 (Value::from(String::from("y")), Value::from(PyInt::from(2i64))),
             ],
         )?,
-        PyDict::from_pairs(
+        &PyDict::from_pairs(
             vec![
                 (
                     Value::from(String::from("p")),

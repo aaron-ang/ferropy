@@ -62,11 +62,10 @@ pub(super) fn emit_module(
             }
             Ok(())
         })?;
-        let locals = scope.finish_scope(0);
+        let body = scope.finish_body(&[], &[], &body)?;
         Ok(if root {
             quote! {
                 fn run() -> rt::Result<()> {
-                    #locals
                     #body
                     Ok(())
                 }
@@ -88,7 +87,6 @@ pub(super) fn emit_module(
                     result
                 }
                 fn body() -> rt::Result<()> {
-                    #locals
                     #body
                     rt::Module::finish(&MODULE);
                     Ok(())
@@ -167,6 +165,7 @@ pub(super) fn runtime_imports(used: &HashSet<String>) -> TokenStream {
         "PyList",
         "PyNumber",
         "PyTuple",
+        "Truth",
         "Value",
     ]
     .into_iter()

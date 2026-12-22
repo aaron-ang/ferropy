@@ -13,6 +13,7 @@ use ty_python_semantic::{HasType, SemanticModel};
 use super::expr::Typed;
 use super::scope::Local;
 use super::{Crate, Unsupported, finals, functions};
+use crate::analysis::ownership::Operations;
 use crate::diagnostics;
 use crate::program::Program;
 use crate::rust_type::{self, RustType};
@@ -46,6 +47,7 @@ pub(super) struct Signature {
     pub(super) last_effect: TextSize,
     pub(super) index: usize,
     pub(super) params: Vec<RustType>,
+    pub(super) borrowed: Vec<bool>,
     pub(super) defaults: Vec<Option<Typed>>,
     pub(super) returns: RustType,
     // A library wrapper or another wide body can call this function with
@@ -86,6 +88,7 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) function: Option<String>,
     pub(super) wide_body: bool,
     pub(super) locals: HashMap<String, Local>,
+    pub(super) ownership: Operations,
     pub(super) widened: HashMap<String, RustType>,
     pub(super) retry: bool,
     pub(super) bound: HashSet<String>,
@@ -99,7 +102,7 @@ pub(super) struct Emitter<'a, 'db> {
     // rejection, so their units fall back.
     pub(super) silenced: Vec<TextRange>,
     // Names that rejected statements assign, until another assignment
-    // binds them. Reads of them take ty's type and emit a placeholder.
+    // binds them. Operations of them take ty's type and emit a placeholder.
     pub(super) poisoned: HashSet<String>,
     // Names that the module binds before it runs any code that could call
     // its functions.
@@ -127,6 +130,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             function: None,
             wide_body: false,
             locals: HashMap::new(),
+            ownership: Operations::default(),
             widened: HashMap::new(),
             retry: false,
             bound: HashSet::new(),

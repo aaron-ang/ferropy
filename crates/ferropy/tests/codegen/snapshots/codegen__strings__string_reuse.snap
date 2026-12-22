@@ -16,12 +16,12 @@ cafécafé
 ```rust
 use ferropy_runtime::{self as rt};
 fn f0(v0: String) -> rt::Result<String> {
-    return Ok(v0.clone());
+    return Ok(v0);
 }
 fn run() -> rt::Result<()> {
     let v0: String;
     v0 = String::from("café");
-    rt::println!("{}", (f0(v0.clone())? + &v0.clone()));
+    rt::println!("{}", (f0(v0.clone())? + &v0));
     Ok(())
 }
 #[global_allocator]

@@ -34,11 +34,11 @@ end 1
 ```rust
 use ferropy_runtime::{self as rt, Op, PyDict, PyInt, PyNumber, Value};
 const PYTHON: rt::Python = rt::Python::V3_14;
-fn f0(v0: String) -> rt::Result<PyDict> {
+fn f0(v0: &String) -> rt::Result<PyDict> {
     let v1: PyDict;
     let mut v2: String;
     v1 = PyDict::new();
-    for item in rt::strings::split(&v0, None)? {
+    for item in rt::strings::split(&(*v0), None)? {
         v2 = item.string()?;
         {
             let value = Value::from(
@@ -47,16 +47,16 @@ fn f0(v0: String) -> rt::Result<PyDict> {
                     .number()?
                     .binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?,
             );
-            v1.set(Value::from(v2.clone()), value)?;
+            v1.set(Value::from(v2), value)?;
         }
     }
-    return Ok(v1.clone());
+    return Ok(v1);
 }
 fn run() -> rt::Result<()> {
     let v0: PyDict;
     let mut v1: String;
     let mut v2: PyNumber;
-    v0 = f0(String::from("the quick brown fox jumps over the lazy dog the end"))?;
+    v0 = f0(&String::from("the quick brown fox jumps over the lazy dog the end"))?;
     for item in v0.view(rt::View::Items) {
         let item = item?;
         let [t0, t1] = item.unpack(PYTHON)?;

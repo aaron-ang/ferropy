@@ -684,6 +684,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "datafrog"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0afaad2b26fa326569eb264b1363e8ae3357618c43982b3f285f0774ce76b69"
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -821,6 +827,7 @@ dependencies = [
  "clap",
  "csv",
  "ctrlc",
+ "datafrog",
  "dunce",
  "etcetera",
  "hex",
@@ -831,6 +838,7 @@ dependencies = [
  "object 0.41.1",
  "pep440_rs",
  "petgraph",
+ "polonius-engine",
  "prettyplease",
  "proc-macro2",
  "quote",
@@ -1841,6 +1849,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "polonius-engine"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c4e8e505342045d397d0b6674dcb82d6faf5cf40484d30eeb88fc82ef14e903f"
+dependencies = [
+ "datafrog",
+ "log",
+ "rustc-hash 1.1.0",
+]
+
+[[package]]
 name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2123,7 +2142,7 @@ dependencies = [
  "ruff_python_trivia",
  "ruff_source_file",
  "ruff_text_size",
- "rustc-hash",
+ "rustc-hash 2.1.4",
  "salsa",
  "same-file",
  "similar 3.3.0",
@@ -2216,7 +2235,7 @@ dependencies = [
  "ruff_python_trivia",
  "ruff_source_file",
  "ruff_text_size",
- "rustc-hash",
+ "rustc-hash 2.1.4",
  "salsa",
  "thin-vec",
  "thiserror 2.0.21",
@@ -2289,7 +2308,7 @@ dependencies = [
  "ruff_python_trivia",
  "ruff_text_size",
  "ruff_unicode_names2",
- "rustc-hash",
+ "rustc-hash 2.1.4",
  "static_assertions",
  "thin-vec",
  "unicode-ident",
@@ -2317,7 +2336,7 @@ dependencies = [
  "memchr",
  "ruff_source_file",
  "ruff_text_size",
- "rustc-hash",
+ "rustc-hash 2.1.4",
  "unicode-ident",
  "unicode-normalization",
 ]
@@ -2376,6 +2395,12 @@ dependencies = [
  "phf_codegen",
  "rand",
 ]
+
+[[package]]
+name = "rustc-hash"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08d43f7aa6b08d49f382cde6a7982047c3426db949b1424bc4b7ec9ae12c6ce2"
 
 [[package]]
 name = "rustc-hash"
@@ -2520,7 +2545,7 @@ dependencies = [
  "parking_lot",
  "portable-atomic",
  "rayon",
- "rustc-hash",
+ "rustc-hash 2.1.4",
  "salsa-macro-rules",
  "salsa-macros",
  "smallvec",
@@ -3127,7 +3152,7 @@ dependencies = [
  "ruff_memory_usage",
  "ruff_python_ast",
  "ruff_python_stdlib",
- "rustc-hash",
+ "rustc-hash 2.1.4",
  "salsa",
  "strum",
  "strum_macros",
@@ -3153,7 +3178,7 @@ dependencies = [
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_text_size",
- "rustc-hash",
+ "rustc-hash 2.1.4",
  "salsa",
  "smallvec",
  "static_assertions",
@@ -3195,7 +3220,7 @@ dependencies = [
  "ruff_python_trivia",
  "ruff_source_file",
  "ruff_text_size",
- "rustc-hash",
+ "rustc-hash 2.1.4",
  "salsa",
  "smallvec",
  "static_assertions",

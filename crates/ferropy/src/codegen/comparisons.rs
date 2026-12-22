@@ -154,7 +154,7 @@ impl Emitter<'_, '_> {
             let (haystack, _) = self.read(name, false)?;
             if self
                 .stored(name)
-                .is_some_and(|(place, _)| place.to_string() == haystack.to_string())
+                .is_some_and(|(place, _)| self.ownership.same_place(&place, &haystack))
             {
                 return Ok(quote!(#haystack.contains(&#needle)?));
             }

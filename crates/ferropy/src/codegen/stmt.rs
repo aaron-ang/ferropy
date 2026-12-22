@@ -1,5 +1,5 @@
 use anyhow::{Result, anyhow, bail};
-use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
+use proc_macro2::{Literal, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
     Alias, Expr, ExprSubscript, Operator, Stmt, StmtAssign, StmtAugAssign, StmtIf,
@@ -8,7 +8,7 @@ use ruff_python_ast::{
 use ruff_text_size::{Ranged, TextRange};
 
 use super::{Emitter, Unsupported, expr};
-use crate::analysis::{self, flow};
+use crate::analysis::{self, flow, ownership::Operations};
 use crate::rust_type::RustType;
 
 #[derive(Clone, Copy)]
@@ -332,7 +332,8 @@ impl Emitter<'_, '_> {
             return Ok(());
         }
         let format = Literal::string(&vec!["{}"; printables.len()].join(" "));
-        let print = quote!(rt::println!(#format, #(#printables),*););
+        let print = Operations::formatted(quote!(rt::println!(#format, #(#printables),*)));
+        let print = quote!(#print;);
         self.push(if temporaries.is_empty() {
             print
         } else {
@@ -484,14 +485,7 @@ fn is_literal(expr: &Expr) -> bool {
 // Generated binary, comparison and unary expressions have an outer grouping
 // pair, which a statement or argument does not need.
 pub(super) fn ungroup(value: TokenStream) -> TokenStream {
-    let mut trees = value.clone().into_iter();
-    if let (Some(TokenTree::Group(group)), None) = (trees.next(), trees.next())
-        && group.delimiter() == Delimiter::Parenthesis
-        && !group.stream().is_empty()
-    {
-        return group.stream();
-    }
-    value
+    Operations::ungroup(value)
 }
 
 fn is_true_literal(test: &TokenStream) -> bool {

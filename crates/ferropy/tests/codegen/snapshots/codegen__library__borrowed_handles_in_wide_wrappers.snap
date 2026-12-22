@@ -1,0 +1,150 @@
+---
+source: crates/ferropy/tests/codegen/library.rs
+expression: snapshot.unwrap()
+---
+pub use ferropy_runtime as rt;
+/// `def update(xs: list[int], table: dict[str, int], n: int) -> int`
+///
+/// Every argument must satisfy its Python annotation. Arguments with
+/// a default in Python are required here.
+///
+/// # Errors
+///
+/// Returns the exception the function, or the module's code on the
+/// first call, raised.
+pub fn update(
+    xs: rt::PyList,
+    table: rt::PyDict,
+    n: rt::PyNumber,
+) -> rt::Result<rt::PyNumber> {
+    m0::enter()?;
+    match (n,) {
+        (rt::PyNumber::Int(n),) => m0::f0(&xs, &table, n).map(rt::PyNumber::from),
+        (n,) => m0::f0_wide(&xs, &table, n),
+    }
+}
+/// `def inspect(n: int, text: str, maybe: int | None) -> bool`
+///
+/// Every argument must satisfy its Python annotation. Arguments with
+/// a default in Python are required here.
+///
+/// # Errors
+///
+/// Returns the exception the function, or the module's code on the
+/// first call, raised.
+pub fn inspect(
+    n: rt::PyNumber,
+    text: ::std::string::String,
+    maybe: ::std::option::Option<rt::PyNumber>,
+) -> rt::Result<bool> {
+    m0::enter()?;
+    match (n, maybe) {
+        (
+            rt::PyNumber::Int(n),
+            maybe @ (None | ::std::option::Option::Some(rt::PyNumber::Int(_))),
+        ) => {
+            let maybe = maybe.map(rt::PyNumber::integer).transpose()?;
+            m0::f1(&n, &text, &maybe)
+        }
+        (n, maybe) => m0::f1_wide(&n, &text, &maybe),
+    }
+}
+/// `def forward(n: int, maybe: int | None) -> bool`
+///
+/// Every argument must satisfy its Python annotation. Arguments with
+/// a default in Python are required here.
+///
+/// # Errors
+///
+/// Returns the exception the function, or the module's code on the
+/// first call, raised.
+pub fn forward(
+    n: rt::PyNumber,
+    maybe: ::std::option::Option<rt::PyNumber>,
+) -> rt::Result<bool> {
+    m0::enter()?;
+    match (n, maybe) {
+        (
+            rt::PyNumber::Int(n),
+            maybe @ (None | ::std::option::Option::Some(rt::PyNumber::Int(_))),
+        ) => {
+            let maybe = maybe.map(rt::PyNumber::integer).transpose()?;
+            m0::f2(&n, &maybe)
+        }
+        (n, maybe) => m0::f2_wide(&n, &maybe),
+    }
+}
+/// Run the module's code, as `import libt` does the first time. Each function runs it first if it has not run.
+///
+/// # Errors
+///
+/// Returns the exception the module's code raised.
+pub fn __import__() -> rt::Result<()> {
+    m0::enter()
+}
+/// `libt`
+mod m0 {
+    use ferropy_runtime::{self as rt, PyDict, PyInt, PyList, PyNumber, Value};
+    fn reset() {}
+    pub(crate) fn f0(v0: &PyList, v1: &PyDict, v2: PyInt) -> rt::Result<PyInt> {
+        (*v0).append(Value::from(v2.clone()));
+        {
+            let value = Value::from((*v0).length());
+            (*v1).set(Value::from(String::from("count")), value)?;
+        }
+        return Ok(v2);
+    }
+    pub(crate) fn f0_wide(
+        v0: &PyList,
+        v1: &PyDict,
+        v2: PyNumber,
+    ) -> rt::Result<PyNumber> {
+        (*v0).append(Value::from(v2.clone()));
+        {
+            let value = Value::from((*v0).length());
+            (*v1).set(Value::from(String::from("count")), value)?;
+        }
+        return Ok(v2);
+    }
+    pub(crate) fn f1(v0: &PyInt, v1: &String, v2: &Option<PyInt>) -> rt::Result<bool> {
+        rt::println!("{} {}", (*v1), (*v0).to_str()?);
+        return Ok((v2.is_none() || ((*v0) > PyInt::from(0i64))));
+    }
+    pub(crate) fn f1_wide(
+        v0: &PyNumber,
+        v1: &String,
+        v2: &Option<PyNumber>,
+    ) -> rt::Result<bool> {
+        rt::println!("{} {}", (*v1), (*v0).to_str()?);
+        return Ok((v2.is_none() || ((*v0) > PyNumber::from(PyInt::from(0i64)))));
+    }
+    pub(crate) fn f2(v0: &PyInt, v1: &Option<PyInt>) -> rt::Result<bool> {
+        return Ok(f1(&(*v0), &String::from("forward"), &(*v1))?);
+    }
+    pub(crate) fn f2_wide(v0: &PyNumber, v1: &Option<PyNumber>) -> rt::Result<bool> {
+        return Ok(f1_wide(&(*v0), &String::from("forward"), &(*v1))?);
+    }
+    thread_local! {
+        pub(crate) static MODULE: rt::Module = const { rt::Module::new() };
+    }
+    pub(crate) fn run() -> rt::Result<()> {
+        if !rt::Module::start(&MODULE) {
+            return Ok(());
+        }
+        let result = body();
+        if result.is_err() {
+            rt::Module::fail(&MODULE);
+            reset();
+        }
+        result
+    }
+    fn body() -> rt::Result<()> {
+        rt::Module::finish(&MODULE);
+        Ok(())
+    }
+    pub(crate) fn enter() -> rt::Result<()> {
+        static OWNER: rt::Owner = rt::Owner::new();
+        OWNER.enter()?;
+        run()
+    }
+}

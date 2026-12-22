@@ -77,7 +77,7 @@ fn run() -> rt::Result<()> {
         65,
     );
     v1 = v0.clone().binary(Op::Sub, v0.clone(), PYTHON)?;
-    v2 = v0.clone().binary(Op::Sub, v0.clone(), PYTHON)?;
+    v2 = v0.clone().binary(Op::Sub, v0, PYTHON)?;
     {
         let p0 = PyList::new(vec![Value::from(v1.clone())])
             .equals(&PyList::new(vec![Value::from(v1.clone())]))?;
@@ -164,7 +164,7 @@ fn run() -> rt::Result<()> {
             )?
             .equals(
                 &PyDict::from_pairs(
-                    vec![(Value::from(PyInt::from(1i64)), Value::from(v2.clone()))],
+                    vec![(Value::from(PyInt::from(1i64)), Value::from(v2))],
                 )?,
             )?;
         rt::println!(
@@ -259,11 +259,7 @@ fn run() -> rt::Result<()> {
         let p0 = PyList::new(vec![Value::from(v5)])
             .equals(&PyList::new(vec![Value::from(v5)]))?;
         let p1 = PyList::new(vec![Value::from(v5)])
-            .equals(
-                &PyList::new(
-                    vec![Value::from(v1.clone().pair(&PyNumber::from(1.0f64))?)],
-                ),
-            )?;
+            .equals(&PyList::new(vec![Value::from(v1.pair(&PyNumber::from(1.0f64))?)]))?;
         rt::println!("{} {}", PyNumber::from(p0), PyNumber::from(p1));
     }
     v6 = rt::constant(1e308f64 * 10.0f64, 606);

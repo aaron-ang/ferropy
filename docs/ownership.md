@@ -32,7 +32,9 @@ Evaluate a call's receiver and arguments in Python order before borrowing the
 receiver's contents for mutation. Plain assignment evaluates its value before its
 target's container and key. Evaluation can call code that mutates the receiver,
 returns an alias, or raises an exception. No `Ref` or `RefMut` may survive across
-such an evaluation. Runtime accessors return owned values or cloned handles,
+such an evaluation unless every intervening operation, alias, call and cleanup
+has a compatible effect. This is the conservative default; a longer borrow needs
+an explicit proof. Runtime accessors return owned values or cloned handles,
 and mutation methods acquire their borrow after their arguments are evaluated.
 
 Iteration must preserve a live container's behavior when the body mutates it.
@@ -52,8 +54,8 @@ path proves the old binding is dead and Python object lifetimes stay unchanged.
 Rebinding a name does not by itself prove that its old object is dead. Aliases
 and nested containers can keep it alive.
 
-A read borrow ends before the next possible mutation or call that can expose the
-object. An exclusive borrow additionally requires proof that no other reference
+By default, end a read borrow before the next possible mutation or call that can
+expose the object. An exclusive borrow additionally requires proof that no other reference
 can access the object for the entire borrow. Independent Python parameters do
 not provide this proof. In particular, `extend_from(xs, xs)` must remain valid.
 
@@ -62,3 +64,33 @@ the shared representation is correct. If no supported representation preserves
 semantics, reject the construct through the strict gate. Rust borrow-checker
 failures and runtime borrow panics are compiler errors, not acceptable Python
 behavior. Measure storage and clone optimizations separately before adoption.
+
+## Verified native ownership operations
+
+Native emission records ownership operations alongside generated Rust. Each
+owned read names its actual Rust local and Python source range. Typed expression
+results carry an owned-value contract; native iterators additionally promise
+owned items. These contracts come from emission, not from parsing Rust syntax.
+Function and module bodies share this pipeline. Runtime globals and constants
+keep their existing storage access rules.
+
+A private adapter uses `syn` to read the emitted tree's lexical scopes and
+control flow. Polonius checks initialization, liveness and proposed moves across
+branches, short-circuit paths and loops. Unknown syntax or missing ownership
+contracts retain clones. Repeated occurrences of one operation must all permit
+the same rewrite. Receiver and argument uses stay live until their enclosing
+operation finishes.
+
+The emitter can move native non-`Copy` values at proven last uses, including
+optional and tagged values. Native non-`Copy` parameters use shared references
+when the body neither consumes nor rebinds them. Caller and callee conventions
+converge through the existing signature checks, including recursive calls.
+Public Rust library wrappers retain their owned interfaces. Truth tests use the
+runtime's shared `Truth` protocol, so conditions do not consume or box their
+operands. Tagged values and native values use the same truth rules.
+
+These are handle and value rewrites. They do not establish unique container
+contents, emit long-lived `Ref` or `RefMut` values, or change mixed-runtime
+lifetimes. Datafrog supplies alias propagation for loan checks; longer borrow
+intervals remain verifier tests. The standalone Polonius engine is experimental
+and does not replace rustc or differential comparison with CPython.

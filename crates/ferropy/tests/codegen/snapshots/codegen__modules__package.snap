@@ -107,7 +107,7 @@ mod m2 {
         rt::Global::clear(&G0);
     }
     pub(crate) fn f0(v0: PyInt) -> rt::Result<PyInt> {
-        return Ok(crate::m3::f0(v0.clone(), v0.clone())?);
+        return Ok(crate::m3::f0(v0.clone(), v0)?);
     }
     thread_local! {
         pub(crate) static MODULE: rt::Module = const { rt::Module::new() };
@@ -137,7 +137,7 @@ mod m3 {
     use ferropy_runtime::{self as rt, PyInt};
     fn reset() {}
     pub(crate) fn f0(v0: PyInt, v1: PyInt) -> rt::Result<PyInt> {
-        return Ok((v0.clone() + v1.clone()));
+        return Ok((v0 + v1));
     }
     thread_local! {
         pub(crate) static MODULE: rt::Module = const { rt::Module::new() };

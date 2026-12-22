@@ -26,7 +26,7 @@ fn run() -> rt::Result<()> {
     v0 = PyNumber::from(PyInt::from(2i64));
     rt::println!(
         "{}",
-        v0.clone().binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?.to_str()?,
+        v0.binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?.to_str()?,
     );
     rt::println!("{}", String::from("PyInt Op Complex64"));
     Ok(())

@@ -75,7 +75,7 @@ thread_local! {
 }
 fn f0(v0: PyInt) -> rt::Result<PyInt> {
     return Ok(
-        ((rt::Global::name(&G0, "TOTAL")? + v0.clone())
+        ((rt::Global::name(&G0, "TOTAL")? + v0)
             + rt::Global::attribute(&crate::m3::G0, "right", "OFFSET")?),
     );
 }
@@ -146,7 +146,7 @@ mod m2 {
         rt::Global::clear(&G1);
     }
     pub(crate) fn f0(v0: PyInt) -> rt::Result<PyInt> {
-        return Ok((v0.clone() * rt::Global::name(&G0, "SCALE")?));
+        return Ok((v0 * rt::Global::name(&G0, "SCALE")?));
     }
     thread_local! {
         pub(crate) static MODULE: rt::Module = const { rt::Module::new() };

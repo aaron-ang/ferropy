@@ -42,7 +42,7 @@ True False
 ```
 
 ```rust
-use ferropy_runtime::{self as rt, Op, PyInt, PyList, PyNumber, Value};
+use ferropy_runtime::{self as rt, Op, PyInt, PyList, PyNumber, Truth, Value};
 const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0(v0: Value) -> rt::Result<String> {
     if v0.is_instance(&[rt::Class::Int]) {
@@ -50,14 +50,13 @@ fn f0(v0: Value) -> rt::Result<String> {
             (String::from("int ")
                 + &Value::from(
                         v0
-                            .clone()
                             .number()?
                             .binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?,
                     )
                     .repr(PYTHON)?),
         );
     }
-    return Ok((String::from("str ") + &v0.clone().string()?));
+    return Ok((String::from("str ") + &v0.string()?));
 }
 fn f1(v0: bool) -> rt::Result<Value> {
     if v0 {
@@ -74,7 +73,7 @@ fn run() -> rt::Result<()> {
         let p2 = v0.is_instance(&[rt::Class::Bool]);
         rt::println!(
             "{} {} {}",
-            v0.clone().number()?.to_str()?,
+            v0.number()?.to_str()?,
             PyNumber::from(p1),
             PyNumber::from(p2),
         );
@@ -83,12 +82,7 @@ fn run() -> rt::Result<()> {
     {
         let p1 = v0.is_instance(&[rt::Class::Str]);
         let p2 = v0.is_instance(&[rt::Class::Int, rt::Class::Float]);
-        rt::println!(
-            "{} {} {}",
-            v0.clone().string()?,
-            PyNumber::from(p1),
-            PyNumber::from(p2),
-        );
+        rt::println!("{} {} {}", v0.string()?, PyNumber::from(p1), PyNumber::from(p2));
     }
     {
         let p0 = f0(Value::from(PyInt::from(3i64)))?;
@@ -116,7 +110,7 @@ fn run() -> rt::Result<()> {
     {
         let p0 = v1.is_none();
         let p1 = v1.clone().number()? == PyNumber::from(PyInt::from(0i64));
-        let p2 = !v1.clone().number()?.truth();
+        let p2 = !Truth::truth(&v1.clone().number()?);
         let p3 = v1.repr(PYTHON)?;
         rt::println!(
             "{} {} {} {}",
@@ -130,7 +124,7 @@ fn run() -> rt::Result<()> {
     {
         let p0 = v1.clone().string()? == String::from("0");
         let p1 = v1.repr(PYTHON)?;
-        let p2 = PyList::new(vec![Value::from(v1.clone().string()?)])
+        let p2 = PyList::new(vec![Value::from(v1.string()?)])
             .equals(&PyList::new(vec![Value::from(String::from("0"))]))?;
         rt::println!("{} {} {}", PyNumber::from(p0), p1, PyNumber::from(p2));
     }

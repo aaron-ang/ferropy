@@ -7,8 +7,9 @@ use ruff_python_ast::{
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::{Emitter, Unsupported, imports, scope::Access, stmt};
+use crate::analysis::{self, ownership::Operations};
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, F64, List, Tuple};
-use crate::{analysis, syntax};
+use crate::syntax;
 
 pub(super) type Typed = (TokenStream, RustType);
 
@@ -280,21 +281,11 @@ impl Emitter<'_, '_> {
         if let Expr::BoolOp(boolean) = expr {
             return self.boolean(boolean, BooleanContext::Condition);
         }
-        if self.ty(expr)? == RustType::Value {
-            let value = self.borrowed(expr)?.0;
-            return Ok(quote!(#value.truth()));
-        }
-        let (code, ty) = self.expr(expr)?;
-        Ok(match ty {
-            Bool => code,
-            _ if ty.is_numeric() => {
-                let number = number((code, ty));
-                quote!(#number.truth())
-            }
-            _ => {
-                let value = boxed((code, ty));
-                quote!(#value.truth())
-            }
+        let (code, ty) = self.borrowed(expr)?;
+        Ok(if ty == Bool {
+            code
+        } else {
+            quote!(Truth::truth(&#code))
         })
     }
 
@@ -349,6 +340,24 @@ impl Emitter<'_, '_> {
     }
 
     pub(super) fn expr(&mut self, expr: &Expr) -> Result<Typed> {
+        let (value, ty) = self.emit_expr(expr)?;
+        let value = if matches!(
+            expr,
+            Expr::NumberLiteral(_)
+                | Expr::BooleanLiteral(_)
+                | Expr::StringLiteral(_)
+                | Expr::NoneLiteral(_)
+        ) {
+            value
+        } else if matches!(expr, Expr::List(_) | Expr::Dict(_) | Expr::Tuple(_)) {
+            Operations::allocate(value)
+        } else {
+            Operations::owned(value)
+        };
+        Ok((value, ty))
+    }
+
+    fn emit_expr(&mut self, expr: &Expr) -> Result<Typed> {
         if !self.folding && matches!(expr, Expr::UnaryOp(_) | Expr::BinOp(_)) && folds(expr) {
             return self.constant(expr);
         }

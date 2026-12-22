@@ -99,16 +99,16 @@ fn f1(v0: PyInt) -> rt::Result<PyInt> {
     let mut v1: PyInt;
     let mut v2: PyInt;
     v1 = PyInt::from(0i64);
-    for item in rt::range(PyInt::from(0), v0.clone(), 1) {
+    for item in rt::range(PyInt::from(0), v0, 1) {
         v2 = item;
-        v1 = v1.clone() + PyInt::from(K0);
+        v1 = v1 + PyInt::from(K0);
     }
-    return Ok(v1.clone());
+    return Ok(v1);
 }
 fn f2() -> rt::Result<PyNumber> {
     let v0: PyInt;
     v0 = PyInt::from(2i64);
-    return Ok(PyNumber::from(K2).binary(Op::Mul, PyNumber::from(v0.clone()), PYTHON)?);
+    return Ok(PyNumber::from(K2).binary(Op::Mul, PyNumber::from(v0), PYTHON)?);
 }
 fn run() -> rt::Result<()> {
     let v0: String;
@@ -144,7 +144,7 @@ fn run() -> rt::Result<()> {
     {
         let p0 = f2()?;
         let p1 = PyInt::from(K6).true_div(PyInt::from(2i64))?;
-        let p2 = String::from(K5) + &v0.clone();
+        let p2 = String::from(K5) + &v0;
         let p3 = PyInt::from(crate::m1::K0);
         let p4 = crate::m1::f0()?;
         rt::println!(

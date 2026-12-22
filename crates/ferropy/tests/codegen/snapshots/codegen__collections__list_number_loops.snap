@@ -40,7 +40,7 @@ fn run() -> rt::Result<()> {
     v0 = PyList::new(
         vec![Value::from(PyInt::from(1i64)), Value::from(2.5f64), Value::from(true)],
     );
-    for item in v0.clone().iter_with(Value::to_number) {
+    for item in v0.iter_with(Value::to_number) {
         let item = item?;
         v1 = item;
         rt::println!("{}", v1.to_str()?);
@@ -62,7 +62,7 @@ fn run() -> rt::Result<()> {
         }
     }
     v4 = PyList::new(vec![]);
-    for item in v4.clone().iter_with(Value::to_number) {
+    for item in v4.iter_with(Value::to_number) {
         let item = item?;
         v5 = item;
         rt::println!("{}", v5.to_str()?);
@@ -79,10 +79,7 @@ fn run() -> rt::Result<()> {
         v6 = item;
         rt::println!(
             "{}",
-            v6
-                .clone()
-                .binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?
-                .to_str()?,
+            v6.binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?.to_str()?,
         );
     }
     Ok(())

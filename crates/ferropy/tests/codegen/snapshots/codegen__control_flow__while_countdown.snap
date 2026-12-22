@@ -19,7 +19,7 @@ fn run() -> rt::Result<()> {
     let mut v0: PyInt;
     v0 = PyInt::from(3i64);
     while v0 > PyInt::from(0i64) {
-        v0 = v0.clone() - PyInt::from(1i64);
+        v0 = v0 - PyInt::from(1i64);
     }
     rt::println!("{}", v0.to_str()?);
     Ok(())

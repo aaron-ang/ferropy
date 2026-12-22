@@ -26,6 +26,16 @@ pub enum IntRepr<T> {
     Other(T),
 }
 
+impl Zero for PyInt {
+    fn zero() -> Self {
+        Self::from(0)
+    }
+
+    fn is_zero(&self) -> bool {
+        matches!(self.0, IntRepr::Small(0))
+    }
+}
+
 impl From<i64> for PyInt {
     #[inline]
     fn from(value: i64) -> Self {

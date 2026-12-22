@@ -56,7 +56,7 @@ zero
 ```
 
 ```rust
-use ferropy_runtime::{self as rt, PyInt, PyList, PyNumber, Value};
+use ferropy_runtime::{self as rt, PyInt, PyList, PyNumber, Truth, Value};
 const PYTHON: rt::Python = rt::Python::V3_14;
 thread_local! {
     /// events
@@ -64,7 +64,7 @@ thread_local! {
 }
 fn f0(v0: PyInt) -> rt::Result<PyInt> {
     rt::Global::name(&G0, "events")?.append(Value::from(v0.clone()));
-    return Ok(v0.clone());
+    return Ok(v0);
 }
 fn run() -> rt::Result<()> {
     let mut v0: PyNumber;
@@ -79,31 +79,29 @@ fn run() -> rt::Result<()> {
     {
         let item = item?;
         v0 = item;
-        if v0.clone().truth() && PyNumber::from(f0(PyInt::from(3i64))?).truth() {
+        if Truth::truth(&v0) && Truth::truth(&f0(PyInt::from(3i64))?) {
             rt::println!("{}", String::from("and"));
         }
-        if v0.clone().truth() || PyNumber::from(f0(PyInt::from(4i64))?).truth() {
+        if Truth::truth(&v0) || Truth::truth(&f0(PyInt::from(4i64))?) {
             rt::println!("{}", String::from("or"));
         }
-        if v0.clone().truth() && Value::from(String::from("yes")).truth() {
+        if Truth::truth(&v0) && Truth::truth(&String::from("yes")) {
             rt::println!("{}", String::from("text"));
         }
-        if v0.clone().truth() || Value::from(PyList::new(vec![])).truth() {
+        if Truth::truth(&v0) || Truth::truth(&PyList::new(vec![])) {
             rt::println!("{}", String::from("list"));
         }
         rt::println!(
             "{}",
-            PyNumber::from(
-                !(v0.clone().truth() && PyNumber::from(f0(PyInt::from(5i64))?).truth()),
-            ),
+            PyNumber::from(!(Truth::truth(&v0) && Truth::truth(&f0(PyInt::from(5i64))?))),
         );
-        v1 = if (v0.clone().truth() || PyNumber::from(f0(PyInt::from(7i64))?).truth()) {
+        v1 = if (Truth::truth(&v0) || Truth::truth(&f0(PyInt::from(7i64))?)) {
             PyInt::from(10i64)
         } else {
             PyInt::from(20i64)
         };
         rt::println!("{}", v1.to_str()?);
-        while v0.clone().truth() && PyNumber::from(f0(PyInt::from(6i64))?).truth() {
+        while Truth::truth(&v0) && Truth::truth(&f0(PyInt::from(6i64))?) {
             v0 = PyNumber::from(PyInt::from(0i64));
         }
         rt::println!("{}", PyNumber::from(true && (false || true)));
@@ -116,8 +114,8 @@ fn run() -> rt::Result<()> {
             let value = Value::from(PyInt::from(5i64));
             v3.set(&PyInt::from(0i64), value)?;
         }
-        if v2.get(&PyInt::from(0i64))?.number()?.truth()
-            && PyNumber::from(f0(PyInt::from(8i64))?).truth()
+        if Truth::truth(&v2.get(&PyInt::from(0i64))?.number()?)
+            && Truth::truth(&f0(PyInt::from(8i64))?)
         {
             rt::println!("{}", String::from("aliased"));
         }
@@ -125,8 +123,8 @@ fn run() -> rt::Result<()> {
             let value = Value::from(PyInt::from(0i64));
             v3.set(&PyInt::from(0i64), value)?;
         }
-        if v2.get(&PyInt::from(0i64))?.number()?.truth()
-            || PyNumber::from(f0(PyInt::from(9i64))?).truth()
+        if Truth::truth(&v2.get(&PyInt::from(0i64))?.number()?)
+            || Truth::truth(&f0(PyInt::from(9i64))?)
         {
             rt::println!("{}", String::from("zero"));
         }

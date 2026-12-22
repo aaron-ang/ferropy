@@ -25,11 +25,11 @@ truthy
 ```
 
 ```rust
-use ferropy_runtime::{self as rt, PyInt, PyList, PyNumber, Value};
-fn f0(v0: PyList) -> rt::Result<()> {
+use ferropy_runtime::{self as rt, PyInt, PyList, PyNumber, Truth, Value};
+fn f0(v0: &PyList) -> rt::Result<()> {
     {
         let value = Value::from(PyInt::from(5i64));
-        v0.set(&PyInt::from(0i64), value)?;
+        (*v0).set(&PyInt::from(0i64), value)?;
     }
     Ok(())
 }
@@ -43,7 +43,7 @@ fn run() -> rt::Result<()> {
         let value = Value::from(true);
         v0.set(&PyInt::from(0i64), value)?;
     }
-    f0(v0.clone())?;
+    f0(&v0)?;
     rt::println!("{}", v0.get(&PyInt::from(0i64))?.number()?.to_str()?);
     v1 = v0.clone();
     {
@@ -56,10 +56,10 @@ fn run() -> rt::Result<()> {
     }
     {
         let p0 = v0.get(&PyInt::from(1i64))?.number()?;
-        let p1 = !v0.get(&PyInt::from(1i64))?.number()?.truth();
+        let p1 = !Truth::truth(&v0.get(&PyInt::from(1i64))?.number()?);
         rt::println!("{} {}", p0.to_str()?, PyNumber::from(p1));
     }
-    if v0.get(&PyInt::from(0i64))?.number()?.truth() {
+    if Truth::truth(&v0.get(&PyInt::from(0i64))?.number()?) {
         rt::println!("{}", String::from("truthy"));
     }
     Ok(())

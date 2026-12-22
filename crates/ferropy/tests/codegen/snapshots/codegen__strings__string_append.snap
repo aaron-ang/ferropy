@@ -41,19 +41,19 @@ fn f0(v0: PyInt) -> rt::Result<String> {
     let mut v1: String;
     let mut v2: PyInt;
     v1 = String::from("");
-    for item in rt::range(PyInt::from(0), v0.clone(), 1) {
+    for item in rt::range(PyInt::from(0), v0, 1) {
         v2 = item;
         v1.push_str("é,");
         v1.push_str("x");
     }
-    return Ok(v1.clone());
+    return Ok(v1);
 }
 fn f1(mut v0: String) -> rt::Result<String> {
     let v1: String;
     v1 = v0.clone();
     v0.push_str(&v0.clone());
     v0.push_str(&rt::strings::index(&v0, &PyInt::from(0i64))?);
-    return Ok(((v1.clone() + &String::from("|")) + &v0.clone()));
+    return Ok(((v1 + &String::from("|")) + &v0));
 }
 fn f2() -> rt::Result<String> {
     return Ok(rt::Global::name(&G0, "GREETING")?);

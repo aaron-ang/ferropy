@@ -124,7 +124,7 @@ mod m2 {
         rt::Global::clear(&G0);
     }
     pub(crate) fn f0(v0: PyInt) -> rt::Result<PyInt> {
-        return Ok((v0.clone() * PyInt::from(2i64)));
+        return Ok((v0 * PyInt::from(2i64)));
     }
     thread_local! {
         pub(crate) static MODULE: rt::Module = const { rt::Module::new() };
