@@ -1,0 +1,141 @@
+---
+source: crates/ferropy/tests/codegen/ownership.rs
+expression: translation
+---
+```python
+def extend_from(dst: list[int], src: list[int]) -> None:
+    dst.append(src[0])
+
+
+def returned(xs: list[int]) -> list[int]:
+    return xs
+
+
+def take(xs: list[int]) -> int:
+    print("take", xs)
+    return xs.pop()
+
+
+def replace(dst: dict[str, int], src: dict[str, int]) -> None:
+    dst["copy"] = src["value"]
+
+
+def returned_dict(d: dict[str, int]) -> dict[str, int]:
+    return d
+
+
+def consume(d: dict[str, int]) -> int:
+    print("consume", d)
+    return d["value"]
+
+
+xs = [3]
+extend_from(xs, xs)
+ys = returned(xs)
+grid = [xs]
+xs = [7]
+ys.append(take(grid[0]))
+print(xs, ys, grid)
+grid[0].append(4)
+print(xs, ys, grid)
+
+d = {"value": 5}
+replace(d, d)
+alias = returned_dict(d)
+nested = {"inner": d}
+d = {"value": 9}
+alias["next"] = consume(nested["inner"])
+print(d, alias, nested)
+nested["inner"]["value"] = 12
+print(d, alias, nested)
+```
+
+```output
+take [3, 3]
+[7] [3, 3] [[3, 3]]
+[7] [3, 3, 4] [[3, 3, 4]]
+consume {'value': 5, 'copy': 5}
+{'value': 9} {'value': 5, 'copy': 5, 'next': 5} {'inner': {'value': 5, 'copy': 5, 'next': 5}}
+{'value': 9} {'value': 12, 'copy': 5, 'next': 5} {'inner': {'value': 12, 'copy': 5, 'next': 5}}
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyDict, PyInt, PyList, PyNumber, Value};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn f0(v0: PyList, v1: PyList) -> rt::Result<()> {
+    v0.append(Value::from(v1.get(&PyInt::from(0i64))?.number()?));
+    Ok(())
+}
+fn f1(v0: PyList) -> rt::Result<PyList> {
+    return Ok(v0.clone());
+}
+fn f2(v0: PyList) -> rt::Result<PyNumber> {
+    rt::println!("{} {}", String::from("take"), v0.to_str(PYTHON)?);
+    return Ok(v0.pop(None)?.number()?);
+}
+fn f3(v0: PyDict, v1: PyDict) -> rt::Result<()> {
+    {
+        let value = Value::from(v1.get(Value::from(String::from("value")))?.number()?);
+        v0.set(Value::from(String::from("copy")), value)?;
+    }
+    Ok(())
+}
+fn f4(v0: PyDict) -> rt::Result<PyDict> {
+    return Ok(v0.clone());
+}
+fn f5(v0: PyDict) -> rt::Result<PyNumber> {
+    rt::println!("{} {}", String::from("consume"), v0.to_str(PYTHON)?);
+    return Ok(v0.get(Value::from(String::from("value")))?.number()?);
+}
+fn run() -> rt::Result<()> {
+    let mut v0: PyList;
+    let v1: PyList;
+    let v2: PyList;
+    let mut v3: PyDict;
+    let v4: PyDict;
+    let v5: PyDict;
+    v0 = PyList::new(vec![Value::from(PyInt::from(3i64))]);
+    f0(v0.clone(), v0.clone())?;
+    v1 = f1(v0.clone())?;
+    v2 = PyList::new(vec![Value::from(v0.clone())]);
+    v0 = PyList::new(vec![Value::from(PyInt::from(7i64))]);
+    v1.append(Value::from(f2(v2.get(&PyInt::from(0i64))?.list()?)?));
+    rt::println!("{} {} {}", v0.to_str(PYTHON)?, v1.to_str(PYTHON)?, v2.to_str(PYTHON)?);
+    v2.get(&PyInt::from(0i64))?.list()?.append(Value::from(PyInt::from(4i64)));
+    rt::println!("{} {} {}", v0.to_str(PYTHON)?, v1.to_str(PYTHON)?, v2.to_str(PYTHON)?);
+    v3 = PyDict::from_pairs(
+        vec![(Value::from(String::from("value")), Value::from(PyInt::from(5i64)))],
+    )?;
+    f3(v3.clone(), v3.clone())?;
+    v4 = f4(v3.clone())?;
+    v5 = PyDict::from_pairs(
+        vec![(Value::from(String::from("inner")), Value::from(v3.clone()))],
+    )?;
+    v3 = PyDict::from_pairs(
+        vec![(Value::from(String::from("value")), Value::from(PyInt::from(9i64)))],
+    )?;
+    {
+        let value = Value::from(
+            f5(v5.get(Value::from(String::from("inner")))?.dict()?)?,
+        );
+        v4.set(Value::from(String::from("next")), value)?;
+    }
+    rt::println!("{} {} {}", v3.to_str(PYTHON)?, v4.to_str(PYTHON)?, v5.to_str(PYTHON)?);
+    {
+        let value = Value::from(PyInt::from(12i64));
+        v5.get(Value::from(String::from("inner")))?
+            .dict()?
+            .set(Value::from(String::from("value")), value)?;
+    }
+    rt::println!("{} {} {}", v3.to_str(PYTHON)?, v4.to_str(PYTHON)?, v5.to_str(PYTHON)?);
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

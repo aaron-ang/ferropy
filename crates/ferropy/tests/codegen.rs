@@ -26,6 +26,8 @@ mod modules;
 mod native;
 #[path = "codegen/numbers.rs"]
 mod numbers;
+#[path = "codegen/ownership.rs"]
+mod ownership;
 #[path = "codegen/python.rs"]
 mod python_extension;
 #[path = "codegen/repr.rs"]
