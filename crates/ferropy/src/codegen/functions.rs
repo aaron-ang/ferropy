@@ -478,7 +478,9 @@ impl Emitter<'_, '_> {
             self.bind_parameter(name, ty);
         }
         self.returns = Some(returns);
+        let cells = self.share_parameters(&names);
         let mut body = self.block(&def.body)?;
+        body = quote!(#(#cells)* #body);
         if !flow::always_returns(&def.body) {
             // Falling off the end returns `None`, when the annotation allows it.
             body.extend(
@@ -537,6 +539,19 @@ impl Emitter<'_, '_> {
                 #body
             }
         })
+    }
+
+    // Move each parameter that a stored generator shares into its cell.
+    fn share_parameters(&self, names: &[String]) -> Vec<TokenStream> {
+        names
+            .iter()
+            .map(|name| &self.locals[name.as_str()])
+            .filter(|local| local.cell)
+            .map(|local| {
+                let id = local.id();
+                quote!(let #id = rt::Cell::new(#id);)
+            })
+            .collect()
     }
 
     // A return can widen the signature after callers have already used it.

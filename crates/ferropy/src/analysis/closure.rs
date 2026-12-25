@@ -3,11 +3,17 @@
 
 use ruff_db::parsed::ParsedModuleRef;
 use ruff_python_ast::{
-    Expr, ExprContext, ExprGenerator, ExprName, Parameters, Stmt, StmtFunctionDef,
+    Expr, ExprContext, ExprGenerator, ExprName, ParameterWithDefault, Parameters, Stmt,
+    StmtFunctionDef,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
-use ty_python_core::{definition::DefinitionKind, place::ScopedPlaceId, semantic_index};
+use ty_python_core::{
+    definition::DefinitionKind,
+    place::ScopedPlaceId,
+    scope::{NodeWithScopeRef, ScopeKind},
+    semantic_index,
+};
 use ty_python_semantic::SemanticModel;
 
 /// A name that a nested function reads from a function around it.
@@ -33,23 +39,33 @@ pub(crate) fn free_names<'a>(
     reads(model, parsed, def.range(), loads.0, false)
 }
 
-/// The names a generator expression reads after it evaluates its first
-/// iterable, from the functions around it, or also from the module when
-/// `module` is set, in the order it first reads them.
-pub(crate) fn generator_free_names<'a>(
+// The names a generator expression reads after it evaluates its first
+// iterable, from the functions around it, or also from the module when
+// `module` is set, in the order it first reads them.
+fn generator_free_names<'a>(
     model: &SemanticModel,
     parsed: &ParsedModuleRef,
     generator: &'a ExprGenerator,
     module: bool,
 ) -> Vec<Free<'a>> {
-    let mut loads = Loads(Vec::new());
-    lazy_loads(generator, &mut loads);
-    reads(model, parsed, generator.range(), loads.0, module)
+    reads(
+        model,
+        parsed,
+        generator.range(),
+        lazy_loads(generator),
+        module,
+    )
 }
 
-// Collect the reads that run after `generator` evaluates its first iterable,
-// including the lazy parts of generators inside that iterable.
-fn lazy_loads<'a>(generator: &'a ExprGenerator, loads: &mut Loads<'a>) {
+// The names a generator expression reads after it evaluates its first
+// iterable, including the lazy parts of generators inside that iterable.
+fn lazy_loads(generator: &ExprGenerator) -> Vec<&ExprName> {
+    let mut loads = Loads(Vec::new());
+    collect_lazy(generator, &mut loads);
+    loads.0
+}
+
+fn collect_lazy<'a>(generator: &'a ExprGenerator, loads: &mut Loads<'a>) {
     for (index, clause) in generator.generators.iter().enumerate() {
         if index == 0 {
             Nested(loads).visit_expr(&clause.iter);
@@ -68,11 +84,167 @@ struct Nested<'l, 'a>(&'l mut Loads<'a>);
 impl<'a> Visitor<'a> for Nested<'_, 'a> {
     fn visit_expr(&mut self, expr: &'a Expr) {
         if let Expr::Generator(generator) = expr {
-            lazy_loads(generator, self.0);
+            collect_lazy(generator, self.0);
         } else {
             visitor::walk_expr(self, expr);
         }
     }
+}
+
+/// A variable that a stored generator expression reads from the function
+/// or module around it, which the scope can bind or delete after it creates
+/// the generator. The generator reads it at its value when it runs, so the
+/// scope shares it with the generator.
+pub(crate) struct Shared<'a, 'ast> {
+    /// The generator's reads of the variable, in source order.
+    pub(crate) reads: Vec<&'a ExprName>,
+    /// Every binding of the variable in the scope.
+    pub(crate) bindings: Vec<Binding<'ast>>,
+}
+
+/// How a scope binds a variable that it shares with a generator.
+pub(crate) enum Binding<'ast> {
+    /// An assignment target, a `for` target or an augmented assignment.
+    Name(&'ast ExprName),
+    Parameter(&'ast ParameterWithDefault),
+    /// Another binding, such as an import.
+    Other,
+}
+
+/// The variables a stored generator expression shares with its scope.
+pub(crate) fn shared<'a, 'ast>(
+    model: &SemanticModel,
+    parsed: &'ast ParsedModuleRef,
+    generator: &'a ExprGenerator,
+) -> Vec<Shared<'a, 'ast>> {
+    let db: &dyn ty_python_core::Db = model.db();
+    let index = semantic_index(db, model.program_file());
+    let Some(scope) = index.try_node_scope(NodeWithScopeRef::GeneratorExpression(generator)) else {
+        return Vec::new();
+    };
+    let Some((_, outer)) = index
+        .ancestor_scopes(scope)
+        .skip(1)
+        .find(|(_, outer)| outer.kind() != ScopeKind::Comprehension)
+    else {
+        return Vec::new();
+    };
+    let (binder, parameters, body) = match outer.kind() {
+        ScopeKind::Module => (None, None, &parsed.suite()[..]),
+        ScopeKind::Function => {
+            let Some(def) = outer.node().as_function() else {
+                return Vec::new();
+            };
+            let def = def.node(parsed);
+            (Some(def.range()), Some(&*def.parameters), &def.body[..])
+        }
+        _ => return Vec::new(),
+    };
+    let loads = lazy_loads(generator);
+    let mut targets = Targets(Vec::new());
+    targets.visit_body(body);
+    generator_free_names(model, parsed, generator, binder.is_none())
+        .into_iter()
+        .filter(|free| {
+            free.binder == binder
+                && (deletes(body, &free.name.id)
+                    || !matches!(free.bindings.as_slice(),
+                        [binding] if runs_before(parameters, body, generator.start(), *binding)))
+        })
+        .map(|free| {
+            let mut reads: Vec<&ExprName> = loads
+                .iter()
+                .copied()
+                .filter(|load| load.id == free.name.id)
+                .collect();
+            reads.sort_by_key(Ranged::start);
+            let bindings = free
+                .bindings
+                .iter()
+                .map(|&range| {
+                    let parameter = parameters.and_then(|parameters| {
+                        parameters
+                            .iter_non_variadic_params()
+                            .find(|parameter| parameter.name().range() == range)
+                    });
+                    if let Some(parameter) = parameter {
+                        return Binding::Parameter(parameter);
+                    }
+                    targets
+                        .0
+                        .iter()
+                        .find(|target| target.range() == range)
+                        .map_or(Binding::Other, |target| Binding::Name(target))
+                })
+                .collect();
+            Shared { reads, bindings }
+        })
+        .collect()
+}
+
+/// Report whether `binding`, the only binding of a name, binds it on every
+/// path before `start`: as a parameter, or in a statement directly in
+/// `body` that ends before `start`.
+fn runs_before(
+    parameters: Option<&Parameters>,
+    body: &[Stmt],
+    start: TextSize,
+    binding: TextRange,
+) -> bool {
+    parameters.is_some_and(|parameters| {
+        parameters
+            .iter()
+            .any(|param| param.name().range() == binding)
+    }) || body
+        .iter()
+        .take_while(|stmt| stmt.end() <= start)
+        .any(|stmt| {
+            matches!(
+                stmt,
+                Stmt::Assign(_)
+                    | Stmt::AnnAssign(_)
+                    | Stmt::FunctionDef(_)
+                    | Stmt::Import(_)
+                    | Stmt::ImportFrom(_)
+            ) && stmt.range().contains_range(binding)
+        })
+}
+
+/// Report whether a `del` statement in `body` deletes `name`, outside
+/// nested scopes.
+pub(crate) fn deletes(body: &[Stmt], name: &str) -> bool {
+    struct Deletes<'n> {
+        name: &'n str,
+        found: bool,
+    }
+
+    impl<'a> Visitor<'a> for Deletes<'_> {
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            match stmt {
+                Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
+                Stmt::Delete(delete) => {
+                    for target in &delete.targets {
+                        self.visit_expr(target);
+                    }
+                }
+                _ => visitor::walk_stmt(self, stmt),
+            }
+        }
+
+        fn visit_expr(&mut self, expr: &'a Expr) {
+            match expr {
+                Expr::Name(target) if target.ctx == ExprContext::Del => {
+                    self.found |= target.id == self.name;
+                }
+                Expr::Lambda(_) => {}
+                _ => visitor::walk_expr(self, expr),
+            }
+        }
+    }
+
+    let mut deletes = Deletes { name, found: false };
+    deletes.visit_body(body);
+    deletes.found
 }
 
 // The reads among `loads` of names that a scope outside `inner` binds.
@@ -139,6 +311,21 @@ fn reads<'a>(
 
 struct Loads<'a>(Vec<&'a ExprName>);
 
+// The names that assignments, `for` statements and augmented assignments
+// bind.
+struct Targets<'a>(Vec<&'a ExprName>);
+
+impl<'a> Visitor<'a> for Targets<'a> {
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        if let Expr::Name(name) = expr
+            && name.ctx.is_store()
+        {
+            self.0.push(name);
+        }
+        visitor::walk_expr(self, expr);
+    }
+}
+
 impl<'a> Visitor<'a> for Loads<'a> {
     fn visit_expr(&mut self, expr: &'a Expr) {
         if let Expr::Name(name) = expr
@@ -198,69 +385,4 @@ pub(crate) fn binding_values<'ast>(
             .collect();
     }
     Vec::new()
-}
-
-/// Report whether a binding runs once, before `start`, on every path: it
-/// binds a parameter, or a statement directly in `body` before `start` binds
-/// it without a block around it.
-pub(crate) fn runs_before(
-    parameters: Option<&Parameters>,
-    body: &[Stmt],
-    start: TextSize,
-    binding: TextRange,
-) -> bool {
-    parameters.is_some_and(|parameters| {
-        parameters
-            .iter()
-            .any(|param| param.name().range() == binding)
-    }) || body
-        .iter()
-        .take_while(|stmt| stmt.end() <= start)
-        .any(|stmt| {
-            matches!(
-                stmt,
-                Stmt::Assign(_)
-                    | Stmt::AnnAssign(_)
-                    | Stmt::FunctionDef(_)
-                    | Stmt::Import(_)
-                    | Stmt::ImportFrom(_)
-            ) && stmt.range().contains_range(binding)
-        })
-}
-
-/// Report whether a `del` statement in `body` deletes `name`, outside nested
-/// scopes.
-pub(crate) fn deletes(body: &[Stmt], name: &str) -> bool {
-    struct Deletes<'n> {
-        name: &'n str,
-        found: bool,
-    }
-
-    impl<'a> Visitor<'a> for Deletes<'_> {
-        fn visit_stmt(&mut self, stmt: &'a Stmt) {
-            match stmt {
-                Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
-                Stmt::Delete(delete) => {
-                    for target in &delete.targets {
-                        self.visit_expr(target);
-                    }
-                }
-                _ => visitor::walk_stmt(self, stmt),
-            }
-        }
-
-        fn visit_expr(&mut self, expr: &'a Expr) {
-            match expr {
-                Expr::Name(target) if target.ctx == ExprContext::Del => {
-                    self.found |= target.id == self.name;
-                }
-                Expr::Lambda(_) => {}
-                _ => visitor::walk_expr(self, expr),
-            }
-        }
-    }
-
-    let mut deletes = Deletes { name, found: false };
-    deletes.visit_body(body);
-    deletes.found
 }

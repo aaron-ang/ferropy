@@ -411,6 +411,224 @@ fn stored_generators_of_other_modules() {
     ]));
 }
 
+// A stored generator reads each variable of its scope when a step runs,
+// after the scope may have bound it again or deleted it.
+#[test]
+fn stored_generators_read_current_values_through_inner_generators() {
+    differential::compare(indoc! {"
+        def mapped() -> list[int]:
+            n = 1
+            g = (y for y in (x + n for x in range(3)))
+            n = 10
+            return sorted(g)
+
+
+        def filtered() -> list[int]:
+            m = 1
+            g = (y * 2 for y in (x for x in range(4) if x > m))
+            m = 2
+            return sorted(g)
+
+
+        print(mapped(), filtered())
+        n = 1
+        top = (y for y in (x + n for x in range(3)))
+        n = 10
+        print(sorted(top))
+    "});
+}
+
+#[test]
+fn stored_generators_read_current_values() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterator
+
+
+        def show(g: Iterator[int]) -> None:
+            for v in g:
+                print(v)
+
+
+        def first(g: Iterator[int]) -> int:
+            for v in g:
+                return v
+            return 0
+
+
+        def rebound() -> Iterator[int]:
+            n = 1
+            g = (n * x for x in [1, 2])
+            n = 10
+            return g
+
+
+        def looped() -> None:
+            for i in range(3):
+                g = (i * x for x in [1, 2])
+                if i == 1:
+                    i = 7
+                show(g)
+
+
+        def suspended() -> None:
+            k = 1
+            g = (k * x for x in [1, 2, 3])
+            for v in g:
+                print(v)
+                k += 10
+
+
+        def called_back() -> None:
+            c = 1
+            g = (c * x for x in [1, 2, 3])
+            c = first(g) + 5
+            show(g)
+
+
+        def parameter(n: int, s: str) -> Iterator[str]:
+            g = (s * (n + x) for x in [0, 1] if n > 0)
+            n = 2
+            s = s + '!'
+            s += '?'
+            return g
+
+
+        def nested(rows: list[int]) -> Iterator[int]:
+            step = 1
+            g = (r + c * step for r in rows for c in range(step + 1))
+            step = 2
+            return g
+
+
+        show(rebound())
+        looped()
+        suspended()
+        called_back()
+        for t in parameter(1, 'ab'):
+            print(t)
+        show(nested([10, 20]))
+        n = 1
+        top = (n * x for x in [1, 2])
+        n = 10
+        show(top)
+        for i in range(2):
+            h = (i + x for x in [10])
+            i = i + 100
+            show(h)
+    "});
+}
+
+// Variables bound on some paths, by unpacking or in loops.
+#[test]
+fn stored_generators_read_variables_bound_in_blocks() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterator
+
+
+        def show(g: Iterator[int]) -> None:
+            for v in g:
+                print(v)
+
+
+        def branch(flag: bool) -> Iterator[int]:
+            if flag:
+                n = 1
+            else:
+                n = 2
+            g = (n * x for x in [1, 2])
+            if flag:
+                n = 30
+            return g
+
+
+        def unpacked() -> Iterator[int]:
+            a, b = 1, 2
+            g = (a + b + x for x in [0])
+            a, b = 10, 20
+            return g
+
+
+        def counted() -> Iterator[int]:
+            total = 0
+            g = (total + x for x in [0, 1])
+            for k in range(4):
+                total += k
+            return g
+
+
+        def maybe(flag: bool) -> Iterator[str]:
+            label: str | None = None
+            if flag:
+                label = 'on'
+            g = (str(label) + c for c in 'ab')
+            label = None if flag else 'off'
+            if label is None:
+                print('none')
+            print(label in ['off'])
+            return g
+
+
+        show(branch(True))
+        show(branch(False))
+        show(unpacked())
+        show(counted())
+        for t in maybe(True):
+            print(t)
+        for t in maybe(False):
+            print(t)
+    "});
+}
+
+// A step that reads a variable its scope deleted raises the error for the
+// scope: a function's free variable or a module's global.
+#[test]
+fn stored_generators_read_deleted_variables() {
+    differential::compare_messages(indoc! {"
+        from collections.abc import Iterator
+
+
+        def show(g: Iterator[int]) -> None:
+            for v in g:
+                print(v)
+
+
+        def deleted() -> Iterator[int]:
+            vanished = 1
+            g = (vanished + x for x in [1, 2])
+            del vanished
+            return g
+
+
+        def parameter(dropped: int) -> Iterator[int]:
+            g = (dropped + x for x in [1, 2])
+            del dropped
+            return g
+
+
+        for v in parameter(5):
+            print(v)
+        show(deleted())
+    "});
+    differential::compare_messages(indoc! {"
+        removed = 1
+        g = (removed + x for x in [1, 2])
+        del removed
+        for v in g:
+            print(v)
+    "});
+    differential::compare_messages(indoc! {"
+        def never() -> bool:
+            return False
+
+
+        if never():
+            missing = 1
+        g = (missing + x for x in [1, 2])
+        for v in g:
+            print(v)
+    "});
+}
+
 #[test]
 fn rejects_misused_stored_generators() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
@@ -430,42 +648,55 @@ fn rejects_misused_stored_generators() {
     input.py:5:9: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
     ");
     insta::assert_snapshot!(differential::rejected(indoc! {"
-        def later(xs: list[int]) -> None:
-            n = 1
-            g = (x + n for x in xs)
-            n = 2
-            print(sorted(g))
+        from collections.abc import Iterator
 
 
-        def looped(xs: list[int]) -> None:
-            for n in range(2):
-                g = (x + n for x in xs)
-                print(sorted(g))
+        def optional() -> Iterator[str | None]:
+            value: str | None = 'hello'
+            items = (value for _ in range(1))
+            value = None
+            return items
 
 
-        def deleted(xs: list[int], n: int) -> None:
-            g = (x + n for x in xs)
-            del n
-            print(sorted(g))
-
-
-        def inner(xs: list[int]) -> None:
+        def widened() -> Iterator[float]:
             m = 1
-            g = (y for y in (x + m for x in xs))
-            m = 2
-            print(sorted(g))
+            g = (m * 2 for _ in range(1))
+            m = 2.5
+            return g
+
+
+        def decided() -> Iterator[int]:
+            n = 1
+            g = (10 if n == 1 else 20 for _ in range(1))
+            n = 2
+            return g
+
+
+        def indexed() -> Iterator[str]:
+            t = (1, 'a')
+            i = 1
+            g = (str(t[i]) for _ in range(1))
+            i = 0
+            return g
+
+
+        def reshaped() -> Iterator[str]:
+            t = (1, 'a')
+            g = (str(t[1]) for _ in range(1))
+            t = (1, 2)
+            return g
 
 
         k = 1
         top = (x + k for x in range(3))
-        k = 2
-        print(sorted(top))
+        k = 'two'
     "}), @"
-    input.py:3:14: error[unsupported-syntax] generator expression that reads `n`, which `later` rebinds is not supported yet
-    input.py:10:18: error[unsupported-syntax] generator expression that reads `n`, which `looped` binds in a block or after the generator is not supported yet
-    input.py:15:14: error[unsupported-syntax] generator expression that reads `n`, which `deleted` deletes is not supported yet
-    input.py:22:26: error[unsupported-syntax] generator expression that reads `m`, which `inner` rebinds is not supported yet
-    input.py:28:12: error[unsupported-syntax] generator expression that reads `k`, which `__main__` rebinds is not supported yet
+    input.py:6:14: error[unsupported-syntax] generator expression that reads `value`, which may hold another type when the generator runs is not supported yet
+    input.py:13:10: error[unsupported-syntax] generator expression that reads `m`, which may hold another type when the generator runs is not supported yet
+    input.py:20:16: error[unsupported-syntax] generator expression that reads `n`, which may hold another type when the generator runs is not supported yet
+    input.py:28:16: error[unsupported-syntax] generator expression that reads `i`, which may hold another type when the generator runs is not supported yet
+    input.py:35:14: error[unsupported-syntax] generator expression that reads `t`, which may hold another type when the generator runs is not supported yet
+    input.py:41:12: error[unsupported-syntax] generator expression that reads `k`, which may hold another type when the generator runs is not supported yet
     ");
 }
 

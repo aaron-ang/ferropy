@@ -109,6 +109,13 @@ pub(crate) fn unreachable(model: &SemanticModel, range: TextRange) -> bool {
         .any(|unreachable| unreachable.range.contains_range(range))
 }
 
+/// Report whether ty proves that some code within `range` never runs.
+pub(crate) fn prunes(model: &SemanticModel, range: TextRange) -> bool {
+    ide_support::unreachable_ranges(model.db(), model.program_file())
+        .iter()
+        .any(|unreachable| range.contains_range(unreachable.range))
+}
+
 // Skip statements that ty proves never run, which it types as `Never`.
 pub(crate) fn reachable<'s>(model: &SemanticModel, body: &'s [Stmt]) -> Vec<&'s Stmt> {
     body.iter()

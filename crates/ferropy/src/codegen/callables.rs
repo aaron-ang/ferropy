@@ -52,7 +52,10 @@ impl Emitter<'_, '_> {
         let Expr::Name(name) = expr else {
             return None;
         };
-        let local = self.locals.get(name.id.as_str())?;
+        let local = self
+            .locals
+            .get(name.id.as_str())
+            .filter(|local| !local.cell)?;
         let RustType::Callable(callable) = local.ty else {
             return None;
         };

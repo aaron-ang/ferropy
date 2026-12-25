@@ -36,6 +36,9 @@ pub(super) struct Local {
     pub(super) ty: RustType,
     mutable: bool,
     parameter: bool,
+    // Whether a stored generator shares the variable, which keeps it in an
+    // `rt::Cell`. A parameter moves into its cell when the function starts.
+    pub(super) cell: bool,
 }
 
 impl Local {
@@ -44,7 +47,13 @@ impl Local {
     }
 
     pub(super) fn borrowable(&self) -> bool {
-        !self.mutable && !self.ty.is_copy()
+        !self.cell && !self.mutable && !self.ty.is_copy()
+    }
+
+    // Read the value of a shared variable named `name`.
+    fn shared(&self, name: &str) -> TokenStream {
+        let id = self.id();
+        quote!(#id.get(#name)?)
     }
 
     pub(super) fn argument(&self, borrowed: bool) -> TokenStream {
@@ -57,8 +66,11 @@ impl Local {
     }
 
     pub(super) fn declaration(&self) -> TokenStream {
-        let qualifier = self.mutable.then(|| quote!(mut));
         let (id, ty) = (self.id(), self.ty);
+        if self.cell && !self.parameter {
+            return quote!(#id: rt::Cell<#ty> = rt::Cell::default());
+        }
+        let qualifier = (self.mutable && !self.cell).then(|| quote!(mut));
         quote!(#qualifier #id: #ty)
     }
 }
@@ -129,6 +141,7 @@ impl Emitter<'_, '_> {
         let rejected = self.rejected.len();
         let silenced = self.silenced.len();
         self.widened.clear();
+        self.cells.clear();
         loop {
             self.retry = false;
             self.ownership = Operations::default();
@@ -158,6 +171,7 @@ impl Emitter<'_, '_> {
                 ty,
                 mutable: false,
                 parameter: true,
+                cell: self.cells.contains(name),
             },
         );
         self.bound.insert(name.to_owned());
@@ -185,6 +199,7 @@ impl Emitter<'_, '_> {
                 ty,
                 mutable: false,
                 parameter: true,
+                cell: false,
             };
             ids.push(local.id());
             let shadowed = self.locals.insert(name.to_owned(), local);
@@ -232,10 +247,9 @@ impl Emitter<'_, '_> {
                 Variable::Unbound => None,
             };
         }
-        let local = self
-            .locals
-            .get(key)
-            .filter(|_| self.bound.contains(key) && !self.poisoned.contains(key))?;
+        let local = self.locals.get(key).filter(|local| {
+            !local.cell && self.bound.contains(key) && !self.poisoned.contains(key)
+        })?;
         let id = local.id();
         Some((quote!(#id), local.ty))
     }
@@ -248,7 +262,9 @@ impl Emitter<'_, '_> {
             .get(name)
             .filter(|_| self.bound.contains(name) && !self.poisoned.contains(name))?;
         let id = local.id();
-        let value = if local.ty.is_copy() {
+        let value = if local.cell {
+            local.shared(name)
+        } else if local.ty.is_copy() {
             quote!(#id)
         } else {
             quote!(#id.clone())
@@ -290,7 +306,9 @@ impl Emitter<'_, '_> {
             let narrowed = self.ty(name)?;
             return self.read_global(self.module, key, narrowed, Access::Name);
         }
-        if !self.bound.contains(key) {
+        // A stored generator's step checks a shared variable when it runs.
+        let live = !parameter && self.generating > 0 && self.cells.contains(key);
+        if !self.bound.contains(key) && !live {
             return Err(unbound(name));
         }
         let narrowed = self.ty(name)?;
@@ -304,13 +322,21 @@ impl Emitter<'_, '_> {
         if !function && self.is_global(key) {
             return self.read_global(self.module, key, narrowed, Access::Name);
         }
+        if live && !self.locals.contains_key(key) {
+            self.add_local(key, narrowed);
+        }
         let storage = self.locals[key].ty;
         let storage = if holds(storage, narrowed) {
             storage
         } else {
             self.widen(key, name.range(), narrowed)?
         };
-        let id = self.locals[key].id();
+        let local = &self.locals[key];
+        if local.cell {
+            let place = local.shared(key);
+            return load(&place, storage, narrowed, owned, |_| place.clone());
+        }
+        let id = local.id();
         let range = name.range();
         load(&quote!(#id), storage, narrowed, owned, |owned| {
             if owned {
@@ -358,7 +384,7 @@ impl Emitter<'_, '_> {
     }
 
     // Imported modules retain every name. The entry retains globals read by functions.
-    fn is_global(&self, name: &str) -> bool {
+    pub(super) fn is_global(&self, name: &str) -> bool {
         self.module != 0
             || self
                 .shared
@@ -531,26 +557,37 @@ impl Emitter<'_, '_> {
             self.push(quote!(rt::Global::store(&#path, #value);));
             return Ok(());
         }
-        let slot = self.locals.len();
         let reassigned = self.locals.contains_key(key);
-        let initial = self.widened.get(key).copied().unwrap_or(ty);
-        self.locals.entry(key.to_owned()).or_insert(Local {
-            slot,
-            ty: initial,
-            mutable: false,
-            parameter: false,
-        });
+        if !reassigned {
+            self.add_local(key, ty);
+        }
         let storage = self.widen(key, node, ty)?;
         let value = expr::convert((value, ty), storage).expect("storage holds every assigned type");
         let local = self.locals.get_mut(key).expect("local exists");
         local.mutable |= self.loop_depth > 0 || reassigned;
-        let id = local.id();
+        let (id, cell) = (local.id(), local.cell);
         self.bound.insert(key.to_owned());
         self.poisoned.remove(key);
         let value = Operations::owned(value);
         let value = stmt::ungroup(value);
-        self.push(quote!(#id = #value;));
+        if cell {
+            self.push(quote!(#id.set(#value);));
+        } else {
+            self.push(quote!(#id = #value;));
+        }
         Ok(())
+    }
+
+    // Add a local at the storage an earlier pass widened it to, or else `ty`.
+    fn add_local(&mut self, key: &str, ty: RustType) {
+        let local = Local {
+            slot: self.locals.len(),
+            ty: self.widened.get(key).copied().unwrap_or(ty),
+            mutable: false,
+            parameter: false,
+            cell: self.cells.contains(key),
+        };
+        self.locals.insert(key.to_owned(), local);
     }
 
     // Unbind a name that every path has bound. Reads of a local then fail
@@ -577,6 +614,9 @@ impl Emitter<'_, '_> {
         if self.returns.is_none() && self.is_global(key) {
             let (path, _) = self.global(self.module, key, RustType::Value);
             self.push(quote!(rt::Global::clear(&#path);));
+        } else if let Some(local) = self.locals.get(key).filter(|local| local.cell) {
+            let id = local.id();
+            self.push(quote!(#id.clear();));
         }
         self.bound.remove(key);
         Ok(())

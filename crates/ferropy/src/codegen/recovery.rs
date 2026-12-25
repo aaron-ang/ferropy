@@ -113,6 +113,8 @@ impl<'db> Emitter<'_, 'db> {
             ownership: Operations::default(),
             lambda_parameters: self.lambda_parameters.clone(),
             widened: self.widened.clone(),
+            cells: self.cells.clone(),
+            generating: self.generating,
             retry: false,
             bound: self.bound.clone(),
             output: TokenStream::new(),

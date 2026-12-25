@@ -17,6 +17,7 @@ use syn::Lifetime;
 use super::loops::Head;
 use super::stmt::{self, Source};
 use super::{Emitter, expr::Typed};
+use crate::analysis::closure;
 use crate::rust_type::RustType;
 
 // The names a comprehension's targets bind, which only its own code sees.
@@ -189,13 +190,41 @@ impl Emitter<'_, '_> {
     // here, and each later step runs when the consumer asks for an item.
     // A `gen` block can replace the chain once Rust stabilizes them (#262).
     pub(super) fn generator_items(&mut self, generator: &ExprGenerator) -> Result<TokenStream> {
+        self.items(generator, false)
+    }
+
+    // A generator expression that the program stores, returns or passes.
+    // Its steps run after its scope goes on, so they read the variables that
+    // the scope may bind or delete later at their current value.
+    pub(super) fn stored_generator(&mut self, generator: &ExprGenerator) -> Result<TokenStream> {
+        let parsed = &self.program.modules[self.module].parsed;
+        for shared in closure::shared(&self.model, parsed, generator) {
+            let name = shared.reads[0];
+            let key = name.id.as_str();
+            // Module code keeps the variable as module state.
+            if self.returns.is_none() && !self.is_global(key) {
+                let ty = self.ty(name)?;
+                self.global(self.module, key, ty);
+                self.retry = true;
+            }
+            if self.cells.insert(key.to_owned()) && self.returns.is_some() {
+                self.retry = true;
+            }
+        }
+        let items = self.items(generator, true)?;
+        Ok(quote!(rt::Generator::new(#items)))
+    }
+
+    fn items(&mut self, generator: &ExprGenerator, stored: bool) -> Result<TokenStream> {
         let (first, rest) = generator
             .generators
             .split_first()
             .expect("a generator expression has a generator");
         let head = self.head(&first.iter, &first.target)?;
         self.comprehensions.push(Frame::new(&generator.generators));
+        self.generating += usize::from(stored);
         let step = self.lazy_step(&head, first, rest, &generator.elt);
+        self.generating -= usize::from(stored);
         self.comprehensions.pop();
         Ok(head.flat_map(&step?))
     }
