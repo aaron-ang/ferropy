@@ -455,7 +455,7 @@ impl PyDict {
     pub(crate) fn pairs(&self) -> Vec<(Value, Value)> {
         self.entries()
             .iter()
-            .map(|(key, value)| (key.0.clone(), value.clone()))
+            .map(|entry| (entry.key.0.clone(), entry.value.clone()))
             .collect()
     }
 
