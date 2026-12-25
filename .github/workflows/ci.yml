@@ -10,16 +10,16 @@ on:
 permissions:
   contents: read
 
-# Main runs finish so that they save their caches.
+# Default-branch runs finish so that they save their caches.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.action == 'labeled' && github.event.label.name || 'standard' }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
 
 env:
   RUSTUP_TOOLCHAIN: stable
   CARGO_PROFILE_DEV_DEBUG: "0"
-  # Pull requests restore main's caches and save none.
-  SAVE_CACHE: ${{ github.ref == 'refs/heads/main' }}
+  # Pull requests restore the default branch's caches and save none.
+  SAVE_CACHE: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
 jobs:
   configuration:
@@ -237,7 +237,7 @@ jobs:
 
   corpus-build:
     needs: configuration
-    if: *regular-ci
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
     name: Corpus build
     runs-on: ubuntu-latest
     env:
@@ -353,7 +353,7 @@ jobs:
   corpus-report:
     name: Corpus acceptance report
     needs: corpus
-    if: ${{ !cancelled() && github.event.action != 'labeled' }}
+    if: ${{ !cancelled() && needs.corpus.result != 'skipped' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
