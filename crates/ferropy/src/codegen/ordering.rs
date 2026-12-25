@@ -161,12 +161,11 @@ impl<'db> Emitter<'_, 'db> {
                 if let Some(default) = keywords.default {
                     let default = self.boxed(default)?;
                     let function = format_ident!("{name}{suffix}_or");
-                    let fallible = (suffix == "_by").then(|| quote!(?));
                     let statements = keywords.ordered(&setup, &quote!(let default = #default;));
                     quote!({
                         let values = #iterable;
                         #statements
-                        rt::order::#function(#values, #(#arguments,)* default)#fallible
+                        rt::order::#function(#values, #(#arguments,)* default)?
                     })
                 } else {
                     quote!({
@@ -228,7 +227,7 @@ impl<'db> Emitter<'_, 'db> {
         let sorted = if let Some(key) = key {
             quote!(rt::order::sorted_by(#values, reverse, #key)?)
         } else {
-            quote!(rt::order::sorted(#values, reverse))
+            quote!(rt::order::sorted(#values, reverse)?)
         };
         Ok((
             quote!({
@@ -268,7 +267,7 @@ impl<'db> Emitter<'_, 'db> {
                 })
             }
             Some(key) => quote!(#list.sort_by(#reverse, #key)?),
-            None => quote!(#list.sort(#reverse)),
+            None => quote!(#list.sort(#reverse)?),
         };
         Ok((sort, RustType::None))
     }
