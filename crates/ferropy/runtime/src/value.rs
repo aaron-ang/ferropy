@@ -3,8 +3,8 @@
 use std::{array, mem};
 
 use crate::{
-    Complex64, ListIter, PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python,
-    Result, RuntimeError, Truth, TupleIter, compare, format, hash, key, repr, strings,
+    Complex64, Iterable, ListIter, PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple,
+    Python, Result, RuntimeError, Truth, TupleIter, compare, format, hash, key, repr, strings,
 };
 
 /// A builtin class that `isinstance` can test.
@@ -314,6 +314,22 @@ impl Value {
             Self::None => Ok(()),
             other => Err(other.mismatch("None")),
         }
+    }
+
+    /// Unbox a string or container as the iterable a parameter receives.
+    ///
+    /// # Errors
+    /// Raises a type error for any other kind.
+    pub fn iterable(self) -> Result<Iterable> {
+        Ok(match self {
+            Self::Str(value) => value.into(),
+            Self::List(list) => list.into(),
+            Self::Dict(dict) => dict.into(),
+            Self::Tuple(tuple) => tuple.into(),
+            Self::Set(set) => set.into(),
+            Self::FrozenSet(set) => set.into(),
+            other => return Err(other.mismatch("an iterable")),
+        })
     }
 
     /// Iterate a list or tuple, as iterating a sequence does.
