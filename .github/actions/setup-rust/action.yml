@@ -1,0 +1,22 @@
+name: Set up Rust
+description: Install the stable Rust toolchain and select it for subsequent steps.
+inputs:
+  components:
+    description: Additional Rust components to install.
+    required: false
+    default: ""
+outputs:
+  cache-key:
+    description: Identity of the installed Rust compiler for cache keys.
+    value: ${{ steps.toolchain.outputs.cachekey }}
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@stable
+      id: toolchain
+      with:
+        components: ${{ inputs.components }}
+    - shell: bash
+      env:
+        TOOLCHAIN: ${{ steps.toolchain.outputs.name }}
+      run: echo "RUSTUP_TOOLCHAIN=$TOOLCHAIN" >> "$GITHUB_ENV"

@@ -92,13 +92,15 @@ and CI read these files directly.
 
 ## Running checks
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) is the source of truth
-for what CI runs. Pull requests test every supported Python release on Linux
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) defines the CI test matrix.
+Pull requests test every supported Python release on Linux
 and Windows, plus the default release on macOS. Adding `CI-build-full` runs
 only the remaining macOS combinations, including Intel, without cancelling
 existing CI. Later commits keep the full matrix while the label is present.
 Main always runs the full matrix. Supplemental results appear under
 `Full matrix conclusion`; the required `conclusion` check still covers ordinary CI.
+
+The [corpus workflow](.github/workflows/corpus.yml) publishes the corpus acceptance report.
 
 These commands cover most of CI:
 
