@@ -20,12 +20,20 @@ use super::{Emitter, expr::Typed};
 use crate::rust_type::RustType;
 
 // The names a comprehension's targets bind, which only its own code sees.
+#[derive(Clone)]
 pub(super) struct Frame {
     names: Vec<String>,
     bound: HashMap<String, Typed>,
 }
 
 impl Frame {
+    pub(super) fn diagnostic(bound: HashMap<String, Typed>) -> Self {
+        Self {
+            names: bound.keys().cloned().collect(),
+            bound,
+        }
+    }
+
     fn new(generators: &[Comprehension]) -> Self {
         fn collect(target: &Expr, names: &mut Vec<String>) {
             match target {

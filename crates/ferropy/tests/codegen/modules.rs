@@ -399,7 +399,11 @@ fn rejects_builtin_shadows_that_functions_can_read_unbound() {
 
         def abs(x: int) -> int:
             return 99
-    "}), @"input.py:2:12: error[possibly-unbound] reading `len`, which shadows a builtin, in a function that can run before the module binds it is not supported");
+    "}), @"
+    input.py:2:12: error[possibly-unbound] reading `len`, which shadows a builtin, in a function that can run before the module binds it is not supported
+    input.py:2:18: error[possibly-unbound] reading `abs`, which shadows a builtin, in a function that can run before the module binds it is not supported
+    "
+    );
     insta::assert_snapshot!(differential::rejected(indoc! {"
         len = 5
 

@@ -17,6 +17,7 @@ mod module;
 mod operands;
 mod ordering;
 mod projection;
+mod recovery;
 mod scope;
 mod sets;
 mod state;
@@ -90,11 +91,15 @@ pub enum Crate {
 /// rejection covers every module.
 pub fn emit_rust(
     path: &SystemPath,
-    python: Option<PythonVersion>,
+    python: Option<Release>,
     format: OutputFormat,
     kind: Crate,
 ) -> Result<String> {
-    let (db, file) = analysis::open(path, python, analysis::Purpose::Emit)?;
+    let (db, file) = analysis::open(
+        path,
+        python.map(|release| release.version),
+        analysis::Purpose::Emit,
+    )?;
     let name = match kind {
         Crate::Binary => "__main__",
         Crate::Library => {
@@ -107,8 +112,18 @@ pub fn emit_rust(
             name
         }
     };
-    let program = Program::load(&db, file, path, name, None);
-    emit_program(&program, &db, path, format, kind)
+    let runtime_root = match kind {
+        Crate::Binary => Some(
+            file.path(&db)
+                .as_system_path()
+                .context("the entry file is not on disk")?
+                .parent()
+                .context("the entry file has no directory")?,
+        ),
+        Crate::Library => None,
+    };
+    let program = Program::load(&db, file, path, name, runtime_root);
+    emit_program(&program, &db, path, format, kind, python)
 }
 
 pub(crate) fn emit_program(
@@ -117,6 +132,7 @@ pub(crate) fn emit_program(
     path: &SystemPath,
     format: OutputFormat,
     kind: Crate,
+    python: Option<Release>,
 ) -> Result<String> {
     let file = program.modules[0].model.file();
     match check(program, db, kind)? {
@@ -125,7 +141,21 @@ pub(crate) fn emit_program(
         }
         Checked::Rejected(mut report, silenced) => {
             if let Some(silenced) = silenced {
-                units::report(program, &mut report, &silenced);
+                match kind {
+                    Crate::Binary => {
+                        let version = db.program().python_version(db);
+                        let entry = file
+                            .path(db)
+                            .as_system_path()
+                            .context("entry is not on disk")?;
+                        let target = Release {
+                            version,
+                            free_threaded: free_threaded(python, entry, version)?,
+                        };
+                        cpython::report(program, &mut report, target)?;
+                    }
+                    Crate::Library => units::report_strict(program, &mut report, &silenced),
+                }
             }
             Err(report.render(db, file, path, format).into())
         }
@@ -345,8 +375,8 @@ pub(crate) fn sources(
         return Err(report.render(&db, file, path, format).into());
     }
     let files = files?;
-    let native = if native && !release.free_threaded {
-        mixed(&db, &programs[0], &root, version)?
+    let native = if native {
+        mixed(&db, &programs[0], &root, release)?
     } else {
         None
     };
@@ -401,8 +431,11 @@ pub(crate) fn mixed(
     db: &TranspilerDb,
     program: &Program,
     root: &SystemPath,
-    version: PythonVersion,
+    release: Release,
 ) -> Result<Option<cpython::Mixed>> {
+    if cpython::source_only_target(release).is_some() {
+        return Ok(None);
+    }
     let Checked::Rejected(report, Some(_)) = check(program, db, Crate::Binary)? else {
         return Ok(None);
     };
@@ -410,13 +443,9 @@ pub(crate) fn mixed(
         .modules
         .iter()
         .enumerate()
-        .map(|(index, module)| {
-            let relative = module
-                .model
-                .file()
-                .path(db)
-                .as_system_path()
-                .and_then(|path| path.strip_prefix(root).ok())
+        .map(|(index, _)| {
+            let relative = program
+                .relative_module_path(index, root)
                 .map(|path| path.as_str().replace('\\', "/"));
             match relative {
                 None => Vec::new(),
@@ -427,7 +456,7 @@ pub(crate) fn mixed(
             }
         })
         .collect();
-    cpython::emit(program, &report, &files, version)
+    cpython::emit(program, &report, &files, release)
 }
 
 // The programs the build runs: the entry's, each include's, then, after as

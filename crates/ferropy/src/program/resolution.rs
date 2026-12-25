@@ -1,4 +1,4 @@
-use ruff_db::files::File;
+use ruff_db::{files::File, system::SystemPath};
 use ruff_python_ast::{Alias, Expr, Stmt, StmtImportFrom};
 use ruff_text_size::{Ranged as _, TextRange};
 use ty_module_resolver::{Module as ResolvedModule, ModuleName, SearchPath};
@@ -23,6 +23,20 @@ pub(crate) enum Source {
 }
 
 impl<'db> Program<'db> {
+    pub(crate) fn relative_module_path(
+        &self,
+        module: usize,
+        root: &SystemPath,
+    ) -> Option<&SystemPath> {
+        let model = &self.modules[module].model;
+        model
+            .file()
+            .path(model.db())
+            .as_system_path()?
+            .strip_prefix(root)
+            .ok()
+    }
+
     /// Return the other modules an import statement in `module` initializes,
     /// in order. Each plain import binds its alias before the next one runs.
     pub(crate) fn import_alias(&self, module: usize, alias: &Alias) -> Vec<usize> {

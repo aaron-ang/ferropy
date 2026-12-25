@@ -21,7 +21,7 @@ fn emit(name: &str) -> String {
     let path = SystemPath::from_std_path(&path).unwrap();
     codegen::emit_rust(
         path,
-        Some(PythonVersion::PY312),
+        Some(PythonVersion::PY312.into()),
         OutputFormat::Concise,
         codegen::Crate::Binary,
     )

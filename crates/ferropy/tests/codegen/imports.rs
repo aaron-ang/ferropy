@@ -398,6 +398,7 @@ fn rejects_reads_of_names_a_module_may_not_bind() {
     ]), @"
     input.py:3:19: error[unsupported-operation] importing `double`, which `block` binds in a block is not supported
     input.py:10:7: error[unsupported-operation] calling `double`, which `block` binds in a block is not supported
+    input.py:10:24: error[possibly-unbound] reading submodule `pkg.sub` before every path imports it is not supported
     ");
     insta::assert_snapshot!(differential::rejected([
         (

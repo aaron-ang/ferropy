@@ -23,7 +23,7 @@ fn mixed(source: &str, version: PythonVersion) -> Option<Mixed> {
     let (db, file) = analysis::open(path, Some(version), Purpose::Emit).unwrap();
     let root = SystemPath::from_std_path(&root).unwrap();
     let program = Program::load(&db, file, path, "__main__", Some(root));
-    codegen::mixed(&db, &program, root, version).unwrap()
+    codegen::mixed(&db, &program, root, version.into()).unwrap()
 }
 
 fn modes(mixed: &Mixed) -> String {
@@ -333,6 +333,22 @@ fn places_super_where_the_module_names_it() {
     __main__.Tools.bare: proven, a builtin that reads the calling frame
     __main__.Tools.explicit: native
     __main__.untyped: unproven, ty cannot prove its types
+    the top level of `__main__`: proven, a module's top level
+    ");
+}
+
+#[test]
+fn placement_notes_fixture_matches_build_counts() {
+    let mixed = mixed(
+        include_str!("../../tests/fixtures/mixed_placement.py"),
+        PythonVersion::PY314,
+    )
+    .unwrap();
+    assert_eq!(mixed.run_from_source(), (2, 4));
+    insta::assert_snapshot!(modes(&mixed), @"
+    __main__.Example.native: native
+    __main__.Example.source: unproven, ty cannot prove its types
+    __main__.native: native
     the top level of `__main__`: proven, a module's top level
     ");
 }

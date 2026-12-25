@@ -53,12 +53,11 @@ impl Emitter<'_, '_> {
             Ok(()) if !gated => return Ok(()),
             Ok(()) => {}
             Err(error) => {
-                // Once the program is rejected, other emitter errors come
-                // from the partial types of rejected code, so the statement's
-                // unit falls back.
+                // Partial units can fail on incomplete types. An unrelated
+                // rejection must not hide an internal error in a proven unit.
                 match error.downcast::<Unsupported>() {
                     Ok(rejection) if !gated => self.rejected.push(rejection),
-                    Err(error) if !self.shared.rejected() => {
+                    Err(error) if !self.shared.rejected() || !self.partial_unit(stmt) => {
                         return Err(error);
                     }
                     Err(_) if !gated => self.silenced.push(stmt.range()),
@@ -67,6 +66,7 @@ impl Emitter<'_, '_> {
                 (self.loop_depth, self.folding, self.bound) = (loop_depth, folding, bound);
             }
         }
+        self.independent_rejections(stmt);
         // A def's defaults assign no names, and its body binds its own. A
         // rejected nested def leaves its name without a function to call.
         if let Stmt::FunctionDef(def) = stmt {

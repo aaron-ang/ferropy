@@ -30,6 +30,7 @@ pub(super) enum Access {
     Import,
 }
 
+#[derive(Clone)]
 pub(super) struct Local {
     slot: usize,
     pub(super) ty: RustType,

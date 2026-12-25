@@ -30,10 +30,21 @@ use crate::{
 /// Check every module of a program and its import cycles, and collect the
 /// findings in one report.
 pub(crate) fn validate(program: &Program, kind: Crate) -> Result<(), Report> {
-    let mut report = Report::default();
-    for module in 0..program.modules.len() {
-        report.extend(validate_module(program, module));
-    }
+    let mut tainted = vec![HashSet::new(); program.modules.len()];
+    let mut report = loop {
+        let mut changed = false;
+        let mut report = Report::default();
+        for module in (0..program.modules.len()).rev() {
+            let (findings, bindings) = validate_module(program, module, &tainted);
+            let before = tainted[module].len();
+            tainted[module].extend(bindings);
+            changed |= tainted[module].len() != before;
+            report.extend(findings);
+        }
+        if !changed {
+            break report;
+        }
+    };
     program.check_cycles(&mut report);
     if kind == Crate::Library {
         check_library(program, &mut report);
@@ -110,12 +121,16 @@ fn check_library(program: &Program, report: &mut Report) {
     }
 }
 
-fn validate_module(program: &Program, module: usize) -> Report {
+fn validate_module(
+    program: &Program,
+    module: usize,
+    poisoned: &[HashSet<TextRange>],
+) -> (Report, HashSet<TextRange>) {
     let Module { model, parsed, .. } = &program.modules[module];
     let report = Report::from_ty(model);
     // Inference on parser recovery nodes can produce misleading secondary errors.
     if !parsed.has_valid_syntax() {
-        return report;
+        return (report, HashSet::new());
     }
     let source = source::source_text(model.db(), model.file());
     let ty_errors = report.ranges(model.file()).collect();
@@ -134,11 +149,12 @@ fn validate_module(program: &Program, module: usize) -> Report {
         functions: HashSet::new(),
         imported: imported(model, parsed.suite()),
         tainted: HashSet::new(),
+        poisoned,
         ty_errors,
     };
     validator.visit_body(parsed.suite());
     type_checking::check(model, parsed, &mut validator.report);
-    validator.report
+    (validator.report, validator.tainted)
 }
 
 struct Validator<'a, 'db> {
@@ -169,6 +185,7 @@ struct Validator<'a, 'db> {
     // annotation, their assigned value or an unsupported statement. Reading
     // such a name repeats the error.
     tainted: HashSet<TextRange>,
+    poisoned: &'a [HashSet<TextRange>],
     // Ranges ty reports, whose types are a consequence of that error.
     ty_errors: HashSet<TextRange>,
 }
@@ -328,7 +345,28 @@ impl<'a> Validator<'a, '_> {
     }
 
     // Report whether every binding that can supply this name was tainted.
+    fn tainted_global(&self, module: usize, name: &str) -> bool {
+        self.program
+            .module_definitions(module, name)
+            .is_some_and(|reaching| {
+                let definitions = reaching.definitions();
+                !definitions.is_empty()
+                    && definitions.iter().all(|definition| {
+                        self.poisoned[module].contains(
+                            &definition
+                                .focus_range(self.model.db(), &self.program.modules[module].parsed)
+                                .range(),
+                        )
+                    })
+            })
+    }
+
     fn tainted_read(&self, expr: &Expr) -> bool {
+        if let Expr::Attribute(attr) = expr
+            && let Some(module) = self.program.module_of(self.module, &attr.value)
+        {
+            return self.tainted_global(module, &attr.attr);
+        }
         let Expr::Name(name) = expr else {
             return false;
         };
@@ -723,6 +761,23 @@ impl<'a> Validator<'a, '_> {
         };
         self.unsupported(range, &unsupported);
         true
+    }
+
+    fn first_party_import(&mut self, import: &StmtImportFrom) {
+        let source = self
+            .model
+            .resolve_module(import.module.as_deref(), import.level)
+            .and_then(|module| module.file(self.model.db()))
+            .and_then(|file| self.program.module_index(file));
+        for alias in &import.names {
+            if source.is_some_and(|module| self.tainted_global(module, &alias.name)) {
+                let name = alias.asname.as_ref().unwrap_or(&alias.name);
+                self.tainted.insert(name.range());
+                self.tainted.insert(alias.range());
+            } else {
+                self.check_imported(alias);
+            }
+        }
     }
 
     // A name that `from` imports from a first-party module becomes a value of
@@ -1386,11 +1441,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                         .program
                         .source(self.module, import.module.as_deref(), import.level)
                     {
-                        Source::FirstParty => {
-                            for alias in &import.names {
-                                self.check_imported(alias);
-                            }
-                        }
+                        Source::FirstParty => self.first_party_import(import),
                         Source::Inert => {
                             for alias in &import.names {
                                 self.check_inert(import, alias);

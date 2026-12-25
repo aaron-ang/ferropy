@@ -1,0 +1,233 @@
+use std::collections::HashMap;
+
+use proc_macro2::TokenStream;
+use quote::quote;
+use ruff_python_ast::{
+    Alias, Expr, Stmt,
+    visitor::{self, Visitor},
+};
+use ruff_text_size::{Ranged, TextRange};
+use ty_python_core::definition::DefinitionKind;
+use ty_python_semantic::{HasType, SemanticModel, types::Type};
+
+use super::{Emitter, Shared, Unsupported, comprehensions::Frame, expr::Typed};
+use crate::analysis::{self, ownership::Operations};
+
+struct PartialTypes<'a, 'b, 'db> {
+    scope: &'a Emitter<'b, 'db>,
+    partial: bool,
+}
+
+impl PartialTypes<'_, '_, '_> {
+    fn incomplete(&self, node: &(impl HasType + Ranged)) -> bool {
+        match node.inferred_type(&self.scope.model) {
+            Some(Type::FunctionLiteral(_) | Type::ModuleLiteral(_) | Type::ClassLiteral(_)) => {
+                false
+            }
+            _ => self.scope.ty(node).is_err(),
+        }
+    }
+}
+
+impl<'a> Visitor<'a> for PartialTypes<'_, '_, '_> {
+    fn visit_alias(&mut self, alias: &'a Alias) {
+        self.partial |= self.incomplete(alias);
+    }
+
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        if !analysis::unreachable(&self.scope.model, expr.range()) {
+            self.partial |= self.incomplete(expr);
+            if let Expr::Name(name) = expr
+                && let Some(reaching) = self.scope.model.reaching_definitions(name)
+            {
+                self.partial |= reaching.definitions().iter().any(|definition| {
+                    let db = self.scope.model.db();
+                    self.scope
+                        .program
+                        .module_index(definition.file(db))
+                        .is_some_and(|module| {
+                            let defined = definition
+                                .full_range(db, &self.scope.program.modules[module].parsed)
+                                .range();
+                            self.scope.shared.gated[module]
+                                .iter()
+                                .any(|range| range.intersect(defined).is_some())
+                        })
+                });
+            }
+            visitor::walk_expr(self, expr);
+        }
+    }
+}
+
+struct ProbeBindings<'a, 'b, 'db> {
+    scope: &'a Emitter<'b, 'db>,
+    range: TextRange,
+    bound: HashMap<String, Typed>,
+}
+
+impl<'a> Visitor<'a> for ProbeBindings<'_, '_, '_> {
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        if let Expr::Name(name) = expr
+            && name.ctx.is_load()
+            && let Some(reaching) = self.scope.model.reaching_definitions(name)
+            && reaching.identifies_all_bindings()
+            && !reaching.definitions().is_empty()
+            && reaching.definitions().iter().all(|definition| {
+                let db = self.scope.model.db();
+                definition.file(db) == self.scope.model.file()
+                    && matches!(
+                        definition.kind(db),
+                        DefinitionKind::Comprehension(_) | DefinitionKind::LambdaParameter(_)
+                    )
+                    && !self.range.contains_range(
+                        definition
+                            .focus_range(db, &self.scope.program.modules[self.scope.module].parsed)
+                            .range(),
+                    )
+            })
+            && let Ok(ty) = self.scope.ty(name)
+        {
+            self.bound
+                .insert(name.id.to_string(), (quote!(unreachable!()), ty));
+        }
+        visitor::walk_expr(self, expr);
+    }
+}
+
+impl<'db> Emitter<'_, 'db> {
+    fn diagnostic<'b>(&'b self, shared: &'b mut Shared) -> Emitter<'b, 'db> {
+        Emitter {
+            program: self.program,
+            module: self.module,
+            model: SemanticModel::new(self.model.db(), self.model.program_file()),
+            shared,
+            site: self.site,
+            functions: self.functions.clone(),
+            nested: self.nested.clone(),
+            defined: self.defined.clone(),
+            returns: self.returns,
+            function: self.function.clone(),
+            wide_body: self.wide_body,
+            locals: self.locals.clone(),
+            ownership: Operations::default(),
+            lambda_parameters: self.lambda_parameters.clone(),
+            widened: self.widened.clone(),
+            retry: false,
+            bound: self.bound.clone(),
+            output: TokenStream::new(),
+            loop_depth: self.loop_depth,
+            label: self.label.clone(),
+            comprehensions: self.comprehensions.clone(),
+            folding: self.folding,
+            rejected: Vec::new(),
+            silenced: Vec::new(),
+            poisoned: self.poisoned.clone(),
+            early: self.early.clone(),
+            early_modules: self.early_modules.clone(),
+        }
+    }
+
+    fn probe_bindings(&mut self, expr: &Expr) {
+        // A probe can outlive the lexical frame that bound its names.
+        let mut bindings = ProbeBindings {
+            scope: self,
+            range: expr.range(),
+            bound: HashMap::new(),
+        };
+        bindings.visit_expr(expr);
+        let bound = bindings.bound;
+        if !bound.is_empty() {
+            self.comprehensions.push(Frame::diagnostic(bound));
+        }
+    }
+
+    pub(super) fn partial_unit(&self, stmt: &Stmt) -> bool {
+        let unit = |range: TextRange| {
+            self.program.modules[self.module]
+                .parsed
+                .suite()
+                .iter()
+                .find_map(|stmt| {
+                    if let Stmt::FunctionDef(def) = stmt
+                        && def.range().contains_range(range)
+                    {
+                        return Some(def.range());
+                    }
+                    None
+                })
+        };
+        let current = unit(stmt.range());
+        if !self.poisoned.is_empty()
+            || self.shared.gated[self.module]
+                .iter()
+                .any(|range| unit(*range) == current)
+            || self
+                .rejected
+                .iter()
+                .any(|error| unit(error.range) == current)
+        {
+            return true;
+        }
+        let mut types = PartialTypes {
+            scope: self,
+            partial: false,
+        };
+        types.visit_stmt(stmt);
+        types.partial
+    }
+
+    pub(super) fn independent_rejections(&mut self, stmt: &Stmt) {
+        struct Expressions<'a>(Vec<&'a Expr>);
+        impl<'a> Visitor<'a> for Expressions<'a> {
+            fn visit_stmt(&mut self, _: &'a Stmt) {}
+
+            fn visit_annotation(&mut self, _: &'a Expr) {}
+
+            fn visit_expr(&mut self, expr: &'a Expr) {
+                self.0.push(expr);
+                visitor::walk_expr(self, expr);
+            }
+        }
+        let mut expressions = Expressions(Vec::new());
+        visitor::walk_stmt(&mut expressions, stmt);
+        // Each probe owns its transient state: collecting diagnostics cannot
+        // widen signatures or change ownership decisions in normal emission.
+        let mut checked: Vec<TextRange> = Vec::new();
+        for expression in expressions.0 {
+            if checked
+                .iter()
+                .any(|range| range.contains_range(expression.range()))
+                || expression.is_name_expr()
+                || matches!((stmt, expression), (Stmt::Expr(statement), Expr::Call(call))
+                    if statement.value.range() == expression.range()
+                        && analysis::builtin(&self.model, &call.func, "print"))
+                || analysis::unreachable(&self.model, expression.range())
+                || self.ty(expression).is_err()
+                || self.shared.gated[self.module]
+                    .iter()
+                    .any(|range| range.intersect(expression.range()).is_some())
+            {
+                continue;
+            }
+            let mut shared = self.shared.clone();
+            let mut scope = self.diagnostic(&mut shared);
+            scope.probe_bindings(expression);
+            let result = scope.expr(expression);
+            match result {
+                Ok(_) => checked.push(expression.range()),
+                Err(error) => {
+                    if let Ok(rejection) = error.downcast::<Unsupported>()
+                        && !self.rejected.iter().any(|known| {
+                            known.range == rejection.range
+                                && known.code == rejection.code
+                                && known.construct.message() == rejection.construct.message()
+                        })
+                    {
+                        self.rejected.push(rejection);
+                    }
+                }
+            }
+        }
+    }
+}
