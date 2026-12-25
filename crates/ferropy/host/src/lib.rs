@@ -154,6 +154,7 @@ unsafe fn check(status: ffi::PyStatus) {
 }
 
 // Start inside the bundled home to avoid adopting a nearby pyvenv.cfg.
+// Explicit prefixes avoid treating the cache path as a path-list setting.
 // Restore sys.executable to the binary after interpreter initialization.
 unsafe fn initialize(exe: &Path, dir: &Path, home: &Path, args: &[CString], worker: bool) {
     unsafe {
@@ -175,9 +176,18 @@ unsafe fn initialize(exe: &Path, dir: &Path, home: &Path, args: &[CString], work
         let stand_in = home.join("bin").join("python");
         let mut fields = vec![
             (&raw mut config.executable, stand_in.as_os_str()),
-            (&raw mut config.home, home.as_os_str()),
+            (&raw mut config.prefix, home.as_os_str()),
+            (&raw mut config.base_prefix, home.as_os_str()),
+            (&raw mut config.exec_prefix, home.as_os_str()),
+            (&raw mut config.base_exec_prefix, home.as_os_str()),
+            (&raw mut config.base_executable, stand_in.as_os_str()),
             (&raw mut config.pythonpath_env, OsStr::new("")),
         ];
+        let delimiter = if cfg!(windows) { ';' } else { ':' };
+        let delimited_home = home.to_string_lossy().contains(delimiter);
+        if !delimited_home {
+            fields.push((&raw mut config.home, home.as_os_str()));
+        }
         // The archive keeps the standard library in `lib` and, on Windows,
         // extension modules in `DLLs`, whatever `PYTHONPLATLIBDIR` names.
         let platlibdir = if cfg!(windows) { "DLLs" } else { "lib" };
@@ -222,7 +232,27 @@ unsafe fn initialize(exe: &Path, dir: &Path, home: &Path, args: &[CString], work
                 ));
             }
         }
+        // getpath gives PYTHONHOME precedence over explicit prefixes.
+        // Other environment settings still control interpreter flags.
+        let python_home = if delimited_home {
+            let value = env::var_os("PYTHONHOME");
+            // SAFETY: initialization runs before Python or user threads can start.
+            env::remove_var("PYTHONHOME");
+            value
+        } else {
+            None
+        };
         check(ffi::Py_InitializeFromConfig(&raw const config));
+        if let Some(home) = python_home {
+            let py = Python::assume_attached();
+            let restored = py
+                .import("os")
+                .and_then(|os| os.getattr("environ")?.set_item("PYTHONHOME", home));
+            if let Err(error) = restored {
+                error.print(py);
+                process::exit(1);
+            }
+        }
         ffi::PyConfig_Clear(config_ptr);
         if !worker {
             let arguments = ffi::PySys_GetObject(c"argv".as_ptr());

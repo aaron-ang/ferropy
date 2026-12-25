@@ -9,10 +9,10 @@ use super::common::{HELLO, assert_same, build, cpython, native, run, venv};
 per_release!(free_threaded:
     rejects_invalid_local_syntax,
     preserves_deferred_import_errors,
+    ignores_files_beside_the_binary,
 );
 
 per_release!(default:
-    ignores_files_beside_the_binary,
     reports_only_why_a_build_falls_back,
 );
 
@@ -58,17 +58,25 @@ fn ignores_files_beside_the_binary(python: &str) {
     for pth in ["probe._pth", pth.as_str()] {
         fs::write(bin.join(pth), "/tmp\n").unwrap();
     }
-    let output = native(&binary)
-        .env("PYTHONPATH", &*dir)
-        .env("PYTHONPLATLIBDIR", "lib64")
-        .output()
-        .unwrap();
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
-        "True True\n",
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let caches = [
+        support::cache(),
+        #[cfg(target_os = "linux")]
+        dir.join("cache:one"),
+    ];
+    for cache in caches {
+        let output = native(&binary)
+            .env("FERROPY_CACHE_DIR", cache)
+            .env("PYTHONPATH", &*dir)
+            .env("PYTHONPLATLIBDIR", "lib64")
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+            "True True\n",
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 fn reports_only_why_a_build_falls_back(python: &str) {

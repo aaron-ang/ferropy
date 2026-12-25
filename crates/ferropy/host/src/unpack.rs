@@ -21,7 +21,7 @@ use crate::cache::{COMPLETE, HASH, MARKER};
 mod staging;
 
 const SECTION: &str = "ferropy";
-/// The separator of the list that `CPython` reads its home as.
+#[cfg(not(target_os = "linux"))]
 const DELIMITER: char = if cfg!(windows) { ';' } else { ':' };
 
 pub(crate) struct Directories {
@@ -52,8 +52,9 @@ pub(crate) fn directories(cache: &Path) -> Result<Directories, String> {
     let (length, archives) = hex(rest, 16).ok_or(damaged)?;
     let size = usize::from_str_radix(length, 16).map_err(|_| damaged)?;
     let (stdlib, program) = archives.split_at_checked(size).ok_or(damaged)?;
-    // CPython splits its home at the separator, as `PYTHONHOME` does, and no
-    // escape keeps a path that holds one whole.
+    // Other platforms can discover a neighboring ._pth through the actual
+    // executable or shared library, so their home must still be set.
+    #[cfg(not(target_os = "linux"))]
     if cache.to_string_lossy().contains(DELIMITER) {
         return Err(format!(
             "the cache directory {} holds `{DELIMITER}`, which separates paths in CPython's home; \
