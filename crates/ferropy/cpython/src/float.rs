@@ -157,7 +157,10 @@ mod fast {
     }
 
     pub(super) fn true_div(x: f64, y: f64) -> Option<f64> {
-        (y != 0.0).then(|| x / y)
+        if y == 0.0 {
+            return None;
+        }
+        Some(x / y)
     }
 
     // `_float_div_mod` in `floatobject.c`.

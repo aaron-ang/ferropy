@@ -8,15 +8,17 @@
 use std::{
     error::Error,
     fs::{self, File},
-    io::Cursor,
+    io::{Cursor, Write as _},
     path::{Path, PathBuf},
     str,
 };
 
-use tempfile::TempDir;
+use fs_mistrust::Mistrust;
 use zip::ZipArchive;
 
 use crate::cache::{COMPLETE, HASH, MARKER};
+
+mod staging;
 
 const SECTION: &str = "ferropy";
 /// The separator of the list that `CPython` reads its home as.
@@ -81,33 +83,70 @@ pub(crate) fn directories(cache: &Path) -> Result<Directories, String> {
 // such as one a cache cleaner emptied, is replaced.
 fn unpack(archive: &[u8], run: &Path, hash: &str) -> Result<(PathBuf, File), Box<dyn Error>> {
     let dir = run.join(hash);
-    fs::create_dir_all(run)?;
+    #[cfg(unix)]
+    let policy = Mistrust::builder()
+        .ignore_environment()
+        .trust_no_group_id()
+        .build()?;
+    #[cfg(not(unix))]
+    let policy = Mistrust::builder().ignore_environment().build()?;
+    let checked = policy
+        .verifier()
+        .permit_readable()
+        .make_secure_dir(run)
+        .map_err(|error| {
+            format!(
+                "unsafe cache directory {}: {error}; set FERROPY_CACHE_DIR to a private directory",
+                run.display()
+            )
+        })?;
     // The short exclusive lock covers the handoff to the shared marker
     // lock. Cleanup cannot remove a directory between discovery and use.
-    let gate = File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(dir.with_extension("lock"))?;
+    let gate = checked.open(
+        format!("{hash}.lock"),
+        File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true),
+    )?;
     gate.lock()?;
     let marker = dir.join(COMPLETE);
     if !marker.is_file() {
-        extract(archive, run, &dir)?;
+        extract(archive, run, &dir, &policy)?;
     }
-    let lease = File::open(marker)?;
+    // A private extraction root protects archive members without scanning every file.
+    policy.verifier().secure_dir(&dir)
+        .map_err(|error| format!("unsafe cache entry {}: {error}; remove this entry or set FERROPY_CACHE_DIR to a private directory", dir.display()))?;
+    let lease = checked.open(Path::new(hash).join(COMPLETE), File::options().read(true))?;
     lease.lock_shared()?;
     Ok((dir, lease))
 }
 
-fn extract(archive: &[u8], run: &Path, dir: &Path) -> Result<(), Box<dyn Error>> {
-    let temporary = TempDir::new_in(run)?;
-    ZipArchive::new(Cursor::new(archive))?.extract(temporary.path())?;
-    fs::write(temporary.path().join(COMPLETE), MARKER)?;
+fn extract(
+    archive: &[u8],
+    run: &Path,
+    dir: &Path,
+    policy: &Mistrust,
+) -> Result<(), Box<dyn Error>> {
+    let temporary = staging::create(run, policy)?;
+    // Keep extracted archive permissions behind a private parent until publication.
+    let contents = temporary.path().join("contents");
+    ZipArchive::new(Cursor::new(archive))?.extract(&contents)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        fs::set_permissions(&contents, fs::Permissions::from_mode(0o700))?;
+    }
+    policy
+        .verifier()
+        .secure_dir(&contents)?
+        .open(COMPLETE, File::options().write(true).create_new(true))?
+        .write_all(MARKER)?;
     if dir.exists() {
         fs::remove_dir_all(dir)?;
     }
-    fs::rename(temporary.path(), dir)?;
-    let _ = temporary.keep();
+    fs::rename(&contents, dir)?;
     Ok(())
 }

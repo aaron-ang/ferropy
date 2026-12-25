@@ -1,3 +1,6 @@
+#[path = "../../host/src/unpack/staging.rs"]
+mod staging;
+
 use std::{
     env,
     fs::{self, File},
@@ -17,6 +20,7 @@ use super::common::{HELLO, assert_same, build, cpython, native, run, unpacked};
 
 per_release!(free_threaded:
     unpacks_once,
+    preserves_working_directory_files,
     shares_the_standard_library,
     cleans_only_inactive_entries,
     archives_the_standard_library_reproducibly,
@@ -33,6 +37,9 @@ per_release!(default:
 per_release!(default:
     reuses_prelinked_interpreter,
 );
+
+#[cfg(unix)]
+per_release!(validates_cache_permissions);
 
 fn stdlib_archives(dir: &Path, python: &str) -> Vec<PathBuf> {
     let cache = env::var_os("FERROPY_CACHE_DIR")
@@ -130,6 +137,29 @@ fn archives_the_standard_library_reproducibly(python: &str) {
         second == first,
         "{python}: the standard library archives differ"
     );
+}
+
+fn preserves_working_directory_files(python: &str) {
+    let dir = support::test_dir();
+    let binary = build(&dir, [("hello.py", HELLO)], python);
+    let cache = dir.join("cache");
+    let names = [".complete", ".complete.tmp"];
+    for name in names {
+        fs::write(dir.join(name), name).unwrap();
+    }
+    for _ in 0..2 {
+        let output = run(native(&binary)
+            .current_dir(&dir)
+            .env("FERROPY_CACHE_DIR", &cache));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        for name in names {
+            assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), name);
+        }
+    }
 }
 
 fn unpacks_once(python: &str) {
@@ -501,4 +531,69 @@ fn reuses_prelinked_interpreter(python: &str) {
         );
         assert_eq!(objects(), initial);
     }
+}
+
+#[cfg(unix)]
+fn validates_cache_permissions(python: &str) {
+    use std::os::unix::fs::{self as unix_fs, MetadataExt as _, PermissionsExt as _};
+
+    let dir = support::test_dir();
+    let binary = build(&dir, [("hello.py", HELLO)], python);
+    let private = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let cache = private.path().join("cache");
+    let output = run(native(&binary).env("FERROPY_CACHE_DIR", &cache));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for path in [&cache, &cache.join("run"), &cache.join("stdlib")] {
+        assert_eq!(fs::metadata(path).unwrap().mode() & 0o777, 0o700);
+    }
+    fs::set_permissions(&cache, fs::Permissions::from_mode(0o775)).unwrap();
+    let output = run(native(&binary)
+        .env("FERROPY_CACHE_DIR", &cache)
+        .env("FS_MISTRUST_DISABLE_PERMISSIONS_CHECKS", "1"));
+    assert!(!output.status.success());
+    // The diagnostic includes the cache's temporary path.
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unsafe cache directory"));
+    fs::set_permissions(&cache, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let entry = unpacked(&cache).pop().unwrap().0;
+    fs::remove_dir_all(&entry).unwrap();
+    fs::create_dir(&entry).unwrap();
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = run(native(&binary).env("FERROPY_CACHE_DIR", &cache));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::metadata(&entry).unwrap().mode() & 0o777, 0o700);
+
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = run(native(&binary).env("FERROPY_CACHE_DIR", &cache));
+    assert!(!output.status.success());
+    // The diagnostic includes the extraction's temporary path.
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unsafe cache entry"));
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let marker = entry.join(".complete");
+    fs::set_permissions(&marker, fs::Permissions::from_mode(0o644)).unwrap();
+    let output = run(native(&binary).env("FERROPY_CACHE_DIR", &cache));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let outside = dir.join("outside-marker");
+    fs::write(&outside, "ferropy-1").unwrap();
+    fs::remove_file(&marker).unwrap();
+    unix_fs::symlink(&outside, &marker).unwrap();
+    let output = run(native(&binary).env("FERROPY_CACHE_DIR", &cache));
+    assert!(!output.status.success());
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "ferropy-1");
 }

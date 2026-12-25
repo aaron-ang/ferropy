@@ -16,6 +16,10 @@ tempfile = "^3"
 [dependencies.ferropy-cpython]
 path = "@cpython@"
 
+[dependencies.fs-mistrust]
+default-features = false
+version = "^0.16"
+
 [dependencies.pyo3]
 default-features = false
 version = "=0.30.1"
