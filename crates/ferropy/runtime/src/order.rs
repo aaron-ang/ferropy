@@ -1,129 +1,117 @@
-//! Python's `<` for values whose order is total, and the builtins that use it.
+//! The builtins that order values with Python's `<` and `>`.
 //!
-//! The transpiler only orders `int`, `bool` and `str` values, and tuples of
-//! them with one type at each position, where `<` never raises and never
-//! runs Python code, so any sequence of comparisons gives `CPython`'s result.
-//! A `key` function runs Python code, once per value and in order, before
-//! any comparison.
+//! `min` and `max` compare each value with the best so far, as `CPython`
+//! does. Sorting compares by a total order that matches `<` wherever `<` is
+//! total and raises nothing, because Rust's sort may panic on any other
+//! order, and raises the first error that `<` would have raised. The order
+//! of values that `<` leaves unordered, such as NaN, is unspecified. A `key`
+//! function runs Python code, once per value and in order, before any
+//! comparison.
 
 use std::cmp::Ordering;
 
-use crate::{PyInt, PyList, Python, Result, RuntimeError, Value};
-
-// Compare two values as Python's `<` and `==` order them. Tuples are dict
-// items, whose distinct keys decide the order before any value is compared,
-// or keys whose elements are totally ordered.
-fn compare(a: &Value, b: &Value) -> Ordering {
-    match (a, b) {
-        (Value::Str(x), Value::Str(y)) => x.cmp(y),
-        (Value::Int(x), Value::Int(y)) => x.cmp(y),
-        (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
-        (Value::Int(x), Value::Bool(y)) => x.cmp(&PyInt::from(i64::from(*y))),
-        (Value::Bool(x), Value::Int(y)) => PyInt::from(i64::from(*x)).cmp(y),
-        (Value::Tuple(x), Value::Tuple(y)) => {
-            let (x, y) = (x.values(), y.values());
-            x.iter()
-                .zip(y)
-                .map(|(a, b)| compare(a, b))
-                .find(|order| order.is_ne())
-                .unwrap_or_else(|| x.len().cmp(&y.len()))
-        }
-        (a, b) => unreachable!(
-            "`{}` and `{}` have no total order",
-            a.type_name(),
-            b.type_name()
-        ),
-    }
-}
+use crate::compare::{self, Order};
+use crate::{PyList, PyNumber, Python, Result, RuntimeError, Value, identity};
 
 /// Return the first smallest value, as `min` does.
 ///
 /// # Errors
-/// Raises a value error when `values` is empty.
+/// Raises a type error for values that `<` does not order, and a value error
+/// when `values` is empty.
 pub fn min(values: impl IntoIterator<Item = Value>, python: Python) -> Result<Value> {
-    first(values, Ordering::Less).ok_or_else(|| empty("min", python))
+    first(values, Order::Lt)?.ok_or_else(|| empty("min", python))
 }
 
 /// Return the first largest value, as `max` does.
 ///
 /// # Errors
-/// Raises a value error when `values` is empty.
+/// Raises a type error for values that `>` does not order, and a value error
+/// when `values` is empty.
 pub fn max(values: impl IntoIterator<Item = Value>, python: Python) -> Result<Value> {
-    first(values, Ordering::Greater).ok_or_else(|| empty("max", python))
+    first(values, Order::Gt)?.ok_or_else(|| empty("max", python))
 }
 
 /// Return the first smallest value, or `default` when there is none.
-#[must_use]
-pub fn min_or(values: impl IntoIterator<Item = Value>, default: Value) -> Value {
-    first(values, Ordering::Less).unwrap_or(default)
+///
+/// # Errors
+/// Raises a type error for values that `<` does not order.
+pub fn min_or(values: impl IntoIterator<Item = Value>, default: Value) -> Result<Value> {
+    Ok(first(values, Order::Lt)?.unwrap_or(default))
 }
 
 /// Return the first largest value, or `default` when there is none.
-#[must_use]
-pub fn max_or(values: impl IntoIterator<Item = Value>, default: Value) -> Value {
-    first(values, Ordering::Greater).unwrap_or(default)
+///
+/// # Errors
+/// Raises a type error for values that `>` does not order.
+pub fn max_or(values: impl IntoIterator<Item = Value>, default: Value) -> Result<Value> {
+    Ok(first(values, Order::Gt)?.unwrap_or(default))
 }
 
 // A later value replaces the best so far only when it orders strictly
 // `toward` it, so the first of equal values wins.
-fn first(values: impl IntoIterator<Item = Value>, toward: Ordering) -> Option<Value> {
-    values.into_iter().reduce(|best, value| {
-        if compare(&value, &best) == toward {
-            value
-        } else {
-            best
-        }
-    })
+fn first(values: impl IntoIterator<Item = Value>, toward: Order) -> Result<Option<Value>> {
+    let mut best = None;
+    for value in values {
+        best = match best {
+            Some(best) if !compare::order(&value, &best, toward)? => Some(best),
+            _ => Some(value),
+        };
+    }
+    Ok(best)
 }
 
 /// Return the first value whose key is smallest, as `min` with `key` does.
 ///
 /// # Errors
-/// Raises what iterating or `key` raises, and a value error when `values` is empty.
+/// Raises what iterating or `key` raises, a type error for keys that the
+/// comparison does not order, and a value error when `values` is empty.
 pub fn min_by(
     values: impl IntoIterator<Item = Result<Value>>,
     key: impl FnMut(&Value) -> Result<Value>,
     python: Python,
 ) -> Result<Value> {
-    first_by(values, key, Ordering::Less)?.ok_or_else(|| empty("min", python))
+    first_by(values, key, Order::Lt)?.ok_or_else(|| empty("min", python))
 }
 
 /// Return the first value whose key is largest, as `max` with `key` does.
 ///
 /// # Errors
-/// Raises what iterating or `key` raises, and a value error when `values` is empty.
+/// Raises what iterating or `key` raises, a type error for keys that the
+/// comparison does not order, and a value error when `values` is empty.
 pub fn max_by(
     values: impl IntoIterator<Item = Result<Value>>,
     key: impl FnMut(&Value) -> Result<Value>,
     python: Python,
 ) -> Result<Value> {
-    first_by(values, key, Ordering::Greater)?.ok_or_else(|| empty("max", python))
+    first_by(values, key, Order::Gt)?.ok_or_else(|| empty("max", python))
 }
 
 /// Return the first value whose key is smallest, or `default` when there is
 /// none.
 ///
 /// # Errors
-/// Raises what iterating or `key` raises.
+/// Raises what iterating or `key` raises, and a type error for keys that the
+/// comparison does not order.
 pub fn min_by_or(
     values: impl IntoIterator<Item = Result<Value>>,
     key: impl FnMut(&Value) -> Result<Value>,
     default: Value,
 ) -> Result<Value> {
-    Ok(first_by(values, key, Ordering::Less)?.unwrap_or(default))
+    Ok(first_by(values, key, Order::Lt)?.unwrap_or(default))
 }
 
 /// Return the first value whose key is largest, or `default` when there is
 /// none.
 ///
 /// # Errors
-/// Raises what iterating or `key` raises.
+/// Raises what iterating or `key` raises, and a type error for keys that the
+/// comparison does not order.
 pub fn max_by_or(
     values: impl IntoIterator<Item = Result<Value>>,
     key: impl FnMut(&Value) -> Result<Value>,
     default: Value,
 ) -> Result<Value> {
-    Ok(first_by(values, key, Ordering::Greater)?.unwrap_or(default))
+    Ok(first_by(values, key, Order::Gt)?.unwrap_or(default))
 }
 
 // Compute each value's key as the value comes, so the key sees the
@@ -132,36 +120,37 @@ pub fn max_by_or(
 fn first_by(
     values: impl IntoIterator<Item = Result<Value>>,
     mut key: impl FnMut(&Value) -> Result<Value>,
-    toward: Ordering,
+    toward: Order,
 ) -> Result<Option<Value>> {
     let mut best: Option<(Value, Value)> = None;
     for value in values {
         let value = value?;
         let found = key(&value)?;
-        if best
-            .as_ref()
-            .is_none_or(|(best, _)| compare(&found, best) == toward)
-        {
-            best = Some((found, value));
-        }
+        best = match best {
+            Some((best, kept)) if !compare::order(&found, &best, toward)? => Some((best, kept)),
+            _ => Some((found, value)),
+        };
     }
     Ok(best.map(|(_, value)| value))
 }
 
 /// Return a new list of the values in order, as `sorted` does. Equal values
 /// keep their order, in reverse too.
-#[must_use]
-pub fn sorted(values: impl IntoIterator<Item = Value>, reverse: bool) -> PyList {
+///
+/// # Errors
+/// Raises a type error for values that `<` does not order.
+pub fn sorted(values: impl IntoIterator<Item = Value>, reverse: bool) -> Result<PyList> {
     let mut values: Vec<Value> = values.into_iter().collect();
-    sort(&mut values, reverse);
-    PyList::new(values)
+    sort(&mut values, reverse)?;
+    Ok(PyList::new(values))
 }
 
 /// Return a new list of the values in the order of their keys, as `sorted`
 /// with `key` does. Values with equal keys keep their order, in reverse too.
 ///
 /// # Errors
-/// Raises what `key` raises.
+/// Raises what `key` raises, and a type error for keys that `<` does not
+/// order.
 pub fn sorted_by(
     values: impl IntoIterator<Item = Value>,
     reverse: bool,
@@ -181,20 +170,93 @@ pub(crate) fn sort_by(
 ) -> Result<()> {
     let keys = values.iter().map(key).collect::<Result<Vec<_>>>()?;
     let mut keyed = keys.into_iter().zip(values.drain(..)).collect::<Vec<_>>();
+    let mut error = None;
     if reverse {
-        keyed.sort_by(|(a, _), (b, _)| compare(b, a));
+        keyed.sort_by(|(a, _), (b, _)| total(b, a, &mut error));
     } else {
-        keyed.sort_by(|(a, _), (b, _)| compare(a, b));
+        keyed.sort_by(|(a, _), (b, _)| total(a, b, &mut error));
     }
     values.extend(keyed.into_iter().map(|(_, value)| value));
-    Ok(())
+    error.map_or(Ok(()), Err)
 }
 
-pub(crate) fn sort(values: &mut [Value], reverse: bool) {
+pub(crate) fn sort(values: &mut [Value], reverse: bool) -> Result<()> {
+    let mut error = None;
     if reverse {
-        values.sort_by(|a, b| compare(b, a));
+        values.sort_by(|a, b| total(b, a, &mut error));
     } else {
-        values.sort_by(compare);
+        values.sort_by(|a, b| total(a, b, &mut error));
+    }
+    error.map_or(Ok(()), Err)
+}
+
+// Order two values as `<` does where it is total and raises nothing. A NaN
+// orders after every other number, and NaNs order by their identity, so a
+// NaN equals only itself, as container comparisons treat it. Values that
+// `<` does not compare order by kind, and record the first error.
+fn total(a: &Value, b: &Value, error: &mut Option<RuntimeError>) -> Ordering {
+    match (a, b) {
+        (Value::Int(x), Value::Int(y)) => x.cmp(y),
+        (Value::Str(x), Value::Str(y)) => x.cmp(y),
+        (Value::List(x), Value::List(y)) => lexicographic(&x.items(), &y.items(), error),
+        (Value::Tuple(x), Value::Tuple(y)) => lexicographic(x.values(), y.values(), error),
+        (Value::Float(x), Value::Float(y)) if x.is_nan() && y.is_nan() => {
+            x.to_bits().cmp(&y.to_bits())
+        }
+        _ => {
+            if let (Some(x), Some(y)) = (real(a), real(b)) {
+                return x
+                    .partial_cmp(&y)
+                    .unwrap_or_else(|| is_nan(a).cmp(&is_nan(b)));
+            }
+            if error.is_none() {
+                *error = compare::order(a, b, Order::Lt).err();
+            }
+            kind(a).cmp(kind(b))
+        }
+    }
+}
+
+// Compare elements in turn, as `<` on lists and tuples does, then lengths.
+// A NaN without an identity is never the same object as another, so `<` on
+// containers stops at elements that hold one.
+fn lexicographic(x: &[Value], y: &[Value], error: &mut Option<RuntimeError>) -> Ordering {
+    for (a, b) in x.iter().zip(y) {
+        let order = total(a, b, error);
+        if order.is_ne() || anonymous_nan(a) {
+            return order;
+        }
+    }
+    x.len().cmp(&y.len())
+}
+
+// A number that `<` compares with other such numbers.
+fn real(value: &Value) -> Option<PyNumber> {
+    value
+        .as_number()
+        .filter(|number| !matches!(number, PyNumber::Complex(_)))
+}
+
+fn is_nan(value: &Value) -> bool {
+    matches!(value, Value::Float(f) if f.is_nan())
+}
+
+fn anonymous_nan(value: &Value) -> bool {
+    match value {
+        Value::Float(f) => !identity::same(*f, *f),
+        Value::List(list) => list.items().iter().any(anonymous_nan),
+        Value::Tuple(tuple) => tuple.values().iter().any(anonymous_nan),
+        _ => false,
+    }
+}
+
+// Group values whose order `total` decides by their contents, and tell
+// other kinds apart.
+fn kind(value: &Value) -> &'static str {
+    if real(value).is_some() {
+        ""
+    } else {
+        value.type_name()
     }
 }
 

@@ -199,8 +199,12 @@ impl PyList {
 
     /// Sort the list in place, as `list.sort` does. Equal elements keep
     /// their order, in reverse too.
-    pub fn sort(&self, reverse: bool) {
-        order::sort(&mut self.0.borrow_mut(), reverse);
+    ///
+    /// # Errors
+    /// Raises a type error for elements that `<` does not order, which
+    /// leaves the elements in an unspecified order.
+    pub fn sort(&self, reverse: bool) -> Result<()> {
+        order::sort(&mut self.0.borrow_mut(), reverse)
     }
 
     /// Sort the list in place by the keys of its elements, as `list.sort`
@@ -208,8 +212,9 @@ impl PyList {
     /// any change made to it then is discarded.
     ///
     /// # Errors
-    /// Raises what `key` raises, which leaves the list as it was, and a value
-    /// error when `key` changed the list.
+    /// Raises what `key` raises, which leaves the list as it was, a type
+    /// error for keys that `<` does not order, and a value error when `key`
+    /// changed the list.
     pub fn sort_by(&self, reverse: bool, key: impl FnMut(&Value) -> Result<Value>) -> Result<()> {
         let mut values = mem::take(&mut *self.0.borrow_mut());
         let sorted = order::sort_by(&mut values, reverse, key);

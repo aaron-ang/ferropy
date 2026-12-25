@@ -14,7 +14,7 @@ fn run() -> rt::Result<()> {
                 vec![Value::from(PyInt::from(2i64)), Value::from(PyInt::from(1i64))],
             );
             let default = Value::from(f0(PyInt::from(0i64))?);
-            rt::order::min_or(values, default)
+            rt::order::min_or(values, default)?
         }
             .number()?
             .to_str()?,
