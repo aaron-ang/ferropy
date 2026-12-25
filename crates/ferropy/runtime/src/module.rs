@@ -214,6 +214,18 @@ impl<T: Clone + 'static> Global<T> {
         key.with(|global| global.0.borrow().clone())
     }
 
+    /// Read a value that the module's code always stores before any code
+    /// reads it, such as a default that a `def` evaluates for its calls.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the module has not stored the value, which the compiler
+    /// rules out.
+    #[must_use]
+    pub fn get(key: &'static LocalKey<Self>) -> T {
+        Self::load(key).expect("the module stores the value before any code reads it")
+    }
+
     /// Read the name from code in its own module.
     ///
     /// # Errors

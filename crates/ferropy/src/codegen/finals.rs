@@ -2,7 +2,7 @@ use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprName, Number, Stmt};
 
-use super::{Emitter, Shared, expr::Typed};
+use super::{Emitter, Shared, expr::Typed, functions};
 use crate::rust_type::RustType;
 use crate::{analysis, syntax};
 
@@ -42,13 +42,14 @@ fn literal(expr: &Expr) -> Option<(TokenStream, TokenStream, RustType)> {
 }
 
 // Report whether a top-level statement runs no code that can read the
-// module's names. Defaults are always literals, and an imported module
-// cannot reach this one. The gate rejects imports of the entry module and
-// eager import cycles. The emitter skips this analysis for every module
-// that participates in a cycle through a function.
+// module's names. An imported module cannot reach this one: the gate
+// rejects imports of the entry module and eager import cycles. The emitter
+// skips this analysis for every module that participates in a cycle
+// through a function.
 pub(super) fn inert(stmt: &Stmt) -> bool {
     match stmt {
-        Stmt::FunctionDef(_) | Stmt::Pass(_) | Stmt::Import(_) | Stmt::ImportFrom(_) => true,
+        Stmt::FunctionDef(def) => functions::literal_defaults(def),
+        Stmt::Pass(_) | Stmt::Import(_) | Stmt::ImportFrom(_) => true,
         Stmt::Expr(s) => s.value.is_string_literal_expr(),
         Stmt::Assign(s) => syntax::constant(&s.value),
         Stmt::AnnAssign(s) => s.value.as_deref().is_none_or(syntax::constant),

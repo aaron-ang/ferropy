@@ -1,5 +1,7 @@
 //! Collect signatures before bodies so recursive calls resolve.
 
+use std::mem;
+
 use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
@@ -13,6 +15,8 @@ use ty_python_semantic::{HasType, types::Type};
 use super::{
     Crate, Emitter, Signature,
     expr::{self, Typed},
+    state::Fallback,
+    stmt,
 };
 use crate::analysis::{self, flow};
 use crate::exports;
@@ -39,11 +43,7 @@ fn call_free(stmt: &Stmt, marker: bool) -> bool {
     match stmt {
         Stmt::FunctionDef(def) => {
             (def.decorator_list.is_empty() || marker)
-                && def
-                    .parameters
-                    .iter_non_variadic_params()
-                    .filter_map(|param| param.default.as_deref())
-                    .all(syntax::constant)
+                && literal_defaults(def)
                 && def
                     .parameters
                     .iter()
@@ -61,6 +61,15 @@ fn call_free(stmt: &Stmt, marker: bool) -> bool {
         }
         _ => false,
     }
+}
+
+// Report whether a def's defaults hold only literals and displays of them,
+// which neither call a function nor read a name.
+pub(super) fn literal_defaults(def: &StmtFunctionDef) -> bool {
+    def.parameters
+        .iter_non_variadic_params()
+        .filter_map(|param| param.default.as_deref())
+        .all(literal_display)
 }
 
 // Report whether an expression holds only literals and displays of them,
@@ -114,6 +123,9 @@ impl Visitor<'_> for CallFree {
     }
 }
 
+// The index of the parameter that an argument binds, and the argument.
+type Bound<'e> = (usize, &'e Expr);
+
 impl Emitter<'_, '_> {
     pub(super) fn declare_all(&mut self, suite: &[&Stmt]) -> Result<()> {
         let mut last_effect = TextSize::default();
@@ -141,7 +153,6 @@ impl Emitter<'_, '_> {
             || def.type_params.is_some()
             || args.vararg.is_some()
             || args.kwarg.is_some()
-            || !args.kwonlyargs.is_empty()
         {
             bail!(
                 "{}: unsupported function signature",
@@ -149,8 +160,9 @@ impl Emitter<'_, '_> {
             );
         }
         let mut params = Vec::new();
+        let mut names = Vec::new();
         let mut defaults = Vec::new();
-        for param in args.iter_non_variadic_params() {
+        for (index, param) in args.iter_non_variadic_params().enumerate() {
             let annotation = param.parameter.annotation.as_deref().ok_or_else(|| {
                 anyhow!("{}: unannotated parameter", self.location(param.start()))
             })?;
@@ -164,15 +176,18 @@ impl Emitter<'_, '_> {
                         ty = boundary(ty);
                     }
                     self.converted(value.clone(), ty, default.start())?;
-                    Some(value)
+                    Some(Fallback::Constant(value))
                 }
-                Some(default) => bail!(
-                    "{}: only literal constant defaults are supported",
-                    self.location(default.start())
-                ),
+                Some(default) => {
+                    if ty.join(self.ty(default)?) != ty {
+                        ty = boundary(ty);
+                    }
+                    Some(Fallback::Stored(default_key(def, param.name())))
+                }
                 None => None,
             };
             params.push(ty);
+            names.push((index >= args.posonlyargs.len()).then(|| param.name().to_string()));
             defaults.push(default);
         }
         let annotation = def
@@ -190,6 +205,7 @@ impl Emitter<'_, '_> {
             index: self.functions.len(),
             borrowed: params.iter().map(|ty| !ty.is_copy()).collect(),
             params,
+            names,
             defaults,
             returns: self.ty(annotation)?,
             needs_wide: self.shared.kind == Crate::Library
@@ -372,6 +388,58 @@ impl Emitter<'_, '_> {
         Some(wide)
     }
 
+    // Store the defaults that a def evaluates, in order, for calls to read.
+    pub(super) fn store_defaults(&mut self, def: &StmtFunctionDef) -> Result<()> {
+        // A def the gate rejected has no signature.
+        let Some(sig) = self.functions.get(def.name.as_str()).cloned() else {
+            return Ok(());
+        };
+        for (param, fallback) in def.parameters.iter_non_variadic_params().zip(&sig.defaults) {
+            let (Some(Fallback::Stored(key)), Some(default)) = (fallback, &param.default) else {
+                continue;
+            };
+            let (value, ty) = self.expr(default)?;
+            self.global(self.module, key, ty);
+            self.bind(key, default.range(), value, ty)?;
+        }
+        Ok(())
+    }
+
+    // The parameter each argument of `call` binds, in the order Python
+    // evaluates the arguments, and which parameters the call gives.
+    fn bind_arguments<'e>(
+        &self,
+        call: &'e ExprCall,
+        sig: &Signature,
+        name: &str,
+    ) -> Result<(Vec<Bound<'e>>, Vec<bool>)> {
+        let invalid = || anyhow!("{}: invalid call to {name}", self.location(call.start()));
+        let mut bound = Vec::with_capacity(call.arguments.len());
+        bound.extend(call.arguments.args.iter().enumerate());
+        for keyword in &call.arguments.keywords {
+            let index = keyword
+                .arg
+                .as_ref()
+                .and_then(|arg| sig.keyword(arg))
+                .ok_or_else(invalid)?;
+            bound.push((index, &keyword.value));
+        }
+        let mut given = vec![false; sig.params.len()];
+        for &(index, _) in &bound {
+            if index >= given.len() || mem::replace(&mut given[index], true) {
+                return Err(invalid());
+            }
+        }
+        if given
+            .iter()
+            .zip(&sig.defaults)
+            .any(|(given, default)| !given && default.is_none())
+        {
+            return Err(invalid());
+        }
+        Ok((bound, given))
+    }
+
     // Call a first-party function, filling in defaults for missing arguments.
     pub(super) fn invoke(
         &mut self,
@@ -379,28 +447,61 @@ impl Emitter<'_, '_> {
         mut sig: Signature,
         name: &str,
     ) -> Result<Typed> {
-        let args = call.arguments.args.as_ref();
-        let given = args.len();
-        if given > sig.params.len() || sig.defaults[given..].iter().any(Option::is_none) {
-            bail!("{}: invalid call to {name}", self.location(call.start()));
-        }
-        // Choose a copy before converting any argument. A later argument
-        // can require the wide copy, which takes every parameter wide.
-        let mut arguments = Vec::with_capacity(given);
-        let mut wide = false;
-        for (index, arg) in args.iter().enumerate() {
-            let ty = sig.params[index];
+        let (bound, given) = self.bind_arguments(call, &sig, name)?;
+        // Arguments that run out of parameter order go to temporaries first,
+        // unless they are stable.
+        let ordered = bound
+            .iter()
+            .filter(|(_, arg)| !self.stable(arg))
+            .is_sorted_by_key(|&(index, _)| index);
+        let mut temporaries = Vec::new();
+        let mut arguments = vec![None; sig.params.len()];
+        let mut reachable = vec![true; sig.params.len()];
+        let mut sources = vec![None; sig.params.len()];
+        for &(index, arg) in &bound {
+            sources[index] = Some(arg);
             if analysis::unreachable(&self.model, arg.range()) {
-                arguments.push((quote!(unreachable!()), ty));
+                reachable[index] = false;
+                arguments[index] = Some((arg.start(), (quote!(unreachable!()), sig.params[index])));
                 continue;
             }
-            let value = if sig.borrowed[index] {
+            let mut value = if sig.borrowed[index] {
                 self.borrowed(arg)?
             } else {
                 self.expr(arg)?
             };
+            if !ordered && !self.stable(arg) {
+                let temporary = format_ident!("a{index}");
+                let code = stmt::ungroup(value.0);
+                temporaries.push(quote!(let #temporary = #code;));
+                value.0 = quote!(#temporary);
+            }
+            arguments[index] = Some((arg.start(), value));
+        }
+        for (index, default) in sig.defaults.iter().enumerate() {
+            match default {
+                _ if given[index] => {}
+                Some(Fallback::Stored(key)) => {
+                    let (path, storage) = self.global(sig.module, key, sig.params[index]);
+                    let value = (quote!(rt::Global::get(&#path)), storage);
+                    arguments[index] = Some((call.start(), value));
+                }
+                Some(Fallback::Constant(value)) => {
+                    arguments[index] = Some((call.start(), value.clone()));
+                }
+                None => unreachable!("every missing argument has a default"),
+            }
+        }
+        // Choose a copy before converting any argument. A later argument
+        // can require the wide copy, which takes every parameter wide.
+        let mut wide = false;
+        for (index, argument) in arguments.iter().enumerate() {
+            let (Some((_, (_, found))), true) = (argument, reachable[index]) else {
+                continue;
+            };
+            let ty = sig.params[index];
             let target = boundary(ty);
-            if target != ty && ty.join(value.1) != ty {
+            if target != ty && ty.join(*found) != ty {
                 if self.wide_body {
                     wide = true;
                 } else {
@@ -408,7 +509,6 @@ impl Emitter<'_, '_> {
                     sig.params[index] = target;
                 }
             }
-            arguments.push(value);
         }
         if wide {
             // Wide library calls must not change the exact signature, even
@@ -422,37 +522,31 @@ impl Emitter<'_, '_> {
             sig.returns = boundary(sig.returns);
         }
         let mut values = Vec::with_capacity(sig.params.len());
-        for (index, ((arg, value), &ty)) in args.iter().zip(arguments).zip(&sig.params).enumerate()
-        {
-            let value = if sig.borrowed[index]
-                && value.1 != ty
-                && matches!(arg, Expr::Name(name) if self.stored(name).is_some())
-            {
-                self.expr(arg)?
-            } else {
-                value
+        for (index, (argument, &ty)) in arguments.into_iter().zip(&sig.params).enumerate() {
+            let (at, value) = argument.expect("every parameter has an argument or a default");
+            let value = match sources[index] {
+                Some(arg @ Expr::Name(name))
+                    if sig.borrowed[index] && value.1 != ty && self.stored(name).is_some() =>
+                {
+                    self.expr(arg)?
+                }
+                _ => value,
             };
-            let value = self.converted(value, ty, arg.start())?;
+            let value = self.converted(value, ty, at)?;
             values.push(if sig.borrowed[index] {
                 quote!(&#value)
             } else {
                 value
             });
         }
-        for ((default, &ty), &borrowed) in sig.defaults[given..]
-            .iter()
-            .zip(&sig.params[given..])
-            .zip(&sig.borrowed[given..])
-        {
-            let default = default
-                .clone()
-                .expect("every missing argument has a default");
-            let value =
-                expr::convert(default, ty).expect("a default converts to its parameter's type");
-            values.push(if borrowed { quote!(&#value) } else { value });
-        }
         let id = sig.path(self.module, wide);
-        Ok((quote!(#id(#(#values),*)?), sig.returns))
+        let call = quote!(#id(#(#values),*)?);
+        let call = if temporaries.is_empty() {
+            call
+        } else {
+            quote!(({ #(#temporaries)* #call }))
+        };
+        Ok((call, sig.returns))
     }
 
     // Keep local calls and calls from other modules on the same signature.
@@ -467,6 +561,12 @@ impl Emitter<'_, '_> {
         );
         self.shared.retry = true;
     }
+}
+
+// The module state that holds the default a def evaluated for a parameter,
+// under a name that no Python name can spell.
+fn default_key(def: &StmtFunctionDef, param: &str) -> String {
+    format!("the default of `{param}` in `{}`", def.name)
 }
 
 pub(super) fn wide_id(sig: &Signature) -> Ident {

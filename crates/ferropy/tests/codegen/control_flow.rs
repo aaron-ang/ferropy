@@ -202,10 +202,6 @@ fn rejects_unsupported_code_before_writing_output() {
         import json
     "}), @"input.py:2:8: error[unsupported-syntax] importing `json` from outside the source root is not supported yet");
     insta::assert_snapshot!(differential::rejected(indoc! {"
-        def f(x: list[int] = []) -> int:
-            return len(x)
-    "}), @"input.py:1:22: error[unsupported-syntax] default other than a literal constant is not supported yet");
-    insta::assert_snapshot!(differential::rejected(indoc! {"
         for i in range(0):
             print(i)
         print(i)

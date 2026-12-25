@@ -111,7 +111,6 @@ fn starred_arguments_are_rejected() {
         for i in range(*t):
             print(i)
         y = print(*xs)
-        print(*xs, sep='')
     "});
     insta::assert_snapshot!(errors, @"
     input.py:6:9: error[unsupported-syntax] starred argument is not supported yet
@@ -119,7 +118,6 @@ fn starred_arguments_are_rejected() {
     input.py:6:50: error[unsupported-syntax] starred argument is not supported yet
     input.py:7:16: error[unsupported-syntax] starred argument is not supported yet
     input.py:9:5: error[unsupported-operation] `print` as a value is not supported
-    input.py:10:12: error[unsupported-syntax] keyword argument is not supported yet
     ");
 }
 
@@ -128,7 +126,7 @@ fn unsupported_constructs_in_source_order() {
     let errors = report(indoc! {r#"
         ys = [v * 2 for v in [1, 2]]
         g = lambda v: v
-        print(f"{1:>3}", end="")
+        print(f"{1:>3}", flush=True)
         s = b"ab"
         class P:
             pass
@@ -508,7 +506,6 @@ fn class_bodies_report_type_errors() {
     input.py:29:17: error[unsupported-syntax] nested function is not supported yet
     input.py:35:15: error[unsupported-syntax] `async` function is not supported
     input.py:38:9: error[unsupported-syntax] `*args` or `**kwargs` parameter is not supported
-    input.py:41:9: error[unsupported-syntax] keyword-only parameter is not supported yet
     input.py:45:9: error[unsupported-syntax] `*args` or `**kwargs` parameter is not supported
     ");
 }
@@ -599,15 +596,15 @@ fn emitter_rejections_report_across_modules() {
 #[test]
 fn rejected_signatures_keep_emitter_rejections() {
     let errors = report(indoc! {"
-        def f(x: int = len('a')) -> int:
-            return x
+        def f(*xs: int) -> int:
+            return len(xs)
 
 
         print(f())
         print('1'.isdigit())
     "});
     insta::assert_snapshot!(errors, @r#"
-    input.py:1:16: error[unsupported-syntax] default other than a literal constant is not supported yet
+    input.py:1:5: error[unsupported-syntax] `*args` or `**kwargs` parameter is not supported
     input.py:6:7: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
     "#);
 }

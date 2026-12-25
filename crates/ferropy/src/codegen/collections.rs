@@ -1,7 +1,7 @@
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{Expr, ExprDict, ExprSlice, ExprSubscript};
+use ruff_python_ast::{Expr, ExprDict, ExprSlice, ExprStarred, ExprSubscript};
 use ruff_text_size::Ranged;
 
 use super::{Emitter, Unsupported, expr};
@@ -102,28 +102,7 @@ impl Emitter<'_, '_> {
         let mut steps = Vec::new();
         for element in elements {
             if let Expr::Starred(starred) = element {
-                let (code, ty) = self.expr(&starred.value)?;
-                if !matches!(
-                    ty,
-                    RustType::String
-                        | List
-                        | Tuple
-                        | Dict
-                        | RustType::Set
-                        | RustType::FrozenSet
-                        | RustType::Value
-                ) {
-                    return Err(Unsupported::error(
-                        starred.value.as_ref(),
-                        "unsupported-operation",
-                        format!(
-                            "unpacking a value of type `{}`",
-                            self.python_type(&starred.value)
-                        ),
-                        false,
-                    ));
-                }
-                let iterable = expr::boxed((code, ty));
+                let iterable = self.starred(starred)?;
                 steps.push(quote!(values.extend(#iterable.starred()?);));
             } else {
                 let value = self.boxed(element)?;
@@ -135,5 +114,31 @@ impl Emitter<'_, '_> {
             #(#steps)*
             values
         }))
+    }
+
+    // Box the iterable a starred element unpacks.
+    pub(super) fn starred(&mut self, starred: &ExprStarred) -> Result<TokenStream> {
+        let (code, ty) = self.expr(&starred.value)?;
+        if !matches!(
+            ty,
+            RustType::String
+                | List
+                | Tuple
+                | Dict
+                | RustType::Set
+                | RustType::FrozenSet
+                | RustType::Value
+        ) {
+            return Err(Unsupported::error(
+                starred.value.as_ref(),
+                "unsupported-operation",
+                format!(
+                    "unpacking a value of type `{}`",
+                    self.python_type(&starred.value)
+                ),
+                false,
+            ));
+        }
+        Ok(expr::boxed((code, ty)))
     }
 }

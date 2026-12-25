@@ -185,7 +185,7 @@ impl<'a> Validator<'a, '_> {
             && analysis::builtin(self.model, &call.func, "range")
         {
             self.check_syntax(iter);
-            self.visit_call_arguments(call);
+            self.visit_call_arguments(call, false);
             if !target.is_name_expr() {
                 self.unsupported(
                     target.range(),
@@ -435,30 +435,6 @@ impl<'a> Validator<'a, '_> {
                 rust_type::to_rust_type(self.model.db(), &self.environment, ty)
                     .is_ok_and(RustType::is_set)
             })
-    }
-
-    fn visit_call_arguments(&mut self, call: &'a ExprCall) {
-        // The emitter spreads starred arguments only into `print`.
-        if !analysis::builtin(self.model, &call.func, "print") {
-            for arg in call
-                .arguments
-                .args
-                .iter()
-                .filter(|arg| arg.is_starred_expr())
-            {
-                self.unsupported(arg.range(), &syntax::starred_argument());
-            }
-        }
-        if !self.consumes_arguments(call) {
-            self.visit_arguments(&call.arguments);
-            return;
-        }
-        for arg in &call.arguments.args {
-            match arg {
-                Expr::Generator(generator) => self.visit_consumed(arg, generator),
-                _ => self.visit_expr(arg),
-            }
-        }
     }
 
     // Report a generator expression that nothing consumes where it is
@@ -719,6 +695,65 @@ impl<'a> Validator<'a, '_> {
         self.tainted.insert(name.range());
     }
 
+    // Visit a call's arguments. The emitter passes keyword arguments to the
+    // program's own functions and `print`'s `sep` and `end`, and reports
+    // the others.
+    fn visit_call_arguments(&mut self, call: &'a ExprCall, print: bool) {
+        // The emitter spreads starred arguments only into `print`.
+        if !analysis::builtin(self.model, &call.func, "print") {
+            for arg in call
+                .arguments
+                .args
+                .iter()
+                .filter(|arg| arg.is_starred_expr())
+            {
+                self.unsupported(arg.range(), &syntax::starred_argument());
+            }
+        }
+        let consumes = self.consumes_arguments(call);
+        for arg in &call.arguments.args {
+            match arg {
+                Expr::Generator(generator) if consumes => self.visit_consumed(arg, generator),
+                _ => self.visit_expr(arg),
+            }
+        }
+        let own = self.own_function(&call.func);
+        for keyword in &call.arguments.keywords {
+            let accepted = match &keyword.arg {
+                Some(name) if print => matches!(name.as_str(), "sep" | "end"),
+                Some(_) => own,
+                None => false,
+            };
+            if accepted {
+                self.visit_expr(&keyword.value);
+            } else {
+                self.visit_keyword(keyword);
+            }
+        }
+    }
+
+    // Report whether a callee names, directly or through its module, a
+    // function the program defines.
+    fn own_function(&self, callee: &Expr) -> bool {
+        let named = match callee {
+            Expr::Name(_) => true,
+            Expr::Attribute(attr) => matches!(
+                attr.value.inferred_type(self.model),
+                Some(Type::ModuleLiteral(_))
+            ),
+            _ => false,
+        };
+        let db = self.model.db();
+        let Some(ty @ Type::FunctionLiteral(_)) = callee.inferred_type(self.model) else {
+            return false;
+        };
+        named
+            && ty
+                .definition(db, &self.environment)
+                .and_then(|definition| definition.definition())
+                .is_some_and(|definition| self.program.module_index(definition.file(db)).is_some())
+    }
+
     // Check code whose names have no usable types, such as a lambda body,
     // for syntax only.
     fn untyped(&mut self, visit: impl FnOnce(&mut Self)) {
@@ -812,14 +847,6 @@ impl<'a> Validator<'a, '_> {
             }
             if annotation.is_none_or(|annotation| self.type_error(annotation).is_some()) {
                 self.tainted.insert(param.parameter.name.range());
-            }
-            if let Some(default) = param.default.as_deref()
-                && !syntax::constant(default)
-            {
-                self.unsupported(
-                    default.range(),
-                    &Unsupported::new("default other than a literal constant", true),
-                );
             }
         }
         // Variadic parameters are already reported, so reading them repeats it.
@@ -934,7 +961,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                     && analysis::builtin(self.model, &call.func, "print") =>
             {
                 self.check_syntax(&s.value);
-                self.visit_arguments(&call.arguments);
+                self.visit_call_arguments(call, true);
             }
             Stmt::For(s) => {
                 self.check_rebound_reads(s);
@@ -1030,7 +1057,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
     }
 
     fn visit_keyword(&mut self, keyword: &'a Keyword) {
-        self.unsupported(keyword.range(), &syntax::keyword_argument());
+        self.unsupported(keyword.range(), &syntax::keyword_argument(keyword));
         visitor::walk_keyword(self, keyword);
     }
 
@@ -1161,7 +1188,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                     }
                     other => self.visit_expr(other),
                 }
-                self.visit_call_arguments(call);
+                self.visit_call_arguments(call, false);
             }
             _ => visitor::walk_expr(self, expr),
         }

@@ -67,17 +67,17 @@ pub fn repeat(value: &str, count: &PyInt) -> Result<String> {
     Ok(out)
 }
 
-/// Join the `str` of each value with spaces, as `print(*values)` writes
-/// them.
+/// Join the `str` of each value with `separator`, as `print(*values,
+/// sep=separator)` writes them.
 ///
 /// # Errors
 /// Raises the error that converting a value to `str` raises.
-pub fn join_str(values: &[Value], python: Python) -> Result<String> {
+pub fn join_str(values: &[Value], separator: &str, python: Python) -> Result<String> {
     let texts = values
         .iter()
         .map(|value| value.to_str(python))
         .collect::<Result<Vec<_>>>()?;
-    Ok(texts.join(" "))
+    Ok(texts.join(separator))
 }
 
 /// Iterate over the code points of a string as one-character strings, as

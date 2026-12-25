@@ -1,0 +1,40 @@
+---
+source: crates/ferropy/tests/codegen/functions.rs
+expression: translation
+---
+```python
+def total(a: int, *, b: int = 0) -> int:
+    return a + b
+
+
+print(total(1, b=True), total(b=2, a=False), total(True))
+```
+
+```output
+2 2 1
+```
+
+```rust
+use ferropy_runtime::{self as rt, Op, PyInt, PyNumber};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn f0(v0: PyNumber, v1: PyNumber) -> rt::Result<PyNumber> {
+    return Ok(v0.binary(Op::Add, v1, PYTHON)?);
+}
+fn run() -> rt::Result<()> {
+    {
+        let p0 = f0(PyNumber::from(PyInt::from(1i64)), PyNumber::from(true))?;
+        let p1 = f0(PyNumber::from(false), PyNumber::from(PyInt::from(2i64)))?;
+        let p2 = f0(PyNumber::from(true), PyNumber::from(PyInt::from(0i64)))?;
+        rt::println!("{} {} {}", p0.to_str()?, p1.to_str()?, p2.to_str()?);
+    }
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

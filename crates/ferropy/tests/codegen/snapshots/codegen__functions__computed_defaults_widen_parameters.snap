@@ -1,0 +1,66 @@
+---
+source: crates/ferropy/tests/codegen/functions.rs
+expression: translation
+---
+```python
+def flag() -> bool:
+    return True
+
+
+n = 3
+
+
+def scale(x: int = flag(), q: float = n) -> float:
+    return x * q
+
+
+print(scale(), scale(2), scale(q=1.5))
+```
+
+```output
+3 6 1.5
+```
+
+```rust
+use ferropy_runtime::{self as rt, Op, PyInt, PyNumber};
+const PYTHON: rt::Python = rt::Python::V3_14;
+thread_local! {
+    /// the default of `x` in `scale`
+    static G0: rt::Global<bool> = const { rt::Global::new() };
+    /// the default of `q` in `scale`
+    static G1: rt::Global<PyInt> = const { rt::Global::new() };
+}
+fn f0() -> rt::Result<bool> {
+    return Ok(true);
+}
+fn f1(v0: PyNumber, v1: PyNumber) -> rt::Result<PyNumber> {
+    return Ok(v0.binary(Op::Mul, v1, PYTHON)?);
+}
+fn run() -> rt::Result<()> {
+    let v0: PyInt;
+    v0 = PyInt::from(3i64);
+    rt::Global::store(&G0, f0()?);
+    rt::Global::store(&G1, v0);
+    {
+        let p0 = f1(
+            PyNumber::from(rt::Global::get(&G0)),
+            PyNumber::from(rt::Global::get(&G1)),
+        )?;
+        let p1 = f1(
+            PyNumber::from(PyInt::from(2i64)),
+            PyNumber::from(rt::Global::get(&G1)),
+        )?;
+        let p2 = f1(PyNumber::from(rt::Global::get(&G0)), PyNumber::from(1.5f64))?;
+        rt::println!("{} {} {}", p0.to_str()?, p1.to_str()?, p2.to_str()?);
+    }
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

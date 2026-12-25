@@ -51,13 +51,12 @@ pub(super) fn emit_module(
     items.extend(emitter.scope(|scope| {
         let body = scope.capture(|scope| {
             for &stmt in &suite {
-                if let Stmt::FunctionDef(def) = stmt {
-                    // Calling by Rust path must not expose a function before Python's def.
-                    if cyclic {
-                        scope.bind_import(def.name.as_str());
-                    }
-                } else {
-                    scope.checked(stmt)?;
+                scope.checked(stmt)?;
+                // Calling by Rust path must not expose a function before Python's def.
+                if let Stmt::FunctionDef(def) = stmt
+                    && cyclic
+                {
+                    scope.bind_import(def.name.as_str());
                 }
             }
             Ok(())

@@ -50,16 +50,36 @@ pub(super) struct Signature {
     pub(super) index: usize,
     pub(super) params: Vec<RustType>,
     pub(super) borrowed: Vec<bool>,
-    pub(super) defaults: Vec<Option<Typed>>,
+    // The names keyword arguments bind, which positional-only parameters
+    // lack.
+    pub(super) names: Vec<Option<String>>,
+    pub(super) defaults: Vec<Option<Fallback>>,
     pub(super) returns: RustType,
     // A library wrapper or another wide body can call this function with
     // an argument outside the narrow signature.
     pub(super) needs_wide: bool,
 }
 
+// The value a call passes for a parameter it gives no argument.
+#[derive(Clone)]
+pub(super) enum Fallback {
+    // A literal constant, which evaluates to an equal value every time.
+    Constant(Typed),
+    // The value the def evaluated, which it stores in the module state that
+    // this key names.
+    Stored(String),
+}
+
 impl Signature {
     pub(super) fn id(&self) -> Ident {
         format_ident!("f{}", self.index)
+    }
+
+    // The index of the parameter a keyword argument binds.
+    pub(super) fn keyword(&self, arg: &str) -> Option<usize> {
+        self.names
+            .iter()
+            .position(|name| name.as_deref() == Some(arg))
     }
 
     pub(super) fn path(&self, from: usize, wide: bool) -> TokenStream {
