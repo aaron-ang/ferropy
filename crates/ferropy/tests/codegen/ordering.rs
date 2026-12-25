@@ -167,6 +167,8 @@ fn sorting_nan_keeps_every_value() {
         print(len(values), len(rows))
         groups = {nan: {1}, 1e308 * 10 - 1e308 * 10: {2}}
         print(len(sorted(groups.items())), len(sorted(groups.items(), reverse=True)))
+        pairs = {(nan, 0): {1}, (1e308 * 10 - 1e308 * 10, 0): {2}}
+        print(len(sorted(pairs.items())), len(sorted(pairs.items(), reverse=True)))
     "});
 }
 
@@ -181,6 +183,28 @@ fn sorting_compares_past_the_same_nan() {
         rows.sort()
         print(rows)
     "});
+}
+
+#[test]
+fn ordering_tuples() {
+    differential::compare(indoc! {"
+        def extremes(pairs: list[tuple[int, str]], rows: tuple[tuple[float, ...], ...]) -> None:
+            print(min(pairs), max(pairs), sorted(pairs), sorted(pairs, reverse=True))
+            print(min(rows), max(rows, default=()), sorted(rows))
+            print(sorted(pairs, key=lambda p: (p[1], -p[0])), max(rows, key=lambda r: r[1:]))
+            pairs.sort(key=lambda p: (len(p[1]), p))
+            print(pairs)
+
+
+        extremes([(2, 'b'), (1, 'z'), (2, 'a'), (1, 'zz')], ((1.5, 2), (1.5,), (), (0.5, 9)))
+        mixed = [(1, 'a', 2.5), (1, 'a'), (0, 'b')]
+        print(sorted(mixed), min(mixed), max({(1, 'a'): 2, (0, 'b'): 1}.items()))
+        words = ['bb', 'a', 'cc']
+        print(sorted(words, key=lambda w: (len(w), w)), min(words, key=lambda w: (-len(w), w)))
+    "});
+    let mixed = "mixed: list[tuple[int | str, int]] = [(1, 0), ('a', 0), (2, 1)]\n";
+    differential::compare_messages(&format!("{mixed}print(min(mixed))\n"));
+    differential::compare_error(&format!("{mixed}print(sorted(mixed))\n"), "TypeError");
 }
 
 #[test]
@@ -507,11 +531,7 @@ fn rejects_unordered_values() {
         print(max(sized, key=len))
         sized.sort(key=len)
     "}), @"
-    input.py:8:11: error[unsupported-operation] ordering `tuple[Unknown, ...]` values with `max` is not supported yet
-    input.py:9:11: error[unsupported-operation] ordering `tuple[int, ...]` values with `min` is not supported yet
-    input.py:15:7: error[unsupported-operation] ordering `tuple[int, str]` values with `min` is not supported yet
-    input.py:21:7: error[unsupported-operation] ordering `tuple[int, str]` values with `sorted` is not supported yet
-    input.py:27:7: error[unsupported-operation] ordering by `tuple[int, str]` keys with `min` is not supported yet
+    input.py:8:11: error[unsupported-operation] ordering `tuple[Unknown, ...]` values with `max` is not supported
     input.py:29:7: error[unsupported-operation] ordering by the keys that `list.pop` returns with `min` is not supported
     input.py:30:35: error[dynamic-type] `q` has type Unknown | Literal[1]
     input.py:33:32: error[dynamic-type] `*p` has type tuple[Unknown, ...]
@@ -559,5 +579,29 @@ fn rejects_values_the_runtime_does_not_order() {
     input.py:16:19: error[unsupported-type] `list['Tree | int']` has type <class 'list[Tree | int]'>
     input.py:20:11: error[unsupported-operation] ordering `Tree` values with `sorted` is not supported
     input.py:20:26: error[unsupported-operation] ordering `list[Any]` values with `min` is not supported
+    ");
+}
+
+#[test]
+fn rejects_tuples_holding_values_the_runtime_does_not_order() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import Any
+
+
+        def order(
+            numbers: list[tuple[int, complex]],
+            maybe: list[tuple[str, int | None]],
+            loose: list[tuple[int, Any]],
+            nested: list[tuple[int, list[set[int]]]],
+            words: list[str],
+        ) -> None:
+            print(min(numbers), max(maybe), sorted(loose), sorted(nested))
+            print(sorted(words, key=lambda w: (w, None)))
+    "}), @"
+    input.py:11:11: error[unsupported-operation] ordering `tuple[int, complex]` values with `min` is not supported
+    input.py:11:25: error[unsupported-operation] ordering `tuple[str, int | None]` values with `max` is not supported
+    input.py:11:37: error[unsupported-operation] ordering `tuple[int, Any]` values with `sorted` is not supported
+    input.py:11:52: error[unsupported-operation] ordering `tuple[int, list[set[int]]]` values with `sorted` is not supported
+    input.py:12:11: error[unsupported-operation] ordering by `None` keys with `sorted` is not supported
     ");
 }
