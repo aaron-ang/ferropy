@@ -244,6 +244,9 @@ impl Emitter<'_, '_> {
             &outer,
             &mut captured,
         );
+        // A lambda's parameters take slots past the locals bound so far.
+        captured
+            .retain(|name| !is_local(name) || self.locals.values().any(|local| local.id() == name));
         let clones = captured.iter().map(|name| {
             let id = Ident::new(name, Span::call_site());
             let value = if is_local(name) {
@@ -306,14 +309,14 @@ impl Emitter<'_, '_> {
     }
 }
 
-// Collect the variables that code inside the generator at `depth` reads
-// from outside its current step: locals, the variables of enclosing
-// comprehensions and the targets in `outer` that earlier steps bound.
 fn is_local(name: &str) -> bool {
     name.strip_prefix('v')
         .is_some_and(|slot| !slot.is_empty() && slot.bytes().all(|b| b.is_ascii_digit()))
 }
 
+// Collect the variables that code inside the generator at `depth` reads
+// from outside its current step: locals, the variables of enclosing
+// comprehensions and the targets in `outer` that earlier steps bound.
 fn captures(code: TokenStream, depth: usize, outer: &HashSet<String>, out: &mut BTreeSet<String>) {
     for tree in code {
         match tree {

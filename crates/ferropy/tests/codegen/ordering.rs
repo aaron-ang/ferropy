@@ -671,6 +671,17 @@ fn ordering_generators_of_other_kinds() {
 }
 
 #[test]
+fn ordering_generators_that_call_lambdas() {
+    differential::compare(indoc! {"
+        def biggest() -> int:
+            r = max(sorted([3, x], key=lambda v: -v)[0] for x in range(2))
+            return r
+        s = set(sorted([3, x], key=lambda v: -v)[0] for x in range(2))
+        print(biggest(), s)
+    "});
+}
+
+#[test]
 fn rejects_unordered_generators() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         sets = [{1}, {2}]
