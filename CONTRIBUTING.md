@@ -128,7 +128,7 @@ and shared library.
 To run only the example workflows:
 
 ```sh
-cargo nextest run -p ferropy --test codegen -E 'test(examples::)'
+cargo nextest run --workspace --locked --all-features --test codegen -E 'test(examples::)'
 ```
 
 The Rust workflow also checks its caller with `cargo fmt`, using the edition
