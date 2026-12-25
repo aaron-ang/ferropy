@@ -210,6 +210,13 @@ impl PyDict {
         })
     }
 
+    pub(crate) fn pairs(&self) -> Vec<(Value, Value)> {
+        self.entries()
+            .iter()
+            .map(|(key, value)| (key.0.clone(), value.clone()))
+            .collect()
+    }
+
     pub(crate) fn keys(&self) -> Vec<Value> {
         self.entries().keys().map(|key| key.0.clone()).collect()
     }

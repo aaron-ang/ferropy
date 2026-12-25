@@ -3,7 +3,7 @@
 use std::{mem, ptr, slice};
 
 use anyhow::{Result, anyhow, bail};
-use proc_macro2::{Ident, TokenStream};
+use proc_macro2::{Ident, Literal, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
     AnyParameterRef, Expr, ExprCall, Operator, Stmt, StmtFunctionDef,
@@ -13,9 +13,10 @@ use ruff_text_size::{Ranged, TextSize};
 use ty_python_semantic::{HasType, SemanticModel, types::Type};
 
 use super::{
-    Crate, Emitter, Signature,
+    Crate, Emitter, Signature, Unsupported,
     expr::{self, Typed},
-    state::{Capture, Fallback},
+    projection::Consumption,
+    state::{Capture, Fallback, Kind},
     stmt,
 };
 use crate::analysis::{self, closure, flow};
@@ -316,7 +317,14 @@ impl Emitter<'_, '_> {
                 None => None,
             };
             params.push(ty);
-            names.push((index >= args.posonlyargs.len()).then(|| param.name().to_string()));
+            let kind = if index < args.posonlyargs.len() {
+                Kind::PositionalOnly
+            } else if index < args.posonlyargs.len() + args.args.len() {
+                Kind::Positional
+            } else {
+                Kind::KeywordOnly
+            };
+            names.push(Some((param.name().to_string(), kind)));
             defaults.push(default);
         }
         let count = captures.len();
@@ -608,11 +616,10 @@ impl Emitter<'_, '_> {
                 .map(|(index, arg)| (captured + index, arg)),
         );
         for keyword in &call.arguments.keywords {
-            let index = keyword
-                .arg
-                .as_ref()
-                .and_then(|arg| sig.keyword(arg))
-                .ok_or_else(invalid)?;
+            let Some(arg) = &keyword.arg else {
+                continue;
+            };
+            let index = sig.keyword(arg).ok_or_else(invalid)?;
             bound.push((index, &keyword.value));
         }
         let mut given = vec![false; sig.params.len()];
@@ -622,10 +629,13 @@ impl Emitter<'_, '_> {
                 return Err(invalid());
             }
         }
-        if given
-            .iter()
-            .zip(&sig.defaults)
-            .any(|(given, default)| !given && default.is_none())
+        // A `**` mapping can pass any parameter, which binding checks when
+        // the call runs.
+        if !unpacks(call)
+            && given
+                .iter()
+                .zip(&sig.defaults)
+                .any(|(given, default)| !given && default.is_none())
         {
             return Err(invalid());
         }
@@ -647,6 +657,9 @@ impl Emitter<'_, '_> {
         name: &str,
     ) -> Result<Typed> {
         let (bound, given) = self.bind_arguments(call, &sig, name)?;
+        if unpacks(call) {
+            return self.invoke_unpacking(call, sig, &bound, &given);
+        }
         // Arguments that run out of parameter order go to temporaries first,
         // unless they are stable.
         let ordered = bound
@@ -665,14 +678,7 @@ impl Emitter<'_, '_> {
                 arguments[index] = Some((arg.start(), (quote!(unreachable!()), sig.params[index])));
                 continue;
             }
-            let (setup, value) = match sig.params[index] {
-                RustType::Callable(callable) => {
-                    let (setup, function) = self.function_argument(arg, callable)?;
-                    (setup, (function, sig.params[index]))
-                }
-                _ if sig.borrowed[index] => (TokenStream::new(), self.borrowed(arg)?),
-                _ => (TokenStream::new(), self.expr(arg)?),
-            };
+            let (setup, value) = self.argument(&sig, index, arg)?;
             emitted.push((index, arg, setup, value));
         }
         // A function's setup runs where the code passes it, so the arguments
@@ -700,6 +706,136 @@ impl Emitter<'_, '_> {
             let (code, ty) = call;
             (quote!(({ #(#temporaries)* #code })), ty)
         })
+    }
+
+    // Evaluate the argument for parameter `index`, after the statements
+    // that must run first.
+    fn argument(
+        &mut self,
+        sig: &Signature,
+        index: usize,
+        arg: &Expr,
+    ) -> Result<(TokenStream, Typed)> {
+        Ok(match sig.params[index] {
+            RustType::Callable(callable) => {
+                let (setup, function) = self.function_argument(arg, callable)?;
+                (setup, (function, sig.params[index]))
+            }
+            _ if sig.borrowed[index] => (TokenStream::new(), self.borrowed(arg)?),
+            _ => (TokenStream::new(), self.expr(arg)?),
+        })
+    }
+
+    // Call a first-party function with `**` unpacking. The arguments run in
+    // order, and the keywords merge as they run, as `CPython` merges them.
+    // The parameters the call does not pass bind from the mappings when the
+    // call runs.
+    fn invoke_unpacking(
+        &mut self,
+        call: &ExprCall,
+        mut sig: Signature,
+        bound: &Bound,
+        given: &[bool],
+    ) -> Result<Typed> {
+        let mut statements = Vec::new();
+        let mut arguments = self.capture_arguments(&mut sig, call.start())?;
+        let mut reachable = vec![true; sig.params.len()];
+        let mut sources = vec![None; sig.params.len()];
+        let function = format!("{}.{}()", self.program.modules[sig.module].name, sig.name);
+        statements.push(quote!(let mut keywords = rt::arguments::Keywords::new(#function);));
+        let mut item = None;
+        for step in steps(call, bound) {
+            let (index, arg) = match step {
+                Step::Pass(index, arg) => (index, arg),
+                Step::Named(named) if named.is_empty() => continue,
+                Step::Named(named) => {
+                    statements.push(quote!(keywords.named(&[#(#named),*])?;));
+                    continue;
+                }
+                Step::Unpack(mapping) => {
+                    let (code, ty) = self.borrowed(mapping)?;
+                    if ty != RustType::Dict {
+                        bail!(
+                            "{}: `**` mapping is not a dict",
+                            self.location(mapping.start())
+                        );
+                    }
+                    // CPython checks the keys only once the call runs.
+                    if !matches!(self.dict_key_type(mapping), Ok(RustType::String)) {
+                        return Err(Unsupported::error(
+                            mapping,
+                            "unsupported-operation",
+                            "`**` unpacking a mapping whose keys are not proven to be `str`",
+                            false,
+                        ));
+                    }
+                    let found = self.mutable_item_type(mapping, RustType::Dict)?;
+                    item = Some(item.map_or(found, |item: RustType| item.join(found)));
+                    statements.push(quote!(keywords.unpack(&#code)?;));
+                    continue;
+                }
+            };
+            sources[index] = Some(arg);
+            if analysis::unreachable(&self.model, arg.range()) {
+                reachable[index] = false;
+                let value = (quote!(unreachable!()), sig.params[index]);
+                arguments[index] = Some((arg.start(), value));
+                continue;
+            }
+            let (setup, mut value) = self.argument(&sig, index, arg)?;
+            statements.push(setup);
+            if !self.stable(arg) {
+                let temporary = format_ident!("a{index}");
+                let code = stmt::ungroup(value.0);
+                statements.push(quote!(let #temporary = #code;));
+                value.0 = quote!(#temporary);
+            }
+            arguments[index] = Some((arg.start(), value));
+        }
+        let item = item.expect("the call unpacks a mapping");
+        let captured = sig.captures.len();
+        let parameters = sig.names[captured..]
+            .iter()
+            .zip(&sig.defaults[captured..])
+            .map(|(name, default)| {
+                let (name, kind) = name.as_ref().expect("only captures are unnamed");
+                let kind = match kind {
+                    Kind::PositionalOnly => quote!(PositionalOnly),
+                    Kind::Positional => quote!(Positional),
+                    Kind::KeywordOnly => quote!(KeywordOnly),
+                };
+                let required = default.is_none();
+                quote!(rt::arguments::Parameter::new(#name, rt::arguments::Kind::#kind, #required))
+            });
+        let passed = &given[captured..];
+        let qualname = &sig.name;
+        statements.push(quote! {
+            let mut bound = keywords.bind(#qualname, &[#(#parameters),*], &[#(#passed),*], PYTHON)?;
+        });
+        for index in captured..sig.params.len() {
+            if given[index] {
+                continue;
+            }
+            let slot = Literal::usize_unsuffixed(index - captured);
+            let value = if sig.defaults[index].is_some() {
+                let default = self.fallback(&sig, index, call.start())?;
+                let unpacked =
+                    Consumption::Typed.project(call, quote!(value), sig.params[index], item)?;
+                let ty = unpacked.1.join(default.1);
+                let unpacked = self.converted(unpacked, ty, call.start())?;
+                let default = self.converted(default, ty, call.start())?;
+                (
+                    quote!(match bound.take(#slot) { Some(value) => #unpacked, None => #default }),
+                    ty,
+                )
+            } else {
+                let value = quote!(bound.required(#slot));
+                Consumption::Typed.project(call, value, sig.params[index], item)?
+            };
+            arguments[index] = Some((call.start(), value));
+        }
+        let (code, ty) = self.call_copy(sig, arguments, &reachable, &sources)?;
+        Ok((quote!(({ #(#statements)* #code })), ty))
     }
 
     // The arguments of a call to `sig` with only its captures filled in.
@@ -821,6 +957,47 @@ impl Emitter<'_, '_> {
         );
         self.shared.retry = true;
     }
+}
+
+// Report whether a call passes a `**` mapping.
+fn unpacks(call: &ExprCall) -> bool {
+    call.arguments
+        .keywords
+        .iter()
+        .any(|keyword| keyword.arg.is_none())
+}
+
+// A step of a call with `**` unpacking: passing an argument, or merging the
+// names of a run of keyword arguments or the entries of a mapping.
+enum Step<'c> {
+    Pass(usize, &'c Expr),
+    Named(Vec<&'c str>),
+    Unpack(&'c Expr),
+}
+
+// The steps of a call with `**` unpacking, in the order `CPython` takes
+// them: the positional arguments, then the keywords, merging each run of
+// named keywords when a mapping or the end follows it.
+fn steps<'c>(call: &'c ExprCall, bound: &Bound<'c>) -> Vec<Step<'c>> {
+    let positional = call.arguments.args.len();
+    let mut steps: Vec<Step> = bound[..positional]
+        .iter()
+        .map(|&(index, arg)| Step::Pass(index, arg))
+        .collect();
+    let mut named = Vec::new();
+    let mut keywords = bound[positional..].iter();
+    for keyword in &call.arguments.keywords {
+        if let Some(name) = &keyword.arg {
+            let &(index, arg) = keywords.next().expect("each named keyword is bound");
+            steps.push(Step::Pass(index, arg));
+            named.push(name.as_str());
+        } else {
+            steps.push(Step::Named(mem::take(&mut named)));
+            steps.push(Step::Unpack(&keyword.value));
+        }
+    }
+    steps.push(Step::Named(named));
+    steps
 }
 
 // Arguments with the index of the parameter each binds.

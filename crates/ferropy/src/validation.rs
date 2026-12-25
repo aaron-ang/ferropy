@@ -785,9 +785,9 @@ impl<'a> Validator<'a, '_> {
         self.tainted.insert(name.range());
     }
 
-    // Visit a call's arguments. The emitter passes keyword arguments to the
-    // program's own functions and `print`'s `sep` and `end`, and reports
-    // the others.
+    // Visit a call's arguments. The emitter passes keyword arguments and
+    // `**` mappings to the program's own functions, and `print`'s `sep` and
+    // `end`, and reports the others.
     fn visit_call_arguments(&mut self, call: &'a ExprCall, print: bool) {
         // The emitter spreads starred arguments only into `print`.
         if !analysis::builtin(self.model, &call.func, "print") {
@@ -824,12 +824,11 @@ impl<'a> Validator<'a, '_> {
             let accepted = match &keyword.arg {
                 Some(name) if print => matches!(name.as_str(), "sep" | "end"),
                 Some(name) if builtin.contains(&name.as_str()) => true,
-                Some(_) => own,
-                None => false,
+                Some(_) | None => own,
             };
             if accepted && builtin.contains(&"key") && keyword.arg.as_deref() == Some("key") {
                 self.visit_key(&keyword.value);
-            } else if accepted && own {
+            } else if accepted && own && keyword.arg.is_some() {
                 self.visit_function_value(&keyword.value);
             } else if accepted {
                 self.visit_expr(&keyword.value);

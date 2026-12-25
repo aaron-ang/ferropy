@@ -1,0 +1,138 @@
+---
+source: crates/ferropy/tests/codegen/functions.rs
+expression: translation
+---
+```python
+def outer(k: int) -> int:
+    def add(a: int, b: int = 0) -> int:
+        return a + b + k
+
+    return add(**{'a': 1}) + add(**{'b': 2, 'a': 3})
+
+
+print(outer(10))
+```
+
+```output
+26
+```
+
+```rust
+use ferropy_runtime::{self as rt, Op, PyDict, PyInt, PyNumber, Value};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn f0(v0: &PyInt) -> rt::Result<PyNumber> {
+    return Ok(
+        ({
+            let mut keywords = rt::arguments::Keywords::new(
+                "__main__.outer.<locals>.add()",
+            );
+            keywords
+                .unpack(
+                    &PyDict::from_pairs(
+                        vec![
+                            (
+                                Value::from(String::from("a")),
+                                Value::from(PyInt::from(1i64)),
+                            ),
+                        ],
+                        PYTHON,
+                    )?,
+                )?;
+            let mut bound = keywords
+                .bind(
+                    "outer.<locals>.add",
+                    &[
+                        rt::arguments::Parameter::new(
+                            "a",
+                            rt::arguments::Kind::Positional,
+                            true,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "b",
+                            rt::arguments::Kind::Positional,
+                            false,
+                        ),
+                    ],
+                    &[false, false],
+                    PYTHON,
+                )?;
+            f1(
+                v0.clone(),
+                bound.required(0).number()?,
+                match bound.take(1) {
+                    Some(value) => value.number()?,
+                    None => PyNumber::from(PyInt::from(0i64)),
+                },
+            )?
+        })
+            .binary(
+                Op::Add,
+                ({
+                    let mut keywords = rt::arguments::Keywords::new(
+                        "__main__.outer.<locals>.add()",
+                    );
+                    keywords
+                        .unpack(
+                            &PyDict::from_pairs(
+                                vec![
+                                    (
+                                        Value::from(String::from("b")),
+                                        Value::from(PyInt::from(2i64)),
+                                    ),
+                                    (
+                                        Value::from(String::from("a")),
+                                        Value::from(PyInt::from(3i64)),
+                                    ),
+                                ],
+                                PYTHON,
+                            )?,
+                        )?;
+                    let mut bound = keywords
+                        .bind(
+                            "outer.<locals>.add",
+                            &[
+                                rt::arguments::Parameter::new(
+                                    "a",
+                                    rt::arguments::Kind::Positional,
+                                    true,
+                                ),
+                                rt::arguments::Parameter::new(
+                                    "b",
+                                    rt::arguments::Kind::Positional,
+                                    false,
+                                ),
+                            ],
+                            &[false, false],
+                            PYTHON,
+                        )?;
+                    f1(
+                        v0.clone(),
+                        bound.required(0).number()?,
+                        match bound.take(1) {
+                            Some(value) => value.number()?,
+                            None => PyNumber::from(PyInt::from(0i64)),
+                        },
+                    )?
+                }),
+                PYTHON,
+            )?,
+    );
+}
+fn f1(v0: PyInt, v1: PyNumber, v2: PyNumber) -> rt::Result<PyNumber> {
+    return Ok(
+        v1.binary(Op::Add, v2, PYTHON)?.binary(Op::Add, PyNumber::from(v0), PYTHON)?,
+    );
+}
+fn run() -> rt::Result<()> {
+    rt::println!("{}", f0(&PyInt::from(10i64))?.to_str()?);
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

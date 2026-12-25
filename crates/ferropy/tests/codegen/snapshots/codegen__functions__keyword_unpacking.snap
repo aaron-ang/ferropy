@@ -1,0 +1,753 @@
+---
+source: crates/ferropy/tests/codegen/functions.rs
+expression: translation
+---
+```python
+def area(width: int, height: int = 2, *, scale: int = 1) -> int:
+    return width * height * scale
+
+
+def label(text: str, /, suffix: str = '!', *, tail: str = '') -> str:
+    return text + suffix + tail
+
+
+def total(xs: list[int], start: int | None = None) -> int:
+    acc = 0 if start is None else start
+    for x in xs:
+        acc += x
+    return acc
+
+
+def trace(tag: str, value: int) -> int:
+    print('argument', tag)
+    return value
+
+
+def grow(xs: dict[str, int]) -> int:
+    xs['scale'] = 100
+    return 1
+
+
+sizes = {'height': 3, 'width': 4}
+print(area(**sizes), area(**sizes, scale=2), area(5, **{'scale': 3}))
+print(area(**{'width': 1}, **{'scale': 7}), area(scale=2, **{'width': 3}))
+print(label('hi', **{'suffix': '?'}), label('hi', **{'tail': '.'}))
+lists = {'xs': [1, 2, 3]}
+print(total(**lists, start=10), lists)
+print(area(trace('width', 2), **{'scale': trace('scale', 3)}, height=trace('height', 4)))
+merged = {'width': 2}
+print(area(**merged, height=grow(merged)), merged)
+words: dict[str, str] = {}
+print(label('x', **words), label('y', suffix='.', **words))
+words['tail'] = '+'
+print(label('x', **words), label('y', suffix='.', **words))
+```
+
+```output
+12 24 30
+14 12
+hi? hi!.
+16 {'xs': [1, 2, 3]}
+argument width
+argument scale
+argument height
+24
+2 {'width': 2, 'scale': 100}
+x! y.
+x!+ y.+
+```
+
+```rust
+use ferropy_runtime::{self as rt, Op, PyDict, PyInt, PyList, PyNumber, Value};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn f0(v0: PyNumber, v1: PyNumber, v2: PyNumber) -> rt::Result<PyNumber> {
+    return Ok(v0.binary(Op::Mul, v1, PYTHON)?.binary(Op::Mul, v2, PYTHON)?);
+}
+fn f1(v0: String, v1: String, v2: String) -> rt::Result<String> {
+    return Ok(((v0 + &v1) + &v2));
+}
+fn f2(v0: PyList, v1: Option<PyInt>) -> rt::Result<PyNumber> {
+    let mut v2: PyNumber;
+    let mut v3: PyNumber;
+    v2 = PyNumber::from(
+        if v1.is_none() { PyInt::from(0i64) } else { v1.clone().unwrap() },
+    );
+    for item in v0.iter_with(Value::to_number) {
+        let item = item?;
+        v3 = item;
+        v2 = v2.binary(Op::Add, v3, PYTHON)?;
+    }
+    return Ok(v2);
+}
+fn f3(v0: &String, v1: PyInt) -> rt::Result<PyInt> {
+    rt::println!("{} {}", String::from("argument"), (*v0));
+    return Ok(v1);
+}
+fn f4(v0: &PyDict) -> rt::Result<PyInt> {
+    {
+        let value = Value::from(PyInt::from(100i64));
+        (*v0).set(Value::from(String::from("scale")), value)?;
+    }
+    return Ok(PyInt::from(1i64));
+}
+fn run() -> rt::Result<()> {
+    let v0: PyDict;
+    let v1: PyDict;
+    let v2: PyDict;
+    let v3: PyDict;
+    v0 = PyDict::from_pairs(
+        vec![
+            (Value::from(String::from("height")), Value::from(PyInt::from(3i64))),
+            (Value::from(String::from("width")), Value::from(PyInt::from(4i64))),
+        ],
+        PYTHON,
+    )?;
+    {
+        let p0 = {
+            let mut keywords = rt::arguments::Keywords::new("__main__.area()");
+            keywords.unpack(&v0)?;
+            let mut bound = keywords
+                .bind(
+                    "area",
+                    &[
+                        rt::arguments::Parameter::new(
+                            "width",
+                            rt::arguments::Kind::Positional,
+                            true,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "height",
+                            rt::arguments::Kind::Positional,
+                            false,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "scale",
+                            rt::arguments::Kind::KeywordOnly,
+                            false,
+                        ),
+                    ],
+                    &[false, false, false],
+                    PYTHON,
+                )?;
+            f0(
+                bound.required(0).number()?,
+                match bound.take(1) {
+                    Some(value) => value.number()?,
+                    None => PyNumber::from(PyInt::from(2i64)),
+                },
+                match bound.take(2) {
+                    Some(value) => value.number()?,
+                    None => PyNumber::from(PyInt::from(1i64)),
+                },
+            )?
+        };
+        let p1 = {
+            let mut keywords = rt::arguments::Keywords::new("__main__.area()");
+            keywords.unpack(&v0)?;
+            keywords.named(&["scale"])?;
+            let mut bound = keywords
+                .bind(
+                    "area",
+                    &[
+                        rt::arguments::Parameter::new(
+                            "width",
+                            rt::arguments::Kind::Positional,
+                            true,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "height",
+                            rt::arguments::Kind::Positional,
+                            false,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "scale",
+                            rt::arguments::Kind::KeywordOnly,
+                            false,
+                        ),
+                    ],
+                    &[false, false, true],
+                    PYTHON,
+                )?;
+            f0(
+                bound.required(0).number()?,
+                match bound.take(1) {
+                    Some(value) => value.number()?,
+                    None => PyNumber::from(PyInt::from(2i64)),
+                },
+                PyNumber::from(PyInt::from(2i64)),
+            )?
+        };
+        let p2 = {
+            let mut keywords = rt::arguments::Keywords::new("__main__.area()");
+            keywords
+                .unpack(
+                    &PyDict::from_pairs(
+                        vec![
+                            (
+                                Value::from(String::from("scale")),
+                                Value::from(PyInt::from(3i64)),
+                            ),
+                        ],
+                        PYTHON,
+                    )?,
+                )?;
+            let mut bound = keywords
+                .bind(
+                    "area",
+                    &[
+                        rt::arguments::Parameter::new(
+                            "width",
+                            rt::arguments::Kind::Positional,
+                            true,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "height",
+                            rt::arguments::Kind::Positional,
+                            false,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "scale",
+                            rt::arguments::Kind::KeywordOnly,
+                            false,
+                        ),
+                    ],
+                    &[true, false, false],
+                    PYTHON,
+                )?;
+            f0(
+                PyNumber::from(PyInt::from(5i64)),
+                match bound.take(1) {
+                    Some(value) => value.number()?,
+                    None => PyNumber::from(PyInt::from(2i64)),
+                },
+                match bound.take(2) {
+                    Some(value) => value.number()?,
+                    None => PyNumber::from(PyInt::from(1i64)),
+                },
+            )?
+        };
+        rt::println!("{} {} {}", p0.to_str()?, p1.to_str()?, p2.to_str()?);
+    }
+    {
+        let p0 = {
+            let mut keywords = rt::arguments::Keywords::new("__main__.area()");
+            keywords
+                .unpack(
+                    &PyDict::from_pairs(
+                        vec![
+                            (
+                                Value::from(String::from("width")),
+                                Value::from(PyInt::from(1i64)),
+                            ),
+                        ],
+                        PYTHON,
+                    )?,
+                )?;
+            keywords
+                .unpack(
+                    &PyDict::from_pairs(
+                        vec![
+                            (
+                                Value::from(String::from("scale")),
+                                Value::from(PyInt::from(7i64)),
+                            ),
+                        ],
+                        PYTHON,
+                    )?,
+                )?;
+            let mut bound = keywords
+                .bind(
+                    "area",
+                    &[
+                        rt::arguments::Parameter::new(
+                            "width",
+                            rt::arguments::Kind::Positional,
+                            true,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "height",
+                            rt::arguments::Kind::Positional,
+                            false,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "scale",
+                            rt::arguments::Kind::KeywordOnly,
+                            false,
+                        ),
+                    ],
+                    &[false, false, false],
+                    PYTHON,
+                )?;
+            f0(
+                bound.required(0).number()?,
+                match bound.take(1) {
+                    Some(value) => value.number()?,
+                    None => PyNumber::from(PyInt::from(2i64)),
+                },
+                match bound.take(2) {
+                    Some(value) => value.number()?,
+                    None => PyNumber::from(PyInt::from(1i64)),
+                },
+            )?
+        };
+        let p1 = {
+            let mut keywords = rt::arguments::Keywords::new("__main__.area()");
+            keywords.named(&["scale"])?;
+            keywords
+                .unpack(
+                    &PyDict::from_pairs(
+                        vec![
+                            (
+                                Value::from(String::from("width")),
+                                Value::from(PyInt::from(3i64)),
+                            ),
+                        ],
+                        PYTHON,
+                    )?,
+                )?;
+            let mut bound = keywords
+                .bind(
+                    "area",
+                    &[
+                        rt::arguments::Parameter::new(
+                            "width",
+                            rt::arguments::Kind::Positional,
+                            true,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "height",
+                            rt::arguments::Kind::Positional,
+                            false,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "scale",
+                            rt::arguments::Kind::KeywordOnly,
+                            false,
+                        ),
+                    ],
+                    &[false, false, true],
+                    PYTHON,
+                )?;
+            f0(
+                bound.required(0).number()?,
+                match bound.take(1) {
+                    Some(value) => value.number()?,
+                    None => PyNumber::from(PyInt::from(2i64)),
+                },
+                PyNumber::from(PyInt::from(2i64)),
+            )?
+        };
+        rt::println!("{} {}", p0.to_str()?, p1.to_str()?);
+    }
+    {
+        let p0 = {
+            let mut keywords = rt::arguments::Keywords::new("__main__.label()");
+            keywords
+                .unpack(
+                    &PyDict::from_pairs(
+                        vec![
+                            (
+                                Value::from(String::from("suffix")),
+                                Value::from(String::from("?")),
+                            ),
+                        ],
+                        PYTHON,
+                    )?,
+                )?;
+            let mut bound = keywords
+                .bind(
+                    "label",
+                    &[
+                        rt::arguments::Parameter::new(
+                            "text",
+                            rt::arguments::Kind::PositionalOnly,
+                            true,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "suffix",
+                            rt::arguments::Kind::Positional,
+                            false,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "tail",
+                            rt::arguments::Kind::KeywordOnly,
+                            false,
+                        ),
+                    ],
+                    &[true, false, false],
+                    PYTHON,
+                )?;
+            f1(
+                String::from("hi"),
+                match bound.take(1) {
+                    Some(value) => value.string()?,
+                    None => String::from("!"),
+                },
+                match bound.take(2) {
+                    Some(value) => value.string()?,
+                    None => String::from(""),
+                },
+            )?
+        };
+        let p1 = {
+            let mut keywords = rt::arguments::Keywords::new("__main__.label()");
+            keywords
+                .unpack(
+                    &PyDict::from_pairs(
+                        vec![
+                            (
+                                Value::from(String::from("tail")),
+                                Value::from(String::from(".")),
+                            ),
+                        ],
+                        PYTHON,
+                    )?,
+                )?;
+            let mut bound = keywords
+                .bind(
+                    "label",
+                    &[
+                        rt::arguments::Parameter::new(
+                            "text",
+                            rt::arguments::Kind::PositionalOnly,
+                            true,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "suffix",
+                            rt::arguments::Kind::Positional,
+                            false,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "tail",
+                            rt::arguments::Kind::KeywordOnly,
+                            false,
+                        ),
+                    ],
+                    &[true, false, false],
+                    PYTHON,
+                )?;
+            f1(
+                String::from("hi"),
+                match bound.take(1) {
+                    Some(value) => value.string()?,
+                    None => String::from("!"),
+                },
+                match bound.take(2) {
+                    Some(value) => value.string()?,
+                    None => String::from(""),
+                },
+            )?
+        };
+        rt::println!("{} {}", p0, p1);
+    }
+    v1 = PyDict::from_pairs(
+        vec![
+            (
+                Value::from(String::from("xs")),
+                Value::from(
+                    PyList::new(
+                        vec![
+                            Value::from(PyInt::from(1i64)),
+                            Value::from(PyInt::from(2i64)),
+                            Value::from(PyInt::from(3i64)),
+                        ],
+                    ),
+                ),
+            ),
+        ],
+        PYTHON,
+    )?;
+    {
+        let p0 = {
+            let mut keywords = rt::arguments::Keywords::new("__main__.total()");
+            keywords.unpack(&v1)?;
+            keywords.named(&["start"])?;
+            let mut bound = keywords
+                .bind(
+                    "total",
+                    &[
+                        rt::arguments::Parameter::new(
+                            "xs",
+                            rt::arguments::Kind::Positional,
+                            true,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "start",
+                            rt::arguments::Kind::Positional,
+                            false,
+                        ),
+                    ],
+                    &[false, true],
+                    PYTHON,
+                )?;
+            f2(bound.required(0).list()?, Some(PyInt::from(10i64)))?
+        };
+        rt::println!("{} {}", p0.to_str()?, v1.to_str(PYTHON)?);
+    }
+    rt::println!(
+        "{}",
+        ({
+            let mut keywords = rt::arguments::Keywords::new("__main__.area()");
+            let a0 = f3(&String::from("width"), PyInt::from(2i64))?;
+            keywords
+                .unpack(
+                    &PyDict::from_pairs(
+                        vec![
+                            (
+                                Value::from(String::from("scale")),
+                                Value::from(f3(&String::from("scale"), PyInt::from(3i64))?),
+                            ),
+                        ],
+                        PYTHON,
+                    )?,
+                )?;
+            let a1 = f3(&String::from("height"), PyInt::from(4i64))?;
+            keywords.named(&["height"])?;
+            let mut bound = keywords
+                .bind(
+                    "area",
+                    &[
+                        rt::arguments::Parameter::new(
+                            "width",
+                            rt::arguments::Kind::Positional,
+                            true,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "height",
+                            rt::arguments::Kind::Positional,
+                            false,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "scale",
+                            rt::arguments::Kind::KeywordOnly,
+                            false,
+                        ),
+                    ],
+                    &[true, true, false],
+                    PYTHON,
+                )?;
+            f0(
+                PyNumber::from(a0),
+                PyNumber::from(a1),
+                match bound.take(2) {
+                    Some(value) => value.number()?,
+                    None => PyNumber::from(PyInt::from(1i64)),
+                },
+            )?
+        })
+            .to_str()?,
+    );
+    v2 = PyDict::from_pairs(
+        vec![(Value::from(String::from("width")), Value::from(PyInt::from(2i64)))],
+        PYTHON,
+    )?;
+    {
+        let p0 = {
+            let mut keywords = rt::arguments::Keywords::new("__main__.area()");
+            keywords.unpack(&v2)?;
+            let a1 = f4(&v2)?;
+            keywords.named(&["height"])?;
+            let mut bound = keywords
+                .bind(
+                    "area",
+                    &[
+                        rt::arguments::Parameter::new(
+                            "width",
+                            rt::arguments::Kind::Positional,
+                            true,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "height",
+                            rt::arguments::Kind::Positional,
+                            false,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "scale",
+                            rt::arguments::Kind::KeywordOnly,
+                            false,
+                        ),
+                    ],
+                    &[false, true, false],
+                    PYTHON,
+                )?;
+            f0(
+                bound.required(0).number()?,
+                PyNumber::from(a1),
+                match bound.take(2) {
+                    Some(value) => value.number()?,
+                    None => PyNumber::from(PyInt::from(1i64)),
+                },
+            )?
+        };
+        rt::println!("{} {}", p0.to_str()?, v2.to_str(PYTHON)?);
+    }
+    v3 = PyDict::new(PYTHON);
+    {
+        let p0 = {
+            let mut keywords = rt::arguments::Keywords::new("__main__.label()");
+            keywords.unpack(&v3)?;
+            let mut bound = keywords
+                .bind(
+                    "label",
+                    &[
+                        rt::arguments::Parameter::new(
+                            "text",
+                            rt::arguments::Kind::PositionalOnly,
+                            true,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "suffix",
+                            rt::arguments::Kind::Positional,
+                            false,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "tail",
+                            rt::arguments::Kind::KeywordOnly,
+                            false,
+                        ),
+                    ],
+                    &[true, false, false],
+                    PYTHON,
+                )?;
+            f1(
+                String::from("x"),
+                match bound.take(1) {
+                    Some(value) => value.string()?,
+                    None => String::from("!"),
+                },
+                match bound.take(2) {
+                    Some(value) => value.string()?,
+                    None => String::from(""),
+                },
+            )?
+        };
+        let p1 = {
+            let mut keywords = rt::arguments::Keywords::new("__main__.label()");
+            keywords.named(&["suffix"])?;
+            keywords.unpack(&v3)?;
+            let mut bound = keywords
+                .bind(
+                    "label",
+                    &[
+                        rt::arguments::Parameter::new(
+                            "text",
+                            rt::arguments::Kind::PositionalOnly,
+                            true,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "suffix",
+                            rt::arguments::Kind::Positional,
+                            false,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "tail",
+                            rt::arguments::Kind::KeywordOnly,
+                            false,
+                        ),
+                    ],
+                    &[true, true, false],
+                    PYTHON,
+                )?;
+            f1(
+                String::from("y"),
+                String::from("."),
+                match bound.take(2) {
+                    Some(value) => value.string()?,
+                    None => String::from(""),
+                },
+            )?
+        };
+        rt::println!("{} {}", p0, p1);
+    }
+    {
+        let value = Value::from(String::from("+"));
+        v3.set(Value::from(String::from("tail")), value)?;
+    }
+    {
+        let p0 = {
+            let mut keywords = rt::arguments::Keywords::new("__main__.label()");
+            keywords.unpack(&v3)?;
+            let mut bound = keywords
+                .bind(
+                    "label",
+                    &[
+                        rt::arguments::Parameter::new(
+                            "text",
+                            rt::arguments::Kind::PositionalOnly,
+                            true,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "suffix",
+                            rt::arguments::Kind::Positional,
+                            false,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "tail",
+                            rt::arguments::Kind::KeywordOnly,
+                            false,
+                        ),
+                    ],
+                    &[true, false, false],
+                    PYTHON,
+                )?;
+            f1(
+                String::from("x"),
+                match bound.take(1) {
+                    Some(value) => value.string()?,
+                    None => String::from("!"),
+                },
+                match bound.take(2) {
+                    Some(value) => value.string()?,
+                    None => String::from(""),
+                },
+            )?
+        };
+        let p1 = {
+            let mut keywords = rt::arguments::Keywords::new("__main__.label()");
+            keywords.named(&["suffix"])?;
+            keywords.unpack(&v3)?;
+            let mut bound = keywords
+                .bind(
+                    "label",
+                    &[
+                        rt::arguments::Parameter::new(
+                            "text",
+                            rt::arguments::Kind::PositionalOnly,
+                            true,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "suffix",
+                            rt::arguments::Kind::Positional,
+                            false,
+                        ),
+                        rt::arguments::Parameter::new(
+                            "tail",
+                            rt::arguments::Kind::KeywordOnly,
+                            false,
+                        ),
+                    ],
+                    &[true, true, false],
+                    PYTHON,
+                )?;
+            f1(
+                String::from("y"),
+                String::from("."),
+                match bound.take(2) {
+                    Some(value) => value.string()?,
+                    None => String::from(""),
+                },
+            )?
+        };
+        rt::println!("{} {}", p0, p1);
+    }
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

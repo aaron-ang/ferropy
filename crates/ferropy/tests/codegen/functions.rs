@@ -1,4 +1,4 @@
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 
 use crate::differential::{self, assert_translation};
 
@@ -35,6 +35,182 @@ fn keyword_arguments_widen_parameters() {
 
         print(total(1, b=True), total(b=2, a=False), total(True))
     "});
+}
+
+#[test]
+fn keyword_unpacking() {
+    assert_translation!(indoc! {"
+        def area(width: int, height: int = 2, *, scale: int = 1) -> int:
+            return width * height * scale
+
+
+        def label(text: str, /, suffix: str = '!', *, tail: str = '') -> str:
+            return text + suffix + tail
+
+
+        def total(xs: list[int], start: int | None = None) -> int:
+            acc = 0 if start is None else start
+            for x in xs:
+                acc += x
+            return acc
+
+
+        def trace(tag: str, value: int) -> int:
+            print('argument', tag)
+            return value
+
+
+        def grow(xs: dict[str, int]) -> int:
+            xs['scale'] = 100
+            return 1
+
+
+        sizes = {'height': 3, 'width': 4}
+        print(area(**sizes), area(**sizes, scale=2), area(5, **{'scale': 3}))
+        print(area(**{'width': 1}, **{'scale': 7}), area(scale=2, **{'width': 3}))
+        print(label('hi', **{'suffix': '?'}), label('hi', **{'tail': '.'}))
+        lists = {'xs': [1, 2, 3]}
+        print(total(**lists, start=10), lists)
+        print(area(trace('width', 2), **{'scale': trace('scale', 3)}, height=trace('height', 4)))
+        merged = {'width': 2}
+        print(area(**merged, height=grow(merged)), merged)
+        words: dict[str, str] = {}
+        print(label('x', **words), label('y', suffix='.', **words))
+        words['tail'] = '+'
+        print(label('x', **words), label('y', suffix='.', **words))
+    "});
+}
+
+#[test]
+fn keyword_unpacking_with_function_arguments() {
+    assert_translation!(indoc! {"
+        from collections.abc import Callable
+
+
+        def apply(x: int, f: Callable[[int], int]) -> int:
+            return f(x)
+
+
+        def double(v: int) -> int:
+            return v * 2
+
+
+        numbers: dict[str, int] = {'x': -3}
+        print(apply(f=double, **numbers), apply(**numbers, f=lambda v: v + 1))
+    "});
+}
+
+#[test]
+fn keyword_unpacking_in_nested_functions() {
+    assert_translation!(indoc! {"
+        def outer(k: int) -> int:
+            def add(a: int, b: int = 0) -> int:
+                return a + b + k
+
+            return add(**{'a': 1}) + add(**{'b': 2, 'a': 3})
+
+
+        print(outer(10))
+    "});
+}
+
+#[test]
+fn keyword_unpacking_errors() {
+    let program = |call: &str, extra: &str| {
+        formatdoc! {"
+            def f(a: int, b: int, c: int, d: int = 0, *, k: int = 0, kw: int) -> int:
+                return a
+
+
+            def p(a: int, b: int, /, c: int = 0) -> int:
+                return a
+
+
+            def outer(extra: dict[str, int]) -> int:
+                def h(a: int, b: int = 0) -> int:
+                    return a
+
+                return h(**extra, a=2)
+
+
+            def trace(tag: str) -> int:
+                print('argument', tag)
+                return 1
+
+
+            one: dict[str, int] = {{'a': 1}}
+            two: dict[str, int] = {{'a': 2}}
+            extra: dict[str, int] = {{{extra}}}
+            print('start')
+            print({call})
+        "}
+    };
+    for (call, extra) in [
+        ("f(**extra)", "'aa': 1"),
+        ("f(1, 2, 3, kw=4, **extra)", "'K': 5"),
+        ("f(1, 2, 3, kw=4, **extra)", "'zzz': 5"),
+        ("p(1, 2, **extra)", "'x': 1, 'b': 2"),
+        ("p(1, 2, **extra)", "'b': 1, 'a': 2"),
+        ("f(1, **one)", ""),
+        ("f(**one, a=trace('a'))", ""),
+        ("f(a=trace('a'), **one)", ""),
+        ("f(**extra, c=trace('c'), **two, b=trace('b'))", "'b': 1"),
+        ("f(**one, **two)", ""),
+        ("outer(one)", ""),
+        ("f(**extra)", "'d': 1, 'b': 2"),
+        ("f(**extra)", "'a': 1, 'b': 2, 'c': 3"),
+        ("f(1, **extra)", "'b': 2, 'c': 3, 'x': 4"),
+    ] {
+        differential::compare_messages(program(call, extra).as_str());
+    }
+    differential::compare_messages([
+        (
+            "main.py",
+            indoc! {"
+                import lib
+
+                one: dict[str, int] = {'a': 1}
+                print(lib.f(**one, **one))
+            "},
+        ),
+        (
+            "lib.py",
+            indoc! {"
+                def f(a: int) -> int:
+                    return a
+            "},
+        ),
+    ]);
+}
+
+#[test]
+fn rejects_keyword_unpacking_without_proven_values() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import Any
+
+
+        def f(a: int = 0, flag: bool = False) -> int:
+            return a
+
+
+        def g(a: int) -> int:
+            return a
+
+
+        anything: dict[str, Any] = {'a': 1}
+        print(f(**anything))
+        flags: dict[str, bool] = {'flag': True}
+        print(f(**flags))
+        keys: dict[Any, int] = {'a': 1}
+        print(g(**keys))
+        maybe: dict[str, int | None] = {'a': 1}
+        print(g(**maybe))
+    "}), @"
+    input.py:13:11: error[unsupported-operation] reading a mutable container item with dynamic Python type is not supported
+    input.py:15:7: error[unsupported-operation] implicitly converting a value with an unproven runtime kind to `bool` is not supported
+    input.py:17:11: error[unsupported-operation] `**` unpacking a mapping whose keys are not proven to be `str` is not supported
+    input.py:19:7: error[unsupported-operation] narrowing a mutable container item without proving its current kind is not supported
+    ");
 }
 
 #[test]
@@ -297,7 +473,7 @@ fn rejects_keyword_arguments_to_other_callables() {
         print(1, file=None)
         print(1, flush=True)
         print('a b'.split(sep=' '))
-        print(f(**{'a': 1}))
+        print('a', **{'sep': '-'})
         x = print(1, sep='-')
         print(print('a', end=''))
     "}), @"
@@ -305,7 +481,7 @@ fn rejects_keyword_arguments_to_other_callables() {
     input.py:6:10: error[unsupported-syntax] keyword argument is not supported yet
     input.py:7:10: error[unsupported-syntax] keyword argument is not supported yet
     input.py:8:19: error[unsupported-syntax] keyword argument is not supported yet
-    input.py:9:9: error[unsupported-syntax] `**` unpacking in a call is not supported
+    input.py:9:12: error[unsupported-syntax] `**` unpacking in a call is not supported
     input.py:10:14: error[unsupported-syntax] keyword argument is not supported yet
     input.py:11:18: error[unsupported-syntax] keyword argument is not supported yet
     ");
