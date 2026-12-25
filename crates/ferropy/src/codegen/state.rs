@@ -120,6 +120,10 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) wide_body: bool,
     pub(super) locals: HashMap<String, Local>,
     pub(super) ownership: Operations,
+    // The parameters of the lambdas whose bodies are being emitted, each
+    // with the number of comprehensions around its lambda. A parameter
+    // shadows every binding of its name except a nearer comprehension's.
+    pub(super) lambda_parameters: Vec<(String, usize)>,
     pub(super) widened: HashMap<String, RustType>,
     pub(super) retry: bool,
     pub(super) bound: HashSet<String>,
@@ -168,6 +172,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             wide_body: false,
             locals: HashMap::new(),
             ownership: Operations::default(),
+            lambda_parameters: Vec::new(),
             widened: HashMap::new(),
             retry: false,
             bound: HashSet::new(),

@@ -203,6 +203,25 @@ impl PyList {
         order::sort(&mut self.0.borrow_mut(), reverse);
     }
 
+    /// Sort the list in place by the keys of its elements, as `list.sort`
+    /// with `key` does. The list is empty while the keys are computed, and
+    /// any change made to it then is discarded.
+    ///
+    /// # Errors
+    /// Raises what `key` raises, which leaves the list as it was, and a value
+    /// error when `key` changed the list.
+    pub fn sort_by(&self, reverse: bool, key: impl FnMut(&Value) -> Result<Value>) -> Result<()> {
+        let mut values = mem::take(&mut *self.0.borrow_mut());
+        let sorted = order::sort_by(&mut values, reverse, key);
+        // CPython detects a change by the storage the list allocated since.
+        let changed = mem::replace(&mut *self.0.borrow_mut(), values).capacity() != 0;
+        sorted?;
+        if changed {
+            return Err(RuntimeError::new("ValueError: list modified during sort"));
+        }
+        Ok(())
+    }
+
     /// Remove and return the element at `index`, or the last element.
     ///
     /// # Errors

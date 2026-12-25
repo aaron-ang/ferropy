@@ -137,6 +137,148 @@ fn sorted_reads_another_modules_function() {
     ]);
 }
 
+#[test]
+fn ordering_by_keys() {
+    assert_translation!(indoc! {"
+        SCALE = 10
+        v = 'global'
+        pairs = [(1, 'b'), (0, 'a'), (1, 'a')]
+        floats = [2.5, -1.0, 0.5]
+
+
+        def rank(xs: list[int], words: tuple[str, ...], offset: int) -> None:
+            v = -1
+            print(sorted(xs, key=lambda v: -v), sorted(words, key=lambda w: (len(w), w)))
+            print(min(xs, key=lambda x: (x - offset) * (x - offset)), max(words, key=lambda w: len(w)))
+            print(max(xs, key=lambda x: x % 3), min(words, key=lambda w: w[-1], default='none'))
+            print(max(3, -7, 5, key=lambda x: x * x * v), v)
+            xs.sort(key=lambda x: x % 2 == 0, reverse=True)
+            print(xs)
+
+
+        rank([4, -3, 1, 6, 9], ('pear', 'Fig', 'apple', 'kiwi'), 2)
+        print(sorted(pairs, key=lambda p: p[0]), sorted(pairs, key=lambda p: (p[0], p[1])))
+        print(sorted(floats, key=lambda f: f > 0), min(floats, key=lambda f: 1, default=None))
+        print(sorted(range(6), key=lambda v: v % SCALE % 3, reverse=True), v)
+        print(sorted({'b': 1, 'a': 2}.items(), key=lambda kv: kv[1]))
+        print(sorted([1, 2], key=None), max([1, 2], key=None))
+        ys = [3, 1, 2]
+        ys.sort(key=None)
+        print(ys, min(5, 2, 8, key=lambda x: -x), max(ys, key=lambda x: x % 2, default=0))
+        empty: list[int] = []
+        print(min(empty, key=lambda x: x, default='none'), max(empty, key=lambda x: x, default=None))
+        print(sorted(ys, key=lambda v, /: -v))
+        print(min(ys, key=lambda x: min(ys, key=lambda y: (x - y - 2) * (x - y - 2)) - x))
+        print(max(ys, key=lambda x: max(ys, key=lambda x: -x) - x))
+    "});
+}
+
+#[test]
+fn keys_shadow_comprehension_variables() {
+    assert_translation!(indoc! {"
+        xs = [[3, 1, 2], [5, 4]]
+        print([sorted(x, key=lambda x: -x) for x in xs])
+        print([min(x, key=lambda x: x % 3) for x in xs])
+        print(min([1, 2], key=lambda x: len([x for x in [x, 5] if x > 1])))
+        print(sorted([4, 1], key=lambda v: [v for v in [v, 0]][0]))
+    "});
+}
+
+#[test]
+fn keys_see_the_values_as_they_iterate() {
+    assert_translation!(indoc! {"
+        def shrink(xs: list[int], value: int) -> int:
+            print('key', value, xs)
+            xs.pop()
+            return value
+
+
+        def grow(xs: list[int], value: int) -> int:
+            xs.append(value)
+            return -value
+
+
+        def grow_dict(d: dict[int, int], key: int) -> int:
+            d[key + 10] = key
+            return -key
+
+
+        def either(values: list[int] | tuple[str, ...], xs: list[int]) -> None:
+            print(max(values, key=lambda v: shrink(xs, 0)))
+            print(max(values, key=lambda v: v if isinstance(v, int) else len(v)))
+
+
+        xs = [5, 4, 3, 2, 1]
+        print(min(xs, key=lambda v: shrink(xs, v)), xs)
+        ys = [1, 2, 3, 4]
+        either(ys, ys)
+        either(('a', 'bcd', 'ef'), [0, 0, 0])
+        print(sorted(ys, key=lambda v: grow(ys, v)), ys)
+        d = {1: 2, 3: 4}
+        print(sorted(d.items(), key=lambda kv: grow_dict(d, kv[0])), d)
+    "});
+}
+
+#[test]
+fn keys_run_once_in_order() {
+    assert_translation!(indoc! {"
+        def trace(tag: str, value: int) -> int:
+            print(tag, value)
+            return -value
+
+
+        def peek(xs: list[int], value: int) -> int:
+            print('during sort', xs, len(xs))
+            return value
+
+
+        xs = [2, 3, 1]
+        print(sorted(xs, key=lambda v: trace('sorted', v)))
+        print(min(xs, key=lambda v: trace('min', v)), max(xs, key=lambda v: trace('max', v)))
+        xs.sort(key=lambda v: peek(xs, v))
+        print(xs)
+    "});
+}
+
+#[test]
+fn failing_keys_raise() {
+    differential::compare_messages("print(sorted([1, 0], key=lambda v: 1 // v))\n");
+    differential::compare_messages("xs = [1, 0]\nxs.sort(key=lambda v: 1 // v)\nprint(xs)\n");
+    differential::compare_messages(indoc! {"
+        def grow(xs: list[int], value: int) -> int:
+            xs.append(value)
+            return value
+
+
+        xs = [2, 1]
+        xs.sort(key=lambda v: grow(xs, v))
+    "});
+    differential::compare_messages(indoc! {"
+        def grow(xs: list[int], value: int) -> int:
+            xs.append(value)
+            return 1 // value
+
+
+        xs = [1, 0]
+        xs.sort(key=lambda v: grow(xs, v))
+    "});
+    differential::compare_messages("xs: list[int] = []\nprint(min(xs, key=lambda v: v))\n");
+    let grow_dict = indoc! {"
+        def grow(d: dict[int, int], key: int) -> int:
+            d[key + 10] = key
+            return key
+
+
+        d = {1: 2, 3: 4}
+    "};
+    differential::compare_messages(&format!(
+        "{grow_dict}print(min(d, key=lambda k: grow(d, k)))\n"
+    ));
+    differential::compare_messages(&format!(
+        "{grow_dict}print(max(d.items(), key=lambda kv: grow(d, kv[0])))\n"
+    ));
+}
+
 // The empty message changed in Python 3.12, so compare it on every release.
 #[test]
 fn min_and_max_of_nothing_raise() {
@@ -191,6 +333,16 @@ fn rejects_unordered_values() {
         print(max({1.5: 'a'}.items()))
         print(sorted(floats, key=None))
         floats.sort(key=None)
+        print(sorted(floats, key=lambda f: f))
+        print(min(pairs, key=lambda p: p))
+        print(max(floats, key=abs))
+        print(sorted(pairs, key=lambda p, q=1: p[0]))
+        print(min(floats, key=lambda f: (f, 1)))
+        print(sorted(mixed, key=lambda m: m))
+        print(sorted(pairs, key=lambda *p: 0))
+        print(sorted(pairs, key=lambda *, p: 0))
+        print(sorted(pairs, key=lambda p=(0, ''): p[0]))
+        f = lambda v: v
     "}), @r#"
     input.py:7:11: error[unsupported-operation] ordering `tuple[Unknown, ...]` values with `max` is not supported yet
     input.py:8:11: error[unsupported-operation] ordering `tuple[int, ...]` values with `min` is not supported yet
@@ -206,7 +358,18 @@ fn rejects_unordered_values() {
     input.py:20:7: error[unsupported-operation] ordering `tuple[int, str]` values with `sorted` is not supported yet
     input.py:21:7: error[unsupported-operation] ordering `float` values with `min` is not supported
     input.py:22:7: error[unsupported-operation] ordering `float` values with `max` is not supported
-    input.py:23:22: error[unsupported-syntax] keyword argument is not supported yet
-    input.py:24:13: error[unsupported-syntax] keyword argument is not supported yet
+    input.py:23:7: error[unsupported-operation] ordering `float` values with `sorted` is not supported
+    input.py:24:1: error[unsupported-operation] ordering `float` values with `list.sort` is not supported
+    input.py:25:7: error[unsupported-operation] ordering by `float` keys with `sorted` is not supported
+    input.py:26:7: error[unsupported-operation] ordering by `tuple[int, str]` keys with `min` is not supported yet
+    input.py:27:23: error[unsupported-syntax] `key` other than a lambda or `None` is not supported yet
+    input.py:28:25: error[unsupported-syntax] `key` lambda with a default is not supported yet
+    input.py:29:7: error[unsupported-operation] ordering by `float` keys with `min` is not supported
+    input.py:30:7: error[unsupported-operation] ordering by `int | str` keys with `sorted` is not supported
+    input.py:31:25: error[unsupported-syntax] `key` lambda without exactly one positional parameter is not supported
+    input.py:32:7: error[no-matching-overload] No overload of function `sorted` matches arguments
+    input.py:32:25: error[unsupported-syntax] `key` lambda without exactly one positional parameter is not supported
+    input.py:33:25: error[unsupported-syntax] `key` lambda with a default is not supported yet
+    input.py:34:5: error[unsupported-syntax] lambda is not supported yet
     "#);
 }

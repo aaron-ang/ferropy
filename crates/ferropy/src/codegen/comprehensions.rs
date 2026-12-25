@@ -59,7 +59,7 @@ pub(super) enum Variable {
 
 impl Emitter<'_, '_> {
     // Return the innermost comprehension that binds `name`, if any.
-    fn frame(&self, name: &str) -> Option<usize> {
+    pub(super) fn frame(&self, name: &str) -> Option<usize> {
         self.comprehensions
             .iter()
             .rposition(|frame| frame.names.iter().any(|bound| bound == name))
