@@ -93,6 +93,8 @@ enum Source {
     Values,
     Boxed,
     Range,
+    Characters,
+    Set,
     View(&'static str),
 }
 
@@ -103,6 +105,8 @@ impl Source {
             Self::Values => iterable.clone(),
             Self::Boxed => quote!(#iterable.sequence_iter()?),
             Self::Range => quote!(#iterable.map(Value::from)),
+            Self::Characters => quote!(rt::strings::characters(#iterable).map(Value::from)),
+            Self::Set => quote!(#iterable.into_iter().collect::<rt::Result<Vec<Value>>>()?),
             Self::View(view) => {
                 let view = format_ident!("{view}");
                 quote!(#iterable.view(rt::View::#view).collect::<rt::Result<Vec<Value>>>()?)
@@ -117,6 +121,10 @@ impl Source {
             Self::Values => quote!(#iterable.into_iter().map(Ok)),
             Self::Boxed => quote!(#iterable.sequence_iter()?.map(Ok)),
             Self::Range => quote!(#iterable.map(|value| Ok(Value::from(value)))),
+            Self::Characters => {
+                quote!(rt::strings::characters(#iterable).map(|value| Ok(Value::from(value))))
+            }
+            Self::Set => quote!(#iterable.into_iter()),
             Self::View(view) => {
                 let view = format_ident!("{view}");
                 quote!(#iterable.view(rt::View::#view))
@@ -266,7 +274,7 @@ impl<'db> Emitter<'_, 'db> {
     }
 
     // Emit an iterable of values whose order is total: a list, a tuple, a
-    // `range`, or a dict or one of its views. Return the types of its values
+    // string, a set, a `range`, or a dict or one of its views. Return the types of its values
     // too, where ty exposes them.
     fn ordered_iterable(
         &mut self,
@@ -298,19 +306,23 @@ impl<'db> Emitter<'_, 'db> {
             return Ok((quote!(&#code), Source::View(view), items));
         }
         let (values, ty) = self.expr(iterable)?;
-        let types = iterable.inferred_type(&self.model).and_then(|ty| {
-            arguments(
-                db,
-                &environment,
-                ty,
-                &[KnownClass::List, KnownClass::Tuple],
-                0,
-            )
-        });
+        let classes: &[KnownClass] = match ty {
+            RustType::Set | RustType::FrozenSet => &[KnownClass::Set, KnownClass::FrozenSet],
+            _ => &[KnownClass::List, KnownClass::Tuple],
+        };
+        let types = if ty == RustType::String {
+            Some(vec![KnownClass::Str.to_instance(db, &environment)])
+        } else {
+            iterable
+                .inferred_type(&self.model)
+                .and_then(|ty| arguments(db, &environment, ty, classes, 0))
+        };
         // A union of lists and tuples is boxed; `types` is only present when
         // every member is one of them.
         let source = match ty {
             RustType::List | RustType::Tuple => Source::Values,
+            RustType::String => Source::Characters,
+            RustType::Set | RustType::FrozenSet => Source::Set,
             RustType::Value if types.is_some() => Source::Boxed,
             _ => {
                 return Err(Unsupported::error(

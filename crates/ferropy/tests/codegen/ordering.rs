@@ -70,6 +70,44 @@ fn ordering_ranges_and_dicts() {
     "});
 }
 
+// Sets hold no equal elements, and the keys here are distinct, so the
+// results do not depend on the order of the sets.
+#[test]
+fn ordering_strings_and_sets() {
+    differential::compare(indoc! {"
+        def extremes(word: str, numbers: set[int], frozen: frozenset[str]) -> None:
+            print(min(word), max(word), sorted(word), sorted(word, reverse=True))
+            print(min(numbers), max(numbers), sorted(numbers, reverse=True))
+            print(min(frozen), max(frozen), sorted(frozen))
+            print(min(word, key=lambda c: c == 'a'), max(numbers, key=lambda n: -n))
+            print(sorted(frozen, key=len, reverse=True))
+
+
+        extremes('héllo', {3, 1, 2}, frozenset(['pear', 'fig', 'apple']))
+        empty: set[int] = set()
+        print(min('', default='none'), max(empty, default=-1), sorted(''), sorted(empty))
+        print(max(frozenset([4, 5]), key=lambda v: v % 5, default=0))
+    "});
+    differential::compare_messages("print(min(''))\n");
+    differential::compare_messages("empty: frozenset[int] = frozenset()\nprint(max(empty))\n");
+}
+
+// `sorted` copies the set before it runs the key, while `max` iterates it
+// live, so only `max` sees the set grow and fails.
+#[test]
+fn keys_that_grow_a_set_raise() {
+    differential::compare_messages(indoc! {"
+        def grow(values: set[int], value: int) -> int:
+            values.add(value + 10)
+            return value
+
+
+        values = {1, 2}
+        print(sorted(values, key=lambda v: grow(values, v)))
+        print(max(values, key=lambda v: grow(values, v)))
+    "});
+}
+
 #[test]
 fn ordering_evaluates_arguments_before_iterating() {
     differential::compare(indoc! {"
@@ -401,10 +439,8 @@ fn rejects_unordered_values() {
     input.py:14:7: error[unsupported-operation] ordering `int | str` values with `max` is not supported
     input.py:15:7: error[unsupported-operation] ordering `tuple[int, str]` values with `min` is not supported yet
     input.py:16:7: error[unsupported-operation] ordering `Literal[1] | float*` values with `max` is not supported
-    input.py:17:11: error[unsupported-operation] `min` over `Literal["abc"]` is not supported yet
     input.py:18:7: error[unsupported-operation] ordering `float` values with `sorted` is not supported
     input.py:19:1: error[unsupported-operation] ordering `float` values with `list.sort` is not supported
-    input.py:20:14: error[unsupported-operation] `sorted` over `Literal["cba"]` is not supported yet
     input.py:21:7: error[unsupported-operation] ordering `tuple[int, str]` values with `sorted` is not supported yet
     input.py:22:7: error[unsupported-operation] ordering `float` values with `min` is not supported
     input.py:23:7: error[unsupported-operation] ordering `float` values with `max` is not supported
