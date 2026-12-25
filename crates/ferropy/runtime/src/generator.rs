@@ -1,10 +1,13 @@
-//! Generator expressions consumed where they are written, as lazy iterators
-//! of results. A consumer stops at the first error, as an exception ends a
-//! generator; the steps after it would still run if it went on.
+//! Generator expressions as lazy iterators of results. A consumer stops at
+//! the first error, as an exception ends a generator; the steps after it
+//! would still run if it went on. A generator the program stores, returns or
+//! passes is a [`Generator`], which ends at that error itself.
 
+use std::cell::RefCell;
 use std::iter;
+use std::rc::Rc;
 
-use crate::{Result, Value};
+use crate::{Result, RuntimeError, Value};
 
 /// The items that one step of a generator expression yields.
 pub type Items = Box<dyn Iterator<Item = Result<Value>>>;
@@ -27,6 +30,37 @@ pub fn skipped() -> Items {
 /// The items of a nested `for` clause.
 pub fn chained(items: impl Iterator<Item = Result<Value>> + 'static) -> Items {
     Box::new(items)
+}
+
+/// A generator expression the program stores, returns or passes. Every
+/// handle advances the same items, so they are consumed once. An error or
+/// the last item finishes the generator.
+#[derive(Clone)]
+pub struct Generator(Rc<RefCell<Option<Items>>>);
+
+impl Generator {
+    /// A generator that yields `items` as handles ask for them.
+    #[must_use]
+    pub fn new(items: impl Iterator<Item = Result<Value>> + 'static) -> Self {
+        Self(Rc::new(RefCell::new(Some(Box::new(items)))))
+    }
+}
+
+impl Iterator for Generator {
+    type Item = Result<Value>;
+
+    fn next(&mut self) -> Option<Result<Value>> {
+        let Ok(mut items) = self.0.try_borrow_mut() else {
+            return Some(Err(RuntimeError::new(
+                "ValueError: generator already executing",
+            )));
+        };
+        let item = items.as_mut()?.next();
+        if !matches!(item, Some(Ok(_))) {
+            *items = None;
+        }
+        item
+    }
 }
 
 #[cfg(test)]
