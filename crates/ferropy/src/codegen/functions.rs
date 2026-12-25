@@ -44,7 +44,11 @@ fn call_free(stmt: &Stmt, marker: bool) -> bool {
     match stmt {
         Stmt::FunctionDef(def) => {
             (def.decorator_list.is_empty() || marker)
-                && literal_defaults(def)
+                && def
+                    .parameters
+                    .iter_non_variadic_params()
+                    .filter_map(|param| param.default.as_deref())
+                    .all(plain_value)
                 && def
                     .parameters
                     .iter()
@@ -53,12 +57,12 @@ fn call_free(stmt: &Stmt, marker: bool) -> bool {
                     .all(plain_annotation)
         }
         Stmt::Pass(_) | Stmt::Import(_) | Stmt::ImportFrom(_) => true,
-        Stmt::Expr(s) => literal_display(&s.value),
-        Stmt::Assign(s) => s.targets.iter().all(Expr::is_name_expr) && literal_display(&s.value),
+        Stmt::Expr(s) => plain_value(&s.value),
+        Stmt::Assign(s) => s.targets.iter().all(Expr::is_name_expr) && plain_value(&s.value),
         Stmt::AnnAssign(s) => {
             s.target.is_name_expr()
                 && plain_annotation(&s.annotation)
-                && s.value.as_deref().is_none_or(literal_display)
+                && s.value.as_deref().is_none_or(plain_value)
         }
         _ => false,
     }
@@ -77,7 +81,14 @@ pub(super) fn literal_defaults(def: &StmtFunctionDef) -> bool {
 // which build builtin objects without calling any function. Hashing a
 // literal set element or dict key runs no user code either.
 fn literal_display(expr: &Expr) -> bool {
-    CallFree::check(expr, false)
+    CallFree::check(expr, Reads::None)
+}
+
+// Report whether an expression holds only literals, names and displays of
+// them. Reading a name raises at worst and calls no function, and the
+// value a name holds is a builtin object, whose hash runs no user code.
+fn plain_value(expr: &Expr) -> bool {
+    CallFree::check(expr, Reads::Names)
 }
 
 // Report whether an annotation names types with only names, attributes,
@@ -86,20 +97,25 @@ fn literal_display(expr: &Expr) -> bool {
 // functions: the gate rejects class definitions, so only imported classes
 // define them, and an imported module cannot reach this one.
 fn plain_annotation(expr: &Expr) -> bool {
-    CallFree::check(expr, true)
+    CallFree::check(expr, Reads::Annotation)
+}
+
+// What an expression may read besides literals and displays.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reads {
+    None,
+    Names,
+    Annotation,
 }
 
 struct CallFree {
-    annotation: bool,
+    reads: Reads,
     free: bool,
 }
 
 impl CallFree {
-    fn check(expr: &Expr, annotation: bool) -> bool {
-        let mut visitor = Self {
-            annotation,
-            free: true,
-        };
+    fn check(expr: &Expr, reads: Reads) -> bool {
+        let mut visitor = Self { reads, free: true };
         visitor.visit_expr(expr);
         visitor.free
     }
@@ -111,10 +127,11 @@ impl Visitor<'_> for CallFree {
             Expr::List(_) | Expr::Tuple(_) | Expr::Set(_) | Expr::Dict(_) => {
                 visitor::walk_expr(self, expr);
             }
-            Expr::Name(_) | Expr::Attribute(_) | Expr::Subscript(_) if self.annotation => {
+            Expr::Name(_) if self.reads != Reads::None => {}
+            Expr::Attribute(_) | Expr::Subscript(_) if self.reads == Reads::Annotation => {
                 visitor::walk_expr(self, expr);
             }
-            Expr::BinOp(op) if self.annotation && op.op == Operator::BitOr => {
+            Expr::BinOp(op) if self.reads == Reads::Annotation && op.op == Operator::BitOr => {
                 visitor::walk_expr(self, expr);
             }
             _ if syntax::constant(expr) => {}

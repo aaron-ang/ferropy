@@ -1,0 +1,68 @@
+---
+source: crates/ferropy/tests/codegen/modules.rs
+expression: translation
+---
+```python
+def main() -> int:
+    return later() + later([5])
+
+
+BASE = [1, 2]
+LIMIT = BASE
+SCALE: int = 3
+
+
+def later(xs: list[int] = LIMIT, scale: int = SCALE) -> int:
+    return len(xs) * scale
+
+
+print(main())
+```
+
+```output
+9
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyInt, PyList, Value};
+thread_local! {
+    /// the default of `xs` in `later`
+    static G0: rt::Global<PyList> = const { rt::Global::new() };
+    /// the default of `scale` in `later`
+    static G1: rt::Global<PyInt> = const { rt::Global::new() };
+}
+fn f0() -> rt::Result<PyInt> {
+    return Ok(
+        (f1(&rt::Global::get(&G0), rt::Global::get(&G1))?
+            + f1(
+                &PyList::new(vec![Value::from(PyInt::from(5i64))]),
+                rt::Global::get(&G1),
+            )?),
+    );
+}
+fn f1(v0: &PyList, v1: PyInt) -> rt::Result<PyInt> {
+    return Ok(((*v0).length() * v1));
+}
+fn run() -> rt::Result<()> {
+    let v0: PyList;
+    let v1: PyList;
+    let v2: PyInt;
+    v0 = PyList::new(
+        vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))],
+    );
+    v1 = v0;
+    v2 = PyInt::from(3i64);
+    rt::Global::store(&G0, v1);
+    rt::Global::store(&G1, v2);
+    rt::println!("{}", f0()?.to_str()?);
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```
