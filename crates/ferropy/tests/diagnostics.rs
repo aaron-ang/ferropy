@@ -721,8 +721,9 @@ fn rejected_nested_functions_fall_back_with_their_outer_function() {
         "},
     )]);
     insta::assert_snapshot!(notes, @"
-    input.py:1:5: `outer` needs the interpreter: it has an error
-    input.py:18:7: the top level of `__main__` needs the interpreter: it calls `outer`, which needs the interpreter
+    input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level
+    input.py:1:5: `outer` needs the interpreter: a nested function
+    input.py:11:5: `native` needs the interpreter: a nested function
     ");
 }
 
@@ -1169,12 +1170,12 @@ fn mixed_placement_notes_include_methods() {
 fn rejected_operand_keeps_independent_emitter_rejections() {
     let errors = report(indoc! {"
         rejected = range(1)
-        print(rejected, [1] < [2], 'a' * len([1]))
+        print(rejected, format(1), 'a'.isdigit())
     "});
     insta::assert_snapshot!(errors, @r#"
     input.py:1:12: error[unsupported-type] `range(1)` has type range
-    input.py:2:17: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
-    input.py:2:28: error[unsupported-operation] `*` between `Literal["a"]` and `int` is not supported
+    input.py:2:17: error[unsupported-operation] builtin `format` is not supported yet
+    input.py:2:28: error[unsupported-operation] method `isdigit` of `Literal["a"]` is not supported
     "#);
 }
 
@@ -1191,13 +1192,13 @@ fn recovery_does_not_emit_type_annotations_as_values() {
 fn independent_rejections_keep_comprehension_bindings() {
     insta::allow_duplicates! {
         for source in [
-            "values = ['a' * len([x]) for x in [1] if [x] < [x]]\n",
-            "values = {'a' * len([x]) for x in [1] if [x] < [x]}\n",
+            "values = [format(x) for x in [1] if str(x).isdigit()]\n",
+            "values = {format(x) for x in [1] if str(x).isdigit()}\n",
         ] {
-            insta::assert_snapshot!(report(source), @r#"
-            input.py:1:11: error[unsupported-operation] `*` between `Literal["a"]` and `int` is not supported
-            input.py:1:42: error[unsupported-operation] comparing `list[int]` with `list[int]` using `<` is not supported yet
-            "#);
+            insta::assert_snapshot!(report(source), @"
+            input.py:1:11: error[unsupported-operation] builtin `format` is not supported yet
+            input.py:1:37: error[unsupported-operation] method `isdigit` of `str` is not supported
+            ");
         }
     }
 }

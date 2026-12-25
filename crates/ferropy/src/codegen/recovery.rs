@@ -76,7 +76,10 @@ impl<'a> Visitor<'a> for ProbeBindings<'_, '_, '_> {
             && reaching.definitions().iter().all(|definition| {
                 let db = self.scope.model.db();
                 definition.file(db) == self.scope.model.file()
-                    && matches!(definition.kind(db), DefinitionKind::Comprehension(_))
+                    && matches!(
+                        definition.kind(db),
+                        DefinitionKind::Comprehension(_) | DefinitionKind::LambdaParameter(_)
+                    )
                     && !self.range.contains_range(
                         definition
                             .focus_range(db, &self.scope.program.modules[self.scope.module].parsed)
@@ -126,7 +129,7 @@ impl<'db> Emitter<'_, 'db> {
     }
 
     fn probe_bindings(&mut self, expr: &Expr) {
-        // A probe can outlive the comprehension frame that bound its names.
+        // A probe can outlive the lexical frame that bound its names.
         let mut bindings = ProbeBindings {
             scope: self,
             range: expr.range(),
