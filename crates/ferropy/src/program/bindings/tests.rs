@@ -94,6 +94,51 @@ fn conditional_definition_does_not_prove_availability() {
 }
 
 #[test]
+fn conditional_function_preserves_identity_for_runtime_guards() {
+    with_program(
+        &[(
+            "input.py",
+            indoc! {"
+            def flag() -> bool:
+                return False
+            if flag():
+                def value() -> int:
+                    return 1
+        "},
+        )],
+        |program| {
+            assert!(matches!(
+                program.binding(0, "value"),
+                Binding::Function(0, _)
+            ));
+        },
+    );
+}
+
+#[test]
+fn conditional_deletion_does_not_prove_a_top_level_function_available() {
+    with_program(
+        &[(
+            "input.py",
+            indoc! {"
+            def value() -> int:
+                return 1
+            def flag() -> bool:
+                return False
+            if flag():
+                del value
+        "},
+        )],
+        |program| {
+            assert!(!matches!(
+                program.binding(0, "value"),
+                Binding::Function(..)
+            ));
+        },
+    );
+}
+
+#[test]
 fn later_binding_replaces_conditional_import() {
     with_program(
         &[

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, ptr};
 
 use ruff_python_ast::StmtFunctionDef;
 use ty_python_core::{BindingKind, definition::DefinitionKind};
@@ -52,14 +52,24 @@ impl<'db> Program<'db> {
                 return Binding::Other;
             };
             // DefinitionResolution identifies values where a name is bound, not
-            // whether every path binds it. Require one defined end-of-scope binding too.
+            // whether every path binds it. Block functions have runtime availability guards.
+            let guarded = if let DefinitionKind::Function(function) = definition.kind(db) {
+                let def = function.node(&current.parsed);
+                !current.parsed.suite().iter().any(|stmt| {
+                    stmt.as_function_def_stmt()
+                        .is_some_and(|top| ptr::eq(top, def))
+                })
+            } else {
+                false
+            };
             if !resolution.identifies_all_bindings()
-                || ty_python_core::use_def_map(db, scope)
-                    .end_of_scope_symbol_bindings(symbol)
-                    .as_single()
-                    .filter(|binding| binding.kind == BindingKind::Default)
-                    .and_then(|binding| binding.binding.definition())
-                    != Some(*definition)
+                || (!guarded
+                    && ty_python_core::use_def_map(db, scope)
+                        .end_of_scope_symbol_bindings(symbol)
+                        .as_single()
+                        .filter(|binding| binding.kind == BindingKind::Default)
+                        .and_then(|binding| binding.binding.definition())
+                        != Some(*definition))
             {
                 return Binding::Block(module);
             }
