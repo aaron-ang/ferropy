@@ -50,7 +50,9 @@ pub(super) fn function(function: &Function) -> TokenStream {
             .flat_map(str::split_whitespace)
             .collect::<Vec<_>>()
             .join(" ")
-    );
+    )
+    .replace("*/", "* /")
+    .replace("/*", "/ *");
     quote! {
         #[doc = #doc]
         ///

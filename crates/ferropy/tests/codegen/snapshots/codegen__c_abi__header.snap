@@ -69,7 +69,7 @@ extern "C" {
 #endif // __cplusplus
 
 /**
- * Call the selected Python function `calculate_tax`. Calculate tax on the supplied amount.
+ * Call the selected Python function `calculate_tax`. Calculate tax on the supplied amount, including / * and * / from ** / *.py.
  */
 uint32_t ferropy_finance_calculate_tax(double amount,
                                        double *result,

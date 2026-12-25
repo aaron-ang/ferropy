@@ -5,7 +5,7 @@ print("loaded")
 
 @export
 def calculate_tax(amount: float) -> float:
-    """Calculate tax on the supplied amount.
+    """Calculate tax on the supplied amount, including /* and */ from **/*.py.
 
     The rate is fixed at twenty percent.
     """
