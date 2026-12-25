@@ -50,3 +50,10 @@ def descend(n: int) -> int:
 
 def optional(n: int | None) -> int | None:
     return n
+
+
+def scaled(x: int) -> str:
+    def times(k: int) -> int:
+        return x * k
+
+    return f"{times(SCALE)!r}"

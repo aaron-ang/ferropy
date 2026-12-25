@@ -17,3 +17,4 @@ print(
 print(libt.descend(4), libt.descend(True), libt.descend(False))
 for value in (None, 2, True):
     print(libt.optional(value))
+print(libt.scaled(2), libt.scaled(True))

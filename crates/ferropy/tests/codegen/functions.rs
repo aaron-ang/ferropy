@@ -310,3 +310,272 @@ fn rejects_keyword_arguments_to_other_callables() {
     input.py:11:18: error[unsupported-syntax] keyword argument is not supported yet
     ");
 }
+
+#[test]
+fn nested_functions() {
+    assert_translation!(indoc! {"
+        SCALE = 10
+
+
+        def outer(n: int, items: list[int]) -> int:
+            k = n * 2
+
+            def add(y: int) -> int:
+                return y + k
+
+            def total(xs: list[int], start: int = 0) -> int:
+                acc = start
+                for x in xs:
+                    acc = add(acc + x)
+                return acc
+
+            def fact(m: int) -> int:
+                if m <= 1:
+                    return 1
+                return m * fact(m - 1)
+
+            def push(v: int) -> None:
+                items.append(v * SCALE)
+
+            push(add(1))
+            push(n)
+            return total(items, start=fact(3)) + add(y=0)
+
+
+        def same_names() -> int:
+            def add(y: int) -> int:
+                return y - 1
+
+            return add(1)
+
+
+        def add(y: int) -> int:
+            return y * 100
+
+
+        xs: list[int] = []
+        print(outer(3, xs), xs)
+        print(outer(True, [1]))
+        print(same_names(), add(1))
+    "});
+}
+
+#[test]
+fn nested_function_defaults() {
+    assert_translation!(indoc! {"
+        def trace(tag: str, value: int) -> int:
+            print('default', tag)
+            return value
+
+
+        def outer(n: int) -> list[int]:
+            print('outer', n)
+
+            def collect(x: int, into: list[int] = [], *, step: int = trace('step', n)) -> list[int]:
+                into.append(x * step)
+                return into
+
+            def again(x: int) -> list[int]:
+                return collect(x)
+
+            collect(1)
+            again(2)
+            return collect(3, step=1)
+
+
+        print(outer(1))
+        print(outer(2))
+    "});
+}
+
+#[test]
+fn nested_functions_pass_captures_through_siblings() {
+    assert_translation!(indoc! {"
+        def outer(x: int) -> int:
+            def read() -> int:
+                return x + 1
+
+            def shadow() -> int:
+                x = 100
+                return read() + x
+
+            def parameter(x: int) -> int:
+                return read() * x
+
+            return shadow() + parameter(3)
+
+
+        print(outer(1))
+        print(outer(5))
+    "});
+}
+
+#[test]
+fn nested_functions_capture_narrowed_names() {
+    assert_translation!(indoc! {"
+        def outer(x: int | None) -> int:
+            if x is None:
+                return 0
+
+            def read() -> int:
+                return x + 1
+
+            return read()
+
+
+        print(outer(None))
+        print(outer(4))
+    "});
+}
+
+#[test]
+fn nested_functions_in_modules() {
+    assert_translation!([
+        (
+            "main.py",
+            indoc! {"
+                import shapes
+
+                print(shapes.area(3, 4))
+            "},
+        ),
+        (
+            "shapes.py",
+            indoc! {"
+                def area(width: int, height: int) -> int:
+                    def scaled(factor: int) -> int:
+                        return width * height * factor
+
+                    return scaled(1) + scaled(factor=2)
+            "},
+        ),
+    ]);
+}
+
+#[test]
+fn rejects_closures_over_rebound_names() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def twice(n: int) -> int:
+            k = 1
+
+            def g() -> int:
+                return k + n
+
+            k = 2
+            return g()
+
+
+        def branches(flag: bool) -> int:
+            if flag:
+                k = 1
+            else:
+                k = 2
+
+            def g() -> int:
+                return k
+
+            return g()
+
+
+        def later() -> int:
+            def g() -> int:
+                return h() + m
+
+            def h() -> int:
+                return 1
+
+            m = 1
+            return g()
+
+
+        def parameter(n: int) -> int:
+            def g() -> int:
+                return n
+
+            if n > 0:
+                n = 1
+            return g()
+
+
+        def deeper() -> int:
+            def g() -> int:
+                def inner() -> int:
+                    return 1
+
+                return inner()
+
+            def g() -> int:
+                return 2
+
+            if True:
+                def h() -> int:
+                    return 3
+
+            return g()
+
+
+        def imports() -> float:
+            import math
+
+            def root() -> float:
+                return math.sqrt(4)
+
+            return root()
+
+
+        from ferropy import export
+
+
+        def marked() -> int:
+            @export
+            def inner() -> int:
+                return 1
+
+            return inner()
+
+
+        print(twice(1), branches(True), later(), parameter(1), deeper(), imports(), marked())
+    "}), @"
+    input.py:5:16: error[unsupported-syntax] closure over `k`, which `twice` rebinds is not supported
+    input.py:18:16: error[unsupported-syntax] closure over `k`, which `branches` rebinds is not supported
+    input.py:25:16: error[unsupported-syntax] closure over `h`, which `later` binds in a block or after the `def` is not supported
+    input.py:25:22: error[unsupported-syntax] closure over `m`, which `later` binds in a block or after the `def` is not supported
+    input.py:36:16: error[unsupported-syntax] closure over `n`, which `parameter` rebinds is not supported
+    input.py:45:13: error[unsupported-syntax] nested function is not supported yet
+    input.py:50:9: error[unsupported-syntax] redefinition of function `g` is not supported
+    input.py:54:13: error[unsupported-syntax] function definition inside a block is not supported
+    input.py:61:12: error[unsupported-syntax] importing `math` from outside the source root is not supported yet
+    input.py:64:16: error[unsupported-syntax] closure over `math`, which `imports` imports is not supported
+    input.py:74:9: error[unsupported-syntax] export marker on a nested function is not supported
+    ");
+}
+
+#[test]
+fn rejects_function_values() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def f(x: int) -> int:
+            return x
+
+
+        def outer() -> None:
+            def g() -> int:
+                return 1
+
+            print(g)
+            h = g
+
+
+        print(f)
+        print(repr(f))
+        print(f.__name__)
+        alias = f
+    "}), @"
+    input.py:9:11: error[unsupported-type] `g` has type def g() -> int
+    input.py:10:9: error[unsupported-type] `g` has type def g() -> int
+    input.py:13:7: error[unsupported-type] `f` has type def f(x: int) -> int
+    input.py:14:12: error[unsupported-type] `f` has type def f(x: int) -> int
+    input.py:15:7: error[unsupported-type] `f` has type def f(x: int) -> int
+    input.py:15:7: error[unsupported-syntax] attribute access is not supported yet
+    input.py:16:9: error[unsupported-type] `f` has type def f(x: int) -> int
+    ");
+}

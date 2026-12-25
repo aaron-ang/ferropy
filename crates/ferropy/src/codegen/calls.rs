@@ -1,11 +1,11 @@
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprAttribute, ExprCall};
+use ruff_python_ast::{Expr, ExprAttribute, ExprCall, ExprName};
 use ruff_text_size::Ranged;
 
 use super::expr::{self, Typed};
-use super::{Emitter, Unsupported, imports, projection::Consumption, scope::Access};
+use super::{Emitter, Signature, Unsupported, imports, projection::Consumption, scope::Access};
 use crate::analysis;
 use crate::program::Binding;
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, List, Tuple};
@@ -72,43 +72,18 @@ impl Emitter<'_, '_> {
         if self.poisoned.contains(name.id.as_str()) {
             return Ok((quote!(unreachable!()), inferred));
         }
-        let (sig, guard) = if let Some(found) = self.imported_function(call, name)? {
+        let nested = self.nested.get(name.id.as_str());
+        let (sig, guard) = if let Some(key) = nested {
+            // A nested function that did not declare is in a rejected
+            // program.
+            let Some(sig) = self.functions.get(key).cloned() else {
+                return Ok((quote!(unreachable!()), inferred));
+            };
+            (sig, None)
+        } else if let Some(found) = self.imported_function(call, name)? {
             found
         } else {
-            let Some(sig) = self.functions.get(name.id.as_str()).cloned() else {
-                if analysis::module_level(&self.model, name)
-                    && let Binding::Function(..) = self.program.binding(self.module, &name.id)
-                {
-                    bail!("{}: undeclared function", self.location(call.start()));
-                }
-                return Err(Unsupported::error(
-                    call,
-                    "unsupported-operation",
-                    format!("calling `{}`, which this module does not define", name.id),
-                    false,
-                ));
-            };
-            // A callback during initialization can precede a later def.
-            let guard = if self.program.modules[self.module].cyclic {
-                self.guard(name)?
-            } else {
-                if self.returns.is_some() && analysis::module_level(&self.model, name) {
-                    self.check_builtin_fallback(name)?;
-                    // A caller cannot run before its own def. A forward
-                    // call is safe too if nothing between the two defs can
-                    // invoke the caller, even indirectly.
-                    if name.start() < sig.last_effect {
-                        return Err(Unsupported::error(
-                            name,
-                            "possibly-unbound",
-                            format!("calling `{}` where its `def` may not have run", name.id),
-                            false,
-                        ));
-                    }
-                }
-                None
-            };
-            (sig, guard)
+            self.module_function(call, name)?
         };
         if self.locals.contains_key(name.id.as_str())
             || self.comprehension_variable(name.id.as_str()).is_some()
@@ -121,6 +96,49 @@ impl Emitter<'_, '_> {
             ));
         }
         Ok(imports::guarded(guard, self.invoke(call, sig, &name.id)?))
+    }
+
+    // Find a function this module defines at the top level, with the check
+    // that its def has run.
+    fn module_function(
+        &mut self,
+        call: &ExprCall,
+        name: &ExprName,
+    ) -> Result<(Signature, Option<TokenStream>)> {
+        let Some(sig) = self.functions.get(name.id.as_str()).cloned() else {
+            if analysis::module_level(&self.model, name)
+                && let Binding::Function(..) = self.program.binding(self.module, &name.id)
+            {
+                bail!("{}: undeclared function", self.location(call.start()));
+            }
+            return Err(Unsupported::error(
+                call,
+                "unsupported-operation",
+                format!("calling `{}`, which this module does not define", name.id),
+                false,
+            ));
+        };
+        // A callback during initialization can precede a later def.
+        let guard = if self.program.modules[self.module].cyclic {
+            self.guard(name)?
+        } else {
+            if self.returns.is_some() && analysis::module_level(&self.model, name) {
+                self.check_builtin_fallback(name)?;
+                // A caller cannot run before its own def. A forward
+                // call is safe too if nothing between the two defs can
+                // invoke the caller, even indirectly.
+                if name.start() < sig.last_effect {
+                    return Err(Unsupported::error(
+                        name,
+                        "possibly-unbound",
+                        format!("calling `{}` where its `def` may not have run", name.id),
+                        false,
+                    ));
+                }
+            }
+            None
+        };
+        Ok((sig, guard))
     }
 
     // The strict gate reports keyword arguments to callees other than the

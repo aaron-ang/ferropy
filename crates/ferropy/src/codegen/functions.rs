@@ -1,6 +1,6 @@
 //! Collect signatures before bodies so recursive calls resolve.
 
-use std::mem;
+use std::{collections::HashSet, mem};
 
 use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Ident, TokenStream};
@@ -10,7 +10,7 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextSize};
-use ty_python_semantic::{HasType, types::Type};
+use ty_python_semantic::{HasType, SemanticModel, types::Type};
 
 use super::{
     Crate, Emitter, Signature,
@@ -18,7 +18,7 @@ use super::{
     state::Fallback,
     stmt,
 };
-use crate::analysis::{self, flow};
+use crate::analysis::{self, closure, flow};
 use crate::exports;
 use crate::rust_type::RustType;
 use crate::syntax;
@@ -123,9 +123,6 @@ impl Visitor<'_> for CallFree {
     }
 }
 
-// The index of the parameter that an argument binds, and the argument.
-type Bound<'e> = (usize, &'e Expr);
-
 impl Emitter<'_, '_> {
     pub(super) fn declare_all(&mut self, suite: &[&Stmt]) -> Result<()> {
         let mut last_effect = TextSize::default();
@@ -134,19 +131,74 @@ impl Emitter<'_, '_> {
             if !call_free(stmt, marker) {
                 last_effect = stmt.end();
             }
-            if let Stmt::FunctionDef(def) = stmt
-                && let Err(error) = self.declare(def, last_effect)
-            {
-                if !self.shared.rejected() {
-                    return Err(error);
+            if let Stmt::FunctionDef(def) = stmt {
+                let declared = self.declare(def, def.name.to_string(), None, last_effect);
+                if self.undeclared(def, declared)? {
+                    for nested in nested_functions(&self.model, def) {
+                        let key = nested_key(def, &nested.name);
+                        let captures = self.captures(def, nested);
+                        let declared = captures.and_then(|captures| {
+                            self.declare(nested, key, Some(captures), TextSize::default())
+                        });
+                        self.undeclared(nested, declared)?;
+                    }
                 }
-                self.shared.undeclared.push((self.module, def.name.range()));
             }
         }
         Ok(())
     }
 
-    fn declare(&mut self, def: &StmtFunctionDef, last_effect: TextSize) -> Result<()> {
+    // Record a def that failed to declare in a rejected program, whose body
+    // is then only checked, and report whether it declared.
+    fn undeclared(&mut self, def: &StmtFunctionDef, declared: Result<()>) -> Result<bool> {
+        let Err(error) = declared else {
+            return Ok(true);
+        };
+        if !self.shared.rejected() {
+            return Err(error);
+        }
+        self.shared.undeclared.push((self.module, def.name.range()));
+        Ok(false)
+    }
+
+    // The names and types of the values that `nested` reads from `outer`,
+    // including those that the functions it calls read.
+    fn captures(
+        &self,
+        outer: &StmtFunctionDef,
+        nested: &StmtFunctionDef,
+    ) -> Result<Vec<(String, RustType)>> {
+        let parsed = &self.program.modules[self.module].parsed;
+        let mut captures: Vec<(String, RustType)> = Vec::new();
+        for free in closure::free_names(&self.model, parsed, nested) {
+            let name = free.name.id.as_str();
+            let found = match self.functions.get(&nested_key(outer, name)) {
+                Some(sibling) => sibling
+                    .captures
+                    .iter()
+                    .cloned()
+                    .zip(sibling.params.iter().copied())
+                    .collect(),
+                None => vec![(name.to_owned(), self.ty(free.name)?)],
+            };
+            for (name, ty) in found {
+                if !captures.iter().any(|(known, _)| *known == name) {
+                    captures.push((name, ty));
+                }
+            }
+        }
+        Ok(captures)
+    }
+
+    // Declare a function under `key`. A nested function has captures, and
+    // keeps the defaults its def evaluates in locals that it captures too.
+    fn declare(
+        &mut self,
+        def: &StmtFunctionDef,
+        key: String,
+        captures: Option<Vec<(String, RustType)>>,
+        last_effect: TextSize,
+    ) -> Result<()> {
         let args = &def.parameters;
         if def.is_async
             || (!def.decorator_list.is_empty() && !exports::marked(self.program, self.module, def))
@@ -159,6 +211,8 @@ impl Emitter<'_, '_> {
                 self.location(def.start())
             );
         }
+        let nested = captures.is_some();
+        let mut captures = captures.unwrap_or_default();
         let mut params = Vec::new();
         let mut names = Vec::new();
         let mut defaults = Vec::new();
@@ -182,7 +236,13 @@ impl Emitter<'_, '_> {
                     if ty.join(self.ty(default)?) != ty {
                         ty = boundary(ty);
                     }
-                    Some(Fallback::Stored(default_key(def, param.name())))
+                    let key = default_key(def, param.name());
+                    Some(if nested {
+                        captures.push((key.clone(), ty));
+                        Fallback::Captured(key)
+                    } else {
+                        Fallback::Stored(key)
+                    })
                 }
                 None => None,
             };
@@ -190,34 +250,50 @@ impl Emitter<'_, '_> {
             names.push((index >= args.posonlyargs.len()).then(|| param.name().to_string()));
             defaults.push(default);
         }
+        let count = captures.len();
+        let (captures, types): (Vec<String>, Vec<RustType>) = captures.into_iter().unzip();
+        params.splice(0..0, types);
+        names.splice(0..0, vec![None; count]);
+        defaults.splice(0..0, vec![None; count]);
         let annotation = def
             .returns
             .as_deref()
             .ok_or_else(|| anyhow!("{}: unannotated return", self.location(def.start())))?;
         // The first definition keeps its signature, which its body emits with.
-        if self.functions.contains_key(def.name.as_str()) {
+        if self.functions.contains_key(&key) {
             bail!("{}: duplicate function", self.location(def.start()));
         }
         let signature = Signature {
             module: self.module,
-            name: def.name.to_string(),
+            name: key.clone(),
             last_effect,
             index: self.functions.len(),
-            borrowed: params.iter().map(|ty| !ty.is_copy()).collect(),
+            // A function reads its captures by value.
+            borrowed: params
+                .iter()
+                .enumerate()
+                .map(|(index, ty)| index >= captures.len() && !ty.is_copy())
+                .collect(),
+            captures,
             params,
             names,
             defaults,
             returns: self.ty(annotation)?,
             needs_wide: self.shared.kind == Crate::Library
                 && self.module == 0
+                && !nested
                 && exports::selected(self.program, def),
         };
-        self.functions.insert(def.name.to_string(), signature);
+        self.functions.insert(key, signature);
         Ok(())
     }
 
     // Poison unusable parameters so checking can continue after signature failure.
     pub(super) fn check_body(&mut self, def: &StmtFunctionDef) -> Result<TokenStream> {
+        let parsed = &self.program.modules[self.module].parsed;
+        for free in closure::free_names(&self.model, parsed, def) {
+            self.poison(&free.name.id);
+        }
         for param in &def.parameters {
             let annotation = param.annotation().filter(|_| !param.is_variadic());
             match annotation.map(|annotation| self.ty(annotation)) {
@@ -249,30 +325,28 @@ impl Emitter<'_, '_> {
         }
     }
 
-    pub(super) fn function(&mut self, def: &StmtFunctionDef) -> Result<TokenStream> {
-        let sig = self.functions[def.name.as_str()].clone();
+    pub(super) fn function(&mut self, def: &StmtFunctionDef, key: &str) -> Result<TokenStream> {
+        let sig = self.functions[key].clone();
         self.function = Some(sig.name.clone());
-        let item = self.emit_function(def, &sig.id(), &sig.params, sig.returns, &sig.borrowed);
+        let item = self.emit_function(def, &sig, &sig.id(), &sig.params, sig.returns);
         self.function = None;
         item
     }
 
     // Emit a wide copy only when a library boundary admits non-exact arguments.
-    pub(super) fn wide_function(&mut self, def: &StmtFunctionDef) -> Result<TokenStream> {
-        let sig = self.functions[def.name.as_str()].clone();
+    pub(super) fn wide_function(
+        &mut self,
+        def: &StmtFunctionDef,
+        key: &str,
+    ) -> Result<TokenStream> {
+        let sig = self.functions[key].clone();
         let params = sig.params.iter().copied().map(boundary).collect::<Vec<_>>();
         if params == sig.params {
             return Ok(TokenStream::new());
         }
         self.wide_body = true;
         self.function = Some(sig.name.clone());
-        let item = self.emit_function(
-            def,
-            &wide_id(&sig),
-            &params,
-            boundary(sig.returns),
-            &sig.borrowed,
-        );
+        let item = self.emit_function(def, &sig, &wide_id(&sig), &params, boundary(sig.returns));
         self.wide_body = false;
         self.function = None;
         item
@@ -281,13 +355,36 @@ impl Emitter<'_, '_> {
     fn emit_function(
         &mut self,
         def: &StmtFunctionDef,
+        sig: &Signature,
         id: &Ident,
         params: &[RustType],
         returns: RustType,
-        passing: &[bool],
     ) -> Result<TokenStream> {
-        for (param, &ty) in def.parameters.iter_non_variadic_params().zip(params) {
-            self.bind_parameter(param.name().as_str(), ty);
+        // A capture the body does not read only passes through to sibling
+        // calls, so it must not shadow the body's own names.
+        let direct =
+            closure::free_names(&self.model, &self.program.modules[self.module].parsed, def)
+                .into_iter()
+                .map(|free| free.name.id.to_string())
+                .collect::<HashSet<_>>();
+        let names = sig
+            .captures
+            .iter()
+            .map(|name| {
+                if direct.contains(name) {
+                    name.clone()
+                } else {
+                    inherited_key(name)
+                }
+            })
+            .chain(
+                def.parameters
+                    .iter_non_variadic_params()
+                    .map(|p| p.name().to_string()),
+            )
+            .collect::<Vec<_>>();
+        for (name, &ty) in names.iter().zip(params) {
+            self.bind_parameter(name, ty);
         }
         self.returns = Some(returns);
         let mut body = self.block(&def.body)?;
@@ -304,12 +401,11 @@ impl Emitter<'_, '_> {
                 },
             );
         }
-        let borrowed = def
-            .parameters
-            .iter_non_variadic_params()
-            .zip(passing)
-            .map(|(param, &passing)| {
-                let local = &self.locals[param.name().as_str()];
+        let borrowed = names
+            .iter()
+            .zip(&sig.borrowed)
+            .map(|(name, &passing)| {
+                let local = &self.locals[name.as_str()];
                 passing
                     && local.borrowable()
                     && !self.ownership.consumes(&local.id())
@@ -317,7 +413,7 @@ impl Emitter<'_, '_> {
                     && self.rejected.is_empty()
             })
             .collect::<Vec<_>>();
-        if borrowed != passing {
+        if borrowed != sig.borrowed {
             let name = self.function.clone().expect("declared function");
             self.update_signature(self.module, &name, |sig| {
                 for (passing, &borrowed) in sig.borrowed.iter_mut().zip(&borrowed) {
@@ -325,20 +421,18 @@ impl Emitter<'_, '_> {
                 }
             });
         }
-        let args = def
-            .parameters
-            .iter_non_variadic_params()
+        let args = names
+            .iter()
             .zip(&borrowed)
-            .map(|(p, &borrowed)| self.locals[p.name().as_str()].argument(borrowed))
+            .map(|(name, &borrowed)| self.locals[name.as_str()].argument(borrowed))
             .collect::<Vec<_>>();
         // Other modules call a module's functions, and a library's root calls
         // its entry module's.
         let visibility =
             (self.module != 0 || self.shared.kind == Crate::Library).then(|| quote!(pub(crate)));
-        let places = def
-            .parameters
-            .iter_non_variadic_params()
-            .map(|p| self.locals[p.name().as_str()].id())
+        let places = names
+            .iter()
+            .map(|name| self.locals[name.as_str()].id())
             .collect::<Vec<_>>();
         let borrowed_places = places
             .iter()
@@ -388,34 +482,50 @@ impl Emitter<'_, '_> {
         Some(wide)
     }
 
-    // Store the defaults that a def evaluates, in order, for calls to read.
-    pub(super) fn store_defaults(&mut self, def: &StmtFunctionDef) -> Result<()> {
+    // Store the defaults that a def evaluates, in order, for calls to read:
+    // a top-level function's in module state, a nested function's in locals.
+    pub(super) fn store_defaults(&mut self, def: &StmtFunctionDef, key: &str) -> Result<()> {
         // A def the gate rejected has no signature.
-        let Some(sig) = self.functions.get(def.name.as_str()).cloned() else {
+        let Some(sig) = self.functions.get(key).cloned() else {
             return Ok(());
         };
-        for (param, fallback) in def.parameters.iter_non_variadic_params().zip(&sig.defaults) {
-            let (Some(Fallback::Stored(key)), Some(default)) = (fallback, &param.default) else {
+        let defaults = &sig.defaults[sig.captures.len()..];
+        for (param, fallback) in def.parameters.iter_non_variadic_params().zip(defaults) {
+            let Some(default) = &param.default else {
                 continue;
             };
-            let (value, ty) = self.expr(default)?;
-            self.global(self.module, key, ty);
-            self.bind(key, default.range(), value, ty)?;
+            let (value, ty) = match fallback {
+                Some(Fallback::Stored(key)) => {
+                    let value = self.expr(default)?;
+                    self.global(self.module, key, value.1);
+                    (key, value)
+                }
+                Some(Fallback::Captured(key)) => (key, self.expr(default)?),
+                _ => continue,
+            };
+            self.bind(value, default.range(), ty.0, ty.1)?;
         }
         Ok(())
     }
 
-    // The parameter each argument of `call` binds, in the order Python
-    // evaluates the arguments, and which parameters the call gives.
-    fn bind_arguments<'e>(
+    // The parameter each argument binds, in the order Python evaluates the
+    // arguments, and which parameters the call gives.
+    fn bind_arguments<'c>(
         &self,
-        call: &'e ExprCall,
+        call: &'c ExprCall,
         sig: &Signature,
         name: &str,
-    ) -> Result<(Vec<Bound<'e>>, Vec<bool>)> {
+    ) -> Result<(Bound<'c>, Vec<bool>)> {
         let invalid = || anyhow!("{}: invalid call to {name}", self.location(call.start()));
+        let captured = sig.captures.len();
         let mut bound = Vec::with_capacity(call.arguments.len());
-        bound.extend(call.arguments.args.iter().enumerate());
+        bound.extend(
+            call.arguments
+                .args
+                .iter()
+                .enumerate()
+                .map(|(index, arg)| (captured + index, arg)),
+        );
         for keyword in &call.arguments.keywords {
             let index = keyword
                 .arg
@@ -425,6 +535,7 @@ impl Emitter<'_, '_> {
             bound.push((index, &keyword.value));
         }
         let mut given = vec![false; sig.params.len()];
+        given[..captured].fill(true);
         for &(index, _) in &bound {
             if index >= given.len() || mem::replace(&mut given[index], true) {
                 return Err(invalid());
@@ -438,6 +549,13 @@ impl Emitter<'_, '_> {
             return Err(invalid());
         }
         Ok((bound, given))
+    }
+
+    // Read a value a nested function captures, preferring one this function
+    // only passes through.
+    fn captured_value(&self, name: &str) -> Option<Typed> {
+        self.captured(&inherited_key(name))
+            .or_else(|| self.captured(name))
     }
 
     // Call a first-party function, filling in defaults for missing arguments.
@@ -455,7 +573,7 @@ impl Emitter<'_, '_> {
             .filter(|(_, arg)| !self.stable(arg))
             .is_sorted_by_key(|&(index, _)| index);
         let mut temporaries = Vec::new();
-        let mut arguments = vec![None; sig.params.len()];
+        let mut arguments = self.capture_arguments(&mut sig, call.start())?;
         let mut reachable = vec![true; sig.params.len()];
         let mut sources = vec![None; sig.params.len()];
         for &(index, arg) in &bound {
@@ -488,6 +606,12 @@ impl Emitter<'_, '_> {
                 }
                 Some(Fallback::Constant(value)) => {
                     arguments[index] = Some((call.start(), value.clone()));
+                }
+                Some(Fallback::Captured(key)) => {
+                    let value = self.captured_value(key).ok_or_else(|| {
+                        anyhow!("{}: unbound default {key}", self.location(call.start()))
+                    })?;
+                    arguments[index] = Some((call.start(), value));
                 }
                 None => unreachable!("every missing argument has a default"),
             }
@@ -549,6 +673,32 @@ impl Emitter<'_, '_> {
         Ok((call, sig.returns))
     }
 
+    // The arguments of a call to `sig` with only its captures filled in.
+    pub(super) fn capture_arguments(
+        &mut self,
+        sig: &mut Signature,
+        at: TextSize,
+    ) -> Result<Vec<Option<(TextSize, Typed)>>> {
+        let mut arguments = vec![None; sig.params.len()];
+        for (index, name) in sig.captures.iter().enumerate() {
+            let value = self
+                .captured_value(name)
+                .ok_or_else(|| anyhow!("{}: unbound capture {name}", self.location(at)))?;
+            // ty types a capture as narrowed where the def runs, so a later
+            // call can pass a wider value. A wide value from a wide body goes
+            // to the callee's wide copy instead.
+            let ty = sig.params[index];
+            let joined = ty.join(value.1);
+            let wide = self.wide_body && boundary(ty).join(value.1) == boundary(ty);
+            if joined != ty && !wide {
+                self.update_signature(sig.module, &sig.name, |sig| sig.params[index] = joined);
+                sig.params[index] = joined;
+            }
+            arguments[index] = Some((at, value));
+        }
+        Ok(arguments)
+    }
+
     // Keep local calls and calls from other modules on the same signature.
     fn update_signature(&mut self, module: usize, name: &str, update: impl Fn(&mut Signature)) {
         if module == self.module {
@@ -563,8 +713,31 @@ impl Emitter<'_, '_> {
     }
 }
 
+// Arguments with the index of the parameter each binds.
+type Bound<'c> = Vec<(usize, &'c Expr)>;
+
+// The functions defined directly in the body of `def`.
+pub(super) fn nested_functions<'a>(
+    model: &SemanticModel,
+    def: &'a StmtFunctionDef,
+) -> Vec<&'a StmtFunctionDef> {
+    analysis::reachable(model, &def.body)
+        .into_iter()
+        .filter_map(Stmt::as_function_def_stmt)
+        .collect()
+}
+
+// The key of a function defined in `outer`, which no Python name can spell.
+pub(super) fn nested_key(outer: &StmtFunctionDef, name: &str) -> String {
+    format!("{}.<locals>.{name}", outer.name)
+}
+
 // The module state that holds the default a def evaluated for a parameter,
 // under a name that no Python name can spell.
+fn inherited_key(name: &str) -> String {
+    format!("the capture `{name}`")
+}
+
 fn default_key(def: &StmtFunctionDef, param: &str) -> String {
     format!("the default of `{param}` in `{}`", def.name)
 }

@@ -48,6 +48,9 @@ pub(super) struct Signature {
     // End of the last statement before this def that could call a function.
     pub(super) last_effect: TextSize,
     pub(super) index: usize,
+    // The names a nested function reads from the function around it, which
+    // every call passes first.
+    pub(super) captures: Vec<String>,
     pub(super) params: Vec<RustType>,
     pub(super) borrowed: Vec<bool>,
     // The names keyword arguments bind, which positional-only parameters
@@ -68,6 +71,9 @@ pub(super) enum Fallback {
     // The value the def evaluated, which it stores in the module state that
     // this key names.
     Stored(String),
+    // The value a nested function's def evaluated, which it stores in the
+    // local that this key names. The function captures it too.
+    Captured(String),
 }
 
 impl Signature {
@@ -104,6 +110,9 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) shared: &'a mut Shared,
     pub(super) site: u32,
     pub(super) functions: HashMap<String, Signature>,
+    // The keys of the functions defined in the function being emitted, by
+    // name, including those that did not declare.
+    pub(super) nested: HashMap<String, String>,
     pub(super) returns: Option<RustType>,
     // The function whose signature the scope's parameters follow, while
     // they can still widen.
@@ -153,6 +162,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             shared,
             site,
             functions,
+            nested: HashMap::new(),
             returns: None,
             function: None,
             wide_body: false,

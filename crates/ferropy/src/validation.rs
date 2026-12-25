@@ -18,7 +18,7 @@ use ty_python_semantic::{
 };
 
 use crate::{
-    analysis,
+    analysis::{self, closure},
     codegen::Crate,
     diagnostics::Report,
     exports,
@@ -114,6 +114,7 @@ fn validate_module(program: &Program, module: usize) -> Report {
         typed: true,
         depth: 0,
         class_body: false,
+        enclosing: None,
         functions: HashSet::new(),
         imported: imported(model, parsed),
         tainted: HashSet::new(),
@@ -140,6 +141,9 @@ struct Validator<'a, 'db> {
     // Whether the code is in a class body, outside any function, where
     // every `def` defines a method.
     class_body: bool,
+    // The top-level function whose body the visitor is in, and the names
+    // of the functions defined directly in it.
+    enclosing: Option<(&'a StmtFunctionDef, HashSet<&'a str>)>,
     functions: HashSet<&'a str>,
     // Names the module's imports bind, which its functions must not reuse.
     imported: HashSet<&'a str>,
@@ -763,7 +767,13 @@ impl<'a> Validator<'a, '_> {
         self.typed = typed;
     }
 
-    fn function(&mut self, stmt: &'a Stmt, def: &'a StmtFunctionDef, top_level: bool) {
+    fn function(
+        &mut self,
+        stmt: &'a Stmt,
+        def: &'a StmtFunctionDef,
+        top_level: bool,
+        outer: Option<&'a StmtFunctionDef>,
+    ) {
         let unsupported = if exports::marked(self.program, self.module, def) {
             syntax::method(def)
         } else {
@@ -772,8 +782,10 @@ impl<'a> Validator<'a, '_> {
         if let Some(unsupported) = unsupported {
             self.unsupported(def.name.range(), &unsupported);
         }
-        if !top_level {
-            let unsupported = if self.depth > 0 {
+        if let Some(outer) = outer {
+            self.nested(outer, def);
+        } else if !top_level {
+            let unsupported = if self.depth > 0 && self.enclosing.is_none() {
                 Unsupported::new("nested function", true)
             } else {
                 Unsupported::new("function definition inside a block", false)
@@ -787,7 +799,42 @@ impl<'a> Validator<'a, '_> {
             self.unsupported(def.name.range(), &Unsupported::new(construct, false));
         }
         self.signature(def, None);
+        let enclosing = top_level.then(|| (def, HashSet::new()));
+        let enclosing = mem::replace(&mut self.enclosing, enclosing);
         self.body(stmt);
+        self.enclosing = enclosing;
+    }
+
+    // Check a function defined directly in the body of `outer`, which the
+    // emitter calls directly with the values it reads from `outer`.
+    fn nested(&mut self, outer: &'a StmtFunctionDef, def: &'a StmtFunctionDef) {
+        let redefined = self
+            .enclosing
+            .as_mut()
+            .is_some_and(|(_, names)| !names.insert(def.name.as_str()));
+        if redefined {
+            let construct = format!("redefinition of function `{}`", def.name);
+            self.unsupported(def.name.range(), &Unsupported::new(construct, false));
+        }
+        if exports::marked(self.program, self.module, def) {
+            let construct = "export marker on a nested function";
+            self.unsupported(def.name.range(), &Unsupported::new(construct, false));
+        }
+        for free in closure::free_names(self.model, self.parsed, def) {
+            let name = &free.name.id;
+            let construct = match free.bindings.as_slice() {
+                [binding] if bound_before(outer, def, *binding) => continue,
+                [binding] if imports(outer, *binding) => {
+                    format!("closure over `{name}`, which `{}` imports", outer.name)
+                }
+                [] | [_] => format!(
+                    "closure over `{name}`, which `{}` binds in a block or after the `def`",
+                    outer.name
+                ),
+                _ => format!("closure over `{name}`, which `{}` rebinds", outer.name),
+            };
+            self.unsupported(free.name.range(), &Unsupported::new(construct, false));
+        }
     }
 
     fn body(&mut self, stmt: &'a Stmt) {
@@ -857,6 +904,34 @@ impl<'a> Validator<'a, '_> {
             self.tainted.insert(param.name.range());
         }
     }
+}
+
+// Report whether a binding in `outer` runs before `def` on every path: it
+// binds a parameter, or a statement directly in the body before `def` binds
+// it without a block around it.
+fn bound_before(outer: &StmtFunctionDef, def: &StmtFunctionDef, binding: TextRange) -> bool {
+    outer
+        .parameters
+        .iter()
+        .any(|param| param.name().range() == binding)
+        || outer
+            .body
+            .iter()
+            .take_while(|stmt| stmt.end() <= def.start())
+            .any(|stmt| {
+                matches!(
+                    stmt,
+                    Stmt::Assign(_) | Stmt::AnnAssign(_) | Stmt::FunctionDef(_)
+                ) && stmt.range().contains_range(binding)
+            })
+}
+
+// Report whether an import directly in the body of `outer` binds a name.
+fn imports(outer: &StmtFunctionDef, binding: TextRange) -> bool {
+    outer.body.iter().any(|stmt| {
+        matches!(stmt, Stmt::Import(_) | Stmt::ImportFrom(_))
+            && stmt.range().contains_range(binding)
+    })
 }
 
 // The names that a module's imports bind in its namespace, including those
@@ -938,9 +1013,15 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                         self.method(stmt, def);
                         continue;
                     }
-                    // The emitter declares the module's own functions only.
+                    // The emitter declares the module's own functions and
+                    // those defined directly in one of them.
                     let top_level = ptr::eq(body, self.parsed.suite().as_slice());
-                    self.function(stmt, def, top_level);
+                    let outer = self
+                        .enclosing
+                        .as_ref()
+                        .map(|(outer, _)| *outer)
+                        .filter(|outer| ptr::eq(body, outer.body.as_slice()));
+                    self.function(stmt, def, top_level, outer);
                 }
                 _ => self.visit_stmt(stmt),
             }

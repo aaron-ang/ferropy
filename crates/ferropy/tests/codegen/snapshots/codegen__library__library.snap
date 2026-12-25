@@ -130,6 +130,22 @@ pub fn optional(
         (n,) => m0::f8_wide(n),
     }
 }
+/// `def scaled(x: int) -> str`
+///
+/// Every argument must satisfy its Python annotation. Arguments with
+/// a default in Python are required here.
+///
+/// # Errors
+///
+/// Returns the exception the function, or the module's code on the
+/// first call, raised.
+pub fn scaled(x: rt::PyNumber) -> rt::Result<::std::string::String> {
+    m0::enter()?;
+    match (x,) {
+        (rt::PyNumber::Int(x),) => m0::f9(&x),
+        (x,) => m0::f9_wide(&x),
+    }
+}
 /// Run the module's code, as `import libt` does the first time. Each function runs it first if it has not run.
 ///
 /// # Errors
@@ -237,6 +253,23 @@ mod m0 {
     }
     pub(crate) fn f8_wide(v0: Option<PyNumber>) -> rt::Result<Option<PyNumber>> {
         return Ok(v0);
+    }
+    pub(crate) fn f9(v0: &PyInt) -> rt::Result<String> {
+        return Ok(format!("{}", f10(v0.clone(), PyInt::from(K0))?.to_str()?));
+    }
+    pub(crate) fn f9_wide(v0: &PyNumber) -> rt::Result<String> {
+        return Ok(
+            format!(
+                "{}",
+                f10_wide(v0.clone(), PyNumber::from(PyInt::from(K0)))?.to_str()?,
+            ),
+        );
+    }
+    pub(crate) fn f10(v0: PyInt, v1: PyInt) -> rt::Result<PyInt> {
+        return Ok((v0 * v1));
+    }
+    pub(crate) fn f10_wide(v0: PyNumber, v1: PyNumber) -> rt::Result<PyNumber> {
+        return Ok(v0.binary(Op::Mul, v1, PYTHON)?);
     }
     thread_local! {
         pub(crate) static MODULE: rt::Module = const { rt::Module::new() };

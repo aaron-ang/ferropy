@@ -1,5 +1,6 @@
 //! File loading, builtin resolution, reachability and bound names shared by analysis and emission.
 
+pub(crate) mod closure;
 pub(crate) mod deletions;
 pub(crate) mod flow;
 pub(crate) mod ownership;
