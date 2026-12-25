@@ -60,11 +60,24 @@ pub fn eprint(text: fmt::Arguments<'_>) {
     write(io::stderr().lock(), text, "stderr");
 }
 
+/// Flush standard output, as `print(..., flush=True)` does.
+///
+/// When standard output cannot be written, the program reports the
+/// `OSError` and exits with status 1, as an uncaught exception in Python
+/// does.
+pub fn flush() {
+    report(io::stdout().lock().flush(), "stdout");
+}
+
 fn write(mut stream: impl Write, text: fmt::Arguments<'_>, name: &str) {
     #[cfg(windows)]
     let result = stream.write_all(text_mode(&text.to_string()).as_bytes());
     #[cfg(not(windows))]
     let result = stream.write_fmt(text);
+    report(result, name);
+}
+
+fn report(result: io::Result<()>, name: &str) {
     if let Err(error) = result {
         // Reporting may fail too, as when standard error is the closed stream.
         let _ = writeln!(io::stderr(), "{}", os_error(&error, name));

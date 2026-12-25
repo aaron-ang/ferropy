@@ -337,8 +337,13 @@ impl Emitter<'_, '_> {
         });
         let evaluated = keywords
             .clone()
-            .filter(|(_, value)| !value.is_string_literal_expr() && !value.is_none_literal_expr())
+            .filter(|(_, value)| {
+                !value.is_string_literal_expr()
+                    && !value.is_none_literal_expr()
+                    && !value.is_boolean_literal_expr()
+            })
             .count();
+        let mut flush = Flush::Never;
         let mut temporaries = Vec::new();
         let mut printables = Vec::new();
         let spread = self.print_spread(args, evaluated, &mut temporaries)?;
@@ -359,49 +364,35 @@ impl Emitter<'_, '_> {
             };
             printables.push(expr::displayed((value, ty)));
         }
+        let unused = !starred && args.len() < 2;
         for (name, value) in keywords {
-            let (piece, default, id) = match name {
-                Some("sep") => (&mut separator, " ", format_ident!("sep")),
-                Some("end") => (&mut end, "\n", format_ident!("end")),
+            match name {
+                Some("flush") => flush = self.print_flush(value, &mut temporaries)?,
+                Some("sep") => {
+                    if let Some(piece) = self.print_piece("sep", value, unused, &mut temporaries)? {
+                        separator = piece;
+                    }
+                }
+                Some("end") => {
+                    if let Some(piece) = self.print_piece("end", value, false, &mut temporaries)? {
+                        end = piece;
+                    }
+                }
                 _ => bail!(
                     "{}: unsupported print keyword",
                     self.location(value.start())
                 ),
-            };
-            *piece = match value {
-                Expr::StringLiteral(literal) => Piece::Text(literal.value.to_str().to_owned()),
-                Expr::NoneLiteral(_) => Piece::Text(default.to_owned()),
-                // A separator between fewer than two arguments is unused.
-                _ if name == Some("sep") && !starred && args.len() < 2 => {
-                    let (code, _) = self.expr(value)?;
-                    let code = ungroup(code);
-                    temporaries.push(quote!(let _ = #code;));
-                    continue;
-                }
-                _ => {
-                    let code = match self.expr(value)? {
-                        (code, RustType::String) => code,
-                        (code, RustType::Optional(inner)) if *inner == RustType::String => {
-                            quote!(#code.unwrap_or_else(|| String::from(#default)))
-                        }
-                        (code, RustType::None) => {
-                            expr::discard(&code, quote!(String::from(#default)))
-                        }
-                        _ => bail!(
-                            "{}: print keywords take a string or None",
-                            self.location(value.start())
-                        ),
-                    };
-                    let code = ungroup(code);
-                    temporaries.push(quote!(let #id = #code;));
-                    Piece::Value(quote!(#id))
-                }
-            };
+            }
         }
         if let Some(spread) = spread {
             printables.push(separator.join(&spread));
         }
         let print = printed(printables, &separator, &end);
+        let print = match flush {
+            Flush::Never => print,
+            Flush::Always => quote!(#print rt::stdio::flush();),
+            Flush::Value => quote!(#print if flush { rt::stdio::flush(); }),
+        };
         Ok(if temporaries.is_empty() {
             print
         } else {
@@ -445,6 +436,57 @@ impl Emitter<'_, '_> {
             format!("{action} a slice of `{}`", self.python_type(&sub.value)),
             false,
         ))
+    }
+
+    fn print_flush(&mut self, value: &Expr, temporaries: &mut Vec<TokenStream>) -> Result<Flush> {
+        Ok(match value {
+            Expr::BooleanLiteral(literal) if literal.value => Flush::Always,
+            Expr::BooleanLiteral(_) => Flush::Never,
+            _ => {
+                let truth = self.truth(value)?;
+                temporaries.push(quote!(let flush = #truth;));
+                Flush::Value
+            }
+        })
+    }
+
+    // Translate a `sep` or `end` value, or return `None` when only its
+    // effects matter: a separator between fewer than two arguments is unused.
+    fn print_piece(
+        &mut self,
+        name: &str,
+        value: &Expr,
+        unused: bool,
+        temporaries: &mut Vec<TokenStream>,
+    ) -> Result<Option<Piece>> {
+        let default = if name == "sep" { " " } else { "\n" };
+        Ok(Some(match value {
+            Expr::StringLiteral(literal) => Piece::Text(literal.value.to_str().to_owned()),
+            Expr::NoneLiteral(_) => Piece::Text(default.to_owned()),
+            _ if unused => {
+                let (code, _) = self.expr(value)?;
+                let code = ungroup(code);
+                temporaries.push(quote!(let _ = #code;));
+                return Ok(None);
+            }
+            _ => {
+                let code = match self.expr(value)? {
+                    (code, RustType::String) => code,
+                    (code, RustType::Optional(inner)) if *inner == RustType::String => {
+                        quote!(#code.unwrap_or_else(|| String::from(#default)))
+                    }
+                    (code, RustType::None) => expr::discard(&code, quote!(String::from(#default))),
+                    _ => bail!(
+                        "{}: print keywords take a string or None",
+                        self.location(value.start())
+                    ),
+                };
+                let code = ungroup(code);
+                let id = format_ident!("{name}");
+                temporaries.push(quote!(let #id = #code;));
+                Piece::Value(quote!(#id))
+            }
+        }))
     }
 
     // Report whether evaluating `expr` neither raises nor changes its value
@@ -681,6 +723,12 @@ impl Emitter<'_, '_> {
         }));
         Ok(())
     }
+}
+
+enum Flush {
+    Never,
+    Always,
+    Value,
 }
 
 fn printed(printables: Vec<TokenStream>, separator: &Piece, end: &Piece) -> TokenStream {

@@ -1,0 +1,148 @@
+---
+source: crates/ferropy/tests/codegen/functions.rs
+expression: translation
+---
+```python
+def mark(tag: str, flush: bool) -> bool:
+    print('mark', tag)
+    return flush
+
+
+def count(xs: list[int]) -> int:
+    print('progress', end='... ', flush=True)
+    return len(xs)
+
+
+print('a', flush=True)
+print('b', end='', flush=False)
+print(' c')
+print('d', sep=', ', flush=mark('flush', True), end='!\n')
+print('e', 'f', flush=mark('skip', False), sep=', ')
+print(count([1, 2]))
+x = print(end='', flush=True)
+print(x)
+xs = [1, 2]
+print(*xs, sep='-', end='.\n', flush=mark('lone', True))
+y = print(0, *xs, sep=', ', end='\n', flush=True)
+print(y, print(*xs, sep='+', end='=\n', flush=mark('value', False)))
+```
+
+```output
+a
+b c
+mark flush
+d!
+mark skip
+e, f
+progress... 2
+None
+mark lone
+1-2.
+0, 1, 2
+mark value
+1+2=
+None None
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyInt, PyList, Value};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn f0(v0: &String, v1: bool) -> rt::Result<bool> {
+    rt::println!("{} {}", String::from("mark"), (*v0));
+    return Ok(v1);
+}
+fn f1(v0: &PyList) -> rt::Result<PyInt> {
+    rt::print!("{}... ", String::from("progress"));
+    rt::stdio::flush();
+    return Ok((*v0).length());
+}
+fn run() -> rt::Result<()> {
+    let v0: ();
+    let v1: PyList;
+    let v2: ();
+    rt::println!("{}", String::from("a"));
+    rt::stdio::flush();
+    rt::print!("{}", String::from("b"));
+    rt::println!("{}", String::from(" c"));
+    {
+        let flush = f0(&String::from("flush"), true)?;
+        rt::print!("{}!\n", String::from("d"));
+        if flush {
+            rt::stdio::flush();
+        }
+    }
+    {
+        let flush = f0(&String::from("skip"), false)?;
+        rt::println!("{}, {}", String::from("e"), String::from("f"));
+        if flush {
+            rt::stdio::flush();
+        }
+    }
+    rt::println!(
+        "{}",
+        f1(
+                &PyList::new(
+                    vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))],
+                ),
+            )?
+            .to_str()?,
+    );
+    v0 = {
+        rt::stdio::flush();
+    };
+    rt::println!("{}", Value::from(v0).to_str(PYTHON)?);
+    v1 = PyList::new(
+        vec![Value::from(PyInt::from(1i64)), Value::from(PyInt::from(2i64))],
+    );
+    {
+        let p0 = Value::from(v1.clone());
+        let flush = f0(&String::from("lone"), true)?;
+        rt::print!("{}.\n", rt::strings::join_str(&p0.starred()?, "-", PYTHON)?);
+        if flush {
+            rt::stdio::flush();
+        }
+    }
+    v2 = {
+        rt::println!(
+            "{}",
+            rt::strings::join_str(
+                &{
+                    let mut values = Vec::new();
+                    values.push(Value::from(PyInt::from(0i64)));
+                    values.extend(Value::from(v1.clone()).starred()?);
+                    values
+                },
+                ", ",
+                PYTHON,
+            )?,
+        );
+        rt::stdio::flush();
+    };
+    {
+        let p1 = {
+            {
+                let p0 = Value::from(v1);
+                let flush = f0(&String::from("value"), false)?;
+                rt::print!("{}=\n", rt::strings::join_str(&p0.starred()?, "+", PYTHON)?);
+                if flush {
+                    rt::stdio::flush();
+                }
+            }
+        };
+        rt::println!(
+            "{} {}",
+            Value::from(v2).to_str(PYTHON)?,
+            Value::from(p1).to_str(PYTHON)?,
+        );
+    }
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

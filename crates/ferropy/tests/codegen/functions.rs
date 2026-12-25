@@ -280,6 +280,34 @@ fn starred_print_separator_and_end() {
 }
 
 #[test]
+fn print_flush() {
+    assert_translation!(indoc! {"
+        def mark(tag: str, flush: bool) -> bool:
+            print('mark', tag)
+            return flush
+
+
+        def count(xs: list[int]) -> int:
+            print('progress', end='... ', flush=True)
+            return len(xs)
+
+
+        print('a', flush=True)
+        print('b', end='', flush=False)
+        print(' c')
+        print('d', sep=', ', flush=mark('flush', True), end='!\\n')
+        print('e', 'f', flush=mark('skip', False), sep=', ')
+        print(count([1, 2]))
+        x = print(end='', flush=True)
+        print(x)
+        xs = [1, 2]
+        print(*xs, sep='-', end='.\\n', flush=mark('lone', True))
+        y = print(0, *xs, sep=', ', end='\\n', flush=True)
+        print(y, print(*xs, sep='+', end='=\\n', flush=mark('value', False)))
+    "});
+}
+
+#[test]
 fn print_values() {
     assert_translation!(indoc! {"
         def show(value: None) -> str:
@@ -501,17 +529,15 @@ fn rejects_keyword_arguments_to_other_callables() {
 
         print(round(2.5, ndigits=0))
         print(1, file=None)
-        print(1, flush=True)
         print('a b'.split(sep=' '))
         print('a', **{'sep': '-'})
-        x = print(1, flush=True)
+        x = print(1, file=None)
     "}), @"
     input.py:5:18: error[unsupported-syntax] keyword argument is not supported yet
     input.py:6:10: error[unsupported-syntax] keyword argument is not supported yet
-    input.py:7:10: error[unsupported-syntax] keyword argument is not supported yet
-    input.py:8:19: error[unsupported-syntax] keyword argument is not supported yet
-    input.py:9:12: error[unsupported-syntax] `**` unpacking in a call is not supported
-    input.py:10:14: error[unsupported-syntax] keyword argument is not supported yet
+    input.py:7:19: error[unsupported-syntax] keyword argument is not supported yet
+    input.py:8:12: error[unsupported-syntax] `**` unpacking in a call is not supported
+    input.py:9:14: error[unsupported-syntax] keyword argument is not supported yet
     ");
 }
 
