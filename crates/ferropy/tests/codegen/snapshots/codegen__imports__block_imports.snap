@@ -80,7 +80,7 @@ fn f0(v0: PyInt) -> rt::Result<PyInt> {
     let v1: PyInt;
     crate::m1::run()?;
     crate::m1::run()?;
-    v1 = rt::Global::import(&crate::m1::G0, "helper", "VALUE")?;
+    v1 = rt::Global::import(&crate::m1::G0, "helper", "VALUE", "helper.py")?;
     return Ok((crate::m1::f0(v0)? + crate::m1::f0(v1)?));
 }
 fn f1() -> rt::Result<PyInt> {

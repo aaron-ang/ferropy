@@ -1,4 +1,4 @@
-use std::{collections::HashSet, slice};
+use std::{collections::HashSet, ptr, slice};
 
 use ruff_python_ast::{Stmt, StmtFunctionDef};
 use ruff_text_size::Ranged as _;
@@ -9,10 +9,12 @@ use crate::analysis;
 
 /// What a module's namespace binds a name to once the module has run.
 pub(crate) enum Binding<'a> {
-    /// A function the program defines, with the module that defines it.
+    /// A function the program defines, with the module that defines it. A
+    /// def in a block binds it only on the paths that run the def.
     Function(usize, &'a StmtFunctionDef),
-    /// A module that binds the name by an import in a block, so its value
-    /// depends on the path the module took.
+    /// A module that binds the name by an import in a block, or by a def in
+    /// a block and another statement, so its value depends on the path the
+    /// module took.
     Block(usize),
     /// A name imported from outside the program, such as `typing.cast`.
     External,
@@ -69,6 +71,21 @@ impl Program<'_> {
                     _ => {}
                 }
             }
+            // A def in a block binds the function on the paths that run it.
+            let block = analysis::scope_functions(&current.model, suite)
+                .into_iter()
+                .find(|def| {
+                    def.name.as_str() == name
+                        && !suite.iter().any(|stmt| {
+                            stmt.as_function_def_stmt()
+                                .is_some_and(|top| ptr::eq(top, *def))
+                        })
+                });
+            let last = match (block, last) {
+                (Some(def), None) => return Binding::Function(module, def),
+                (Some(_), Some(_)) => return Binding::Block(module),
+                (None, last) => last,
+            };
             match last {
                 Some(Err(next)) => (module, name) = next,
                 Some(Ok(found)) => return found,

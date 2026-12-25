@@ -72,6 +72,8 @@ impl Emitter<'_, '_> {
         if let Stmt::FunctionDef(def) = stmt {
             if self.returns.is_some() {
                 self.poison(&def.name);
+            } else {
+                self.bound.insert(def.name.to_string());
             }
             return Ok(());
         }
@@ -168,7 +170,9 @@ impl Emitter<'_, '_> {
             key.ok_or_else(|| anyhow!("{}: undeclared function", self.location(def.start())))?
                 .clone()
         };
-        self.store_defaults(def, &key)
+        self.store_defaults(def, &key)?;
+        self.define(def, &key);
+        Ok(())
     }
 
     pub(super) fn stmt(&mut self, stmt: &Stmt) -> Result<()> {

@@ -1,0 +1,147 @@
+---
+source: crates/ferropy/tests/codegen/functions.rs
+expression: translation
+---
+```python
+from collections.abc import Callable
+
+
+def apply(g: Callable[[int], int], x: int) -> int:
+    return g(x)
+
+
+def pick(n: int) -> bool:
+    return n > 1
+
+
+def outer(n: int, words: list[str]) -> list[str]:
+    def middle() -> list[str]:
+        def key(w: str) -> int:
+            return -len(w) * n
+
+        def inc(v: int) -> int:
+            return v + n
+
+        print(apply(inc, 1))
+        return sorted(words, key=key)
+
+    return middle()
+
+
+if pick(2):
+    def double(v: int) -> int:
+        return v * 2
+
+    print(apply(double, 4))
+
+
+def later() -> int:
+    return apply(double, 5)
+
+
+print(outer(2, ['a', 'ccc', 'bb']), later())
+```
+
+```output
+8
+3
+['ccc', 'bb', 'a'] 10
+```
+
+```rust
+use ferropy_runtime::{self as rt, Op, PyInt, PyList, PyNumber, Value};
+const PYTHON: rt::Python = rt::Python::V3_14;
+thread_local! {
+    /// double
+    static G0: rt::Global<()> = const { rt::Global::new() };
+}
+fn f0(
+    v0: &(impl Fn(PyNumber) -> rt::Result<PyNumber> + ?Sized),
+    v1: PyInt,
+) -> rt::Result<PyNumber> {
+    return Ok(v0(PyNumber::from(v1))?);
+}
+fn f1(v0: &PyInt) -> rt::Result<bool> {
+    return Ok(((*v0) > PyInt::from(1i64)));
+}
+fn f2(v0: &PyInt, v1: &PyList) -> rt::Result<PyList> {
+    return Ok(f3(v0.clone(), v1.clone())?);
+}
+fn f3(v0: PyInt, v1: PyList) -> rt::Result<PyList> {
+    rt::println!(
+        "{}",
+        f0(
+                &(|arg0: PyNumber| -> rt::Result<PyNumber> {
+                    Ok(f5(v0.clone(), arg0)?)
+                }),
+                PyInt::from(1i64),
+            )?
+            .to_str()?,
+    );
+    return Ok({
+        let values = v1.clone();
+        let reverse = false;
+        rt::order::sorted_by(
+            values,
+            reverse,
+            |item: &Value| -> rt::Result<Value> {
+                Ok(Value::from(f4(v0.clone(), &item.clone().string()?)?))
+            },
+        )?
+    });
+}
+fn f4(v0: PyInt, v1: &String) -> rt::Result<PyInt> {
+    return Ok(((-rt::strings::length(&(*v1))) * v0));
+}
+fn f5(v0: PyInt, v1: PyNumber) -> rt::Result<PyNumber> {
+    return Ok(v1.binary(Op::Add, PyNumber::from(v0), PYTHON)?);
+}
+fn f6(v0: PyNumber) -> rt::Result<PyNumber> {
+    return Ok(v0.binary(Op::Mul, PyNumber::from(PyInt::from(2i64)), PYTHON)?);
+}
+fn f7() -> rt::Result<PyNumber> {
+    return Ok(
+        ({
+            rt::Global::name(&G0, "double")?;
+            let a0 = &(|arg0: PyNumber| -> rt::Result<PyNumber> { Ok(f6(arg0)?) });
+            f0(a0, PyInt::from(5i64))?
+        }),
+    );
+}
+fn run() -> rt::Result<()> {
+    if f1(&PyInt::from(2i64))? {
+        rt::Global::store(&G0, ());
+        rt::println!(
+            "{}",
+            f0(
+                    &(|arg0: PyNumber| -> rt::Result<PyNumber> { Ok(f6(arg0)?) }),
+                    PyInt::from(4i64),
+                )?
+                .to_str()?,
+        );
+    }
+    {
+        let p0 = f2(
+            &PyInt::from(2i64),
+            &PyList::new(
+                vec![
+                    Value::from(String::from("a")),
+                    Value::from(String::from("ccc")),
+                    Value::from(String::from("bb")),
+                ],
+            ),
+        )?;
+        let p1 = f7()?;
+        rt::println!("{} {}", p0.to_str(PYTHON)?, p1.to_str()?);
+    }
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

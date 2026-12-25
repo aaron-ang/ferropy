@@ -117,20 +117,24 @@ fn library() {
     insta::assert_snapshot!(snapshot.unwrap());
 }
 
+// Write `source` to `file` in `dir` and return the rejection report that
+// checking `input` as a library prints.
+fn rejected_library(dir: &Path, file: &str, source: &str, input: &str) -> String {
+    let path = dir.join(file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, source).unwrap();
+    let output = differential::ferropy(dir, "check")
+        .args(["--lib", "--output-format", "concise", input])
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    String::from_utf8(output.stderr).unwrap()
+}
+
 #[test]
 fn library_rejections() {
     let dir = support::test_dir();
-    let check = |file: &str, source: &str, input: &str| {
-        let path = dir.join(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, source).unwrap();
-        let output = differential::ferropy(&dir, "check")
-            .args(["--lib", "--output-format", "concise", input])
-            .output()
-            .unwrap();
-        assert!(!output.status.success(), "{output:?}");
-        String::from_utf8(output.stderr).unwrap()
-    };
+    let check = |file: &str, source: &str, input: &str| rejected_library(&dir, file, source, input);
 
     let error = check("named.py", "def self() -> int:\n    return 1\n", "named.py");
     insta::assert_snapshot!(error, @"
@@ -182,6 +186,7 @@ fn library_rejections() {
     );
     insta::assert_snapshot!(error, @"
     mutation.py:2:1: error[unsupported-syntax] assigning to another module's attribute is not supported
+    mutation.py:2:18: error[unsupported-type] `ferropy.export` has type def export[_F](function: _F) -> _F
     mutation.py:2:1: info[fallback] the top level of `mutation` needs the interpreter: it has an error
     mutation.py:4:5: info[fallback] `value` needs the interpreter: it reads `ferropy`, which code in the interpreter binds
     ");
@@ -208,6 +213,52 @@ fn library_rejections() {
     y.py:2:5: error[import-cycle] an import cycle in a library is not supported
     x.py:1:1: info[fallback] the top level of `x` needs the interpreter: it has an error
     y.py:1:5: info[fallback] `f` needs the interpreter: it has an error
+    ");
+}
+
+#[test]
+fn rejects_library_functions_in_blocks() {
+    let dir = support::test_dir();
+    let check = |file: &str, source: &str| rejected_library(&dir, file, source, file);
+
+    let error = check(
+        "blocks.py",
+        indoc! {"
+            def pick() -> bool:
+                return True
+
+
+            if pick():
+                def area() -> int:
+                    return 1
+                def _helper() -> int:
+                    return 2
+        "},
+    );
+    insta::assert_snapshot!(error, @"
+    blocks.py:6:9: error[unsupported-syntax] a library function `area` defined in a block is not supported
+    blocks.py:6:9: info[fallback] the top level of `blocks` needs the interpreter: it has an error
+    ");
+
+    let error = check(
+        "marked.py",
+        indoc! {"
+            from ferropy import export
+
+
+            def pick() -> bool:
+                return True
+
+
+            if pick():
+                @export
+                def area() -> int:
+                    return 1
+        "},
+    );
+    insta::assert_snapshot!(error, @"
+    marked.py:10:9: error[unsupported-syntax] export marker on a function defined in a block is not supported
+    marked.py:10:9: info[fallback] the top level of `marked` needs the interpreter: it has an error
     ");
 }
 

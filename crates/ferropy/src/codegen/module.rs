@@ -1,9 +1,12 @@
-use std::collections::HashSet;
+use std::{
+    collections::{HashMap, HashSet},
+    slice,
+};
 
 use anyhow::Result;
 use proc_macro2::{Ident, Span, TokenStream, TokenTree};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Stmt, StmtFunctionDef};
+use ruff_python_ast::StmtFunctionDef;
 use ruff_text_size::{Ranged, TextRange};
 
 use super::{Crate, Emitter, Shared, Unsupported, functions};
@@ -33,33 +36,19 @@ pub(super) fn emit_module(
     }
     let mut items = TokenStream::new();
     for &stmt in &suite {
-        if let Stmt::FunctionDef(def) = stmt {
-            let nested: Vec<_> = functions::nested_functions(&emitter.model, def)
-                .into_iter()
-                .map(|nested| (nested, functions::nested_key(def, &nested.name)))
-                .collect();
-            emitter.nested = nested
-                .iter()
-                .map(|(nested, key)| (nested.name.to_string(), key.clone()))
-                .collect();
-            let key = def.name.to_string();
-            items.extend(emit_function(&mut emitter, def, &key)?);
-            for (nested, key) in &nested {
-                items.extend(emit_function(&mut emitter, nested, key)?);
-            }
-            emitter.nested.clear();
+        for def in analysis::scope_functions(&emitter.model, slice::from_ref(stmt)) {
+            items.extend(emit_functions(
+                &mut emitter,
+                def,
+                def.name.as_str(),
+                &HashMap::new(),
+            )?);
         }
     }
     items.extend(emitter.scope(|scope| {
         let body = scope.capture(|scope| {
             for &stmt in &suite {
                 scope.checked(stmt)?;
-                // Calling by Rust path must not expose a function before Python's def.
-                if let Stmt::FunctionDef(def) = stmt
-                    && cyclic
-                {
-                    scope.bind_import(def.name.as_str());
-                }
             }
             Ok(())
         })?;
@@ -122,6 +111,39 @@ pub(super) fn emit_module(
         rejected: emitter.rejected,
         silenced: emitter.silenced,
     })
+}
+
+// Emit a function and the functions nested in it. Their bodies call by name
+// the functions of their own scope and of the scopes around them, which
+// `visible` holds by name.
+fn emit_functions(
+    emitter: &mut Emitter,
+    def: &StmtFunctionDef,
+    key: &str,
+    visible: &HashMap<String, String>,
+) -> Result<TokenStream> {
+    let nested = functions::nested_functions(&emitter.model, def)
+        .into_iter()
+        .map(|nested| (nested, functions::nested_key(key, &nested.name)))
+        .collect::<Vec<_>>();
+    let mut inner = visible.clone();
+    inner.extend(
+        nested
+            .iter()
+            .map(|(nested, key)| (nested.name.to_string(), key.clone())),
+    );
+    emitter.nested.clone_from(&inner);
+    emitter.defined = nested
+        .iter()
+        .map(|(nested, _)| nested.name.to_string())
+        .collect();
+    let mut items = emit_function(emitter, def, key)?;
+    emitter.nested.clear();
+    emitter.defined.clear();
+    for (nested, key) in &nested {
+        items.extend(emit_functions(emitter, nested, key, &inner)?);
+    }
+    Ok(items)
 }
 
 // Emit a function and any wide copy of it, or only check the body of one

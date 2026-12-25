@@ -451,7 +451,10 @@ impl Emitter<'_, '_> {
             }
             Access::Name => quote!(rt::Global::name(&#path, #name)?),
             Access::Attribute => quote!(rt::Global::attribute(&#path, #owner, #name)?),
-            Access::Import => quote!(rt::Global::import(&#path, #owner, #name)?),
+            Access::Import => {
+                let origin = target.path.as_str();
+                quote!(rt::Global::import(&#path, #owner, #name, #origin)?)
+            }
         };
         match storage {
             RustType::Optional(_) if narrowed == RustType::None => {
