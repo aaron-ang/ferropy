@@ -1,4 +1,4 @@
-use std::fs;
+use std::{ffi::OsStr, fs};
 
 use indoc::indoc;
 
@@ -74,8 +74,15 @@ fn ignores_files_beside_the_binary(python: &str) {
         dir.join("cache:one"),
     ];
     for cache in caches {
-        for value in [None, Some("".as_ref()), Some(binary.as_os_str())] {
+        for value in [
+            None::<&OsStr>,
+            #[cfg(unix)]
+            Some(OsStr::new("")),
+            #[cfg(unix)]
+            Some(binary.as_os_str()),
+        ] {
             let mut command = native(&binary);
+            command.env_remove("__PYVENV_LAUNCHER__");
             let expected = match value {
                 None => {
                     command.env_remove("PYTHONEXECUTABLE");
@@ -86,12 +93,13 @@ fn ignores_files_beside_the_binary(python: &str) {
                     if value.is_empty() { "empty" } else { "binary" }
                 }
             };
+            #[cfg(unix)]
+            command.env("__PYVENV_LAUNCHER__", &binary);
             let output = command
                 .arg(expected)
                 .env("FERROPY_CACHE_DIR", &cache)
                 .env("PYTHONPATH", &*dir)
                 .env("PYTHONPLATLIBDIR", "lib64")
-                .env("__PYVENV_LAUNCHER__", &binary)
                 .output()
                 .unwrap();
             assert_eq!(

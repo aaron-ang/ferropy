@@ -15,6 +15,7 @@
 #![allow(unsafe_code)]
 
 mod cache;
+#[cfg(unix)]
 mod environment;
 mod inittab;
 mod unpack;
@@ -236,12 +237,16 @@ unsafe fn initialize(exe: &Path, dir: &Path, home: &Path, args: &[CString], work
         // getpath gives PYTHONHOME precedence over explicit prefixes, and
         // launcher overrides can redirect its neighboring-file probes.
         // SAFETY: initialization runs before Python or user threads can start.
+        #[cfg(unix)]
         let saved = environment::take(delimited_home);
         check(ffi::Py_InitializeFromConfig(&raw const config));
-        let py = Python::assume_attached();
-        if let Err(error) = environment::restore(py, saved) {
-            error.print(py);
-            process::exit(1);
+        #[cfg(unix)]
+        {
+            let py = Python::assume_attached();
+            if let Err(error) = environment::restore(py, saved) {
+                error.print(py);
+                process::exit(1);
+            }
         }
         ffi::PyConfig_Clear(config_ptr);
         if !worker {
