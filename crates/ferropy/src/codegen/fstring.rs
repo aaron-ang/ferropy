@@ -166,6 +166,7 @@ impl Emitter<'_, '_> {
             RustType::Complex => quote!(rt::format::complex(#value, #spec, PYTHON)?),
             RustType::Callable(_) => unreachable!("the gate rejects formatting a function"),
             RustType::Generator => bail!("a generator has no text"),
+            RustType::Iterable => bail!("an iterable has no text"),
             RustType::List
             | RustType::Dict
             | RustType::Tuple

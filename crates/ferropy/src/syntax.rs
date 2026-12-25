@@ -112,10 +112,21 @@ pub(crate) fn starred_argument() -> Unsupported {
 // A generator anywhere but where the emitter iterates it, binds it to a
 // name, returns it or passes it to the program's own function.
 pub(crate) fn misplaced_generator() -> Unsupported {
+    misplaced("generator")
+}
+
+// An `Iterable` value anywhere a generator could not be.
+pub(crate) fn misplaced_iterable() -> Unsupported {
+    misplaced("`Iterable` value")
+}
+
+fn misplaced(kind: &str) -> Unsupported {
     Unsupported::new(
-        "generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, \
-         an argument of the program's own function, `set()`, `frozenset()`, a set method or the \
-         iterable of `min()`, `max()` or `sorted()`",
+        format!(
+            "{kind} outside a `for` statement, a comprehension, an assignment to a name, a \
+             `return`, an argument of the program's own function, `set()`, `frozenset()`, a set \
+             method or the iterable of `min()`, `max()` or `sorted()`"
+        ),
         PLANNED,
     )
 }

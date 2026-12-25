@@ -350,7 +350,7 @@ impl<'db> Emitter<'_, 'db> {
             let items = if view == "Items" { None } else { types };
             return Ok((quote!(&#code), Source::View(view), items));
         }
-        let (values, ty) = self.expr(iterable)?;
+        let (mut values, ty) = self.expr(iterable)?;
         let classes: &[KnownClass] = match ty {
             RustType::Set | RustType::FrozenSet => &[KnownClass::Set, KnownClass::FrozenSet],
             RustType::Generator => &[
@@ -358,6 +358,7 @@ impl<'db> Emitter<'_, 'db> {
                 KnownClass::Generator,
                 KnownClass::Iterator,
             ],
+            RustType::Iterable => &[KnownClass::Iterable],
             _ => &[KnownClass::List, KnownClass::Tuple],
         };
         let types = if ty == RustType::String {
@@ -374,6 +375,10 @@ impl<'db> Emitter<'_, 'db> {
             RustType::String => Source::Characters,
             RustType::Set | RustType::FrozenSet => Source::Set,
             RustType::Generator => Source::Generator,
+            RustType::Iterable => {
+                values = quote!(#values.iter());
+                Source::Generator
+            }
             RustType::Value if types.is_some() => Source::Boxed,
             _ => {
                 return Err(Unsupported::error(

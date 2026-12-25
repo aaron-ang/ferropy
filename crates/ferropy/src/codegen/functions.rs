@@ -580,7 +580,11 @@ impl Emitter<'_, '_> {
         if analysis::unreachable(&self.model, expr.range()) {
             return Ok(quote!(unreachable!()));
         }
-        let value = self.expr(expr)?;
+        let value = if target == RustType::Iterable {
+            self.iterable(expr)?
+        } else {
+            self.expr(expr)?
+        };
         let wide = boundary(target);
         if wide != target && target.join(value.1) != target {
             let name = self
@@ -791,9 +795,30 @@ impl Emitter<'_, '_> {
                 let (setup, function) = self.function_argument(arg, callable)?;
                 (setup, (function, sig.params[index]))
             }
+            RustType::Iterable => (TokenStream::new(), self.iterable(arg)?),
             _ if sig.borrowed[index] => (TokenStream::new(), self.borrowed(arg)?),
             _ => (TokenStream::new(), self.expr(arg)?),
         })
+    }
+
+    // Evaluate a value for an `Iterable` parameter or return. A `range` and
+    // a dict view have no representation of their own, so they become
+    // iterables where the code passes or returns them.
+    pub(super) fn iterable(&mut self, arg: &Expr) -> Result<Typed> {
+        if let Expr::Call(call) = arg
+            && analysis::builtin(&self.model, &call.func, "range")
+        {
+            let range = self.range(call)?;
+            return Ok((quote!(rt::Iterable::from(#range)), RustType::Iterable));
+        }
+        if let Expr::Call(_) = arg
+            && let Some((_, dict, view)) = self.dict_view(arg)?
+        {
+            let view = format_ident!("{view}");
+            let iterable = quote!(rt::Iterable::view(#dict.clone(), rt::View::#view));
+            return Ok((iterable, RustType::Iterable));
+        }
+        self.expr(arg)
     }
 
     // Call a first-party function with `**` unpacking. The arguments run in
@@ -888,16 +913,7 @@ impl Emitter<'_, '_> {
             }
             let slot = Literal::usize_unsuffixed(index - captured);
             let value = if sig.defaults[index].is_some() {
-                let default = self.fallback(&sig, index, call.start())?;
-                let unpacked =
-                    Consumption::Typed.project(call, quote!(value), sig.params[index], item)?;
-                let ty = unpacked.1.join(default.1);
-                let unpacked = self.converted(unpacked, ty, call.start())?;
-                let default = self.converted(default, ty, call.start())?;
-                (
-                    quote!(match bound.take(#slot) { Some(value) => #unpacked, None => #default }),
-                    ty,
-                )
+                self.unpacked_or_default(call, &sig, index, &slot, item)?
             } else {
                 let value = quote!(bound.required(#slot));
                 Consumption::Typed.project(call, value, sig.params[index], item)?
@@ -906,6 +922,31 @@ impl Emitter<'_, '_> {
         }
         let (code, ty) = self.call_copy(sig, arguments, &reachable, &sources)?;
         Ok((quote!(({ #(#statements)* #code })), ty))
+    }
+
+    // The value a `**` mapping gives parameter `index`, which the mapping
+    // binds in `slot`, or else its default.
+    fn unpacked_or_default(
+        &mut self,
+        call: &ExprCall,
+        sig: &Signature,
+        index: usize,
+        slot: &Literal,
+        item: RustType,
+    ) -> Result<Typed> {
+        let default = self.fallback(sig, index, call.start())?;
+        let unpacked = Consumption::Typed.project(call, quote!(value), sig.params[index], item)?;
+        // An iterable takes every default, but joins no other type.
+        let ty = match unpacked.1 {
+            RustType::Iterable => RustType::Iterable,
+            found => found.join(default.1),
+        };
+        let unpacked = self.converted(unpacked, ty, call.start())?;
+        let default = self.converted(default, ty, call.start())?;
+        Ok((
+            quote!(match bound.take(#slot) { Some(value) => #unpacked, None => #default }),
+            ty,
+        ))
     }
 
     // The arguments of a call to `sig` with only its captures filled in.

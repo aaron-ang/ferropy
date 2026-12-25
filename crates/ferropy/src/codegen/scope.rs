@@ -149,6 +149,9 @@ fn load(
         RustType::Value if narrowed != RustType::Value => {
             expr::unbox(if owned { value } else { read(true) }, narrowed)
         }
+        RustType::Iterable if narrowed == RustType::Generator => {
+            Ok((quote!(#value.iter()), RustType::Generator))
+        }
         // A tagged number stays tagged when ty narrows it.
         _ => Ok((value, storage)),
     }
@@ -522,6 +525,10 @@ impl Emitter<'_, '_> {
                 (quote!(#load.unwrap()), *inner)
             }
             RustType::Value if narrowed != RustType::Value => expr::unbox(load, narrowed)?,
+            // An iterable that holds a generator passes over its items.
+            RustType::Iterable if narrowed == RustType::Generator => {
+                (quote!(#load.iter()), RustType::Generator)
+            }
             _ => (load, storage),
         })
     }
