@@ -1,26 +1,35 @@
 //! Python's `<` for values whose order is total, and the builtins that use it.
 //!
-//! The transpiler only orders `int`, `bool` and `str` values, where `<` never
-//! raises and never runs Python code, so any sequence of comparisons gives
-//! `CPython`'s result.
+//! The transpiler only orders `int`, `bool` and `str` values, and dict items
+//! with such keys, where `<` never raises and never runs Python code, so any
+//! sequence of comparisons gives `CPython`'s result.
 
 use std::cmp::Ordering;
 
-use crate::{PyInt, Python, Result, RuntimeError, Value};
+use crate::{PyInt, PyList, Python, Result, RuntimeError, Value};
 
-// Compare two values as Python's `<` and `==` order them.
+// Compare two values as Python's `<` and `==` order them. Tuples are dict
+// items, whose distinct keys decide the order before any value is compared.
 fn compare(a: &Value, b: &Value) -> Ordering {
     match (a, b) {
         (Value::Str(x), Value::Str(y)) => x.cmp(y),
-        _ => integer(a).cmp(&integer(b)),
-    }
-}
-
-fn integer(value: &Value) -> PyInt {
-    match value {
-        Value::Bool(b) => PyInt::from(i64::from(*b)),
-        Value::Int(n) => n.clone(),
-        other => unreachable!("`{}` has no total order", other.type_name()),
+        (Value::Int(x), Value::Int(y)) => x.cmp(y),
+        (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
+        (Value::Int(x), Value::Bool(y)) => x.cmp(&PyInt::from(i64::from(*y))),
+        (Value::Bool(x), Value::Int(y)) => PyInt::from(i64::from(*x)).cmp(y),
+        (Value::Tuple(x), Value::Tuple(y)) => {
+            let (x, y) = (x.values(), y.values());
+            x.iter()
+                .zip(y)
+                .map(|(a, b)| compare(a, b))
+                .find(|order| order.is_ne())
+                .unwrap_or_else(|| x.len().cmp(&y.len()))
+        }
+        (a, b) => unreachable!(
+            "`{}` and `{}` have no total order",
+            a.type_name(),
+            b.type_name()
+        ),
     }
 }
 
@@ -62,6 +71,23 @@ fn first(values: impl IntoIterator<Item = Value>, toward: Ordering) -> Option<Va
             best
         }
     })
+}
+
+/// Return a new list of the values in order, as `sorted` does. Equal values
+/// keep their order, in reverse too.
+#[must_use]
+pub fn sorted(values: impl IntoIterator<Item = Value>, reverse: bool) -> PyList {
+    let mut values: Vec<Value> = values.into_iter().collect();
+    sort(&mut values, reverse);
+    PyList::new(values)
+}
+
+pub(crate) fn sort(values: &mut [Value], reverse: bool) {
+    if reverse {
+        values.sort_by(|a, b| compare(b, a));
+    } else {
+        values.sort_by(compare);
+    }
 }
 
 fn empty(name: &str, python: Python) -> RuntimeError {

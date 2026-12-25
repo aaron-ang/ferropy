@@ -1,18 +1,22 @@
-//! The builtins that order values, which the runtime's `order` module runs.
+//! The builtins and methods that order values, which the runtime's `order`
+//! module runs.
 
 use anyhow::{Result, bail};
+use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_python_ast::ExprCall;
+use ruff_python_ast::{Expr, ExprAttribute, ExprCall};
 use ruff_text_size::Ranged;
 use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type};
 use ty_python_semantic::{Db, HasType};
 
 use super::expr::{self, Typed};
 use super::{Emitter, Unsupported};
+use crate::analysis;
 use crate::rust_type::{self, RustType};
 
 // Report whether the values of a type have a total order, so that comparing
 // them never raises and any comparison sequence gives `CPython`'s result.
+// `Never` has no values to compare, as in an empty tuple.
 // Tuples stay out until ty exposes their element types, since a tuple of
 // `int` and `Any` is assignable to `tuple[int, ...]` like one of `int` only.
 fn totally_ordered<'db>(
@@ -21,10 +25,54 @@ fn totally_ordered<'db>(
     ty: Type<'db>,
 ) -> bool {
     !rust_type::contains_dynamic(db, ty)
-        && !matches!(ty, Type::Never)
         && [KnownClass::Int, KnownClass::Str]
             .into_iter()
             .any(|class| ty.is_assignable_to(db, environment, class.to_instance(db, environment)))
+}
+
+// The type argument at `index` of each member of a union of instances of
+// `classes`, as the element types of a union of lists.
+fn arguments<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    ty: Type<'db>,
+    classes: &[KnownClass],
+    index: usize,
+) -> Option<Vec<Type<'db>>> {
+    let argument = |ty: Type<'db>| {
+        classes
+            .iter()
+            .find_map(|&class| ty.known_specialization(db, environment, class))
+            .and_then(|specialization| specialization.types(db).get(index).copied())
+    };
+    match ty {
+        Type::Union(union) => union.elements(db).iter().map(|&ty| argument(ty)).collect(),
+        _ => argument(ty).map(|ty| vec![ty]),
+    }
+}
+
+// Where `min`, `max` and `sorted` read their values from, once the iterable
+// itself is evaluated.
+enum Source {
+    Values,
+    Boxed,
+    Range,
+    View(&'static str),
+}
+
+impl Source {
+    // Iterate the evaluated iterable.
+    fn iterate(&self, iterable: &TokenStream) -> TokenStream {
+        match self {
+            Self::Values => iterable.clone(),
+            Self::Boxed => quote!(#iterable.sequence_iter()?),
+            Self::Range => quote!(#iterable.map(Value::from)),
+            Self::View(view) => {
+                let view = format_ident!("{view}");
+                quote!(#iterable.view(rt::View::#view).collect::<rt::Result<Vec<Value>>>()?)
+            }
+        }
+    }
 }
 
 impl Emitter<'_, '_> {
@@ -36,8 +84,6 @@ impl Emitter<'_, '_> {
         name: &str,
         inferred: RustType,
     ) -> Result<Typed> {
-        let db = self.model.db();
-        let environment = self.model.program_environment();
         let mut default = None;
         for keyword in &call.arguments.keywords {
             match keyword.arg.as_deref() {
@@ -45,61 +91,30 @@ impl Emitter<'_, '_> {
                 _ => bail!("{}: keyword arguments", self.location(keyword.start())),
             }
         }
-        if let Some(default) = default
-            && let Some(ty) = default.inferred_type(&self.model)
-            && Type::none(db, &environment).is_assignable_to(db, &environment, ty)
-        {
-            // The result type then cannot tell `None` elements from the
-            // default.
-            return Err(Unsupported::error(
-                default,
-                "unsupported-operation",
-                format!("`{name}` with a default that can be `None`"),
-                true,
-            ));
-        }
-        let result = call.inferred_type(&self.model);
-        if !result.is_some_and(|ty| totally_ordered(db, &environment, ty)) {
-            let shown = result.map_or_else(
-                || "unknown".to_owned(),
-                |ty| ty.display(db, &environment).to_string(),
-            );
-            let tuple = result.is_some_and(|ty| {
-                let object = KnownClass::Object.to_instance(db, &environment);
-                ty.is_assignable_to(
-                    db,
-                    &environment,
-                    Type::homogeneous_tuple(db, &environment, object),
-                )
-            });
-            return Err(Unsupported::error(
-                call,
-                "unsupported-operation",
-                format!("ordering `{shown}` values with `{name}`"),
-                tuple,
-            ));
-        }
         let function = format_ident!("{name}");
         let code = match call.arguments.args.as_ref() {
             [iterable] => {
-                let (values, ty) = self.expr(iterable)?;
-                if !matches!(ty, RustType::List | RustType::Tuple) {
-                    return Err(Unsupported::error(
-                        iterable,
-                        "unsupported-operation",
-                        format!("`{name}` over `{}`", self.python_type(iterable)),
-                        true,
-                    ));
-                }
+                let (iterable, source) = self.ordered_iterable(call, iterable, name)?;
+                let values = source.iterate(&quote!(values));
+                // CPython evaluates the default before it iterates.
                 if let Some(default) = default {
                     let default = self.boxed(default)?;
                     let function = format_ident!("{name}_or");
-                    quote!(rt::order::#function(#values, #default))
+                    quote!({
+                        let values = #iterable;
+                        let default = #default;
+                        rt::order::#function(#values, default)
+                    })
                 } else {
-                    quote!(rt::order::#function(#values, PYTHON)?)
+                    quote!({
+                        let values = #iterable;
+                        rt::order::#function(#values, PYTHON)?
+                    })
                 }
             }
             [_, _, ..] if default.is_none() => {
+                let result = call.inferred_type(&self.model).map(|ty| vec![ty]);
+                self.check_ordered(call, result, name, &call.arguments.args[0])?;
                 let mut values = Vec::new();
                 for arg in &call.arguments.args {
                     values.push(self.boxed(arg)?);
@@ -109,5 +124,147 @@ impl Emitter<'_, '_> {
             _ => bail!("{}: invalid `{name}` call", self.location(call.start())),
         };
         Ok(expr::unbox(code, inferred))
+    }
+
+    // Emit `sorted` over one iterable.
+    pub(super) fn sorted(&mut self, call: &ExprCall) -> Result<Typed> {
+        let [iterable] = call.arguments.args.as_ref() else {
+            bail!("{}: invalid `sorted` call", self.location(call.start()))
+        };
+        let (iterable, source) = self.ordered_iterable(call, iterable, "sorted")?;
+        let values = source.iterate(&quote!(values));
+        let reverse = self.reverse(call)?;
+        Ok((
+            quote!({
+                let values = #iterable;
+                let reverse = #reverse;
+                rt::order::sorted(#values, reverse)
+            }),
+            RustType::List,
+        ))
+    }
+
+    // Emit `list.sort` on the list that `attr` names.
+    pub(super) fn sort(&mut self, call: &ExprCall, attr: &ExprAttribute) -> Result<Typed> {
+        if !call.arguments.args.is_empty() {
+            bail!("{}: invalid `list.sort` call", self.location(call.start()));
+        }
+        let db = self.model.db();
+        let environment = self.model.program_environment();
+        let types = attr
+            .value
+            .inferred_type(&self.model)
+            .and_then(|ty| arguments(db, &environment, ty, &[KnownClass::List], 0));
+        self.check_ordered(call, types, "list.sort", &attr.value)?;
+        let (list, _) = self.borrowed(&attr.value)?;
+        let reverse = self.reverse(call)?;
+        Ok((quote!(#list.sort(#reverse)), RustType::None))
+    }
+
+    // Emit an iterable of values whose order is total: a list, a tuple, a
+    // `range`, or a dict or one of its views.
+    fn ordered_iterable(
+        &mut self,
+        call: &ExprCall,
+        iterable: &Expr,
+        name: &str,
+    ) -> Result<(TokenStream, Source)> {
+        let db = self.model.db();
+        let environment = self.model.program_environment();
+        if let Expr::Call(range) = iterable
+            && analysis::builtin(&self.model, &range.func, "range")
+        {
+            return Ok((self.range(range)?, Source::Range));
+        }
+        if let Some((dict, code, view)) = self.dict_view(iterable)? {
+            // Dict keys are distinct, and distinct keys of a totally ordered
+            // type are never equal, so ordering items compares only keys.
+            let index = usize::from(view == "Values");
+            let types = dict
+                .inferred_type(&self.model)
+                .and_then(|ty| arguments(db, &environment, ty, &[KnownClass::Dict], index));
+            self.check_ordered(call, types, name, iterable)?;
+            return Ok((quote!(&#code), Source::View(view)));
+        }
+        let (values, ty) = self.expr(iterable)?;
+        let types = iterable.inferred_type(&self.model).and_then(|ty| {
+            arguments(
+                db,
+                &environment,
+                ty,
+                &[KnownClass::List, KnownClass::Tuple],
+                0,
+            )
+        });
+        // A union of lists and tuples is boxed; `types` is only present when
+        // every member is one of them.
+        let source = match ty {
+            RustType::List | RustType::Tuple => Source::Values,
+            RustType::Value if types.is_some() => Source::Boxed,
+            _ => {
+                return Err(Unsupported::error(
+                    iterable,
+                    "unsupported-operation",
+                    format!("`{name}` over `{}`", self.python_type(iterable)),
+                    true,
+                ));
+            }
+        };
+        self.check_ordered(call, types, name, iterable)?;
+        Ok((values, source))
+    }
+
+    // Report values whose order is not total, or an iterable, such as an
+    // instance of a list subclass, whose element types ty does not expose.
+    fn check_ordered(
+        &self,
+        call: &ExprCall,
+        types: Option<Vec<Type<'_>>>,
+        name: &str,
+        iterable: &Expr,
+    ) -> Result<()> {
+        let db = self.model.db();
+        let environment = self.model.program_environment();
+        let Some(types) = types else {
+            return Err(Unsupported::error(
+                iterable,
+                "unsupported-operation",
+                format!("`{name}` over `{}`", self.python_type(iterable)),
+                true,
+            ));
+        };
+        let Some(ty) = types
+            .into_iter()
+            .find(|&ty| !totally_ordered(db, &environment, ty))
+        else {
+            return Ok(());
+        };
+        let object = KnownClass::Object.to_instance(db, &environment);
+        let tuple = ty.is_assignable_to(
+            db,
+            &environment,
+            Type::homogeneous_tuple(db, &environment, object),
+        );
+        Err(Unsupported::error(
+            call,
+            "unsupported-operation",
+            format!(
+                "ordering `{}` values with `{name}`",
+                ty.display(db, &environment)
+            ),
+            tuple,
+        ))
+    }
+
+    // Emit the `reverse` keyword argument, which defaults to `False`.
+    fn reverse(&mut self, call: &ExprCall) -> Result<TokenStream> {
+        let mut reverse = quote!(false);
+        for keyword in &call.arguments.keywords {
+            match keyword.arg.as_deref() {
+                Some("reverse") => reverse = self.expected(&keyword.value, RustType::Bool)?,
+                _ => bail!("{}: keyword arguments", self.location(keyword.start())),
+            }
+        }
+        Ok(reverse)
     }
 }

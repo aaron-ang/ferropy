@@ -1,0 +1,155 @@
+---
+source: crates/ferropy/tests/codegen/ordering.rs
+expression: translation
+---
+```python
+def order(xs: list[int], words: tuple[str, ...], backwards: bool) -> None:
+    print(sorted(xs), sorted(words), sorted(xs, reverse=backwards))
+    alias = xs
+    print(xs.sort(reverse=not backwards), alias)
+    xs.sort()
+    print(alias, sorted(()), sorted([True, 1, 0, False]))
+    print(sorted([1, True, 0, False], reverse=True))
+    mixed = [True, 1]
+    mixed.sort(reverse=True)
+    print(mixed, sorted(['b', 'B', 'é', 'a', '']))
+
+
+order([3, 1, 2, 1000000000000000000000, -4], ('pear', 'fig', 'apple'), True)
+```
+
+```output
+[-4, 1, 2, 3, 1000000000000000000000] ['apple', 'fig', 'pear'] [1000000000000000000000, 3, 2, 1, -4]
+None [-4, 1, 2, 3, 1000000000000000000000]
+[-4, 1, 2, 3, 1000000000000000000000] [] [0, False, True, 1]
+[1, True, 0, False]
+[True, 1] ['', 'B', 'a', 'b', 'é']
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyInt, PyList, PyTuple, Value};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn f0(v0: PyList, v1: PyTuple, v2: bool) -> rt::Result<()> {
+    let v3: PyList;
+    let v4: PyList;
+    {
+        let p0 = {
+            let values = v0.clone();
+            let reverse = false;
+            rt::order::sorted(values, reverse)
+        };
+        let p1 = {
+            let values = v1;
+            let reverse = false;
+            rt::order::sorted(values, reverse)
+        };
+        let p2 = {
+            let values = v0.clone();
+            let reverse = v2;
+            rt::order::sorted(values, reverse)
+        };
+        rt::println!(
+            "{} {} {}",
+            p0.to_str(PYTHON)?,
+            p1.to_str(PYTHON)?,
+            p2.to_str(PYTHON)?,
+        );
+    }
+    v3 = v0.clone();
+    {
+        let p0 = v0.sort((!v2));
+        rt::println!("{} {}", Value::from(p0).to_str(PYTHON)?, v3.to_str(PYTHON)?);
+    }
+    v0.sort(false);
+    {
+        let p1 = {
+            let values = PyTuple::new(vec![]);
+            let reverse = false;
+            rt::order::sorted(values, reverse)
+        };
+        let p2 = {
+            let values = PyList::new(
+                vec![
+                    Value::from(true),
+                    Value::from(PyInt::from(1i64)),
+                    Value::from(PyInt::from(0i64)),
+                    Value::from(false),
+                ],
+            );
+            let reverse = false;
+            rt::order::sorted(values, reverse)
+        };
+        rt::println!(
+            "{} {} {}",
+            v3.to_str(PYTHON)?,
+            p1.to_str(PYTHON)?,
+            p2.to_str(PYTHON)?,
+        );
+    }
+    rt::println!(
+        "{}",
+        {
+            let values = PyList::new(
+                vec![
+                    Value::from(PyInt::from(1i64)),
+                    Value::from(true),
+                    Value::from(PyInt::from(0i64)),
+                    Value::from(false),
+                ],
+            );
+            let reverse = true;
+            rt::order::sorted(values, reverse)
+        }
+            .to_str(PYTHON)?,
+    );
+    v4 = PyList::new(vec![Value::from(true), Value::from(PyInt::from(1i64))]);
+    v4.sort(true);
+    {
+        let p1 = {
+            let values = PyList::new(
+                vec![
+                    Value::from(String::from("b")),
+                    Value::from(String::from("B")),
+                    Value::from(String::from("é")),
+                    Value::from(String::from("a")),
+                    Value::from(String::from("")),
+                ],
+            );
+            let reverse = false;
+            rt::order::sorted(values, reverse)
+        };
+        rt::println!("{} {}", v4.to_str(PYTHON)?, p1.to_str(PYTHON)?);
+    }
+    Ok(())
+}
+fn run() -> rt::Result<()> {
+    f0(
+        PyList::new(
+            vec![
+                Value::from(PyInt::from(3i64)),
+                Value::from(PyInt::from(1i64)),
+                Value::from(PyInt::from(2i64)),
+                Value::from("1000000000000000000000".parse::<PyInt>()?),
+                Value::from(PyInt::from(-4i64)),
+            ],
+        ),
+        PyTuple::new(
+            vec![
+                Value::from(String::from("pear")),
+                Value::from(String::from("fig")),
+                Value::from(String::from("apple")),
+            ],
+        ),
+        true,
+    )?;
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```

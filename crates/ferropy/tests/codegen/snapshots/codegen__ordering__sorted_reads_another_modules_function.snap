@@ -1,0 +1,84 @@
+---
+source: crates/ferropy/tests/codegen/ordering.rs
+expression: translation
+---
+```python
+# input.py
+import helpers
+
+print(sorted(helpers.values()), max(helpers.values()))
+```
+
+```python
+# helpers.py
+def values() -> list[int]:
+    return [2, 3, 1]
+```
+
+```output
+[1, 2, 3] 3
+```
+
+```rust
+use ferropy_runtime::{self as rt};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn run() -> rt::Result<()> {
+    crate::m1::run()?;
+    {
+        let p0 = {
+            let values = crate::m1::f0()?;
+            let reverse = false;
+            rt::order::sorted(values, reverse)
+        };
+        let p1 = {
+            let values = crate::m1::f0()?;
+            rt::order::max(values, PYTHON)?
+        }
+            .number()?;
+        rt::println!("{} {}", p0.to_str(PYTHON)?, p1.to_str()?);
+    }
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+/// `helpers`
+mod m1 {
+    use ferropy_runtime::{self as rt, PyInt, PyList, Value};
+    fn reset() {}
+    pub(crate) fn f0() -> rt::Result<PyList> {
+        return Ok(
+            PyList::new(
+                vec![
+                    Value::from(PyInt::from(2i64)),
+                    Value::from(PyInt::from(3i64)),
+                    Value::from(PyInt::from(1i64)),
+                ],
+            ),
+        );
+    }
+    thread_local! {
+        pub(crate) static MODULE: rt::Module = const { rt::Module::new() };
+    }
+    pub(crate) fn run() -> rt::Result<()> {
+        if !rt::Module::start(&MODULE) {
+            return Ok(());
+        }
+        let result = body();
+        if result.is_err() {
+            rt::Module::fail(&MODULE);
+            reset();
+        }
+        result
+    }
+    fn body() -> rt::Result<()> {
+        rt::Module::finish(&MODULE);
+        Ok(())
+    }
+}
+```

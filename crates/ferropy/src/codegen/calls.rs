@@ -57,6 +57,9 @@ impl Emitter<'_, '_> {
                 }
                 return Ok(imports::guarded(guard, self.invoke(call, sig, &attr.attr)?));
             }
+            if attr.attr.as_str() == "sort" && self.ty(attr.value.as_ref())? == List {
+                return self.sort(call, attr);
+            }
             self.check_no_keywords(call)?;
             return self.method(attr, args, inferred, consumption);
         }
@@ -66,6 +69,9 @@ impl Emitter<'_, '_> {
         if analysis::builtin(&self.model, &call.func, name.id.as_str()) {
             if matches!(name.id.as_str(), "min" | "max") {
                 return self.extreme(call, name.id.as_str(), inferred);
+            }
+            if name.id.as_str() == "sorted" {
+                return self.sorted(call);
             }
             self.check_no_keywords(call)?;
             return self.builtin(call, name.id.as_str(), args);
