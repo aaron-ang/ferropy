@@ -218,7 +218,7 @@ impl Emitter<'_, '_> {
             let name = free.name.id.as_str();
             let (binder, binder_key) = chain
                 .iter()
-                .find(|(outer, _)| outer.range() == free.binder)
+                .find(|(outer, _)| Some(outer.range()) == free.binder)
                 .ok_or_else(|| {
                     anyhow!(
                         "{}: capture from outside the enclosing functions",
