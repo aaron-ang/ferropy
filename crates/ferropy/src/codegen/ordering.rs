@@ -16,10 +16,12 @@ use crate::analysis;
 use crate::rust_type::{self, RustType};
 
 // Report whether the runtime orders the values of a type as `<` does:
-// numbers other than `complex`, strings, and lists of such values, where
-// `<` raises `CPython`'s type error for values of two kinds. `Never` has no
-// values to compare, as in an empty list. A recursive type is rejected,
-// since its values may contain themselves.
+// numbers other than `complex`, strings, and lists and tuples of such
+// values, where `<` raises `CPython`'s type error for values of two kinds.
+// `Never` has no values to compare, as in an empty tuple. A tuple's type
+// argument joins its element types, which is enough, since the runtime
+// orders any mix of orderable values as `<` does. A recursive type is
+// rejected, since its values may contain themselves.
 fn orderable<'db>(db: &'db dyn Db, environment: &ProgramEnvironment<'db>, ty: Type<'db>) -> bool {
     fn walk<'db>(
         db: &'db dyn Db,
@@ -44,7 +46,14 @@ fn orderable<'db>(db: &'db dyn Db, environment: &ProgramEnvironment<'db>, ty: Ty
         enclosing.push(ty);
         let orderable = members.into_iter().all(|member| {
             scalar(member)
-                || arguments(db, environment, member, &[KnownClass::List], 0).is_some_and(|types| {
+                || arguments(
+                    db,
+                    environment,
+                    member,
+                    &[KnownClass::List, KnownClass::Tuple],
+                    0,
+                )
+                .is_some_and(|types| {
                     types
                         .into_iter()
                         .all(|ty| walk(db, environment, ty, enclosing))
@@ -389,12 +398,6 @@ impl<'db> Emitter<'_, 'db> {
         else {
             return Ok(());
         };
-        let object = KnownClass::Object.to_instance(db, &environment);
-        let tuple = ty.is_assignable_to(
-            db,
-            &environment,
-            Type::homogeneous_tuple(db, &environment, object),
-        );
         Err(Unsupported::error(
             call,
             "unsupported-operation",
@@ -402,7 +405,7 @@ impl<'db> Emitter<'_, 'db> {
                 "ordering `{}` values with `{name}`",
                 ty.display(db, &environment)
             ),
-            tuple,
+            false,
         ))
     }
 
@@ -506,12 +509,6 @@ impl<'db> Emitter<'_, 'db> {
             .into_iter()
             .find(|&ty| !orderable(db, &environment, ty))
         {
-            let object = KnownClass::Object.to_instance(db, &environment);
-            let tuple = ty.is_assignable_to(
-                db,
-                &environment,
-                Type::homogeneous_tuple(db, &environment, object),
-            );
             return Err(Unsupported::error(
                 call,
                 "unsupported-operation",
@@ -519,7 +516,7 @@ impl<'db> Emitter<'_, 'db> {
                     "ordering by `{}` keys with `{name}`",
                     ty.display(db, &environment)
                 ),
-                tuple,
+                false,
             ));
         }
         Ok((setup, Some(closure)))
