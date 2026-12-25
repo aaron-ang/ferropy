@@ -1,5 +1,7 @@
 //! Maps a ty `Type` to the Rust type the transpiler will emit.
 
+use std::collections::HashSet;
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::{error::Error, fmt};
 
 use proc_macro2::TokenStream;
@@ -8,7 +10,7 @@ use ty_python_semantic::Db;
 use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type, UnionType};
 
 /// Rust representations supported by the emitter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RustType {
     /// Python `bool`.
     Bool,
@@ -38,6 +40,42 @@ pub enum RustType {
     Optional(&'static RustType),
     /// Any other union, stored as a tagged value.
     Value,
+    /// A function that a parameter receives, borrowed for the call.
+    Callable(&'static Callable),
+}
+
+/// The signature of a function value: positional parameters and a return.
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub struct Callable {
+    /// The type of each positional parameter, in order.
+    pub params: Vec<RustType>,
+    /// The type the function returns.
+    pub returns: RustType,
+}
+
+impl Callable {
+    /// Return the one shared copy of a signature, so that equal signatures
+    /// compare equal as references too.
+    #[must_use]
+    pub fn intern(params: Vec<RustType>, returns: RustType) -> &'static Callable {
+        static INTERNED: LazyLock<Mutex<HashSet<&'static Callable>>> =
+            LazyLock::new(Mutex::default);
+        let callable = Callable { params, returns };
+        let mut interned = INTERNED.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(&found) = interned.get(&callable) {
+            return found;
+        }
+        let leaked = Box::leak(Box::new(callable));
+        interned.insert(leaked);
+        leaked
+    }
+
+    /// The trait bound of a closure with this signature.
+    #[must_use]
+    pub fn bound(&self) -> TokenStream {
+        let Callable { params, returns } = self;
+        quote!(Fn(#(#params),*) -> rt::Result<#returns>)
+    }
 }
 
 impl RustType {
@@ -60,7 +98,11 @@ impl RustType {
     #[must_use]
     pub fn is_copy(self) -> bool {
         match self {
-            RustType::Bool | RustType::F64 | RustType::Complex | RustType::None => true,
+            RustType::Bool
+            | RustType::F64
+            | RustType::Complex
+            | RustType::None
+            | RustType::Callable(_) => true,
             RustType::Optional(inner) => inner.is_copy(),
             _ => false,
         }
@@ -83,6 +125,9 @@ impl RustType {
             RustType::FrozenSet => &RustType::FrozenSet,
             // These already hold `None`.
             RustType::None | RustType::Optional(_) | RustType::Value => return self,
+            // A function joins nothing else. Code that converts a function to
+            // this tagged value fails, since no conversion exists.
+            RustType::Callable(_) => return RustType::Value,
         })
     }
 
@@ -121,6 +166,15 @@ impl fmt::Display for RustType {
             RustType::None => f.write_str("()"),
             RustType::Optional(inner) => write!(f, "Option<{inner}>"),
             RustType::Value => f.write_str("Value"),
+            RustType::Callable(callable) => {
+                let params = callable.params.iter().map(ToString::to_string);
+                write!(
+                    f,
+                    "Fn({}) -> {}",
+                    params.collect::<Vec<_>>().join(", "),
+                    callable.returns
+                )
+            }
         }
     }
 }
@@ -142,6 +196,12 @@ impl ToTokens for RustType {
             RustType::None => quote!(()),
             RustType::Optional(inner) => quote!(Option<#inner>),
             RustType::Value => quote!(Value),
+            // A parameter borrows the function, which can be a closure or,
+            // in a call that could recurse, a trait object.
+            RustType::Callable(callable) => {
+                let bound = callable.bound();
+                quote!(&(impl #bound + ?Sized))
+            }
         });
     }
 }

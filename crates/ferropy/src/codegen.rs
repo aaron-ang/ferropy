@@ -1,6 +1,7 @@
 //! Emit a Rust program linked with ferropy-runtime from ty's typed syntax tree.
 
 pub(crate) mod c_abi;
+mod callables;
 mod calls;
 mod collections;
 mod comparisons;
@@ -13,6 +14,7 @@ mod imports;
 mod library;
 mod loops;
 mod module;
+mod operands;
 mod ordering;
 mod projection;
 mod scope;

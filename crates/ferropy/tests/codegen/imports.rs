@@ -97,6 +97,89 @@ fn reads_before_the_import_raise() {
     );
 }
 
+// Python looks up a function where the code passes it, before the callee
+// or the ordering call evaluates anything else.
+#[test]
+fn functions_passed_before_the_import_raise() {
+    for (entry, name) in [
+        (
+            indoc! {"
+                from collections.abc import Callable
+
+
+                def apply(g: Callable[[int], int]) -> int:
+                    print('apply')
+                    return 0
+
+
+                def f() -> int:
+                    return apply(late.double)
+            "},
+            "late",
+        ),
+        (
+            indoc! {"
+                from collections.abc import Callable
+
+
+                def apply(g: Callable[[int], int]) -> int:
+                    print('apply')
+                    return 0
+
+
+                def f() -> int:
+                    return apply(double)
+            "},
+            "double",
+        ),
+        (
+            indoc! {"
+                def flag() -> bool:
+                    print('flag')
+                    return True
+
+
+                def f() -> int:
+                    return len(sorted([1], key=late.double, reverse=flag()))
+            "},
+            "late",
+        ),
+        (
+            indoc! {"
+                def flag() -> bool:
+                    print('flag')
+                    return True
+
+
+                def f() -> int:
+                    empty: list[int] = []
+                    empty.sort(reverse=flag(), key=double)
+                    return min(empty, default=0, key=double)
+            "},
+            "double",
+        ),
+        (
+            indoc! {"
+                def f() -> int:
+                    return max(2, 1, key=double)
+            "},
+            "double",
+        ),
+    ] {
+        let entry = formatdoc! {"
+            {entry}
+
+            print(f())
+            import late
+            from late import double
+        "};
+        differential::compare_program_message(
+            [("input.py", entry.as_str()), LATE],
+            &format!("NameError: name '{name}' is not defined"),
+        );
+    }
+}
+
 const HELPER: (&str, &str) = (
     "helper.py",
     indoc! {r#"

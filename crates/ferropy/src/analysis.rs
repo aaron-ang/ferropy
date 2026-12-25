@@ -13,7 +13,8 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
-use ty_python_semantic::{SemanticModel, TypeQualifiers, types::ide_support};
+use ty_python_semantic::types::{SpecialFormType, Type, ide_support};
+use ty_python_semantic::{HasType, SemanticModel, TypeQualifiers};
 
 use crate::db::TranspilerDb;
 use crate::python_version;
@@ -147,4 +148,41 @@ pub(crate) fn stored_names(stmt: &Stmt) -> Vec<&str> {
     let mut stores = Stores(Vec::new());
     stores.visit_stmt(stmt);
     stores.0
+}
+
+/// The parts of a `Callable[[...], R]` annotation: the parameter types, or
+/// `None` for `Callable[..., R]`, and the return type.
+pub(crate) struct CallableAnnotation<'a> {
+    pub(crate) params: Option<&'a [Expr]>,
+    pub(crate) returns: &'a Expr,
+}
+
+/// Split an annotation that subscripts `typing.Callable` or
+/// `collections.abc.Callable`, or return `None` for any other annotation.
+pub(crate) fn callable_annotation<'a>(
+    model: &SemanticModel,
+    annotation: &'a Expr,
+) -> Option<CallableAnnotation<'a>> {
+    let Expr::Subscript(subscript) = annotation else {
+        return None;
+    };
+    if !matches!(
+        subscript.value.inferred_type(model),
+        Some(Type::SpecialForm(
+            SpecialFormType::TypingCallable | SpecialFormType::CollectionsAbcCallable
+        ))
+    ) {
+        return None;
+    }
+    let Expr::Tuple(tuple) = subscript.slice.as_ref() else {
+        return None;
+    };
+    let [params, returns] = tuple.elts.as_slice() else {
+        return None;
+    };
+    let params = match params {
+        Expr::List(list) => Some(list.elts.as_slice()),
+        _ => None,
+    };
+    Some(CallableAnnotation { params, returns })
 }

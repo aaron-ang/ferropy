@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from typing import Final
 
 from state import attempts, select_value
@@ -57,3 +58,21 @@ def scaled(x: int) -> str:
         return x * k
 
     return f"{times(SCALE)!r}"
+
+
+def apply(f: Callable[[int], int], x: int) -> int:
+    return f(x) + f(SCALE)
+
+
+def relay(g: Callable[[int], int], n: int) -> int:
+    if n == 0:
+        return g(n)
+    return relay(lambda v: g(v) + 1, n - 1)
+
+
+def _twice(x: int) -> int:
+    return 2 * x
+
+
+def doubled(x: int) -> int:
+    return apply(_twice, x) + len(sorted([x, 1], key=_twice))

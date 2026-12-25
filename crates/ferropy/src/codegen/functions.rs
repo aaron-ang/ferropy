@@ -172,14 +172,29 @@ impl Emitter<'_, '_> {
         let mut captures: Vec<(String, RustType)> = Vec::new();
         for free in closure::free_names(&self.model, parsed, nested) {
             let name = free.name.id.as_str();
-            let found = match self.functions.get(&nested_key(outer, name)) {
-                Some(sibling) => sibling
+            let found = if let Some(sibling) = self.functions.get(&nested_key(outer, name)) {
+                sibling
                     .captures
                     .iter()
                     .cloned()
                     .zip(sibling.params.iter().copied())
-                    .collect(),
-                None => vec![(name.to_owned(), self.ty(free.name)?)],
+                    .collect()
+            } else {
+                // ty types a `Callable` parameter as a function, which
+                // only its annotation gives a representation.
+                let callable = outer
+                    .parameters
+                    .iter_non_variadic_params()
+                    .find(|param| param.name() == name)
+                    .and_then(|param| param.annotation())
+                    .filter(|annotation| {
+                        analysis::callable_annotation(&self.model, annotation).is_some()
+                    });
+                let ty = match callable {
+                    Some(annotation) => self.annotation(annotation)?,
+                    None => self.ty(free.name)?,
+                };
+                vec![(name.to_owned(), ty)]
             };
             for (name, ty) in found {
                 if !captures.iter().any(|(known, _)| *known == name) {
@@ -222,7 +237,7 @@ impl Emitter<'_, '_> {
             })?;
             // Start with the annotation's representation. Only an `int`
             // (possibly optional) can widen when a caller supplies a `bool`.
-            let mut ty = self.ty(annotation)?;
+            let mut ty = self.annotation(annotation)?;
             let default = match param.default.as_deref() {
                 Some(default) if syntax::constant(default) => {
                     let value = self.expr(default)?;
@@ -576,6 +591,7 @@ impl Emitter<'_, '_> {
         let mut arguments = self.capture_arguments(&mut sig, call.start())?;
         let mut reachable = vec![true; sig.params.len()];
         let mut sources = vec![None; sig.params.len()];
+        let mut emitted = Vec::new();
         for &(index, arg) in &bound {
             sources[index] = Some(arg);
             if analysis::unreachable(&self.model, arg.range()) {
@@ -583,12 +599,22 @@ impl Emitter<'_, '_> {
                 arguments[index] = Some((arg.start(), (quote!(unreachable!()), sig.params[index])));
                 continue;
             }
-            let mut value = if sig.borrowed[index] {
-                self.borrowed(arg)?
-            } else {
-                self.expr(arg)?
+            let (setup, value) = match sig.params[index] {
+                RustType::Callable(callable) => {
+                    let (setup, function) = self.function_argument(arg, callable)?;
+                    (setup, (function, sig.params[index]))
+                }
+                _ if sig.borrowed[index] => (TokenStream::new(), self.borrowed(arg)?),
+                _ => (TokenStream::new(), self.expr(arg)?),
             };
-            if !ordered && !self.stable(arg) {
+            emitted.push((index, arg, setup, value));
+        }
+        // A function's setup runs where the code passes it, so the arguments
+        // around it go to temporaries in order too.
+        let staged = !ordered || emitted.iter().any(|(_, _, setup, _)| !setup.is_empty());
+        for (index, arg, setup, mut value) in emitted {
+            temporaries.push(setup);
+            if staged && !self.stable(arg) {
                 let temporary = format_ident!("a{index}");
                 let code = stmt::ungroup(value.0);
                 temporaries.push(quote!(let #temporary = #code;));
@@ -596,26 +622,55 @@ impl Emitter<'_, '_> {
             }
             arguments[index] = Some((arg.start(), value));
         }
-        for (index, default) in sig.defaults.iter().enumerate() {
-            match default {
-                _ if given[index] => {}
-                Some(Fallback::Stored(key)) => {
-                    let (path, storage) = self.global(sig.module, key, sig.params[index]);
-                    let value = (quote!(rt::Global::get(&#path)), storage);
-                    arguments[index] = Some((call.start(), value));
-                }
-                Some(Fallback::Constant(value)) => {
-                    arguments[index] = Some((call.start(), value.clone()));
-                }
-                Some(Fallback::Captured(key)) => {
-                    let value = self.captured_value(key).ok_or_else(|| {
-                        anyhow!("{}: unbound default {key}", self.location(call.start()))
-                    })?;
-                    arguments[index] = Some((call.start(), value));
-                }
-                None => unreachable!("every missing argument has a default"),
+        for (index, given) in given.iter().enumerate() {
+            if !given && sig.defaults[index].is_some() {
+                arguments[index] = Some((call.start(), self.fallback(&sig, index, call.start())?));
             }
         }
+        let call = self.call_copy(sig, arguments, &reachable, &sources)?;
+        Ok(if temporaries.iter().all(TokenStream::is_empty) {
+            call
+        } else {
+            let (code, ty) = call;
+            (quote!(({ #(#temporaries)* #code })), ty)
+        })
+    }
+
+    // The arguments of a call to `sig` with only its captures filled in.
+    pub(super) fn capture_arguments(
+        &mut self,
+        sig: &mut Signature,
+        at: TextSize,
+    ) -> Result<Vec<Option<(TextSize, Typed)>>> {
+        let mut arguments = vec![None; sig.params.len()];
+        for (index, name) in sig.captures.iter().enumerate() {
+            let value = self
+                .captured_value(name)
+                .ok_or_else(|| anyhow!("{}: unbound capture {name}", self.location(at)))?;
+            // ty types a capture as narrowed where the def runs, so a later
+            // call can pass a wider value. A wide value from a wide body goes
+            // to the callee's wide copy instead.
+            let ty = sig.params[index];
+            let joined = ty.join(value.1);
+            let wide = self.wide_body && boundary(ty).join(value.1) == boundary(ty);
+            if joined != ty && !wide {
+                self.update_signature(sig.module, &sig.name, |sig| sig.params[index] = joined);
+                sig.params[index] = joined;
+            }
+            arguments[index] = Some((at, value));
+        }
+        Ok(arguments)
+    }
+
+    // Call the copy of `sig` that takes `arguments`, one for each parameter.
+    // `sources` holds the expression of each argument that has one.
+    pub(super) fn call_copy(
+        &mut self,
+        mut sig: Signature,
+        arguments: Vec<Option<(TextSize, Typed)>>,
+        reachable: &[bool],
+        sources: &[Option<&Expr>],
+    ) -> Result<Typed> {
         // Choose a copy before converting any argument. A later argument
         // can require the wide copy, which takes every parameter wide.
         let mut wide = false;
@@ -648,7 +703,7 @@ impl Emitter<'_, '_> {
         let mut values = Vec::with_capacity(sig.params.len());
         for (index, (argument, &ty)) in arguments.into_iter().zip(&sig.params).enumerate() {
             let (at, value) = argument.expect("every parameter has an argument or a default");
-            let value = match sources[index] {
+            let value = match sources.get(index).copied().flatten() {
                 Some(arg @ Expr::Name(name))
                     if sig.borrowed[index] && value.1 != ty && self.stored(name).is_some() =>
                 {
@@ -664,39 +719,28 @@ impl Emitter<'_, '_> {
             });
         }
         let id = sig.path(self.module, wide);
-        let call = quote!(#id(#(#values),*)?);
-        let call = if temporaries.is_empty() {
-            call
-        } else {
-            quote!(({ #(#temporaries)* #call }))
-        };
-        Ok((call, sig.returns))
+        Ok((quote!(#id(#(#values),*)?), sig.returns))
     }
 
-    // The arguments of a call to `sig` with only its captures filled in.
-    pub(super) fn capture_arguments(
+    // The default a call passes for parameter `index`, which it gives no
+    // argument.
+    pub(super) fn fallback(
         &mut self,
-        sig: &mut Signature,
+        sig: &Signature,
+        index: usize,
         at: TextSize,
-    ) -> Result<Vec<Option<(TextSize, Typed)>>> {
-        let mut arguments = vec![None; sig.params.len()];
-        for (index, name) in sig.captures.iter().enumerate() {
-            let value = self
-                .captured_value(name)
-                .ok_or_else(|| anyhow!("{}: unbound capture {name}", self.location(at)))?;
-            // ty types a capture as narrowed where the def runs, so a later
-            // call can pass a wider value. A wide value from a wide body goes
-            // to the callee's wide copy instead.
-            let ty = sig.params[index];
-            let joined = ty.join(value.1);
-            let wide = self.wide_body && boundary(ty).join(value.1) == boundary(ty);
-            if joined != ty && !wide {
-                self.update_signature(sig.module, &sig.name, |sig| sig.params[index] = joined);
-                sig.params[index] = joined;
+    ) -> Result<Typed> {
+        Ok(match &sig.defaults[index] {
+            Some(Fallback::Stored(key)) => {
+                let (path, storage) = self.global(sig.module, key, sig.params[index]);
+                (quote!(rt::Global::get(&#path)), storage)
             }
-            arguments[index] = Some((at, value));
-        }
-        Ok(arguments)
+            Some(Fallback::Constant(value)) => value.clone(),
+            Some(Fallback::Captured(key)) => self
+                .captured_value(key)
+                .ok_or_else(|| anyhow!("{}: unbound default {key}", self.location(at)))?,
+            None => bail!("{}: missing argument", self.location(at)),
+        })
     }
 
     // Keep local calls and calls from other modules on the same signature.

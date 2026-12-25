@@ -1,0 +1,205 @@
+---
+source: crates/ferropy/tests/codegen/functions.rs
+expression: translation
+---
+```python
+import collections.abc
+from collections.abc import Callable
+from typing import Callable as TypingCallable
+
+
+def apply(g: Callable[[int, str], int], x: int) -> int:
+    return g(x, 'a')
+
+
+def twice(x: int, s: str) -> int:
+    return x * 2 + len(s)
+
+
+def flag(b: bool) -> bool:
+    return not b
+
+
+def call_bool(g: TypingCallable[[bool], bool], b: bool) -> bool:
+    return g(b)
+
+
+def relay(g: collections.abc.Callable[[int, str], int], n: int) -> int:
+    if n == 0:
+        return g(n, '')
+    return relay(lambda v, s: g(v, s) + 1, n - 1) + apply(g, n)
+
+
+def widen(x: int, y: int = 10) -> int:
+    print('widen', x, y)
+    return x + y
+
+
+def use(g: Callable[[bool], int]) -> int:
+    return g(True)
+
+
+def pick(g: Callable[[int], int], x: int) -> int:
+    return g(x)
+
+
+def ident(x: int) -> int:
+    return x
+
+
+print(apply(lambda v, s: v + 1, 3), apply(twice, 4), call_bool(flag, True))
+print(relay(twice, 3), use(widen), use(lambda b: b + 1))
+print(use(ident), pick(ident, True), pick(lambda v: v, False), pick(g=ident, x=2))
+```
+
+```output
+4 9 False
+widen True 10
+21 11 2
+True True False 2
+```
+
+```rust
+use ferropy_runtime::{self as rt, Op, PyInt, PyNumber};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn f0(
+    v0: &(impl Fn(PyNumber, String) -> rt::Result<PyNumber> + ?Sized),
+    v1: PyInt,
+) -> rt::Result<PyNumber> {
+    return Ok(v0(PyNumber::from(v1), String::from("a"))?);
+}
+fn f1(v0: PyNumber, v1: &String) -> rt::Result<PyNumber> {
+    return Ok(
+        v0
+            .binary(Op::Mul, PyNumber::from(PyInt::from(2i64)), PYTHON)?
+            .binary(Op::Add, PyNumber::from(rt::strings::length(&(*v1))), PYTHON)?,
+    );
+}
+fn f2(v0: bool) -> rt::Result<bool> {
+    return Ok((!v0));
+}
+fn f3(v0: &(impl Fn(bool) -> rt::Result<bool> + ?Sized), v1: bool) -> rt::Result<bool> {
+    return Ok(v0(v1)?);
+}
+fn f4(
+    v0: &(impl Fn(PyNumber, String) -> rt::Result<PyNumber> + ?Sized),
+    v1: PyInt,
+) -> rt::Result<PyNumber> {
+    if v1 == PyInt::from(0i64) {
+        return Ok(v0(PyNumber::from(v1.clone()), String::from(""))?);
+    }
+    return Ok(
+        f4(
+                &(|arg0: PyNumber, arg1: String| -> rt::Result<PyNumber> {
+                    let v2: PyNumber = arg0;
+                    let v3: String = arg1;
+                    Ok(
+                        v0(v2.clone(), v3.clone())?
+                            .binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?,
+                    )
+                }) as &dyn Fn(PyNumber, String) -> rt::Result<PyNumber>,
+                (v1.clone() - PyInt::from(1i64)),
+            )?
+            .binary(Op::Add, f0(v0, v1.clone())?, PYTHON)?,
+    );
+}
+fn f5(v0: PyNumber, v1: PyInt) -> rt::Result<PyNumber> {
+    rt::println!("{} {} {}", String::from("widen"), v0.to_str()?, v1.to_str()?);
+    return Ok(v0.binary(Op::Add, PyNumber::from(v1), PYTHON)?);
+}
+fn f6(v0: &(impl Fn(bool) -> rt::Result<PyNumber> + ?Sized)) -> rt::Result<PyNumber> {
+    return Ok(v0(true)?);
+}
+fn f7(
+    v0: &(impl Fn(PyNumber) -> rt::Result<PyNumber> + ?Sized),
+    v1: PyNumber,
+) -> rt::Result<PyNumber> {
+    return Ok(v0(v1)?);
+}
+fn f8(v0: PyNumber) -> rt::Result<PyNumber> {
+    return Ok(v0);
+}
+fn run() -> rt::Result<()> {
+    {
+        let p0 = f0(
+            &(|arg0: PyNumber, arg1: String| -> rt::Result<PyNumber> {
+                let v0: PyNumber = arg0;
+                let v1: String = arg1;
+                Ok(
+                    v0
+                        .clone()
+                        .binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?,
+                )
+            }),
+            PyInt::from(3i64),
+        )?;
+        let p1 = f0(
+            &(|arg0: PyNumber, arg1: String| -> rt::Result<PyNumber> {
+                Ok(f1(arg0, &arg1)?)
+            }),
+            PyInt::from(4i64),
+        )?;
+        let p2 = f3(&(|arg0: bool| -> rt::Result<bool> { Ok(f2(arg0)?) }), true)?;
+        rt::println!("{} {} {}", p0.to_str()?, p1.to_str()?, PyNumber::from(p2));
+    }
+    {
+        let p0 = f4(
+            &(|arg0: PyNumber, arg1: String| -> rt::Result<PyNumber> {
+                Ok(f1(arg0, &arg1)?)
+            }),
+            PyInt::from(3i64),
+        )?;
+        let p1 = f6(
+            &(|arg0: bool| -> rt::Result<PyNumber> {
+                Ok(f5(PyNumber::from(arg0), PyInt::from(10i64))?)
+            }),
+        )?;
+        let p2 = f6(
+            &(|arg0: bool| -> rt::Result<PyNumber> {
+                let v0: bool = arg0;
+                Ok(
+                    PyNumber::from(v0)
+                        .binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?,
+                )
+            }),
+        )?;
+        rt::println!("{} {} {}", p0.to_str()?, p1.to_str()?, p2.to_str()?);
+    }
+    {
+        let p0 = f6(
+            &(|arg0: bool| -> rt::Result<PyNumber> { Ok(f8(PyNumber::from(arg0))?) }),
+        )?;
+        let p1 = f7(
+            &(|arg0: PyNumber| -> rt::Result<PyNumber> { Ok(f8(arg0)?) }),
+            PyNumber::from(true),
+        )?;
+        let p2 = f7(
+            &(|arg0: PyNumber| -> rt::Result<PyNumber> {
+                let v0: PyNumber = arg0;
+                Ok(v0.clone())
+            }),
+            PyNumber::from(false),
+        )?;
+        let p3 = f7(
+            &(|arg0: PyNumber| -> rt::Result<PyNumber> { Ok(f8(arg0)?) }),
+            PyNumber::from(PyInt::from(2i64)),
+        )?;
+        rt::println!(
+            "{} {} {} {}",
+            p0.to_str()?,
+            p1.to_str()?,
+            p2.to_str()?,
+            p3.to_str()?,
+        );
+    }
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```
