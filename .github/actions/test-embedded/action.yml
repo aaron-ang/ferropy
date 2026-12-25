@@ -1,0 +1,116 @@
+name: Test the embedded interpreter
+description: Test one Python release on this runner, with the CPython layer and fallback programs.
+inputs:
+  python:
+    description: Python release to test. A trailing `t` selects the free-threaded build.
+    required: true
+  default-python:
+    description: Release whose job saves the Rust cache and checks the macOS signature.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v7
+      if: ${{ !endsWith(inputs.python, 't') }}
+      id: python
+      with:
+        python-version: ${{ inputs.python }}
+        allow-prereleases: true
+    - uses: astral-sh/setup-uv@v10.4.2
+      if: endsWith(inputs.python, 't')
+      with:
+        enable-cache: false
+    - name: Install free-threaded CPython
+      if: endsWith(inputs.python, 't')
+      id: free-threaded
+      shell: bash
+      env:
+        PYTHON: ${{ inputs.python }}
+      run: |
+        uv python install "$PYTHON"
+        echo "python-path=$(uv python find "$PYTHON")" >> "$GITHUB_OUTPUT"
+    - name: Select the interpreter and test directories
+      shell: bash
+      env:
+        PYTHON: ${{ inputs.python }}
+        PYTHON_PATH: ${{ steps.python.outputs.python-path || steps.free-threaded.outputs.python-path }}
+        WORKSPACE: ${{ github.workspace }}
+      run: |
+        {
+          echo "FERROPY_TEST_PYTHON=$PYTHON"
+          echo "PYO3_PYTHON=$PYTHON_PATH"
+          # Outside `target`, which rust-cache strips.
+          echo "FERROPY_CACHE_DIR=$WORKSPACE/.ferropy-cache"
+          echo "FERROPY_TEST_ROOT=target/tmp/ferropy"
+        } >> "$GITHUB_ENV"
+    - uses: ./.github/actions/setup-rust
+      id: rust
+      with:
+        components: rustfmt
+    # One Rust cache per OS and architecture. The crates that differ by release rebuild quickly.
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: embedded
+        save-if: ${{ github.ref == 'refs/heads/main' && inputs.python == inputs.default-python }}
+    # Cache the CPython archive, not the directory ferropy unpacks.
+    - uses: actions/cache/restore@v6
+      id: cpython
+      with:
+        path: ${{ env.FERROPY_CACHE_DIR }}/python/*.tar.zst
+        key: cpython-archive-${{ runner.os }}-${{ runner.arch }}-${{ inputs.python }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution/**') }}
+    - name: Prepare private test artifacts
+      if: runner.os != 'Windows'
+      shell: bash
+      run: install -d -m700 "$FERROPY_TEST_ROOT"
+    # A change to the host restores its last build, and Cargo rebuilds what
+    # changed. A new Rust, CPython build or Cargo.lock starts over.
+    - uses: actions/cache/restore@v6
+      id: host
+      with:
+        path: ${{ env.FERROPY_TEST_ROOT }}/target/ferropy
+        key: host-${{ runner.os }}-${{ runner.arch }}-${{ inputs.python }}-${{ steps.rust.outputs.cache-key }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution/**', 'Cargo.lock') }}-${{ hashFiles('crates/ferropy/host/**', 'crates/ferropy/src/build/**') }}
+        restore-keys: host-${{ runner.os }}-${{ runner.arch }}-${{ inputs.python }}-${{ steps.rust.outputs.cache-key }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution/**', 'Cargo.lock') }}-
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: nextest
+    - name: Run the embedded interpreter's tests
+      shell: bash
+      run: cargo nextest run -p ferropy --locked --all-features --test fallback
+    - name: Run the selected Python release's library, example and interpreter tests
+      shell: bash
+      run: cargo nextest run -p ferropy --locked --all-features --test codegen --test python_version -E 'test(::python_3_)'
+    # PyO3 builds against each release's object layouts. Only programs
+    # that fall back run on the free-threaded builds.
+    - name: Run the CPython layer's tests
+      if: ${{ !endsWith(inputs.python, 't') }}
+      shell: bash
+      run: cargo nextest run -p ferropy-cpython --locked --all-features
+    - name: Lint the CPython layer for this release
+      if: runner.os == 'Linux' && !endsWith(inputs.python, 't')
+      shell: bash
+      run: |
+        rustup component add clippy
+        cargo clippy -p ferropy-cpython --locked --all-targets --all-features -- -D clippy::pedantic -D warnings
+    - name: Verify the macOS signature
+      if: runner.os == 'macOS' && inputs.python == inputs.default-python
+      working-directory: ${{ runner.temp }}
+      env:
+        CARGO_TARGET_DIR: ${{ github.workspace }}/${{ env.FERROPY_TEST_ROOT }}/target
+      shell: bash
+      run: |
+        printf 'def untyped(x):\n    return x\n\nprint(untyped(1))\n' > signed.py
+        "$GITHUB_WORKSPACE/target/debug/ferropy" build --python-version "$FERROPY_TEST_PYTHON" signed.py
+        codesign --verify --strict --verbose=2 signed
+        codesign --force --sign - signed
+        codesign --verify --strict --verbose=2 signed
+        test "$(./signed)" = 1
+    - uses: actions/cache/save@v6
+      if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.cpython.outputs.cache-hit != 'true' }}
+      with:
+        path: ${{ env.FERROPY_CACHE_DIR }}/python/*.tar.zst
+        key: ${{ steps.cpython.outputs.cache-primary-key }}
+    - uses: actions/cache/save@v6
+      if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.host.outputs.cache-hit != 'true' }}
+      with:
+        path: ${{ env.FERROPY_TEST_ROOT }}/target/ferropy
+        key: ${{ steps.host.outputs.cache-primary-key }}
