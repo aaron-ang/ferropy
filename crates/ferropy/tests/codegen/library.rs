@@ -276,6 +276,12 @@ fn build_library_command() {
     );
     let manifest = fs::read_to_string(dir.join(".ferropy/libt.lib/Cargo.toml")).unwrap();
     assert!(manifest.contains("name = \"libt\""), "{manifest}");
+    support::stdout(
+        Command::new("cargo")
+            .current_dir(dir.join(".ferropy/libt.lib"))
+            .args(["test", "--offline", "--locked", "--doc"])
+            .env("CARGO_TARGET_DIR", support::target()),
+    );
 
     let output = support::ferropy(&dir)
         .args(["build", "--lib", "-o", "out", "libt.py"])

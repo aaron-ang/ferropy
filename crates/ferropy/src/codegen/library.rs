@@ -24,6 +24,8 @@ use crate::exports;
 use crate::program::Program;
 use crate::rust_type::RustType;
 
+mod docs;
+
 /// The library's root items. The strict gate rejects the functions Rust
 /// cannot name.
 pub(super) fn root(
@@ -91,7 +93,7 @@ fn wrapper(def: &StmtFunctionDef, id: &Ident, signature: &Signature, header: &st
         .zip(&wide)
         .filter(|(_, ty)| **ty == RustType::String)
         .map(|(param, _)| quote!(let #param = #param.into();));
-    let documentation = documentation(def);
+    let documentation = docs::python_blocks(&documentation(def));
     let documentation = (!documentation.is_empty()).then(|| {
         let lines = documentation.lines().map(|line| format!(" {line}"));
         quote!(#[doc = ""] #(#[doc = #lines])*)

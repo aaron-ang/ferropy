@@ -11,6 +11,22 @@ print(SCALE // (len(attempts) - 1))
 
 
 def tally(word: str) -> int:
+    """Count calls for a word.
+
+    ```
+    print(tally("Ada"))
+    ```
+
+        assert isinstance(tally("Ada"), int)
+
+    > ```
+    > print(tally("Ada"))
+    > ```
+
+    ```rust
+    assert_eq!(1 + 1, 2);
+    ```
+    """
     counts[word] = counts.get(word, 0) + 1
     return counts[word] * SCALE
 

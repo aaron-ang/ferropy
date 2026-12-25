@@ -24,6 +24,8 @@ petgraph = { version = "0.8", default-features = false, features = ["std", "grap
 polonius-engine = "0.13"
 prettyplease = { version = "0.3", features = ["verbatim"] }
 proc-macro2 = "1"
+pulldown-cmark = { version = "0.13", default-features = false }
+pulldown-cmark-to-cmark = "23"
 quote = "1"
 # ty and ruff crates are internal APIs with no stability promise; keep every version pinned exactly.
 ruff_db = { workspace = true, features = ["os"] }
