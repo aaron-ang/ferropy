@@ -620,7 +620,6 @@ impl<'a> Validator<'a, '_> {
     // has ty's type, up to the literal value of a scalar, which only a
     // subscript or code that ty proves never runs could depend on.
     fn check_shared(&mut self, generator: &ExprGenerator) {
-        let db = self.model.db();
         let shared = closure::shared(self.model, self.parsed, generator);
         let pruned = !shared.is_empty() && analysis::prunes(self.model, generator.range());
         let mut indices = Indices(Vec::new());
@@ -633,51 +632,61 @@ impl<'a> Validator<'a, '_> {
         }
         for variable in &shared {
             for read in &variable.reads {
-                let Some(ty) = read.inferred_type(self.model) else {
+                if read.inferred_type(self.model).is_none() {
                     continue;
-                };
-                let kind = rust_type::to_rust_type(db, &self.environment, ty)
-                    .ok()
-                    .filter(|&kind| scalar(kind));
-                let mut exact = true;
-                let mut fits = true;
-                for binding in &variable.bindings {
-                    let bound = match binding {
-                        Binding::Name(target) => target.inferred_type(self.model),
-                        Binding::Parameter(parameter) => parameter.inferred_type(self.model),
-                        Binding::Other => None,
-                    };
-                    let Some(bound) = bound else {
-                        fits = false;
-                        continue;
-                    };
-                    if bound.is_assignable_to(db, &self.environment, ty) {
-                        continue;
-                    }
-                    let other = rust_type::to_rust_type(db, &self.environment, bound).ok();
-                    if kind
-                        .zip(other)
-                        .is_some_and(|(kind, other)| kind.join(other) == kind)
-                    {
-                        exact = false;
-                    } else {
-                        fits = false;
-                    }
                 }
+                let Some(exact) = self.fits(read, &variable.bindings) else {
+                    self.reject_shared(read);
+                    break;
+                };
                 let indexed = indices
                     .0
                     .iter()
                     .any(|index| index.contains_range(read.range()));
-                if !fits || (!exact && (pruned || indexed)) {
-                    let construct = format!(
-                        "generator expression that reads `{}`, which may hold another type when the generator runs",
-                        read.id
-                    );
-                    self.unsupported(read.range(), &Unsupported::new(construct, true));
+                if !exact && (pruned || indexed) {
+                    self.reject_shared(read);
                     break;
                 }
             }
         }
+    }
+
+    fn reject_shared(&mut self, read: &ExprName) {
+        let construct = format!(
+            "generator expression that reads `{}`, which may hold another type when the generator runs",
+            read.id
+        );
+        self.unsupported(read.range(), &Unsupported::new(construct, true));
+    }
+
+    // Report whether a variable that `read` reads through a shared cell can
+    // hold the value of each of `bindings` at the type ty gives the read:
+    // `Some(true)` when ty's type accepts every binding, `Some(false)` when
+    // each other binding only has the same scalar Rust type, so code that ty
+    // decides from a literal value may be wrong, and `None` otherwise.
+    fn fits(&self, read: &ExprName, bindings: &[Binding]) -> Option<bool> {
+        let db = self.model.db();
+        let ty = read.inferred_type(self.model)?;
+        let kind = rust_type::to_rust_type(db, &self.environment, ty)
+            .ok()
+            .filter(|&kind| scalar(kind));
+        let mut exact = true;
+        for binding in bindings {
+            let bound = match binding {
+                Binding::Name(target) => target.inferred_type(self.model),
+                Binding::Parameter(parameter) => parameter.inferred_type(self.model),
+                Binding::Other => None,
+            }?;
+            if bound.is_assignable_to(db, &self.environment, ty) {
+                continue;
+            }
+            let other = rust_type::to_rust_type(db, &self.environment, bound).ok()?;
+            if !kind.is_some_and(|kind| kind.join(other) == kind) {
+                return None;
+            }
+            exact = false;
+        }
+        Some(exact)
     }
 
     // A `Callable` parameter borrows the function it receives, which a

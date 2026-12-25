@@ -158,33 +158,42 @@ pub(crate) fn shared<'a, 'ast>(
                 .filter(|load| load.id == free.name.id)
                 .collect();
             reads.sort_by_key(Ranged::start);
-            let bindings = free
-                .bindings
-                .iter()
-                .map(|&range| {
-                    let parameter = parameters.and_then(|parameters| {
-                        parameters
-                            .iter_non_variadic_params()
-                            .find(|parameter| parameter.name().range() == range)
-                    });
-                    if let Some(parameter) = parameter {
-                        return Binding::Parameter(parameter);
-                    }
-                    targets
-                        .0
-                        .iter()
-                        .find(|target| target.range() == range)
-                        .map_or(Binding::Other, |target| Binding::Name(target))
-                })
-                .collect();
+            let bindings = bindings(parameters, &targets, &free.bindings);
             Shared { reads, bindings }
         })
         .collect()
 }
 
-/// Report whether `binding`, the only binding of a name, binds it on every
-/// path before `start`: as a parameter, or in a statement directly in
-/// `body` that ends before `start`.
+// The binding at each of `ranges`: a parameter in `parameters`, or a name
+// among `targets`.
+fn bindings<'ast>(
+    parameters: Option<&'ast Parameters>,
+    targets: &Targets<'ast>,
+    ranges: &[TextRange],
+) -> Vec<Binding<'ast>> {
+    ranges
+        .iter()
+        .map(|&range| {
+            let parameter = parameters.and_then(|parameters| {
+                parameters
+                    .iter_non_variadic_params()
+                    .find(|parameter| parameter.name().range() == range)
+            });
+            if let Some(parameter) = parameter {
+                return Binding::Parameter(parameter);
+            }
+            targets
+                .0
+                .iter()
+                .find(|target| target.range() == range)
+                .map_or(Binding::Other, |target| Binding::Name(target))
+        })
+        .collect()
+}
+
+// Report whether `binding`, the only binding of a name, binds it on every
+// path before `start`: as a parameter, or in a statement directly in
+// `body` that ends before `start`.
 fn runs_before(
     parameters: Option<&Parameters>,
     body: &[Stmt],
