@@ -1,8 +1,12 @@
 import importlib.resources
+import abc
+import codecs
+import io
 import multiprocessing
 import os
 import sqlite3
 import sys
+import sysconfig
 from concurrent.futures import ProcessPoolExecutor
 
 
@@ -20,12 +24,20 @@ def probe(prefix, executable):
         os.path.isfile(sys.argv[0]),
         resource.is_file(),
         sys.platform == 'win32' or os.path.isfile(os.__file__),
+        all(os.path.isfile(module.__file__) for module in (abc, io, codecs)),
+        sysconfig.get_path('purelib').startswith(sys.prefix),
         os.environ.get('PYTHONHOME') == (sys.argv[2] if sys.argv[2] != 'unset' else None),
         result,
         helper.VALUE,
         sys.flags.optimize,
         sys.flags.safe_path,
         sys.flags.dev_mode,
+        sys.flags.no_site,
+        sys.flags.ignore_environment,
+        sys.flags.isolated,
+        'site' in sys.modules,
+        sys.warnoptions,
+        sorted(sys._xoptions.items()),
     )
 
 

@@ -12,7 +12,7 @@ use std::{
 use etcetera::BaseStrategy as _;
 use indoc::{formatdoc, indoc};
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 use crate::support::Program;
 use crate::support::{self, per_release};
 
@@ -34,12 +34,12 @@ per_release!(default:
     reports_a_cache_it_cannot_write,
 );
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 per_release!(free_threaded:
     runs_from_a_cache_with_a_path_delimiter,
 );
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 per_release!(default:
     rejects_a_cache_that_splits_its_home,
 );
@@ -442,55 +442,72 @@ fn reports_a_cache_it_cannot_write(python: &str) {
 
 // Explicit path configuration must survive delimiters in both the interpreter
 // and program directories, including fresh worker initialization.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn runs_from_a_cache_with_a_path_delimiter(python: &str) {
     let dir = support::test_dir();
     let program = Program::fixture("fallback/cache_delimiter", "probe.py");
     let binary = build(&dir, &program, python);
     let cache = dir.join("cache:one");
+    // A split home must not let site process a different installation.
+    let shadow = dir.join("cache");
+    for site in [
+        "Lib/site-packages".to_owned(),
+        format!("lib/python{python}/site-packages"),
+    ] {
+        let site = shadow.join(site);
+        fs::create_dir_all(&site).unwrap();
+        fs::write(site.join("planted.pth"), "import sys; print('planted')\n").unwrap();
+    }
     for method in super::common::START_METHODS {
-        let expected = run(support::cpython(python)
-            .current_dir(&dir)
-            // Safe-path mode otherwise omits the fixture's bundled helper.
-            .env("PYTHONPATH", &*dir)
-            .env_remove("PYTHONHOME")
-            .envs(super::common::FLAGS.iter().copied())
-            .arg(program.entry())
-            .args([method, "unset"]));
-        let absent = dir.join("absent");
-        for home in [None, Some(Path::new("")), Some(absent.as_path())] {
-            let mut command = native(&binary);
-            command
-                .env("FERROPY_CACHE_DIR", &cache)
+        for warning in [
+            "ignore::DeprecationWarning",
+            "ignore::getpass.GetPassWarning",
+            "ignore::sysconfig.SomeWarning",
+        ] {
+            let expected = run(support::cpython(python)
+                .current_dir(&dir)
+                // Safe-path mode otherwise omits the fixture's bundled helper.
+                .env("PYTHONPATH", &*dir)
                 .env_remove("PYTHONHOME")
-                .env("PYTHONPATH", &absent)
-                .env("PYTHONPLATLIBDIR", "absent")
                 .envs(super::common::FLAGS.iter().copied())
-                .arg(method);
-            if let Some(home) = home {
-                command.env("PYTHONHOME", home).arg(home);
-            } else {
-                command.arg("unset");
+                .env("PYTHONWARNINGS", warning)
+                .arg(program.entry())
+                .args([method, "unset"]));
+            let absent = dir.join("absent");
+            for home in [None, Some(Path::new("")), Some(absent.as_path())] {
+                let mut command = native(&binary);
+                command
+                    .env("FERROPY_CACHE_DIR", &cache)
+                    .env_remove("PYTHONHOME")
+                    .env("PYTHONPATH", &absent)
+                    .env("PYTHONPLATLIBDIR", "absent")
+                    .envs(super::common::FLAGS.iter().copied())
+                    .env("PYTHONWARNINGS", warning)
+                    .arg(method);
+                if let Some(home) = home {
+                    command.env("PYTHONHOME", home).arg(home);
+                } else {
+                    command.arg("unset");
+                }
+                let actual = run(&mut command);
+                assert_same(python, &actual, &expected);
+                assert!(actual.status.success());
             }
-            let actual = run(&mut command);
-            assert_same(python, &actual, &expected);
-            assert!(actual.status.success());
         }
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 fn rejects_a_cache_that_splits_its_home(python: &str) {
     let dir = support::test_dir();
     let binary = build(&dir, [("hello.py", HELLO)], python);
-    let separator = if cfg!(windows) { ";" } else { ":" };
-    let cache = dir.join(format!("cache{separator}one"));
+    let cache = dir.join("cache;one");
     let output = run(native(&binary).env("FERROPY_CACHE_DIR", &cache));
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success());
     assert!(
         error.starts_with(&format!(
-            "Fatal Python error: the cache directory {} holds `{separator}`",
+            "Fatal Python error: the cache directory {} holds `;`",
             cache.display()
         )),
         "{error}"
