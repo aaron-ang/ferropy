@@ -41,8 +41,10 @@ pub(super) fn boxed((code, ty): Typed) -> TokenStream {
 
 // Borrow strings; render or copy other values now so later effects cannot
 // change their text. Container rendering also enforces the integer digit limit.
-pub(super) fn displayed((value, ty): Typed) -> TokenStream {
-    match ty {
+// The gate rejects displaying a generator, but the emitter still visits the
+// statements it rejects.
+pub(super) fn displayed((value, ty): Typed) -> Result<TokenStream> {
+    Ok(match ty {
         Bool | F64 | Complex => {
             let value = stmt::ungroup(value);
             quote!(PyNumber::from(#value))
@@ -57,7 +59,8 @@ pub(super) fn displayed((value, ty): Typed) -> TokenStream {
         }
         RustType::String => value,
         RustType::Callable(_) => unreachable!("the gate rejects displaying a function"),
-    }
+        RustType::Generator => bail!("a generator has no text"),
+    })
 }
 
 // Report whether `code` is the unit value `()`, which has no effects.
@@ -71,33 +74,37 @@ fn is_unit(code: &TokenStream) -> bool {
 }
 
 // Aliases can invalidate ty's narrowed container item types. Check them
-// when unboxing, and retain numeric tags, including bool.
-pub(super) fn unbox(code: TokenStream, ty: RustType) -> Typed {
-    let accessor = |ty: RustType| match ty {
-        Bool | RustType::Int | F64 | Complex | RustType::Number => ("number", RustType::Number),
-        RustType::String => ("string", ty),
-        List => ("list", ty),
-        Dict => ("dict", ty),
-        Tuple => ("tuple", ty),
-        RustType::Set => ("set", ty),
-        RustType::FrozenSet => ("frozenset", ty),
-        RustType::None => ("unit", ty),
-        RustType::Optional(_) | RustType::Value => unreachable!("unions have no accessor"),
-        RustType::Callable(_) => unreachable!("no value holds a function"),
+// when unboxing, and retain numeric tags, including bool. No value holds a
+// generator, but the emitter still visits the statements the gate rejects.
+pub(super) fn unbox(code: TokenStream, ty: RustType) -> Result<Typed> {
+    let accessor = |ty: RustType| {
+        Ok(match ty {
+            Bool | RustType::Int | F64 | Complex | RustType::Number => ("number", RustType::Number),
+            RustType::String => ("string", ty),
+            List => ("list", ty),
+            Dict => ("dict", ty),
+            Tuple => ("tuple", ty),
+            RustType::Set => ("set", ty),
+            RustType::FrozenSet => ("frozenset", ty),
+            RustType::None => ("unit", ty),
+            RustType::Optional(_) | RustType::Value => unreachable!("unions have no accessor"),
+            RustType::Callable(_) => unreachable!("no value holds a function"),
+            RustType::Generator => bail!("no value holds a generator"),
+        })
     };
-    match ty {
+    Ok(match ty {
         RustType::Value => (code, ty),
         RustType::Optional(inner) => {
-            let (method, inner) = accessor(*inner);
+            let (method, inner) = accessor(*inner)?;
             let method = format_ident!("{method}");
             (quote!(#code.optional(Value::#method)?), inner.optional())
         }
         _ => {
-            let (method, ty) = accessor(ty);
+            let (method, ty) = accessor(ty)?;
             let method = format_ident!("{method}");
             (quote!(#code.#method()?), ty)
         }
-    }
+    })
 }
 
 // Convert a value to a representation that holds it, or return `None` when
@@ -112,7 +119,7 @@ pub(super) fn convert((code, ty): Typed, target: RustType) -> Option<TokenStream
         }
         (_, RustType::Value) => boxed((code, ty)),
         (RustType::Value, _) => {
-            let unboxed = unbox(code, target);
+            let unboxed = unbox(code, target).ok()?;
             convert(unboxed, target)?
         }
         (RustType::None, RustType::Optional(_)) => discard(&code, quote!(None)),
@@ -432,6 +439,10 @@ impl Emitter<'_, '_> {
             Expr::ListComp(comprehension) => self.list_comprehension(comprehension)?,
             Expr::DictComp(comprehension) => self.dict_comprehension(comprehension)?,
             Expr::SetComp(comprehension) => self.set_comprehension(comprehension)?,
+            Expr::Generator(generator) => {
+                let items = self.generator_items(generator)?;
+                quote!(rt::Generator::new(#items))
+            }
             Expr::Set(set) => self.set_display(set)?,
             // Cloning a list or dict handle aliases it, as Python binding does.
             Expr::Name(name) => return self.read(name, true),
@@ -453,7 +464,7 @@ impl Emitter<'_, '_> {
                         let available = self.mutable_item_type(&sub.value, ty)?;
                         consumption.project(sub, code, inferred, available)?
                     } else {
-                        unbox(code, inferred)
+                        unbox(code, inferred)?
                     }
                 });
             }
@@ -549,7 +560,7 @@ impl Emitter<'_, '_> {
         if let Some(module) = self.program.module_of(self.module, &attr.value) {
             let guard = self.guard_module(&attr.value)?;
             let name = attr.attr.as_str();
-            let read = self.read_global(module, name, inferred, Access::Attribute);
+            let read = self.read_global(module, name, inferred, Access::Attribute)?;
             return Ok(imports::guarded(guard, read));
         }
         if !matches!(attr.attr.as_str(), "real" | "imag") {

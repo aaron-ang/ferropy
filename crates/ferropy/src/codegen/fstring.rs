@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Result, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::quote;
 use ruff_python_ast::{
@@ -86,7 +86,7 @@ impl Emitter<'_, '_> {
             Some(spec) if !spec.elements.is_empty() => self.formatted(value, conversion, spec)?,
             _ => {
                 let typed = self.value(value, false)?;
-                converted(typed, conversion, false)
+                converted(typed, conversion, false)?
             }
         };
         template.field(text);
@@ -143,7 +143,7 @@ impl Emitter<'_, '_> {
             if dynamic && self.python() < PythonVersion::PY313 {
                 let (owned, ty) = self.expr(value)?;
                 let spec = self.spec_template(spec)?.format();
-                let text = converted((quote!(value), ty), conversion, true);
+                let text = converted((quote!(value), ty), conversion, true)?;
                 return Ok(quote!({
                     let value = #owned;
                     let spec = #spec;
@@ -151,7 +151,7 @@ impl Emitter<'_, '_> {
                 }));
             }
             let typed = self.value(value, false)?;
-            let text = converted(typed, conversion, true);
+            let text = converted(typed, conversion, true)?;
             let spec = self.spec(spec)?;
             return Ok(quote!(rt::format::string(&#text, #spec, PYTHON)?));
         }
@@ -165,6 +165,7 @@ impl Emitter<'_, '_> {
             RustType::Number | RustType::Value => quote!(#value.format(#spec, PYTHON)?),
             RustType::Complex => quote!(rt::format::complex(#value, #spec, PYTHON)?),
             RustType::Callable(_) => unreachable!("the gate rejects formatting a function"),
+            RustType::Generator => bail!("a generator has no text"),
             RustType::List
             | RustType::Dict
             | RustType::Tuple
@@ -181,7 +182,7 @@ impl Emitter<'_, '_> {
 
 // Convert a value to text as `str`, `repr` or `ascii` does. With `owned`,
 // the text is a `String` rather than any value that displays as one.
-fn converted((value, ty): Typed, conversion: ConversionFlag, owned: bool) -> TokenStream {
+fn converted((value, ty): Typed, conversion: ConversionFlag, owned: bool) -> Result<TokenStream> {
     let quoted = matches!(conversion, ConversionFlag::Repr | ConversionFlag::Ascii);
     // Only text differs between `str` and `repr`, and only text and
     // containers can hold code points outside ASCII.
@@ -192,15 +193,15 @@ fn converted((value, ty): Typed, conversion: ConversionFlag, owned: bool) -> Tok
             quote!(#value.repr(PYTHON)?)
         }
         RustType::Bool | RustType::F64 | RustType::Complex if owned => {
-            let value = expr::displayed((value, ty));
-            return quote!(#value.to_str()?);
+            let value = expr::displayed((value, ty))?;
+            return Ok(quote!(#value.to_str()?));
         }
         _ if ty.is_numeric() => return expr::displayed((value, ty)),
-        _ => expr::displayed((value, ty)),
+        _ => expr::displayed((value, ty))?,
     };
-    if conversion == ConversionFlag::Ascii {
+    Ok(if conversion == ConversionFlag::Ascii {
         quote!(rt::strings::ascii(&#repr))
     } else {
         repr
-    }
+    })
 }

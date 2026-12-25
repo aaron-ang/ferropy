@@ -125,7 +125,7 @@ impl Emitter<'_, '_> {
         let (iterable, ty) = self.expr(iter)?;
         match ty {
             List | Tuple => {}
-            RustType::Set | RustType::FrozenSet => {
+            RustType::Set | RustType::FrozenSet | RustType::Generator => {
                 return Ok(Head {
                     iterable,
                     binding: Binding::Fallible,

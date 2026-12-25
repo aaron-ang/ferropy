@@ -34,7 +34,7 @@ impl Consumption {
     ) -> Result<Typed> {
         let inferred_storage = storage(inferred);
         if inferred_storage.join(storage(available)) == inferred_storage {
-            return Ok(expr::unbox(code, inferred));
+            return expr::unbox(code, inferred);
         }
         match self {
             Self::Tagged => Ok((code, RustType::Value)),

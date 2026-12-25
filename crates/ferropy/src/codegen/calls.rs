@@ -101,7 +101,7 @@ impl Emitter<'_, '_> {
                 attr.attr.as_str(),
                 RustType::None,
                 Access::Attribute,
-            );
+            )?;
             guard = Some(quote! { #guard #check; });
         }
         Ok(Some((sig, guard)))

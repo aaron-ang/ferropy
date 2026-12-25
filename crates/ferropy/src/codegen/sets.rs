@@ -145,7 +145,7 @@ impl Emitter<'_, '_> {
                 let item = self.boxed(item)?;
                 (quote!(#value.#method(&#item, PYTHON)?), RustType::None)
             }
-            ("pop", []) if !frozen => unbox(quote!(#value.pop()?), inferred),
+            ("pop", []) if !frozen => unbox(quote!(#value.pop()?), inferred)?,
             ("clear", []) if !frozen => (quote!(#value.clear()), RustType::None),
             _ => {
                 return Err(Unsupported::error(
@@ -191,6 +191,7 @@ pub(super) fn typed_source(
     match ty {
         RustType::Set | RustType::FrozenSet | RustType::Dict => Ok(quote!(Source::from(#code))),
         RustType::List | RustType::Tuple => Ok(quote!(Source::values(#code))),
+        RustType::Generator => Ok(quote!(Source::fallible(#code))),
         RustType::String => Ok(quote!(Source::values(
             rt::strings::characters(#code).map(Value::from)
         ))),
