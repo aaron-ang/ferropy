@@ -28,3 +28,25 @@ fn text_mode_ends_every_line_with_crlf() {
     assert_eq!(text_mode("\n\n"), "\r\n\r\n");
     assert_eq!(text_mode("a\r\n"), "a\r\r\n");
 }
+
+#[test]
+fn unbuffered_environment_parses_cpython_flags() {
+    use std::ffi::OsStr;
+
+    for (value, expected) in [
+        ("", false),
+        ("0", false),
+        ("1", true),
+        ("00", false),
+        ("+0", false),
+        ("-0", false),
+        (" \t0", false),
+        ("0 ", true),
+        ("-1", true),
+        ("foo", true),
+        ("0x0", true),
+        ("2147483648", true),
+    ] {
+        assert_eq!(super::unbuffered(OsStr::new(value)), expected, "{value:?}");
+    }
+}

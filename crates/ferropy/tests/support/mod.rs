@@ -20,7 +20,10 @@ pub use self::{
     cli::{errors, ferropy, generated_rust, lock, rejection},
     cpython::cpython,
     dirs::{cache, target, tempdir, test_dir},
-    process::{Outcome, exe, run_within, stdout, text_mode},
+    process::{
+        Outcome, close_stdout_after_line, closed_stdout, combined_output, exe, run_within, stdout,
+        text_mode,
+    },
     program::{Program, fixture},
     release::{RELEASES, SNAPSHOT_RELEASE},
     unordered::{has_set, unordered},
