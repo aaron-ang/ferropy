@@ -280,6 +280,36 @@ fn starred_print_separator_and_end() {
 }
 
 #[test]
+fn print_values() {
+    assert_translation!(indoc! {"
+        def show(value: None) -> str:
+            return 'got ' + str(value)
+
+
+        def mark(tag: str) -> str:
+            print('mark', tag)
+            return tag
+
+
+        def run(sep: str) -> None:
+            result = print('a', 'b', sep=sep)
+            print(result, show(print('c', end=sep)))
+
+
+        x = print('a', 'b', sep='-')
+        print(x)
+        print(print('inner', end='!'))
+        print(show(print(1, 2, end=' ')), print(sep=mark('sep')), mark('after'))
+        xs = [print('in list')]
+        print(xs)
+        run(', ')
+        ys = [1, 2]
+        z = print(*ys, sep=mark('sep'), end='.\\n')
+        print(z, print(*ys, 0, sep='+'))
+    "});
+}
+
+#[test]
 fn print_keywords_in_a_function() {
     assert_translation!(indoc! {"
         def trace(tag: str, text: str) -> str:
@@ -474,8 +504,7 @@ fn rejects_keyword_arguments_to_other_callables() {
         print(1, flush=True)
         print('a b'.split(sep=' '))
         print('a', **{'sep': '-'})
-        x = print(1, sep='-')
-        print(print('a', end=''))
+        x = print(1, flush=True)
     "}), @"
     input.py:5:18: error[unsupported-syntax] keyword argument is not supported yet
     input.py:6:10: error[unsupported-syntax] keyword argument is not supported yet
@@ -483,7 +512,6 @@ fn rejects_keyword_arguments_to_other_callables() {
     input.py:8:19: error[unsupported-syntax] keyword argument is not supported yet
     input.py:9:12: error[unsupported-syntax] `**` unpacking in a call is not supported
     input.py:10:14: error[unsupported-syntax] keyword argument is not supported yet
-    input.py:11:18: error[unsupported-syntax] keyword argument is not supported yet
     ");
 }
 

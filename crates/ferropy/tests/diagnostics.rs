@@ -110,14 +110,12 @@ fn starred_arguments_are_rejected() {
         print(f(*xs), isinstance(*t, int), isinstance(1, *(int,)))
         for i in range(*t):
             print(i)
-        y = print(*xs)
     "});
     insta::assert_snapshot!(errors, @"
     input.py:6:9: error[unsupported-syntax] starred argument is not supported yet
     input.py:6:26: error[unsupported-syntax] starred argument is not supported yet
     input.py:6:50: error[unsupported-syntax] starred argument is not supported yet
     input.py:7:16: error[unsupported-syntax] starred argument is not supported yet
-    input.py:9:5: error[unsupported-operation] `print` as a value is not supported
     ");
 }
 
@@ -151,7 +149,7 @@ fn emitter_rejections_report_in_one_run() {
         xs = [1, 2]
         print('1'.isdigit())
         xs.reverse()
-        y = print(1)
+        y = divmod(7, 2)
         while True:
             m = 1
             break
@@ -160,7 +158,7 @@ fn emitter_rejections_report_in_one_run() {
     insta::assert_snapshot!(errors, @r#"
     input.py:6:7: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
     input.py:7:1: error[unsupported-operation] method `reverse` of `list[int]` is not supported
-    input.py:8:5: error[unsupported-operation] `print` as a value is not supported
+    input.py:8:5: error[unsupported-operation] builtin `divmod` is not supported yet
     input.py:12:7: error[possibly-unbound] reading `m` before every path assigns it is not supported
     "#);
 }
