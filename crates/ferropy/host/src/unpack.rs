@@ -8,7 +8,7 @@
 use std::{
     error::Error,
     fs::{self, File},
-    io::Cursor,
+    io::{Cursor, Write as _},
     path::{Path, PathBuf},
     str,
 };
@@ -142,7 +142,8 @@ fn extract(
     policy
         .verifier()
         .secure_dir(&contents)?
-        .write_and_replace(COMPLETE, MARKER)?;
+        .open(COMPLETE, File::options().write(true).create_new(true))?
+        .write_all(MARKER)?;
     if dir.exists() {
         fs::remove_dir_all(dir)?;
     }

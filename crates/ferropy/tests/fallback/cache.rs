@@ -20,6 +20,7 @@ use super::common::{HELLO, assert_same, build, cpython, native, run, unpacked};
 
 per_release!(free_threaded:
     unpacks_once,
+    preserves_working_directory_files,
     shares_the_standard_library,
     cleans_only_inactive_entries,
     archives_the_standard_library_reproducibly,
@@ -136,6 +137,29 @@ fn archives_the_standard_library_reproducibly(python: &str) {
         second == first,
         "{python}: the standard library archives differ"
     );
+}
+
+fn preserves_working_directory_files(python: &str) {
+    let dir = support::test_dir();
+    let binary = build(&dir, [("hello.py", HELLO)], python);
+    let cache = dir.join("cache");
+    let names = [".complete", ".complete.tmp"];
+    for name in names {
+        fs::write(dir.join(name), name).unwrap();
+    }
+    for _ in 0..2 {
+        let output = run(native(&binary)
+            .current_dir(&dir)
+            .env("FERROPY_CACHE_DIR", &cache));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        for name in names {
+            assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), name);
+        }
+    }
 }
 
 fn unpacks_once(python: &str) {
