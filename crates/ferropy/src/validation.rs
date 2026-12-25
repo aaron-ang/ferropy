@@ -288,13 +288,16 @@ impl<'a> Validator<'a, '_> {
     }
 
     // Visit the iterable that `min`, `max` or `sorted` orders. The emitter
-    // runs a `range` or a dict view there without a value of its type.
+    // runs a `range`, a dict view or a generator expression there without a
+    // value of its type.
     fn visit_ordered_iterable(&mut self, iterable: &'a Expr) {
         if let Expr::Call(call) = iterable
             && analysis::builtin(self.model, &call.func, "range")
         {
             self.check_syntax(iterable);
             self.visit_arguments(&call.arguments);
+        } else if let Expr::Generator(generator) = iterable {
+            self.visit_consumed(iterable, generator);
         } else if let Some(dict) = self.dict_view(iterable) {
             self.visit_expr(dict);
         } else {
@@ -573,7 +576,7 @@ impl<'a> Validator<'a, '_> {
         }
         if !self.check_syntax(expr) {
             let unsupported = Unsupported::new(
-                "generator expression outside a `for` statement, a comprehension, `set()`, `frozenset()` or a set method",
+                "generator expression outside a `for` statement, a comprehension, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()`",
                 true,
             );
             self.unsupported(expr.range(), &unsupported);

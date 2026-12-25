@@ -605,3 +605,80 @@ fn rejects_tuples_holding_values_the_runtime_does_not_order() {
     input.py:12:11: error[unsupported-operation] ordering by `None` keys with `sorted` is not supported
     ");
 }
+
+#[test]
+fn ordering_generators() {
+    differential::compare_messages(indoc! {"
+        def show(label: str, value: int) -> int:
+            print(label, value)
+            return value
+
+
+        def items(label: str) -> list[int]:
+            print(label)
+            return [3, 1, 2]
+
+
+        words = ['pear', 'fig', 'apple']
+        empty: list[int] = []
+        print(min(len(w) for w in words), max(w for w in words if 'p' in w))
+        print(sorted(x * y for x in range(3) for y in items('inner')))
+        print(sorted((w for w in words), reverse=True), max((x for x in empty), default=-1))
+        print(min((show('item', x) for x in items('outer')), key=lambda v: show('key', -v)))
+        print(max((show('item', x) for x in items('outer')), default=show('default', 0)))
+        print(sorted((show('item', x) for x in items('outer')), key=lambda v: show('key', v)))
+        print(min((w for w in words), key=len, default=''), sorted(c for c in 'bca'))
+
+
+        def flag(label: str) -> bool:
+            print(label)
+            return True
+
+
+        def shifted(xs: list[int], n: int) -> int:
+            return max((x + n for x in xs), key=lambda v: v - n, default=n)
+
+
+        print(max((show('item', x) for x in items('outer')), key=lambda v: show('key', -v), default=show('default', 0)))
+        print(sorted((show('item', x) for x in items('outer')), reverse=flag('reverse')))
+        print(shifted([1, 5, 2], 10), shifted([], 3))
+    "});
+}
+
+#[test]
+fn ordering_failing_generators() {
+    differential::compare_messages("print(min(x for x in range(0)))\n");
+    differential::compare_messages(
+        "print(max((x for x in [1, 2]), default=9, key=lambda v: 1 // (v - 2)))\n",
+    );
+    differential::compare_messages("print(sorted(10 // x for x in [5, 0]))\n");
+}
+
+#[test]
+fn ordering_generators_of_other_kinds() {
+    differential::compare(indoc! {"
+        floats = [1.5, 2.0, -0.5]
+        words = ['pear', 'fig']
+        pairs = [(2, 'b'), (1, 'z'), (2, 'a')]
+        print(min(f for f in floats), sorted((f for f in floats), key=lambda f: -f))
+        print(max(w + '!' for w in words), sorted(p for p in pairs))
+        print(sorted(x / 2 for x in range(3)), max([x] for x in range(3)))
+    "});
+    differential::compare_messages(indoc! {"
+        mixed: list[int | str] = [1, 'a']
+        print(max(m for m in mixed))
+    "});
+}
+
+#[test]
+fn rejects_unordered_generators() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        sets = [{1}, {2}]
+        print(min(s for s in sets))
+        keys: list[int | None] = [1, None]
+        print(sorted((k for k in keys), key=lambda k: [k]))
+    "}), @"
+    input.py:2:7: error[unsupported-operation] ordering `set[int]` values with `min` is not supported
+    input.py:4:7: error[unsupported-operation] ordering by `list[int | None]` keys with `sorted` is not supported
+    ");
+}

@@ -130,6 +130,7 @@ enum Source {
     Characters,
     Set,
     View(&'static str),
+    Generator,
 }
 
 impl Source {
@@ -145,6 +146,7 @@ impl Source {
                 let view = format_ident!("{view}");
                 quote!(#iterable.view(rt::View::#view).collect::<rt::Result<Vec<Value>>>()?)
             }
+            Self::Generator => quote!(#iterable.collect::<rt::Result<Vec<Value>>>()?),
         }
     }
 
@@ -163,6 +165,7 @@ impl Source {
                 let view = format_ident!("{view}");
                 quote!(#iterable.view(rt::View::#view))
             }
+            Self::Generator => iterable.clone(),
         }
     }
 }
@@ -307,8 +310,8 @@ impl<'db> Emitter<'_, 'db> {
     }
 
     // Emit an iterable of orderable values: a list, a tuple, a string, a
-    // set, a `range`, or a dict or one of its views. Return the types of its values
-    // too, where ty exposes them.
+    // set, a `range`, a dict or one of its views, or a generator expression.
+    // Return the types of its values too, where ty exposes them.
     fn ordered_iterable(
         &mut self,
         call: &ExprCall,
@@ -323,6 +326,14 @@ impl<'db> Emitter<'_, 'db> {
         {
             let int = KnownClass::Int.to_instance(db, &environment);
             return Ok((self.range(range)?, Source::Range, Some(vec![int])));
+        }
+        if let Expr::Generator(generator) = iterable {
+            let types = generator.elt.inferred_type(&self.model).map(|ty| vec![ty]);
+            if !keyed {
+                self.check_ordered(call, types.clone(), name, iterable)?;
+            }
+            let items = self.generator_items(generator)?;
+            return Ok((items, Source::Generator, types));
         }
         if let Some((dict, code, view)) = self.dict_view(iterable)? {
             // Dict keys are distinct, so ordering items never compares their

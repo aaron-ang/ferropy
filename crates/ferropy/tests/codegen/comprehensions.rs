@@ -276,8 +276,8 @@ fn rejects_unsupported_comprehensions() {
         for n in (v for u in range(2) for v in (u + n for _ in range(1))):
             pass
     "}), @"
-    input.py:1:5: error[unsupported-syntax] generator expression outside a `for` statement, a comprehension, `set()`, `frozenset()` or a set method is not supported yet
-    input.py:2:11: error[unsupported-syntax] generator expression outside a `for` statement, a comprehension, `set()`, `frozenset()` or a set method is not supported yet
+    input.py:1:5: error[unsupported-syntax] generator expression outside a `for` statement, a comprehension, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
+    input.py:2:11: error[unsupported-syntax] generator expression outside a `for` statement, a comprehension, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
     input.py:5:22: error[unsupported-syntax] generator expression in a `for` statement's generator that reads a variable the loop assigns is not supported yet
     input.py:8:40: error[unsupported-syntax] generator expression in a `for` statement's generator that reads a variable the loop assigns is not supported yet
     ");
