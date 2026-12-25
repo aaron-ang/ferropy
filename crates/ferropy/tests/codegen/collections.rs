@@ -333,7 +333,7 @@ fn nested_targets() {
 
 #[test]
 fn subscript_unpacking_targets_with_inferred_types() {
-    assert_translation!(indoc! {r#"
+    differential::compare(indoc! {r#"
         ys = [0, 0]
         for ys[0], b in [(1, 2)]:
             print(ys, b)
