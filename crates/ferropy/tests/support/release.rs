@@ -3,8 +3,7 @@
 // check at once.
 //
 // Differential codegen tests loop over `RELEASES` inside one test instead,
-// so that the programs of every release share one compiled binary and one
-// snapshot.
+// so that the programs of every release share one compiled binary.
 
 // One test of each check per release, `<check>::python_3_XX`, which runs
 // only where `FERROPY_TEST_PYTHON` names that release or nothing. Each

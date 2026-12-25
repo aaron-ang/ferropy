@@ -1,6 +1,6 @@
 use indoc::indoc;
 
-use crate::differential::{self, assert_translation};
+use crate::differential;
 
 #[test]
 fn rejects_implicit_boolean_coercion() {
@@ -56,7 +56,7 @@ fn rejects_boolean_container_boundaries_without_kind_proof() {
 
 #[test]
 fn annotated_bindings_preserve_runtime_kinds() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def run(items: list[int]) -> None:
             alias = items
             if isinstance(items[0], bool):
@@ -87,5 +87,5 @@ fn rejects_boolean_values_without_operand_kind_proof() {
 
 #[test]
 fn truth_contexts_preserve_short_circuit_order() {
-    assert_translation!(include_str!("../fixtures/boolean_conditions.py"));
+    differential::compare(include_str!("../fixtures/boolean_conditions.py"));
 }

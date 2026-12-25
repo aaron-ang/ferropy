@@ -5,7 +5,7 @@ use crate::support;
 
 #[test]
 fn assignment() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         n = 7
         print(n)
     "});
@@ -37,7 +37,7 @@ fn fibonacci() {
 
 #[test]
 fn short_circuit_and() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def noisy() -> bool:
             print(1)
             return True
@@ -47,7 +47,7 @@ fn short_circuit_and() {
 
 #[test]
 fn elif() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         if False:
             print(1)
         elif True:
@@ -59,7 +59,7 @@ fn elif() {
 
 #[test]
 fn conditional_expressions() {
-    assert_translation!(indoc! {r#"
+    differential::compare(indoc! {r#"
         def noisy(n: int) -> int:
             print("noisy", n)
             return n
@@ -92,7 +92,7 @@ fn conditional_expressions() {
 
 #[test]
 fn while_countdown() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         n = 3
         while n > 0:
             n = n - 1
@@ -102,7 +102,7 @@ fn while_countdown() {
 
 #[test]
 fn range_bound_once() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def end() -> int:
             print(9)
             return 3
@@ -154,7 +154,7 @@ fn constant_returns() {
 
 #[test]
 fn loop_accumulator() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def total(n: int) -> int:
             s = 0
             for i in range(n):
@@ -166,7 +166,7 @@ fn loop_accumulator() {
 
 #[test]
 fn rust_keyword() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         if True:
             match = 1
         print(match)
@@ -175,7 +175,7 @@ fn rust_keyword() {
 
 #[test]
 fn branch_local() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def pick(b: bool) -> str:
             if b:
                 return 'a'
@@ -188,7 +188,7 @@ fn branch_local() {
 
 #[test]
 fn annotated_initializer() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         x: float = 3
         print(x)
         print(-x + 1)
@@ -218,7 +218,7 @@ fn rejects_unsupported_code_before_writing_output() {
 
 #[test]
 fn partial_branch_assignment() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def f(b: bool) -> int:
             if b:
                 n = 1
@@ -230,7 +230,7 @@ fn partial_branch_assignment() {
 
 #[test]
 fn shadowed_print() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def print(x: int) -> int:
             return x
         print(1)
@@ -239,7 +239,7 @@ fn shadowed_print() {
 
 #[test]
 fn shadowed_range() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def range(n: int) -> str:
             return 'ab'
         for i in range(2):
@@ -258,7 +258,7 @@ fn rejects_reading_a_loop_variable_after_the_loop() {
 
 #[test]
 fn minimum_range_step() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         for i in range(2, -2, -9223372036854775808):
             print(i)
     "});
@@ -266,7 +266,7 @@ fn minimum_range_step() {
 
 #[test]
 fn nested_loops() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def noisy() -> bool:
             print(42)
             return True
@@ -308,7 +308,7 @@ fn runtime_errors() {
 
 #[test]
 fn scalar_shadowing() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def len(x: str) -> int:
             return 7
         def complex(x: int) -> int:
@@ -333,7 +333,7 @@ fn rejects_unsupported_python_versions() {
 
 #[test]
 fn control_flow() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def first_even() -> int:
             n = 0
             while True:
@@ -446,7 +446,7 @@ fn rejects_reading_docstrings() {
 
 #[test]
 fn optional_narrowing() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         from typing import Optional
 
 
@@ -495,7 +495,7 @@ fn optional_narrowing() {
 
 #[test]
 fn union_values() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         from typing import Union
 
 
@@ -527,7 +527,7 @@ fn union_values() {
 
 #[test]
 fn literal_defaults() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def greet(name: str | None = None, times: int = 2, loud: bool = False) -> str:
             if name is None:
                 name = 'world'
@@ -547,7 +547,7 @@ fn literal_defaults() {
 
 #[test]
 fn union_boundaries() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def f(x: bool | None) -> bool | None:
             return x
 

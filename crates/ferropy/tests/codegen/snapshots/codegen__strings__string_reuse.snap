@@ -2,19 +2,6 @@
 source: crates/ferropy/tests/codegen/strings.rs
 expression: translation
 ---
-```python
-def echo(s: str) -> str:
-    return s
-s = 'café'
-print(echo(s) + s)
-```
-
-```output
-cafécafé
-```
-
-```rust
-use ferropy_runtime::{self as rt};
 fn f0(v0: String) -> rt::Result<String> {
     return Ok(v0);
 }
@@ -24,12 +11,3 @@ fn run() -> rt::Result<()> {
     rt::println!("{}", (f0(v0.clone())? + &v0));
     Ok(())
 }
-#[global_allocator]
-static ALLOCATOR: rt::Allocator = rt::Allocator;
-fn main() {
-    if let Err(error) = run() {
-        rt::eprintln!("{error}");
-        std::process::exit(1);
-    }
-}
-```

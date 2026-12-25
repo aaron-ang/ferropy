@@ -4,7 +4,7 @@ use crate::differential::{self, assert_translation};
 
 #[test]
 fn keyword_arguments() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def area(width: int, height: int = 2, *, scale: int = 1) -> int:
             return width * height * scale
 
@@ -28,7 +28,7 @@ fn keyword_arguments() {
 
 #[test]
 fn keyword_arguments_widen_parameters() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def total(a: int, *, b: int = 0) -> int:
             return a + b
 
@@ -39,7 +39,7 @@ fn keyword_arguments_widen_parameters() {
 
 #[test]
 fn keyword_unpacking() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def area(width: int, height: int = 2, *, scale: int = 1) -> int:
             return width * height * scale
 
@@ -83,7 +83,7 @@ fn keyword_unpacking() {
 
 #[test]
 fn keyword_unpacking_with_function_arguments() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         from collections.abc import Callable
 
 
@@ -102,7 +102,7 @@ fn keyword_unpacking_with_function_arguments() {
 
 #[test]
 fn keyword_unpacking_in_nested_functions() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def outer(k: int) -> int:
             def add(a: int, b: int = 0) -> int:
                 return a + b + k
@@ -215,7 +215,7 @@ fn rejects_keyword_unpacking_without_proven_values() {
 
 #[test]
 fn print_separator_and_end() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def pick(flag: bool) -> str | None:
             if flag:
                 return '+'
@@ -248,7 +248,7 @@ fn print_separator_and_end() {
 
 #[test]
 fn starred_print_separator_and_end() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def trace(tag: str, text: str) -> str:
             print('argument', tag)
             return text
@@ -281,7 +281,7 @@ fn starred_print_separator_and_end() {
 
 #[test]
 fn print_flush() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def mark(tag: str, flush: bool) -> bool:
             print('mark', tag)
             return flush
@@ -308,8 +308,26 @@ fn print_flush() {
 }
 
 #[test]
-fn print_values() {
+fn print_flush_calls() {
     assert_translation!(indoc! {"
+        def show(flush: bool) -> None:
+            print('always', flush=True)
+            print('never', flush=False)
+            print('maybe', flush=flush)
+
+
+        show(True)
+    "});
+}
+
+#[test]
+fn constant_print_separators_are_folded() {
+    assert_translation!("print(1, 'b', sep=', ', end='!\\n')\n");
+}
+
+#[test]
+fn print_values() {
+    differential::compare(indoc! {"
         def show(value: None) -> str:
             return 'got ' + str(value)
 
@@ -339,7 +357,7 @@ fn print_values() {
 
 #[test]
 fn print_keywords_in_a_function() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def trace(tag: str, text: str) -> str:
             print('argument', tag)
             return text
@@ -371,7 +389,7 @@ fn print_end_before_an_error() {
 
 #[test]
 fn computed_defaults() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def trace(tag: str, value: int) -> int:
             print('default', tag)
             return value
@@ -407,8 +425,22 @@ fn computed_defaults() {
 }
 
 #[test]
-fn computed_defaults_widen_parameters() {
+fn defaults_known_to_be_set_are_read_unchecked() {
     assert_translation!(indoc! {"
+        n = 3
+
+
+        def scaled(x: int = 2, y: int = n + 1) -> int:
+            return x * y
+
+
+        print(scaled())
+    "});
+}
+
+#[test]
+fn computed_defaults_widen_parameters() {
+    differential::compare(indoc! {"
         def flag() -> bool:
             return True
 
@@ -447,7 +479,7 @@ fn default_raises_when_the_def_runs() {
 
 #[test]
 fn mutable_defaults_are_shared() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def first() -> list[int]:
             return later()
 
@@ -483,7 +515,7 @@ fn mutable_defaults_are_shared() {
 
 #[test]
 fn defaults_across_modules() {
-    assert_translation!([
+    differential::compare([
         (
             "main.py",
             indoc! {"
@@ -543,7 +575,7 @@ fn rejects_keyword_arguments_to_other_callables() {
 
 #[test]
 fn nested_functions() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         SCALE = 10
 
 
@@ -592,7 +624,7 @@ fn nested_functions() {
 
 #[test]
 fn nested_function_defaults() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def trace(tag: str, value: int) -> int:
             print('default', tag)
             return value
@@ -642,7 +674,7 @@ fn nested_functions_pass_captures_through_siblings() {
 
 #[test]
 fn nested_functions_capture_narrowed_names() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def outer(x: int | None) -> int:
             if x is None:
                 return 0
@@ -660,7 +692,7 @@ fn nested_functions_capture_narrowed_names() {
 
 #[test]
 fn nested_functions_in_modules() {
-    assert_translation!([
+    differential::compare([
         (
             "main.py",
             indoc! {"
@@ -686,7 +718,7 @@ fn nested_functions_in_modules() {
 // where that function binds the same name itself.
 #[test]
 fn nested_functions_at_depth() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def outer(n: int) -> int:
             k = n * 2
 
@@ -749,7 +781,7 @@ fn nested_functions_at_depth() {
 
 #[test]
 fn nested_function_defaults_at_depth() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def trace(tag: str, value: int) -> int:
             print('default', tag)
             return value
@@ -776,11 +808,30 @@ fn nested_function_defaults_at_depth() {
     "});
 }
 
+#[test]
+fn calls_after_a_definition_in_their_block_are_unchecked() {
+    assert_translation!(indoc! {"
+        n = 1
+        if n > 0:
+            def first(x: int) -> int:
+                return x + 1
+
+            print(first(1))
+
+
+        def later() -> int:
+            return first(2)
+
+
+        print(later())
+    "});
+}
+
 // A def in a block defines the function only when the block runs, as often
 // as it runs, and evaluates its defaults each time.
 #[test]
 fn function_definitions_in_blocks() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def pick(n: int) -> bool:
             return n > 1
 
@@ -902,7 +953,7 @@ fn function_definitions_in_module_blocks() {
                     return 4 * x
         "},
     );
-    assert_translation!([
+    differential::compare([
         (
             "main.py",
             indoc! {"
@@ -990,7 +1041,7 @@ fn function_definitions_in_module_blocks() {
 // expected.
 #[test]
 fn nested_functions_as_function_values() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         from collections.abc import Callable
 
 
@@ -1174,7 +1225,7 @@ fn rejects_closures_over_deleted_names() {
 // path, so a nested function cannot read it.
 #[test]
 fn nested_functions_shadowed_by_imports() {
-    assert_translation!([
+    differential::compare([
         (
             "main.py",
             indoc! {"
@@ -1411,7 +1462,7 @@ fn function_arguments() {
 
 #[test]
 fn builtin_function_arguments() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         from collections.abc import Callable
 
 
@@ -1456,7 +1507,7 @@ fn builtin_function_arguments() {
 // order, and each call that passes no argument reads them.
 #[test]
 fn lambda_defaults() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         from collections.abc import Callable
 
 
@@ -1492,7 +1543,7 @@ fn lambda_defaults() {
 // another module's function passes through its module or a `from` import.
 #[test]
 fn function_arguments_across_modules() {
-    assert_translation!([
+    differential::compare([
         (
             "main.py",
             indoc! {"

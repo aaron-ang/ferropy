@@ -1,0 +1,21 @@
+---
+source: crates/ferropy/tests/codegen/strings.rs
+expression: translation
+---
+fn f0(v0: &PyInt, v1: &PyNumber, v2: &String) -> rt::Result<String> {
+    return Ok(
+        format!(
+            "{} {} {}",
+            rt::format::int(&(*v0), ",", PYTHON)?,
+            (*v1).format(".2f", PYTHON)?,
+            rt::format::string(&(*v2), ">5", PYTHON)?,
+        ),
+    );
+}
+fn run() -> rt::Result<()> {
+    rt::println!(
+        "{}",
+        f0(&PyInt::from(1234i64), &PyNumber::from(0.5f64), &String::from("a"))?,
+    );
+    Ok(())
+}

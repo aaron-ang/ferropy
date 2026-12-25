@@ -1,10 +1,10 @@
 use indoc::indoc;
 
-use crate::differential::{self, assert_translation};
+use crate::differential;
 
 #[test]
 fn deletes_names_items_and_slices() {
-    assert_translation!(indoc! {r#"
+    differential::compare(indoc! {r#"
         def key(k: str) -> str:
             print("key", k)
             return k
@@ -91,7 +91,7 @@ fn deleted_globals_raise_name_error() {
 
 #[test]
 fn loops_delete_and_rebind_names() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def rebound() -> None:
             x = 1
             while x < 3:

@@ -2,38 +2,6 @@
 source: crates/ferropy/tests/codegen/collections.rs
 expression: translation
 ---
-```python
-def word_count(text: str) -> dict[str, int]:
-    counts: dict[str, int] = {}
-    for word in text.split():
-        counts[word] = counts.get(word, 0) + 1
-    return counts
-
-
-counts = word_count("the quick brown fox jumps over the lazy dog the end")
-for word, count in counts.items():
-    print(word, count)
-print(counts)
-print(len(counts))
-```
-
-```output
-the 3
-quick 1
-brown 1
-fox 1
-jumps 1
-over 1
-lazy 1
-dog 1
-end 1
-{'the': 3, 'quick': 1, 'brown': 1, 'fox': 1, 'jumps': 1, 'over': 1, 'lazy': 1, 'dog': 1, 'end': 1}
-9
-```
-
-```rust
-use ferropy_runtime::{self as rt, Op, PyDict, PyInt, PyNumber, Value};
-const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0(v0: &String) -> rt::Result<PyDict> {
     let v1: PyDict;
     let mut v2: String;
@@ -68,12 +36,3 @@ fn run() -> rt::Result<()> {
     rt::println!("{}", v0.length().to_str()?);
     Ok(())
 }
-#[global_allocator]
-static ALLOCATOR: rt::Allocator = rt::Allocator;
-fn main() {
-    if let Err(error) = run() {
-        rt::eprintln!("{error}");
-        std::process::exit(1);
-    }
-}
-```

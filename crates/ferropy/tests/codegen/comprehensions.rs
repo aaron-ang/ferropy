@@ -1,11 +1,11 @@
 use indoc::indoc;
 
-use crate::differential::{self, assert_translation, assert_unordered_translation};
+use crate::differential::{self, assert_translation};
 use crate::support::Program;
 
 #[test]
 fn list_comprehensions() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def squares(n: int) -> list[int]:
             return [i * i for i in range(n)]
 
@@ -40,7 +40,7 @@ fn list_comprehensions() {
 
 #[test]
 fn dict_comprehensions() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def index(words: list[str]) -> dict[str, int]:
             return {word: len(word) for word in words if word}
 
@@ -59,7 +59,7 @@ fn dict_comprehensions() {
 
 #[test]
 fn set_comprehensions() {
-    assert_unordered_translation!(indoc! {"
+    differential::compare_unordered(indoc! {"
         def residues(xs: list[int], n: int) -> set[int]:
             return {x % n for x in xs if x > 0}
 
@@ -81,7 +81,7 @@ fn set_comprehensions() {
 
 #[test]
 fn comprehension_scopes() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         x = [1, 2, 3]
         y = 10
         print([x for x in x], x)
@@ -103,12 +103,12 @@ fn comprehension_scopes() {
 
 #[test]
 fn comprehensions_in_modules() {
-    assert_translation!(Program::fixture("comprehension_modules", "input.py"));
+    differential::compare(Program::fixture("comprehension_modules", "input.py"));
 }
 
 #[test]
 fn comprehension_effects() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def show(label: str, value: int) -> int:
             print(label, value)
             return value
@@ -219,7 +219,7 @@ fn generator_expressions_in_for_loops() {
 
 #[test]
 fn generator_expressions_in_calls_and_comprehensions() {
-    assert_unordered_translation!(indoc! {"
+    differential::compare_unordered(indoc! {"
         def squares(n: int) -> set[int]:
             return set(i * i for i in range(n) if i != 2)
 
@@ -240,7 +240,7 @@ fn generator_expressions_in_calls_and_comprehensions() {
 
 #[test]
 fn generator_expressions_stay_lazy() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def show(label: str, value: int) -> int:
             print(label, value)
             return value

@@ -2,37 +2,6 @@
 source: crates/ferropy/tests/codegen/numbers.rs
 expression: translation
 ---
-```python
-def twice(x: int) -> int:
-    return x * 2
-
-
-def maybe(x: int | None) -> int | None:
-    return x
-
-
-def relay(x: int) -> int:
-    return choose(x)
-
-
-def choose(x: int) -> int:
-    if x:
-        return x
-    return False
-
-
-print(twice(twice(3)), maybe(maybe(4)), maybe(None))
-print(relay(0), relay(1))
-```
-
-```output
-12 4 None
-False 1
-```
-
-```rust
-use ferropy_runtime::{self as rt, PyInt, PyNumber, Truth, Value};
-const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0(v0: PyInt) -> rt::Result<PyInt> {
     return Ok((v0 * PyInt::from(2i64)));
 }
@@ -67,12 +36,3 @@ fn run() -> rt::Result<()> {
     }
     Ok(())
 }
-#[global_allocator]
-static ALLOCATOR: rt::Allocator = rt::Allocator;
-fn main() {
-    if let Err(error) = run() {
-        rt::eprintln!("{error}");
-        std::process::exit(1);
-    }
-}
-```

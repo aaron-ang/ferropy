@@ -1,10 +1,10 @@
 use indoc::indoc;
 
-use crate::differential::{self, assert_translation};
+use crate::differential;
 
 #[test]
 fn slices() {
-    assert_translation!(indoc! {r#"
+    differential::compare(indoc! {r#"
         def f(n: int) -> int:
             print("f", n)
             return n
@@ -32,7 +32,7 @@ fn slices() {
 
 #[test]
 fn slice_assignment() {
-    assert_translation!(indoc! {r#"
+    differential::compare(indoc! {r#"
         def f(n: int) -> int:
             print("f", n)
             return n
@@ -102,7 +102,7 @@ fn rejects_slice_assignment_to_dicts() {
 
 #[test]
 fn augmented_slice_assignment() {
-    assert_translation!(indoc! {r#"
+    differential::compare(indoc! {r#"
         def f(n: int) -> int:
             print("f", n)
             return n

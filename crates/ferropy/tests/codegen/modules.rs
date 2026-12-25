@@ -167,7 +167,7 @@ fn rejects_call_before_definition() {
 
 #[test]
 fn forward_call_across_defaults_that_read_names() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def main() -> int:
             return later() + later([5])
 
@@ -187,7 +187,7 @@ fn forward_call_across_defaults_that_read_names() {
 
 #[test]
 fn forward_call_across_a_constant() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def main() -> None:
             print(helper())
 
@@ -207,7 +207,7 @@ fn forward_call_across_a_constant() {
 
 #[test]
 fn forward_call_across_a_display() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def main() -> None:
             print(helper())
 
@@ -227,7 +227,7 @@ fn forward_call_across_a_display() {
 
 #[test]
 fn call_after_definition() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         print('starting')
 
 
@@ -311,7 +311,7 @@ fn global_reads_before_assignment_raise() {
 // it before any code that could call the function.
 #[test]
 fn early_globals_shadow_builtins() {
-    assert_translation!([
+    differential::compare([
         (
             "input.py",
             indoc! {"
@@ -505,19 +505,19 @@ fn final_names_bound_after_their_readers_stay_module_state() {
 // `config` runs once, first.
 #[test]
 fn diamond() {
-    assert_translation!(Program::fixture("diamond", "input.py"));
+    differential::compare(Program::fixture("diamond", "input.py"));
 }
 
 #[test]
 fn package() {
-    assert_translation!(Program::fixture("package", "input.py"));
+    differential::compare(Program::fixture("package", "input.py"));
 }
 
 // A `bool` that reaches an `int` parameter from another module, by an
 // alias or through the module, keeps its kind.
 #[test]
 fn imported_bool_arguments() {
-    assert_translation!([
+    differential::compare([
         (
             "input.py",
             indoc! {"
@@ -544,13 +544,13 @@ fn imported_bool_arguments() {
 
 #[test]
 fn final_module_binding_overrides_a_conditional_import() {
-    assert_translation!([
+    differential::compare([
         (
             "input.py",
             indoc! {"
                 from facade import value as result
                 print(result())
-            "}
+            "},
         ),
         (
             "facade.py",
@@ -561,21 +561,21 @@ fn final_module_binding_overrides_a_conditional_import() {
                 if flag():
                     from other import value
                 from helper import value
-            "}
+            "},
         ),
         (
             "helper.py",
             indoc! {"
                 def value() -> int:
                     return 1
-            "}
+            "},
         ),
         (
             "other.py",
             indoc! {"
                 def value() -> int:
                     return 2
-            "}
+            "},
         ),
     ]);
 }

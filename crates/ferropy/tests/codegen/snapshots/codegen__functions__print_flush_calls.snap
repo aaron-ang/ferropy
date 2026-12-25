@@ -1,0 +1,21 @@
+---
+source: crates/ferropy/tests/codegen/functions.rs
+expression: translation
+---
+fn f0(v0: bool) -> rt::Result<()> {
+    rt::println!("{}", String::from("always"));
+    rt::stdio::flush();
+    rt::println!("{}", String::from("never"));
+    {
+        let flush = v0;
+        rt::println!("{}", String::from("maybe"));
+        if flush {
+            rt::stdio::flush();
+        }
+    }
+    Ok(())
+}
+fn run() -> rt::Result<()> {
+    f0(true)?;
+    Ok(())
+}

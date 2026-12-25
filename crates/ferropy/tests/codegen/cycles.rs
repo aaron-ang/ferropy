@@ -2,19 +2,19 @@
 
 use indoc::{formatdoc, indoc};
 
-use super::differential::{self, assert_translation};
+use super::differential;
 use crate::support::{self, Program, RELEASES};
 
 #[test]
 fn function_import_cycle() {
-    assert_translation!([
+    differential::compare([
         (
             "input.py",
             indoc! {"
                 import a
                 import b
                 print(b.read(), a.X)
-            "}
+            "},
         ),
         (
             "a.py",
@@ -40,13 +40,13 @@ fn function_import_cycle() {
 
 #[test]
 fn nested_function_in_an_import_cycle() {
-    assert_translation!([
+    differential::compare([
         (
             "input.py",
             indoc! {"
                 import a
                 print(a.total(2))
-            "}
+            "},
         ),
         (
             "a.py",
@@ -79,13 +79,13 @@ fn nested_function_in_an_import_cycle() {
 #[test]
 fn deferred_first_import() {
     // The deferred edge may be the first one the loader sees.
-    assert_translation!([
+    differential::compare([
         (
             "input.py",
             indoc! {"
                 import a
                 print(a.f())
-            "}
+            "},
         ),
         (
             "a.py",
@@ -93,14 +93,14 @@ fn deferred_first_import() {
                 def f() -> int:
                     import b
                     return b.X
-            "}
+            "},
         ),
         (
             "b.py",
             indoc! {"
                 import a
                 X = 1
-            "}
+            "},
         ),
     ]);
 }
@@ -291,7 +291,7 @@ fn callback_sees_only_the_names_bound_so_far() {
 
 #[test]
 fn callback_reads_a_module_imported_before_it() {
-    assert_translation!([
+    differential::compare([
         ("input.py", "import a\n"),
         (
             "a.py",

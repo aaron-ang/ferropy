@@ -196,7 +196,7 @@ const HELPER: (&str, &str) = (
 // import that executes, and binds its names in the scope that runs it.
 #[test]
 fn block_imports() {
-    assert_translation!([
+    differential::compare([
         (
             "input.py",
             indoc! {r#"
@@ -533,7 +533,7 @@ fn rejects_names_whose_target_depends_on_the_path() {
 // under it never runs, and an unused import of it changes nothing.
 #[test]
 fn imports_under_type_checking_like_cpython() {
-    assert_translation!([
+    differential::compare([
         (
             "input.py",
             indoc! {"

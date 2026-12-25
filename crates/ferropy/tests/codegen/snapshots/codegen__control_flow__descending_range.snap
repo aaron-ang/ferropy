@@ -2,20 +2,6 @@
 source: crates/ferropy/tests/codegen/control_flow.rs
 expression: translation
 ---
-```python
-for i in range(3, 1):
-    print(i)
-for i in range(4, 0, -2):
-    print(i)
-```
-
-```output
-4
-2
-```
-
-```rust
-use ferropy_runtime::{self as rt, PyInt};
 fn run() -> rt::Result<()> {
     let mut v0: PyInt;
     for item in rt::range(PyInt::from(3i64), PyInt::from(1i64), 1) {
@@ -27,12 +13,3 @@ fn run() -> rt::Result<()> {
     }
     Ok(())
 }
-#[global_allocator]
-static ALLOCATOR: rt::Allocator = rt::Allocator;
-fn main() {
-    if let Err(error) = run() {
-        rt::eprintln!("{error}");
-        std::process::exit(1);
-    }
-}
-```
