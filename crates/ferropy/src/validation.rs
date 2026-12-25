@@ -8,10 +8,10 @@ use ruff_db::{parsed::ParsedModuleRef, source};
 use ruff_python_ast::{
     Alias, CmpOp, Comprehension, Decorator, ExceptHandler, Expr, ExprCall, ExprContext,
     ExprGenerator, ExprLambda, ExprList, ExprName, ExprStarred, ExprTuple, Keyword, Parameter,
-    Parameters, Stmt, StmtFor, StmtFunctionDef, StmtImportFrom, StmtReturn, UnaryOp,
+    Stmt, StmtFor, StmtFunctionDef, StmtImportFrom, StmtReturn, UnaryOp,
     visitor::{self, Visitor},
 };
-use ruff_text_size::{Ranged, TextLen, TextRange, TextSize};
+use ruff_text_size::{Ranged, TextLen, TextRange};
 use ty_python_semantic::{
     HasType, SemanticModel,
     types::{KnownClass, ProgramEnvironment, Type},
@@ -653,8 +653,12 @@ impl<'a> Validator<'a, '_> {
             }
             let name = &free.name.id;
             let rebound = match free.bindings.as_slice() {
-                _ if deletes(body, name) => "deletes",
-                [binding] if runs_before(parameters, body, generator.start(), *binding) => continue,
+                _ if closure::deletes(body, name) => "deletes",
+                [binding]
+                    if closure::runs_before(parameters, body, generator.start(), *binding) =>
+                {
+                    continue;
+                }
                 [] | [_] => "binds in a block or after the generator",
                 _ => "rebinds",
             };
@@ -1247,7 +1251,7 @@ impl<'a> Validator<'a, '_> {
             }
             let name = &free.name.id;
             let construct = match free.bindings.as_slice() {
-                _ if deletes(&outer.body, name) => {
+                _ if closure::deletes(&outer.body, name) => {
                     format!("closure over `{name}`, which `{}` deletes", outer.name)
                 }
                 [binding] if bound_before(outer, def, *binding) => continue,
@@ -1362,71 +1366,6 @@ fn bound_before(outer: &StmtFunctionDef, def: &StmtFunctionDef, binding: TextRan
                     Stmt::Assign(_) | Stmt::AnnAssign(_) | Stmt::FunctionDef(_)
                 ) && stmt.range().contains_range(binding)
             })
-}
-
-// Report whether a binding runs once, before `start`, on every path: it
-// binds a parameter, or a statement directly in `body` before `start` binds
-// it without a block around it.
-fn runs_before(
-    parameters: Option<&Parameters>,
-    body: &[Stmt],
-    start: TextSize,
-    binding: TextRange,
-) -> bool {
-    parameters.is_some_and(|parameters| {
-        parameters
-            .iter()
-            .any(|param| param.name().range() == binding)
-    }) || body
-        .iter()
-        .take_while(|stmt| stmt.end() <= start)
-        .any(|stmt| {
-            matches!(
-                stmt,
-                Stmt::Assign(_)
-                    | Stmt::AnnAssign(_)
-                    | Stmt::FunctionDef(_)
-                    | Stmt::Import(_)
-                    | Stmt::ImportFrom(_)
-            ) && stmt.range().contains_range(binding)
-        })
-}
-
-// Report whether a `del` statement in `body` deletes `name`, outside nested
-// scopes.
-fn deletes(body: &[Stmt], name: &str) -> bool {
-    struct Deletes<'n> {
-        name: &'n str,
-        found: bool,
-    }
-
-    impl<'a> Visitor<'a> for Deletes<'_> {
-        fn visit_stmt(&mut self, stmt: &'a Stmt) {
-            match stmt {
-                Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
-                Stmt::Delete(delete) => {
-                    for target in &delete.targets {
-                        self.visit_expr(target);
-                    }
-                }
-                _ => visitor::walk_stmt(self, stmt),
-            }
-        }
-
-        fn visit_expr(&mut self, expr: &'a Expr) {
-            match expr {
-                Expr::Name(target) if target.ctx == ExprContext::Del => {
-                    self.found |= target.id == self.name;
-                }
-                Expr::Lambda(_) => {}
-                _ => visitor::walk_expr(self, expr),
-            }
-        }
-    }
-
-    let mut deletes = Deletes { name, found: false };
-    deletes.visit_body(body);
-    deletes.found
 }
 
 // Report whether an import directly in the body of `outer` binds a name.

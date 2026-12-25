@@ -3,10 +3,10 @@
 
 use ruff_db::parsed::ParsedModuleRef;
 use ruff_python_ast::{
-    Expr, ExprGenerator, ExprName, StmtFunctionDef,
+    Expr, ExprContext, ExprGenerator, ExprName, Parameters, Stmt, StmtFunctionDef,
     visitor::{self, Visitor},
 };
-use ruff_text_size::{Ranged, TextRange};
+use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_core::{definition::DefinitionKind, place::ScopedPlaceId, semantic_index};
 use ty_python_semantic::SemanticModel;
 
@@ -198,4 +198,69 @@ pub(crate) fn binding_values<'ast>(
             .collect();
     }
     Vec::new()
+}
+
+/// Report whether a binding runs once, before `start`, on every path: it
+/// binds a parameter, or a statement directly in `body` before `start` binds
+/// it without a block around it.
+pub(crate) fn runs_before(
+    parameters: Option<&Parameters>,
+    body: &[Stmt],
+    start: TextSize,
+    binding: TextRange,
+) -> bool {
+    parameters.is_some_and(|parameters| {
+        parameters
+            .iter()
+            .any(|param| param.name().range() == binding)
+    }) || body
+        .iter()
+        .take_while(|stmt| stmt.end() <= start)
+        .any(|stmt| {
+            matches!(
+                stmt,
+                Stmt::Assign(_)
+                    | Stmt::AnnAssign(_)
+                    | Stmt::FunctionDef(_)
+                    | Stmt::Import(_)
+                    | Stmt::ImportFrom(_)
+            ) && stmt.range().contains_range(binding)
+        })
+}
+
+/// Report whether a `del` statement in `body` deletes `name`, outside nested
+/// scopes.
+pub(crate) fn deletes(body: &[Stmt], name: &str) -> bool {
+    struct Deletes<'n> {
+        name: &'n str,
+        found: bool,
+    }
+
+    impl<'a> Visitor<'a> for Deletes<'_> {
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            match stmt {
+                Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
+                Stmt::Delete(delete) => {
+                    for target in &delete.targets {
+                        self.visit_expr(target);
+                    }
+                }
+                _ => visitor::walk_stmt(self, stmt),
+            }
+        }
+
+        fn visit_expr(&mut self, expr: &'a Expr) {
+            match expr {
+                Expr::Name(target) if target.ctx == ExprContext::Del => {
+                    self.found |= target.id == self.name;
+                }
+                Expr::Lambda(_) => {}
+                _ => visitor::walk_expr(self, expr),
+            }
+        }
+    }
+
+    let mut deletes = Deletes { name, found: false };
+    deletes.visit_body(body);
+    deletes.found
 }
