@@ -64,6 +64,9 @@ impl Emitter<'_, '_> {
             bail!("{}: expected direct call", self.location(call.start()))
         };
         if analysis::builtin(&self.model, &call.func, name.id.as_str()) {
+            if matches!(name.id.as_str(), "min" | "max") {
+                return self.extreme(call, name.id.as_str(), inferred);
+            }
             self.check_no_keywords(call)?;
             return self.builtin(call, name.id.as_str(), args);
         }
@@ -142,7 +145,8 @@ impl Emitter<'_, '_> {
     }
 
     // The strict gate reports keyword arguments to callees other than the
-    // program's own functions and `print` statements.
+    // program's own functions, `print` statements and the builtins that
+    // accept them.
     fn check_no_keywords(&self, call: &ExprCall) -> Result<()> {
         if call.arguments.keywords.is_empty() {
             Ok(())

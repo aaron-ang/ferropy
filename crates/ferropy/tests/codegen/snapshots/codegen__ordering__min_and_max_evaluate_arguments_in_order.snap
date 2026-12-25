@@ -1,0 +1,66 @@
+---
+source: crates/ferropy/tests/codegen/ordering.rs
+expression: translation
+---
+```python
+def seen(value: int) -> int:
+    print('seen', value)
+    return value
+
+
+print(min([2, 1], default=seen(0)))
+print(max(seen(1), seen(3), seen(2)))
+```
+
+```output
+seen 0
+1
+seen 1
+seen 3
+seen 2
+3
+```
+
+```rust
+use ferropy_runtime::{self as rt, PyInt, PyList, Value};
+const PYTHON: rt::Python = rt::Python::V3_14;
+fn f0(v0: PyInt) -> rt::Result<PyInt> {
+    rt::println!("{} {}", String::from("seen"), v0.to_str()?);
+    return Ok(v0);
+}
+fn run() -> rt::Result<()> {
+    rt::println!(
+        "{}",
+        rt::order::min_or(
+                PyList::new(
+                    vec![Value::from(PyInt::from(2i64)), Value::from(PyInt::from(1i64))],
+                ),
+                Value::from(f0(PyInt::from(0i64))?),
+            )
+            .number()?
+            .to_str()?,
+    );
+    rt::println!(
+        "{}",
+        rt::order::max(
+                [
+                    Value::from(f0(PyInt::from(1i64))?),
+                    Value::from(f0(PyInt::from(3i64))?),
+                    Value::from(f0(PyInt::from(2i64))?),
+                ],
+                PYTHON,
+            )?
+            .number()?
+            .to_str()?,
+    );
+    Ok(())
+}
+#[global_allocator]
+static ALLOCATOR: rt::Allocator = rt::Allocator;
+fn main() {
+    if let Err(error) = run() {
+        rt::eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+```
