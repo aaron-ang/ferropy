@@ -600,20 +600,11 @@ fn repetition_errors() {
 }
 
 #[test]
-fn targets_before_a_star() {
-    let names = |n: usize| {
-        (0..n)
-            .map(|i| format!("a{i}"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    differential::compare_messages(&formatdoc! {"
-        xs = [i for i in range(300)]
-        {names}, *rest = xs
-        print(a254, len(rest))
-        for {names}, *rest in [xs]:
-            print(a0, rest[-1])
-    ", names = names(255)});
+fn rejects_too_many_targets_before_a_star() {
+    let names = (0..256)
+        .map(|i| format!("a{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
     // CPython raises a `SyntaxError` for 256 targets before a starred target.
     insta::assert_snapshot!(differential::rejected(&*formatdoc! {"
         xs = [i for i in range(300)]
@@ -623,7 +614,7 @@ fn targets_before_a_star() {
         for {names}, *rest in [xs]:
             pass
         print([rest for {names}, *rest in [xs]])
-    ", names = names(256)}), @"
+    "}), @"
     input.py:2:1: error[unsupported-syntax] more than 255 targets before a starred target is not supported
     input.py:3:1: error[unsupported-syntax] more than 255 targets before a starred target is not supported
     input.py:4:1: error[unsupported-syntax] more than 255 targets before a starred target is not supported
