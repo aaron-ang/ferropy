@@ -92,13 +92,19 @@ and CI read these files directly.
 
 ## Running checks
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) is the source of truth
-for what CI runs. Pull requests test every supported Python release on Linux
-and Windows, plus the default release on macOS. Adding `CI-build-full` runs
-only the remaining macOS combinations, including Intel, without cancelling
-existing CI. Later commits keep the full matrix while the label is present.
-Main always runs the full matrix. Supplemental results appear under
-`Full matrix conclusion`; the required `conclusion` check still covers ordinary CI.
+Each workflow runs the same jobs whenever it starts:
+
+| Workflow | Starts on | Runs |
+| --- | --- | --- |
+| [`ci.yml`](.github/workflows/ci.yml) | pull requests, main | lint, tests, and every supported Python release on Linux and Windows, with the default release on macOS |
+| [`macos.yml`](.github/workflows/macos.yml) | main, on request | the other releases on macOS, and the default release on Intel |
+| [`corpus.yml`](.github/workflows/corpus.yml) | main | the corpus acceptance report |
+| [`codspeed.yml`](.github/workflows/codspeed.yml) | pull requests, main, on request | benchmarks |
+
+Workflows say when and where jobs run. The steps they share are in
+[`.github/actions`](.github/actions). Before merging a change to the CPython host,
+the build, linking, the C ABI or CI, run the macOS jobs on its branch with
+`gh workflow run macos.yml --ref <branch>`, and again after later commits.
 
 These commands cover most of CI:
 
