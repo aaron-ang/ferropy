@@ -2,74 +2,6 @@
 source: crates/ferropy/tests/codegen/comprehensions.rs
 expression: translation
 ---
-```python
-def show(label: str, value: int) -> int:
-    print(label, value)
-    return value
-
-
-for y in (show('yield', x) for x in range(4) if x != 1):
-    print('body', y)
-    if y == 2:
-        continue
-    if y == 3:
-        break
-    print('after', y)
-
-total = 0
-for a, b in ((x, x * x) for x in [1, 2, 3]):
-    for c in (b - z for z in range(a)):
-        total += c
-print(total)
-
-n = 1
-for v in (x + n for x in range(3)):
-    n = 10
-    print(v)
-empty: dict[str, int] = {}
-for w in (k for k in empty):
-    print(w)
-for i in (i * j for i in range(3) for j in range(3) if i):
-    if i > 3:
-        break
-    print(i)
-for i in (j for j in range(2)):
-    if i:
-        break
-    print(i)
-for name in (s + '!' for s in ['a', 'b']):
-    while True:
-        break
-    print(name)
-```
-
-```output
-yield 0
-body 0
-after 0
-yield 2
-body 2
-yield 3
-body 3
-32
-1
-11
-12
-0
-1
-2
-0
-2
-0
-a!
-b!
-```
-
-```rust
-use ferropy_runtime::{
-    self as rt, Op, PyDict, PyInt, PyList, PyNumber, PyTuple, Truth, Value,
-};
-const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0(v0: &String, v1: PyInt) -> rt::Result<PyInt> {
     rt::println!("{} {}", (*v0), v1.to_str()?);
     return Ok(v1);
@@ -184,12 +116,3 @@ fn run() -> rt::Result<()> {
     }
     Ok(())
 }
-#[global_allocator]
-static ALLOCATOR: rt::Allocator = rt::Allocator;
-fn main() {
-    if let Err(error) = run() {
-        rt::eprintln!("{error}");
-        std::process::exit(1);
-    }
-}
-```

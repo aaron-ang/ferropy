@@ -2,41 +2,6 @@
 source: crates/ferropy/tests/codegen/control_flow.rs
 expression: translation
 ---
-```python
-"""Count things.
-
->>> count(3)
-3
-"""
-from typing import Final
-
-STEP: Final = 1
-
-
-def count(n: int) -> int:
-    """Return `n`, one step at a time."""
-    total = 0
-    for _ in range(n):
-        "a string statement in a loop"
-        total += STEP
-    return total
-
-
-def nothing() -> None:
-    '''Only a docstring.'''
-
-
-"a string statement" " implicitly concatenated"
-nothing()
-print(count(3))
-```
-
-```output
-3
-```
-
-```rust
-use ferropy_runtime::{self as rt, PyInt};
 /// STEP
 const K0: i64 = 1i64;
 fn f0(v0: PyInt) -> rt::Result<PyInt> {
@@ -57,12 +22,3 @@ fn run() -> rt::Result<()> {
     rt::println!("{}", f0(PyInt::from(3i64))?.to_str()?);
     Ok(())
 }
-#[global_allocator]
-static ALLOCATOR: rt::Allocator = rt::Allocator;
-fn main() {
-    if let Err(error) = run() {
-        rt::eprintln!("{error}");
-        std::process::exit(1);
-    }
-}
-```

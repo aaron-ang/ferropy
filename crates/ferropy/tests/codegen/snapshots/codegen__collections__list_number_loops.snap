@@ -2,33 +2,6 @@
 source: crates/ferropy/tests/codegen/collections.rs
 expression: translation
 ---
-```python
-xs: list[float] = [1, 2.5, True]
-for x in xs:
-    print(x)
-ys = [1, 2, 3, 4]
-for y in ys:
-    print(y, ys.pop())
-zs: list[int] = []
-for z in zs:
-    print(z)
-for w in [100000000000000000000, -1]:
-    print(w + 1)
-```
-
-```output
-1
-2.5
-True
-1 4
-2 3
-100000000000000000001
-0
-```
-
-```rust
-use ferropy_runtime::{self as rt, Op, PyInt, PyList, PyNumber, Value};
-const PYTHON: rt::Python = rt::Python::V3_14;
 fn run() -> rt::Result<()> {
     let v0: PyList;
     let mut v1: PyNumber;
@@ -84,12 +57,3 @@ fn run() -> rt::Result<()> {
     }
     Ok(())
 }
-#[global_allocator]
-static ALLOCATOR: rt::Allocator = rt::Allocator;
-fn main() {
-    if let Err(error) = run() {
-        rt::eprintln!("{error}");
-        std::process::exit(1);
-    }
-}
-```

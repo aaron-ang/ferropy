@@ -4,7 +4,7 @@ use crate::differential::{self, assert_translation};
 
 #[test]
 fn min_and_max() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def extremes(xs: list[int], words: tuple[str, ...]) -> None:
             print(min(xs), max(xs), min(words), max(words))
             print(min(xs, default=-1), max(words, default='none'))
@@ -21,7 +21,7 @@ fn min_and_max() {
 
 #[test]
 fn min_and_max_defaults_of_other_types() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def pick(xs: list[int], words: tuple[str, ...]) -> None:
             print(max(xs, default=None), min(words, default=0))
 
@@ -35,7 +35,7 @@ fn min_and_max_defaults_of_other_types() {
 
 #[test]
 fn sorted_and_sort() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def order(xs: list[int], words: tuple[str, ...], backwards: bool) -> None:
             print(sorted(xs), sorted(words), sorted(xs, reverse=backwards))
             alias = xs
@@ -54,7 +54,7 @@ fn sorted_and_sort() {
 
 #[test]
 fn ordering_ranges_and_dicts() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def views(ages: dict[str, int], n: int) -> None:
             print(min(ages), max(ages.keys()), sorted(ages.values(), reverse=True))
             print(max(range(n)), min(range(n, 0, -2)), sorted(range(3, n)))
@@ -72,7 +72,7 @@ fn ordering_ranges_and_dicts() {
 
 #[test]
 fn ordering_evaluates_arguments_before_iterating() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def grow(d: dict[str, int]) -> bool:
             d['z'] = 0
             return True
@@ -98,7 +98,7 @@ fn ordering_evaluates_arguments_before_iterating() {
 
 #[test]
 fn sort_receivers_and_unions() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def tidy(grid: list[list[int]], xs: list[int] | list[str]) -> None:
             grid[0].sort(reverse=True)
             xs.sort(reverse=True)
@@ -118,7 +118,7 @@ fn sort_receivers_and_unions() {
 
 #[test]
 fn sorted_reads_another_modules_function() {
-    assert_translation!([
+    differential::compare([
         (
             "input.py",
             indoc! {"
@@ -139,7 +139,7 @@ fn sorted_reads_another_modules_function() {
 
 #[test]
 fn ordering_by_keys() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         SCALE = 10
         v = 'global'
         pairs = [(1, 'b'), (0, 'a'), (1, 'a')]
@@ -175,7 +175,7 @@ fn ordering_by_keys() {
 
 #[test]
 fn keys_shadow_comprehension_variables() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         xs = [[3, 1, 2], [5, 4]]
         print([sorted(x, key=lambda x: -x) for x in xs])
         print([min(x, key=lambda x: x % 3) for x in xs])
@@ -186,7 +186,7 @@ fn keys_shadow_comprehension_variables() {
 
 #[test]
 fn ordering_by_function_keys() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         from collections.abc import Callable
 
 
@@ -216,7 +216,7 @@ fn ordering_by_function_keys() {
 
 #[test]
 fn ordering_by_builtin_keys() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         words: list[str] = ['ccc', 'a', 'bb', 'cb']
         nested = [[1, 2], [], [3]]
         print(sorted(words, key=len), max(words, key=len), min('ab', 'c', key=len))
@@ -232,7 +232,7 @@ fn ordering_by_builtin_keys() {
 
 #[test]
 fn keys_see_the_values_as_they_iterate() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def shrink(xs: list[int], value: int) -> int:
             print('key', value, xs)
             xs.pop()
@@ -267,7 +267,7 @@ fn keys_see_the_values_as_they_iterate() {
 
 #[test]
 fn keys_run_once_in_order() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def trace(tag: str, value: int) -> int:
             print(tag, value)
             return -value

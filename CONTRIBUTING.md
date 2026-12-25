@@ -136,9 +136,11 @@ declared in the example's manifest after its library dependency is generated.
 
 ### Snapshots
 
-Codegen tests snapshot the Rust that Ferropy emits, together with the output
-of each supported Python release. When a change alters the output on purpose,
-review each snapshot and accept it:
+Most codegen tests run a program natively and under each supported Python
+release and compare the output, without a snapshot. A few also snapshot the Rust
+that Ferropy emits, where its shape matters and the output cannot show it, such
+as a value moved instead of cloned. When a change alters a snapshot on purpose,
+review it and accept it:
 
 ```bash
 cargo insta review

@@ -2,14 +2,13 @@
 
 use std::{
     ffi::OsStr,
-    fmt::Write as _,
     fs, io,
     path::Path,
     process::{Command, Output},
 };
 
 use proc_macro2::{Literal, TokenTree};
-use syn::LitStr;
+use syn::{Item, LitStr};
 
 use super::native;
 use crate::support::{self, Program, RELEASES, SNAPSHOT_RELEASE};
@@ -125,86 +124,71 @@ pub fn compare_messages(program: impl Into<Program>) {
     }
 }
 
-// Run `program` natively and under CPython on every release, require both
-// to succeed with the same stdout, and render the snapshot: the modules,
-// the stdout, once per group of releases that print the same, and the Rust
-// for `SNAPSHOT_RELEASE`.
+// Run `program` natively and under CPython on every release, and require
+// both to succeed with the same stdout.
+pub fn compare(program: impl Into<Program>) {
+    compare_output(&program.into(), ordered);
+}
+
+// As `compare`, but sort each set display in the stdout, since sets print
+// in no fixed order.
+pub fn compare_unordered(program: impl Into<Program>) {
+    compare_output(&program.into(), support::unordered);
+}
+
+// As `compare`, and return the Rust for `SNAPSHOT_RELEASE`, without its
+// top-level imports, release constant, allocator and `main`.
 pub fn translation(program: impl Into<Program>) -> String {
-    render(&program.into(), false)
+    let rust = compare_output(&program.into(), ordered);
+    let mut file = syn::parse_file(&rust).unwrap();
+    let allocator = |item: &Item| matches!(item, Item::Static(item) if item.ident == "ALLOCATOR");
+    // A program without it still prints the same, only slower.
+    assert!(
+        file.items.iter().any(allocator),
+        "the runtime's allocator is missing:\n{rust}"
+    );
+    file.items.retain(|item| match item {
+        Item::Use(_) => false,
+        Item::Const(constant) => constant.ident != "PYTHON",
+        Item::Static(_) => !allocator(item),
+        Item::Fn(function) => function.sig.ident != "main",
+        _ => true,
+    });
+    prettyplease::unparse(&file)
 }
 
-// As `translation`, but compare and record the stdout with each set
-// display sorted, since sets print in no fixed order.
-pub fn unordered_translation(program: impl Into<Program>) -> String {
-    render(&program.into(), true)
+fn ordered(stdout: &str) -> String {
+    assert!(
+        !support::has_set(stdout),
+        "compare a program that prints sets with `compare_unordered`, since \
+         they print in no fixed order:\n{stdout}"
+    );
+    stdout.to_owned()
 }
 
-fn render(program: &Program, unordered: bool) -> String {
+fn compare_output(program: &Program, canonical: fn(&str) -> String) -> String {
     let mut rust = None;
-    let mut outputs: Vec<(Vec<&str>, String)> = Vec::new();
     let dir = support::test_dir();
     for version in RELEASES {
         let (code, python, native) = execute(&dir, program, version);
-        for output in [&python, &native] {
+        let [python, native] = [python, native].map(|output| {
             assert!(
                 output.status.success(),
                 "{program:?} on {version}\n{}",
                 String::from_utf8_lossy(&output.stderr)
             );
-        }
-        let canonical = |stdout: Vec<u8>| {
-            let stdout = String::from_utf8(stdout).unwrap().replace("\r\n", "\n");
-            if unordered {
-                support::unordered(&stdout)
-            } else {
-                stdout
-            }
-        };
-        let stdout = canonical(native.stdout);
-        assert_eq!(stdout, canonical(python.stdout), "{program:?} on {version}");
-        match outputs.iter_mut().find(|(_, output)| *output == stdout) {
-            Some((versions, _)) => versions.push(version),
-            None => outputs.push((vec![version], stdout)),
-        }
+            canonical(
+                &String::from_utf8(output.stdout)
+                    .unwrap()
+                    .replace("\r\n", "\n"),
+            )
+        });
+        assert_eq!(native, python, "{program:?} on {version}");
         if version == SNAPSHOT_RELEASE {
             rust = Some(snapshot_rust(&code, &dir));
         }
     }
-    let rust = rust.unwrap();
-
-    let mut translation = String::new();
-    let single = program.modules().count() == 1;
-    for (path, source) in program.modules() {
-        let source = source.strip_suffix('\n').unwrap_or(source);
-        if single {
-            write!(translation, "```python\n{source}\n```\n\n").unwrap();
-        } else {
-            write!(translation, "```python\n# {path}\n{source}\n```\n\n").unwrap();
-        }
-    }
-    let label = |versions: &[&str]| {
-        let mut label = String::new();
-        if unordered {
-            label.push_str(" unordered");
-        }
-        if outputs.len() > 1 {
-            label.push(' ');
-            label.push_str(&versions.join(" "));
-        }
-        label
-    };
-    for (versions, stdout) in &outputs {
-        let newline = if stdout.is_empty() || stdout.ends_with('\n') {
-            ""
-        } else {
-            "\n"
-        };
-        let label = label(versions);
-        write!(translation, "```output{label}\n{stdout}{newline}```\n\n").unwrap();
-    }
-    let rust_source = rust.strip_suffix('\n').unwrap_or(&rust);
-    write!(translation, "```rust\n{rust_source}\n```").unwrap();
-    translation
+    rust.unwrap()
 }
 
 pub fn snapshot_rust(rust: &str, dir: &Path) -> String {
@@ -253,7 +237,7 @@ fn unordered_output_sorts_only_set_displays() {
     assert!(!support::has_set("{1: 2} {} {x} it's {"));
 }
 
-// Snapshot the translation of `program`, named after the calling test.
+// Compare `program` and snapshot its Rust, named after the calling test.
 macro_rules! assert_translation {
     ($program:expr) => {{
         let translation = $crate::differential::translation($program);
@@ -261,15 +245,6 @@ macro_rules! assert_translation {
     }};
 }
 pub(crate) use assert_translation;
-
-// As `assert_translation!`, for a program that prints sets.
-macro_rules! assert_unordered_translation {
-    ($program:expr) => {{
-        let translation = $crate::differential::unordered_translation($program);
-        insta::assert_snapshot!(translation);
-    }};
-}
-pub(crate) use assert_unordered_translation;
 
 // The concise errors that `check` and `build` both report for a program the
 // strict gate rejects, without the fallback notes, which

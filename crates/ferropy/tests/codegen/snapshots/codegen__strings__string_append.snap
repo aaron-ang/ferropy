@@ -2,37 +2,6 @@
 source: crates/ferropy/tests/codegen/strings.rs
 expression: translation
 ---
-```python
-def build(n: int) -> str:
-    s = ''
-    for i in range(n):
-        s = s + 'é,'
-        s += 'x'
-    return s
-def double(s: str) -> str:
-    t = s
-    s = s + s
-    s += s[0]
-    return t + '|' + s
-prefix = 'a'
-alias = prefix
-prefix += 'b'
-prefix = prefix + alias
-print(build(2), double('ab'), prefix, alias)
-GREETING = 'hi'
-def greet() -> str:
-    return GREETING
-GREETING = GREETING + '!'
-print(greet())
-```
-
-```output
-é,xé,x ab|ababa aba a
-hi!
-```
-
-```rust
-use ferropy_runtime::{self as rt, PyInt};
 thread_local! {
     /// GREETING
     static G0: rt::Global<String> = const { rt::Global::new() };
@@ -75,12 +44,3 @@ fn run() -> rt::Result<()> {
     rt::println!("{}", f2()?);
     Ok(())
 }
-#[global_allocator]
-static ALLOCATOR: rt::Allocator = rt::Allocator;
-fn main() {
-    if let Err(error) = run() {
-        rt::eprintln!("{error}");
-        std::process::exit(1);
-    }
-}
-```

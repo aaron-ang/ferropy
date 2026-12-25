@@ -2,48 +2,6 @@
 source: crates/ferropy/tests/codegen/control_flow.rs
 expression: translation
 ---
-```python
-def first(x: int) -> int:
-    if x > 0:
-        return 1
-    else:
-        return 2
-    after = 'text' + x
-    return after
-
-def second(x: int) -> int:
-    if x > 0:
-        return 1
-    elif True:
-        return 2
-    else:
-        return 3
-
-def third(x: int) -> int:
-    if x > 0:
-        y = 1
-    elif True:
-        y = 2
-    else:
-        return 0
-    return y
-
-n = 0
-while True:
-    n = n + 1
-    if n > 2:
-        break
-if False:
-    print('dead', n + 'text')
-print(first(3), first(-3), n, second(-1), third(-1))
-```
-
-```output
-1 2 3 2 2
-```
-
-```rust
-use ferropy_runtime::{self as rt, PyInt};
 fn f0(v0: &PyInt) -> rt::Result<PyInt> {
     if (*v0) > PyInt::from(0i64) {
         return Ok(PyInt::from(1i64));
@@ -97,12 +55,3 @@ fn run() -> rt::Result<()> {
     }
     Ok(())
 }
-#[global_allocator]
-static ALLOCATOR: rt::Allocator = rt::Allocator;
-fn main() {
-    if let Err(error) = run() {
-        rt::eprintln!("{error}");
-        std::process::exit(1);
-    }
-}
-```

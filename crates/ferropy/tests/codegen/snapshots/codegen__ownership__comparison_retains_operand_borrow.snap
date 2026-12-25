@@ -2,23 +2,6 @@
 source: crates/ferropy/tests/codegen/ownership.rs
 expression: translation
 ---
-```python
-def take(x: str) -> str:
-    return x
-
-def equal(a: str) -> bool:
-    result = a == take(a)
-    return result
-
-print(equal('x'))
-```
-
-```output
-True
-```
-
-```rust
-use ferropy_runtime::{self as rt, PyNumber};
 fn f0(v0: String) -> rt::Result<String> {
     return Ok(v0);
 }
@@ -31,12 +14,3 @@ fn run() -> rt::Result<()> {
     rt::println!("{}", PyNumber::from(f1(String::from("x"))?));
     Ok(())
 }
-#[global_allocator]
-static ALLOCATOR: rt::Allocator = rt::Allocator;
-fn main() {
-    if let Err(error) = run() {
-        rt::eprintln!("{error}");
-        std::process::exit(1);
-    }
-}
-```

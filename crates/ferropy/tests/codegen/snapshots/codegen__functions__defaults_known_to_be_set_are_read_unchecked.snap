@@ -1,0 +1,18 @@
+---
+source: crates/ferropy/tests/codegen/functions.rs
+expression: translation
+---
+thread_local! {
+    /// the default of `y` in `scaled`
+    static G0: rt::Global<PyInt> = const { rt::Global::new() };
+}
+fn f0(v0: PyInt, v1: PyInt) -> rt::Result<PyInt> {
+    return Ok((v0 * v1));
+}
+fn run() -> rt::Result<()> {
+    let v0: PyInt;
+    v0 = PyInt::from(3i64);
+    rt::Global::store(&G0, v0 + PyInt::from(1i64));
+    rt::println!("{}", f0(PyInt::from(2i64), rt::Global::get(&G0))?.to_str()?);
+    Ok(())
+}

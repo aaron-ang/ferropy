@@ -41,7 +41,7 @@ fn string_append() {
 
 #[test]
 fn unicode() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         s = 'aé🦀'
         print(len(s))
         print(s[1])
@@ -52,7 +52,7 @@ fn unicode() {
 
 #[test]
 fn string_iteration() {
-    assert_translation!(indoc! {r#"
+    differential::compare(indoc! {r#"
         def empty() -> str:
             return ""
 
@@ -137,7 +137,7 @@ fn string_index_errors() {
 
 #[test]
 fn fstring_fields() {
-    assert_translation!(indoc! {r#"
+    differential::compare(indoc! {r#"
         def show(n: int, x: float, s: str) -> str:
             return f"n={n} x={x} s={s!r} {s!a} {{braces}} {n=} {x = } {s=!s} {s=:}"
         def grow(items: list[int]) -> str:
@@ -157,8 +157,19 @@ fn fstring_fields() {
 }
 
 #[test]
-fn fstring_specs() {
+fn constant_fstring_specs_are_literals() {
     assert_translation!(indoc! {r#"
+        def show(n: int, x: float, s: str) -> str:
+            return f"{n:,} {x:.2f} {s:>5}"
+
+
+        print(show(1234, 0.5, 'a'))
+    "#});
+}
+
+#[test]
+fn fstring_specs() {
+    differential::compare(indoc! {r#"
         def ints(n: int) -> str:
             return f"{n:,}|{n:_}|{n:_x}|{n:#_b}|{n:#o}|{n:X}|{n:+08}|{n: }|{n:=+12,}|{n:*^9}|{n:e}|{n:.2%}|{n:n}|{n:d}"
         def floats(x: float) -> str:
@@ -201,7 +212,7 @@ fn fstring_specs() {
 // spec, and later releases before them.
 #[test]
 fn fstring_conversion_order() {
-    assert_translation!(indoc! {r#"
+    differential::compare(indoc! {r#"
         def grow(items: list[int]) -> str:
             items.append(len(items))
             return ""

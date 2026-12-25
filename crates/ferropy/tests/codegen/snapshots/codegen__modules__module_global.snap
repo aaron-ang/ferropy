@@ -2,36 +2,6 @@
 source: crates/ferropy/tests/codegen/modules.rs
 expression: translation
 ---
-```python
-LIMIT: int | None = None
-ITEMS: list[int] = []
-
-
-def limit() -> int:
-    if LIMIT is None:
-        return -1
-    return LIMIT
-
-
-def add(n: int) -> None:
-    ITEMS.append(n)
-
-
-print(limit())
-LIMIT = 5
-add(limit())
-add(2)
-print(ITEMS)
-```
-
-```output
--1
-[5, 2]
-```
-
-```rust
-use ferropy_runtime::{self as rt, PyInt, PyList, Value};
-const PYTHON: rt::Python = rt::Python::V3_14;
 thread_local! {
     /// LIMIT
     static G0: rt::Global<Option<PyInt>> = const { rt::Global::new() };
@@ -58,12 +28,3 @@ fn run() -> rt::Result<()> {
     rt::println!("{}", rt::Global::name(&G1, "ITEMS")?.to_str(PYTHON)?);
     Ok(())
 }
-#[global_allocator]
-static ALLOCATOR: rt::Allocator = rt::Allocator;
-fn main() {
-    if let Err(error) = run() {
-        rt::eprintln!("{error}");
-        std::process::exit(1);
-    }
-}
-```

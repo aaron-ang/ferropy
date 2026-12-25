@@ -2,73 +2,6 @@
 source: crates/ferropy/tests/codegen/modules.rs
 expression: translation
 ---
-```python
-# input.py
-from typing import Final
-
-import limits
-from limits import TAG
-
-STEP: Final = 3
-LOW: Final[int] = -9223372036854775808
-RATE: Final = 2.5
-HUGE: Final = 1e400
-ON: Final = True
-NAME: Final[str] = 'é'
-WIDE: Final[float] = 1
-BIG: Final = 99999999999999999999
-EITHER: Final[int | str] = 5
-LOOSE: Final[object] = 's'
-
-
-def either() -> bool:
-    return isinstance(EITHER, int) and EITHER == 5
-
-
-def total(n: int) -> int:
-    t = 0
-    for i in range(n):
-        t += STEP
-    return t
-
-
-def scaled() -> float:
-    k: Final = 2
-    return RATE * k
-
-
-LATE: Final = 7
-print(total(4), LOW, RATE, HUGE, ON, NAME, WIDE, BIG, LATE)
-print(scaled(), WIDE / 2, NAME + TAG, limits.LIMIT, limits.label())
-DERIVED: Final = STEP * 2
-AFTER: Final = 'after'
-print(DERIVED, AFTER)
-print(either(), isinstance(EITHER, str), LOOSE, isinstance(limits.CHOICE, str))
-```
-
-```python
-# limits.py
-from typing import Final
-
-LIMIT: Final = 10
-TAG: Final = '!'
-CHOICE: Final[int | str] = 'c'
-
-
-def label() -> str:
-    return TAG + TAG
-```
-
-```output
-12 -9223372036854775808 2.5 inf True é 1 99999999999999999999 7
-5.0 0.5 é! 10 !!
-6 after
-True False s True
-```
-
-```rust
-use ferropy_runtime::{self as rt, Op, PyInt, PyNumber, Value};
-const PYTHON: rt::Python = rt::Python::V3_14;
 /// STEP
 const K0: i64 = 3i64;
 /// LOW
@@ -174,14 +107,6 @@ fn run() -> rt::Result<()> {
     }
     Ok(())
 }
-#[global_allocator]
-static ALLOCATOR: rt::Allocator = rt::Allocator;
-fn main() {
-    if let Err(error) = run() {
-        rt::eprintln!("{error}");
-        std::process::exit(1);
-    }
-}
 /// `limits`
 mod m1 {
     use ferropy_runtime::{self as rt, PyInt};
@@ -229,4 +154,3 @@ mod m1 {
         Ok(())
     }
 }
-```

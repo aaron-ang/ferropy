@@ -4,7 +4,7 @@ use crate::differential::{self, assert_translation};
 
 #[test]
 fn float_widening() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def half(x: float) -> float:
             return x / 2
         print(half(5))
@@ -14,7 +14,7 @@ fn float_widening() {
 
 #[test]
 fn arithmetic_precedence() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         print(2 + 3 * 4 == 14)
         print(not False)
     "});
@@ -22,7 +22,7 @@ fn arithmetic_precedence() {
 
 #[test]
 fn numeric_edges() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         print(1e-5)
         print(1e20)
         print(9007199254740993 == 9007199254740992.0)
@@ -34,7 +34,7 @@ fn numeric_edges() {
 
 #[test]
 fn signed_bounds() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         print(-9223372036854775808)
         for i in range(9223372036854775806, 9223372036854775807, 2):
             print(i)
@@ -78,7 +78,7 @@ fn zero_division_messages() {
 
 #[test]
 fn promotion() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def inc(n: int) -> int:
             return n + 1
         x = 9223372036854775807
@@ -98,7 +98,7 @@ fn promotion() {
 
 #[test]
 fn floor_and_round() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         print(-7 // 3)
         print(-7 % 3)
         print(7 // -3)
@@ -121,7 +121,7 @@ fn floor_and_round() {
 
 #[test]
 fn numeric_annotations() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def integer(x: int) -> int:
             return x
         def real(x: float) -> float:
@@ -256,7 +256,7 @@ fn rejects_complex_ordering_operators() {
 
 #[test]
 fn complex() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         z = complex(3, 4)
         print(z.real)
         print(z.imag)
@@ -274,7 +274,7 @@ fn complex() {
 
 #[test]
 fn numeric_order() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def left() -> int:
             print(1)
             return 9223372036854775807
@@ -290,7 +290,7 @@ fn numeric_order() {
 #[test]
 fn huge_int_arithmetic() {
     let huge = format!("1{}", "0".repeat(400));
-    assert_translation!(&formatdoc! {"
+    differential::compare(&formatdoc! {"
         x = {huge}
         print(x / x)
         print(-1 / x)
@@ -301,7 +301,7 @@ fn huge_int_arithmetic() {
 
 #[test]
 fn bool_widening() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         x: int = True
         print(x)
         x = 2
@@ -324,7 +324,7 @@ fn mixed_complex() {
         print(1 / complex(inf, 0))
         print(complex(inf, inf) * complex(1, 0))
     "};
-    assert_translation!(source);
+    differential::compare(source);
 }
 
 #[test]

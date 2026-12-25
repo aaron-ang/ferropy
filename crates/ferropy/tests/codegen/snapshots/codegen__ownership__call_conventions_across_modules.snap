@@ -2,42 +2,6 @@
 source: crates/ferropy/tests/codegen/ownership.rs
 expression: translation
 ---
-```python
-# input.py
-import worker
-
-
-def forward(xs: list[int]) -> list[int]:
-    return worker.retain(xs)
-
-
-def grow(xs: list[int]) -> None:
-    worker.append(xs)
-
-
-xs = [1]
-alias = forward(xs)
-grow(alias)
-print(xs, alias)
-```
-
-```python
-# worker.py
-def retain(xs: list[int]) -> list[int]:
-    return xs
-
-
-def append(xs: list[int]) -> None:
-    xs.append(3)
-```
-
-```output
-[1, 3] [1, 3]
-```
-
-```rust
-use ferropy_runtime::{self as rt, PyInt, PyList, Value};
-const PYTHON: rt::Python = rt::Python::V3_14;
 fn f0(v0: PyList) -> rt::Result<PyList> {
     return Ok(crate::m1::f0(v0)?);
 }
@@ -54,14 +18,6 @@ fn run() -> rt::Result<()> {
     f1(&v1)?;
     rt::println!("{} {}", v0.to_str(PYTHON)?, v1.to_str(PYTHON)?);
     Ok(())
-}
-#[global_allocator]
-static ALLOCATOR: rt::Allocator = rt::Allocator;
-fn main() {
-    if let Err(error) = run() {
-        rt::eprintln!("{error}");
-        std::process::exit(1);
-    }
 }
 /// `worker`
 mod m1 {
@@ -93,4 +49,3 @@ mod m1 {
         Ok(())
     }
 }
-```

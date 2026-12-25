@@ -29,7 +29,7 @@ fn dict_views_reject_targets_without_types() {
 
 #[test]
 fn dict_view_targets() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def show(d: dict[str, int], pairs: dict[str, tuple[int, int]]) -> None:
             for k, v in d.items():
                 print(k, v)
@@ -54,7 +54,7 @@ fn rejects_a_constant_index_past_the_end() {
 
 #[test]
 fn bubble_sort() {
-    assert_translation!(include_str!("../fixtures/bubble_sort.py"));
+    differential::compare(include_str!("../fixtures/bubble_sort.py"));
 }
 
 #[test]
@@ -64,7 +64,7 @@ fn word_count() {
 
 #[test]
 fn list_aliasing() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def push(items: list[int], value: int) -> None:
             items.append(value)
 
@@ -85,7 +85,7 @@ fn list_aliasing() {
 
 #[test]
 fn list_extension() {
-    assert_translation!(indoc! {r#"
+    differential::compare(indoc! {r#"
         def g() -> list[int]:
             print("g")
             return [7]
@@ -111,7 +111,7 @@ fn list_extension() {
 
 #[test]
 fn loop_rebinds_iterable() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         xs = [1, 2]
         for x in xs:
             xs = [9]
@@ -141,7 +141,7 @@ fn list_number_loops() {
 
 #[test]
 fn collection_evaluation_order() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def grow(items: list[int]) -> int:
             items.append(0)
             return len(items) - 1
@@ -169,7 +169,7 @@ fn collection_evaluation_order() {
 
 #[test]
 fn tuples() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def swap(p: tuple[int, str]) -> tuple[str, int]:
             a, b = p
             return (b, a)
@@ -190,7 +190,7 @@ fn tuples() {
 
 #[test]
 fn unpacking_strings_and_dicts() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def keys(d: dict[str, int]) -> str:
             first, second = d
             return first + second
@@ -248,7 +248,7 @@ fn unpacking_string_and_dict_errors() {
 
 #[test]
 fn starred_targets() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def split(xs: list[int]) -> tuple[int, list[int]]:
             first, *rest = xs
             return first, rest
@@ -280,7 +280,7 @@ fn starred_targets() {
 
 #[test]
 fn nested_targets() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         a, *(b, c) = [1, 2, 3]
         print(a, b, c)
         (d, *e), f = [1, 2, 3], 4
@@ -367,7 +367,7 @@ fn nested_target_errors() {
 
 #[test]
 fn starred_elements() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def grow(xs: list[int]) -> list[int]:
             return [0, *xs, 9]
 
@@ -393,7 +393,7 @@ fn starred_elements() {
 
 #[test]
 fn starred_print() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         xs = [1, 2.5, True, None]
         t = ('a', [1, 'b'])
         print(*xs)
@@ -424,7 +424,7 @@ fn starred_target_errors() {
 
 #[test]
 fn dicts() {
-    assert_translation!(indoc! {r"
+    differential::compare(indoc! {r"
         d = {1: 'a', True: 'b', 1.0: 'c'}
         print(d)
         ages: dict[str, int] = {}
@@ -518,7 +518,7 @@ fn collection_errors() {
 
 #[test]
 fn repetition() {
-    assert_translation!(indoc! {r#"
+    differential::compare(indoc! {r#"
         def n(k: int) -> int:
             print("n", k)
             return k
@@ -657,7 +657,7 @@ fn rejects_unsupported_collections() {
 #[test]
 fn stale_item_narrowing() {
     // ty keeps a narrowed item type after a call or an alias changes the item.
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def f(items: list[int]) -> None:
             items[0] = 5
 
@@ -676,7 +676,7 @@ fn stale_item_narrowing() {
 
 #[test]
 fn self_containing_list() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         items: list[object] = [1]
         items.append(items)
         print(items)
@@ -685,7 +685,7 @@ fn self_containing_list() {
 
 #[test]
 fn nan_identity() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def folded() -> float:
             return 1e308 * 10 - 1e308 * 10
 
@@ -714,7 +714,7 @@ fn nan_identity() {
 
 #[test]
 fn ordering() {
-    assert_translation!(indoc! {r#"
+    differential::compare(indoc! {r#"
         def f(tag: str, xs: list[int]) -> list[int]:
             print(tag)
             return xs
@@ -818,7 +818,7 @@ fn self_containing_comparison_raises_recursion_error() {
 // the recursion limit near depth 1000 on 3.11.
 #[test]
 fn deep_tuple_keys() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         def nest(depth: int, k: tuple[object, ...]) -> tuple[object, ...]:
             for _ in range(depth):
                 k = (k,)
@@ -850,7 +850,7 @@ fn rejects_stale_mutable_item_projections() {
 
 #[test]
 fn captured_mutable_items_keep_their_kind() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         xs: list[int | str] = [1]
         alias = xs
         item = xs[0]
@@ -874,7 +874,7 @@ fn captured_mutable_items_keep_their_kind() {
 
 #[test]
 fn tag_aware_consumers_read_current_mutable_items() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         items: list[int | str] = [1]
         alias = items
         if isinstance(items[0], int):
@@ -891,7 +891,7 @@ fn tag_aware_consumers_read_current_mutable_items() {
 
 #[test]
 fn tag_aware_consumers_read_current_mutable_method_results() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         table: dict[str, int | str] = {'key': 1}
         alias = table
         if isinstance(table.get('key'), int):

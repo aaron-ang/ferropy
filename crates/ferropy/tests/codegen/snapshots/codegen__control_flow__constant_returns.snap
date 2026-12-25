@@ -2,22 +2,6 @@
 source: crates/ferropy/tests/codegen/control_flow.rs
 expression: translation
 ---
-```python
-def f() -> int:
-    if True:
-        return g()
-def g() -> int:
-    while True:
-        return 3
-print(f())
-```
-
-```output
-3
-```
-
-```rust
-use ferropy_runtime::{self as rt, PyInt};
 fn f0() -> rt::Result<PyInt> {
     {
         return Ok(f1()?);
@@ -32,12 +16,3 @@ fn run() -> rt::Result<()> {
     rt::println!("{}", f0()?.to_str()?);
     Ok(())
 }
-#[global_allocator]
-static ALLOCATOR: rt::Allocator = rt::Allocator;
-fn main() {
-    if let Err(error) = run() {
-        rt::eprintln!("{error}");
-        std::process::exit(1);
-    }
-}
-```

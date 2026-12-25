@@ -1,10 +1,10 @@
 use indoc::indoc;
 
-use crate::differential::{self, assert_translation, assert_unordered_translation};
+use crate::differential;
 
 #[test]
 fn set_displays_and_methods() {
-    assert_unordered_translation!(indoc! {r#"
+    differential::compare_unordered(indoc! {r#"
         def make(n: int) -> set[int]:
             result = set()
             for i in range(n):
@@ -48,7 +48,7 @@ fn set_displays_and_methods() {
 
 #[test]
 fn set_operators() {
-    assert_unordered_translation!(indoc! {"
+    differential::compare_unordered(indoc! {"
         def show(label: str, s: set[int] | frozenset[int]) -> None:
             print(label, s)
 
@@ -92,7 +92,7 @@ fn set_operators() {
 
 #[test]
 fn equal_numbers_are_one_element() {
-    assert_unordered_translation!(indoc! {"
+    differential::compare_unordered(indoc! {"
         print({2305843009213693951, 1, 33, 2305843009213693952, 1.5, 5, (1, 2), 9, 17, -2, -1})
         print({0.5, 1.0, 0.0, -0.0, 1e300, 1e-300, 1.25})
         print({1j, 3j, -1j, 1.0, 1, 0j, -0j})
@@ -104,7 +104,7 @@ fn equal_numbers_are_one_element() {
 
 #[test]
 fn numbers_hash_as_documented() {
-    assert_translation!(indoc! {"
+    differential::compare(indoc! {"
         print(hash(0), hash(-1), hash(-2), hash(2305843009213693951), hash(2305843009213693952))
         print(hash(-2305843009213693953), hash(1000000000000000000000000000000), hash(-1000000000000000000000000000000))
         print(hash(True), hash(False), hash(1.0), hash(0.5), hash(-1.5), hash(0.1), hash(1e300))
@@ -115,7 +115,7 @@ fn numbers_hash_as_documented() {
 
 #[test]
 fn none_strings_and_tuples_in_sets() {
-    assert_unordered_translation!(indoc! {"
+    differential::compare_unordered(indoc! {"
         def f(x: int | None) -> None:
             s = {None, 0, -1, 1.5, (None, 2), x}
             s.add(None)
@@ -168,7 +168,7 @@ fn set_errors_match_cpython() {
 #[test]
 fn set_methods_take_every_kind_of_operand() {
     // A set needle matches the equal frozenset.
-    assert_unordered_translation!(indoc! {"
+    differential::compare_unordered(indoc! {"
         s = {frozenset({1}), 2, 3}
         print({1} in s, {5} in s)
         s.discard({1})
@@ -202,7 +202,7 @@ fn rejects_what_sets_cannot_reproduce() {
 
 #[test]
 fn sets_in_comprehensions_and_conditional_expressions() {
-    assert_unordered_translation!(indoc! {"
+    differential::compare_unordered(indoc! {"
         x = 1
         print(set([y for y in {9, 1, 25, 17, 33}]))
         print(set([a + b for a in {1, 9, 17} for b in {17, 9, 1}]))

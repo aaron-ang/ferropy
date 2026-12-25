@@ -1,0 +1,8 @@
+---
+source: crates/ferropy/tests/codegen/functions.rs
+expression: translation
+---
+fn run() -> rt::Result<()> {
+    rt::print!("{}, {}!\n", PyInt::from(1i64).to_str()?, String::from("b"));
+    Ok(())
+}
