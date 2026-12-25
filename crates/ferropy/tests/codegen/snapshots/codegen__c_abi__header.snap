@@ -8,6 +8,14 @@ expression: header
 * The first calling thread owns the module. Other threads receive
 * FERROPY_FINANCE_EXCEPTION with RuntimeError, even after that thread exits.
 * Keep the library loaded while its calling threads remain alive.
+* Non-null result and error pointers must address writable, aligned storage.
+* Initialize error buffer/capacity fields; nonzero capacity requires that many
+* writable bytes. Result, descriptor and buffer regions must not overlap.
+* A null error pointer discards details; zero capacity permits a null buffer.
+* On failure, required includes the trailing NUL; short buffers receive a UTF-8
+* prefix without splitting characters. No allocation or runtime value is transferred.
+* Only OK writes the result. Conversion errors occur after Python executes,
+* including side effects; integers and booleans are never coerced to float.
 */
 
 #ifndef FERROPY_finance_H
@@ -41,16 +49,11 @@ expression: header
 
 /**
  * Python returned a value the ABI cannot represent without changing its kind.
- * The function has run, including its side effects, but the result is unchanged.
- * Integers and booleans are never converted to float.
  */
 #define FERROPY_FINANCE_CONVERSION_ERROR 4
 
 /**
- * Error storage owned by the caller. Passing a null error pointer discards
- * details. A zero capacity permits a null buffer. On failure, `required`
- * includes the trailing NUL; a short buffer receives a complete UTF-8 prefix.
- * No allocation or runtime value is transferred to the caller.
+ * Error storage owned by the caller.
  */
 typedef struct Ferropy_finance_Error {
   char *buffer;
@@ -66,94 +69,75 @@ extern "C" {
 #endif // __cplusplus
 
 /**
- * Call the selected Python function `calculate_tax`.
- *
- * # Safety
- *
- * Non-null result and error pointers must address writable, aligned
- * storage. Error buffer/capacity fields must be initialized. A
- * nonzero capacity requires a buffer with that many writable bytes.
- * Result, descriptor and buffer regions must not overlap one another.
+ * Call the selected Python function `calculate_tax`. Calculate tax on the supplied amount, including / * and * / from ** / *.py.
  */
-uint32_t ferropy_finance_calculate_tax(double argument0,
+uint32_t ferropy_finance_calculate_tax(double amount,
                                        double *result,
                                        struct Ferropy_finance_Error *error);
 
 /**
  * Call the selected Python function `identity`.
- *
- * # Safety
- *
- * Non-null result and error pointers must address writable, aligned
- * storage. Error buffer/capacity fields must be initialized. A
- * nonzero capacity requires a buffer with that many writable bytes.
- * Result, descriptor and buffer regions must not overlap one another.
  */
-uint32_t ferropy_finance_identity(double argument0,
+uint32_t ferropy_finance_identity(double value,
                                   double *result,
                                   struct Ferropy_finance_Error *error);
 
 /**
  * Call the selected Python function `reciprocal`.
- *
- * # Safety
- *
- * Non-null result and error pointers must address writable, aligned
- * storage. Error buffer/capacity fields must be initialized. A
- * nonzero capacity requires a buffer with that many writable bytes.
- * Result, descriptor and buffer regions must not overlap one another.
  */
-uint32_t ferropy_finance_reciprocal(double argument0,
+uint32_t ferropy_finance_reciprocal(double value,
                                     double *result,
                                     struct Ferropy_finance_Error *error);
 
 /**
  * Call the selected Python function `negate`.
- *
- * # Safety
- *
- * Non-null result and error pointers must address writable, aligned
- * storage. Error buffer/capacity fields must be initialized. A
- * nonzero capacity requires a buffer with that many writable bytes.
- * Result, descriptor and buffer regions must not overlap one another.
  */
-uint32_t ferropy_finance_negate(bool argument0, bool *result, struct Ferropy_finance_Error *error);
+uint32_t ferropy_finance_negate(bool value,
+                                bool *result,
+                                struct Ferropy_finance_Error *error);
 
 /**
  * Call the selected Python function `integer_result`.
- *
- * # Safety
- *
- * Non-null result and error pointers must address writable, aligned
- * storage. Error buffer/capacity fields must be initialized. A
- * nonzero capacity requires a buffer with that many writable bytes.
- * Result, descriptor and buffer regions must not overlap one another.
  */
-uint32_t ferropy_finance_integer_result(double *result, struct Ferropy_finance_Error *error);
+uint32_t ferropy_finance_integer_result(double *result,
+                                        struct Ferropy_finance_Error *error);
 
 /**
  * Call the selected Python function `huge_integer_result`.
- *
- * # Safety
- *
- * Non-null result and error pointers must address writable, aligned
- * storage. Error buffer/capacity fields must be initialized. A
- * nonzero capacity requires a buffer with that many writable bytes.
- * Result, descriptor and buffer regions must not overlap one another.
  */
-uint32_t ferropy_finance_huge_integer_result(double *result, struct Ferropy_finance_Error *error);
+uint32_t ferropy_finance_huge_integer_result(double *result,
+                                             struct Ferropy_finance_Error *error);
 
 /**
  * Call the selected Python function `boolean_result`.
- *
- * # Safety
- *
- * Non-null result and error pointers must address writable, aligned
- * storage. Error buffer/capacity fields must be initialized. A
- * nonzero capacity requires a buffer with that many writable bytes.
- * Result, descriptor and buffer regions must not overlap one another.
  */
-uint32_t ferropy_finance_boolean_result(double *result, struct Ferropy_finance_Error *error);
+uint32_t ferropy_finance_boolean_result(double *result,
+                                        struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `parameter_names`.
+ */
+uint32_t ferropy_finance_parameter_names(bool double_,
+                                         bool double2,
+                                         bool result2,
+                                         bool error2,
+                                         bool leading,
+                                         bool parameter5,
+                                         bool restrict2,
+                                         bool py_NULL,
+                                         bool invoke,
+                                         bool and_eq2,
+                                         bool and_eq22,
+                                         bool bitand2,
+                                         bool bitor2,
+                                         bool compl2,
+                                         bool not_eq2,
+                                         bool or_eq2,
+                                         bool xor2,
+                                         bool xor22,
+                                         bool xor_eq2,
+                                         bool *result,
+                                         struct Ferropy_finance_Error *error);
 
 #ifdef __cplusplus
 }  // extern "C"

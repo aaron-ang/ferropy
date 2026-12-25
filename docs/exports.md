@@ -42,7 +42,14 @@ greetings = { path = ".ferropy/greetings.lib" }
 ```
 
 If your project is a Cargo workspace, list `.ferropy` in its `workspace.exclude`.
-Rust callers can use `greetings::greet("Ada".into())?`; `prefix` stays internal.
+Rust callers can use `greetings::greet("Ada")?`; `prefix` stays internal.
+
+Parameters annotated `str` in Python accept `impl Into<String>`, so callers can pass string
+slices or move owned strings. Converting a slice allocates a string; moving a
+`String` does not copy its contents. This improves call syntax without changing
+the implementation's ownership requirements. Python defaults remain explicit
+arguments in Rust and C. Python function docstrings appear in generated API
+documentation.
 
 ## Python extensions
 
@@ -89,7 +96,7 @@ For `calculate_tax(amount: float) -> float` in `finance.py`, the header declares
 
 ```c
 uint32_t ferropy_finance_calculate_tax(
-    double argument0,
+    double amount,
     double *result,
     struct Ferropy_finance_Error *error
 );

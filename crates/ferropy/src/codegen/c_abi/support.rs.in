@@ -23,8 +23,9 @@ enum Failure {
     Conversion(&'static str),
 }
 
-/// Error storage owned by the caller. Passing a null error pointer discards
-/// details. A zero capacity permits a null buffer. On failure, `required`
+/// Error storage owned by the caller.
+/// Passing a null error pointer discards details. A zero capacity permits a null
+/// buffer. On failure, `required`
 /// includes the trailing NUL; a short buffer receives a complete UTF-8 prefix.
 /// No allocation or runtime value is transferred to the caller.
 #[repr(C)]

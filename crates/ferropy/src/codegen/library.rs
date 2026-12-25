@@ -14,7 +14,8 @@ use std::{
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::quote;
 use ruff_db::source;
-use ruff_python_ast::StmtFunctionDef;
+use ruff_python_ast::{Expr, Stmt, StmtFunctionDef};
+use ruff_python_trivia::textwrap;
 use ruff_text_size::{Ranged, TextRange};
 
 use super::{Signature, functions};
@@ -22,6 +23,8 @@ use crate::db::TranspilerDb;
 use crate::exports;
 use crate::program::Program;
 use crate::rust_type::RustType;
+
+mod docs;
 
 /// The library's root items. The strict gate rejects the functions Rust
 /// cannot name.
@@ -81,7 +84,20 @@ fn wrapper(def: &StmtFunctionDef, id: &Ident, signature: &Signature, header: &st
         .iter()
         .map(|&ty| functions::boundary(ty))
         .collect::<Vec<_>>();
-    let types = wide.iter().map(qualified);
+    let types = wide.iter().map(|ty| match ty {
+        RustType::String => quote!(impl ::std::convert::Into<::std::string::String>),
+        _ => qualified(ty),
+    });
+    let conversions = params
+        .iter()
+        .zip(&wide)
+        .filter(|(_, ty)| **ty == RustType::String)
+        .map(|(param, _)| quote!(let #param = #param.into();));
+    let documentation = docs::python_blocks(&documentation(def));
+    let documentation = (!documentation.is_empty()).then(|| {
+        let lines = documentation.lines().map(|line| format!(" {line}"));
+        quote!(#[doc = ""] #(#[doc = #lines])*)
+    });
     let returns = qualified(&functions::boundary(signature.returns));
     let inner = signature.id();
     // Only `int` parameters narrow, to `PyInt`. An argument that is not an
@@ -139,6 +155,7 @@ fn wrapper(def: &StmtFunctionDef, id: &Ident, signature: &Signature, header: &st
     };
     quote! {
         #[doc = #doc]
+        #documentation
         ///
         /// Every argument must satisfy its Python annotation. Arguments with
         /// a default in Python are required here.
@@ -149,6 +166,7 @@ fn wrapper(def: &StmtFunctionDef, id: &Ident, signature: &Signature, header: &st
         /// first call, raised.
         pub fn #id(#(#params: #types),*) -> rt::Result<#returns> {
             m0::enter()?;
+            #(#conversions)*
             #call
         }
     }
@@ -197,5 +215,21 @@ fn qualified(ty: &RustType) -> TokenStream {
             quote!(&(impl Fn(#(#params),*) -> rt::Result<#returns> + ?Sized))
         }
         other => quote!(rt::#other),
+    }
+}
+
+pub(super) fn documentation(def: &StmtFunctionDef) -> String {
+    match def.body.first() {
+        Some(Stmt::Expr(stmt)) => match stmt.value.as_ref() {
+            Expr::StringLiteral(string) => {
+                let text = string.value.to_str();
+                let (summary, body) = text.split_once('\n').unwrap_or((text, ""));
+                format!("{}\n{}", summary.trim(), textwrap::dedent(body))
+                    .trim()
+                    .to_owned()
+            }
+            _ => String::new(),
+        },
+        _ => String::new(),
     }
 }

@@ -5,6 +5,25 @@ expression: snapshot.unwrap()
 pub use ferropy_runtime as rt;
 /// `def tally(word: str) -> int`
 ///
+/// Count calls for a word.
+///
+/// ````python
+/// print(tally("Ada"))
+/// ````
+///
+/// ````python
+/// assert isinstance(tally("Ada"), int)
+/// ````
+///
+///  >
+///  > ````python
+///  > print(tally("Ada"))
+///  > ````
+///
+/// ````rust
+/// assert_eq!(1 + 1, 2);
+/// ````
+///
 /// Every argument must satisfy its Python annotation. Arguments with
 /// a default in Python are required here.
 ///
@@ -12,8 +31,11 @@ pub use ferropy_runtime as rt;
 ///
 /// Returns the exception the function, or the module's code on the
 /// first call, raised.
-pub fn tally(word: ::std::string::String) -> rt::Result<rt::PyNumber> {
+pub fn tally(
+    word: impl ::std::convert::Into<::std::string::String>,
+) -> rt::Result<rt::PyNumber> {
     m0::enter()?;
+    let word = word.into();
     m0::f0(word)
 }
 /// `def type(x: int, step: int = 1) -> int`

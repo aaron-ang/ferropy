@@ -5,6 +5,10 @@ print("loaded")
 
 @export
 def calculate_tax(amount: float) -> float:
+    """Calculate tax on the supplied amount, including /* and */ from **/*.py.
+
+    The rate is fixed at twenty percent.
+    """
     return amount * 0.2
 
 
@@ -40,3 +44,14 @@ def boolean_result() -> float:
 
 def unselected(value: int) -> int:
     return value + 1
+
+
+@export
+def parameter_names(double: bool, double_: bool, result: bool, error: bool,
+                    _leading: bool, réel: bool, restrict: bool, NULL: bool,
+                    invoke: bool, and_eq: bool, and_eq2: bool, bitand: bool,
+                    bitor: bool, compl: bool, not_eq: bool, or_eq: bool,
+                    xor: bool, xor2: bool, xor_eq: bool) -> bool:
+    return (double and double_ and result and error and _leading and réel and restrict and NULL
+            and invoke and and_eq and and_eq2 and bitand and bitor and compl and not_eq
+            and or_eq and xor and xor2 and xor_eq)

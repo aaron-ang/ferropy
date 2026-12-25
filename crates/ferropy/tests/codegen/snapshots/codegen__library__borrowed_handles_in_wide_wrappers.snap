@@ -1,5 +1,6 @@
 ---
 source: crates/ferropy/tests/codegen/library.rs
+assertion_line: 345
 expression: snapshot.unwrap()
 ---
 pub use ferropy_runtime as rt;
@@ -34,10 +35,11 @@ pub fn update(
 /// first call, raised.
 pub fn inspect(
     n: rt::PyNumber,
-    text: ::std::string::String,
+    text: impl ::std::convert::Into<::std::string::String>,
     maybe: ::std::option::Option<rt::PyNumber>,
 ) -> rt::Result<bool> {
     m0::enter()?;
+    let text = text.into();
     match (n, maybe) {
         (
             rt::PyNumber::Int(n),

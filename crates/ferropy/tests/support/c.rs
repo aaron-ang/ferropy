@@ -3,13 +3,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cc::Build;
+use cc::{Build, Tool};
 
 use super::process;
 
-pub fn compile_c_client(dir: &Path, source: &Path, library: &str) -> PathBuf {
+fn compiler(dir: &Path) -> Tool {
     let host = rustc_version::version_meta().unwrap().host;
-    let compiler = Build::new()
+    Build::new()
         .host(&host)
         .target(&host)
         .opt_level(0)
@@ -17,7 +17,34 @@ pub fn compile_c_client(dir: &Path, source: &Path, library: &str) -> PathBuf {
         .out_dir(dir)
         .cargo_metadata(false)
         .try_get_compiler()
-        .unwrap();
+        .unwrap()
+}
+
+pub fn check_cpp_header(dir: &Path, header: &str) {
+    let source = dir.join("header.cpp");
+    fs::write(&source, format!("#include \"{header}\"\n")).unwrap();
+    let compiler = compiler(dir);
+    let mut command = compiler.to_command();
+    command.current_dir(dir);
+    if compiler.is_like_msvc() {
+        command.args(["/nologo", "/TP", "/std:c++17", "/W4", "/WX", "/Zs"]);
+    } else {
+        command.args([
+            "-x",
+            "c++",
+            "-std=c++17",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-pedantic",
+            "-fsyntax-only",
+        ]);
+    }
+    process::stdout(command.arg(source));
+}
+
+pub fn compile_c_client(dir: &Path, source: &Path, library: &str) -> PathBuf {
+    let compiler = compiler(dir);
     let executable = dir.join(process::exe("client"));
     let mut command = compiler.to_command();
     command.current_dir(dir).arg(source);
