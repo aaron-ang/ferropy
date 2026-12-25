@@ -66,7 +66,7 @@ pub(super) fn function(function: &Function) -> TokenStream {
             result: *mut #returns,
             error: *mut AbiError,
         ) -> u32 {
-            unsafe { invoke(result, error, || #call) }
+            unsafe { self::invoke(result, error, || #call) }
         }
     }
 }
@@ -96,7 +96,19 @@ fn parameters(function: &Function) -> Vec<Ident> {
             }
             if matches!(
                 base.as_str(),
-                "self" | "Self" | "super" | "crate" | "restrict"
+                "self"
+                    | "Self"
+                    | "super"
+                    | "crate"
+                    | "restrict"
+                    | "and_eq"
+                    | "bitand"
+                    | "bitor"
+                    | "compl"
+                    | "not_eq"
+                    | "or_eq"
+                    | "xor"
+                    | "xor_eq"
             ) {
                 base.push('2');
             }

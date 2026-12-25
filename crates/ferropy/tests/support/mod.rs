@@ -16,7 +16,7 @@ mod unordered;
 // warn about its re-export.
 #[allow(unused_imports)]
 pub use self::{
-    c::compile_c_client,
+    c::{check_cpp_header, compile_c_client},
     cli::{errors, ferropy, generated_rust, lock, rejection},
     cpython::cpython,
     dirs::{cache, target, tempdir, test_dir},

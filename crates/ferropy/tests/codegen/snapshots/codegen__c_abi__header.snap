@@ -1,6 +1,5 @@
 ---
 source: crates/ferropy/tests/codegen/c_abi.rs
-assertion_line: 187
 expression: header
 ---
 /* finance: native C ABI, without CPython.
@@ -126,6 +125,17 @@ uint32_t ferropy_finance_parameter_names(bool double_,
                                          bool parameter5,
                                          bool restrict2,
                                          bool py_NULL,
+                                         bool invoke,
+                                         bool and_eq2,
+                                         bool and_eq22,
+                                         bool bitand2,
+                                         bool bitor2,
+                                         bool compl2,
+                                         bool not_eq2,
+                                         bool or_eq2,
+                                         bool xor2,
+                                         bool xor22,
+                                         bool xor_eq2,
                                          bool *result,
                                          struct Ferropy_finance_Error *error);
 

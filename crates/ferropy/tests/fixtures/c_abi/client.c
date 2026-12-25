@@ -111,7 +111,8 @@ int main(void) {
     scalar_results();
     bool named_result = false;
     assert(ferropy_finance_parameter_names(true, true, true, true, true, true, true, true,
-                                           &named_result, NULL) == FERROPY_FINANCE_OK);
+                                           true, true, true, true, true, true, true, true,
+                                           true, true, true, &named_result, NULL) == FERROPY_FINANCE_OK);
     assert(named_result);
     conversions();
     exceptions();

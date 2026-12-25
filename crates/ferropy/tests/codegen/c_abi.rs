@@ -66,6 +66,7 @@ fn c_client_matches_python(python: &str) {
             .iter()
             .all(|name| name != &format!("{prefix}ferropy_finance_unselected"))
     );
+    support::check_cpp_header(&dir, "finance.h");
     let client = support::compile_c_client(&dir, &support::fixture("c_abi/client.c"), "finance");
     let standalone = dir.join("standalone");
     fs::create_dir(&standalone).unwrap();
