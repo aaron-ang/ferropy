@@ -6,43 +6,27 @@
 //! [`eprintln!`](crate::eprintln), which do the same and write unchanged
 //! elsewhere.
 
+mod buffer;
 #[cfg(any(windows, test))]
-use std::borrow::Cow;
+mod text;
+
 use std::{
     cell::RefCell,
     env,
     ffi::OsStr,
     fmt,
-    io::{self, BufWriter, ErrorKind, IsTerminal as _, Stdout, Write},
+    fs::File,
+    io::{self, ErrorKind, IsTerminal as _, Write},
     process::{self, ExitCode},
 };
 
+use self::buffer::Buffer;
 use crate::{Python, Result};
-
-// BufWriter bypasses its buffer for large writes. Python 3.14+ retains
-// their unwritten bytes too, so only a failed direct write needs a new buffer.
-struct Retained<'a>(&'a mut BufWriter<Stdout>);
-
-impl Write for Retained<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let result = self.0.write(bytes);
-        if result.is_err() && self.0.buffer().is_empty() {
-            let mut pending = BufWriter::with_capacity(bytes.len().saturating_add(1), io::stdout());
-            pending.write_all(bytes)?;
-            *self.0 = pending;
-        }
-        result
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
-    }
-}
 
 struct Output {
     python: Python,
     unbuffered: bool,
-    buffered: Option<BufWriter<Stdout>>,
+    buffered: Option<Buffer<File>>,
 }
 
 thread_local! {
@@ -52,16 +36,28 @@ thread_local! {
 /// Run a standalone program and flush its standard output before reporting
 /// an uncaught error and again at shutdown.
 ///
-/// A failed shutdown flush changes the exit status to 120. Libraries leave
+/// A failed finalization flush changes the exit status to 120. Libraries leave
 /// stream ownership and process shutdown to their callers.
 pub fn run(python: Python, program: impl FnOnce() -> Result<()>) -> ExitCode {
     let unbuffered = env::var_os("PYTHONUNBUFFERED").is_some_and(|value| unbuffered(&value));
+    let buffered = (!unbuffered && !io::stdout().is_terminal())
+        .then(|| Buffer::stdout(python))
+        .transpose();
+    let buffered = match buffered {
+        Ok(stream) => stream,
+        Err(error) => {
+            let _ = write(
+                io::stderr().lock(),
+                format_args!("{}\n", os_error(&error, "stdout")),
+            );
+            return ExitCode::FAILURE;
+        }
+    };
     OUTPUT.with_borrow_mut(|output| {
         *output = Some(Output {
             python,
             unbuffered,
-            buffered: (!unbuffered && !io::stdout().is_terminal())
-                .then(|| BufWriter::new(io::stdout())),
+            buffered,
         });
     });
     let result = program();
@@ -96,10 +92,11 @@ fn flush_stdout() -> io::Result<()> {
 }
 
 fn finish(python: Python, error: Option<&dyn fmt::Display>) -> u8 {
+    // CPython tries this flush before the uncaught exception report,
+    // and retries a failed flush during finalization. Successful scripts
+    // also perform the first flush.
+    let _ = flush_stdout();
     if let Some(error) = error {
-        // CPython tries this flush before the uncaught exception report,
-        // and retries a failed flush during finalization.
-        let _ = flush_stdout();
         let _ = write(io::stderr().lock(), format_args!("{error}\n"));
     }
     let flushed = flush_stdout();
@@ -118,7 +115,7 @@ fn finish(python: Python, error: Option<&dyn fmt::Display>) -> u8 {
         );
         // BufWriter's destructor would retry the failed write.
         if let Some(stream) = output.and_then(|output| output.buffered) {
-            let _ = stream.into_parts();
+            stream.discard();
         }
         return 120;
     }
@@ -174,20 +171,7 @@ pub fn print(text: fmt::Arguments<'_>) {
                 result
             };
         };
-        let result = if output.python >= Python::V3_14 {
-            write(Retained(stream), text)
-        } else {
-            write(stream, text)
-        };
-        if result.is_err()
-            && output.python < Python::V3_14
-            && let Some(stream) = output.buffered.take()
-        {
-            // Earlier TextIOWrapper releases consume pending text when
-            // an implicit write fails, unlike explicit flush.
-            let _ = stream.into_parts();
-        }
-        result
+        write(stream, text)
     });
     report(result, "stdout");
 }
@@ -211,7 +195,7 @@ pub fn flush() {
 fn write(mut stream: impl Write, text: fmt::Arguments<'_>) -> io::Result<()> {
     #[cfg(windows)]
     {
-        stream.write_all(text_mode(&text.to_string()).as_bytes())
+        text::write(&mut stream, text)
     }
     #[cfg(not(windows))]
     {
@@ -275,17 +259,6 @@ fn crt_errno(code: i32) -> (i32, &'static str) {
         (32, "Broken pipe")
     } else {
         (22, "Invalid argument")
-    }
-}
-
-// Translate line ends as a CPython text stream on Windows does: each `"\n"`
-// becomes `"\r\n"`, even after a `"\r"`.
-#[cfg(any(windows, test))]
-fn text_mode(text: &str) -> Cow<'_, str> {
-    if text.contains('\n') {
-        Cow::Owned(text.replace('\n', "\r\n"))
-    } else {
-        Cow::Borrowed(text)
     }
 }
 

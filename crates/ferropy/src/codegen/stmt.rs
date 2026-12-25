@@ -362,7 +362,13 @@ impl Emitter<'_, '_> {
             } else {
                 self.borrowed(arg)?
             };
-            printables.push(expr::displayed((value, ty))?);
+            let complex = ty == RustType::Complex;
+            let value = expr::displayed((value, ty))?;
+            printables.push(if complex {
+                quote!(#value.to_string())
+            } else {
+                value
+            });
         }
         let unused = !starred && args.len() < 2;
         for (name, value) in keywords {
@@ -384,10 +390,21 @@ impl Emitter<'_, '_> {
                 ),
             }
         }
-        if let Some(spread) = spread {
-            printables.push(separator.join(&spread));
-        }
-        let print = printed(printables, &separator, &end);
+        let print = if let Some(spread) = spread {
+            let separator = separator.tokens();
+            let end = end.tokens();
+            quote!({
+                for (i, value) in (#spread).iter().enumerate() {
+                    if i > 0 {
+                        rt::print!("{}", #separator);
+                    }
+                    rt::print!("{}", value.to_str(PYTHON)?);
+                }
+                rt::print!("{}", #end);
+            })
+        } else {
+            printed(printables, &separator, &end)
+        };
         let print = match flush {
             Flush::Never => print,
             Flush::Always => quote!(#print rt::stdio::flush();),
@@ -769,13 +786,11 @@ enum Piece {
 }
 
 impl Piece {
-    // Join the `str` of each of `values` with this separator.
-    fn join(&self, values: &TokenStream) -> TokenStream {
-        let separator = match self {
+    fn tokens(&self) -> TokenStream {
+        match self {
             Self::Text(text) => quote!(#text),
             Self::Value(value) => quote!(&#value),
-        };
-        Operations::owned(quote!(rt::strings::join_str(&#values, #separator, PYTHON)?))
+        }
     }
 
     fn write(&self, format: &mut String, values: &mut Vec<TokenStream>) {

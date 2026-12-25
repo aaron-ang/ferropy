@@ -1,4 +1,6 @@
-use indoc::indoc;
+use std::collections::BTreeSet;
+
+use indoc::{formatdoc, indoc};
 
 use crate::support::Program;
 use crate::{differential, native, support};
@@ -39,22 +41,8 @@ fn stdout_precedes_uncaught_error(python: &str) {
 
 fn failed_shutdown_flush(python: &str) {
     let dir = support::test_dir();
-    let sources = [
-        "print('hello')\n",
-        "print('hello', flush=True)\n",
-        "print('x' * 100000)\n",
-        indoc! {"
-            xs = [1]
-            print('before', end='')
-            print(xs[5])
-        "},
-        indoc! {"
-            for i in range(200000):
-                print(i)
-        "},
-    ];
-    for source in sources {
-        let program = Program::from(source);
+    for source in buffered_sources(python) {
+        let program = Program::from(source.as_str());
         let checked = differential::check(&dir, &program, python);
         assert!(checked.status.success(), "{checked:?}");
         let rust = support::generated_rust(&dir, program.entry());
@@ -88,6 +76,64 @@ fn failed_shutdown_flush(python: &str) {
             );
         }
     }
+}
+
+fn buffered_sources(python: &str) -> Vec<String> {
+    let sizes = support::stdout(
+        support::cpython(python)
+            .env_remove("PYTHONUNBUFFERED")
+            .args([
+                "-c",
+                indoc! {"
+            import sys
+            stream = sys.stdout
+            binary = stream.buffer
+            print(stream._CHUNK_SIZE, binary.__sizeof__() - type(binary).__basicsize__)
+        "},
+            ]),
+    );
+    let sizes: Vec<_> = sizes
+        .split_whitespace()
+        .map(|size| size.parse::<usize>().unwrap())
+        .collect();
+    let chunk = sizes[0];
+    let boundaries: BTreeSet<_> = sizes
+        .into_iter()
+        .flat_map(|size| [size - 1, size, size + 1])
+        .chain([1_000_000])
+        .collect();
+    let mut sources = vec![
+        "print('hello')\n".to_owned(),
+        "print('hello', flush=True)\n".to_owned(),
+        indoc! {"
+            xs = [1]
+            print('before', end='')
+            print(xs[5])
+        "}
+        .to_owned(),
+        indoc! {"
+            for i in range(200000):
+                print(i)
+        "}
+        .to_owned(),
+        formatdoc! {"
+            print('a', end='')
+            print('x' * {half}, 'y' * {half}, end='')
+        ", half = chunk / 2},
+        formatdoc! {"
+            print('a', end='')
+            print(*['x' * {half}, 'y' * {half}], end='')
+        ", half = chunk / 2},
+        formatdoc! {"
+            print('a' * {}, end='')
+            print(1 + 2j, end='')
+        ", chunk - 1},
+    ];
+    for size in boundaries {
+        sources.push(format!("print('x' * {size})\n"));
+        sources.push(format!("print('x' * {size}, end='')\n"));
+    }
+    sources
 }
 
 fn stdout_reader_closes_after_first_line(python: &str) {
