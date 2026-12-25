@@ -1083,8 +1083,15 @@ fn nested_functions_as_function_values() {
 }
 
 #[test]
-fn rejects_closures_over_rebound_names() {
-    insta::assert_snapshot!(differential::rejected(indoc! {"
+fn nested_functions_read_current_values() {
+    differential::compare(indoc! {"
+        from collections.abc import Callable
+
+
+        def apply(f: Callable[[int], int], x: int) -> int:
+            return f(x)
+
+
         def twice(n: int) -> int:
             k = 1
 
@@ -1107,6 +1114,267 @@ fn rejects_closures_over_rebound_names() {
             return g()
 
 
+        def parameter(n: int) -> int:
+            def g() -> int:
+                return n + 1
+
+            print(g())
+            if n > 0:
+                n = 10
+            return g()
+
+
+        def looped() -> None:
+            total = 0
+
+            def show() -> None:
+                print(total)
+
+            for i in range(3):
+                total += i
+                show()
+            for j in range(2):
+                def read() -> int:
+                    return j * 10
+
+                print(read())
+
+
+        def lambdas() -> None:
+            w = 2
+
+            def run() -> int:
+                return apply(lambda x: x + w, 1)
+
+            print(run(), sorted([3, 1, 2], key=lambda v: v * w))
+            w = -20
+            print(run(), sorted([3, 1, 2], key=lambda v: v * w))
+
+
+        def kinds() -> None:
+            label = 'a'
+            items = [1]
+            m = 1
+
+            def show() -> str:
+                return label + str(len(items)) + str(m * 2)
+
+            print(show())
+            label = 'b'
+            items = [1, 2]
+            items.append(3)
+            m = 2.5
+            print(show())
+
+
+        print(twice(1), branches(True), branches(False), parameter(1))
+        looped()
+        lambdas()
+        kinds()
+    "});
+}
+
+#[test]
+fn nested_functions_passed_on_read_current_values() {
+    differential::compare(indoc! {"
+        from collections.abc import Callable
+
+
+        def apply(f: Callable[[int], int], x: int) -> int:
+            return f(x)
+
+
+        def keyed() -> None:
+            sign = 1
+
+            def key(v: int) -> int:
+                return v * sign
+
+            def add(v: int) -> int:
+                return v + sign
+
+            print(sorted([3, 1, 2], key=key), apply(add, 1))
+            sign = -1
+            print(sorted([3, 1, 2], key=key), apply(add, 1))
+
+
+        def passthrough() -> None:
+            base = 1
+
+            def leaf() -> int:
+                return base
+
+            def middle() -> int:
+                def inner() -> int:
+                    return leaf() * 10
+                return inner()
+
+            print(middle())
+            base = 2
+            print(middle())
+
+
+        keyed()
+        passthrough()
+    "});
+}
+
+#[test]
+fn nested_functions_read_variables_bound_later() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterator
+
+
+        def grand(n: int) -> int:
+            def middle() -> int:
+                def leaf() -> int:
+                    return k * 2
+
+                return leaf() + k
+
+            k = n
+            first = middle()
+            k = n * 5
+            return first * 100 + middle()
+
+
+        def siblings() -> str:
+            label = 'a'
+
+            def read() -> str:
+                return label
+
+            def call() -> str:
+                return read() + '!'
+
+            first = call()
+            label = 'b'
+            return first + call()
+
+
+        def block(flag: bool) -> int:
+            if flag:
+                val = 3
+
+            def show() -> int:
+                return val
+
+            total = show() if flag else 0
+            val = 4
+            return total * 10 + show()
+
+
+        def recursive() -> int:
+            limit = 2
+
+            def count(i: int) -> int:
+                if i >= limit:
+                    return i
+                return count(i + 1)
+
+            first = count(0)
+            limit = 5
+            return first * 10 + count(0)
+
+
+        def generators() -> list[list[int]]:
+            step = 1
+            m = 1
+
+            def make() -> Iterator[int]:
+                return (x * step for x in range(3))
+
+            def scale(x: int) -> int:
+                return x * m
+
+            g = make()
+            h = (scale(x) for x in range(3))
+            step = 100
+            m = 7
+            return [sorted(g), sorted(h)]
+
+
+        def restored() -> int:
+            r = 1
+
+            def show() -> int:
+                return r
+
+            del r
+            r = 9
+            return show()
+
+
+        print(grand(1), siblings(), block(True), block(False), recursive())
+        print(generators(), restored())
+    "});
+}
+
+#[test]
+fn nested_functions_share_one_cell_per_variable() {
+    differential::compare(indoc! {"
+        def mixed() -> int:
+            def early() -> int:
+                return y
+
+            y = 2
+
+            def late() -> int:
+                return y * 10
+
+            def both() -> int:
+                return late() + early()
+
+            return both()
+
+
+        def overwritten() -> int:
+            x = 1
+            x = 5
+
+            def g() -> int:
+                return x
+
+            return g()
+
+
+        print(mixed(), overwritten())
+    "});
+}
+
+#[test]
+fn nested_functions_read_unbound_variables() {
+    differential::compare_messages(indoc! {"
+        def once() -> int:
+            x = 1
+
+            def g() -> int:
+                return x
+
+            print(g())
+            del x
+            return g()
+
+
+        print(once())
+    "});
+    differential::compare_messages(indoc! {"
+        def early() -> int:
+            def g() -> int:
+                return pending
+
+            print(g())
+            pending = 1
+            return pending
+
+
+        print(early())
+    "});
+}
+
+#[test]
+fn rejects_closures_over_rebound_names() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
         def later() -> int:
             def g() -> int:
                 return h() + m
@@ -1115,15 +1383,6 @@ fn rejects_closures_over_rebound_names() {
                 return 1
 
             m = 1
-            return g()
-
-
-        def parameter(n: int) -> int:
-            def g() -> int:
-                return n
-
-            if n > 0:
-                n = 1
             return g()
 
 
@@ -1164,31 +1423,20 @@ fn rejects_closures_over_rebound_names() {
             return inner()
 
 
-        print(twice(1), branches(True), later(), parameter(1), deeper(), imports(), marked())
+        print(later(), deeper(), imports(), marked())
     "}), @"
-    input.py:5:16: error[unsupported-syntax] closure over `k`, which `twice` rebinds is not supported
-    input.py:18:16: error[unsupported-syntax] closure over `k`, which `branches` rebinds is not supported
-    input.py:25:16: error[unsupported-syntax] closure over `h`, which `later` binds in a block or after the `def` is not supported
-    input.py:25:22: error[unsupported-syntax] closure over `m`, which `later` binds in a block or after the `def` is not supported
-    input.py:36:16: error[unsupported-syntax] closure over `n`, which `parameter` rebinds is not supported
-    input.py:50:9: error[unsupported-syntax] redefinition of function `g` is not supported
-    input.py:61:12: error[unsupported-syntax] importing `math` from outside the source root is not supported yet
-    input.py:64:16: error[unsupported-syntax] closure over `math`, which `imports` imports is not supported
-    input.py:74:9: error[unsupported-syntax] export marker on a nested function is not supported
+    input.py:3:16: error[unsupported-syntax] closure over `h`, which `later` binds in a block or after the `def` is not supported
+    input.py:19:9: error[unsupported-syntax] redefinition of function `g` is not supported
+    input.py:30:12: error[unsupported-syntax] importing `math` from outside the source root is not supported yet
+    input.py:33:16: error[unsupported-syntax] closure over `math`, which `imports` imports is not supported
+    input.py:43:9: error[unsupported-syntax] export marker on a nested function is not supported
     ");
 }
 
 #[test]
 fn rejects_closures_over_deleted_names() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
-        def once() -> int:
-            x = 1
-
-            def g() -> int:
-                return x
-
-            del x
-            return g()
+        from collections.abc import Callable
 
 
         def sometimes(flag: bool) -> int:
@@ -1212,11 +1460,20 @@ fn rejects_closures_over_deleted_names() {
             return g()
 
 
-        print(once(), sometimes(True), direct(True))
+        def called(f: Callable[[int], int]) -> int:
+            def g() -> int:
+                return f(3)
+
+            r = g()
+            del f
+            return r
+
+
+        print(sometimes(True), direct(True), called(abs))
     "}), @"
-    input.py:5:16: error[unsupported-syntax] closure over `x`, which `once` deletes is not supported
-    input.py:16:16: error[unsupported-syntax] closure over `g`, which `sometimes` deletes is not supported
-    input.py:29:12: error[possibly-unbound] calling `g` where its `def` may not have run is not supported
+    input.py:9:16: error[unsupported-syntax] closure over `g`, which `sometimes` deletes is not supported
+    input.py:22:12: error[possibly-unbound] calling `g` where its `def` may not have run is not supported
+    input.py:27:16: error[unsupported-syntax] closure over `f`, which `called` deletes is not supported
     ");
 }
 
@@ -1314,15 +1571,6 @@ fn rejects_function_definitions_that_may_not_run() {
             return inner()
 
 
-        def looped(n: int) -> int:
-            for i in range(n):
-                def read() -> int:
-                    return i
-
-                print(read())
-            return 0
-
-
         def emptied(n: int) -> int:
             for i in range(n):
                 def each() -> int:
@@ -1353,17 +1601,6 @@ fn rejects_function_definitions_that_may_not_run() {
             return either()
 
 
-        def grand(n: int) -> int:
-            def middle() -> int:
-                def leaf() -> int:
-                    return k
-
-                return leaf()
-
-            k = n
-            return middle()
-
-
         def passing(flag: bool) -> list[int]:
             if flag:
                 def key(v: int) -> int:
@@ -1390,20 +1627,18 @@ fn rejects_function_definitions_that_may_not_run() {
         finally:
             pass
         print(tried())
-        print(local(True), looped(1), emptied(1), sibling(True), branches(True), grand(1))
+        print(local(True), emptied(1), sibling(True), branches(True))
         print(passing(True))
     "}), @"
     input.py:12:7: error[possibly-unbound] calling `maybe` where its `def` may not have run is not supported
     input.py:20:12: error[possibly-unbound] calling `inner` where its `def` may not have run is not supported
-    input.py:26:20: error[unsupported-syntax] closure over `i`, which `looped` binds in a block or after the `def` is not supported
-    input.py:37:12: error[possibly-unbound] calling `each` where its `def` may not have run is not supported
-    input.py:46:16: error[unsupported-syntax] closure over `first`, which `sibling` binds in a block or after the `def` is not supported
-    input.py:56:13: error[unsupported-syntax] redefinition of function `either` is not supported
-    input.py:65:20: error[unsupported-syntax] closure over `k`, which `grand` binds in a block or after the `def` is not supported
-    input.py:78:28: error[possibly-unbound] passing `key` where its `def` may not have run is not supported
-    input.py:86:7: error[possibly-unbound] calling `stopped` where its `def` may not have run is not supported
-    input.py:90:9: error[unsupported-syntax] export marker on a function defined in a block is not supported
-    input.py:93:1: error[unsupported-syntax] `try` statement is not supported yet
+    input.py:28:12: error[possibly-unbound] calling `each` where its `def` may not have run is not supported
+    input.py:37:16: error[unsupported-syntax] closure over `first`, which `sibling` binds in a block or after the `def` is not supported
+    input.py:47:13: error[unsupported-syntax] redefinition of function `either` is not supported
+    input.py:58:28: error[possibly-unbound] passing `key` where its `def` may not have run is not supported
+    input.py:66:7: error[possibly-unbound] calling `stopped` where its `def` may not have run is not supported
+    input.py:70:9: error[unsupported-syntax] export marker on a function defined in a block is not supported
+    input.py:73:1: error[unsupported-syntax] `try` statement is not supported yet
     ");
 }
 

@@ -16,6 +16,7 @@ use super::{
     Crate, Emitter, Signature, Unsupported,
     expr::{self, Typed},
     projection::Consumption,
+    scope::Storage,
     state::{Capture, Fallback, Kind},
     stmt,
 };
@@ -254,6 +255,7 @@ impl Emitter<'_, '_> {
                     local: name.to_owned(),
                     id: format!("{binder_key}.<locals>.{name}"),
                     direct: true,
+                    cell: closure::shared_with_functions(&self.model, parsed, binder, name),
                 };
                 vec![(capture, ty)]
             };
@@ -324,6 +326,7 @@ impl Emitter<'_, '_> {
                             local: local.clone(),
                             id: local.clone(),
                             direct: false,
+                            cell: false,
                         };
                         captures.push((capture, ty));
                         Fallback::Captured(local)
@@ -474,8 +477,25 @@ impl Emitter<'_, '_> {
                     .map(|p| p.name().to_string()),
             )
             .collect::<Vec<_>>();
-        for (name, &ty) in names.iter().zip(params) {
-            self.bind_parameter(name, ty);
+        // The function keeps in cells the variables that nested functions
+        // capture and that may change or be unbound when they read them.
+        let prefix = format!("{}.<locals>.", sig.name);
+        let shared: Vec<String> = self
+            .functions
+            .values()
+            .flat_map(|nested| &nested.captures)
+            .filter(|capture| {
+                capture.cell && capture.id.strip_prefix(&prefix) == Some(&capture.local)
+            })
+            .map(|capture| capture.local.clone())
+            .collect();
+        self.cells.extend(shared);
+        for (index, (name, &ty)) in names.iter().zip(params).enumerate() {
+            if sig.captures.get(index).is_some_and(|capture| capture.cell) {
+                self.bind_cell(name, ty);
+            } else {
+                self.bind_parameter(name, ty);
+            }
         }
         self.returns = Some(returns);
         let cells = self.share_parameters(&names);
@@ -546,7 +566,7 @@ impl Emitter<'_, '_> {
         names
             .iter()
             .map(|name| &self.locals[name.as_str()])
-            .filter(|local| local.cell)
+            .filter(|local| local.storage == Storage::Cell)
             .map(|local| {
                 let id = local.id();
                 quote!(let #id = rt::Cell::new(#id);)
@@ -672,6 +692,24 @@ impl Emitter<'_, '_> {
             return Err(invalid());
         }
         Ok((bound, given))
+    }
+
+    // The cell of a variable a nested function captures, preferring one this
+    // function only passes through. The variable may be unbound yet, so the
+    // binder declares its cell where the call needs it.
+    fn capture_cell(&mut self, id: &str, local: &str, ty: RustType) -> Option<Typed> {
+        let inherited = inherited_key(id);
+        let key = if self.locals.contains_key(&inherited) {
+            inherited
+        } else {
+            local.to_owned()
+        };
+        if !self.locals.contains_key(&key) {
+            self.add_local(&key, ty);
+        }
+        let local = self.locals.get(&key).filter(|local| local.cell())?;
+        let cell = local.id();
+        Some((quote!(#cell.clone()), local.ty))
     }
 
     // Read a value a nested function captures, preferring one this function
@@ -878,9 +916,12 @@ impl Emitter<'_, '_> {
     ) -> Result<Vec<Option<(TextSize, Typed)>>> {
         let mut arguments = vec![None; sig.params.len()];
         for (index, capture) in sig.captures.iter().enumerate() {
-            let value = self
-                .captured_value(&capture.id, &capture.local)
-                .ok_or_else(|| anyhow!("{}: unbound capture {}", self.location(at), capture.id))?;
+            let value = if capture.cell {
+                self.capture_cell(&capture.id, &capture.local, sig.params[index])
+            } else {
+                self.captured_value(&capture.id, &capture.local)
+            }
+            .ok_or_else(|| anyhow!("{}: unbound capture {}", self.location(at), capture.id))?;
             // ty types a capture as narrowed where the def runs, so a later
             // call can pass a wider value. A wide value from a wide body goes
             // to the callee's wide copy instead.

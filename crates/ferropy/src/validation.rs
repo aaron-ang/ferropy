@@ -689,6 +689,19 @@ impl<'a> Validator<'a, '_> {
         Some(exact)
     }
 
+    // Report whether `binding` binds a function, a class or another value
+    // that no cell holds: anything but an assignment to a name or a
+    // parameter not annotated `Callable`.
+    fn function_binding(&self, binding: &Binding) -> bool {
+        match binding {
+            Binding::Name(_) => false,
+            Binding::Parameter(parameter) => parameter.annotation().is_some_and(|annotation| {
+                analysis::callable_annotation(self.model, annotation).is_some()
+            }),
+            Binding::Other => true,
+        }
+    }
+
     // A `Callable` parameter borrows the function it receives, which a
     // stored generator cannot outlive. Lifted nested functions receive their
     // captures as parameters, so every enclosing `def` counts.
@@ -1291,21 +1304,33 @@ impl<'a> Validator<'a, '_> {
                 continue;
             }
             let name = &free.name.id;
-            let construct = match free.bindings.as_slice() {
-                _ if closure::deletes(&outer.body, name) => {
+            let bindings = closure::outer_bindings(outer, &free);
+            let unsupported = if free.bindings.iter().any(|&binding| imports(outer, binding)) {
+                let construct = format!("closure over `{name}`, which `{}` imports", outer.name);
+                Unsupported::new(construct, false)
+            } else if closure::fixed(outer, def, &free) {
+                continue;
+            } else if bindings.is_empty()
+                || bindings
+                    .iter()
+                    .any(|binding| self.function_binding(binding))
+            {
+                let construct = if closure::deletes(&outer.body, name) {
                     format!("closure over `{name}`, which `{}` deletes", outer.name)
-                }
-                [binding] if bound_before(outer, def, *binding) => continue,
-                [binding] if imports(outer, *binding) => {
-                    format!("closure over `{name}`, which `{}` imports", outer.name)
-                }
-                [] | [_] => format!(
-                    "closure over `{name}`, which `{}` binds in a block or after the `def`",
-                    outer.name
-                ),
-                _ => format!("closure over `{name}`, which `{}` rebinds", outer.name),
+                } else if bindings.len() > 1 {
+                    format!("closure over `{name}`, which `{}` rebinds", outer.name)
+                } else {
+                    format!(
+                        "closure over `{name}`, which `{}` binds in a block or after the `def`",
+                        outer.name
+                    )
+                };
+                Unsupported::new(construct, false)
+            } else {
+                // ty types the read with every binding that can reach it.
+                continue;
             };
-            self.unsupported(free.name.range(), &Unsupported::new(construct, false));
+            self.unsupported(free.name.range(), &unsupported);
         }
     }
 
@@ -1387,26 +1412,6 @@ fn simple_parameters(lambda: &ExprLambda) -> bool {
             && parameters.vararg.is_none()
             && parameters.kwarg.is_none()
     })
-}
-
-// Report whether a binding in `outer` runs before `def` on every path: it
-// binds a parameter, or a statement directly in the body before `def` binds
-// it without a block around it.
-fn bound_before(outer: &StmtFunctionDef, def: &StmtFunctionDef, binding: TextRange) -> bool {
-    outer
-        .parameters
-        .iter()
-        .any(|param| param.name().range() == binding)
-        || outer
-            .body
-            .iter()
-            .take_while(|stmt| stmt.end() <= def.start())
-            .any(|stmt| {
-                matches!(
-                    stmt,
-                    Stmt::Assign(_) | Stmt::AnnAssign(_) | Stmt::FunctionDef(_)
-                ) && stmt.range().contains_range(binding)
-            })
 }
 
 // Report whether values of `ty` hold no other values that ty types, so a

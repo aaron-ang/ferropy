@@ -401,3 +401,27 @@ fn borrowed_handles_in_wide_wrappers() {
     }
     insta::assert_snapshot!(snapshot.unwrap());
 }
+
+// A wide copy keeps the variables that nested functions share in cells of
+// wide types, which the wide copies of those functions take.
+#[test]
+fn cells_in_wide_wrappers() {
+    for version in RELEASES {
+        let dir = support::test_dir();
+        Program::fixture("cell_library", "libt.py").write(&dir);
+        support::stdout(differential::ferropy(&dir, "check").args([
+            "--lib",
+            "--python-version",
+            version,
+            "libt.py",
+        ]));
+        let rust = fs::read_to_string(dir.join(".ferropy/libt.lib/src/lib.rs")).unwrap();
+        let python = differential::cpython(version, &dir.join("caller.py"));
+        assert!(python.status.success(), "{python:?}");
+        assert_eq!(
+            call_library_from(&dir, &rust, &support::fixture("cell_library/caller.rs")),
+            String::from_utf8(python.stdout).unwrap(),
+            "{version}",
+        );
+    }
+}
