@@ -14,7 +14,6 @@ path = "../ferropy/runtime/src/lib.rs"
 [dependencies]
 foldhash = "0.2"
 hashbrown = { version = "0.17", default-features = false, features = ["inline-more"] }
-indexmap = "2"
 libm = "0.2"
 mimalloc = { version = "0.1", optional = true }
 num-bigint = "0.4"

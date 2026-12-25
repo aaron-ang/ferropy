@@ -36,13 +36,14 @@ impl Error {
 type Result<T> = result::Result<T, Error>;
 
 // A shared handle and the position of its next child. A dict alternates
-// between keys and values, so a tuple key can itself suspend the walk. A set
+// between keys and values, so a tuple key can itself suspend the walk. It
+// also keeps the position of its current entry among its slots. A set
 // formats the list of its elements, as `set_repr` does, and is never on its
 // own path because its elements are hashable.
 enum Frame {
     List(PyList, usize),
     Tuple(PyTuple, usize),
-    Dict(PyDict, usize),
+    Dict(PyDict, usize, usize),
     Set(Vec<Value>, usize, Kind),
 }
 
@@ -57,7 +58,7 @@ impl Frame {
         match self {
             Self::List(list, _) => list.id(),
             Self::Tuple(tuple, _) => tuple.id(),
-            Self::Dict(dict, _) => dict.id(),
+            Self::Dict(dict, ..) => dict.id(),
             Self::Set(keys, ..) => keys.as_ptr().cast(),
         }
     }
@@ -75,7 +76,7 @@ impl Frame {
         let (index, len) = match self {
             Self::List(list, index) => (index, list.len()),
             Self::Tuple(tuple, index) => (index, tuple.values().len()),
-            Self::Dict(dict, index) => (index, dict.len() * 2),
+            Self::Dict(dict, index, _) => (index, dict.len() * 2),
             Self::Set(keys, index, _) => (index, keys.len()),
         };
         let i = *index;
@@ -95,7 +96,7 @@ impl Frame {
         match self {
             Self::List(list, _) => write(&list.items()[i], out),
             Self::Tuple(tuple, _) => write(&tuple.values()[i], out),
-            Self::Dict(dict, _) => dict.with_item(i, |value| write(value, out)),
+            Self::Dict(dict, _, position) => dict.with_item(i, position, |value| write(value, out)),
             Self::Set(keys, ..) => write(&keys[i], out),
         }
     }
@@ -112,7 +113,7 @@ fn write(value: &Value, out: &mut String) -> Result<Step> {
         Value::None => out.push_str("None"),
         Value::Str(s) => out.push_str(&strings::repr(s)),
         Value::List(list) => return Ok(Step::Enter(Frame::List(list.clone(), 0))),
-        Value::Dict(dict) => return Ok(Step::Enter(Frame::Dict(dict.clone(), 0))),
+        Value::Dict(dict) => return Ok(Step::Enter(Frame::Dict(dict.clone(), 0, 0))),
         Value::Tuple(tuple) => return Ok(Step::Enter(Frame::Tuple(tuple.clone(), 0))),
         Value::Set(set) if set.len() == 0 => out.push_str("set()"),
         Value::FrozenSet(set) if set.len() == 0 => out.push_str("frozenset()"),

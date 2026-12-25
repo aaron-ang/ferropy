@@ -2,11 +2,13 @@
 
 use std::{
     cell::{Ref, RefCell},
+    hash::BuildHasher,
     rc::Rc,
+    vec,
 };
 
 use foldhash::fast::RandomState;
-use indexmap::IndexMap;
+use hashbrown::HashTable;
 use num_bigint::BigInt;
 
 use crate::{PyInt, PyTuple, Python, Result, RuntimeError, Value, compare, key::Key, repr, value};
@@ -23,9 +25,6 @@ pub enum View {
 }
 
 /// A Python `dict`. Cloning the handle aliases the same dict, as Python names do.
-// Iteration follows insertion order, so the hasher is not observable.
-// foldhash costs a fraction of SipHash. Strings, the keys that come from
-// input, hash with SipHash first, so floods need SipHash collisions.
 #[derive(Debug, Clone)]
 pub struct PyDict(Rc<Table>);
 
@@ -33,30 +32,259 @@ pub struct PyDict(Rc<Table>);
 struct Table {
     // The release whose wording key errors use.
     python: Python,
-    entries: RefCell<IndexMap<Key, Value, RandomState>>,
+    entries: RefCell<Entries>,
+}
+
+// CPython's compact layout, so that a loop that changes the dict it iterates
+// visits the entries CPython's does. A deletion leaves a hole, and only a
+// resize compacts the entries, at the insertions where CPython resizes.
+#[derive(Debug)]
+struct Entries {
+    // Iteration follows insertion order, so the hasher is not observable.
+    // foldhash costs a fraction of SipHash. Strings, the keys that come from
+    // input, hash with SipHash first, so floods need SipHash collisions.
+    hasher: RandomState,
+    // The release whose table sizes the entries follow.
+    python: Python,
+    slots: Vec<Option<Entry>>,
+    // The position in `slots` of each entry.
+    index: HashTable<usize>,
+    len: usize,
+    // The number of slots CPython's table fills before an insertion resizes it.
+    usable: usize,
+    // The kind of CPython's table, which its first key decides unless a
+    // display presized it.
+    kind: Option<Kind>,
+}
+
+// CPython stores a table whose keys are all `str` apart, and resizes it
+// before it inserts any other key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Str,
+    General,
+}
+
+impl Kind {
+    fn of(key: &Value) -> Self {
+        if matches!(key, Value::Str(_)) {
+            Self::Str
+        } else {
+            Self::General
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Entry {
+    hash: u64,
+    key: Key,
+    value: Value,
+}
+
+// `PyDict_MINSIZE` and `USABLE_FRACTION` in CPython's `dictobject.c`: the
+// smallest table, and the slots a table of `size` buckets fills.
+const MIN_SIZE: usize = 8;
+
+fn usable(size: usize) -> usize {
+    (size << 1) / 3
+}
+
+// The slots of the table that CPython's `calculate_log2_keysize` sizes for
+// `min_size` buckets. Before 3.13 it rounds up past a power of two, and past
+// the smallest table for fewer than eight buckets.
+fn usable_for(min_size: usize, python: Python) -> usize {
+    let size = if python >= Python::V3_13 {
+        min_size.max(MIN_SIZE).next_power_of_two()
+    } else {
+        1 << (((min_size | MIN_SIZE) - 1) | (MIN_SIZE - 1)).bit_width()
+    };
+    usable(size)
+}
+
+// CPython's `estimate_log2_keysize`: the table for `len` entries.
+fn estimated(len: usize, python: Python) -> usize {
+    usable_for((len * 3).div_ceil(2), python)
+}
+
+// CPython's compiler builds a display in chunks, and merges each into the
+// first. A chunk ends at the pair after it holds half of
+// `STACK_USE_GUIDELINE`. It builds a chunk of up to that half in a dict that
+// `dict_new_presized` sizes, and a longer one by insertion.
+const STACK_USE_GUIDELINE: usize = 30;
+const CHUNK: usize = STACK_USE_GUIDELINE / 2 + 2;
+
+impl Entries {
+    // An empty table, which its first key gives a kind.
+    fn new(python: Python) -> Self {
+        Self {
+            hasher: RandomState::default(),
+            python,
+            slots: Vec::new(),
+            index: HashTable::new(),
+            len: 0,
+            usable: usable(MIN_SIZE),
+            kind: None,
+        }
+    }
+
+    // The next chunk of a display. `dict_new_presized` leaves the dict of up
+    // to five pairs empty, and gives a larger one the kind of all its keys.
+    fn chunk(pairs: &mut vec::IntoIter<(Value, Value)>, python: Python) -> Result<Self> {
+        let len = pairs.len().min(CHUNK);
+        let mut entries = Self::new(python);
+        entries.slots.reserve(len);
+        entries
+            .index
+            .reserve(len, |_| unreachable!("the index is empty"));
+        if len > usable(MIN_SIZE) && len <= STACK_USE_GUIDELINE / 2 {
+            entries.usable = estimated(len, python);
+            let all_str = pairs.as_slice()[..len]
+                .iter()
+                .all(|(key, _)| Kind::of(key) == Kind::Str);
+            entries.kind = Some(if all_str { Kind::Str } else { Kind::General });
+        }
+        for (key, value) in pairs.take(len) {
+            entries.insert(Key::stored(key, "a dict key", python)?, value);
+        }
+        Ok(entries)
+    }
+
+    // Insert the entries of another chunk, which CPython's `dict_merge`
+    // makes room for at once when they outnumber the whole table.
+    fn merge(&mut self, other: Self) {
+        if self.usable < other.len {
+            if other.kind != Some(Kind::Str) {
+                self.kind = Some(Kind::General);
+            }
+            self.resize_to(estimated(self.len + other.len, self.python));
+        }
+        for entry in other.slots.into_iter().flatten() {
+            self.insert(entry.key, entry.value);
+        }
+    }
+
+    fn entry(&self, position: usize) -> &Entry {
+        filled(&self.slots, position)
+    }
+
+    fn find(&self, key: &Key) -> Option<usize> {
+        self.find_hashed(self.hasher.hash_one(key), key)
+    }
+
+    fn find_hashed(&self, hash: u64, key: &Key) -> Option<usize> {
+        self.index
+            .find(hash, |&position| self.entry(position).key == *key)
+            .copied()
+    }
+
+    fn get(&self, key: &Key) -> Option<&Value> {
+        self.find(key).map(|position| &self.entry(position).value)
+    }
+
+    fn insert(&mut self, key: Key, value: Value) {
+        let hash = self.hasher.hash_one(&key);
+        if let Some(position) = self.find_hashed(hash, &key) {
+            self.slots[position]
+                .as_mut()
+                .expect("the index holds filled slots")
+                .value = value;
+            return;
+        }
+        let kind = Kind::of(&key.0);
+        match self.kind {
+            None => self.kind = Some(kind),
+            Some(Kind::Str) if kind == Kind::General => {
+                self.kind = Some(kind);
+                self.grow();
+            }
+            Some(_) => {}
+        }
+        if self.slots.len() >= self.usable {
+            self.grow();
+        }
+        let Self { slots, index, .. } = self;
+        index.insert_unique(hash, slots.len(), |&position| hash_at(slots, position));
+        slots.push(Some(Entry { hash, key, value }));
+        self.len += 1;
+    }
+
+    fn remove(&mut self, key: &Key) -> Option<Entry> {
+        let hash = self.hasher.hash_one(key);
+        let Self { slots, index, .. } = self;
+        let found = index.find_entry(hash, |&position| filled(slots, position).key == *key);
+        let (position, _) = found.ok()?.remove();
+        self.len -= 1;
+        slots[position].take()
+    }
+
+    // Resize to CPython's `GROWTH_RATE`, three times the entries.
+    fn grow(&mut self) {
+        self.resize_to(usable_for(self.len * 3, self.python));
+    }
+
+    // Take `usable` slots and drop the holes that deletions left.
+    fn resize_to(&mut self, usable: usize) {
+        self.usable = usable;
+        if self.slots.len() == self.len {
+            return;
+        }
+        self.slots.retain(Option::is_some);
+        let Self { slots, index, .. } = self;
+        index.clear();
+        for (position, slot) in slots.iter().enumerate() {
+            let hash = slot.as_ref().expect("holes were dropped").hash;
+            index.insert_unique(hash, position, |&position| hash_at(slots, position));
+        }
+    }
+
+    // The position of the first entry at or after `position`.
+    fn next(&self, position: usize) -> Option<usize> {
+        let rest = self.slots.get(position..)?;
+        Some(position + rest.iter().position(Option::is_some)?)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &Entry> {
+        self.slots.iter().flatten()
+    }
+}
+
+fn filled(slots: &[Option<Entry>], position: usize) -> &Entry {
+    slots[position]
+        .as_ref()
+        .expect("the index holds filled slots")
+}
+
+fn hash_at(slots: &[Option<Entry>], position: usize) -> u64 {
+    filled(slots, position).hash
 }
 
 impl PyDict {
     /// Create an empty dict that raises the errors of `python`.
     #[must_use]
     pub fn new(python: Python) -> Self {
-        Self(Rc::new(Table {
-            python,
-            entries: RefCell::default(),
-        }))
+        Self::with_entries(Entries::new(python), python)
     }
 
-    /// Create a dict from entries in order. A later equal key replaces the
-    /// value and keeps the first key, as a dict display does.
+    /// Create a dict from entries in order, as a dict display does. A later
+    /// equal key replaces the value and keeps the first key.
     ///
     /// # Errors
     /// Raises a type error for an unhashable key.
     pub fn from_pairs(pairs: Vec<(Value, Value)>, python: Python) -> Result<Self> {
-        let dict = Self::new(python);
-        for (key, value) in pairs {
-            dict.set(key, value)?;
+        let mut pairs = pairs.into_iter();
+        let mut entries = Entries::chunk(&mut pairs, python)?;
+        while pairs.len() > 0 {
+            entries.merge(Entries::chunk(&mut pairs, python)?);
         }
-        Ok(dict)
+        Ok(Self::with_entries(entries, python))
+    }
+
+    fn with_entries(entries: Entries, python: Python) -> Self {
+        Self(Rc::new(Table {
+            python,
+            entries: RefCell::new(entries),
+        }))
     }
 
     /// The number of entries, as `len` reports it.
@@ -104,10 +332,10 @@ impl PyDict {
     /// Raises a key error for a missing key and a type error for an unhashable key.
     pub fn delete(&self, key: Value) -> Result<()> {
         let key = self.key(key)?;
-        let removed = self.0.entries.borrow_mut().shift_remove_entry(&key);
+        let removed = self.0.entries.borrow_mut().remove(&key);
         match removed {
-            Some((key, value)) => {
-                value::release(vec![key.0, value]);
+            Some(entry) => {
+                value::release(vec![entry.key.0, entry.value]);
                 Ok(())
             }
             None => Err(self.missing(&key)),
@@ -120,17 +348,19 @@ impl PyDict {
     /// Raises a type error for an unhashable key.
     pub fn contains(&self, key: &Value) -> Result<bool> {
         let key = self.key(key.clone())?;
-        Ok(self.entries().contains_key(&key))
+        Ok(self.entries().find(&key).is_some())
     }
 
     /// Iterate over one view of the entries in insertion order.
     #[must_use]
     pub fn view(&self, view: View) -> DictIter {
+        let len = self.len();
         DictIter {
             dict: self.clone(),
             view,
-            index: 0,
-            len: self.len(),
+            position: 0,
+            len,
+            remaining: len,
         }
     }
 
@@ -162,12 +392,12 @@ impl PyDict {
         Key::stored(value, "a dict key", self.0.python)
     }
 
-    fn entries(&self) -> Ref<'_, IndexMap<Key, Value, RandomState>> {
+    fn entries(&self) -> Ref<'_, Entries> {
         self.0.entries.borrow()
     }
 
     pub(crate) fn len(&self) -> usize {
-        self.entries().len()
+        self.entries().len
     }
 
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
@@ -179,46 +409,61 @@ impl PyDict {
     }
 
     pub(crate) fn take_unique(&mut self, out: &mut Vec<Value>) {
-        if let Some(entries) = Rc::get_mut(&mut self.0) {
-            for (key, mut value) in entries.entries.get_mut().drain(..) {
-                let mut key = key.0;
+        if let Some(table) = Rc::get_mut(&mut self.0) {
+            for entry in table.entries.get_mut().slots.drain(..).flatten() {
+                let (mut key, mut value) = (entry.key.0, entry.value);
                 value::take_containers([&mut key, &mut value], out);
             }
         }
     }
 
+    // Apply `f` to the value of the first entry at or after `position` and
+    // to the value of the same key in `other`, then move `position` past it.
     pub(crate) fn with_entry<R>(
         &self,
         other: &Self,
-        index: usize,
+        position: &mut usize,
         f: impl FnOnce(&Value, Option<&Value>) -> R,
     ) -> Option<R> {
         let entries = self.entries();
-        let (key, value) = entries.get_index(index)?;
-        Some(f(value, other.entries().get(key)))
+        let found = entries.next(*position)?;
+        *position = found + 1;
+        let entry = entries.entry(found);
+        Some(f(&entry.value, other.entries().get(&entry.key)))
     }
 
     // Visit alternating keys and values in insertion order, borrowing only
-    // until the formatting step has copied a handle or written a scalar.
-    pub(crate) fn with_item<R>(&self, index: usize, f: impl FnOnce(&Value) -> R) -> R {
+    // until the formatting step has copied a handle or written a scalar. A
+    // key moves `position` to its entry, and its value moves past it.
+    pub(crate) fn with_item<R>(
+        &self,
+        index: usize,
+        position: &mut usize,
+        f: impl FnOnce(&Value) -> R,
+    ) -> R {
         let entries = self.entries();
-        let (key, value) = entries.get_index(index / 2).expect("index within dict");
-        f(if index.is_multiple_of(2) {
-            &key.0
+        if index.is_multiple_of(2) {
+            *position = entries.next(*position).expect("index within dict");
+            f(&entries.entry(*position).key.0)
         } else {
-            value
-        })
+            let value = &entries.entry(*position).value;
+            *position += 1;
+            f(value)
+        }
     }
 
     pub(crate) fn pairs(&self) -> Vec<(Value, Value)> {
         self.entries()
             .iter()
-            .map(|(key, value)| (key.0.clone(), value.clone()))
+            .map(|entry| (entry.key.0.clone(), entry.value.clone()))
             .collect()
     }
 
     pub(crate) fn keys(&self) -> Vec<Value> {
-        self.entries().keys().map(|key| key.0.clone()).collect()
+        self.entries()
+            .iter()
+            .map(|entry| entry.key.0.clone())
+            .collect()
     }
 }
 
@@ -233,16 +478,18 @@ impl Drop for PyDict {
     }
 }
 
-/// An iterator over a dict view that detects size changes, as `CPython` does.
+/// An iterator over a dict view that detects changes, as `CPython` does.
 ///
 /// # Errors
-/// Yields a runtime error when the dict changed size since iteration began.
+/// Yields a runtime error when the dict changed size since iteration began,
+/// or holds more entries ahead than it had left to yield.
 #[derive(Debug)]
 pub struct DictIter {
     dict: PyDict,
     view: View,
-    index: usize,
+    position: usize,
     len: usize,
+    remaining: usize,
 }
 
 impl Iterator for DictIter {
@@ -250,13 +497,20 @@ impl Iterator for DictIter {
 
     fn next(&mut self) -> Option<Result<Value>> {
         let entries = self.dict.entries();
-        if entries.len() != self.len {
+        if entries.len != self.len {
             return Some(Err(RuntimeError::new(
                 "RuntimeError: dictionary changed size during iteration",
             )));
         }
-        let (key, value) = entries.get_index(self.index)?;
-        self.index += 1;
+        let position = entries.next(self.position)?;
+        if self.remaining == 0 {
+            return Some(Err(RuntimeError::new(
+                "RuntimeError: dictionary keys changed during iteration",
+            )));
+        }
+        self.position = position + 1;
+        self.remaining -= 1;
+        let Entry { key, value, .. } = entries.entry(position);
         Some(Ok(match self.view {
             View::Keys => key.0.clone(),
             View::Values => value.clone(),

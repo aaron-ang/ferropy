@@ -125,13 +125,9 @@ impl Frame {
                     _ => Some(Step::Equal(false)),
                 }
             }
-            Self::Dict(left, right, index) => {
-                let i = *index;
-                *index += 1;
-                left.with_entry(right, i, |a, b| {
-                    b.map_or(Step::Equal(false), |b| step(a, b))
-                })
-            }
+            Self::Dict(left, right, position) => left.with_entry(right, position, |a, b| {
+                b.map_or(Step::Equal(false), |b| step(a, b))
+            }),
         }
     }
 }
