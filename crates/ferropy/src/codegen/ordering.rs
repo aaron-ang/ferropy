@@ -7,7 +7,7 @@ use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprAttribute, ExprCall};
 use ruff_text_size::Ranged;
 use ty_python_core::definition::DefinitionKind;
-use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type, ide_support};
+use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type, UnionType, ide_support};
 use ty_python_semantic::{Db, HasType, ImportAliasResolution, SemanticModel};
 
 use super::expr::{self, Typed};
@@ -15,20 +15,45 @@ use super::{Emitter, Unsupported};
 use crate::analysis;
 use crate::rust_type::{self, RustType};
 
-// Report whether the values of a type have a total order, so that comparing
-// them never raises and any comparison sequence gives `CPython`'s result.
-// `Never` has no values to compare, as in an empty tuple.
-// Tuples stay out until ty exposes their element types, since a tuple of
-// `int` and `Any` is assignable to `tuple[int, ...]` like one of `int` only.
-fn totally_ordered<'db>(
-    db: &'db dyn Db,
-    environment: &ProgramEnvironment<'db>,
-    ty: Type<'db>,
-) -> bool {
-    !rust_type::contains_dynamic(db, ty)
-        && [KnownClass::Int, KnownClass::Str]
-            .into_iter()
-            .any(|class| ty.is_assignable_to(db, environment, class.to_instance(db, environment)))
+// Report whether the runtime orders the values of a type as `<` does:
+// numbers other than `complex`, strings, and lists of such values, where
+// `<` raises `CPython`'s type error for values of two kinds. `Never` has no
+// values to compare, as in an empty list. A recursive type is rejected,
+// since its values may contain themselves.
+fn orderable<'db>(db: &'db dyn Db, environment: &ProgramEnvironment<'db>, ty: Type<'db>) -> bool {
+    fn walk<'db>(
+        db: &'db dyn Db,
+        environment: &ProgramEnvironment<'db>,
+        ty: Type<'db>,
+        enclosing: &mut Vec<Type<'db>>,
+    ) -> bool {
+        if rust_type::contains_dynamic(db, ty) || enclosing.contains(&ty) {
+            return false;
+        }
+        let scalar = |ty: Type<'db>| {
+            [KnownClass::Int, KnownClass::Float, KnownClass::Str]
+                .into_iter()
+                .any(|class| {
+                    ty.is_assignable_to(db, environment, class.to_instance(db, environment))
+                })
+        };
+        let members = match ty {
+            Type::Union(union) => union.elements(db).to_vec(),
+            _ => vec![ty],
+        };
+        enclosing.push(ty);
+        let orderable = members.into_iter().all(|member| {
+            scalar(member)
+                || arguments(db, environment, member, &[KnownClass::List], 0).is_some_and(|types| {
+                    types
+                        .into_iter()
+                        .all(|ty| walk(db, environment, ty, enclosing))
+                })
+        });
+        enclosing.pop();
+        orderable
+    }
+    walk(db, environment, ty, &mut Vec::new())
 }
 
 // The type argument at `index` of each member of a union of instances of
@@ -272,8 +297,8 @@ impl<'db> Emitter<'_, 'db> {
         Ok((sort, RustType::None))
     }
 
-    // Emit an iterable of values whose order is total: a list, a tuple, a
-    // string, a set, a `range`, or a dict or one of its views. Return the types of its values
+    // Emit an iterable of orderable values: a list, a tuple, a string, a
+    // set, a `range`, or a dict or one of its views. Return the types of its values
     // too, where ty exposes them.
     fn ordered_iterable(
         &mut self,
@@ -291,8 +316,9 @@ impl<'db> Emitter<'_, 'db> {
             return Ok((self.range(range)?, Source::Range, Some(vec![int])));
         }
         if let Some((dict, code, view)) = self.dict_view(iterable)? {
-            // Dict keys are distinct, and distinct keys of a totally ordered
-            // type are never equal, so ordering items compares only keys.
+            // Dict keys are distinct, so ordering items never compares their
+            // values: distinct keys order apart, or hold a NaN without an
+            // identity, where the comparison stops.
             let index = usize::from(view == "Values");
             let types = dict
                 .inferred_type(&self.model)
@@ -338,7 +364,7 @@ impl<'db> Emitter<'_, 'db> {
         Ok((values, source, types))
     }
 
-    // Report values whose order is not total, or an iterable, such as an
+    // Report values that are not orderable, or an iterable, such as an
     // instance of a list subclass, whose element types ty does not expose.
     fn check_ordered(
         &self,
@@ -359,7 +385,7 @@ impl<'db> Emitter<'_, 'db> {
         };
         let Some(ty) = types
             .into_iter()
-            .find(|&ty| !totally_ordered(db, &environment, ty))
+            .find(|&ty| !orderable(db, &environment, ty))
         else {
             return Ok(());
         };
@@ -412,7 +438,7 @@ impl<'db> Emitter<'_, 'db> {
     }
 
     // Emit a `key` function as a closure from a value to its key, which
-    // must have a total order, after the statements that run where the key
+    // must be orderable, after the statements that run where the key
     // is. `items` are the types of the values, where ty exposes them.
     fn key(
         &mut self,
@@ -436,16 +462,23 @@ impl<'db> Emitter<'_, 'db> {
         let (setup, closure, returns) = self.key_function(key, item.unwrap_or(RustType::Value))?;
         if self.builtin_function(key) {
             // A builtin's key is ordered when its representation is: a
-            // number is when ty proves every value an `int`, as `abs` keeps.
-            let int = KnownClass::Int.to_instance(db, &environment);
-            let integers = items.is_some_and(|items| {
+            // number is when ty proves every value real, as `abs` keeps.
+            let real = UnionType::from_two_elements(
+                db,
+                &environment,
+                KnownClass::Int.to_instance(db, &environment),
+                KnownClass::Float.to_instance(db, &environment),
+            );
+            let reals = items.is_some_and(|items| {
                 items
                     .into_iter()
-                    .all(|ty| ty.is_assignable_to(db, &environment, int))
+                    .all(|ty| ty.is_assignable_to(db, &environment, real))
             });
             return match returns {
-                RustType::Bool | RustType::Int | RustType::String => Ok((setup, Some(closure))),
-                RustType::Number if integers => Ok((setup, Some(closure))),
+                RustType::Bool | RustType::Int | RustType::F64 | RustType::String => {
+                    Ok((setup, Some(closure)))
+                }
+                RustType::Number if reals => Ok((setup, Some(closure))),
                 _ => {
                     let function = match key {
                         Expr::Attribute(attr) => match attr.value.as_ref() {
@@ -471,7 +504,7 @@ impl<'db> Emitter<'_, 'db> {
         .ok_or_else(|| anyhow!("{}: missing type", self.location(key.start())))?;
         if let Some(ty) = types
             .into_iter()
-            .find(|&ty| !totally_ordered(db, &environment, ty))
+            .find(|&ty| !orderable(db, &environment, ty))
         {
             let object = KnownClass::Object.to_instance(db, &environment);
             let tuple = ty.is_assignable_to(

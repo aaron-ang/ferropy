@@ -109,6 +109,81 @@ fn keys_that_grow_a_set_raise() {
 }
 
 #[test]
+fn ordering_floats_and_lists() {
+    differential::compare(indoc! {"
+        def extremes(xs: list[float], rows: list[list[float]]) -> None:
+            print(min(xs), max(xs), sorted(xs), sorted(xs, reverse=True))
+            print(min(rows), max(rows), sorted(rows), sorted(rows, reverse=True))
+            print(min(xs, default=0), max(rows, default=None), min(2, 1.5, True))
+            print(sorted(xs, key=lambda x: -x), max(rows, key=lambda row: row[1:]))
+            print(min(xs, key=abs), sorted(rows, key=lambda row: (len(row), row)))
+            xs.sort()
+            rows.sort(reverse=True)
+            print(xs, rows)
+
+
+        extremes([2.5, -1, 0.5, 3, 1e300], [[1, 2.5], [1], [], [0.5, 2], [1, 2]])
+        print(sorted([1.0, 1, True, 0.5]), sorted([1.0, True, 1, 2], reverse=True))
+        print(min([[1, 'b'], [0], [1, 'a']]), sorted(['b', 'a'], key=lambda w: [w, 1.5]))
+        print(max({1.5: 'a', -2.0: 'b'}), sorted({'a': [2.5], 'b': [1]}.values()))
+    "});
+}
+
+#[test]
+fn ordering_values_of_two_kinds_raises() {
+    let mixed = "mixed: list[int | str] = [1, 'a', 2]\n";
+    differential::compare_messages(&format!("{mixed}print(min(mixed))\n"));
+    differential::compare_messages(&format!("{mixed}print(max(mixed, default=0))\n"));
+    differential::compare_messages(&format!("{mixed}print(min(mixed, key=lambda m: [m]))\n"));
+    differential::compare_messages("print(max([[1, 2], [1, 'a']]))\n");
+    // The pair that a sort compares first is unspecified, and with it the
+    // order of the types in the message.
+    differential::compare_error(&format!("{mixed}print(sorted(mixed))\n"), "TypeError");
+    differential::compare_error(&format!("{mixed}mixed.sort(reverse=True)\n"), "TypeError");
+    differential::compare_error(
+        &format!("{mixed}print(sorted(mixed, key=lambda m: [0, m]))\n"),
+        "TypeError",
+    );
+    differential::compare_error(
+        &format!("{mixed}mixed.sort(key=lambda m: (m, 0))\n"),
+        "TypeError",
+    );
+}
+
+// Values around a NaN sort in an unspecified order, so print only how many
+// there are.
+#[test]
+fn sorting_nan_keeps_every_value() {
+    differential::compare(indoc! {"
+        nan = 1e308 * 10 - 1e308 * 10
+        values = [i * 37 % 101 + 0.5 for i in range(200)]
+        for i in range(0, 200, 9):
+            values[i] = nan
+        rows = [[v, -v] for v in values]
+        print(len(sorted(values)), len(sorted(values, reverse=True)), len(sorted(rows)))
+        print(len(sorted(values, key=lambda v: [v])), len(sorted(rows, key=lambda r: r[1])))
+        values.sort()
+        rows.sort(reverse=True)
+        print(len(values), len(rows))
+        groups = {nan: {1}, 1e308 * 10 - 1e308 * 10: {2}}
+        print(len(sorted(groups.items())), len(sorted(groups.items(), reverse=True)))
+    "});
+}
+
+// Containers that hold the same NaN object compare their next elements, as
+// CPython matches the same object before trying `==`.
+#[test]
+fn sorting_compares_past_the_same_nan() {
+    differential::compare(indoc! {"
+        nan = 1e308 * 10 - 1e308 * 10
+        rows = [[nan, 2], [nan, 1], [nan, 3]]
+        print(sorted(rows), sorted(rows, reverse=True), min(rows), max(rows))
+        rows.sort()
+        print(rows)
+    "});
+}
+
+#[test]
 fn ordering_evaluates_arguments_before_iterating() {
     differential::compare(indoc! {"
         def grow(d: dict[str, int]) -> bool:
@@ -431,32 +506,58 @@ fn rejects_unordered_values() {
         sized = ['a', 'bc']
         print(max(sized, key=len))
         sized.sort(key=len)
-    "}), @r#"
+    "}), @"
     input.py:8:11: error[unsupported-operation] ordering `tuple[Unknown, ...]` values with `max` is not supported yet
     input.py:9:11: error[unsupported-operation] ordering `tuple[int, ...]` values with `min` is not supported yet
-    input.py:10:11: error[unsupported-operation] ordering `int | str` values with `sorted` is not supported
-    input.py:13:7: error[unsupported-operation] ordering `float` values with `min` is not supported
-    input.py:14:7: error[unsupported-operation] ordering `int | str` values with `max` is not supported
     input.py:15:7: error[unsupported-operation] ordering `tuple[int, str]` values with `min` is not supported yet
-    input.py:16:7: error[unsupported-operation] ordering `Literal[1] | float*` values with `max` is not supported
-    input.py:18:7: error[unsupported-operation] ordering `float` values with `sorted` is not supported
-    input.py:19:1: error[unsupported-operation] ordering `float` values with `list.sort` is not supported
     input.py:21:7: error[unsupported-operation] ordering `tuple[int, str]` values with `sorted` is not supported yet
-    input.py:22:7: error[unsupported-operation] ordering `float` values with `min` is not supported
-    input.py:23:7: error[unsupported-operation] ordering `float` values with `max` is not supported
-    input.py:24:7: error[unsupported-operation] ordering `float` values with `sorted` is not supported
-    input.py:25:1: error[unsupported-operation] ordering `float` values with `list.sort` is not supported
-    input.py:26:7: error[unsupported-operation] ordering by `float` keys with `sorted` is not supported
     input.py:27:7: error[unsupported-operation] ordering by `tuple[int, str]` keys with `min` is not supported yet
-    input.py:28:7: error[unsupported-operation] ordering by the keys that `abs` returns with `max` is not supported
     input.py:29:7: error[unsupported-operation] ordering by the keys that `list.pop` returns with `min` is not supported
     input.py:30:35: error[dynamic-type] `q` has type Unknown | Literal[1]
-    input.py:31:7: error[unsupported-operation] ordering by `float` keys with `min` is not supported
-    input.py:32:7: error[unsupported-operation] ordering by `int | str` keys with `sorted` is not supported
     input.py:33:32: error[dynamic-type] `*p` has type tuple[Unknown, ...]
     input.py:34:7: error[no-matching-overload] No overload of function `sorted` matches arguments
     input.py:34:35: error[dynamic-type] `p` has type Unknown
     input.py:35:5: error[unsupported-syntax] lambda is not supported yet
     input.py:37:7: error[unsupported-type] `max(sized, key=len)` has type Sized
-    "#);
+    ");
+}
+
+#[test]
+fn rejects_values_the_runtime_does_not_order() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import Any, TypeAlias
+
+
+        def order(
+            numbers: list[complex],
+            maybe: list[int | None],
+            groups: list[set[int]],
+            rows: list[list[complex]],
+            tables: list[dict[str, int]],
+        ) -> None:
+            print(min(numbers), max(maybe), sorted(groups), sorted(rows))
+            tables.sort()
+            print(sorted(maybe, key=lambda m: [m]))
+
+
+        Tree: TypeAlias = list['Tree | int']
+
+
+        def deep(trees: list[Tree], loose: list[list[Any]]) -> None:
+            print(sorted(trees), min(loose))
+    "}), @"
+    input.py:11:11: error[dynamic-type] `min(numbers)` has type Unknown
+    input.py:11:15: error[invalid-argument-type] Argument to function `min` is incorrect: Argument type `complex` does not satisfy upper bound `SupportsDunderLT[Any] | SupportsDunderGT[Any]` of type variable `SupportsRichComparisonT`
+    input.py:11:25: error[dynamic-type] `max(maybe)` has type Unknown
+    input.py:11:29: error[invalid-argument-type] Argument to function `max` is incorrect: Argument type `int | None` does not satisfy upper bound `SupportsDunderLT[Any] | SupportsDunderGT[Any]` of type variable `SupportsRichComparisonT`
+    input.py:11:37: error[unsupported-operation] ordering `set[int]` values with `sorted` is not supported
+    input.py:11:53: error[unsupported-operation] ordering `list[complex]` values with `sorted` is not supported
+    input.py:12:5: error[invalid-argument-type] Argument to bound method `list.sort` is incorrect: Argument type `dict[str, int]` does not satisfy upper bound `SupportsDunderLT[Any] | SupportsDunderGT[Any]` of type variable `SupportsRichComparisonT`
+    input.py:13:11: error[unsupported-operation] ordering by `list[int | None]` keys with `sorted` is not supported
+    input.py:16:7: error[unsupported-type] `TypeAlias` has type <special-form 'typing.TypeAlias'>
+    input.py:16:19: error[unsupported-type] `list` has type <class 'list'>
+    input.py:16:19: error[unsupported-type] `list['Tree | int']` has type <class 'list[Tree | int]'>
+    input.py:20:11: error[unsupported-operation] ordering `Tree` values with `sorted` is not supported
+    input.py:20:26: error[unsupported-operation] ordering `list[Any]` values with `min` is not supported
+    ");
 }

@@ -1658,7 +1658,6 @@ fn rejects_function_arguments() {
         def later(x: int) -> int:
             return x
     "}), @"
-    input.py:9:12: error[unsupported-operation] ordering by `float` keys with `sorted` is not supported
     input.py:13:12: error[unsupported-operation] ordering by `tuple[int, str]` keys with `max` is not supported yet
     input.py:21:18: error[possibly-unbound] passing `later` where its `def` may not have run is not supported
     input.py:24:22: error[unsupported-operation] method `lower` of `str` is not supported
