@@ -79,15 +79,14 @@ fn tree(dir: &Path) -> Vec<PathBuf> {
     paths
 }
 
-// The lines of a concise report other than its fallback notes, which
-// follow each position with `info[fallback]`.
+// Match severity at the location boundary so quoted diagnostic text stays intact.
 pub fn errors(report: &str) -> String {
     report
         .lines()
         .filter(|line| {
             !line
                 .split_once(": ")
-                .is_some_and(|(_, rest)| rest.starts_with("info[fallback] "))
+                .is_some_and(|(_, rest)| rest.starts_with("info["))
         })
         .flat_map(|line| [line, "\n"])
         .collect()

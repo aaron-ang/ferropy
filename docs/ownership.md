@@ -94,3 +94,23 @@ contents, emit long-lived `Ref` or `RefMut` values, or change mixed-runtime
 lifetimes. Datafrog supplies alias propagation for loan checks; longer borrow
 intervals remain verifier tests. The standalone Polonius engine is experimental
 and does not replace rustc or differential comparison with CPython.
+
+## Execution effects
+
+Execution analysis records possible thread creation, process creation, suspension
+and unknown behavior, with the source location introducing each effect. Calls use
+ty's reaching definitions. Module initialization and function bodies have separate
+summaries; coroutine and generator bodies contribute effects when activated.
+Callback, parameter and return-value flow preserve this distinction.
+Bounded call contexts retain unknown behavior when merging would lose callback
+identity.
+
+Implicit protocols, descriptors, destruction and opaque calls retain unknown
+effects wherever behavior cannot be established. Function summaries account for
+unknown external inputs. Unknown effects prevent a single-threaded safety
+conclusion; process creation and suspension alone do not imply thread creation.
+
+Diagnostic policy consumes these facts separately from ownership and native
+placement. Existing language gates and exported module-thread guards remain
+in force. Changing a runtime's thread policy does not change the meaning of the
+effect facts or establish compatible borrow lifetimes.

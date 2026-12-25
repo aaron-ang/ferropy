@@ -18,6 +18,8 @@ mod cycles;
 mod deletion;
 #[path = "codegen/differential.rs"]
 mod differential;
+#[path = "codegen/effects.rs"]
+mod effects;
 #[path = "codegen/examples.rs"]
 mod examples;
 #[path = "codegen/functions.rs"]

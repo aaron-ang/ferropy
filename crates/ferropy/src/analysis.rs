@@ -1,7 +1,8 @@
-//! File loading, builtin resolution, reachability and bound names shared by analysis and emission.
+//! Shared Python loading, name resolution, control flow, ownership and execution effects.
 
 pub(crate) mod closure;
 pub(crate) mod deletions;
+pub(crate) mod effects;
 pub(crate) mod flow;
 pub(crate) mod ownership;
 
