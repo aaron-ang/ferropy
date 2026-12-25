@@ -15,6 +15,7 @@
 #![allow(unsafe_code)]
 
 mod cache;
+mod environment;
 mod inittab;
 mod unpack;
 mod worker;
@@ -232,26 +233,15 @@ unsafe fn initialize(exe: &Path, dir: &Path, home: &Path, args: &[CString], work
                 ));
             }
         }
-        // getpath gives PYTHONHOME precedence over explicit prefixes.
-        // Other environment settings still control interpreter flags.
-        let python_home = if delimited_home {
-            let value = env::var_os("PYTHONHOME");
-            // SAFETY: initialization runs before Python or user threads can start.
-            env::remove_var("PYTHONHOME");
-            value
-        } else {
-            None
-        };
+        // getpath gives PYTHONHOME precedence over explicit prefixes, and
+        // launcher overrides can redirect its neighboring-file probes.
+        // SAFETY: initialization runs before Python or user threads can start.
+        let saved = environment::take(delimited_home);
         check(ffi::Py_InitializeFromConfig(&raw const config));
-        if let Some(home) = python_home {
-            let py = Python::assume_attached();
-            let restored = py
-                .import("os")
-                .and_then(|os| os.getattr("environ")?.set_item("PYTHONHOME", home));
-            if let Err(error) = restored {
-                error.print(py);
-                process::exit(1);
-            }
+        let py = Python::assume_attached();
+        if let Err(error) = environment::restore(py, saved) {
+            error.print(py);
+            process::exit(1);
         }
         ffi::PyConfig_Clear(config_ptr);
         if !worker {
