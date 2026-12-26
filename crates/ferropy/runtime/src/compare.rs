@@ -108,6 +108,25 @@ impl Frame {
         }
     }
 
+    // The element pair the last step compared, or `None` when one tuple ran
+    // out first. Only lists and tuples step through their elements in turn.
+    fn last(&self) -> Option<(Value, Value)> {
+        let pair = |x: Option<&Value>, y: Option<&Value>| x.cloned().zip(y.cloned());
+        match self {
+            Self::List(x, y, index) => pair(x.items().get(index - 1), y.items().get(index - 1)),
+            Self::Tuple(x, y, index) => pair(x.values().get(index - 1), y.values().get(index - 1)),
+            Self::Dict(..) => unreachable!("dicts do not order"),
+        }
+    }
+
+    fn lengths(&self) -> (usize, usize) {
+        match self {
+            Self::List(x, y, _) => (x.len(), y.len()),
+            Self::Tuple(x, y, _) => (x.values().len(), y.values().len()),
+            Self::Dict(..) => unreachable!("dicts do not order"),
+        }
+    }
+
     fn next(&mut self) -> Option<Step> {
         match self {
             Self::List(left, right, index) => {
@@ -152,6 +171,13 @@ pub(crate) fn matches(a: &Value, b: &Value) -> Result<bool> {
 }
 
 fn run(first: Step) -> Result<bool> {
+    Ok(walk(first)?.is_none())
+}
+
+// Compare as `==` does, and return `None` for equal values. For unequal ones,
+// return the stack of containers being compared at the first unequal pair,
+// whose top frame has just stepped past that pair.
+fn walk(first: Step) -> Result<Option<Vec<Frame>>> {
     let mut stack = Vec::new();
     let mut next = first;
     loop {
@@ -162,12 +188,12 @@ fn run(first: Step) -> Result<bool> {
                 }
                 stack.push(frame);
             }
-            Step::Equal(false) => return Ok(false),
+            Step::Equal(false) => return Ok(Some(stack)),
             Step::Equal(true) => {}
         }
         next = loop {
             let Some(frame) = stack.last_mut() else {
-                return Ok(true);
+                return Ok(None);
             };
             if let Some(step) = frame.next() {
                 break step;
@@ -222,49 +248,59 @@ impl Order {
 /// their lengths, as `CPython`'s `list_richcompare` and `tuple_richcompare`
 /// do.
 ///
+/// Ordering descends along the path that `==` took to the first unequal
+/// pair, so one walk finds both, and the time is linear in the size of the
+/// values rather than in the square of their depth.
+///
 /// # Errors
 /// Raises a type error for values that do not support the operator, and
 /// `RecursionError` as [`equal`] does.
 pub(crate) fn order(a: &Value, b: &Value, op: Order) -> Result<bool> {
     let (mut a, mut b) = (a.clone(), b.clone());
-    // Each pair determines the next, so a repeated pair recurs forever.
-    // Brent's cycle detection compares each pair with a checkpoint.
+    // Two lists of different lengths are unequal without a walk, so ordering
+    // restarts at them. Each pair determines the next, so a repeated pair
+    // recurs forever, and Brent's cycle detection compares each pair with a
+    // checkpoint.
     let mut checkpoint = None;
-    for steps in 1usize.. {
-        let (pair, lengths, unequal) = match (&a, &b) {
-            (Value::List(x), Value::List(y)) => {
-                let pair = (x.id(), y.id());
-                let (x, y) = (x.items(), y.items());
-                (pair, (x.len(), y.len()), first_unequal(&x, &y)?)
-            }
-            (Value::Tuple(x), Value::Tuple(y)) => {
-                let pair = (x.id(), y.id());
-                let (x, y) = (x.values(), y.values());
-                (pair, (x.len(), y.len()), first_unequal(x, y)?)
-            }
+    for restarts in 1usize.. {
+        let root = match (&a, &b) {
+            (Value::List(x), Value::List(y)) => Frame::List(x.clone(), y.clone(), 0),
+            (Value::Tuple(x), Value::Tuple(y)) => Frame::Tuple(x.clone(), y.clone(), 0),
             _ => return order_scalars(&a, &b, op),
         };
+        let pair = root.pair();
         if checkpoint == Some(pair) {
             return Err(RECURSION);
         }
-        if steps.is_power_of_two() {
+        if restarts.is_power_of_two() {
             checkpoint = Some(pair);
         }
-        match unequal {
-            Some(next) => (a, b) = next,
-            None => return Ok(op.holds(lengths.0.cmp(&lengths.1))),
+        let lengths = root.lengths();
+        // Only the outermost lists can differ in length and still walk, so
+        // a walk that finds no unequal element leaves their lengths to order.
+        let Some(stack) = walk(Step::Nested(root))? else {
+            return Ok(op.holds(lengths.0.cmp(&lengths.1)));
+        };
+        // `<` on the containers above a dict descends to it, and dicts do
+        // not order.
+        if let Some(Frame::Dict(x, y, _)) =
+            stack.iter().find(|frame| matches!(frame, Frame::Dict(..)))
+        {
+            return order_scalars(&x.clone().into(), &y.clone().into(), op);
+        }
+        let top = stack
+            .last()
+            .expect("a walk from a container keeps its frame");
+        match top.last() {
+            Some((x @ Value::List(_), y @ Value::List(_))) => (a, b) = (x, y),
+            Some((x, y)) => return order_scalars(&x, &y, op),
+            None => {
+                let (left, right) = top.lengths();
+                return Ok(op.holds(left.cmp(&right)));
+            }
         }
     }
-    unreachable!("the pairs repeat before the step count overflows")
-}
-
-fn first_unequal(x: &[Value], y: &[Value]) -> Result<Option<(Value, Value)>> {
-    for (a, b) in x.iter().zip(y) {
-        if !matches(a, b)? {
-            return Ok(Some((a.clone(), b.clone())));
-        }
-    }
-    Ok(None)
+    unreachable!("the pairs repeat before the restart count overflows")
 }
 
 fn order_scalars(a: &Value, b: &Value, op: Order) -> Result<bool> {
