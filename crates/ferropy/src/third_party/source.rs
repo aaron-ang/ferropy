@@ -8,15 +8,14 @@ use ruff_python_parser::Parsed;
 ///
 /// # Errors
 ///
-/// Returns the encoding the source declares if the interpreter would decode
-/// it differently: one other than UTF-8, in source with bytes outside ASCII.
+/// Returns a non-UTF-8 declaration that needs the target interpreter's
+/// codec validation and decoding, including in ASCII source.
 pub(super) fn parse(bytes: &[u8]) -> Result<Option<Parsed<ModModule>>, String> {
     let text = String::from_utf8_lossy(bytes);
     // CPython rejects a byte order mark beside any encoding but UTF-8.
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     if let Some(encoding) = encoding(text)
         && !is_utf8(&encoding)
-        && !bytes.is_ascii()
     {
         return Err(encoding);
     }

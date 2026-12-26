@@ -532,19 +532,22 @@ impl Search<'_> {
             disk::read(path.as_std_path())?.with_context(|| format!("cannot read {path}"))?;
         let parsed = match source::parse(&bytes) {
             Ok(parsed) => parsed,
-            Err(encoding) if !deferred => {
-                self.rejected.push((
-                    origin,
-                    format!(
-                        "{what}, which runs `{name}` from source that declares the `{encoding}` \
-                         encoding, {EMBEDDED}"
-                    ),
-                ));
-                return Ok(());
-            }
-            // Only dependency discovery uses decoded text; the archive keeps the raw bytes.
-            Err(_) => {
-                (self.decode)(path)?.and_then(|text| ruff_python_parser::parse_module(&text).ok())
+            Err(encoding) => {
+                // Only dependency discovery uses decoded text; the archive keeps the raw bytes.
+                let Some(text) = (self.decode)(path)? else {
+                    return Ok(());
+                };
+                if !deferred && !bytes.is_ascii() {
+                    self.rejected.push((
+                        origin,
+                        format!(
+                            "{what}, which runs `{name}` from source that declares the `{encoding}` \
+                             encoding, {EMBEDDED}"
+                        ),
+                    ));
+                    return Ok(());
+                }
+                ruff_python_parser::parse_module(&text).ok()
             }
         };
         let body = parsed.as_ref().map_or(&[][..], |parsed| parsed.suite());

@@ -16,6 +16,7 @@ per_release!(free_threaded:
     deferred_imports_preserve_runtime_results,
     deferred_imports_bundle_local_dependencies,
     deferred_encoded_imports_bundle_dependencies,
+    unknown_coding_cookie_preserves_runtime_failure,
     preserves_site_packages_order,
 );
 
@@ -430,6 +431,62 @@ fn deferred_encoded_imports_bundle_dependencies(python: &str) {
         panic!("{python}: expected one unpacked program");
     };
     assert_eq!(fs::read(root.join("program/latin.py")).unwrap(), source);
+}
+
+fn unknown_coding_cookie_preserves_runtime_failure(python: &str) {
+    let dir = support::test_dir();
+    let site = venv(&dir, python);
+    let source = fs::read(site.join("unknown_cookie.py")).unwrap();
+    let program = [(
+        "app.py",
+        indoc! {"
+            import sys
+            import ascii_cookie
+
+            def load():
+                import unknown_cookie
+
+            if len(sys.argv) > 1:
+                load()
+            else:
+                print(ascii_cookie.VALUE)
+        "},
+    )];
+    let binary = build(&dir, program, python);
+    let cache = dir.join("cache");
+    for args in [&[][..], &["load"][..]] {
+        let actual = run(native(&binary).env("FERROPY_CACHE_DIR", &cache).args(args));
+        let expected = run(support::cpython(python)
+            .current_dir(&dir)
+            .env("PYTHONPATH", &site)
+            .arg(program[0].0)
+            .args(args));
+        assert_same(python, &actual, &expected);
+        if args.is_empty() {
+            assert!(actual.status.success());
+            assert_eq!(actual.stdout, support::text_mode("unused\n").as_bytes());
+        } else {
+            // Tracebacks name the original and unpacked source paths.
+            assert!(
+                String::from_utf8_lossy(&actual.stderr)
+                    .contains("SyntaxError: unknown encoding: ferropy-unknown-encoding"),
+                "{actual:?}"
+            );
+        }
+    }
+    let [(root, archived)] = &unpacked(&cache)[..] else {
+        panic!("{python}: expected one unpacked program");
+    };
+    assert_eq!(
+        fs::read(root.join("program/unknown_cookie.py")).unwrap(),
+        source
+    );
+    assert!(
+        !archived
+            .iter()
+            .any(|name| name == "program/cookie_dependency.py"),
+        "{python}: followed imports in malformed source: {archived:?}"
+    );
 }
 
 // An import of a module with no Python source to run, as a compiled
