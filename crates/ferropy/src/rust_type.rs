@@ -44,6 +44,9 @@ pub enum RustType {
     Callable(&'static Callable),
     /// A generator expression's iterator, shared by every name that holds it.
     Generator,
+    /// An iterable that a parameter receives. Each pass over a container
+    /// restarts it, while passes over a generator share its items.
+    Iterable,
 }
 
 /// The signature of a function value: positional parameters and a return.
@@ -127,14 +130,18 @@ impl RustType {
             RustType::FrozenSet => &RustType::FrozenSet,
             // These already hold `None`.
             RustType::None | RustType::Optional(_) | RustType::Value => return self,
-            // A function or a generator joins nothing else. Code that
-            // converts one to this tagged value fails, since no conversion
-            // exists.
-            RustType::Callable(_) | RustType::Generator => return RustType::Value,
+            // A function, a generator or an iterable joins nothing else.
+            // Code that converts one to this tagged value fails, since no
+            // conversion exists.
+            RustType::Callable(_) | RustType::Generator | RustType::Iterable => {
+                return RustType::Value;
+            }
         })
     }
 
     /// Return the narrowest representation that holds values of both types.
+    ///
+    /// An iterable holds a generator, which passes over the same items.
     ///
     /// Numbers of different kinds join to a tagged number, so a `bool` stored
     /// with an `int` keeps printing as `True`.
@@ -147,6 +154,8 @@ impl RustType {
                 inner.join(other).optional()
             }
             _ if self.is_numeric() && other.is_numeric() => RustType::Number,
+            (RustType::Generator, RustType::Iterable)
+            | (RustType::Iterable, RustType::Generator) => RustType::Iterable,
             _ => RustType::Value,
         }
     }
@@ -179,6 +188,7 @@ impl fmt::Display for RustType {
                 )
             }
             RustType::Generator => f.write_str("Generator"),
+            RustType::Iterable => f.write_str("Iterable"),
         }
     }
 }
@@ -207,6 +217,7 @@ impl ToTokens for RustType {
                 quote!(&(impl #bound + ?Sized))
             }
             RustType::Generator => quote!(rt::Generator),
+            RustType::Iterable => quote!(rt::Iterable),
         });
     }
 }
@@ -276,10 +287,10 @@ pub fn to_rust_type<'db>(
     if let Type::Union(union) = ty {
         let mut joined = RustType::None;
         for (i, &element) in union.elements(db).iter().enumerate() {
-            // No tagged value holds a generator.
+            // No tagged value holds a generator or an iterable.
             let element = to_rust_type(db, environment, element)
                 .ok()
-                .filter(|&element| element != RustType::Generator)
+                .filter(|&element| !matches!(element, RustType::Generator | RustType::Iterable))
                 .ok_or_else(|| {
                     UnsupportedType::NotMapped(ty.display(db, environment).to_string())
                 })?;
@@ -292,8 +303,9 @@ pub fn to_rust_type<'db>(
         return Ok(joined);
     }
 
-    // A generator expression's type, and the annotations that name it.
-    // Containers box their items as tagged values, which hold no generator.
+    // A generator expression's type, and the annotations that name it or
+    // an iterable. Containers box their items as tagged values, which hold
+    // neither.
     let not_mapped = || UnsupportedType::NotMapped(ty.display(db, environment).to_string());
     if holds_generator(db, environment, ty, &mut Vec::new()) {
         return Err(not_mapped());
@@ -303,6 +315,12 @@ pub fn to_rust_type<'db>(
         .any(|class| ty.known_specialization(db, environment, class).is_some())
     {
         return Ok(RustType::Generator);
+    }
+    if ty
+        .known_specialization(db, environment, KnownClass::Iterable)
+        .is_some()
+    {
+        return Ok(RustType::Iterable);
     }
 
     let instance = |known_class: KnownClass| known_class.to_instance(db, environment);
@@ -339,8 +357,8 @@ const GENERATORS: [KnownClass; 3] = [
     KnownClass::Iterator,
 ];
 
-// Report whether `ty` is a container or generator whose items may be
-// generators. `enclosing` holds the types being walked, so that a recursive
+// Report whether `ty` is a container, generator or iterable whose items may
+// be generators or iterables. `enclosing` holds the types being walked, so that a recursive
 // alias ends the walk.
 fn holds_generator<'db>(
     db: &'db dyn Db,
@@ -361,6 +379,7 @@ fn holds_generator<'db>(
     ]
     .into_iter()
     .chain(GENERATORS)
+    .chain([KnownClass::Iterable])
     .filter_map(|class| ty.known_specialization(db, environment, class))
     .any(|specialization| {
         specialization.types(db).iter().any(|&item| {
@@ -371,6 +390,7 @@ fn holds_generator<'db>(
             items.into_iter().any(|item| {
                 GENERATORS
                     .into_iter()
+                    .chain([KnownClass::Iterable])
                     .any(|class| item.known_specialization(db, environment, class).is_some())
                     || holds_generator(db, environment, item, enclosing)
             })

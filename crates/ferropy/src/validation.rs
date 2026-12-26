@@ -578,9 +578,9 @@ impl<'a> Validator<'a, '_> {
         true
     }
 
-    // Check an expression whose value is a generator, which only a holder
-    // can take, and report whether it is a generator expression, whose
-    // parts this visits.
+    // Check an expression whose value is a generator or an `Iterable`,
+    // which only a holder can take, and report whether it is a generator
+    // expression, whose parts this visits.
     fn generator(&mut self, expr: &'a Expr) -> bool {
         let literal = expr.is_generator_expr();
         let read = match expr {
@@ -590,12 +590,18 @@ impl<'a> Validator<'a, '_> {
             Expr::Starred(starred) => starred.ctx.is_load(),
             _ => true,
         };
-        let generator = literal || (read && self.maps_to_generator(expr));
-        if !generator {
+        let handle = if literal {
+            Some(RustType::Generator)
+        } else {
+            read.then(|| self.handle(expr)).flatten()
+        };
+        let Some(handle) = handle else {
             return false;
-        }
+        };
         if !self.holders.contains(&expr.range()) {
-            if !literal || !self.check_syntax(expr) {
+            if handle == RustType::Iterable {
+                self.unsupported(expr.range(), &syntax::misplaced_iterable());
+            } else if !literal || !self.check_syntax(expr) {
                 self.unsupported(expr.range(), &syntax::misplaced_generator());
             }
             if literal {
@@ -749,29 +755,37 @@ impl<'a> Validator<'a, '_> {
         self.visit_expr(value);
     }
 
-    // A variable's storage holds a generator only if every value bound to
-    // the variable is one, since no tagged value holds a generator.
+    // A variable's storage holds a generator or an `Iterable` only if every
+    // value bound to the variable is one of the same, since no tagged value
+    // holds either.
     fn check_generator_binding(&mut self, target: &ExprName, value: &Expr) {
-        if !self.maps_to_generator(value) {
+        let Some(handle) = self.handle(value) else {
             return;
-        }
+        };
         let mixed = closure::binding_values(self.model, self.parsed, target)
             .into_iter()
-            .any(|value| !value.is_some_and(|value| self.maps_to_generator(value)));
+            .any(|value| value.and_then(|value| self.handle(value)) != Some(handle));
         if mixed {
+            let kind = if handle == RustType::Iterable {
+                "an `Iterable` value"
+            } else {
+                "a generator"
+            };
             let construct = format!(
-                "variable `{}` that holds a generator and another value",
+                "variable `{}` that holds {kind} and another value",
                 target.id
             );
             self.unsupported(target.range(), &Unsupported::new(construct, false));
         }
     }
 
-    fn maps_to_generator(&self, expr: &Expr) -> bool {
-        expr.inferred_type(self.model).is_some_and(|ty| {
-            rust_type::to_rust_type(self.model.db(), &self.environment, ty)
-                == Ok(RustType::Generator)
-        })
+    // The representation of a generator or an `Iterable`, which only
+    // holders take.
+    fn handle(&self, expr: &Expr) -> Option<RustType> {
+        let ty = expr.inferred_type(self.model)?;
+        rust_type::to_rust_type(self.model.db(), &self.environment, ty)
+            .ok()
+            .filter(|ty| matches!(ty, RustType::Generator | RustType::Iterable))
     }
 
     fn unsupported(&mut self, range: TextRange, unsupported: &Unsupported) {
@@ -1052,18 +1066,22 @@ impl<'a> Validator<'a, '_> {
             .iter()
             .any(|name| analysis::builtin(self.model, &call.func, name));
         let own = self.own_function(&call.func);
+        // A `Callable` parameter receives the arguments an own function does.
+        let passed = own
+            || matches!(call.func.as_ref(), Expr::Name(_))
+                && matches!(call.func.inferred_type(self.model), Some(Type::Callable(_)));
         match call.arguments.args.as_ref() {
             [iterable] if ordering => self.visit_ordered_iterable(iterable),
             args => {
                 for arg in args {
-                    if consumes || own {
+                    if consumes || passed {
                         self.holders.insert(arg.range());
                     }
                     match arg {
                         Expr::Generator(generator) if consumes => {
                             self.visit_consumed(arg, generator);
                         }
-                        _ if own => self.visit_function_value(arg),
+                        _ if passed => self.visit_own_argument(arg),
                         _ => self.visit_expr(arg),
                     }
                 }
@@ -1080,7 +1098,7 @@ impl<'a> Validator<'a, '_> {
                 self.visit_key(&keyword.value);
             } else if accepted && own && keyword.arg.is_some() {
                 self.holders.insert(keyword.value.range());
-                self.visit_function_value(&keyword.value);
+                self.visit_own_argument(&keyword.value);
             } else if accepted {
                 self.visit_expr(&keyword.value);
             } else {
@@ -1150,6 +1168,46 @@ impl<'a> Validator<'a, '_> {
             },
             _ => false,
         }
+    }
+
+    // Check an argument of the program's own function. ty passes a `range`
+    // or a dict view only to an `Iterable` parameter, since no other
+    // supported annotation accepts one.
+    fn visit_own_argument(&mut self, arg: &'a Expr) {
+        if !self.visit_iterable_source(arg) {
+            self.visit_function_value(arg);
+        }
+    }
+
+    // Check a returned value, which a function that returns an `Iterable`
+    // may give as a `range` or a dict view.
+    fn visit_returned(&mut self, value: &'a Expr) {
+        self.holders.insert(value.range());
+        let returns = self
+            .enclosing
+            .last()
+            .and_then(|(def, _)| def.returns.as_deref());
+        let iterable =
+            returns.is_some_and(|returns| self.handle(returns) == Some(RustType::Iterable));
+        if !(iterable && self.visit_iterable_source(value)) {
+            self.visit_expr(value);
+        }
+    }
+
+    // Check a `range` or a dict view, which becomes an `Iterable` where the
+    // code passes or returns it, and report whether `value` is one.
+    fn visit_iterable_source(&mut self, value: &'a Expr) -> bool {
+        if let Expr::Call(call) = value
+            && analysis::builtin(self.model, &call.func, "range")
+        {
+            self.check_syntax(value);
+            self.visit_arguments(&call.arguments);
+        } else if let Some(dict) = self.dict_view(value) {
+            self.visit_expr(dict);
+        } else {
+            return false;
+        }
+        true
     }
 
     // Check a function that a call passes as a value. A lambda's parameters
@@ -1651,10 +1709,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             }
             Stmt::Return(StmtReturn {
                 value: Some(value), ..
-            }) => {
-                self.holders.insert(value.range());
-                self.visit_expr(value);
-            }
+            }) => self.visit_returned(value),
             _ => visitor::walk_stmt(self, stmt),
         }
     }

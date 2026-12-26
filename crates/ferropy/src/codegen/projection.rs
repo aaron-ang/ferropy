@@ -33,7 +33,10 @@ impl Consumption {
         available: RustType,
     ) -> Result<Typed> {
         let inferred_storage = storage(inferred);
-        if inferred_storage.join(storage(available)) == inferred_storage {
+        // Every value that ty lets an item hold is one an iterable takes.
+        if inferred == RustType::Iterable
+            || inferred_storage.join(storage(available)) == inferred_storage
+        {
             return expr::unbox(code, inferred);
         }
         match self {

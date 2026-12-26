@@ -826,26 +826,15 @@ fn rejects_stored_generators_that_reach_callable_parameters() {
 #[test]
 fn rejects_generators_beside_unsupported_values() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
-        from collections.abc import Iterable, Iterator
+        from collections.abc import Iterator
 
 
         def maybe(flag: bool) -> Iterator[int] | None:
             return (x for x in range(3)) if flag else None
-
-
-        def total(values: Iterable[int]) -> int:
-            n = 0
-            for value in values:
-                n += value
-            return n
-
-
-        print(total(x for x in range(3)))
     "}), @"
     input.py:4:26: error[unsupported-type] `Iterator[int] | None` has type Iterator[int] | None
     input.py:5:12: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
     input.py:5:12: error[unsupported-type] `(x for x in range(3)) if flag else None` has type GeneratorType[int, None, None] | None
-    input.py:8:19: error[unsupported-type] `Iterable[int]` has type Iterable[int]
     ");
     insta::assert_snapshot!(differential::rejected(indoc! {"
         from collections.abc import Callable, Iterator

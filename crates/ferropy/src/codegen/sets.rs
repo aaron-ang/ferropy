@@ -192,6 +192,7 @@ pub(super) fn typed_source(
         RustType::Set | RustType::FrozenSet | RustType::Dict => Ok(quote!(Source::from(#code))),
         RustType::List | RustType::Tuple => Ok(quote!(Source::values(#code))),
         RustType::Generator => Ok(quote!(Source::fallible(#code))),
+        RustType::Iterable => Ok(quote!(Source::fallible(#code.iter()))),
         RustType::String => Ok(quote!(Source::values(
             rt::strings::characters(#code).map(Value::from)
         ))),

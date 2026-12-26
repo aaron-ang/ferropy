@@ -122,6 +122,14 @@ impl Emitter<'_, '_> {
                 target,
             });
         }
+        if self.ty(iter).is_ok_and(|ty| ty == RustType::Iterable) {
+            let (iterable, _) = self.borrowed(iter)?;
+            return Ok(Head {
+                iterable: quote!(#iterable.iter()),
+                binding: Binding::Fallible,
+                target,
+            });
+        }
         let (iterable, ty) = self.expr(iter)?;
         match ty {
             List | Tuple => {}

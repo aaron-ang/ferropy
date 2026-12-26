@@ -178,6 +178,17 @@ impl Emitter<'_, '_> {
         returns: RustType,
     ) -> Result<Typed> {
         let at = function.start();
+        if args
+            .iter()
+            .any(|(_, ty)| matches!(ty, RustType::Generator | RustType::Iterable))
+        {
+            return Err(Unsupported::error(
+                function,
+                "unsupported-operation",
+                "builtin function value that takes a generator or an `Iterable`",
+                false,
+            ));
+        }
         let mut operands = args.into_iter().map(|arg| Operand::Value(arg, at));
         match function {
             Expr::Name(name) => self.builtin(function, &name.id, &operands.collect::<Vec<_>>()),

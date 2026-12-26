@@ -41,8 +41,8 @@ pub(super) fn boxed((code, ty): Typed) -> TokenStream {
 
 // Borrow strings; render or copy other values now so later effects cannot
 // change their text. Container rendering also enforces the integer digit limit.
-// The gate rejects displaying a generator, but the emitter still visits the
-// statements it rejects.
+// The gate rejects displaying a generator or an iterable, but the emitter
+// still visits the statements it rejects.
 pub(super) fn displayed((value, ty): Typed) -> Result<TokenStream> {
     Ok(match ty {
         Bool | F64 | Complex => {
@@ -60,6 +60,7 @@ pub(super) fn displayed((value, ty): Typed) -> Result<TokenStream> {
         RustType::String => value,
         RustType::Callable(_) => unreachable!("the gate rejects displaying a function"),
         RustType::Generator => bail!("a generator has no text"),
+        RustType::Iterable => bail!("an iterable has no text"),
     })
 }
 
@@ -90,6 +91,7 @@ pub(super) fn unbox(code: TokenStream, ty: RustType) -> Result<Typed> {
             RustType::Optional(_) | RustType::Value => unreachable!("unions have no accessor"),
             RustType::Callable(_) => unreachable!("no value holds a function"),
             RustType::Generator => bail!("no value holds a generator"),
+            RustType::Iterable => ("iterable", ty),
         })
     };
     Ok(match ty {
@@ -122,6 +124,20 @@ pub(super) fn convert((code, ty): Typed, target: RustType) -> Option<TokenStream
             let unboxed = unbox(code, target).ok()?;
             convert(unboxed, target)?
         }
+        (
+            List
+            | Tuple
+            | Dict
+            | RustType::String
+            | RustType::Set
+            | RustType::FrozenSet
+            | RustType::Generator,
+            RustType::Iterable,
+        ) => {
+            let code = stmt::ungroup(code);
+            quote!(rt::Iterable::from(#code))
+        }
+        (RustType::Iterable, RustType::Generator) => quote!(#code.iter()),
         (RustType::None, RustType::Optional(_)) => discard(&code, quote!(None)),
         (RustType::Optional(inner), RustType::Optional(RustType::Number)) if inner.is_numeric() => {
             quote!(#code.map(PyNumber::from))
@@ -286,7 +302,11 @@ impl Emitter<'_, '_> {
         if analysis::unreachable(&self.model, expr.range()) {
             return Ok(quote!(unreachable!()));
         }
-        let value = self.expr(expr)?;
+        let value = if target == RustType::Iterable {
+            self.iterable(expr)?
+        } else {
+            self.expr(expr)?
+        };
         self.converted(value, target, expr.start())
     }
 

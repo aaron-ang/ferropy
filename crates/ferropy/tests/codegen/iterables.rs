@@ -1,0 +1,346 @@
+use indoc::indoc;
+
+use crate::differential;
+
+#[test]
+fn iterable_parameters_accept_every_iterable() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterable
+
+
+        def total(values: Iterable[int]) -> int:
+            n = 0
+            for value in values:
+                n += value
+            return n
+
+
+        def joined(values: Iterable[str]) -> str:
+            text = ''
+            for value in values:
+                text += value + '.'
+            return text
+
+
+        def pairs(items: Iterable[tuple[str, int]]) -> None:
+            for name, count in items:
+                print(name, count)
+
+
+        scores = {1: 10, 2: 20}
+        print(total([1, 2]), total((3, 4)), total(range(5)), total(range(2, 9, 3)))
+        print(total(scores), total(scores.keys()), total(scores.values()))
+        print(total({6}), total(frozenset([7])), total(x * 2 for x in range(3)))
+        print(joined('abc'), joined(['de', 'f']))
+        pairs({'a': 1, 'b': 2}.items())
+        pairs([('c', 3)])
+        mixed: list[int] | tuple[int, ...] = [8, 9] if total(scores) > 2 else (1,)
+        print(total(mixed))
+    "});
+}
+
+#[test]
+fn iterable_parameters_restart_containers_and_share_generators() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterable
+
+
+        def twice(values: Iterable[int], grown: list[int]) -> list[int]:
+            seen = []
+            for value in values:
+                seen.append(value)
+            grown.append(len(seen))
+            for value in values:
+                seen.append(value)
+            return seen
+
+
+        def passes(values: Iterable[int]) -> None:
+            print([v for v in values], [v * 10 for v in values])
+
+
+        numbers = [1, 2]
+        print(twice(numbers, numbers))
+        print(numbers)
+        print(twice((x for x in [5, 6, 7]), []))
+        passes(range(3))
+        passes(x for x in range(3))
+    "});
+}
+
+#[test]
+fn iterables_pass_on_and_return() {
+    differential::compare(indoc! {"
+        from collections.abc import Callable, Iterable
+
+
+        def total(values: Iterable[int]) -> int:
+            n = 0
+            for value in values:
+                n += value
+            return n
+
+
+        def forward(values: Iterable[int], depth: int) -> int:
+            if depth == 0:
+                return total(values)
+            return forward(values, depth - 1)
+
+
+        def same(values: Iterable[int]) -> Iterable[int]:
+            return values
+
+
+        def counts(n: int) -> Iterable[int]:
+            return range(n)
+
+
+        def keys(d: dict[str, int]) -> Iterable[str]:
+            return d.keys()
+
+
+        def tuples(flag: bool) -> Iterable[int]:
+            if flag:
+                return [1, 2]
+            return (3,)
+
+
+        def apply(f: Callable[[Iterable[int]], int], values: list[int]) -> int:
+            return f(values)
+
+
+        def defaulted(values: Iterable[int] = ()) -> int:
+            return total(values)
+
+
+        print(forward([1, 2, 3], 3), forward(range(4), 2), forward((x for x in [5]), 1))
+        print(total(same([6, 7])), total(counts(4)), total(tuples(True)), total(tuples(False)))
+        letters = {'a': 1}
+        view = keys(letters)
+        letters['b'] = 2
+        print(sorted(view))
+        print(apply(total, [8]), apply(lambda values: total(values) + 1, [9]))
+        print(defaulted(), defaulted(values=range(3)), defaulted(values={1: 2}.values()))
+        held: Iterable[int] = [4, 5]
+        print(total(held))
+        held = (6,)
+        print(total(held))
+    "});
+}
+
+#[test]
+fn iterables_in_callables_globals_and_closures() {
+    differential::compare(indoc! {"
+        from collections.abc import Callable, Iterable
+
+
+        def total(values: Iterable[int]) -> int:
+            n = 0
+            for value in values:
+                n += value
+            return n
+
+
+        def counts(n: int) -> Iterable[int]:
+            return range(n)
+
+
+        def calls(f: Callable[[Iterable[int]], int], values: Iterable[int]) -> int:
+            return f(values) + f(range(3)) + f({4: 5}.keys())
+
+
+        def nested(values: Iterable[int]) -> int:
+            def inner() -> int:
+                return total(values)
+            return inner() + inner()
+
+
+        def unpacked(values: Iterable[int] = ()) -> int:
+            return total(values)
+
+
+        held: Iterable[int] = (x for x in range(4))
+        listed: Iterable[int] = [1, 2]
+
+
+        def globals() -> int:
+            return total(held) + total(held) + total(listed)
+
+
+        def reads_later() -> int:
+            return total(later)
+
+
+        print(calls(total, [6]), calls(lambda values: total(values), (7,)))
+        print(nested([1, 2]), nested(x for x in [3, 4]))
+        print(unpacked(**{'values': [8, 9]}), unpacked(**{'values': (1,)}))
+        print(globals())
+        later: Iterable[int] = (x for x in range(3))
+        print(reads_later())
+        later = (x for x in range(5))
+        for value in held:
+            print(value)
+        print([value for value in later], total(later))
+        g = (x for x in range(4))
+        alias = g
+        for value in alias:
+            print(value)
+        for value in counts(3):
+            print(value)
+    "});
+}
+
+#[test]
+fn iterables_in_cells_and_passed_generators() {
+    differential::compare(indoc! {"
+        from collections.abc import Callable, Iterable
+
+
+        def total(values: Iterable[int]) -> int:
+            n = 0
+            for value in values:
+                n += value
+            return n
+
+
+        def calls(f: Callable[[Iterable[int]], int], values: list[int]) -> int:
+            return f(x * 2 for x in values)
+
+
+        def rebound(values: Iterable[int]) -> int:
+            def inner() -> int:
+                return total(values)
+
+            values = (v + 1 for v in values)
+            return inner()
+
+
+        def deleted(values: Iterable[int]) -> list[int]:
+            shared = (v for v in values)
+            del values
+            return [v for v in shared]
+
+
+        print(calls(total, [1, 2]))
+        print(rebound([1, 2]), rebound(x for x in [3]))
+        print(deleted([4, 5]), deleted(range(2)))
+    "});
+}
+
+#[test]
+fn iterable_parameters_restart_sets_and_strings() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterable
+
+
+        def twice(values: Iterable[int], grown: set[int]) -> None:
+            first = 0
+            for value in values:
+                first += value
+            grown.add(10)
+            second = 0
+            for value in values:
+                second += value
+            print(first, second)
+
+
+        def letters(values: Iterable[str]) -> None:
+            print([c for c in values], [c + c for c in values])
+
+
+        numbers = {1}
+        twice(numbers, numbers)
+        twice(frozenset([2]), set())
+        letters('ab')
+    "});
+}
+
+#[test]
+fn iterable_parameters_in_consumers() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterable
+
+
+        def consume(values: Iterable[int]) -> None:
+            print(sorted(values), min(values), max(values), max(values, key=lambda v: -v))
+            print(sorted(set(values)), len(frozenset(values)))
+            merged = {100}
+            merged.update(values)
+            print(sorted(merged))
+            print([v * 2 for v in values], {v: v for v in values}, sorted({v for v in values}))
+            alias = values
+            for value in alias:
+                print(value)
+
+
+        consume([3, 1, 2])
+        consume(range(3))
+        consume({4: 'a'})
+    "});
+}
+
+#[test]
+fn iterable_parameter_errors() {
+    differential::compare_messages(indoc! {"
+        from collections.abc import Iterable
+
+
+        def grow(d: dict[str, int], keys: Iterable[str]) -> None:
+            for key in keys:
+                d[key + 'x'] = 1
+
+
+        d = {'a': 1}
+        grow(d, d)
+    "});
+    differential::compare_messages(indoc! {"
+        from collections.abc import Iterable
+
+
+        def show(values: Iterable[int]) -> None:
+            for value in values:
+                print(value)
+
+
+        show(10 // x for x in [5, 0, 1])
+    "});
+}
+
+#[test]
+fn rejects_misplaced_iterables() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from collections.abc import Callable, Iterable
+
+
+        def misplaced(values: Iterable[int]) -> None:
+            print(values)
+            print(sum(values))
+            held = values
+            held = [1]
+
+
+        def optional(values: Iterable[int] | None) -> None:
+            pass
+
+
+        def nested(values: list[Iterable[int]]) -> None:
+            pass
+
+
+        def apply(f: Callable[[Iterable[int]], str], values: list[int]) -> str:
+            return f(values)
+
+
+        misplaced([1])
+        stored: Iterable[int] = range(3)
+        print(apply(repr, [1]))
+    "}), @"
+    input.py:5:11: error[unsupported-syntax] `Iterable` value outside a `for` statement, a comprehension, an assignment to a name, a `return`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
+    input.py:6:15: error[unsupported-syntax] `Iterable` value outside a `for` statement, a comprehension, an assignment to a name, a `return`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
+    input.py:7:5: error[unsupported-syntax] variable `held` that holds an `Iterable` value and another value is not supported
+    input.py:11:22: error[unsupported-type] `Iterable[int] | None` has type Iterable[int] | None
+    input.py:15:20: error[unsupported-type] `list[Iterable[int]]` has type list[Iterable[int]]
+    input.py:24:25: error[unsupported-type] `range(3)` has type range
+    input.py:25:13: error[unsupported-operation] builtin function value that takes a generator or an `Iterable` is not supported
+    ");
+}

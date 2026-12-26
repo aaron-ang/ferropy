@@ -26,6 +26,8 @@ mod examples;
 mod functions;
 #[path = "codegen/imports.rs"]
 mod imports;
+#[path = "codegen/iterables.rs"]
+mod iterables;
 #[path = "codegen/library.rs"]
 mod library;
 #[path = "codegen/modules.rs"]
