@@ -25,23 +25,15 @@ jobs:
 
       - uses: ./.github/actions/config
         id: config
-      - uses: actions/setup-python@v7
-        id: python
+      - uses: ./.github/actions/setup-python
         with:
-          python-version: ${{ steps.config.outputs.default-python }}
+          python: ${{ steps.config.outputs.default-python }}
+          default-python: ${{ steps.config.outputs.default-python }}
       - uses: ./.github/actions/setup-rust
-      - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref_name == github.event.repository.default_branch }}
-      - uses: taiki-e/install-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tool: cargo-codspeed@${{ steps.config.outputs.codspeed }}
+          tools: cargo-codspeed@${{ steps.config.outputs.codspeed }}
 
       - name: Build the benchmarks
-        env:
-          PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
         run: cargo codspeed build -m simulation --locked -p ferropy-benchmark
 
       - name: Run the benchmarks

@@ -19,11 +19,7 @@ runs:
         PYTHONS: ${{ inputs.python }}
         SELECTED_PYTHON: ${{ inputs.default-python }}
       run: |
-        while IFS= read -r python; do
-          if [[ -n "$python" ]]; then
-            uv python install --upgrade "$python"
-          fi
-        done <<< "$PYTHONS"
+        uv python install --upgrade $PYTHONS
         uv python dir --bin >> "$GITHUB_PATH"
         python_path="$(uv python find --managed-python "$SELECTED_PYTHON")"
         printf 'PYO3_PYTHON=%s\n' "$python_path" >> "$GITHUB_ENV"
