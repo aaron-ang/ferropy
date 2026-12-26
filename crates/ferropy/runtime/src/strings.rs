@@ -144,9 +144,10 @@ fn is_printable(c: char) -> bool {
 
 /// Quote a string as Python's `repr` does.
 ///
-/// Printability follows Unicode 16.0, the version used by `CPython` 3.14.
-/// Earlier releases use older Unicode data and escape code points assigned
-/// since then, so their output can differ for those characters.
+/// Printability follows the Unicode data of `unicode-general-category` on
+/// every release. Each `CPython` release uses its own Unicode version, so it
+/// can print a code point differently when the code point's category differs
+/// between the two versions.
 #[must_use]
 pub fn repr(value: &str) -> String {
     let quote = if value.contains('\'') && !value.contains('"') {
