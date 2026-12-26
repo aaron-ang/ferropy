@@ -50,3 +50,18 @@ fn an_integer_status_that_does_not_fit_is_minus_one() {
     assert_eq!(status("4294967298"), (truncated, None));
     assert_eq!(status("1180591620717411303424"), (-1, None));
 }
+
+#[test]
+fn a_kind_is_an_instance_of_its_base_classes() {
+    use ExceptionKind::{
+        BaseException, ConnectionResetError, Exception, KeyError, LookupError, OSError, SystemExit,
+    };
+
+    for class in [KeyError, LookupError, Exception, BaseException] {
+        assert!(KeyError.is(class));
+    }
+    assert!(ConnectionResetError.is(OSError));
+    assert!(!KeyError.is(OSError));
+    assert!(!LookupError.is(KeyError));
+    assert!(!SystemExit.is(Exception));
+}

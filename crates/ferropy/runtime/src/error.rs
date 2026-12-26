@@ -73,6 +73,85 @@ pub enum ExceptionKind {
     ZeroDivisionError,
 }
 
+impl ExceptionKind {
+    /// Report whether this class is `class` or derives from it, as an
+    /// `except` clause for `class` catches it.
+    #[must_use]
+    pub fn is(self, class: Self) -> bool {
+        let mut kind = Some(self);
+        while let Some(current) = kind {
+            if current == class {
+                return true;
+            }
+            kind = current.base();
+        }
+        false
+    }
+
+    fn base(self) -> Option<Self> {
+        Some(match self {
+            Self::BaseException => return None,
+            Self::Exception | Self::GeneratorExit | Self::SystemExit => Self::BaseException,
+            Self::FloatingPointError | Self::OverflowError | Self::ZeroDivisionError => {
+                Self::ArithmeticError
+            }
+            Self::BrokenPipeError
+            | Self::ConnectionAbortedError
+            | Self::ConnectionRefusedError
+            | Self::ConnectionResetError => Self::ConnectionError,
+            Self::ImportCycleError | Self::ModuleNotFoundError => Self::ImportError,
+            Self::IndexError | Self::KeyError => Self::LookupError,
+            Self::UnboundLocalError => Self::NameError,
+            Self::BlockingIOError
+            | Self::ChildProcessError
+            | Self::ConnectionError
+            | Self::FileExistsError
+            | Self::FileNotFoundError
+            | Self::InterruptedError
+            | Self::IsADirectoryError
+            | Self::NotADirectoryError
+            | Self::PermissionError
+            | Self::ProcessLookupError
+            | Self::TimeoutError => Self::OSError,
+            Self::NotImplementedError | Self::PythonFinalizationError | Self::RecursionError => {
+                Self::RuntimeError
+            }
+            Self::IndentationError => Self::SyntaxError,
+            Self::TabError => Self::IndentationError,
+            Self::UnicodeError => Self::ValueError,
+            Self::BytesWarning
+            | Self::DeprecationWarning
+            | Self::EncodingWarning
+            | Self::FutureWarning
+            | Self::ImportWarning
+            | Self::PendingDeprecationWarning
+            | Self::ResourceWarning
+            | Self::RuntimeWarning
+            | Self::SyntaxWarning
+            | Self::UnicodeWarning
+            | Self::UserWarning => Self::Warning,
+            Self::ArithmeticError
+            | Self::AssertionError
+            | Self::AttributeError
+            | Self::BufferError
+            | Self::EOFError
+            | Self::ImportError
+            | Self::LookupError
+            | Self::MemoryError
+            | Self::NameError
+            | Self::OSError
+            | Self::ReferenceError
+            | Self::RuntimeError
+            | Self::StopAsyncIteration
+            | Self::SyntaxError
+            | Self::SystemError
+            | Self::TypeError
+            | Self::ValueError
+            | Self::Warning => Self::Exception,
+        })
+    }
+}
+
 impl fmt::Display for ExceptionKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(self, f)
@@ -220,6 +299,19 @@ impl fmt::Display for Exception {
 }
 
 impl Error for Exception {}
+
+/// How control leaves the clauses that a `finally` clause follows.
+#[derive(Debug)]
+pub enum Exit<T> {
+    /// An exception.
+    Raise(Exception),
+    /// The function returns a value.
+    Return(T),
+    /// The enclosing loop ends.
+    Break,
+    /// The enclosing loop goes on with its next iteration.
+    Continue,
+}
 
 /// A value or an exception propagated to the generated entry point.
 pub type Result<T> = result::Result<T, Exception>;
