@@ -305,6 +305,28 @@ fn unpacking_target_inherits_value_error() {
 }
 
 #[test]
+fn subscript_unpacking_without_inferred_types() {
+    insta::assert_snapshot!(report(indoc! {r#"
+        ys = ["", ""]
+        for ys[0], b in ["xy"]:
+            print(ys)
+    "#}), @"input.py:2:5: error[unsupported-syntax] subscript assignment target without an inferred container type is not supported");
+    insta::assert_snapshot!(report(indoc! {r#"
+        ys = ["", ""]
+        for (ys[0], b), c in [("xy", 1)]:
+            print(ys)
+    "#}), @"input.py:2:6: error[unsupported-syntax] subscript assignment target without an inferred container type is not supported");
+    insta::assert_snapshot!(report(indoc! {r#"
+        ys = ["", ""]
+        for ys[1 ** 2], b in ["xy"]:
+            print(ys)
+    "#}), @"
+    input.py:2:5: error[unsupported-syntax] subscript assignment target without an inferred container type is not supported
+    input.py:2:8: error[unsupported-syntax] `**` operator is not supported
+    ");
+}
+
+#[test]
 fn dynamic_annotations_report_once() {
     let errors = report(indoc! {"
         from typing import Any

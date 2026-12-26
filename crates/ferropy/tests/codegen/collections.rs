@@ -332,6 +332,20 @@ fn nested_targets() {
 }
 
 #[test]
+fn subscript_unpacking_targets_with_inferred_types() {
+    differential::compare(indoc! {r#"
+        ys = [0, 0]
+        for ys[0], b in [(1, 2)]:
+            print(ys, b)
+        zs = ["", ""]
+        zs[0], c = "xy"
+        print(zs, c)
+        for d, e in ["ab"]:
+            print(d, e)
+    "#});
+}
+
+#[test]
 fn nested_target_errors() {
     differential::compare_messages(indoc! {"
         def split(xs: list[list[int]]) -> int:

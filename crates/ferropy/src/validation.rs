@@ -1730,6 +1730,21 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             visitor::walk_expr(self, expr);
             return;
         }
+        if self.typed
+            && let Expr::Subscript(subscript) = expr
+            && subscript.ctx.is_store()
+            && subscript.value.inferred_type(self.model).is_none()
+        {
+            self.unsupported(
+                expr.range(),
+                &Unsupported::new(
+                    "subscript assignment target without an inferred container type",
+                    false,
+                ),
+            );
+            self.untyped(|validator| visitor::walk_expr(validator, expr));
+            return;
+        }
         // The import of a stub is rejected, and so is every read through it.
         if let Expr::Attribute(attr) = expr
             && let Some(Type::ModuleLiteral(literal)) = attr.value.inferred_type(self.model)
