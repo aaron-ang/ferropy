@@ -217,6 +217,15 @@ fn iteration_stops_once_the_size_changes() {
 }
 
 #[test]
+fn adding_a_present_element_keeps_the_table() {
+    // Three elements fill the smallest table, so making room would grow it.
+    let s = set([0, 1, 2]);
+    let buckets = s.table().keys.num_buckets();
+    s.add(int(0)).unwrap();
+    assert_eq!(s.table().keys.num_buckets(), buckets);
+}
+
+#[test]
 fn in_place_methods_iterate_their_own_receiver() {
     let s = set([1, 2]);
     s.update(vec![Source::fallible(s.clone())]).unwrap();

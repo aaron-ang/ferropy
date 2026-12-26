@@ -9,7 +9,7 @@ use std::{
     vec,
 };
 
-use hashbrown::{HashTable, hash_table::Entry};
+use hashbrown::HashTable;
 use num_bigint::BigInt;
 
 use crate::{
@@ -39,10 +39,12 @@ impl Table {
         self.keys.find(key.shared_hash(), |k| k == key).is_some()
     }
 
+    // `HashTable::entry` reserves room before it looks, so it can grow the
+    // table even for a present key, which would reorder an iteration.
     fn add(&mut self, key: Key) {
         let hash = key.shared_hash();
-        if let Entry::Vacant(entry) = self.keys.entry(hash, |k| *k == key, Key::shared_hash) {
-            entry.insert(key);
+        if self.keys.find(hash, |k| *k == key).is_none() {
+            self.keys.insert_unique(hash, key, Key::shared_hash);
         }
     }
 
