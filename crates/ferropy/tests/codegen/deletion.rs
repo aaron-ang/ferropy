@@ -297,3 +297,23 @@ fn changes_while_iterating() {
         "});
     }
 }
+
+#[test]
+fn deletion_in_loop_else() {
+    differential::compare(indoc! {"
+        def f(xs: list[int]) -> None:
+            data = [0]
+            for x in xs:
+                if x > 1:
+                    break
+            else:
+                del data
+                print('deleted')
+                return
+            data.append(x)
+            print(data)
+
+        f([1])
+        f([1, 2])
+    "});
+}

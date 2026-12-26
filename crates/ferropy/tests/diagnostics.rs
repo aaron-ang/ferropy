@@ -163,7 +163,7 @@ fn emitter_rejections_report_in_one_run() {
         print('1'.isdigit())
         xs.reverse()
         y = divmod(7, 2)
-        while True:
+        while len(xs) < 1:
             m = 1
             break
         print(m)

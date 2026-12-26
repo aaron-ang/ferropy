@@ -16,7 +16,7 @@ use syn::Lifetime;
 use super::loops::Head;
 use super::stmt::{self, Source};
 use super::{Emitter, expr::Typed};
-use crate::analysis::{closure, flow};
+use crate::analysis::closure;
 use crate::rust_type::RustType;
 
 // The names a comprehension's targets bind, which only its own code sees.
@@ -154,19 +154,20 @@ impl Emitter<'_, '_> {
     }
 
     // Each item the generator yields runs the loop body, so `continue`
-    // resumes the generator and `break` leaves its outermost loop.
+    // resumes the generator and `break` leaves all of its loops.
     pub(super) fn for_generator(
         &mut self,
         stmt: &StmtFor,
         generator: &ExprGenerator,
     ) -> Result<()> {
-        let label = (generator.generators.len() > 1 && flow::breaks(&stmt.body))
-            .then(|| Lifetime::new(&format!("'l{}", self.loop_depth), Span::call_site()));
+        let mut exits = self.exits(&stmt.body, &stmt.orelse, generator.generators.len());
+        let label = exits.next.clone();
         let loops = self.comprehension(&generator.generators, label.as_ref(), |scope| {
             let (item, ty) = scope.expr(&generator.elt)?;
             let item = stmt::ungroup(item);
             let frame = scope.comprehensions.pop().expect("the generator's frame");
-            let body = scope.loop_body(&stmt.body, label.clone(), |scope| {
+            scope.forget_deleted(&stmt.body);
+            let body = scope.loop_body(&stmt.body, &mut exits, |scope| {
                 if stmt.target.is_name_expr() {
                     scope.push(quote!(let item = #item;));
                     scope.assign_target(&stmt.target, quote!(item), Source::Typed(ty))
@@ -180,8 +181,7 @@ impl Emitter<'_, '_> {
             scope.push(body?);
             Ok(())
         })?;
-        self.push(loops);
-        Ok(())
+        self.finish_loop(&loops, exits, Some(&stmt.orelse))
     }
 
     // A generator expression that its consumer iterates where it is
@@ -288,8 +288,9 @@ impl Emitter<'_, '_> {
         Ok(quote!({ #(#clones)* move |item| rt::generate(|| { #body }) }))
     }
 
-    // Emit the loops of a comprehension, running `finish` for each item.
-    // The first iterable is evaluated in the enclosing scope.
+    // Emit the loops of a comprehension, running `finish` for each item, with
+    // `label` on the innermost. The first iterable is evaluated in the
+    // enclosing scope.
     fn comprehension(
         &mut self,
         generators: &[Comprehension],
@@ -326,13 +327,14 @@ impl Emitter<'_, '_> {
             None => finish(scope),
             Some((next, rest)) => {
                 let head = scope.head(&next.iter, &next.target)?;
-                scope.generator(&head, None, next, rest, finish)
+                scope.generator(&head, label, next, rest, finish)
             }
         })?;
         for test in tests.into_iter().rev() {
             inner = quote!(if #test { #inner });
         }
         body.extend(inner);
+        let label = label.filter(|_| rest.is_empty());
         self.push(head.wrap(label, &body));
         Ok(())
     }

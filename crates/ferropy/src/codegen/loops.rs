@@ -1,17 +1,18 @@
-use std::mem;
+use std::{collections::HashSet, mem};
 
 use anyhow::{Result, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprCall, ExprList, ExprName, ExprTuple, Stmt, StmtFor};
+use ruff_python_ast::{Expr, ExprCall, ExprList, ExprName, ExprTuple, Stmt, StmtFor, StmtWhile};
 use ruff_text_size::Ranged;
 use syn::Lifetime;
 
 use super::{
     Emitter, Unsupported, expr,
     stmt::{self, Source},
+    unwind,
 };
-use crate::analysis::{self, deletions, ownership::Operations};
+use crate::analysis::{self, deletions, flow, ownership::Operations};
 use crate::rust_type::RustType::{self, Dict, Int, List, Tuple};
 
 // How a loop binds its target from each `item`.
@@ -33,6 +34,75 @@ pub(super) struct Head<'a> {
     target: &'a Expr,
 }
 
+// Where the exits of a loop go, and the names bound there.
+#[derive(Clone, Default)]
+pub(super) struct Exits {
+    // The label of a block around the loop and its `else` clause, which
+    // `break` leaves when the innermost Rust loop is not all it leaves.
+    block: Option<Lifetime>,
+    // The label of the innermost Rust loop. An exit in the `else` clause of
+    // a nested loop needs it, since it leaves that loop's block.
+    pub(super) next: Option<Lifetime>,
+    // The label that `break` names, if any.
+    pub(super) after: Option<Lifetime>,
+    // The names bound at every `break` so far.
+    bound: Option<HashSet<String>>,
+    // The names bound where the outermost `finally` clause around the code
+    // in the loop starts to apply.
+    entry: Option<HashSet<String>>,
+    // The names that a `break` through that clause binds. The clause's code
+    // joins every exit, so Rust cannot tell that they are bound after it.
+    hidden: HashSet<String>,
+}
+
+// The exits recorded around a `finally` clause while it applies.
+pub(super) struct Outside {
+    bound: Option<HashSet<String>>,
+    outermost: bool,
+}
+
+impl Exits {
+    // Start code that a `finally` clause follows, with the names in `bound`.
+    pub(super) fn enter_finally(&mut self, bound: &HashSet<String>) -> Outside {
+        let outermost = self.entry.is_none();
+        if outermost {
+            self.entry = Some(bound.clone());
+        }
+        Outside {
+            bound: self.bound.take(),
+            outermost,
+        }
+    }
+
+    // End that code, returning the names bound at every `break` in it.
+    pub(super) fn leave_finally(&mut self, outside: Outside) -> Option<HashSet<String>> {
+        if outside.outermost {
+            self.entry = None;
+        }
+        mem::replace(&mut self.bound, outside.bound)
+    }
+
+    // Record the breaks that run a `finally` clause, which binds the names in
+    // `clause` too.
+    pub(super) fn join(&mut self, breaks: Option<HashSet<String>>, clause: &HashSet<String>) {
+        if let Some(mut breaks) = breaks {
+            breaks.extend(clause.iter().cloned());
+            self.leave(&breaks);
+        }
+    }
+
+    // Record a `break` where the names in `bound` are bound.
+    fn leave(&mut self, bound: &HashSet<String>) {
+        match &mut self.bound {
+            Some(all) => all.retain(|name| bound.contains(name)),
+            None => self.bound = Some(bound.clone()),
+        }
+        if let Some(entry) = &self.entry {
+            self.hidden.extend(bound.difference(entry).cloned());
+        }
+    }
+}
+
 impl Head<'_> {
     pub(super) fn wrap(&self, label: Option<&Lifetime>, body: &TokenStream) -> TokenStream {
         let iterable = Operations::iterator(self.iterable.clone());
@@ -48,33 +118,84 @@ impl Head<'_> {
 }
 
 impl Emitter<'_, '_> {
+    // Find the labels that the exits of a loop need, when it emits `loops`
+    // nested Rust loops for `body`.
+    pub(super) fn exits(&self, body: &[Stmt], orelse: &[Stmt], loops: usize) -> Exits {
+        let block = (flow::breaks(body) && (loops > 1 || !orelse.is_empty()))
+            .then(|| unwind::loop_label(self.loop_depth));
+        let next = flow::exits_from_else(body).then(|| unwind::label("n", self.loop_depth));
+        Exits {
+            after: block.clone().or_else(|| next.clone()),
+            block,
+            next,
+            ..Exits::default()
+        }
+    }
+
     // Zero iterations establish no bindings. Bind the item before the body.
     // A name that the body may leave deleted where it ends or continues is
-    // unbound in later iterations and after the loop, and one it may leave
-    // deleted where it breaks is unbound after the loop.
+    // unbound in later iterations and where the loop ends.
     pub(super) fn loop_body(
         &mut self,
         body: &[Stmt],
-        label: Option<Lifetime>,
+        exits: &mut Exits,
         prologue: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<TokenStream> {
         let model = &self.model;
         let deleted = deletions::in_loop(body, &|call| analysis::never(model, call));
-        self.bound
-            .retain(|name| !deleted.repeated.contains(name.as_str()));
         let before = self.bound.clone();
-        let outer = mem::replace(&mut self.label, label);
+        mem::swap(&mut self.exits, exits);
         self.loop_depth += 1;
         let code = self.capture(prologue).and_then(|mut code| {
             code.extend(self.block(body)?);
             Ok(code)
         });
         self.loop_depth -= 1;
-        self.label = outer;
+        mem::swap(&mut self.exits, exits);
+        // A `finally` clause that a `break` runs can delete more names.
+        if let Some(bound) = &mut exits.bound {
+            bound.retain(|name| !deleted.broken.contains(name.as_str()));
+        }
         self.bound = before;
-        self.bound
-            .retain(|name| !deleted.broken.contains(name.as_str()));
         code
+    }
+
+    // Emit `loops` and the `else` clause that runs where they end without a
+    // `break`. The code after them runs from there and from each `break`. A
+    // loop that never ends has no clause.
+    pub(super) fn finish_loop(
+        &mut self,
+        loops: &TokenStream,
+        exits: Exits,
+        orelse: Option<&[Stmt]>,
+    ) -> Result<()> {
+        let clause = self.block(orelse.unwrap_or_default())?;
+        let ends = orelse.is_some_and(|orelse| !flow::diverges(&self.model, orelse));
+        if let Some(broken) = exits.bound {
+            if ends {
+                self.bound.retain(|name| broken.contains(name));
+            } else {
+                self.bound = broken;
+            }
+        }
+        for name in exits.hidden.intersection(&self.bound) {
+            self.retry |= self.cells.insert(name.clone());
+        }
+        let label = exits.block.map(|label| quote!(#label:));
+        self.push(if label.is_some() {
+            quote!(#label { #loops #clause })
+        } else {
+            quote!(#loops #clause)
+        });
+        Ok(())
+    }
+
+    // Leave the innermost loop, whose later code sees only the names bound
+    // where every `break` runs.
+    pub(super) fn break_loop(&mut self) {
+        self.exits.leave(&self.bound);
+        let label = &self.exits.after;
+        self.push(quote!(break #label;));
     }
 
     // Treat the names that `body` may leave deleted for its next iteration
@@ -87,19 +208,35 @@ impl Emitter<'_, '_> {
     }
 
     pub(super) fn for_loop(&mut self, stmt: &StmtFor) -> Result<()> {
-        if stmt.is_async || !stmt.orelse.is_empty() {
-            bail!(
-                "{}: async for and loop else are unsupported",
-                self.location(stmt.start())
-            );
+        if stmt.is_async {
+            bail!("{}: async for is unsupported", self.location(stmt.start()));
         }
         if let Expr::Generator(generator) = stmt.iter.as_ref() {
             return self.for_generator(stmt, generator);
         }
         let head = self.head(&stmt.iter, &stmt.target)?;
-        let body = self.loop_body(&stmt.body, None, |scope| scope.bind_head(&head))?;
-        self.push(head.wrap(None, &body));
-        Ok(())
+        let mut exits = self.exits(&stmt.body, &stmt.orelse, 1);
+        self.forget_deleted(&stmt.body);
+        let body = self.loop_body(&stmt.body, &mut exits, |scope| scope.bind_head(&head))?;
+        let loops = head.wrap(exits.next.as_ref(), &body);
+        self.finish_loop(&loops, exits, Some(&stmt.orelse))
+    }
+
+    pub(super) fn while_loop(&mut self, stmt: &StmtWhile) -> Result<()> {
+        // The test runs again after each iteration of the body.
+        self.forget_deleted(&stmt.body);
+        let endless = flow::is_true(&stmt.test);
+        let orelse = (!endless).then_some(stmt.orelse.as_slice());
+        let mut exits = self.exits(&stmt.body, orelse.unwrap_or_default(), 1);
+        let test = self.condition(&stmt.test)?;
+        let body = self.loop_body(&stmt.body, &mut exits, |_| Ok(()))?;
+        let label = exits.next.as_ref().map(|label| quote!(#label:));
+        let loops = if endless {
+            quote!(#label loop { #body })
+        } else {
+            quote!(#label while #test { #body })
+        };
+        self.finish_loop(&loops, exits, orelse)
     }
 
     // Evaluate the iterable of `for target in iter`.

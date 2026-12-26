@@ -18,6 +18,7 @@ use syn::{
 
 const TRY: &str = "try";
 const FINALLY: &str = "finally";
+const LOOP: &str = "l";
 
 pub(super) fn try_label(number: usize) -> Lifetime {
     label(TRY, number)
@@ -25,6 +26,11 @@ pub(super) fn try_label(number: usize) -> Lifetime {
 
 pub(super) fn finally_label(number: usize) -> Lifetime {
     label(FINALLY, number)
+}
+
+/// The label of a block that a `break` leaves instead of its loop.
+pub(super) fn loop_label(depth: usize) -> Lifetime {
+    label(LOOP, depth)
 }
 
 pub(super) fn label(name: &str, number: usize) -> Lifetime {
@@ -49,7 +55,8 @@ enum Frame {
     Finally(Lifetime),
     // Any other labeled block, which an unlabeled `break` cannot cross.
     Block(Lifetime),
-    // A loop, which gets a label once a `break` or `continue` needs one.
+    // A loop, which gets a label once a `break` or `continue` needs one, or
+    // the labeled block around it.
     Loop(Option<Lifetime>),
 }
 
@@ -164,6 +171,7 @@ impl VisitMut for Router {
                 let frame = match name.trim_end_matches(|c: char| c.is_ascii_digit()) {
                     TRY => Frame::Try(label),
                     FINALLY => Frame::Finally(label),
+                    LOOP => Frame::Loop(Some(label)),
                     _ => Frame::Block(label),
                 };
                 self.within(frame, |router| router.visit_block_mut(&mut block.block));
