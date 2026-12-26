@@ -261,6 +261,8 @@ fn tells_extension_modules_by_the_function_that_initializes_them() {
         ("pkg/fast.abi3.so", "PyModExport_fast", true),
         ("pkg/__init__.so", "PyInit_pkg", true),
         ("pkg/caf\u{e9}.so", "PyInitU_caf_dma", true),
+        ("pkg/\u{fc}.so", "PyInitU_tda", true),
+        ("pkg/r\u{e9}sum\u{e9}.bin", "PyInitU_caf_dma", false),
         // CPython's library initializes its own modules.
         ("pkg/libpython3.14.dylib", "PyInit__ast", false),
         ("pkg/libfast.dylib", "fast", false),

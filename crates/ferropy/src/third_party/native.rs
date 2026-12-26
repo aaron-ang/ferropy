@@ -486,8 +486,12 @@ pub(super) fn is_extension(name: &str, data: &[u8]) -> bool {
         if module.is_ascii() {
             rest.strip_prefix(b"_") == Some(module.as_bytes())
         } else {
-            // The rest is the name in Punycode.
-            rest.starts_with(b"U_")
+            // The rest is the name in Punycode, which starts with the name's
+            // ASCII characters.
+            let ascii: String = module.chars().filter(char::is_ascii).collect();
+            rest.strip_prefix(b"U_")
+                .and_then(|rest| rest.strip_prefix(ascii.as_bytes()))
+                .is_some_and(|rest| ascii.is_empty() || rest.starts_with(b"_"))
         }
     })
 }
