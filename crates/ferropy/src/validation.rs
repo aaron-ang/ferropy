@@ -1880,6 +1880,10 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 return;
             }
         }
+        // TODO(https://github.com/aaron-ang/ferropy/issues/192): ty releases after
+        // 0.0.25 expose literal values
+        // (https://github.com/astral-sh/ruff/pull/32316). After upgrading, reject
+        // `:c` unless its argument is proven not to be a surrogate.
         visitor::walk_interpolated_string_element(self, element);
     }
 
