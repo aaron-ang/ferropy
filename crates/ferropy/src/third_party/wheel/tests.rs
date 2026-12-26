@@ -93,8 +93,13 @@ fn uses_recorded_resources_with_wheel_installation_paths() {
 fn rejects_missing_recorded_resources_and_prefix_relative_data() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("demo-1.0-py3-none-any.whl");
-    wheel(&path, &[], "pkg/missing.txt,,\n");
-    assert!(resources(&path).is_err());
+    wheel(
+        &path,
+        &[("pkg/__init__.py", "")],
+        "pkg/__init__.py,,\npkg/missing.txt,,\n",
+    );
+    let error = format!("{:#}", resources(&path).unwrap_err());
+    assert!(error.contains("file not found"), "{error}");
     wheel(
         &path,
         &[("demo-1.0.data/data/share/config.txt", "config")],
@@ -123,6 +128,37 @@ fn maps_backend_source_roots_below_the_entry_directory() {
         placement.destination("shared.txt").unwrap(),
         "src../shared.txt"
     );
+}
+
+#[test]
+fn ignores_redundant_parts_of_recorded_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut sources = sources(dir.path());
+    sources.modules = vec![
+        sources.root.join("app.py"),
+        sources.root.join("src/pkg/__init__.py"),
+    ];
+    let path = dir.path().join("demo-1.0-py3-none-any.whl");
+    let module = format!("pkg{}__init__.py", "/".repeat(64));
+    let resources = [
+        "pkg/./a.txt",
+        "pkg//b.txt",
+        "demo-1.0.data//purelib/pkg/c.txt",
+    ];
+    let mut entries = vec![(module.as_str(), "")];
+    entries.extend(resources.map(|name| (name, "data")));
+    let record = entries
+        .iter()
+        .map(|(name, _)| format!("{name},,"))
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        );
+    wheel(&path, &entries, &record);
+    let selection = super::resources(&path, &sources).unwrap();
+    let names: Vec<_> = selection.files.iter().map(|(name, _)| name).collect();
+    assert_eq!(names, ["src/pkg/a.txt", "src/pkg/b.txt", "src/pkg/c.txt"]);
 }
 
 #[test]

@@ -18,7 +18,7 @@ impl Placement {
     pub(super) fn new(entries: &[String], data: &str, sources: &Sources) -> Result<Self> {
         let names = entries
             .iter()
-            .map(|entry| installed_name(entry, data))
+            .filter_map(|entry| installed_name(entry, data).transpose())
             .collect::<Result<Vec<_>>>()?;
         let mut depths = BTreeSet::new();
         let mut placement = Self {
@@ -38,7 +38,6 @@ impl Placement {
         for module in paths {
             let matched = names
                 .iter()
-                .flatten()
                 .filter(|name| {
                     Path::new(name)
                         .extension()
@@ -65,14 +64,14 @@ impl Placement {
             );
         }
         for (_, name) in &sources.files {
-            if !name.ends_with('/') && names.iter().flatten().any(|member| member == name) {
+            if !name.ends_with('/') && names.contains(&name.as_str()) {
                 let directory = name.rsplit_once('/').map_or("", |(parent, _)| parent);
                 placement.add(directory, directory);
             }
         }
         if placement.directories.is_empty() {
             bail!(
-                "wheel source paths do not identify one installation root; add the resource directories with --add-data SOURCE=DEST"
+                "wheel source paths do not identify one installation root; leave out this wheel and add its resources with --add-data SOURCE=DEST"
             );
         }
         placement.depth = depths.last().copied().unwrap_or(0);
@@ -125,7 +124,7 @@ impl Placement {
         };
         if destinations.len() != 1 {
             bail!(
-                "wheel resource `{name}` has more than one possible bundled directory; map it explicitly with --add-data SOURCE=DEST"
+                "wheel resource `{name}` has more than one possible bundled directory; leave out this wheel and add its resources with --add-data SOURCE=DEST"
             );
         }
         let destination = destinations.first().unwrap();

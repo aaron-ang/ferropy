@@ -61,16 +61,17 @@ fn read(path: &Path, sources: &Sources) -> Result<Selection> {
     archive
         .by_name(&format!("{info}/RECORD"))?
         .read_to_string(&mut text)?;
-    let entries = record::entries(&text)?;
+    let members = record::entries(&text)?;
+    let entries: Vec<_> = members.iter().map(|member| clean(member)).collect();
     let placement = Placement::new(&entries, &data, sources)?;
     let mut files = Vec::new();
     let mut licenses = Vec::new();
     let mut extensions = Vec::new();
-    for entry in entries {
-        let Some(name) = installed_name(&entry, &data)? else {
+    for (member, entry) in members.iter().zip(&entries) {
+        let Some(name) = installed_name(entry, &data)? else {
             continue;
         };
-        if name.ends_with('/')
+        if member.ends_with('/')
             || name.split('/').any(|part| part == "__pycache__")
             || matches!(
                 Path::new(name)
@@ -82,7 +83,7 @@ fn read(path: &Path, sources: &Sources) -> Result<Selection> {
         {
             continue;
         }
-        let mut file = archive.by_name(&entry)?;
+        let mut file = archive.by_name(member)?;
         if file.is_symlink() {
             bail!("wheel resource `{entry}` is a symbolic link");
         }
@@ -105,6 +106,14 @@ fn read(path: &Path, sources: &Sources) -> Result<Selection> {
         licenses,
         extensions,
     })
+}
+
+// `name` without the empty and `.` parts that a path ignores.
+fn clean(name: &str) -> String {
+    name.split('/')
+        .filter(|part| !matches!(*part, "" | "."))
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn installed_name<'a>(entry: &'a str, data: &str) -> Result<Option<&'a str>> {
