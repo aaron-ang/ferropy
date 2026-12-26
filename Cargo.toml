@@ -36,6 +36,7 @@ zip = { version = "9", default-features = false }
 unused_qualifications = "warn"
 
 [workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
 absolute_paths = "warn"
 
 # Keep source locations in backtraces and reduce the cost of relinking.

@@ -6,6 +6,8 @@
 //! exhaust its stack. Only a comparison that never ends, such as one between
 //! two distinct containers that contain themselves, raises `RecursionError`.
 
+#![warn(missing_docs)]
+
 pub mod arguments;
 mod cell;
 mod compare;

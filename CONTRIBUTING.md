@@ -109,9 +109,12 @@ These commands cover most of CI:
 
 ```bash
 cargo fmt --all --check
-cargo clippy --workspace --all-targets --all-features --locked -- -D clippy::pedantic -D warnings
-cargo nextest run --workspace --all-features --locked
-cargo test --workspace --doc --all-features --locked
+CARGO_BUILD_WARNINGS=deny cargo clippy --all-targets --all-features --locked
+CARGO_BUILD_WARNINGS=deny cargo doc --no-deps --all-features --locked
+cargo machete
+cargo xtask codegen --check
+cargo nextest run --all-features --locked
+cargo test --doc --all-features --locked
 ```
 
 To select one release, set `FERROPY_TEST_PYTHON` to the expected release and
@@ -122,7 +125,7 @@ For example:
 ```sh
 export FERROPY_TEST_PYTHON="$(cat crates/ferropy/.python-version)"
 export PYO3_PYTHON="$(command -v "python$FERROPY_TEST_PYTHON")"
-cargo nextest run --workspace --locked --all-features
+cargo nextest run --locked --all-features
 ```
 
 Set `FERROPY_OPTIMIZED=1` to compile test programs with optimizations, as one
@@ -133,7 +136,7 @@ and shared library.
 To run only the example workflows:
 
 ```sh
-cargo nextest run --workspace --locked --all-features --test codegen -E 'test(examples::)'
+cargo nextest run --locked --all-features --test codegen -E 'test(examples::)'
 ```
 
 The Rust workflow also checks its caller with `cargo fmt`, using the edition
@@ -155,24 +158,8 @@ Never accept a snapshot you have not read.
 
 ## Making a change
 
-Before you write code, read the design principles and Rust conventions in
-[`AGENTS.md`](AGENTS.md). In short:
-
-- Ferropy relies on ty for correctness and rejects any construct it cannot
-  prove safe, instead of emulating CPython at runtime.
-- Ferropy uses an established, maintained crate or its own
-  crates instead of hand-written code that does the same job.
-- Ferropy targets production code that leans on third-party packages and the
-  standard library, so it prefers reusable primitives, such as dunders and
-  protocols, over per-function special cases.
-- More code moves onto the native Rust runtime over time; the CPython
-  fallback is a bridge. Prefer designs whose CPython-side parts the Rust
-  runtime can later replace.
-- Every supported construct matches what the Python documentation guarantees
-  and raises the exception type CPython raises, at the same point, on each
-  supported Python release. A differential test compares them. Error messages
-  use one wording for every release.
-- Every rejection names the construct and uses the shared message helper.
+Before you write code, read the design principles, Rust conventions and testing
+rules in [`AGENTS.md`](AGENTS.md). They apply to every contributor.
 
 The [mutable-value ownership contract](docs/ownership.md) governs container
 storage, aliasing, lifetime and borrow optimizations in generated Rust.
@@ -180,7 +167,7 @@ storage, aliasing, lifetime and borrow optimizations in generated Rust.
 When you send a pull request:
 
 1. Split the work into commits that each make one logical change. Reviewers
-   read the branch diff, so commits are not squashed for review.
+   read the branch diff, and the pull request is squashed on merge.
 2. Write commit messages in the
    [Conventional Commits](https://www.conventionalcommits.org) style, such as
    `feat: support set literals` or `fix(runtime): ...`.

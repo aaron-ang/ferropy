@@ -1,10 +1,26 @@
 name: Set up Rust
-description: Install the stable Rust toolchain and select it for subsequent steps.
+description: Install the stable Rust toolchain and Cargo tools, configure Cargo and restore its cache.
 inputs:
   components:
     description: Additional Rust components to install.
     required: false
     default: ""
+  tools:
+    description: Cargo tools to install, separated by commas.
+    required: false
+    default: ""
+  cache:
+    description: Whether to restore the Rust cache.
+    required: false
+    default: "true"
+  shared-key:
+    description: Cache key to share between jobs, instead of one for each job.
+    required: false
+    default: ""
+  save-cache:
+    description: Whether a run on main saves the cache. Other runs only restore it.
+    required: false
+    default: "true"
 outputs:
   cache-key:
     description: Identity of the installed Rust compiler for cache keys.
@@ -16,7 +32,24 @@ runs:
       id: toolchain
       with:
         components: ${{ inputs.components }}
+    # The cache key covers these variables, so set them for every workflow.
     - shell: bash
       env:
         TOOLCHAIN: ${{ steps.toolchain.outputs.name }}
-      run: echo "RUSTUP_TOOLCHAIN=$TOOLCHAIN" >> "$GITHUB_ENV"
+      run: |
+        {
+          echo "RUSTUP_TOOLCHAIN=$TOOLCHAIN"
+          echo "CARGO_BUILD_WARNINGS=deny"
+          echo "CARGO_PROFILE_DEV_DEBUG=0"
+        } >> "$GITHUB_ENV"
+    - uses: Swatinem/rust-cache@v2
+      if: inputs.cache == 'true'
+      with:
+        shared-key: ${{ inputs.shared-key }}
+        save-if: ${{ inputs.save-cache == 'true' && github.ref == 'refs/heads/main' }}
+    - uses: taiki-e/install-action@v2
+      if: inputs.tools != ''
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      with:
+        tool: ${{ inputs.tools }}
