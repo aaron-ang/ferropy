@@ -5,7 +5,7 @@ use indoc::{formatdoc, indoc};
 
 use crate::support::{self, Program, per_release};
 
-use super::common::{assert_same, build, cpython, native, run, try_build, venv};
+use super::common::{assert_same, build, cpython, native, other_release, run, try_build, venv};
 
 per_release!(free_threaded:
     imports_like_cpython,
@@ -374,6 +374,9 @@ fn rejects_unknown_includes(python: &str) {
 
 fn bundles_the_export_marker(python: &str) {
     let dir = support::test_dir();
+    // The marker comes with the binary, not from the environment, which may
+    // be another release's.
+    venv(&dir, other_release(python));
     let source = indoc! {"
         from ferropy import export as mark
 

@@ -1,13 +1,14 @@
 //! Find the installed packages a fallback program imports, and the files the
 //! archive needs from them.
 //!
-//! ty resolves each import of the program's modules, and of the installed
-//! modules they reach in turn, to the source file the interpreter runs,
-//! unless the interpreter finds a compiled extension module of that name
-//! first. The archive holds each reached file and the distribution that
-//! records it: its other files, such as package data, shared libraries, its
-//! `.dist-info` and its licenses. Each reached extension module must load
-//! in the embedded interpreter with the libraries the archive holds.
+//! Each import of the program's modules, and of the installed modules they
+//! reach in turn, resolves to what the interpreter finds first on
+//! `sys.path`: source, a compiled extension module, or bytecode or a
+//! module in an archive, which the binary cannot run. The archive holds
+//! each reached file and the distribution that records it: its other
+//! files, such as package data, shared libraries, its `.dist-info` and its
+//! licenses. Each reached extension module must load in the embedded
+//! interpreter with the libraries the archive holds.
 //!
 //! An import in a function of an installed module, or in a module only such
 //! imports reach, may need a module the archive cannot serve. The binary

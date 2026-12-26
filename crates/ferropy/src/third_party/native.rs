@@ -29,6 +29,9 @@ pub(crate) struct Target {
     /// `importlib.machinery.EXTENSION_SUFFIXES`, in the order `CPython`
     /// tries them.
     suffixes: Vec<String>,
+    /// The standard library modules that are built in or frozen, which
+    /// `CPython` finds before it searches `sys.path`.
+    internal: HashSet<String>,
     /// Whether the interpreter is free-threaded, as `Py_GIL_DISABLED`
     /// tells.
     free_threaded: bool,
@@ -48,9 +51,9 @@ pub(crate) struct Target {
 
 impl Target {
     /// Describe the interpreter of Python `python` whose executable is
-    /// `executable` and which tries the extension `suffixes`. `beside` lists
-    /// the libraries that binaries ship beside them, which export the C API
-    /// on Windows.
+    /// `executable`, which tries the extension `suffixes` and holds the
+    /// modules `internal` itself. `beside` lists the libraries that binaries ship
+    /// beside them, which export the C API on Windows.
     ///
     /// # Errors
     ///
@@ -61,6 +64,7 @@ impl Target {
         executable: &Path,
         beside: &[PathBuf],
         suffixes: Vec<String>,
+        internal: HashSet<String>,
         free_threaded: bool,
     ) -> Result<Self> {
         let data = read(executable)?;
@@ -90,6 +94,7 @@ impl Target {
         }
         Ok(Self {
             suffixes,
+            internal,
             free_threaded,
             hooks: hooks(python),
             format: file.format(),
@@ -98,6 +103,12 @@ impl Target {
             present,
         })
     }
+
+    /// Report whether `name` is a module that `CPython` finds before it
+    /// searches `sys.path`.
+    pub(super) fn holds(&self, name: &str) -> bool {
+        self.internal.contains(name)
+    }
 }
 
 /// The suffix of the stable ABI that free-threaded `CPython` lists, though
@@ -105,6 +116,7 @@ impl Target {
 const ABI3: &str = ".abi3.so";
 
 /// An extension module that an import finds.
+#[derive(Clone)]
 pub(super) enum Extension {
     /// A file the interpreter loads, by its path.
     Loads(PathBuf),

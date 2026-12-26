@@ -5,161 +5,63 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Result, anyhow};
 use ruff_db::{
     files::File,
     system::{SystemPath, SystemPathBuf},
 };
-use ty_module_resolver::{ModuleName, ModuleResolveMode};
+use ty_module_resolver::ModuleName;
 
-use super::super::{EMBEDDED, disk, resolve};
+use super::super::{EMBEDDED, Target, disk};
 use super::super::{native::Extension, record::Index};
-use super::{Absent, Import, Search, compiled, module_name};
+use super::{Import, Search, archive_name, compiled, locate::Found, module_name};
 
 impl Search<'_> {
-    // No source may mean a native extension, an unsupported installation,
-    // or an attribute imported with from rather than a missing module.
-    pub(super) fn absent(&self, file: File, name: &ModuleName) -> Result<Option<Absent>> {
-        let stem = name.last_component();
-        if name.parent().is_none()
-            && let Some(archive) = self.archives.iter().find(|archive| archive.holds(stem))
-        {
-            return Ok(Some(Absent::Needs(format!(
-                "the module `{name}` that is installed in the archive `{}`",
-                archive.path.display()
-            ))));
-        }
-        for (directory, root) in self.directories(file, name) {
-            if let Some(extension) = self.extension(&directory, stem)? {
-                return Absent::from(extension, &root).map(Some);
-            }
-            let directory = directory.as_std_path();
-            for (names, stem) in [
-                (disk::names(directory)?, stem),
-                (disk::names(&directory.join(stem))?, "__init__"),
-            ] {
-                if let Some(compiled) = names.iter().find(|name| compiled(name, stem)) {
-                    return Ok(Some(Absent::Needs(format!(
-                        "`{compiled}`, a compiled extension module for another Python release \
-                         or platform"
-                    ))));
-                }
-                if names.contains(&format!("{stem}.pyc")) {
-                    return Ok(Some(Absent::Needs(format!(
-                        "the module `{name}` that is installed only as bytecode"
-                    ))));
-                }
-            }
-        }
-        Ok(None)
-    }
-
-    // Namespace packages may contribute portions from multiple search paths.
-    pub(super) fn directories(
-        &self,
-        file: File,
-        name: &ModuleName,
-    ) -> Vec<(SystemPathBuf, SystemPathBuf)> {
-        let search_paths: Vec<_> =
-            ty_module_resolver::system_module_search_paths(self.db, self.resolver).collect();
-        let Some(parent) = name.parent() else {
-            return search_paths
-                .iter()
-                .map(|path| (path.to_path_buf(), path.to_path_buf()))
-                .collect();
-        };
-        let Some(package) = resolve(self.db, self.resolver, self.root, file, &parent) else {
-            return Vec::new();
-        };
-        package
-            .package_directories(self.db, ModuleResolveMode::Runtime)
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|directory| {
-                let root = search_paths
-                    .iter()
-                    .filter(|path| directory.starts_with(path))
-                    .max_by_key(|path| path.components().count())?
-                    .to_path_buf();
-                Some((directory, root))
-            })
-            .collect()
-    }
-
-    // Record the namespace package `name`, imported in `file`, or reach the
-    // extension module that the interpreter loads instead, for the import
-    // `origin`, named `what`. ty takes a directory without `__init__` for a
-    // portion of a namespace package, but the interpreter prefers a module
-    // of the same name in any directory of the search.
-    pub(super) fn namespace(
+    // Reach the extension module that provides a module, or reject what
+    // the interpreter cannot run, for the import of `name` from `origin`,
+    // unless only imports in functions lead to it.
+    pub(super) fn provide(
         &mut self,
-        file: File,
+        found: Found,
         name: &ModuleName,
         origin: usize,
-        what: &str,
         deferred: bool,
     ) -> Result<()> {
-        for (directory, root) in self.directories(file, name) {
-            if let Some(extension) = self.extension(&directory, name.last_component())? {
-                self.provide(Absent::from(extension, &root)?, origin, what, deferred);
-                return Ok(());
-            }
-        }
-        self.namespaces.insert(name.as_str().replace('.', "/"));
-        Ok(())
-    }
-
-    // The extension module that the interpreter loads instead of the source
-    // file `path` of the module `name`, imported in `file`, which the search
-    // path `root` holds: one beside it, or in a directory of a search path
-    // that the interpreter searches first.
-    pub(super) fn beside(
-        &self,
-        file: File,
-        name: &ModuleName,
-        path: &SystemPath,
-        root: &SystemPath,
-    ) -> Result<Option<Absent>> {
-        let stem = name.last_component();
-        for (directory, holder) in self.directories(file, name) {
-            if holder.as_path() == root {
-                break;
-            }
-            if let Some(extension) = self.extension(&directory, stem)? {
-                return Absent::from(extension, &holder).map(Some);
-            }
-        }
-        let package = path.file_stem() == Some("__init__");
-        let directory = path
-            .parent()
-            .and_then(|parent| {
-                if package {
-                    parent.parent()
-                } else {
-                    Some(parent)
-                }
-            })
-            .context("an installed module has no directory")?;
-        self.extension(directory, stem)?
-            .map(|extension| Absent::from(extension, root))
-            .transpose()
-    }
-
-    // Reach the extension module that provides a module, or reject what
-    // the interpreter cannot run, for the import `origin`, named `what`,
-    // unless only imports in functions lead to it.
-    pub(super) fn provide(&mut self, absent: Absent, origin: usize, what: &str, deferred: bool) {
-        match absent {
-            Absent::Extension(path, archived, root) => {
+        let needed = match found {
+            Found::Extension {
+                extension: Extension::Loads(path),
+                root,
+            } => {
+                let path = SystemPathBuf::from_path_buf(path)
+                    .map_err(|path| anyhow!("{} is not valid UTF-8", path.display()))?;
+                let archived = archive_name(&path, &root)?;
                 self.reach(path.clone(), archived.clone(), &root, origin);
                 self.extensions
                     .push((path, archived, root, origin, deferred));
+                return Ok(());
             }
-            Absent::Needs(_) if deferred => {}
-            Absent::Needs(needed) => self
-                .rejected
-                .push((origin, format!("{what}, which needs {needed}, {EMBEDDED}"))),
+            Found::Extension {
+                extension: Extension::Refused(reason),
+                ..
+            } => reason,
+            Found::Bytecode { .. } => {
+                format!("the module `{name}` that is installed only as bytecode")
+            }
+            Found::Archive(archive) => format!(
+                "the module `{name}` that is installed in the archive `{}`",
+                archive.path.display()
+            ),
+            Found::Foreign(file) => format!(
+                "`{file}`, a compiled extension module for another Python release or platform"
+            ),
+            Found::Source { .. } | Found::Namespace(_) => return Ok(()),
+        };
+        if !deferred {
+            let what = self.origins[origin].what();
+            self.rejected
+                .push((origin, format!("{what}, which needs {needed}, {EMBEDDED}")));
         }
+        Ok(())
     }
 
     // The extension module `stem` that the interpreter loads from
@@ -180,13 +82,15 @@ impl Search<'_> {
         if !candidate {
             return Ok(None);
         }
-        let target = if let Some(target) = self.described.get() {
-            target
-        } else {
-            let target = (self.target)()?;
-            self.described.get_or_init(|| target)
-        };
-        target.find(directory, stem)
+        self.interpreter()?.find(directory, stem)
+    }
+
+    pub(super) fn interpreter(&self) -> Result<&Target> {
+        if let Some(target) = self.described.get() {
+            return Ok(target);
+        }
+        let target = (self.target)()?;
+        Ok(self.described.get_or_init(|| target))
     }
 
     // Walk every module of the distributions whose extension modules the
@@ -262,9 +166,6 @@ impl Search<'_> {
     }
 
     fn shadowed(&self, index: &Index, owner: usize, name: &str) -> Result<bool> {
-        let Some(&entry) = self.program.keys().next() else {
-            return Ok(false);
-        };
         let mut parts: Vec<_> = name.split('/').collect();
         let Some(filename) = parts.pop() else {
             return Ok(false);
@@ -282,25 +183,13 @@ impl Search<'_> {
             let Some(module_name) = ModuleName::new(&parts[..length].join(".")) else {
                 break;
             };
-            let source = resolve(self.db, self.resolver, self.root, entry, &module_name).and_then(
-                |module| {
-                    Some((
-                        module.file(self.db)?.path(self.db).as_system_path()?,
-                        module.search_path(self.db)?.as_system_path()?,
-                    ))
-                },
-            );
-            let extension = match source {
-                Some((path, root)) => self.beside(entry, &module_name, path, root)?,
-                None => self.absent(entry, &module_name)?,
-            };
-            let winner = match &extension {
-                Some(Absent::Extension(_, _, root)) => Some(root.as_std_path()),
-                Some(Absent::Needs(_)) => None,
-                None => source.map(|(_, root)| root.as_std_path()),
-            };
+            let found = self.locate(&module_name)?;
+            if matches!(found, Some(Found::Archive(_))) {
+                return Ok(true);
+            }
+            let winner = found.as_ref().and_then(Found::root);
             if let Some(winner) = winner
-                && let Ok(root) = dunce::canonicalize(winner)
+                && let Ok(root) = dunce::canonicalize(winner.as_std_path())
                 && root != index.root(owner)
             {
                 return Ok(true);
@@ -309,7 +198,8 @@ impl Search<'_> {
         Ok(false)
     }
 
-    // Keep ty's resolved file when distributions record conflicting archive paths.
+    // Keep the file that an import resolved to when distributions record
+    // conflicting archive paths.
     pub(super) fn files(&self, index: &Index) -> Result<BTreeMap<String, PathBuf>> {
         let mut files = BTreeMap::new();
         let mut owners = BTreeSet::new();
