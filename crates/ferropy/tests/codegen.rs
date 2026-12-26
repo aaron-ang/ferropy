@@ -42,6 +42,8 @@ mod modules;
 mod native;
 #[path = "codegen/numbers.rs"]
 mod numbers;
+#[path = "codegen/operators.rs"]
+mod operators;
 #[path = "codegen/ordering.rs"]
 mod ordering;
 #[path = "codegen/ownership.rs"]

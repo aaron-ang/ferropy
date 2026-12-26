@@ -70,3 +70,40 @@ fn zero_division_raises_on_every_release() {
     assert!(wide.clone().modulo(0.into()).is_err());
     assert!(wide.divmod(0.into()).is_err());
 }
+
+// The special cases of `float.__pow__`, by base and exponent.
+#[test]
+fn float_powers_of_special_values() {
+    let exponents = [
+        0.0,
+        2.0,
+        3.0,
+        -2.0,
+        -3.0,
+        0.5,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+    ];
+    for (base, expected) in [
+        (0.0, "1.0 0.0 0.0 error error 0.0 0.0 inf nan"),
+        (-0.0, "1.0 0.0 -0.0 error error 0.0 0.0 inf nan"),
+        (1.0, "1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0"),
+        (-1.0, "1.0 1.0 -1.0 1.0 -1.0 complex 1.0 1.0 nan"),
+        (2.0, "1.0 4.0 8.0 0.25 0.125 1.4142135623730951 inf 0.0 nan"),
+        (-2.0, "1.0 4.0 -8.0 0.25 -0.125 complex inf 0.0 nan"),
+        (0.5, "1.0 0.25 0.125 4.0 8.0 0.7071067811865476 0.0 inf nan"),
+        (f64::INFINITY, "1.0 inf inf 0.0 0.0 inf inf 0.0 nan"),
+        (f64::NEG_INFINITY, "1.0 inf -inf 0.0 -0.0 inf inf 0.0 nan"),
+        (f64::NAN, "1.0 nan nan nan nan nan nan nan nan"),
+    ] {
+        let powers = exponents.map(|exponent| {
+            match PyNumber::from(base).binary(Op::Pow, exponent.into(), Python::V3_14) {
+                Ok(power) if power.to_string().ends_with("j)") => "complex".to_owned(),
+                Ok(power) => power.to_string(),
+                Err(_) => "error".to_owned(),
+            }
+        });
+        assert_eq!(powers.join(" "), expected, "{base}");
+    }
+}

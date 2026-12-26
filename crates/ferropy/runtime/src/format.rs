@@ -203,8 +203,8 @@ pub fn object(type_name: &str, spec: &str) -> Result<()> {
 
 pub(crate) const MEMORY: Exception = Exception::new(ExceptionKind::MemoryError, "");
 
-// Check allocation before formatting; Rust aborts on allocation failure.
-fn reserve(size: u64) -> Result<()> {
+// Check allocation before computing a large result; Rust aborts on allocation failure.
+pub(crate) fn reserve(size: u64) -> Result<()> {
     let size = usize::try_from(size).map_err(|_| MEMORY)?;
     Vec::<u8>::new().try_reserve_exact(size).map_err(|_| MEMORY)
 }

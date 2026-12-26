@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use crate::{Complex64, Exception, Op, Python, Result, float, identity};
+use crate::{Complex64, Exception, Op, Python, Result, float, identity, power};
 
 pub(crate) fn display(z: Complex64, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     let component = |value| {
@@ -49,7 +49,7 @@ pub fn multiply(z: Complex64, w: Complex64, python: Python) -> Complex64 {
     clippy::many_single_char_names,
     reason = "mirrors CPython's _Py_c_prod"
 )]
-fn product(z: Complex64, w: Complex64, python: Python) -> Complex64 {
+pub(crate) fn product(z: Complex64, w: Complex64, python: Python) -> Complex64 {
     let (mut a, mut b, mut c, mut d) = (z.re, z.im, w.re, w.im);
     let (ac, bd, ad, bc) = (a * c, b * d, a * d, b * c);
     let product = Complex64::new(ac - bd, ad + bc);
@@ -86,7 +86,7 @@ fn product(z: Complex64, w: Complex64, python: Python) -> Complex64 {
 }
 
 // Divide by the larger component first to avoid squaring the denominator.
-fn divide(a: Complex64, b: Complex64, python: Python) -> Result<Complex64> {
+pub(crate) fn divide(a: Complex64, b: Complex64, python: Python) -> Result<Complex64> {
     let (abs_re, abs_im) = (b.re.abs(), b.im.abs());
     let quotient = if abs_re >= abs_im {
         if abs_re == 0.0 {
@@ -156,13 +156,15 @@ pub(crate) fn binary(op: Op, a: Complex64, b: Complex64, python: Python) -> Resu
         Op::Sub => Ok(a - b),
         Op::Mul => Ok(product(a, b, python)),
         Op::Div => divide(a, b, python),
+        Op::Pow => power::complex(a, b, python),
         Op::FloorDiv | Op::Mod => Err(Exception::TYPE),
     }
 }
 
 /// Apply `op` to a complex and a real operand, in either order.
 ///
-/// Releases before 3.14 widen the real operand to `complex(real, 0.0)` first.
+/// Releases before 3.14, and `**` on every release, widen the real operand to
+/// `complex(real, 0.0)` first.
 pub(crate) fn mixed(
     op: Op,
     z: Complex64,
@@ -170,7 +172,7 @@ pub(crate) fn mixed(
     real_first: bool,
     python: Python,
 ) -> Result<Complex64> {
-    if python < Python::V3_14 {
+    if python < Python::V3_14 || matches!(op, Op::Pow) {
         let widened = Complex64::new(real, 0.0);
         let (a, b) = if real_first {
             (widened, z)
@@ -187,6 +189,6 @@ pub(crate) fn mixed(
         (Op::Div, false) if real == 0.0 => Err(Exception::ZERO),
         (Op::Div, false) => Ok(Complex64::new(z.re / real, z.im / real)),
         (Op::Div, true) => divide_real(real, z),
-        (Op::FloorDiv | Op::Mod, _) => Err(Exception::TYPE),
+        (Op::FloorDiv | Op::Mod | Op::Pow, _) => Err(Exception::TYPE),
     }
 }

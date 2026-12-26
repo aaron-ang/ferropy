@@ -1,4 +1,4 @@
-use ferropy_runtime::{PyInt, PyNumber};
+use ferropy_runtime::{ExceptionKind, PyInt, PyNumber};
 
 #[test]
 fn promotion_and_order() {
@@ -100,5 +100,36 @@ fn small_and_big_values() {
     assert_eq!(
         large.big().map(ToString::to_string).as_deref(),
         Some("9223372036854775808")
+    );
+}
+
+#[test]
+fn shifts_cross_the_small_range() {
+    let one = PyInt::from(1);
+    let wide = one.clone().shift_left(&PyInt::from(64)).unwrap();
+    assert_eq!(wide, "0x1_0000_0000_0000_0000".parse().unwrap());
+    assert_eq!(wide.clone().shift_right(&PyInt::from(64)).unwrap(), one);
+    for (value, count, expected) in [(-1, 63, i64::MIN), (3, 61, 3 << 61), (-5, 0, -5)] {
+        assert_eq!(
+            PyInt::from(value).shift_left(&PyInt::from(count)).unwrap(),
+            expected.into()
+        );
+    }
+    for (value, expected) in [(PyInt::from(7), 0), (-wide.clone(), -1), (wide.clone(), 0)] {
+        assert_eq!(value.shift_right(&wide).unwrap(), expected.into());
+    }
+    assert_eq!(PyInt::from(0).shift_left(&wide).unwrap(), PyInt::from(0));
+    let error = |result: ferropy_runtime::Result<PyInt>| result.unwrap_err().kind();
+    assert_eq!(
+        error(PyInt::from(1).shift_left(&wide)),
+        ExceptionKind::OverflowError
+    );
+    assert_eq!(
+        error(PyInt::from(1).shift_left(&PyInt::from(i64::MAX))),
+        ExceptionKind::MemoryError
+    );
+    assert_eq!(
+        error(PyInt::from(0).shift_left(&PyInt::from(-1))),
+        ExceptionKind::ValueError
     );
 }

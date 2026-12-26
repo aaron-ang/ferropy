@@ -160,9 +160,6 @@ pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
         Expr::BinOp(binary) if !translated(binary.op) => {
             unsupported(&format!("`{}` operator", binary.op.as_str()), UNPLANNED)
         }
-        Expr::UnaryOp(unary) if unary.op == UnaryOp::Invert => {
-            unsupported("`~` operator", UNPLANNED)
-        }
         Expr::Compare(compare)
             if compare
                 .ops
@@ -208,8 +205,8 @@ fn asynchronous(generators: &[Comprehension]) -> bool {
 
 /// Report whether the emitter translates an arithmetic operator.
 pub(crate) fn arithmetic(op: Operator) -> bool {
-    use Operator::{Add, Div, FloorDiv, Mod, Mult, Sub};
-    matches!(op, Add | Sub | Mult | Div | FloorDiv | Mod)
+    use Operator::{Add, Div, FloorDiv, Mod, Mult, Pow, Sub};
+    matches!(op, Add | Sub | Mult | Div | FloorDiv | Mod | Pow)
 }
 
 /// Report whether an expression statement has no effect: a string literal,
@@ -218,11 +215,9 @@ pub(crate) fn inert(value: &Expr) -> bool {
     value.is_string_literal_expr() || value.is_ellipsis_literal_expr()
 }
 
-// The bitwise operators `|`, `&` and `^` translate between sets only, which
-// takes types to decide.
+// `@` needs a class that defines it.
 fn translated(op: Operator) -> bool {
-    use Operator::{BitAnd, BitOr, BitXor};
-    arithmetic(op) || matches!(op, BitOr | BitAnd | BitXor)
+    op != Operator::MatMult
 }
 
 // A literal constant evaluates to an equal value every time, so a call can

@@ -1,7 +1,7 @@
 use std::{
     cmp::Ordering,
     fmt,
-    ops::{Add, Mul, Neg, Sub},
+    ops::{Add, BitAnd, BitOr, BitXor, Mul, Neg, Not, Sub},
     str::FromStr,
 };
 
@@ -10,7 +10,7 @@ use num_integer::Integer;
 use num_rational::BigRational;
 use num_traits::{FromPrimitive, ToPrimitive, Zero};
 
-use crate::{Exception, Result, raise, small_int};
+use crate::{Exception, Result, format, raise, small_int};
 
 /// An integer with inline storage for signed 64-bit values.
 // Values that fit in i64 always use `Small`, so the derived `Hash` agrees with `Eq`.
@@ -146,6 +146,36 @@ fn big(a: PyInt, b: PyInt, op: fn(BigInt, BigInt) -> BigInt) -> PyInt {
 arithmetic!(Add, add, checked_add);
 arithmetic!(Sub, sub, checked_sub);
 arithmetic!(Mul, mul, checked_mul);
+
+macro_rules! bitwise {
+    ($trait:ident, $method:ident) => {
+        impl $trait for PyInt {
+            type Output = Self;
+            #[inline]
+            fn $method(self, rhs: Self) -> Self {
+                if let (IntRepr::Small(a), IntRepr::Small(b)) = (&self.0, &rhs.0) {
+                    return Self::from(a.$method(b));
+                }
+                big(self, rhs, $trait::$method)
+            }
+        }
+    };
+}
+
+bitwise!(BitAnd, bitand);
+bitwise!(BitOr, bitor);
+bitwise!(BitXor, bitxor);
+
+impl Not for PyInt {
+    type Output = Self;
+    #[inline]
+    fn not(self) -> Self {
+        match self.0 {
+            IntRepr::Small(n) => Self::from(!n),
+            IntRepr::Other(n) => Self::from(!*n),
+        }
+    }
+}
 
 impl Neg for PyInt {
     type Output = Self;
@@ -287,5 +317,61 @@ impl PyInt {
         }
         let (q, r) = self.into_big().div_mod_floor(&divisor.into_big());
         Ok((q.into(), r.into()))
+    }
+
+    /// Shift left, as Python's `<<` does.
+    ///
+    /// # Errors
+    /// Raises `ValueError` for a negative count, and `OverflowError` or
+    /// `MemoryError` for a result too large to hold.
+    #[inline]
+    pub fn shift_left(self, count: &Self) -> Result<Self> {
+        if let (Some(n), Some(count @ 0..64)) = (self.small(), count.small())
+            && (n << count) >> count == n
+        {
+            return Ok(Self::from(n << count));
+        }
+        self.shift_left_big(count)
+    }
+
+    #[inline(never)]
+    fn shift_left_big(self, count: &Self) -> Result<Self> {
+        if *count < Self::from(0) {
+            return Err(raise!(ValueError, "negative shift count"));
+        }
+        if self.is_zero() {
+            return Ok(self);
+        }
+        let count = count
+            .small()
+            .map(i64::unsigned_abs)
+            .ok_or_else(|| raise!(OverflowError, "too many digits in integer"))?;
+        format::reserve(count / 8)?;
+        Ok((self.into_big() << count).into())
+    }
+
+    /// Shift right, rounding down, as Python's `>>` does.
+    ///
+    /// # Errors
+    /// Raises `ValueError` for a negative count.
+    #[inline]
+    pub fn shift_right(self, count: &Self) -> Result<Self> {
+        if let (Some(n), Some(count @ 0..)) = (self.small(), count.small()) {
+            return Ok(Self::from(n >> count.min(63)));
+        }
+        self.shift_right_big(count)
+    }
+
+    #[inline(never)]
+    fn shift_right_big(self, count: &Self) -> Result<Self> {
+        if *count < Self::from(0) {
+            return Err(raise!(ValueError, "negative shift count"));
+        }
+        // A count that exceeds every bit leaves only the sign.
+        let sign = Self::from(if self < Self::from(0) { -1 } else { 0 });
+        Ok(match count.small() {
+            Some(count) => (self.into_big() >> count.unsigned_abs()).into(),
+            None => sign,
+        })
     }
 }
