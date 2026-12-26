@@ -1,7 +1,16 @@
-# How a fallback build differs from CPython
+# Known differences from CPython
 
-A fallback binary runs its program in an embedded CPython, so most behavior
-matches `python app.py`. This page lists the known differences.
+Native code matches what the Python documentation guarantees. A fallback
+binary runs its program in an embedded CPython, so most behavior matches
+`python app.py`. This page lists the known differences of each.
+
+## Native error messages
+
+Native code raises the exception type CPython raises, at the same point, on
+every supported release. Its messages keep the details that identify the
+failure, such as a missing key or an argument's name, but use one wording
+for every release. They do not suggest similar names, and an import error
+does not name the module's file or suggest a circular import.
 
 ## Running the program
 

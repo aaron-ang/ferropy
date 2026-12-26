@@ -12,8 +12,9 @@ are ready for outside contributions. Comment on an issue before you start, so
 two people do not work on the same thing.
 
 Discuss a new feature in an issue before you open a pull request for it.
-Supporting a Python construct means matching CPython exactly, and the design
-needs agreement first.
+Supporting a Python construct means matching what the Python documentation
+guarantees and the exceptions CPython raises, and the design needs agreement
+first.
 
 ## Reporting issues
 
@@ -167,8 +168,10 @@ Before you write code, read the design principles and Rust conventions in
 - More code moves onto the native Rust runtime over time; the CPython
   fallback is a bridge. Prefer designs whose CPython-side parts the Rust
   runtime can later replace.
-- Every supported construct matches CPython exactly and has a differential
-  test that compares it with each supported Python release.
+- Every supported construct matches what the Python documentation guarantees
+  and raises the exception type CPython raises, at the same point, on each
+  supported Python release. A differential test compares them. Error messages
+  use one wording for every release.
 - Every rejection names the construct and uses the shared message helper.
 
 The [mutable-value ownership contract](docs/ownership.md) governs container
