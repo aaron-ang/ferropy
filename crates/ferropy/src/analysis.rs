@@ -104,6 +104,12 @@ pub(crate) fn is_final(model: &SemanticModel, name: &ExprName) -> bool {
         .contains(TypeQualifiers::FINAL)
 }
 
+// Report whether ty types `expr` as `Never`, as it does a `NoReturn`
+// annotation and a call of a function with that annotation.
+pub(crate) fn never(model: &SemanticModel, expr: &Expr) -> bool {
+    matches!(expr.inferred_type(model), Some(Type::Never))
+}
+
 // ty proves this code never runs for the checked release, for example after
 // `return` or in a branch that narrowing rules out, and types it as `Never`.
 // Native code skips it: the strict gate rejects reads of `TYPE_CHECKING` whose

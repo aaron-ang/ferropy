@@ -16,7 +16,7 @@ fn deleted(code: &str) -> (Vec<String>, Vec<String>) {
     else {
         panic!("expected a loop");
     };
-    let deleted = in_loop(body);
+    let deleted = in_loop(body, &|_| false);
     (sorted(&deleted.repeated), sorted(&deleted.broken))
 }
 

@@ -2,28 +2,32 @@
 //! `while True` loop without a `break` becomes a `loop` that never ends.
 
 use ruff_python_ast::{Expr, Stmt};
+use ty_python_semantic::SemanticModel;
 
-/// Report whether every path through `body` returns from the function or
-/// raises an exception.
-pub(crate) fn always_returns(body: &[Stmt]) -> bool {
-    terminates(body, false)
+use crate::analysis;
+
+/// Report whether every path through `body` returns from the function, raises
+/// an exception or calls a function that never returns.
+pub(crate) fn always_returns(model: &SemanticModel, body: &[Stmt]) -> bool {
+    terminates(model, body, false)
 }
 
 /// Report whether no path through `body` reaches the next statement.
-pub(crate) fn diverges(body: &[Stmt]) -> bool {
-    terminates(body, true)
+pub(crate) fn diverges(model: &SemanticModel, body: &[Stmt]) -> bool {
+    terminates(model, body, true)
 }
 
-fn terminates(body: &[Stmt], loop_exits: bool) -> bool {
+fn terminates(model: &SemanticModel, body: &[Stmt], loop_exits: bool) -> bool {
     body.iter().any(|stmt| match stmt {
         Stmt::Return(_) | Stmt::Raise(_) => true,
         Stmt::Break(_) | Stmt::Continue(_) => loop_exits,
+        Stmt::Expr(s) => s.value.is_call_expr() && analysis::never(model, &s.value),
         Stmt::While(w) => is_true(&w.test) && !breaks(&w.body),
         Stmt::If(branch) => {
             if branch.elif_else_clauses.is_empty() && is_true(&branch.test) {
-                return terminates(&branch.body, loop_exits);
+                return terminates(model, &branch.body, loop_exits);
             }
-            terminates(&branch.body, loop_exits)
+            terminates(model, &branch.body, loop_exits)
                 && branch
                     .elif_else_clauses
                     .last()
@@ -31,7 +35,7 @@ fn terminates(body: &[Stmt], loop_exits: bool) -> bool {
                 && branch
                     .elif_else_clauses
                     .iter()
-                    .all(|clause| terminates(&clause.body, loop_exits))
+                    .all(|clause| terminates(model, &clause.body, loop_exits))
         }
         _ => false,
     })

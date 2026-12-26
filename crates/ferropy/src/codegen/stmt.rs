@@ -27,7 +27,7 @@ impl Emitter<'_, '_> {
             let reachable = analysis::reachable(&scope.model, body);
             // A clause that ty proves never runs still counts as diverging when
             // deciding returns and bound names, so it must diverge in Rust too.
-            if reachable.is_empty() && flow::diverges(body) {
+            if reachable.is_empty() && flow::diverges(&scope.model, body) {
                 scope.push(quote!(unreachable!();));
             }
             for stmt in reachable {
@@ -123,7 +123,7 @@ impl Emitter<'_, '_> {
         let poisoned = self.poisoned.clone();
         let body = self.block(&branch.body)?;
         let mut code = quote!(if #test { #body });
-        let mut after = (!flow::diverges(&branch.body)).then(|| self.bound.clone());
+        let mut after = (!flow::diverges(&self.model, &branch.body)).then(|| self.bound.clone());
         let mut poisoned_after = self.poisoned.clone();
         let mut exhaustive = false;
         for clause in &branch.elif_else_clauses {
@@ -139,7 +139,7 @@ impl Emitter<'_, '_> {
                 code.extend(quote!(else { #body }));
             }
             poisoned_after.extend(self.poisoned.drain());
-            if !flow::diverges(&clause.body) {
+            if !flow::diverges(&self.model, &clause.body) {
                 after
                     .get_or_insert_with(|| self.bound.clone())
                     .retain(|name| self.bound.contains(name));
@@ -165,6 +165,9 @@ impl Emitter<'_, '_> {
     fn call_statement(&mut self, expr: &Expr, call: &ExprCall) -> Result<()> {
         let code = if analysis::builtin(&self.model, &call.func, "print") {
             self.print(call)?
+        } else if analysis::never(&self.model, expr) {
+            let (value, _) = self.call(call, RustType::None, Consumption::Typed)?;
+            quote!(#value; unreachable!();)
         } else {
             let (value, _) = self.expr(expr)?;
             quote!(#value;)

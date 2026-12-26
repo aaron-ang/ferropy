@@ -86,6 +86,58 @@ fn raises_from_functions_and_branches() {
 }
 
 #[test]
+fn functions_that_never_return() {
+    differential::compare_error([
+        (
+            "main.py",
+            indoc! {r#"
+                from typing import NoReturn
+
+                import errors
+                from errors import fail
+
+                def stop(code: int) -> NoReturn:
+                    if code:
+                        fail(f"code {code}")
+                    raise SystemExit
+
+                def spin(n: int) -> NoReturn:
+                    while True:
+                        if n > 2:
+                            errors.fail("spun")
+                        n += 1
+
+                def pick(n: int) -> int:
+                    if n < 3:
+                        return n
+                    fail("too big")
+
+                def absolute(n: int) -> str:
+                    if n > 0:
+                        sign = "+"
+                    else:
+                        stop(n)
+                    return sign
+
+                print(pick(1), absolute(4))
+                if pick(2) > 5:
+                    spin(1)
+                print(absolute(-1))
+            "#},
+        ),
+        (
+            "errors.py",
+            indoc! {"
+                from typing import NoReturn
+
+                def fail(message: str) -> NoReturn:
+                    raise ValueError(message)
+            "},
+        ),
+    ]);
+}
+
+#[test]
 fn makes_the_exception_before_its_cause() {
     let program = |raise: &str| {
         let text = indoc! {r#"
@@ -137,8 +189,13 @@ fn raise_translation() {
 #[test]
 fn rejects_what_raise_cannot_translate() {
     insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        from typing import NoReturn
+
         def make() -> ValueError:
             return ValueError()
+
+        def stop() -> NoReturn:
+            raise ValueError
 
         def fail(kind: int, items: list[int]) -> None:
             if kind == 0:
@@ -161,21 +218,24 @@ fn rejects_what_raise_cannot_translate() {
                 raise UnicodeDecodeError
             if kind == 9:
                 raise ValueError from make()
+            if kind == 10:
+                print(stop())
             raise
     "#}), @"
-    input.py:1:15: error[unsupported-type] `ValueError` has type ValueError
-    input.py:2:12: error[unsupported-type] `ValueError()` has type ValueError
-    input.py:6:15: error[unsupported-syntax] raising a value other than a built-in exception is not supported yet
-    input.py:8:15: error[unsupported-syntax] raising an exception with more than one argument is not supported yet
-    input.py:10:26: error[unsupported-syntax] exception argument other than a `str`, a number or `None` is not supported yet
-    input.py:12:32: error[unsupported-syntax] keyword argument is not supported yet
-    input.py:14:26: error[unsupported-syntax] starred argument is not supported yet
-    input.py:16:15: error[unsupported-syntax] raising `StopIteration` is not supported yet
-    input.py:18:15: error[unsupported-syntax] raising `KeyboardInterrupt` is not supported
-    input.py:20:15: error[unsupported-syntax] raising `ExceptionGroup` is not supported yet
-    input.py:22:15: error[unsupported-syntax] raising `UnicodeDecodeError` is not supported yet
-    input.py:24:31: error[unsupported-syntax] raising a value other than a built-in exception is not supported yet
-    input.py:25:5: error[unsupported-syntax] `raise` without an exception is not supported yet
+    input.py:3:15: error[unsupported-type] `ValueError` has type ValueError
+    input.py:4:12: error[unsupported-type] `ValueError()` has type ValueError
+    input.py:11:15: error[unsupported-syntax] raising a value other than a built-in exception is not supported yet
+    input.py:13:15: error[unsupported-syntax] raising an exception with more than one argument is not supported yet
+    input.py:15:26: error[unsupported-syntax] exception argument other than a `str`, a number or `None` is not supported yet
+    input.py:17:32: error[unsupported-syntax] keyword argument is not supported yet
+    input.py:19:26: error[unsupported-syntax] starred argument is not supported yet
+    input.py:21:15: error[unsupported-syntax] raising `StopIteration` is not supported yet
+    input.py:23:15: error[unsupported-syntax] raising `KeyboardInterrupt` is not supported
+    input.py:25:15: error[unsupported-syntax] raising `ExceptionGroup` is not supported yet
+    input.py:27:15: error[unsupported-syntax] raising `UnicodeDecodeError` is not supported yet
+    input.py:29:31: error[unsupported-syntax] raising a value other than a built-in exception is not supported yet
+    input.py:31:15: error[unsupported-type] `stop()` has type Never
+    input.py:32:5: error[unsupported-syntax] `raise` without an exception is not supported yet
     ");
 }
 
@@ -201,4 +261,44 @@ fn rejects_names_of_a_module_that_always_raises() {
     main.py:3:7: error[unsupported-type] `broken.x` has type Never
     main.py:3:18: error[unsupported-type] `x` has type Never
     ");
+}
+
+#[test]
+fn passes_a_function_that_never_returns() {
+    differential::compare_error(indoc! {"
+        from typing import Callable, NoReturn
+
+        def fail(x: int) -> NoReturn:
+            print(x)
+            raise ValueError(x)
+
+        def apply(f: Callable[[int], int], n: int) -> int:
+            if n == 0:
+                return 0
+            return f(n)
+
+        print(apply(fail, 0))
+        print(apply(fail, 1))
+    "});
+}
+
+#[test]
+fn a_name_deleted_before_a_call_that_never_returns_stays_bound() {
+    differential::compare_error(indoc! {r#"
+        from typing import NoReturn
+
+        def fail() -> NoReturn:
+            raise ValueError
+
+        def count(n: int) -> None:
+            text = "a"
+            while n < 3:
+                n += 1
+                if n == 3:
+                    del text
+                    fail()
+                print(text)
+
+        count(0)
+    "#});
 }

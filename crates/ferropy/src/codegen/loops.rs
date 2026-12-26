@@ -58,7 +58,8 @@ impl Emitter<'_, '_> {
         label: Option<Lifetime>,
         prologue: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<TokenStream> {
-        let deleted = deletions::in_loop(body);
+        let model = &self.model;
+        let deleted = deletions::in_loop(body, &|call| analysis::never(model, call));
         self.bound
             .retain(|name| !deleted.repeated.contains(name.as_str()));
         let before = self.bound.clone();
@@ -79,7 +80,8 @@ impl Emitter<'_, '_> {
     // Treat the names that `body` may leave deleted for its next iteration
     // as unbound.
     pub(super) fn forget_deleted(&mut self, body: &[Stmt]) {
-        let deleted = deletions::in_loop(body);
+        let model = &self.model;
+        let deleted = deletions::in_loop(body, &|call| analysis::never(model, call));
         self.bound
             .retain(|name| !deleted.repeated.contains(name.as_str()));
     }
