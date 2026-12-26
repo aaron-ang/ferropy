@@ -3,7 +3,9 @@
 
 use std::iter;
 
-use ruff_python_ast::{ExceptHandler, Expr, Stmt, StmtFor, StmtTry, StmtWhile};
+use ruff_python_ast::{
+    ExceptHandler, Expr, Stmt, StmtFor, StmtTry, StmtWhile, helpers::Truthiness,
+};
 use ruff_text_size::Ranged;
 use ty_python_semantic::SemanticModel;
 
@@ -31,6 +33,7 @@ fn terminates<'s>(
     body.into_iter().any(|stmt| match stmt {
         Stmt::Return(_) | Stmt::Raise(_) => true,
         Stmt::Break(_) | Stmt::Continue(_) => loop_exits,
+        Stmt::Assert(s) => is_false(&s.test),
         Stmt::Expr(s) => s.value.is_call_expr() && analysis::never(model, &s.value),
         Stmt::While(w) if is_true(&w.test) => !breaks(&w.body),
         // A loop that no `break` leaves runs its `else` clause.
@@ -93,6 +96,11 @@ pub(crate) fn clauses_before_finally(statement: &StmtTry) -> impl Iterator<Item 
 /// Report whether a loop's test is the literal `True`.
 pub(crate) fn is_true(test: &Expr) -> bool {
     matches!(test, Expr::BooleanLiteral(b) if b.value)
+}
+
+/// Report whether a test is a literal that is false, such as `False` or `0`.
+pub(crate) fn is_false(test: &Expr) -> bool {
+    Truthiness::from_expr(test, |_| false).into_bool() == Some(false)
 }
 
 /// Report whether `body` breaks out of the loop around it, not a nested one.

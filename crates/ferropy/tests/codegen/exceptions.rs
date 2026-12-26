@@ -346,3 +346,141 @@ fn a_name_deleted_before_a_call_that_never_returns_stays_bound() {
         count(0)
     "#});
 }
+
+#[test]
+fn assertions() {
+    differential::compare(indoc! {r#"
+        def note(text: str) -> str:
+            print("message", text)
+            return text
+
+        def check(n: int, limit: int) -> int:
+            assert n > 0
+            assert n < limit, note(f"{n} is not below {limit}")
+            return n * 2
+
+        def attempt(n: int) -> None:
+            try:
+                print(check(n, 5))
+            except AssertionError as error:
+                print("failed", error)
+
+        attempt(1)
+        attempt(0)
+        attempt(9)
+
+        def width(x: int | str | None) -> int:
+            assert x is not None, "missing"
+            assert isinstance(x, (int, str)), f"unexpected {x}"
+            if isinstance(x, int):
+                return x
+            assert len(x) > 0 and x[0] == "a", 3
+            return len(x)
+
+        def constant(size: tuple[int, str]) -> str:
+            name = "limit"
+            assert name, f"empty {name}"
+            assert size, f"empty {size[0]}"
+            assert (y := 5), y
+            return f"{name} {size[1]} {y}"
+
+        print(constant((1, "a")))
+
+        for value in [4, "abc", "b", None]:
+            try:
+                print(width(value))
+            except AssertionError as error:
+                print("failed", error)
+
+        def bound(kind: int) -> str:
+            if kind == 0:
+                name = "zero"
+            elif kind == 1:
+                name = "one"
+            else:
+                assert 0, f"kind {kind}"
+            return name
+
+        def always(kind: int) -> str:
+            while kind > 0:
+                name = "loop"
+                if kind == 3:
+                    return name
+                del name
+                assert False
+            assert True, "never"
+            return "end"
+
+        print(bound(0), bound(1), always(0), always(3))
+        for kind in [2, 5]:
+            try:
+                print(bound(kind), always(1))
+            except AssertionError as error:
+                print("failed", error)
+
+        def named(text: str) -> int:
+            assert (n := len(text)) > 2, f"{n} is short"
+            assert (m := n - 3) and text, m
+            return n + m
+
+        for text in ["ab", "abc", "abcd"]:
+            try:
+                print(named(text))
+            except AssertionError as error:
+                print("failed", error)
+            finally:
+                print("done")
+    "#});
+}
+
+#[test]
+fn uncaught_assertions() {
+    for assertion in [
+        "assert 0",
+        "assert len('') == 1, 'text'",
+        "assert False, None",
+        "assert [], 1.5",
+        "assert 1 // 0, 'text'",
+        "assert False, 1 // 0",
+    ] {
+        differential::compare_error(&format!("print(1)\n{assertion}\nprint(2)\n"));
+    }
+}
+
+#[test]
+fn assertions_rebind_deleted_names() {
+    differential::compare(indoc! {"
+        def last(items: list[int]) -> int:
+            name = size = 0
+            for item in items:
+                del name, size
+                assert (name := item) > 0 and (size := item * 2) > 2
+            return name + size
+
+        print(last([]), last([2, 3]))
+        try:
+            print(last([2, 1]))
+        except AssertionError:
+            print('small')
+    "});
+}
+
+#[test]
+fn rejects_unsupported_assertion_messages() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def check(items: list[int]) -> None:
+            assert items, items
+            assert len(items) > 1, lambda: 1
+        def last(items: list[int]) -> str:
+            name = 'a'
+            for item in items:
+                del name
+                assert item > 0, (name := 'm')
+            return name
+    "}), @"
+    input.py:2:19: error[unsupported-syntax] exception argument other than a `str`, a number or `None` is not supported yet
+    input.py:3:28: error[unsupported-syntax] lambda is not supported yet
+    input.py:7:13: error[possibly-unbound] deleting `name` before every path assigns it is not supported
+    input.py:9:12: error[possibly-unbound] reading `name` before every path assigns it is not supported
+    ");
+}

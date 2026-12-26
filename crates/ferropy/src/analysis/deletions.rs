@@ -10,7 +10,10 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 
-use crate::analysis::{flow::clauses_before_finally, named};
+use crate::analysis::{
+    flow::{self, clauses_before_finally},
+    named,
+};
 
 type Names<'s> = HashSet<&'s str>;
 
@@ -102,6 +105,8 @@ fn statement<'s>(
             return None;
         }
         Stmt::Return(_) | Stmt::Raise(_) => return None,
+        Stmt::Assert(s) if flow::is_false(&s.test) => return None,
+        Stmt::Assert(s) => deleted = without(&deleted, Some(&s.test), Some(true)),
         Stmt::Expr(s) if s.value.is_call_expr() && never(&s.value) => return None,
         Stmt::If(branch) => {
             let clauses = iter::once((Some(branch.test.as_ref()), &branch.body)).chain(

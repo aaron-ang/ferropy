@@ -4,13 +4,13 @@ use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    ExceptHandler, ExceptHandlerExceptHandler, Expr, ExprName, StmtRaise, StmtTry,
+    ExceptHandler, ExceptHandlerExceptHandler, Expr, ExprName, StmtAssert, StmtRaise, StmtTry,
 };
 use ruff_text_size::Ranged;
 
 use super::{Emitter, loops::Exits, unwind};
 use crate::analysis::{
-    deletions,
+    self, deletions,
     exceptions::{self, Raised},
     flow::{self, clauses_before_finally},
 };
@@ -45,6 +45,37 @@ impl Emitter<'_, '_> {
             quote!(return Err(#exception);)
         };
         self.push(code);
+        Ok(())
+    }
+
+    // Python evaluates the message only when the test fails.
+    pub(super) fn assert(&mut self, assert: &StmtAssert) -> Result<()> {
+        let before = self.bound.clone();
+        let test = self.condition(&assert.test)?;
+        self.bind_named(&before, &assert.test, Some(false));
+        let fails = self.capture(|scope| {
+            let message = match &assert.msg {
+                Some(_) if analysis::passes(&scope.model, assert) => {
+                    scope.push(quote!(unreachable!();));
+                    return Ok(());
+                }
+                Some(message) => {
+                    let message = scope.boxed(message)?;
+                    quote!(Some(#message))
+                }
+                None => quote!(None),
+            };
+            scope.push(quote! {
+                return Err(rt::Exception::raised(rt::ExceptionKind::AssertionError, #message));
+            });
+            Ok(())
+        })?;
+        self.bind_named(&before, &assert.test, Some(true));
+        self.push(if flow::is_false(&assert.test) {
+            fails
+        } else {
+            quote!(if !(#test) { #fails })
+        });
         Ok(())
     }
 

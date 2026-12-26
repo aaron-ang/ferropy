@@ -14,7 +14,7 @@ use anyhow::{Context, Result, anyhow};
 use ruff_db::files::{self, File};
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_ast::{
-    Alias, Expr, ExprName, ExprRef, PythonVersion, Stmt, StmtFunctionDef, helpers,
+    Alias, Expr, ExprName, ExprRef, PythonVersion, Stmt, StmtAssert, StmtFunctionDef, helpers,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
@@ -121,6 +121,45 @@ pub(crate) fn unreachable(model: &SemanticModel, range: TextRange) -> bool {
     ide_support::unreachable_ranges(model.db(), model.program_file())
         .iter()
         .any(|unreachable| unreachable.range.contains_range(range))
+}
+
+/// Report whether ty proves that an assertion passes: that its test is
+/// `True`, or that no value of a variable its message reads fails it.
+pub(crate) fn passes(model: &SemanticModel, assert: &StmtAssert) -> bool {
+    // Finds the names an expression always reads. ty can also rule out the
+    // operands that it may skip.
+    struct Reads<'m, 'db> {
+        model: &'m SemanticModel<'db>,
+        never: bool,
+    }
+    impl<'e> Visitor<'e> for Reads<'_, '_> {
+        fn visit_expr(&mut self, expr: &'e Expr) {
+            match expr {
+                Expr::Name(_) => self.never |= never(self.model, expr),
+                Expr::If(conditional) => self.visit_expr(&conditional.test),
+                Expr::BoolOp(boolean) => self.visit_expr(&boolean.values[0]),
+                Expr::Compare(compare) => {
+                    for operand in &compare.operands[..2] {
+                        self.visit_expr(operand);
+                    }
+                }
+                Expr::ListComp(_)
+                | Expr::SetComp(_)
+                | Expr::DictComp(_)
+                | Expr::Generator(_)
+                | Expr::Lambda(_) => {}
+                _ => visitor::walk_expr(self, expr),
+            }
+        }
+    }
+    let mut reads = Reads {
+        model,
+        never: assert.test.inferred_type(model) == Some(Type::bool_literal(true)),
+    };
+    if let Some(message) = &assert.msg {
+        reads.visit_expr(message);
+    }
+    reads.never
 }
 
 /// Report whether ty proves that some code within `range` never runs.
