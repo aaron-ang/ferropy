@@ -47,7 +47,7 @@ impl PartialTypes<'_, '_, '_> {
             .into_iter()
             .filter_map(|(class, _)| classes.member(class, &name))
             .any(|(owner, members)| {
-                let module = classes.classes[owner].module;
+                let module = classes.entries[owner].module;
                 members
                     .iter()
                     .any(|member| self.gated(module, member.range))

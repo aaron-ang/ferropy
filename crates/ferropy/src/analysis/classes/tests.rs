@@ -4,7 +4,7 @@ use indoc::indoc;
 use ruff_db::system::SystemPath;
 use ruff_python_ast::PythonVersion;
 
-use super::{Base, Classes, MemberKind};
+use super::{Base, Classes, Lookup, MemberKind};
 use crate::analysis::{self, Purpose};
 use crate::program::Program;
 use crate::testing;
@@ -21,14 +21,14 @@ fn with_classes(files: &[(&str, &str)], check: impl FnOnce(&Classes<'_, '_>)) {
 }
 
 fn find(classes: &Classes, name: &str) -> usize {
-    let mut named = (0..classes.classes.len()).filter(|&class| label(classes, class) == name);
+    let mut named = (0..classes.entries.len()).filter(|&class| label(classes, class) == name);
     let class = named.next().expect("the program defines the class");
     assert_eq!(named.next(), None, "one class is named {name}");
     class
 }
 
 fn label<'a>(classes: &Classes<'a, '_>, class: usize) -> &'a str {
-    classes.classes[class].statement.name.as_str()
+    classes.entries[class].statement.name.as_str()
 }
 
 // The resolution order of the class `name`, with `*` for an external base.
@@ -44,7 +44,7 @@ fn order(classes: &Classes, name: &str) -> Option<String> {
 
 fn members(classes: &Classes, name: &str) -> String {
     let mut text = String::new();
-    for member in &classes.classes[find(classes, name)].members {
+    for member in &classes.entries[find(classes, name)].members {
         let kind = match member.kind {
             MemberKind::Function(_, role) => format!("{role:?}"),
             MemberKind::Value(_) => "Value".to_owned(),
@@ -58,7 +58,7 @@ fn members(classes: &Classes, name: &str) -> String {
 
 fn assignments(classes: &Classes, name: &str) -> String {
     let mut text = String::new();
-    for set in &classes.classes[find(classes, name)].assignments {
+    for set in &classes.entries[find(classes, name)].assignments {
         let on = if set.on_class { "class" } else { "instance" };
         writeln!(text, "{} on {on}: {:?}", set.name, set.action).unwrap();
     }
@@ -299,5 +299,61 @@ fn members_come_from_the_first_class_that_binds_them() {
         assert_eq!(owner("B", "g"), Some("B"));
         assert_eq!(owner("B", "missing"), None);
         assert_eq!(owner("C", "f"), None);
+    });
+}
+
+#[test]
+fn related_classes_share_the_storage_of_an_attribute() {
+    let source = indoc! {"
+        class Base:
+            def __init__(self) -> None:
+                self.size = 1
+
+        class Left(Base):
+            size = 2
+            own = 1
+
+        class Right(Base):
+            def __init__(self) -> None:
+                self.own = 1
+
+        class Leaf(Left): pass
+        class Other:
+            size = 1
+    "};
+    with_classes(&[("input.py", source)], |classes| {
+        let class = |name| find(classes, name);
+        let home = |name, attribute| classes.home(class(name), attribute);
+        for name in ["Base", "Left", "Right", "Leaf"] {
+            assert_eq!(home(name, "size"), class("Base"), "{name}");
+        }
+        assert_eq!(home("Other", "size"), class("Other"));
+        assert_eq!(home("Leaf", "own"), class("Left"));
+        assert_eq!(home("Right", "own"), class("Right"));
+        assert_eq!(classes.sharing(class("Leaf"), "size").count(), 2);
+    });
+}
+
+#[test]
+fn super_looks_past_the_class_whose_body_holds_it() {
+    let source = indoc! {"
+        class Base:
+            def go(self) -> None: pass
+
+        class Middle(Base):
+            def go(self) -> None: pass
+
+        class Leaf(Middle):
+            def go(self) -> None: pass
+    "};
+    with_classes(&[("input.py", source)], |classes| {
+        let class = |name| find(classes, name);
+        let owner = |defining| match classes.lookup_after(class("Leaf"), class(defining), "go") {
+            Lookup::Function { owner, .. } => Some(label(classes, owner)),
+            _ => None,
+        };
+        assert_eq!(owner("Leaf"), Some("Middle"));
+        assert_eq!(owner("Middle"), Some("Base"));
+        assert_eq!(owner("Base"), None);
     });
 }

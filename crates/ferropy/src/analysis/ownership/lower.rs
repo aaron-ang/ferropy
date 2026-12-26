@@ -1,13 +1,14 @@
 use std::{
     collections::{BTreeSet, HashMap},
     mem,
+    ops::Range,
 };
 
 use proc_macro2::Ident;
 use ruff_text_size::TextRange;
 use syn::{
-    BinOp, Block, Expr, ExprBinary, ExprBlock, ExprIf, ExprLet, Label, Lifetime, Macro, Pat, Stmt,
-    Token, parse::Parser, punctuated::Punctuated,
+    BinOp, Block, Expr, ExprBinary, ExprBlock, ExprIf, ExprLet, ExprMatch, Label, Lifetime, Macro,
+    Pat, Stmt, Token, parse::Parser, punctuated::Punctuated,
 };
 
 use super::{Access, Action, Body, Event, Operations, UNKNOWN_OBJECT, operations};
@@ -193,8 +194,8 @@ impl Lower<'_> {
     }
 
     // Rust retains argument and receiver borrows until the enclosing operation finishes.
-    fn deferred(&mut self, start: usize) {
-        let bindings: BTreeSet<_> = self.body.events[start..]
+    fn deferred(&mut self, events: Range<usize>) {
+        let bindings: BTreeSet<_> = self.body.events[events]
             .iter()
             .filter_map(|event| {
                 if let Action::Use {
@@ -252,7 +253,7 @@ impl Lower<'_> {
         for arg in &args {
             self.expr(arg)?;
         }
-        self.deferred(start);
+        self.deferred(start..self.body.events.len());
         if name == "unreachable" {
             self.cursor.clear();
         }
@@ -339,6 +340,7 @@ impl Lower<'_> {
             Expr::Binary(binary) => self.binary(binary)?,
             Expr::Let(test) => self.condition(test)?,
             Expr::If(branch) => self.branch(branch)?,
+            Expr::Match(choice) => self.choice(choice)?,
             Expr::While(loop_) => {
                 let header = self.nop();
                 self.expr(&loop_.cond)?;
@@ -427,7 +429,7 @@ impl Lower<'_> {
         for arg in args {
             self.expr(arg)?;
         }
-        self.deferred(start);
+        self.deferred(start..self.body.events.len());
         self.event(TextRange::default(), Action::Effect);
         Some(())
     }
@@ -451,7 +453,7 @@ impl Lower<'_> {
                     | BinOp::Gt(_)
                     | BinOp::Ge(_)
             ) {
-                self.deferred(start);
+                self.deferred(start..self.body.events.len());
             }
         }
         Some(())
@@ -468,6 +470,37 @@ impl Lower<'_> {
             self.expr(no)?;
         }
         self.cursor.extend(yes);
+        self.nop();
+        Some(())
+    }
+
+    // Each arm binds one part of a borrowed value, which the match keeps
+    // borrowed until it ends.
+    fn choice(&mut self, choice: &ExprMatch) -> Option<()> {
+        let start = self.body.events.len();
+        self.expr(&choice.expr)?;
+        let borrowed = start..self.body.events.len();
+        let before = mem::take(&mut self.cursor);
+        let mut after = Vec::new();
+        for arm in &choice.arms {
+            let Pat::TupleStruct(pat) = &arm.pat else {
+                return None;
+            };
+            self.cursor.clone_from(&before);
+            self.scopes.push(HashMap::new());
+            let mut bindings = Vec::new();
+            for pat in &pat.elems {
+                self.pattern(pat, &mut bindings)?;
+            }
+            for binding in bindings {
+                self.define(binding, Source::Unknown);
+            }
+            self.expr(&arm.body)?;
+            self.scopes.pop();
+            after.append(&mut self.cursor);
+        }
+        self.cursor = after;
+        self.deferred(borrowed);
         self.nop();
         Some(())
     }

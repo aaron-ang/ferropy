@@ -71,6 +71,11 @@ pub(crate) fn builtin(model: &SemanticModel, expr: &Expr, expected: &str) -> boo
     name.id == expected && unbound(model, name)
 }
 
+/// Report whether `expr` calls the builtin `super`.
+pub(crate) fn is_super(model: &SemanticModel, expr: &Expr) -> bool {
+    matches!(expr, Expr::Call(call) if builtin(model, &call.func, "super"))
+}
+
 // Report whether no binding in the program supplies `name`, so it names a
 // builtin or a module attribute that Python sets, such as `__name__`.
 fn unbound(model: &SemanticModel, name: &ExprName) -> bool {
