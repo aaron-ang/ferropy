@@ -21,6 +21,7 @@ use crate::{
     analysis::{
         self,
         closure::{self, Binding},
+        exceptions::{self, Raised},
     },
     codegen::Crate,
     diagnostics::Report,
@@ -220,6 +221,42 @@ impl<'a> Validator<'a, '_> {
                     "is not a builtin class that isinstance supports",
                 );
             }
+        }
+    }
+
+    // Visit an expression that makes the exception a `raise` statement raises
+    // or names as the cause. An exception has no Rust type, so one the emitter
+    // does not translate is reported instead of its parts' types.
+    fn visit_raised(&mut self, exception: &'a Expr) {
+        let raised = match Raised::of(self.model, exception) {
+            Ok(raised) => raised,
+            Err(unsupported) => {
+                self.unsupported(exception.range(), &unsupported);
+                self.untyped(|validator| visitor::walk_expr(validator, exception));
+                return;
+            }
+        };
+        if let Expr::Call(call) = exception {
+            for keyword in &call.arguments.keywords {
+                self.visit_keyword(keyword);
+            }
+        }
+        let Some(argument) = raised.argument else {
+            return;
+        };
+        if argument.is_starred_expr() {
+            self.unsupported(argument.range(), &syntax::starred_argument());
+            return;
+        }
+        self.visit_expr(argument);
+        // The exception keeps the argument's text, which must not change.
+        let mutable = argument
+            .inferred_type(self.model)
+            .and_then(|ty| rust_type::to_rust_type(self.model.db(), &self.environment, ty).ok())
+            .is_some_and(|ty| !scalar(ty));
+        if mutable {
+            let construct = "exception argument other than a `str`, a number or `None`";
+            self.unsupported(argument.range(), &Unsupported::new(construct, true));
         }
     }
 
@@ -565,8 +602,9 @@ impl<'a> Validator<'a, '_> {
         }
         if attr.ctx.is_load() {
             // The module reports a value's error where it binds the value,
-            // but a function's only where the function is used.
-            if let Some(Type::FunctionLiteral(_)) = expr.inferred_type(self.model) {
+            // but a function's only where the function is used. A module that
+            // always raises leaves its names without a type.
+            if let Some(Type::FunctionLiteral(_) | Type::Never) = expr.inferred_type(self.model) {
                 self.check_type_from(expr, &[]);
             } else {
                 self.check_type(expr);
@@ -1688,10 +1726,15 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 self.visit_body(&class.body);
                 self.class_body = class_body;
             }
-            // The exceptions a `raise` names have no types to check until
-            // classes are supported.
-            Stmt::Raise(_) => {
-                self.untyped(|validator| visitor::walk_stmt(validator, stmt));
+            Stmt::Raise(raise) => {
+                for exception in raise
+                    .exc
+                    .as_deref()
+                    .into_iter()
+                    .chain(exceptions::cause(raise))
+                {
+                    self.visit_raised(exception);
+                }
             }
             Stmt::With(s) => {
                 for item in &s.items {

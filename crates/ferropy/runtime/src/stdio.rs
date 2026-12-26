@@ -60,13 +60,9 @@ pub fn run(python: Python, program: impl FnOnce() -> Result<()>) -> ExitCode {
             buffered,
         });
     });
-    let result = program();
-    ExitCode::from(finish(
-        result
-            .as_ref()
-            .err()
-            .map(|error| error as &dyn fmt::Display),
-    ))
+    let status = finish(program().err().as_ref());
+    // `ExitCode` holds fewer statuses than Windows and `SystemExit` allow.
+    u8::try_from(status).map_or_else(|_| process::exit(status), ExitCode::from)
 }
 
 fn unbuffered(value: &OsStr) -> bool {
@@ -93,13 +89,14 @@ fn flush_stdout() -> io::Result<()> {
     })
 }
 
-fn finish(error: Option<&dyn fmt::Display>) -> u8 {
+fn finish(error: Option<&Exception>) -> i32 {
     // CPython tries this flush before the uncaught exception report,
     // and retries a failed flush during finalization. Successful scripts
     // also perform the first flush.
     let _ = flush_stdout();
-    if let Some(error) = error {
-        let _ = write(io::stderr().lock(), format_args!("{error}\n"));
+    let (status, line) = error.map_or((0, None), Exception::ending);
+    if let Some(line) = line {
+        let _ = write(io::stderr().lock(), format_args!("{line}\n"));
     }
     let flushed = flush_stdout();
     let output = OUTPUT.with_borrow_mut(Option::take);
@@ -117,7 +114,7 @@ fn finish(error: Option<&dyn fmt::Display>) -> u8 {
         }
         return 120;
     }
-    u8::from(error.is_some())
+    status
 }
 
 /// Print to standard output, translating line ends as Python does.
@@ -205,7 +202,7 @@ fn report(result: io::Result<()>, name: &str) {
     if let Err(error) = result {
         let error = os_error(&error, name);
         if OUTPUT.with_borrow(Option::is_some) {
-            process::exit(i32::from(finish(Some(&error))));
+            process::exit(finish(Some(&error)));
         }
         // Reporting may fail too, as when standard error is the closed stream.
         let _ = write(io::stderr().lock(), format_args!("{error}\n"));

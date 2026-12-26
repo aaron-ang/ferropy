@@ -1,0 +1,204 @@
+use indoc::indoc;
+
+use crate::differential::{self, assert_translation};
+
+#[test]
+fn raises_built_in_exceptions() {
+    for exception in [
+        "ValueError",
+        "ValueError()",
+        r#"ValueError("text")"#,
+        r#"KeyError("key")"#,
+        "KeyError(5)",
+        "LookupError(True)",
+        "ArithmeticError(2.5)",
+        "RuntimeError(1 + 2j)",
+        "Exception(None)",
+        r#"IOError("disk")"#,
+        "EnvironmentError",
+        "MemoryError",
+        "RecursionError",
+        "GeneratorExit",
+    ] {
+        differential::compare_error(&format!("raise {exception}\n"));
+    }
+}
+
+#[test]
+fn raises_every_exception_class() {
+    differential::compare_error(include_str!("../fixtures/raise_every_class.py"));
+}
+
+#[test]
+fn system_exit_sets_the_status() {
+    for argument in [
+        "",
+        "()",
+        "(0)",
+        "(3)",
+        "(-1)",
+        "(True)",
+        "(None)",
+        "(2.5)",
+        r#"("")"#,
+        r#"("bye")"#,
+    ] {
+        differential::compare_exit(&format!("print(1)\nraise SystemExit{argument}\n"));
+    }
+}
+
+#[test]
+fn raises_from_functions_and_branches() {
+    differential::compare_error(indoc! {r#"
+        def check(n: int, limit: int | None) -> int:
+            if limit is None:
+                raise ValueError("no limit")
+            elif n > limit:
+                raise ValueError(f"{n} is more than {limit}")
+            else:
+                size = "small"
+            print(size)
+            while True:
+                if n > 1:
+                    return n
+                n += 1
+
+        def find(names: list[str], name: str) -> int:
+            for i in range(len(names)):
+                if names[i] == name:
+                    return i
+            raise KeyError(name)
+
+        def never(x: int) -> None:
+            raise NotImplementedError
+
+        print(check(1, 5))
+        print(find(["a", "b"], "b"))
+        total = 0
+        if total:
+            raise RuntimeError("unreachable")
+        else:
+            label = "ok"
+        print(label)
+        print(check(7, 5))
+        never(1)
+    "#});
+}
+
+#[test]
+fn makes_the_exception_before_its_cause() {
+    let program = |raise: &str| {
+        let text = indoc! {r#"
+            def text(name: str) -> str:
+                print(name)
+                return name
+
+            def zero() -> int:
+                print("zero")
+                return 0
+
+        "#};
+        format!("{text}raise {raise}\n")
+    };
+    for raise in [
+        r#"ValueError(text("raised")) from KeyError(text("cause"))"#,
+        r#"ValueError(text("raised")) from KeyError"#,
+        r#"ValueError(text("raised")) from None"#,
+        r#"KeyError(text("raised")) from ValueError(1 // zero())"#,
+        r#"KeyError(1 // zero()) from ValueError(text("cause"))"#,
+    ] {
+        differential::compare_error(&program(raise));
+    }
+}
+
+#[test]
+fn an_import_propagates_the_exception() {
+    differential::compare_error([
+        ("main.py", "print(1)\nimport broken\nprint(2)\n"),
+        (
+            "broken.py",
+            "x = 1\nprint(x)\nif x:\n    raise ImportError(\"broken\")\n",
+        ),
+    ]);
+}
+
+#[test]
+fn raise_translation() {
+    assert_translation!(indoc! {r#"
+        def check(n: int) -> int:
+            if n < 0:
+                raise ValueError(f"negative: {n}") from None
+            return n
+
+        print(check(1))
+    "#});
+}
+
+#[test]
+fn rejects_what_raise_cannot_translate() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        def make() -> ValueError:
+            return ValueError()
+
+        def fail(kind: int, items: list[int]) -> None:
+            if kind == 0:
+                raise make()
+            if kind == 1:
+                raise ValueError("a", 1)
+            if kind == 2:
+                raise ValueError(items)
+            if kind == 3:
+                raise ImportError("a", name="b")
+            if kind == 4:
+                raise ValueError(*items)
+            if kind == 5:
+                raise StopIteration
+            if kind == 6:
+                raise KeyboardInterrupt
+            if kind == 7:
+                raise ExceptionGroup("a", [ValueError()])
+            if kind == 8:
+                raise UnicodeDecodeError
+            if kind == 9:
+                raise ValueError from make()
+            raise
+    "#}), @"
+    input.py:1:15: error[unsupported-type] `ValueError` has type ValueError
+    input.py:2:12: error[unsupported-type] `ValueError()` has type ValueError
+    input.py:6:15: error[unsupported-syntax] raising a value other than a built-in exception is not supported yet
+    input.py:8:15: error[unsupported-syntax] raising an exception with more than one argument is not supported yet
+    input.py:10:26: error[unsupported-syntax] exception argument other than a `str`, a number or `None` is not supported yet
+    input.py:12:32: error[unsupported-syntax] keyword argument is not supported yet
+    input.py:14:26: error[unsupported-syntax] starred argument is not supported yet
+    input.py:16:15: error[unsupported-syntax] raising `StopIteration` is not supported yet
+    input.py:18:15: error[unsupported-syntax] raising `KeyboardInterrupt` is not supported
+    input.py:20:15: error[unsupported-syntax] raising `ExceptionGroup` is not supported yet
+    input.py:22:15: error[unsupported-syntax] raising `UnicodeDecodeError` is not supported yet
+    input.py:24:31: error[unsupported-syntax] raising a value other than a built-in exception is not supported yet
+    input.py:25:5: error[unsupported-syntax] `raise` without an exception is not supported yet
+    ");
+}
+
+#[test]
+fn rejects_names_of_a_module_that_always_raises() {
+    insta::assert_snapshot!(differential::rejected([
+        (
+            "main.py",
+            "import broken\nfrom broken import x\nprint(broken.x + x)\n",
+        ),
+        (
+            "broken.py",
+            indoc! {"
+                x = 1
+                def show() -> None:
+                    print(x)
+                show()
+                raise ImportError
+            "},
+        ),
+    ]), @"
+    main.py:2:20: error[unsupported-type] `x` has type Never
+    main.py:3:7: error[unsupported-type] `broken.x` has type Never
+    main.py:3:18: error[unsupported-type] `x` has type Never
+    ");
+}

@@ -3,7 +3,8 @@
 
 use ruff_python_ast::{Expr, Stmt};
 
-/// Report whether every path through `body` returns from the function.
+/// Report whether every path through `body` returns from the function or
+/// raises an exception.
 pub(crate) fn always_returns(body: &[Stmt]) -> bool {
     terminates(body, false)
 }
@@ -15,7 +16,7 @@ pub(crate) fn diverges(body: &[Stmt]) -> bool {
 
 fn terminates(body: &[Stmt], loop_exits: bool) -> bool {
     body.iter().any(|stmt| match stmt {
-        Stmt::Return(_) => true,
+        Stmt::Return(_) | Stmt::Raise(_) => true,
         Stmt::Break(_) | Stmt::Continue(_) => loop_exits,
         Stmt::While(w) => is_true(&w.test) && !breaks(&w.body),
         Stmt::If(branch) => {

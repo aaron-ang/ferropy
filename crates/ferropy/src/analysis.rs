@@ -4,6 +4,7 @@ pub(crate) mod closure;
 pub(crate) mod dead;
 pub(crate) mod deletions;
 pub(crate) mod effects;
+pub(crate) mod exceptions;
 pub(crate) mod flow;
 pub(crate) mod ownership;
 

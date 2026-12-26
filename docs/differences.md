@@ -31,6 +31,13 @@ argument stop once they have found every element, as CPython does from 3.12.
 So on a 3.11 target, `{1}.issubset([1, []])` returns `True` where CPython
 3.11 raises `TypeError`.
 
+## Uncaught exceptions in native code
+
+Native code reports an uncaught exception with only the last line of
+CPython's traceback, such as `ValueError: text`. It prints no source lines
+and no exceptions that the reported one was raised from. The exit status is
+the same.
+
 ## Running the program
 
 The binary runs like `python app.py` from the unpacked directory, except:
