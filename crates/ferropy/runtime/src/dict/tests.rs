@@ -107,3 +107,28 @@ fn replacing_values_and_ended_iterations_raise_nothing() {
         "{0: 10, 1: 11, 2: 12, 5: 5}"
     );
 }
+
+#[test]
+fn removals_keep_insertion_order() {
+    let dict = numbers(8);
+    for n in [0, 2, 3, 4, 6] {
+        dict.delete(int(n)).unwrap();
+    }
+    dict.set(int(0), int(0)).unwrap();
+    assert_eq!(
+        dict.to_str(Python::V3_14).unwrap(),
+        "{1: 1, 5: 5, 7: 7, 0: 0}"
+    );
+    for n in [1, 5, 7, 0] {
+        assert_eq!(
+            dict.get(int(n)).unwrap().repr(Python::V3_14).unwrap(),
+            n.to_string()
+        );
+    }
+    for n in [1, 5, 7, 0] {
+        dict.delete(int(n)).unwrap();
+    }
+    assert_eq!(dict.to_str(Python::V3_14).unwrap(), "{}");
+    dict.set(int(9), int(9)).unwrap();
+    assert_eq!(dict.to_str(Python::V3_14).unwrap(), "{9: 9}");
+}
