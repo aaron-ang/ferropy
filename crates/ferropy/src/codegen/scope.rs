@@ -93,7 +93,7 @@ fn load(
     narrowed: RustType,
     owned: bool,
     mut read: impl FnMut(bool) -> TokenStream,
-) -> Typed {
+) -> Result<Typed> {
     let value = if storage.is_copy() {
         place.clone()
     } else {
@@ -102,7 +102,7 @@ fn load(
     match storage {
         // ty proves a narrowed local holds a value, because calls cannot
         // rebind a function's locals.
-        RustType::Optional(_) if narrowed == RustType::None => (quote!(()), RustType::None),
+        RustType::Optional(_) if narrowed == RustType::None => Ok((quote!(()), RustType::None)),
         RustType::Optional(inner) if !matches!(narrowed, RustType::Optional(_)) => {
             let value = if inner.is_copy() {
                 quote!(#place.unwrap())
@@ -110,13 +110,13 @@ fn load(
                 let value = if owned { value } else { read(true) };
                 quote!(#value.unwrap())
             };
-            (value, *inner)
+            Ok((value, *inner))
         }
         RustType::Value if narrowed != RustType::Value => {
             expr::unbox(if owned { value } else { read(true) }, narrowed)
         }
         // A tagged number stays tagged when ty narrows it.
-        _ => (value, storage),
+        _ => Ok((value, storage)),
     }
 }
 
@@ -272,13 +272,13 @@ impl Emitter<'_, '_> {
                     self.location(name.start())
                 );
             }
-            return Ok(load(&place, storage, narrowed, owned, |owned| {
+            return load(&place, storage, narrowed, owned, |owned| {
                 if owned {
                     quote!(#place.clone())
                 } else {
                     place.clone()
                 }
-            }));
+            });
         }
         if !parameter && analysis::implicit(&self.model, name) {
             return self.module_attribute(name);
@@ -288,7 +288,7 @@ impl Emitter<'_, '_> {
         if function && !self.bound.contains(key) && analysis::module_level(&self.model, name) {
             self.check_builtin_fallback(name)?;
             let narrowed = self.ty(name)?;
-            return Ok(self.read_global(self.module, key, narrowed, Access::Name));
+            return self.read_global(self.module, key, narrowed, Access::Name);
         }
         if !self.bound.contains(key) {
             return Err(unbound(name));
@@ -302,7 +302,7 @@ impl Emitter<'_, '_> {
             return Ok(constant);
         }
         if !function && self.is_global(key) {
-            return Ok(self.read_global(self.module, key, narrowed, Access::Name));
+            return self.read_global(self.module, key, narrowed, Access::Name);
         }
         let storage = self.locals[key].ty;
         let storage = if holds(storage, narrowed) {
@@ -312,13 +312,13 @@ impl Emitter<'_, '_> {
         };
         let id = self.locals[key].id();
         let range = name.range();
-        Ok(load(&quote!(#id), storage, narrowed, owned, |owned| {
+        load(&quote!(#id), storage, narrowed, owned, |owned| {
             if owned {
                 self.ownership.read(id.clone(), range)
             } else {
                 self.ownership.borrow(id.clone(), range)
             }
-        }))
+        })
     }
 
     // Python looks a global up in the module and then in `builtins`. A
@@ -413,14 +413,14 @@ impl Emitter<'_, '_> {
         name: &str,
         narrowed: RustType,
         access: Access,
-    ) -> Typed {
+    ) -> Result<Typed> {
         // A function can read `module.name` before the import runs, which
         // only module state detects. Elsewhere the module has run unless an
         // import cycle is still initializing it. Cyclic modules never
         // register constants, so their reads always check module state.
         let checked = matches!(access, Access::Attribute) && self.returns.is_some();
         if !checked && let Some(constant) = self.read_constant(module, name, narrowed) {
-            return constant;
+            return Ok(constant);
         }
         let (path, storage) = self.global(module, name, narrowed);
         let storage = if holds(storage, narrowed) {
@@ -457,16 +457,16 @@ impl Emitter<'_, '_> {
                 quote!(rt::Global::import(&#path, #owner, #name, #origin)?)
             }
         };
-        match storage {
+        Ok(match storage {
             RustType::Optional(_) if narrowed == RustType::None => {
                 (expr::discard(&load, quote!(())), RustType::None)
             }
             RustType::Optional(inner) if !matches!(narrowed, RustType::Optional(_)) => {
                 (quote!(#load.unwrap()), *inner)
             }
-            RustType::Value if narrowed != RustType::Value => expr::unbox(load, narrowed),
+            RustType::Value if narrowed != RustType::Value => expr::unbox(load, narrowed)?,
             _ => (load, storage),
-        }
+        })
     }
 
     // Widen a local's storage so it also holds `ty`, and return the storage.

@@ -143,7 +143,7 @@ impl Emitter<'_, '_> {
                 Some(source) if !marker => {
                     let narrowed = self.ty(alias)?;
                     let (value, ty) =
-                        self.read_global(source, alias.name.as_str(), narrowed, Access::Import);
+                        self.read_global(source, alias.name.as_str(), narrowed, Access::Import)?;
                     self.bind(name.as_str(), name.range(), value, ty)?;
                 }
                 Some(source)
@@ -156,7 +156,7 @@ impl Emitter<'_, '_> {
                         alias.name.as_str(),
                         RustType::None,
                         Access::Import,
-                    );
+                    )?;
                     self.push(quote!(#check;));
                     self.bind_import(name.as_str());
                 }
@@ -232,7 +232,8 @@ impl Emitter<'_, '_> {
                     );
                 }
             } else if self.program.modules[parent].cyclic {
-                let (check, _) = self.read_global(parent, attr, RustType::None, Access::Attribute);
+                let (check, _) =
+                    self.read_global(parent, attr, RustType::None, Access::Attribute)?;
                 guard = Some(quote! { #guard #check; });
             }
         }

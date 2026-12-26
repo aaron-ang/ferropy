@@ -246,7 +246,7 @@ impl<'db> Emitter<'_, 'db> {
             }
             _ => bail!("{}: invalid `{name}` call", self.location(call.start())),
         };
-        Ok(expr::unbox(code, inferred))
+        expr::unbox(code, inferred)
     }
 
     // Emit `sorted` over one iterable.
@@ -353,6 +353,11 @@ impl<'db> Emitter<'_, 'db> {
         let (values, ty) = self.expr(iterable)?;
         let classes: &[KnownClass] = match ty {
             RustType::Set | RustType::FrozenSet => &[KnownClass::Set, KnownClass::FrozenSet],
+            RustType::Generator => &[
+                KnownClass::GeneratorType,
+                KnownClass::Generator,
+                KnownClass::Iterator,
+            ],
             _ => &[KnownClass::List, KnownClass::Tuple],
         };
         let types = if ty == RustType::String {
@@ -368,6 +373,7 @@ impl<'db> Emitter<'_, 'db> {
             RustType::List | RustType::Tuple => Source::Values,
             RustType::String => Source::Characters,
             RustType::Set | RustType::FrozenSet => Source::Set,
+            RustType::Generator => Source::Generator,
             RustType::Value if types.is_some() => Source::Boxed,
             _ => {
                 return Err(Unsupported::error(

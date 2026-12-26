@@ -362,7 +362,7 @@ impl Emitter<'_, '_> {
             } else {
                 self.borrowed(arg)?
             };
-            printables.push(expr::displayed((value, ty)));
+            printables.push(expr::displayed((value, ty))?);
         }
         let unused = !starred && args.len() < 2;
         for (name, value) in keywords {
@@ -563,7 +563,7 @@ impl Emitter<'_, '_> {
             Expr::Name(name) => {
                 let (value, ty) = match source {
                     Source::Typed(ty) => (value, ty),
-                    Source::Boxed => expr::unbox(value, self.ty(target)?),
+                    Source::Boxed => expr::unbox(value, self.ty(target)?)?,
                 };
                 self.assign(name, value, ty)
             }

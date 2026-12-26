@@ -2,16 +2,16 @@
 
 mod type_checking;
 
-use std::{collections::HashSet, mem, ptr};
+use std::{collections::HashSet, mem, ptr, slice};
 
 use ruff_db::{parsed::ParsedModuleRef, source};
 use ruff_python_ast::{
     Alias, CmpOp, Comprehension, Decorator, ExceptHandler, Expr, ExprCall, ExprContext,
-    ExprGenerator, ExprLambda, ExprList, ExprStarred, ExprTuple, Keyword, Parameter, Stmt, StmtFor,
-    StmtFunctionDef, StmtImportFrom, UnaryOp,
+    ExprGenerator, ExprLambda, ExprList, ExprName, ExprStarred, ExprTuple, Keyword, Parameter,
+    Parameters, Stmt, StmtFor, StmtFunctionDef, StmtImportFrom, StmtReturn, UnaryOp,
     visitor::{self, Visitor},
 };
-use ruff_text_size::{Ranged, TextLen, TextRange};
+use ruff_text_size::{Ranged, TextLen, TextRange, TextSize};
 use ty_python_semantic::{
     HasType, SemanticModel,
     types::{KnownClass, ProgramEnvironment, Type},
@@ -151,6 +151,7 @@ fn validate_module(
         tainted: HashSet::new(),
         poisoned,
         ty_errors,
+        holders: HashSet::new(),
     };
     validator.visit_body(parsed.suite());
     type_checking::check(model, parsed, &mut validator.report);
@@ -188,6 +189,10 @@ struct Validator<'a, 'db> {
     poisoned: &'a [HashSet<TextRange>],
     // Ranges ty reports, whose types are a consequence of that error.
     ty_errors: HashSet<TextRange>,
+    // Expressions whose value can be a generator: what a statement
+    // iterates, assigns to a name or returns, and arguments that a consumer
+    // iterates or the program's own function receives.
+    holders: HashSet<TextRange>,
 }
 
 impl<'a> Validator<'a, '_> {
@@ -243,6 +248,7 @@ impl<'a> Validator<'a, '_> {
             self.visit_expr(dict);
             value = dict;
         } else {
+            self.holders.insert(iter.range());
             self.check_union(iter);
             self.visit_expr(iter);
         }
@@ -301,6 +307,7 @@ impl<'a> Validator<'a, '_> {
         } else if let Some(dict) = self.dict_view(iterable) {
             self.visit_expr(dict);
         } else {
+            self.holders.insert(iterable.range());
             self.visit_expr(iterable);
         }
     }
@@ -568,21 +575,128 @@ impl<'a> Validator<'a, '_> {
         true
     }
 
-    // Report a generator expression that nothing consumes where it is
-    // written, and its parts.
-    fn stray_generator(&mut self, expr: &'a Expr) -> bool {
-        if !expr.is_generator_expr() {
+    // Check an expression whose value is a generator, which only a holder
+    // can take, and report whether it is a generator expression, whose
+    // parts this visits.
+    fn generator(&mut self, expr: &'a Expr) -> bool {
+        let literal = expr.is_generator_expr();
+        let read = match expr {
+            Expr::Name(name) => name.ctx.is_load(),
+            Expr::Attribute(attribute) => attribute.ctx.is_load(),
+            Expr::Subscript(subscript) => subscript.ctx.is_load(),
+            Expr::Starred(starred) => starred.ctx.is_load(),
+            _ => true,
+        };
+        let generator = literal || (read && self.maps_to_generator(expr));
+        if !generator {
             return false;
         }
-        if !self.check_syntax(expr) {
-            let unsupported = Unsupported::new(
-                "generator expression outside a `for` statement, a comprehension, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()`",
-                true,
-            );
-            self.unsupported(expr.range(), &unsupported);
+        if !self.holders.contains(&expr.range()) {
+            if !literal || !self.check_syntax(expr) {
+                self.unsupported(expr.range(), &syntax::misplaced_generator());
+            }
+            if literal {
+                visitor::walk_expr(self, expr);
+            }
+            return literal;
         }
-        visitor::walk_expr(self, expr);
-        true
+        if let Expr::Generator(generator) = expr {
+            if !self.check_syntax(expr) {
+                self.check_captures(generator);
+            }
+            self.visit_consumed(expr, generator);
+        }
+        literal
+    }
+
+    // A generator that outlives the statement creating it holds copies of
+    // the variables it reads. Report a read of a variable that its scope
+    // may bind again or delete, which the generator would not see.
+    fn check_captures(&mut self, generator: &'a ExprGenerator) {
+        let scope = self.enclosing.last().map(|(def, _)| *def);
+        let (label, parameters, body) = match scope {
+            Some(def) => (
+                format!("`{}`", def.name),
+                Some(&*def.parameters),
+                &def.body[..],
+            ),
+            None => (
+                format!("`{}`", self.program.modules[self.module].name),
+                None,
+                &self.parsed.suite()[..],
+            ),
+        };
+        // A `Callable` parameter borrows the function it receives, which a
+        // stored generator cannot outlive. Lifted nested functions receive
+        // their captures as parameters, so every enclosing `def` counts.
+        let callable = self.enclosing.iter().find_map(|(def, _)| {
+            def.parameters.iter().find(|parameter| {
+                parameter.annotation().is_some_and(|annotation| {
+                    analysis::callable_annotation(self.model, annotation).is_some()
+                })
+            })
+        });
+        if let Some(parameter) = callable {
+            let construct = format!(
+                "generator expression stored in a function with `Callable` parameter `{}`",
+                parameter.name().id
+            );
+            self.unsupported(generator.range(), &Unsupported::new(construct, true));
+            return;
+        }
+        let binder = scope.map(Ranged::range);
+        for free in
+            closure::generator_free_names(self.model, self.parsed, generator, scope.is_none())
+        {
+            if free.binder != binder {
+                continue;
+            }
+            let name = &free.name.id;
+            let rebound = match free.bindings.as_slice() {
+                _ if deletes(body, name) => "deletes",
+                [binding] if runs_before(parameters, body, generator.start(), *binding) => continue,
+                [] | [_] => "binds in a block or after the generator",
+                _ => "rebinds",
+            };
+            let construct =
+                format!("generator expression that reads `{name}`, which {label} {rebound}");
+            self.unsupported(free.name.range(), &Unsupported::new(construct, true));
+        }
+    }
+
+    // Visit an assigned value. A generator may be assigned to a variable,
+    // but not unpacked or assigned to several targets.
+    fn visit_assigned(&mut self, targets: &[Expr], value: &'a Expr) {
+        if let [Expr::Name(target)] = targets {
+            self.holders.insert(value.range());
+            self.check_generator_binding(target, value);
+        }
+        self.visit_expr(value);
+    }
+
+    // A variable's storage holds a generator only if every value bound to
+    // the variable is one, since no tagged value holds a generator.
+    fn check_generator_binding(&mut self, target: &ExprName, value: &Expr) {
+        if !self.maps_to_generator(value) {
+            return;
+        }
+        let mixed = closure::binding_values(self.model, self.parsed, target)
+            .into_iter()
+            .any(|value| !value.is_some_and(|value| self.maps_to_generator(value)));
+        if mixed {
+            let construct = format!(
+                "variable `{}` that holds a generator and another value",
+                target.id
+            );
+            self.unsupported(target.range(), &Unsupported::new(construct, false));
+        }
+    }
+
+    fn maps_to_generator(&self, expr: &Expr) -> bool {
+        expr.inferred_type(self.model).is_some_and(|ty| {
+            rust_type::to_rust_type(self.model.db(), &self.environment, ty)
+                == Ok(RustType::Generator)
+        })
     }
 
     fn unsupported(&mut self, range: TextRange, unsupported: &Unsupported) {
@@ -867,6 +981,9 @@ impl<'a> Validator<'a, '_> {
             [iterable] if ordering => self.visit_ordered_iterable(iterable),
             args => {
                 for arg in args {
+                    if consumes || own {
+                        self.holders.insert(arg.range());
+                    }
                     match arg {
                         Expr::Generator(generator) if consumes => {
                             self.visit_consumed(arg, generator);
@@ -887,6 +1004,7 @@ impl<'a> Validator<'a, '_> {
             if accepted && builtin.contains(&"key") && keyword.arg.as_deref() == Some("key") {
                 self.visit_key(&keyword.value);
             } else if accepted && own && keyword.arg.is_some() {
+                self.holders.insert(keyword.value.range());
                 self.visit_function_value(&keyword.value);
             } else if accepted {
                 self.visit_expr(&keyword.value);
@@ -1124,7 +1242,7 @@ impl<'a> Validator<'a, '_> {
             self.unsupported(def.name.range(), &Unsupported::new(construct, false));
         }
         for free in closure::free_names(self.model, self.parsed, def) {
-            if free.binder != outer.range() {
+            if free.binder != Some(outer.range()) {
                 continue;
             }
             let name = &free.name.id;
@@ -1244,6 +1362,34 @@ fn bound_before(outer: &StmtFunctionDef, def: &StmtFunctionDef, binding: TextRan
                     Stmt::Assign(_) | Stmt::AnnAssign(_) | Stmt::FunctionDef(_)
                 ) && stmt.range().contains_range(binding)
             })
+}
+
+// Report whether a binding runs once, before `start`, on every path: it
+// binds a parameter, or a statement directly in `body` before `start` binds
+// it without a block around it.
+fn runs_before(
+    parameters: Option<&Parameters>,
+    body: &[Stmt],
+    start: TextSize,
+    binding: TextRange,
+) -> bool {
+    parameters.is_some_and(|parameters| {
+        parameters
+            .iter()
+            .any(|param| param.name().range() == binding)
+    }) || body
+        .iter()
+        .take_while(|stmt| stmt.end() <= start)
+        .any(|stmt| {
+            matches!(
+                stmt,
+                Stmt::Assign(_)
+                    | Stmt::AnnAssign(_)
+                    | Stmt::FunctionDef(_)
+                    | Stmt::Import(_)
+                    | Stmt::ImportFrom(_)
+            ) && stmt.range().contains_range(binding)
+        })
 }
 
 // Report whether a `del` statement in `body` deletes `name`, outside nested
@@ -1401,14 +1547,14 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 self.visit_body(&s.orelse);
             }
             Stmt::Assign(s) => {
-                self.visit_expr(&s.value);
+                self.visit_assigned(&s.targets, &s.value);
                 for target in &s.targets {
                     self.visit_target(target, Some(&s.value));
                 }
             }
             Stmt::AnnAssign(s) => {
                 if let Some(value) = &s.value {
-                    self.visit_expr(value);
+                    self.visit_assigned(slice::from_ref(&s.target), value);
                 }
                 // ty declares a `Final` name with the type of its value or
                 // of the qualifier's argument, which reads of it check.
@@ -1478,6 +1624,12 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 for target in &delete.targets {
                     self.visit_deletion(target);
                 }
+            }
+            Stmt::Return(StmtReturn {
+                value: Some(value), ..
+            }) => {
+                self.holders.insert(value.range());
+                self.visit_expr(value);
             }
             _ => visitor::walk_stmt(self, stmt),
         }
@@ -1562,7 +1714,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
         {
             return;
         }
-        if self.module_attribute(expr) || self.stray_generator(expr) {
+        if self.generator(expr) || self.module_attribute(expr) {
             return;
         }
         // A lambda's parameters have no types outside a call that provides

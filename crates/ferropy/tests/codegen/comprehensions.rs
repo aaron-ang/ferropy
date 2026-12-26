@@ -266,7 +266,7 @@ fn generator_expressions_stay_lazy() {
 #[test]
 fn rejects_unsupported_comprehensions() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
-        g = (x for x in range(3))
+        print((x for x in range(3)))
         print(sum(x for x in range(3)))
         print([x for x in (y for y in range(3))])
         k = 1
@@ -276,8 +276,8 @@ fn rejects_unsupported_comprehensions() {
         for n in (v for u in range(2) for v in (u + n for _ in range(1))):
             pass
     "}), @"
-    input.py:1:5: error[unsupported-syntax] generator expression outside a `for` statement, a comprehension, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
-    input.py:2:11: error[unsupported-syntax] generator expression outside a `for` statement, a comprehension, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
+    input.py:1:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
+    input.py:2:11: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
     input.py:5:22: error[unsupported-syntax] generator expression in a `for` statement's generator that reads a variable the loop assigns is not supported yet
     input.py:8:40: error[unsupported-syntax] generator expression in a `for` statement's generator that reads a variable the loop assigns is not supported yet
     ");
@@ -307,4 +307,231 @@ fn rejects_unsupported_comprehensions() {
     input.py:2:12: error[unsupported-syntax] asynchronous comprehension is not supported
     input.py:2:30: error[not-iterable] Object of type `list[int]` is not async-iterable
     ");
+}
+
+#[test]
+fn stored_generators() {
+    differential::compare_messages(indoc! {"
+        from collections.abc import Generator, Iterator
+
+
+        def show(label: str, value: int) -> int:
+            print(label, value)
+            return value
+
+
+        def items(label: str) -> list[int]:
+            print(label)
+            return [3, 1, 2]
+
+
+        def scaled(xs: list[int]) -> Iterator[int]:
+            return (x * factor for x in xs)
+
+
+        def total(values: Iterator[int]) -> int:
+            n = 0
+            for value in values:
+                n += value
+            return n
+
+
+        def evens(xs: list[int], limit: int) -> Generator[int, None, None]:
+            half = limit // 2
+            found = (x for x in xs if x % 2 == 0 and x < limit + half)
+            return found
+
+
+        g = (show('element', x) for x in items('first'))
+        print('created')
+        for v in g:
+            print('body', v)
+            break
+        alias = g
+        print(sorted(alias), sorted(g))
+        xs = [1, 2, 3]
+        h = (x + 1 for x in xs)
+        xs.append(4)
+        print([y for y in h], {y for y in h})
+        factor = 2
+        s = scaled(xs)
+        factor = 3
+        print(total(s), total(values=scaled(xs)), total(s))
+        e = evens(xs, 4)
+        print(min(e), max(e, default=-1), 4 in frozenset(evens(xs, 9)))
+        pairs = ((a, b) for a in range(2) for b in (show('inner', a), a + 10))
+        nested = (b * 2 for a, b in pairs if a < 1)
+        print(sorted(nested))
+        seen: set[int] = set()
+        seen.update(x for x in xs)
+        seen.update(evens(xs, 9))
+        print(len(seen), 4 in seen, 5 in seen)
+    "});
+}
+
+#[test]
+fn generators_that_advance_themselves() {
+    differential::compare_messages(indoc! {"
+        def again() -> int:
+            for v in g:
+                return v
+            return -1
+
+
+        g = (again() for _ in range(2))
+        for v in g:
+            print(v)
+    "});
+}
+
+#[test]
+fn stored_generators_finish_at_errors() {
+    differential::compare_messages(indoc! {"
+        from collections.abc import Iterator
+
+
+        def quotients(xs: list[int]) -> Iterator[int]:
+            return (10 // x for x in xs)
+
+
+        g = quotients([5, 0, 2])
+        for v in g:
+            print(v)
+    "});
+}
+
+#[test]
+fn stored_generators_of_other_modules() {
+    differential::compare_messages(Program::from([
+        (
+            "input.py",
+            "import numbers_\nfor v in numbers_.g:\n    print(v)\n",
+        ),
+        ("numbers_.py", "g = (x * 2 for x in range(3))\n"),
+    ]));
+}
+
+#[test]
+fn rejects_misused_stored_generators() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        g = (x for x in range(3))
+        print(g)
+        print(g == g, [g])
+        a, b, c = g
+        h = k = (x for x in range(3))
+    "}), @"
+    input.py:2:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
+    input.py:3:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
+    input.py:3:12: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
+    input.py:3:15: error[unsupported-type] `[g]` has type list[GeneratorType[int, None, None]]
+    input.py:3:16: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
+    input.py:4:11: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
+    input.py:5:1: error[unsupported-syntax] chained assignment is not supported
+    input.py:5:9: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
+    ");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def later(xs: list[int]) -> None:
+            n = 1
+            g = (x + n for x in xs)
+            n = 2
+            print(sorted(g))
+
+
+        def looped(xs: list[int]) -> None:
+            for n in range(2):
+                g = (x + n for x in xs)
+                print(sorted(g))
+
+
+        def deleted(xs: list[int], n: int) -> None:
+            g = (x + n for x in xs)
+            del n
+            print(sorted(g))
+
+
+        def inner(xs: list[int]) -> None:
+            m = 1
+            g = (y for y in (x + m for x in xs))
+            m = 2
+            print(sorted(g))
+
+
+        k = 1
+        top = (x + k for x in range(3))
+        k = 2
+        print(sorted(top))
+    "}), @"
+    input.py:3:14: error[unsupported-syntax] generator expression that reads `n`, which `later` rebinds is not supported yet
+    input.py:10:18: error[unsupported-syntax] generator expression that reads `n`, which `looped` binds in a block or after the generator is not supported yet
+    input.py:15:14: error[unsupported-syntax] generator expression that reads `n`, which `deleted` deletes is not supported yet
+    input.py:22:26: error[unsupported-syntax] generator expression that reads `m`, which `inner` rebinds is not supported yet
+    input.py:28:12: error[unsupported-syntax] generator expression that reads `k`, which `__main__` rebinds is not supported yet
+    ");
+}
+
+#[test]
+fn rejects_generators_beside_unsupported_values() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from collections.abc import Iterable, Iterator
+
+
+        def maybe(flag: bool) -> Iterator[int] | None:
+            return (x for x in range(3)) if flag else None
+
+
+        def total(values: Iterable[int]) -> int:
+            n = 0
+            for value in values:
+                n += value
+            return n
+
+
+        print(total(x for x in range(3)))
+    "}), @"
+    input.py:4:26: error[unsupported-type] `Iterator[int] | None` has type Iterator[int] | None
+    input.py:5:12: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
+    input.py:5:12: error[unsupported-type] `(x for x in range(3)) if flag else None` has type GeneratorType[int, None, None] | None
+    input.py:8:19: error[unsupported-type] `Iterable[int]` has type Iterable[int]
+    ");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from collections.abc import Callable, Iterator
+
+
+        def mapped(fn: Callable[[int], int], xs: list[int]) -> Iterator[int]:
+            return (fn(x) for x in xs)
+
+
+        def wrapped(fn: Callable[[int], int], xs: list[int]) -> list[int]:
+            def wrap(x: int) -> int:
+                return fn(x)
+            g = (wrap(x) for x in xs)
+            return sorted(g)
+
+
+        def nested(gs: list[Iterator[int]]) -> None:
+            for g in gs:
+                print(sorted(g))
+
+
+        def later(xs: list[int]) -> None:
+            g = None
+            print(g)
+            g = (x for x in xs)
+            print(sorted(g))
+
+
+        h = (x for x in range(3))
+        print(sorted(h))
+        h = 1
+    "}), @"
+    input.py:5:12: error[unsupported-syntax] generator expression stored in a function with `Callable` parameter `fn` is not supported yet
+    input.py:11:9: error[unsupported-syntax] generator expression stored in a function with `Callable` parameter `fn` is not supported yet
+    input.py:15:16: error[unsupported-type] `list[Iterator[int]]` has type list[Iterator[int]]
+    input.py:23:5: error[unsupported-syntax] variable `g` that holds a generator and another value is not supported
+    input.py:27:1: error[unsupported-syntax] variable `h` that holds a generator and another value is not supported
+    ");
+    insta::assert_snapshot!(differential::rejected(Program::from([
+        ("input.py", "import numbers_\nprint(numbers_.g)\n"),
+        ("numbers_.py", "g = (x * 2 for x in range(3))\n"),
+    ])), @"input.py:2:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet");
 }

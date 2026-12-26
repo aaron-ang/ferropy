@@ -33,7 +33,7 @@ mod value;
 pub use compare::Order;
 pub use dict::{DictIter, PyDict, View};
 pub use error::{Result, RuntimeError};
-pub use generator::{Items, chained, generate, skipped, yielded};
+pub use generator::{Generator, Items, chained, generate, skipped, yielded};
 pub use identity::{Identity, constant, fresh};
 pub use int::{IntRepr, PyInt};
 pub use list::{ListIter, PyList};

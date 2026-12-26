@@ -1,8 +1,9 @@
-//! Names a nested function reads from the functions that enclose it.
+//! Names a nested function or a generator expression reads from the scopes
+//! that enclose it.
 
 use ruff_db::parsed::ParsedModuleRef;
 use ruff_python_ast::{
-    Expr, ExprName, StmtFunctionDef,
+    Expr, ExprGenerator, ExprName, StmtFunctionDef,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
@@ -13,8 +14,9 @@ use ty_python_semantic::SemanticModel;
 pub(crate) struct Free<'a> {
     /// The first read of the name in the nested function.
     pub(crate) name: &'a ExprName,
-    /// The range of the enclosing function that binds the name.
-    pub(crate) binder: TextRange,
+    /// The range of the enclosing function that binds the name, or `None`
+    /// for the module.
+    pub(crate) binder: Option<TextRange>,
     /// The targets of every binding of the name in that function.
     pub(crate) bindings: Vec<TextRange>,
 }
@@ -28,10 +30,63 @@ pub(crate) fn free_names<'a>(
 ) -> Vec<Free<'a>> {
     let mut loads = Loads(Vec::new());
     loads.visit_body(&def.body);
+    reads(model, parsed, def.range(), loads.0, false)
+}
+
+/// The names a generator expression reads after it evaluates its first
+/// iterable, from the functions around it, or also from the module when
+/// `module` is set, in the order it first reads them.
+pub(crate) fn generator_free_names<'a>(
+    model: &SemanticModel,
+    parsed: &ParsedModuleRef,
+    generator: &'a ExprGenerator,
+    module: bool,
+) -> Vec<Free<'a>> {
+    let mut loads = Loads(Vec::new());
+    lazy_loads(generator, &mut loads);
+    reads(model, parsed, generator.range(), loads.0, module)
+}
+
+// Collect the reads that run after `generator` evaluates its first iterable,
+// including the lazy parts of generators inside that iterable.
+fn lazy_loads<'a>(generator: &'a ExprGenerator, loads: &mut Loads<'a>) {
+    for (index, clause) in generator.generators.iter().enumerate() {
+        if index == 0 {
+            Nested(loads).visit_expr(&clause.iter);
+        } else {
+            loads.visit_expr(&clause.iter);
+        }
+        for condition in &clause.ifs {
+            loads.visit_expr(condition);
+        }
+    }
+    loads.visit_expr(&generator.elt);
+}
+
+struct Nested<'l, 'a>(&'l mut Loads<'a>);
+
+impl<'a> Visitor<'a> for Nested<'_, 'a> {
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        if let Expr::Generator(generator) = expr {
+            lazy_loads(generator, self.0);
+        } else {
+            visitor::walk_expr(self, expr);
+        }
+    }
+}
+
+// The reads among `loads` of names that a scope outside `inner` binds.
+fn reads<'a>(
+    model: &SemanticModel,
+    parsed: &ParsedModuleRef,
+    inner: TextRange,
+    loads: Vec<&'a ExprName>,
+    module: bool,
+) -> Vec<Free<'a>> {
     let db: &dyn ty_python_core::Db = model.db();
     let index = semantic_index(db, model.program_file());
     let mut free: Vec<Free> = Vec::new();
-    for name in loads.0 {
+    for name in loads {
         if free.iter().any(|found| found.name.id == name.id)
             || super::unreachable(model, name.range())
         {
@@ -45,17 +100,20 @@ pub(crate) fn free_names<'a>(
         };
         let scope = definition.file_scope(db);
         let target = definition.kind(db).target_range(parsed);
-        if scope.is_global() || def.range().contains_range(target) {
+        if (scope.is_global() && !module) || inner.contains_range(target) {
             continue;
         }
         let place = definition.place(db);
         let ScopedPlaceId::Symbol(_) = place else {
             continue;
         };
-        let Some(binder) = index.scope(scope).node().as_function() else {
+        let binder = if scope.is_global() {
+            None
+        } else if let Some(function) = index.scope(scope).node().as_function() {
+            Some(function.node(parsed).range())
+        } else {
             continue;
         };
-        let binder = binder.node(parsed).range();
         let bindings = index
             .use_def_map(db, scope)
             .definitions_with_usage()
@@ -90,4 +148,54 @@ impl<'a> Visitor<'a> for Loads<'a> {
         }
         visitor::walk_expr(self, expr);
     }
+}
+
+/// The value of each binding in the scope that `target` binds the name of
+/// `target` in, or `None` for a binding other than an assignment to the
+/// name alone. Parameters are left out, since ty holds every binding to
+/// their declared types.
+pub(crate) fn binding_values<'ast>(
+    model: &SemanticModel,
+    parsed: &'ast ParsedModuleRef,
+    target: &ExprName,
+) -> Vec<Option<&'ast Expr>> {
+    let db: &dyn ty_python_core::Db = model.db();
+    let index = semantic_index(db, model.program_file());
+    for scope in index.scope_ids() {
+        let scope = scope.file_scope_id(db);
+        let definitions: Vec<_> = index
+            .use_def_map(db, scope)
+            .definitions_with_usage()
+            .map(|(_, definition, _)| definition)
+            .collect();
+        let Some(place) = definitions
+            .iter()
+            .find(|definition| definition.kind(db).target_range(parsed) == target.range())
+            .map(|definition| definition.place(db))
+        else {
+            continue;
+        };
+        return definitions
+            .into_iter()
+            .filter(|definition| {
+                let kind = definition.kind(db);
+                definition.place(db) == place
+                    && kind.category(false, parsed).is_binding()
+                    && !matches!(
+                        kind,
+                        DefinitionKind::LoopHeader(_)
+                            | DefinitionKind::NestedBindings(_)
+                            | DefinitionKind::Parameter(_)
+                    )
+            })
+            .map(|definition| match definition.kind(db) {
+                DefinitionKind::Assignment(assignment) if assignment.unpack().is_none() => {
+                    Some(assignment.value(parsed))
+                }
+                DefinitionKind::AnnotatedAssignment(assignment) => assignment.value(parsed),
+                _ => None,
+            })
+            .collect();
+    }
+    Vec::new()
 }

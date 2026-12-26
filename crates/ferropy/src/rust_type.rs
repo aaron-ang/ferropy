@@ -42,6 +42,8 @@ pub enum RustType {
     Value,
     /// A function that a parameter receives, borrowed for the call.
     Callable(&'static Callable),
+    /// A generator expression's iterator, shared by every name that holds it.
+    Generator,
 }
 
 /// The signature of a function value: positional parameters and a return.
@@ -125,9 +127,10 @@ impl RustType {
             RustType::FrozenSet => &RustType::FrozenSet,
             // These already hold `None`.
             RustType::None | RustType::Optional(_) | RustType::Value => return self,
-            // A function joins nothing else. Code that converts a function to
-            // this tagged value fails, since no conversion exists.
-            RustType::Callable(_) => return RustType::Value,
+            // A function or a generator joins nothing else. Code that
+            // converts one to this tagged value fails, since no conversion
+            // exists.
+            RustType::Callable(_) | RustType::Generator => return RustType::Value,
         })
     }
 
@@ -175,6 +178,7 @@ impl fmt::Display for RustType {
                     callable.returns
                 )
             }
+            RustType::Generator => f.write_str("Generator"),
         }
     }
 }
@@ -202,6 +206,7 @@ impl ToTokens for RustType {
                 let bound = callable.bound();
                 quote!(&(impl #bound + ?Sized))
             }
+            RustType::Generator => quote!(rt::Generator),
         });
     }
 }
@@ -271,8 +276,13 @@ pub fn to_rust_type<'db>(
     if let Type::Union(union) = ty {
         let mut joined = RustType::None;
         for (i, &element) in union.elements(db).iter().enumerate() {
+            // No tagged value holds a generator.
             let element = to_rust_type(db, environment, element)
-                .map_err(|_| UnsupportedType::NotMapped(ty.display(db, environment).to_string()))?;
+                .ok()
+                .filter(|&element| element != RustType::Generator)
+                .ok_or_else(|| {
+                    UnsupportedType::NotMapped(ty.display(db, environment).to_string())
+                })?;
             joined = if i == 0 {
                 element
             } else {
@@ -280,6 +290,19 @@ pub fn to_rust_type<'db>(
             };
         }
         return Ok(joined);
+    }
+
+    // A generator expression's type, and the annotations that name it.
+    // Containers box their items as tagged values, which hold no generator.
+    let not_mapped = || UnsupportedType::NotMapped(ty.display(db, environment).to_string());
+    if holds_generator(db, environment, ty, &mut Vec::new()) {
+        return Err(not_mapped());
+    }
+    if GENERATORS
+        .into_iter()
+        .any(|class| ty.known_specialization(db, environment, class).is_some())
+    {
+        return Ok(RustType::Generator);
     }
 
     let instance = |known_class: KnownClass| known_class.to_instance(db, environment);
@@ -308,6 +331,53 @@ pub fn to_rust_type<'db>(
     Err(UnsupportedType::NotMapped(
         ty.display(db, environment).to_string(),
     ))
+}
+
+const GENERATORS: [KnownClass; 3] = [
+    KnownClass::GeneratorType,
+    KnownClass::Generator,
+    KnownClass::Iterator,
+];
+
+// Report whether `ty` is a container or generator whose items may be
+// generators. `enclosing` holds the types being walked, so that a recursive
+// alias ends the walk.
+fn holds_generator<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    ty: Type<'db>,
+    enclosing: &mut Vec<Type<'db>>,
+) -> bool {
+    if enclosing.contains(&ty) {
+        return false;
+    }
+    enclosing.push(ty);
+    let holds = [
+        KnownClass::List,
+        KnownClass::Dict,
+        KnownClass::Set,
+        KnownClass::FrozenSet,
+        KnownClass::Tuple,
+    ]
+    .into_iter()
+    .chain(GENERATORS)
+    .filter_map(|class| ty.known_specialization(db, environment, class))
+    .any(|specialization| {
+        specialization.types(db).iter().any(|&item| {
+            let items = match item {
+                Type::Union(union) => union.elements(db).to_vec(),
+                _ => vec![item],
+            };
+            items.into_iter().any(|item| {
+                GENERATORS
+                    .into_iter()
+                    .any(|class| item.known_specialization(db, environment, class).is_some())
+                    || holds_generator(db, environment, item, enclosing)
+            })
+        })
+    });
+    enclosing.pop();
+    holds
 }
 
 /// Report whether every value of `ty` is one the runtime can hash: `None`,

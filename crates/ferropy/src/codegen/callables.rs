@@ -140,7 +140,7 @@ impl Emitter<'_, '_> {
         item: RustType,
     ) -> Result<(TokenStream, TokenStream, RustType)> {
         let arg = if self.builtin_function(key) {
-            expr::unbox(quote!(item.clone()), item)
+            expr::unbox(quote!(item.clone()), item)?
         } else {
             (quote!(item.clone()), RustType::Value)
         };
@@ -195,7 +195,7 @@ impl Emitter<'_, '_> {
                     _ => RustType::Number,
                 };
                 let receiver = if ty == RustType::Value {
-                    expr::unbox(code, class)
+                    expr::unbox(code, class)?
                 } else {
                     (code, ty)
                 };
@@ -318,7 +318,7 @@ impl Emitter<'_, '_> {
         for (index, (code, ty)) in (first..).zip(args) {
             let target = sig.params[index];
             let value = if ty == RustType::Value && target != RustType::Value {
-                expr::unbox(code, target)
+                expr::unbox(code, target)?
             } else {
                 (code, ty)
             };
@@ -339,7 +339,7 @@ impl Emitter<'_, '_> {
     // the wider one that keeps its kind.
     fn fit(&self, (code, ty): Typed, target: RustType, at: &impl Ranged) -> Result<Typed> {
         let (code, ty) = if ty == RustType::Value && target != RustType::Value {
-            expr::unbox(code, target)
+            expr::unbox(code, target)?
         } else {
             (code, ty)
         };
