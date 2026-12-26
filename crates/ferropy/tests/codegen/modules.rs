@@ -254,8 +254,7 @@ fn call_after_definition() {
 
 #[test]
 fn global_reads_before_assignment_raise() {
-    differential::compare_error(
-        indoc! {"
+    differential::compare_error(indoc! {"
             def later() -> int:
                 return LATER
 
@@ -263,12 +262,9 @@ fn global_reads_before_assignment_raise() {
             print(1)
             print(later())
             LATER = 2
-        "},
-        "NameError",
-    );
+        "});
     // Reading a global can raise, so it runs in Python's order.
-    differential::compare_error(
-        indoc! {"
+    differential::compare_error(indoc! {"
             def unset() -> bool:
                 return LATER is None
 
@@ -285,11 +281,8 @@ fn global_reads_before_assignment_raise() {
             print(1)
             print(unset())
             LATER = 2
-        "},
-        "NameError",
-    );
-    differential::compare_error(
-        indoc! {"
+        "});
+    differential::compare_error(indoc! {"
             def side() -> int:
                 print('side')
                 return 1
@@ -301,9 +294,7 @@ fn global_reads_before_assignment_raise() {
 
             show()
             LATER = 2
-        "},
-        "NameError",
-    );
+        "});
 }
 
 // Python looks a global up in the module and then in `builtins`. A
@@ -485,8 +476,7 @@ fn final_constant() {
 #[test]
 fn final_names_bound_after_their_readers_stay_module_state() {
     // A `Final` name bound after code that reads it stays module state.
-    differential::compare_error(
-        indoc! {"
+    differential::compare_error(indoc! {"
             from typing import Final
 
 
@@ -496,9 +486,7 @@ fn final_names_bound_after_their_readers_stay_module_state() {
 
             print(later())
             LATER: Final = 2
-        "},
-        "NameError",
-    );
+        "});
 }
 
 // The entry imports `left` and `right`, which both import `config`, so

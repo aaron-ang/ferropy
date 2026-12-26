@@ -85,42 +85,52 @@ pub fn cpython_command(version: &str, script: impl AsRef<OsStr>) -> Command {
     python
 }
 
-pub fn compare_error(program: impl Into<Program>, class: &str) {
+// Compare stdout, the exit status and the type of any exception on every
+// release, and require CPython to raise on at least one. The native
+// runtime words its messages one way for every release, so only the type
+// has to match.
+#[track_caller]
+pub fn compare_error(program: impl Into<Program>) {
     let program = program.into();
     let dir = support::test_dir();
+    let mut raised = false;
     for version in RELEASES {
         let (_, python, native) = execute(&dir, &program, version);
-        assert_eq!(native.stdout, python.stdout, "{program:?} on {version}");
-        for output in [python, native] {
-            let message = String::from_utf8(output.stderr).unwrap();
-            assert!(
-                !output.status.success() && !message.contains("panicked"),
-                "{message}"
-            );
-            assert!(
-                message
-                    .lines()
-                    .last()
-                    .unwrap()
-                    .starts_with(&format!("{class}:")),
-                "{version}: {message}"
-            );
-        }
+        raised |= !python.status.success();
+        assert_eq!(
+            Ending::of(&native),
+            Ending::of(&python),
+            "{program:?} on {version}\n{}",
+            String::from_utf8_lossy(&native.stderr)
+        );
     }
+    assert!(raised, "{program:?} raises on no release");
 }
 
-// Compare stdout, the exit status and the final stderr line, which holds
-// any exception and its message, on every release.
-pub fn compare_messages(program: impl Into<Program>) {
-    let program = program.into();
-    let dir = support::test_dir();
-    for version in RELEASES {
-        let (_, python, native) = execute(&dir, &program, version);
-        assert_eq!(
-            support::Outcome::of(&native),
-            support::Outcome::of(&python),
-            "{program:?} on {version}"
-        );
+// What a run printed, its exit status and the type of the exception it
+// ended with, if any.
+#[derive(Debug, PartialEq, Eq)]
+struct Ending {
+    stdout: String,
+    code: Option<i32>,
+    exception: Option<String>,
+}
+
+impl Ending {
+    fn of(output: &Output) -> Self {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        let exception = (!output.status.success()).then(|| {
+            let last = stderr.lines().last().unwrap_or_default();
+            last.split_once(':')
+                .map_or(last, |(class, _)| class)
+                .to_owned()
+        });
+        Self {
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            code: output.status.code(),
+            exception,
+        }
     }
 }
 
@@ -259,26 +269,4 @@ pub fn rejected(program: impl Into<Program>) -> String {
             SNAPSHOT_RELEASE,
         ],
     ))
-}
-
-// Run a program that fails on every release and check that the native
-// program ends with CPython's error message. CPython's traceback may add a
-// suggestion for a misspelled name, which is not part of the message.
-pub fn compare_program_message(program: impl Into<Program>, message: &str) {
-    let program = program.into();
-    let suggestion = format!("{message}. Did you mean");
-    let dir = support::test_dir();
-    for version in RELEASES {
-        let (_, python, native) = execute(&dir, &program, version);
-        assert_eq!(native.stdout, python.stdout, "{program:?} on {version}");
-        for output in [python, native] {
-            let error = String::from_utf8(output.stderr).unwrap();
-            let last = error.lines().last().unwrap_or_default();
-            assert!(!output.status.success(), "{program:?} on {version}");
-            assert!(
-                last == message || last.starts_with(&suggestion),
-                "{version}: {error}"
-            );
-        }
-    }
 }

@@ -905,7 +905,7 @@ impl Emitter<'_, '_> {
         let passed = &given[captured..];
         let qualname = &sig.name;
         statements.push(quote! {
-            let mut bound = keywords.bind(#qualname, &[#(#parameters),*], &[#(#passed),*], PYTHON)?;
+            let mut bound = keywords.bind(#qualname, &[#(#parameters),*], &[#(#passed),*])?;
         });
         for index in captured..sig.params.len() {
             if given[index] {

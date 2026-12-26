@@ -375,13 +375,13 @@ impl Emitter<'_, '_> {
             ("set", []) => (quote!(PySet::new()), RustType::Set),
             ("set", [arg]) => {
                 let source = self.source_operand(arg)?;
-                (quote!(PySet::from_source(#source, PYTHON)?), RustType::Set)
+                (quote!(PySet::from_source(#source)?), RustType::Set)
             }
             ("frozenset", []) => (quote!(PyFrozenSet::default()), RustType::FrozenSet),
             ("frozenset", [arg]) => {
                 let source = self.source_operand(arg)?;
                 (
-                    quote!(PyFrozenSet::from_source(#source, PYTHON)?),
+                    quote!(PyFrozenSet::from_source(#source)?),
                     RustType::FrozenSet,
                 )
             }

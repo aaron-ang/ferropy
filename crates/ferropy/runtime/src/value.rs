@@ -369,14 +369,14 @@ impl Value {
     /// # Errors
     /// Raises a value error when the length differs from `N`, and a type
     /// error for a value that is not iterable.
-    pub fn unpack<const N: usize>(self, python: Python) -> Result<[Value; N]> {
+    pub fn unpack<const N: usize>(self) -> Result<[Value; N]> {
         match self {
-            Self::Tuple(tuple) => tuple.unpack(python),
-            Self::List(list) => unpack(&list.snapshot(), true, python),
-            Self::Dict(dict) => unpack(&dict.keys(), true, python),
-            Self::Set(set) => unpack(&set.keys(), false, python),
-            Self::FrozenSet(set) => unpack(&set.keys(), false, python),
-            Self::Str(s) => unpack(&characters(&s), false, python),
+            Self::Tuple(tuple) => tuple.unpack(),
+            Self::List(list) => unpack(&list.snapshot(), true),
+            Self::Dict(dict) => unpack(&dict.keys(), true),
+            Self::Set(set) => unpack(&set.keys(), false),
+            Self::FrozenSet(set) => unpack(&set.keys(), false),
+            Self::Str(s) => unpack(&characters(&s), false),
             other => Err(other.not_iterable()),
         }
     }
@@ -464,7 +464,7 @@ impl Value {
     /// Raises a value error for an integer with more than 4300 digits.
     /// Raises a recursion error when container nesting exceeds the repr limit.
     pub fn repr(&self, python: Python) -> Result<String> {
-        repr::render(self, python).map_err(|error| error.exception(python))
+        repr::render(self, python).map_err(repr::Error::exception)
     }
 
     /// Format the value as Python's `str` does.
@@ -506,15 +506,11 @@ impl Value {
     }
 }
 
-// Python 3.14 reports the length of a sized container that has too many values.
-pub(crate) fn unpack<const N: usize>(
-    values: &[Value],
-    sized: bool,
-    python: Python,
-) -> Result<[Value; N]> {
+// The error reports the length of a sized container that has too many values.
+pub(crate) fn unpack<const N: usize>(values: &[Value], sized: bool) -> Result<[Value; N]> {
     let len = values.len();
     if len > N {
-        let got = if sized && python >= Python::V3_14 {
+        let got = if sized {
             format!(", got {len}")
         } else {
             String::new()

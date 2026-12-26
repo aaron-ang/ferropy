@@ -1,16 +1,5 @@
 use std::{borrow::Cow, error::Error, fmt, result};
 
-use crate::{Op, Python};
-
-/// The operand type whose division by zero raised, which selects the message
-/// releases before 3.14 report.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Operands {
-    Int,
-    Float,
-    Complex,
-}
-
 /// A Python exception raised by a runtime operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeError(Cow<'static, str>);
@@ -23,31 +12,6 @@ impl RuntimeError {
          use sys.set_int_max_str_digits() to increase the limit",
     );
     pub(crate) const TYPE: Self = Self::new("TypeError: invalid numeric operand");
-
-    /// The `ZeroDivisionError` that `op` on `operands` raises on `python`.
-    ///
-    /// Python 3.14 reports one message for every operator. Earlier releases
-    /// name the operation, and 3.13 completed the float modulo message.
-    #[cold]
-    pub(crate) fn zero_division(op: Op, operands: Operands, python: Python) -> Self {
-        if python >= Python::V3_14 {
-            return Self::ZERO;
-        }
-        Self::new(match (operands, op) {
-            (Operands::Int, Op::FloorDiv) => {
-                "ZeroDivisionError: integer division or modulo by zero"
-            }
-            (Operands::Int, Op::Mod) => "ZeroDivisionError: integer modulo by zero",
-            (Operands::Float, Op::Div) => "ZeroDivisionError: float division by zero",
-            (Operands::Float, Op::FloorDiv) => "ZeroDivisionError: float floor division by zero",
-            (Operands::Float, Op::Mod) if python >= Python::V3_13 => {
-                "ZeroDivisionError: float modulo by zero"
-            }
-            (Operands::Float, Op::Mod) => "ZeroDivisionError: float modulo",
-            (Operands::Complex, _) => "ZeroDivisionError: complex division by zero",
-            _ => "ZeroDivisionError: division by zero",
-        })
-    }
 
     pub(crate) const fn new(message: &'static str) -> Self {
         Self(Cow::Borrowed(message))

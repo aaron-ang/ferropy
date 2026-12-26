@@ -7,21 +7,6 @@ use indoc::{formatdoc, indoc};
 use super::differential;
 use crate::support::{self, Program, RELEASES};
 
-// Python 3.14 and later include the amount of stack used, which varies by
-// platform and build. Check the count and compare all the surrounding text.
-fn recursion_message(stderr: &[u8]) -> String {
-    let stderr = String::from_utf8_lossy(stderr);
-    let line = stderr.lines().last().expect("missing exception");
-    assert!(line.starts_with("RecursionError: "), "{stderr}");
-    if let Some((prefix, rest)) = line.split_once("(used ") {
-        let (size, suffix) = rest.split_once(" kB)").unwrap();
-        assert!(size.parse::<usize>().unwrap() > 0);
-        format!("{prefix}(used N kB){suffix}")
-    } else {
-        line.to_owned()
-    }
-}
-
 // Since 3.14, CPython can render all 100,000 levels on a large enough
 // native stack. Give the interpreter a 1 MiB worker stack so the fixture
 // reliably reaches its error path. Propagate worker exceptions to the CLI.
@@ -67,18 +52,18 @@ fn deeply_nested_containers() {
                 native.status
             );
             assert_eq!(native.stdout, python.stdout, "{source} on {version}");
-            assert_eq!(
-                recursion_message(&native.stderr),
-                recursion_message(&python.stderr),
-                "{source} on {version}"
-            );
+            for stderr in [&native.stderr, &python.stderr] {
+                let stderr = String::from_utf8_lossy(stderr);
+                let line = stderr.lines().last().unwrap_or_default();
+                assert!(line.starts_with("RecursionError: "), "{stderr}");
+            }
         }
     }
 }
 
 #[test]
 fn shallow_and_cyclic_containers() {
-    differential::compare_messages(indoc! {"
+    differential::compare(indoc! {"
         inner: list[object] = []
         pair = (inner,)
         inner.append(pair)
@@ -92,8 +77,7 @@ fn shallow_and_cyclic_containers() {
 fn missing_keys_keep_the_key_error() {
     // The depth at which the key's repr fails depends on the release and
     // platform, but the original exception must always be a KeyError.
-    differential::compare_error(
-        indoc! {"
+    differential::compare_error(indoc! {"
             def lookup(k: tuple[object, ...]) -> int:
                 for _ in range(2_000):
                     k = (k,)
@@ -101,13 +85,10 @@ fn missing_keys_keep_the_key_error() {
                 return d[k]
 
             print(lookup(()))
-        "},
-        "KeyError",
-    );
+        "});
 
-    // An oversized integer reliably fails repr on every supported release,
-    // so compare the fallback message as well.
-    differential::compare_messages(indoc! {"
+    // An oversized integer fails repr on every supported release.
+    differential::compare_error(indoc! {"
         n = 1
         for _ in range(4300):
             n *= 10

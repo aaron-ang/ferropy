@@ -3,7 +3,6 @@
 use indoc::{formatdoc, indoc};
 
 use super::differential;
-use crate::support::{self, Program, RELEASES};
 
 #[test]
 fn function_import_cycle() {
@@ -137,18 +136,17 @@ fn function_import_cycles_check_partial_names() {
             ),
             ("b.py", b.as_str()),
         ];
-        compare_partial_error(files);
+        differential::compare_error(files);
     }
 }
 
 #[test]
 fn reentrant_reads_check_leading_imports() {
-    differential::compare_program_message(
-        [
-            ("input.py", "import a\n"),
-            (
-                "a.py",
-                indoc! {"
+    differential::compare_error([
+        ("input.py", "import a\n"),
+        (
+            "a.py",
+            indoc! {"
                     def read() -> int:
                         return later.X
 
@@ -156,20 +154,18 @@ fn reentrant_reads_check_leading_imports() {
                     import b
                     import later
                 "},
-            ),
-            (
-                "b.py",
-                indoc! {"
+        ),
+        (
+            "b.py",
+            indoc! {"
                     def f() -> int:
                         import a
                         return a.read()
                     print(f())
                 "},
-            ),
-            ("later.py", "X = 2\n"),
-        ],
-        "NameError: name 'later' is not defined",
-    );
+        ),
+        ("later.py", "X = 2\n"),
+    ]);
 }
 
 #[test]
@@ -184,7 +180,7 @@ fn function_import_cycles_in_packages() {
                 {read}
             print(read())
         "};
-        compare_partial_error([
+        differential::compare_error([
             ("input.py", "import pkg.a\n"),
             ("pkg/__init__.py", ""),
             (
@@ -196,26 +192,6 @@ fn function_import_cycles_in_packages() {
             ),
             ("b.py", b.as_str()),
         ]);
-    }
-}
-
-fn compare_partial_error(program: impl Into<Program>) {
-    let files = program.into();
-    let dir = support::test_dir();
-    for version in RELEASES {
-        let (_, python, native) = differential::execute(&dir, &files, version);
-        assert!(
-            !python.status.success() && !native.status.success(),
-            "{files:?} on {version}"
-        );
-        assert_eq!(native.stdout, python.stdout);
-        let expected = String::from_utf8(python.stderr).unwrap();
-        let actual = String::from_utf8(native.stderr).unwrap();
-        assert_eq!(
-            Some(actual.trim_end()),
-            expected.lines().last(),
-            "{files:?} on {version}"
-        );
     }
 }
 
@@ -266,12 +242,11 @@ const CALLBACK: (&str, &str) = (
 
 #[test]
 fn callback_sees_only_the_names_bound_so_far() {
-    differential::compare_program_message(
-        [
-            ("input.py", "import a\n"),
-            (
-                "a.py",
-                indoc! {"
+    differential::compare_error([
+        ("input.py", "import a\n"),
+        (
+            "a.py",
+            indoc! {"
                     def read() -> int:
                         return later()
 
@@ -282,11 +257,9 @@ fn callback_sees_only_the_names_bound_so_far() {
                     def later() -> int:
                         return 1
                 "},
-            ),
-            CALLBACK,
-        ],
-        "NameError: name 'later' is not defined",
-    );
+        ),
+        CALLBACK,
+    ]);
 }
 
 #[test]

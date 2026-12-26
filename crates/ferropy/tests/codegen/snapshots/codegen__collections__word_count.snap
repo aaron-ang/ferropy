@@ -27,7 +27,7 @@ fn run() -> rt::Result<()> {
     v0 = f0(&String::from("the quick brown fox jumps over the lazy dog the end"))?;
     for item in v0.view(rt::View::Items) {
         let item = item?;
-        let [t0, t1] = item.unpack(PYTHON)?;
+        let [t0, t1] = item.unpack()?;
         v1 = t0.string()?;
         v2 = t1.number()?;
         rt::println!("{} {}", v1, v2.to_str()?);

@@ -617,7 +617,7 @@ impl Emitter<'_, '_> {
             let values = Operations::owned(quote!(#value.unpack_starred()?));
             self.push(quote!(let ([#(#before),*], #rest, [#(#after),*]) = #values;));
         } else {
-            let values = Operations::owned(quote!(#value.unpack(PYTHON)?));
+            let values = Operations::owned(quote!(#value.unpack()?));
             self.push(quote!(let [#(#names),*] = #values;));
         }
         for (target, name) in targets.iter().zip(names) {

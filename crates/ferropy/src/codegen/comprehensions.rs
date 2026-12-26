@@ -126,7 +126,7 @@ impl Emitter<'_, '_> {
         let result = self.result();
         let loops = self.comprehension(&comprehension.generators, None, |scope| {
             let element = scope.boxed(&comprehension.elt)?;
-            scope.push(quote!(#result.add(#element, PYTHON)?;));
+            scope.push(quote!(#result.add(#element)?;));
             Ok(())
         })?;
         Ok(quote!({ let #result = PySet::new(); #loops #result }))

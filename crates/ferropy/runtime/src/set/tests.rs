@@ -17,7 +17,7 @@ fn ints(values: impl IntoIterator<Item = i64>) -> Vec<Value> {
 }
 
 fn set(values: impl IntoIterator<Item = i64>) -> PySet {
-    PySet::from_values(ints(values), PYTHON).unwrap()
+    PySet::from_values(ints(values)).unwrap()
 }
 
 fn range(values: impl IntoIterator<Item = i64>) -> Source {
@@ -41,20 +41,17 @@ fn error(result: Result<impl Debug>) -> String {
 
 #[test]
 fn equal_numbers_are_one_element() {
-    let s = PySet::from_values(
-        vec![
-            int(1),
-            Value::Float(1.0),
-            Value::Bool(true),
-            Value::Float(2.5),
-        ],
-        PYTHON,
-    )
+    let s = PySet::from_values(vec![
+        int(1),
+        Value::Float(1.0),
+        Value::Bool(true),
+        Value::Float(2.5),
+    ])
     .unwrap();
     assert_eq!(sorted(s.clone()), ["1", "2.5"]);
-    assert!(s.contains(&Value::Bool(true), PYTHON).unwrap());
+    assert!(s.contains(&Value::Bool(true)).unwrap());
     assert!(
-        s.contains(&Value::Complex(Complex64::new(2.5, 0.0)), PYTHON)
+        s.contains(&Value::Complex(Complex64::new(2.5, 0.0)))
             .unwrap()
     );
 }
@@ -64,7 +61,7 @@ fn operators_combine_elements() {
     let a = set((0..40).step_by(3));
     let b = set((0..40).step_by(4));
     let both = |f: &dyn Fn(&PySet, &PySet) -> PySet| (sorted(f(&a, &b)), sorted(f(&b, &a)));
-    let union = both(&|x, y| x.union(vec![y.clone().into()], PYTHON).unwrap());
+    let union = both(&|x, y| x.union(vec![y.clone().into()]).unwrap());
     assert_eq!(union.0, union.1);
     assert_eq!(union.0.len(), 20);
     let common = both(&|x, y| x.intersection(vec![y.clone().into()]).unwrap());
@@ -72,10 +69,10 @@ fn operators_combine_elements() {
         common,
         (sorted(set([0, 12, 24, 36])), sorted(set([0, 12, 24, 36])))
     );
-    let only = both(&|x, y| x.difference(vec![y.clone().into()], PYTHON).unwrap());
+    let only = both(&|x, y| x.difference(vec![y.clone().into()]).unwrap());
     assert_eq!(only.0, sorted(set([3, 6, 9, 15, 18, 21, 27, 30, 33, 39])));
     assert_eq!(only.1, sorted(set([4, 8, 16, 20, 28, 32])));
-    let either = both(&|x, y| x.symmetric_difference(y.clone().into(), PYTHON).unwrap());
+    let either = both(&|x, y| x.symmetric_difference(y.clone().into()).unwrap());
     assert_eq!(either.0, either.1);
     assert_eq!(either.0.len(), 16);
 }
@@ -91,27 +88,19 @@ fn methods_accept_any_iterable() {
     assert_eq!(
         sorted(
             set([1, 500, 3])
-                .difference(vec![big.clone().into()], PYTHON)
+                .difference(vec![big.clone().into()])
                 .unwrap()
         ),
         ["500"]
     );
-    let odd = big
-        .difference(vec![range((0..200).step_by(2))], PYTHON)
-        .unwrap();
+    let odd = big.difference(vec![range((0..200).step_by(2))]).unwrap();
     assert_eq!(sorted(odd), sorted(set((1..200).step_by(2))));
     let union = a
-        .union(
-            vec![range([100, 1]), range([7, 3]), set([64]).into()],
-            PYTHON,
-        )
+        .union(vec![range([100, 1]), range([7, 3]), set([64]).into()])
         .unwrap();
     assert_eq!(union.len(), 18);
     assert_eq!(
-        sorted(
-            a.symmetric_difference(range([0, 1, 2, 3, 99]), PYTHON)
-                .unwrap()
-        ),
+        sorted(a.symmetric_difference(range([0, 1, 2, 3, 99])).unwrap()),
         sorted(set([
             1, 2, 99, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39
         ]))
@@ -125,17 +114,16 @@ fn in_place_methods_update_the_receiver() {
     for (key, value) in [(10, 1), (9, 2), (-3, 3)] {
         dict.set(int(key), int(value)).unwrap();
     }
-    u.update(vec![dict.into()], PYTHON).unwrap();
+    u.update(vec![dict.into()]).unwrap();
     assert_eq!(sorted(u), sorted(set([0, 1, 2, 3, 4, 9, 10, -3])));
 
     let d = set(0..10);
-    d.difference_update(vec![range((0..10).step_by(3))], PYTHON)
+    d.difference_update(vec![range((0..10).step_by(3))])
         .unwrap();
     assert_eq!(sorted(d.clone()), sorted(set([1, 2, 4, 5, 7, 8])));
     d.intersection_update(vec![range([1, 2, 4, 5, 7])]).unwrap();
     assert_eq!(sorted(d.clone()), sorted(set([1, 2, 4, 5, 7])));
-    d.symmetric_difference_update(set([1, 100]).into(), PYTHON)
-        .unwrap();
+    d.symmetric_difference_update(set([1, 100]).into()).unwrap();
     assert_eq!(sorted(d), sorted(set([2, 4, 5, 7, 100])));
 }
 
@@ -153,37 +141,37 @@ fn frozensets_format_hash_and_nest() {
     let tuple = Value::Tuple(PyTuple::new(ints([1, 2])));
     let mut values = ints([3, 1, 2]);
     values.push(tuple);
-    let f = PyFrozenSet::new(values, PYTHON).unwrap();
+    let f = PyFrozenSet::new(values).unwrap();
     assert!(show(f.clone()).starts_with("frozenset({"));
     assert_eq!(sorted(f.clone()), ["(1, 2)", "1", "2", "3"]);
-    let forward = PyFrozenSet::new(ints(0..50), PYTHON).unwrap();
-    let backward = PyFrozenSet::new(ints((0..50).rev()), PYTHON).unwrap();
+    let forward = PyFrozenSet::new(ints(0..50)).unwrap();
+    let backward = PyFrozenSet::new(ints((0..50).rev())).unwrap();
     assert_eq!(forward.hash(), backward.hash());
-    let empty = PyFrozenSet::new(Vec::new(), PYTHON).unwrap();
+    let empty = PyFrozenSet::new(Vec::new()).unwrap();
     assert_eq!(show(empty.clone()), "frozenset()");
     assert_eq!(show(PySet::new()), "set()");
     assert!(
-        PyFrozenSet::from_source(f.clone().into(), PYTHON)
+        PyFrozenSet::from_source(f.clone().into())
             .unwrap()
             .ptr_eq(&f)
     );
 
-    let one = PyFrozenSet::new(ints([1]), PYTHON).unwrap();
-    let nested = PySet::from_values(vec![one.into(), empty.into()], PYTHON).unwrap();
+    let one = PyFrozenSet::new(ints([1])).unwrap();
+    let nested = PySet::from_values(vec![one.into(), empty.into()]).unwrap();
     assert_eq!(sorted(nested.clone()), ["frozenset()", "frozenset({1})"]);
-    assert!(nested.contains(&set([1]).into(), PYTHON).unwrap());
+    assert!(nested.contains(&set([1]).into()).unwrap());
 }
 
 #[test]
 fn comparisons_test_subsets() {
-    let pair = PyFrozenSet::new(ints([2, 1]), PYTHON).unwrap();
+    let pair = PyFrozenSet::new(ints([2, 1])).unwrap();
     assert!(set([1, 2]).equals(&pair.into()));
     assert!(set([1]).less(&set([1, 2]).into()));
     assert!(set([1, 2]).greater(&set([1]).into()));
     assert!(!set([1]).less(&set([1]).into()));
-    assert!(set([1, 2]).is_disjoint(range([3]), PYTHON).unwrap());
+    assert!(set([1, 2]).is_disjoint(range([3])).unwrap());
     assert!(set([1]).is_subset(range(0..3), PYTHON).unwrap());
-    assert!(set([1, 5]).is_superset(range([5]), PYTHON).unwrap());
+    assert!(set([1, 5]).is_superset(range([5])).unwrap());
 }
 
 #[test]
@@ -198,16 +186,12 @@ fn errors_match_cpython() {
 
     let list = Value::List(PyList::new(Vec::new()));
     assert_eq!(
-        error(set([1]).add(list.clone(), Python::V3_13)),
-        "TypeError: unhashable type: 'list'"
-    );
-    assert_eq!(
-        error(set([1]).add(list.clone(), PYTHON)),
+        error(set([1]).add(list.clone())),
         "TypeError: cannot use 'list' as a set element (unhashable type: 'list')"
     );
     let holder = Value::Tuple(PyTuple::new(vec![list.clone()]));
     assert_eq!(
-        error(set([1]).add(holder, PYTHON)),
+        error(set([1]).add(holder)),
         "TypeError: cannot use 'tuple' as a set element (unhashable type: 'list')"
     );
     assert_eq!(
@@ -222,12 +206,12 @@ fn iteration_stops_once_the_size_changes() {
     let s = set([1, 2]);
     let mut iter = s.clone().into_iter();
     iter.next().unwrap().unwrap();
-    s.add(int(3), PYTHON).unwrap();
+    s.add(int(3)).unwrap();
     assert_eq!(
         error(iter.next().unwrap()),
         "RuntimeError: Set changed size during iteration"
     );
-    s.discard(&int(3), PYTHON).unwrap();
+    s.discard(&int(3)).unwrap();
     assert_eq!(
         error(iter.next().unwrap()),
         "RuntimeError: Set changed size during iteration"
@@ -237,21 +221,21 @@ fn iteration_stops_once_the_size_changes() {
 #[test]
 fn in_place_methods_iterate_their_own_receiver() {
     let s = set([1, 2]);
-    s.update(vec![Source::fallible(s.clone())], PYTHON).unwrap();
+    s.update(vec![Source::fallible(s.clone())]).unwrap();
     assert_eq!(sorted(s.clone()), ["1", "2"]);
     assert_eq!(
-        error(s.difference_update(vec![Source::fallible(s.clone())], PYTHON)),
+        error(s.difference_update(vec![Source::fallible(s.clone())])),
         "RuntimeError: Set changed size during iteration"
     );
     assert_eq!(s.len(), 1);
-    s.symmetric_difference_update(Source::fallible(s.clone()), PYTHON)
+    s.symmetric_difference_update(Source::fallible(s.clone()))
         .unwrap();
     assert_eq!(show(s), "set()");
 }
 
 fn nested(depth: usize) -> Value {
     (0..depth).fold(Value::FrozenSet(PyFrozenSet::default()), |inner, _| {
-        Value::FrozenSet(PyFrozenSet::new(vec![inner], PYTHON).unwrap())
+        Value::FrozenSet(PyFrozenSet::new(vec![inner]).unwrap())
     })
 }
 

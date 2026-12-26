@@ -11,15 +11,15 @@
 use std::cmp::Ordering;
 
 use crate::compare::{self, Order};
-use crate::{PyList, PyNumber, Python, Result, RuntimeError, Value, identity};
+use crate::{PyList, PyNumber, Result, RuntimeError, Value, identity};
 
 /// Return the first smallest value, as `min` does.
 ///
 /// # Errors
 /// Raises a type error for values that `<` does not order, and a value error
 /// when `values` is empty.
-pub fn min(values: impl IntoIterator<Item = Value>, python: Python) -> Result<Value> {
-    first(values, Order::Lt)?.ok_or_else(|| empty("min", python))
+pub fn min(values: impl IntoIterator<Item = Value>) -> Result<Value> {
+    first(values, Order::Lt)?.ok_or_else(|| empty("min"))
 }
 
 /// Return the first largest value, as `max` does.
@@ -27,8 +27,8 @@ pub fn min(values: impl IntoIterator<Item = Value>, python: Python) -> Result<Va
 /// # Errors
 /// Raises a type error for values that `>` does not order, and a value error
 /// when `values` is empty.
-pub fn max(values: impl IntoIterator<Item = Value>, python: Python) -> Result<Value> {
-    first(values, Order::Gt)?.ok_or_else(|| empty("max", python))
+pub fn max(values: impl IntoIterator<Item = Value>) -> Result<Value> {
+    first(values, Order::Gt)?.ok_or_else(|| empty("max"))
 }
 
 /// Return the first smallest value, or `default` when there is none.
@@ -68,9 +68,8 @@ fn first(values: impl IntoIterator<Item = Value>, toward: Order) -> Result<Optio
 pub fn min_by(
     values: impl IntoIterator<Item = Result<Value>>,
     key: impl FnMut(&Value) -> Result<Value>,
-    python: Python,
 ) -> Result<Value> {
-    first_by(values, key, Order::Lt)?.ok_or_else(|| empty("min", python))
+    first_by(values, key, Order::Lt)?.ok_or_else(|| empty("min"))
 }
 
 /// Return the first value whose key is largest, as `max` with `key` does.
@@ -81,9 +80,8 @@ pub fn min_by(
 pub fn max_by(
     values: impl IntoIterator<Item = Result<Value>>,
     key: impl FnMut(&Value) -> Result<Value>,
-    python: Python,
 ) -> Result<Value> {
-    first_by(values, key, Order::Gt)?.ok_or_else(|| empty("max", python))
+    first_by(values, key, Order::Gt)?.ok_or_else(|| empty("max"))
 }
 
 /// Return the first value whose key is smallest, or `default` when there is
@@ -260,10 +258,6 @@ fn kind(value: &Value) -> &'static str {
     }
 }
 
-fn empty(name: &str, python: Python) -> RuntimeError {
-    RuntimeError::owned(if python >= Python::V3_12 {
-        format!("ValueError: {name}() iterable argument is empty")
-    } else {
-        format!("ValueError: {name}() arg is an empty sequence")
-    })
+fn empty(name: &str) -> RuntimeError {
+    RuntimeError::owned(format!("ValueError: {name}() iterable argument is empty"))
 }

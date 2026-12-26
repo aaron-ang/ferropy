@@ -84,7 +84,7 @@ fn slice_errors() {
         "xs = [1, 2, 3]\nxs[::2] = [1]\n",
         "xs = [1, 2, 3]\nxs[::-1] = [1, 2, 3, 4]\n",
     ] {
-        differential::compare_messages(&format!("{zero}{program}"));
+        differential::compare_error(&format!("{zero}{program}"));
     }
 }
 
@@ -147,6 +147,6 @@ fn augmented_slice_assignment_errors() {
         "xs = [1, 2, 3]\nxs[::2] += [4]\n",
         "xs = [1, 2, 3]\nxs[::2] *= 2\n",
     ] {
-        differential::compare_messages(program);
+        differential::compare_error(program);
     }
 }

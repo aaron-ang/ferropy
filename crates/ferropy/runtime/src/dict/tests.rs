@@ -29,18 +29,13 @@ fn tuple_shapes_hash_apart() {
 }
 
 #[test]
-fn unhashable_keys_name_their_type_from_3_14() {
+fn unhashable_keys_name_their_type() {
     let key = || tuple(vec![Value::List(PyList::new(vec![]))]);
-    let old = PyDict::new(Python::V3_13).set(key(), tuple(vec![]));
-    assert_eq!(
-        old.unwrap_err().to_string(),
-        "TypeError: unhashable type: 'list'"
-    );
-    let new = PyDict::new(Python::V3_14).contains(&key());
-    assert_eq!(
-        new.unwrap_err().to_string(),
-        "TypeError: cannot use 'tuple' as a dict key (unhashable type: 'list')"
-    );
+    let message = "TypeError: cannot use 'tuple' as a dict key (unhashable type: 'list')";
+    let stored = PyDict::new(Python::V3_13).set(key(), tuple(vec![]));
+    assert_eq!(stored.unwrap_err().to_string(), message);
+    let found = PyDict::new(Python::V3_14).contains(&key());
+    assert_eq!(found.unwrap_err().to_string(), message);
 }
 
 fn int(n: i64) -> Value {

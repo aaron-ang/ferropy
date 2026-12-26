@@ -16,12 +16,9 @@ pub(crate) enum Error {
 }
 
 impl Error {
-    pub(crate) fn exception(self, python: Python) -> RuntimeError {
+    pub(crate) fn exception(self) -> RuntimeError {
         match self {
             Self::Number(error) => error,
-            Self::Depth if python < Python::V3_14 => RuntimeError::new(
-                "RecursionError: maximum recursion depth exceeded while getting the repr of an object",
-            ),
             Self::Depth => {
                 // CPython reports stack use in KiB. Our frames live on the heap.
                 let used = MAX_DEPTH * size_of::<Frame>() / 1024;

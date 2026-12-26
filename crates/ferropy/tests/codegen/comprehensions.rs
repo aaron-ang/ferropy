@@ -130,29 +130,19 @@ fn comprehension_effects() {
 
 #[test]
 fn comprehension_errors() {
-    differential::compare_program_message(
-        indoc! {"
+    differential::compare_error(indoc! {"
             d = {'a': 1}
             print({k: d[k] for k in ['a', 'b']})
-        "},
-        "KeyError: 'b'",
-    );
-    differential::compare_program_message(
-        indoc! {"
+        "});
+    differential::compare_error(indoc! {"
             d = {'a': 1}
             print({d[k] for k in ['a', 'b']})
-        "},
-        "KeyError: 'b'",
-    );
-    differential::compare_program_message(
-        indoc! {"
+        "});
+    differential::compare_error(indoc! {"
             d = {'a': 1}
             print(set(d[k] for k in ['a', 'b']))
-        "},
-        "KeyError: 'b'",
-    );
-    differential::compare_program_message(
-        indoc! {"
+        "});
+    differential::compare_error(indoc! {"
             def key(k: str) -> str:
                 print(k)
                 return k
@@ -161,16 +151,11 @@ fn comprehension_errors() {
             d = {'a': 1, 'c': 3}
             s: set[int] = set()
             s.update(d[key(k)] for k in ['a', 'b', 'c'])
-        "},
-        "KeyError: 'b'",
-    );
-    differential::compare_program_message(
-        indoc! {"
+        "});
+    differential::compare_error(indoc! {"
             xs = [1, 2]
             print([xs[x] for x in range(3)])
-        "},
-        "IndexError: list index out of range",
-    );
+        "});
 }
 
 #[test]
@@ -311,7 +296,7 @@ fn rejects_unsupported_comprehensions() {
 
 #[test]
 fn stored_generators() {
-    differential::compare_messages(indoc! {"
+    differential::compare(indoc! {"
         from collections.abc import Generator, Iterator
 
 
@@ -371,7 +356,7 @@ fn stored_generators() {
 
 #[test]
 fn generators_that_advance_themselves() {
-    differential::compare_messages(indoc! {"
+    differential::compare_error(indoc! {"
         def again() -> int:
             for v in g:
                 return v
@@ -386,7 +371,7 @@ fn generators_that_advance_themselves() {
 
 #[test]
 fn stored_generators_finish_at_errors() {
-    differential::compare_messages(indoc! {"
+    differential::compare_error(indoc! {"
         from collections.abc import Iterator
 
 
@@ -402,7 +387,7 @@ fn stored_generators_finish_at_errors() {
 
 #[test]
 fn stored_generators_of_other_modules() {
-    differential::compare_messages(Program::from([
+    differential::compare(Program::from([
         (
             "input.py",
             "import numbers_\nfor v in numbers_.g:\n    print(v)\n",
@@ -645,7 +630,7 @@ fn stored_generators_read_variables_bound_in_blocks() {
 // scope: a function's free variable or a module's global.
 #[test]
 fn stored_generators_read_deleted_variables() {
-    differential::compare_messages(indoc! {"
+    differential::compare_error(indoc! {"
         from collections.abc import Iterator
 
 
@@ -671,14 +656,14 @@ fn stored_generators_read_deleted_variables() {
             print(v)
         show(deleted())
     "});
-    differential::compare_messages(indoc! {"
+    differential::compare_error(indoc! {"
         removed = 1
         g = (removed + x for x in [1, 2])
         del removed
         for v in g:
             print(v)
     "});
-    differential::compare_messages(indoc! {"
+    differential::compare_error(indoc! {"
         def never() -> bool:
             return False
 

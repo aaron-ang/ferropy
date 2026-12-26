@@ -159,7 +159,6 @@ impl Emitter<'_, '_> {
             );
         }
         let needle = self.boxed(left)?;
-        let python = haystack.is_set().then(|| quote!(, PYTHON));
         // Reading a local in place has no side effects, so it can follow the
         // needle directly. Unwrapping or unboxing it can fail, so it cannot.
         if let Expr::Name(name) = right {
@@ -168,10 +167,10 @@ impl Emitter<'_, '_> {
                 .stored(name)
                 .is_some_and(|(place, _)| self.ownership.same_place(&place, &haystack))
             {
-                return Ok(quote!(#haystack.contains(&#needle #python)?));
+                return Ok(quote!(#haystack.contains(&#needle)?));
             }
         }
         let (haystack, _) = self.expr(right)?;
-        Ok(quote!(({ let needle = #needle; #haystack.contains(&needle #python)? })))
+        Ok(quote!(({ let needle = #needle; #haystack.contains(&needle)? })))
     }
 }

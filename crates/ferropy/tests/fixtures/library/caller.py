@@ -2,7 +2,7 @@ print("start")
 try:
     import libt
 except Exception as error:
-    print(f"{error.__class__.__name__}: {error}")
+    print(error.__class__.__name__)
 import libt
 
 print(libt.tally("x"), libt.tally("x"), libt.type(41, 1), libt.gen(5, 2))

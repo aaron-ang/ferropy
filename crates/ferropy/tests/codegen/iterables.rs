@@ -281,7 +281,7 @@ fn iterable_parameters_in_consumers() {
 
 #[test]
 fn iterable_parameter_errors() {
-    differential::compare_messages(indoc! {"
+    differential::compare_error(indoc! {"
         from collections.abc import Iterable
 
 
@@ -293,7 +293,7 @@ fn iterable_parameter_errors() {
         d = {'a': 1}
         grow(d, d)
     "});
-    differential::compare_messages(indoc! {"
+    differential::compare_error(indoc! {"
         from collections.abc import Iterable
 
 

@@ -41,9 +41,8 @@ fn signed_bounds() {
     "});
 }
 
-// Releases before 3.14 name the operator and operand type in the message.
 #[test]
-fn zero_division_messages() {
+fn zero_division_raises() {
     let big = format!("1{}", "0".repeat(30));
     for expr in [
         "1 / zero",
@@ -68,7 +67,7 @@ fn zero_division_messages() {
         "2j / zero",
         "1 / 0j",
     ] {
-        differential::compare_messages(&formatdoc! {"
+        differential::compare_error(&formatdoc! {"
             zero = 0
             fzero = 0.0
             print({expr})
@@ -329,5 +328,5 @@ fn mixed_complex() {
 
 #[test]
 fn complex_division_by_zero_raises() {
-    differential::compare_error("print(1j / 0)\n", "ZeroDivisionError");
+    differential::compare_error("print(1j / 0)\n");
 }

@@ -2,7 +2,7 @@ use std::f64::consts::PI;
 
 use num_bigint::BigInt;
 
-use crate::{Complex64, PyFrozenSet, PyInt, PyList, PyTuple, Python, Value, key::Unhashable};
+use crate::{Complex64, PyFrozenSet, PyInt, PyList, PyTuple, Value, key::Unhashable};
 
 use super::hash;
 
@@ -126,7 +126,7 @@ fn tuple(values: Vec<Value>) -> Value {
 }
 
 fn frozenset(values: Vec<Value>) -> Value {
-    Value::FrozenSet(PyFrozenSet::new(values, Python::V3_14).expect("hashable"))
+    Value::FrozenSet(PyFrozenSet::new(values).expect("hashable"))
 }
 
 #[test]

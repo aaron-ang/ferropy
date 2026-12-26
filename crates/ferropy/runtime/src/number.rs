@@ -1,8 +1,7 @@
 use std::{cmp::Ordering, fmt};
 
 use crate::{
-    Complex64, PyInt, Python, Result, RuntimeError, Truth, complex, error::Operands, float, format,
-    identity,
+    Complex64, PyInt, Python, Result, RuntimeError, Truth, complex, float, format, identity,
 };
 
 /// A numeric value whose Python kind is only known at runtime.
@@ -238,7 +237,7 @@ impl PyNumber {
         match (self, other) {
             // Keep the integer path inline in generated loops. Two integers
             // cannot produce a NaN, so the result needs no identity tag.
-            (Self::Int(a), Self::Int(b)) => Self::integers(a, op, b, python),
+            (Self::Int(a), Self::Int(b)) => Self::integers(a, op, b),
             (a, b) => a.combine(op, b, python).map(identity::fresh),
         }
     }
@@ -263,7 +262,7 @@ impl PyNumber {
                 Op::Sub => a - b,
                 Op::Mul => a * b,
                 Op::Div | Op::FloorDiv | Op::Mod if b == 0.0 => {
-                    return Err(RuntimeError::zero_division(op, Operands::Float, python));
+                    return Err(RuntimeError::ZERO);
                 }
                 Op::Div => a / b,
                 Op::FloorDiv => float::divmod(a, b).0,
@@ -271,18 +270,18 @@ impl PyNumber {
             }
             .into());
         }
-        Self::integers(self.integer()?, op, other.integer()?, python)
+        Self::integers(self.integer()?, op, other.integer()?)
     }
 
     #[inline]
-    fn integers(a: PyInt, op: Op, b: PyInt, python: Python) -> Result<Self> {
+    fn integers(a: PyInt, op: Op, b: PyInt) -> Result<Self> {
         Ok(match op {
             Op::Add => a + b,
             Op::Sub => a - b,
             Op::Mul => a * b,
             Op::Div => return Ok(a.true_div(b)?.into()),
-            Op::FloorDiv => a.divmod(b, python)?.0,
-            Op::Mod => a.modulo(b, python)?,
+            Op::FloorDiv => a.divmod(b)?.0,
+            Op::Mod => a.modulo(b)?,
         }
         .into())
     }
