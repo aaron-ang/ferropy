@@ -10,6 +10,7 @@
 ## Design principles
 
 - Rely on ty and ruff for correctness instead of reimplementing what they prove. Reject code that ty cannot type, except where a documented runtime check narrows a dynamic value before use. Never fall back to untyped operations in native code.
+- Around a gap in ty, reject broadly instead of re-deriving types or control flow. Fix the gap upstream when a small change allows it, and pin it with a test that fails once ty closes it.
 - Use existing workspace code or an established, maintained crate for nontrivial functionality before writing our own.
 - For each supported construct, on every supported release:
   - Match the results that the Python documentation guarantees.
