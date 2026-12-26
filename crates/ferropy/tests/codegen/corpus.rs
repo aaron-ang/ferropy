@@ -3,9 +3,8 @@
 // accepts into `tests/corpus/programs`.
 //
 // Each program runs with empty standard input and must not hang under
-// CPython or ferropy. A program that reads input or runs for longer than
-// `TIME_LIMIT` is listed under `[skip]` in `tests/corpus/corpus.toml`, with
-// the reason, and is not vendored.
+// CPython or ferropy. `[skip]` in `tests/corpus/corpus.toml` lists the
+// accepted programs that are not vendored, with the reasons.
 
 use std::{
     fs,
