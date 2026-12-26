@@ -50,15 +50,18 @@ pub(crate) fn directories(cache: &Path) -> Result<Directories, String> {
     let (length, archives) = hex(rest, 16).ok_or(damaged)?;
     let size = usize::from_str_radix(length, 16).map_err(|_| damaged)?;
     let (stdlib, program) = archives.split_at_checked(size).ok_or(damaged)?;
-    // Windows can discover a neighboring ._pth through the actual
+    // Windows and macOS can discover a neighboring ._pth through the actual
     // executable or shared library, so its home must still be set.
-    #[cfg(windows)]
-    if cache.to_string_lossy().contains(';') {
-        return Err(format!(
-            "the cache directory {} holds `;`, which separates paths in CPython's home; \
-             set FERROPY_CACHE_DIR to a directory without it",
-            cache.display()
-        ));
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let delimiter = if cfg!(windows) { ';' } else { ':' };
+        if cache.to_string_lossy().contains(delimiter) {
+            return Err(format!(
+                "the cache directory {} holds `{delimiter}`, which separates paths in CPython's home; \
+                 set FERROPY_CACHE_DIR to a directory without it",
+                cache.display()
+            ));
+        }
     }
     let run = cache.join("run");
     let home = cache.join("stdlib");

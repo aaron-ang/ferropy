@@ -70,7 +70,7 @@ fn ignores_files_beside_the_binary(python: &str) {
     }
     let caches = [
         support::cache(),
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
         dir.join("cache:one"),
     ];
     for cache in caches {

@@ -12,7 +12,7 @@ use std::{
 use etcetera::BaseStrategy as _;
 use indoc::{formatdoc, indoc};
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 use crate::support::Program;
 use crate::support::{self, per_release};
 
@@ -34,13 +34,13 @@ per_release!(default:
     reports_a_cache_it_cannot_write,
 );
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 per_release!(free_threaded:
     runs_from_a_cache_with_a_path_delimiter,
 );
 
-#[cfg(windows)]
-per_release!(default:
+#[cfg(any(windows, target_os = "macos"))]
+per_release!(free_threaded:
     rejects_a_cache_that_splits_its_home,
 );
 
@@ -442,7 +442,7 @@ fn reports_a_cache_it_cannot_write(python: &str) {
 
 // Explicit path configuration must survive delimiters in both the interpreter
 // and program directories, including fresh worker initialization.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn runs_from_a_cache_with_a_path_delimiter(python: &str) {
     let dir = support::test_dir();
     let program = Program::fixture("fallback/cache_delimiter", "probe.py");
@@ -497,17 +497,18 @@ fn runs_from_a_cache_with_a_path_delimiter(python: &str) {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn rejects_a_cache_that_splits_its_home(python: &str) {
     let dir = support::test_dir();
     let binary = build(&dir, [("hello.py", HELLO)], python);
-    let cache = dir.join("cache;one");
+    let delimiter = if cfg!(windows) { ';' } else { ':' };
+    let cache = dir.join(format!("cache{delimiter}one"));
     let output = run(native(&binary).env("FERROPY_CACHE_DIR", &cache));
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success());
     assert!(
         error.starts_with(&format!(
-            "Fatal Python error: the cache directory {} holds `;`",
+            "Fatal Python error: the cache directory {} holds `{delimiter}`",
             cache.display()
         )),
         "{error}"
