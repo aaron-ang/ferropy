@@ -191,6 +191,43 @@ fn iterables_in_callables_globals_and_closures() {
 }
 
 #[test]
+fn iterables_in_cells_and_passed_generators() {
+    differential::compare(indoc! {"
+        from collections.abc import Callable, Iterable
+
+
+        def total(values: Iterable[int]) -> int:
+            n = 0
+            for value in values:
+                n += value
+            return n
+
+
+        def calls(f: Callable[[Iterable[int]], int], values: list[int]) -> int:
+            return f(x * 2 for x in values)
+
+
+        def rebound(values: Iterable[int]) -> int:
+            def inner() -> int:
+                return total(values)
+
+            values = (v + 1 for v in values)
+            return inner()
+
+
+        def deleted(values: Iterable[int]) -> list[int]:
+            shared = (v for v in values)
+            del values
+            return [v for v in shared]
+
+
+        print(calls(total, [1, 2]))
+        print(rebound([1, 2]), rebound(x for x in [3]))
+        print(deleted([4, 5]), deleted(range(2)))
+    "});
+}
+
+#[test]
 fn iterable_parameters_restart_sets_and_strings() {
     differential::compare(indoc! {"
         from collections.abc import Iterable
