@@ -411,6 +411,68 @@ fn stored_generators_of_other_modules() {
     ]));
 }
 
+// A `Callable` parameter borrows its function only for the call, so a
+// stored generator may sit beside it as long as it never reads it.
+#[test]
+fn stored_generators_beside_callable_parameters() {
+    differential::compare(indoc! {"
+        from collections.abc import Callable, Iterator
+
+
+        def applied(fn: Callable[[int], int], xs: list[int]) -> list[int]:
+            g = (x * 2 for x in xs)
+            return [fn(y) for y in g]
+
+
+        def doubled(fn: Callable[[int], int], xs: list[int]) -> Iterator[int]:
+            def double(x: int) -> int:
+                return x * 2
+
+            first = fn(1)
+            return (double(x) + first for x in xs)
+
+
+        def keyed(fn: Callable[[int], int], xs: list[int]) -> list[int]:
+            g = (max([x, -x], key=lambda y: y % 3) for x in xs)
+            return sorted(g, key=fn)
+
+
+        def eager(fn: Callable[[int], int], xs: list[int]) -> list[int]:
+            g = (y + 1 for y in [fn(x) for x in xs])
+            return sorted(g)
+
+
+        def inner(fn: Callable[[int], int], xs: list[int]) -> list[int]:
+            def shifted(ys: list[int]) -> list[int]:
+                g = (y + 1 for y in [fn(y) for y in ys])
+                return sorted(g)
+
+            return shifted(xs)
+
+
+        def shadowed(fn: Callable[[int], int], xs: list[int]) -> list[int]:
+            def offset(ys: list[int]) -> list[int]:
+                fn = 5
+                g = (fn + y for y in ys)
+                return sorted(g)
+
+            return offset([fn(x) for x in xs])
+
+
+        def main() -> None:
+            print(applied(lambda v: v + 1, [1, 2]))
+            for v in doubled(lambda v: v * 10, [3, 4]):
+                print(v)
+            print(keyed(lambda v: -v, [5, 6]))
+            print(eager(lambda v: v * v, [3, 1, 2]))
+            print(inner(lambda v: v - 1, [4, 2]))
+            print(shadowed(lambda v: v * 3, [2, 1]))
+
+
+        main()
+    "});
+}
+
 // A stored generator reads each variable of its scope when a step runs,
 // after the scope may have bound it again or deleted it.
 #[test]
@@ -701,6 +763,67 @@ fn rejects_misused_stored_generators() {
 }
 
 #[test]
+fn rejects_stored_generators_that_reach_callable_parameters() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from collections.abc import Callable
+
+
+        def sibling(fn: Callable[[int], int], xs: list[int]) -> list[int]:
+            def helper(x: int) -> int:
+                return fn(x)
+
+            def wrap(x: int) -> int:
+                return helper(x) + 1
+
+            g = (wrap(x) for x in xs)
+            return sorted(g)
+
+
+        def deeper(fn: Callable[[int], int], xs: list[int]) -> list[int]:
+            def inner(ys: list[int]) -> list[int]:
+                g = (y + 1 for y in ys)
+                h = (fn(y) for y in ys)
+                print(sorted(g))
+                return sorted(h)
+
+            return inner(xs)
+
+
+        def keyed(fn: Callable[[int], int], xs: list[int]) -> list[int]:
+            g = (max([x, -x], key=lambda y: fn(y)) for x in xs)
+            return sorted(g)
+
+
+        def later(fn: Callable[[int], int], xs: list[int]) -> list[int]:
+            g = (y for y in xs for z in [fn(y)])
+            return sorted(g)
+
+
+        def through(fn: Callable[[int], int], xs: list[int]) -> list[int]:
+            g = (y for y in (fn(x) for x in xs))
+            return sorted(g)
+
+
+        def within(fn: Callable[[int], int], xs: list[int]) -> list[int]:
+            def wrap(x: int) -> int:
+                def call() -> int:
+                    return fn(x)
+
+                return call()
+
+            g = (wrap(x) for x in xs)
+            return sorted(g)
+    "}), @"
+    input.py:11:10: error[unsupported-syntax] stored generator expression that reads `wrap`, which reaches `Callable` parameter `fn` is not supported yet
+    input.py:18:14: error[unsupported-syntax] stored generator expression that reads `Callable` parameter `fn` is not supported yet
+    input.py:26:37: error[unsupported-syntax] stored generator expression that reads `Callable` parameter `fn` is not supported yet
+    input.py:31:34: error[unsupported-syntax] stored generator expression that reads `Callable` parameter `fn` is not supported yet
+    input.py:36:22: error[unsupported-syntax] stored generator expression that reads `Callable` parameter `fn` is not supported yet
+    input.py:47:10: error[unsupported-syntax] stored generator expression that reads `wrap`, which reaches `Callable` parameter `fn` is not supported yet
+    ");
+}
+
+#[test]
 fn rejects_generators_beside_unsupported_values() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         from collections.abc import Iterable, Iterator
@@ -755,8 +878,8 @@ fn rejects_generators_beside_unsupported_values() {
         print(sorted(h))
         h = 1
     "}), @"
-    input.py:5:12: error[unsupported-syntax] generator expression stored in a function with `Callable` parameter `fn` is not supported yet
-    input.py:11:9: error[unsupported-syntax] generator expression stored in a function with `Callable` parameter `fn` is not supported yet
+    input.py:5:13: error[unsupported-syntax] stored generator expression that reads `Callable` parameter `fn` is not supported yet
+    input.py:11:10: error[unsupported-syntax] stored generator expression that reads `wrap`, which reaches `Callable` parameter `fn` is not supported yet
     input.py:15:16: error[unsupported-type] `list[Iterator[int]]` has type list[Iterator[int]]
     input.py:23:5: error[unsupported-syntax] variable `g` that holds a generator and another value is not supported
     input.py:27:1: error[unsupported-syntax] variable `h` that holds a generator and another value is not supported

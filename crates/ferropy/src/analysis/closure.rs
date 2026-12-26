@@ -91,6 +91,58 @@ impl<'a> Visitor<'a> for Nested<'_, 'a> {
     }
 }
 
+/// The first read in a stored generator expression, after it evaluates its
+/// first iterable, of a parameter whose name is at one of `parameters`, or
+/// of a function in `enclosing` whose code, or a function it reads in turn,
+/// reads one, with that read of the parameter.
+pub(crate) fn reaches<'a>(
+    model: &SemanticModel,
+    parsed: &ParsedModuleRef,
+    generator: &'a ExprGenerator,
+    enclosing: &[&'a StmtFunctionDef],
+    parameters: &[TextRange],
+) -> Option<(&'a ExprName, &'a ExprName)> {
+    let mut visited = Vec::new();
+    generator_free_names(model, parsed, generator, false)
+        .iter()
+        .find_map(|free| {
+            reach(model, parsed, free, enclosing, parameters, &mut visited)
+                .map(|reached| (free.name, reached))
+        })
+}
+
+fn reach<'a>(
+    model: &SemanticModel,
+    parsed: &ParsedModuleRef,
+    free: &Free<'a>,
+    enclosing: &[&'a StmtFunctionDef],
+    parameters: &[TextRange],
+    visited: &mut Vec<TextRange>,
+) -> Option<&'a ExprName> {
+    if free
+        .bindings
+        .iter()
+        .any(|binding| parameters.contains(binding))
+    {
+        return Some(free.name);
+    }
+    let binder = enclosing
+        .iter()
+        .find(|def| Some(def.range()) == free.binder)?;
+    super::scope_functions(model, &binder.body)
+        .into_iter()
+        .filter(|def| def.name.id == free.name.id && free.bindings.contains(&def.name.range()))
+        .find_map(|def| {
+            if visited.contains(&def.range()) {
+                return None;
+            }
+            visited.push(def.range());
+            free_names(model, parsed, def)
+                .iter()
+                .find_map(|inner| reach(model, parsed, inner, enclosing, parameters, visited))
+        })
+}
+
 /// A variable that a stored generator expression reads from the function
 /// or module around it, which the scope can bind or delete after it creates
 /// the generator. The generator reads it at its value when it runs, so the
