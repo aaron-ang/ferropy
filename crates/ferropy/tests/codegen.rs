@@ -1,3 +1,5 @@
+#[path = "codegen/bindings.rs"]
+mod bindings;
 #[path = "codegen/boolean.rs"]
 mod boolean;
 #[path = "codegen/c_abi.rs"]

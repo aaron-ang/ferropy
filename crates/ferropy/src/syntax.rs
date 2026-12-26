@@ -53,9 +53,6 @@ pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
         Stmt::AugAssign(assign) if !translated(assign.op) => {
             unsupported(&format!("`{}=` operator", assign.op.as_str()), UNPLANNED)
         }
-        Stmt::Assign(assign) if assign.targets.len() > 1 => {
-            unsupported("chained assignment", UNPLANNED)
-        }
         Stmt::AnnAssign(assign) if assign.value.is_none() => {
             unsupported("annotation without a value", UNPLANNED)
         }

@@ -296,10 +296,7 @@ impl Emitter<'_, '_> {
 impl Emitter<'_, '_> {
     fn assignment(&mut self, assign: &StmtAssign) -> Result<()> {
         let [target] = assign.targets.as_slice() else {
-            bail!(
-                "{}: chained assignment is unsupported",
-                self.location(assign.start())
-            )
+            return self.chained_assignment(&assign.targets, &assign.value);
         };
         match target {
             Expr::Name(name)
@@ -328,6 +325,33 @@ impl Emitter<'_, '_> {
                 self.location(target.start())
             ),
         }
+        Ok(())
+    }
+
+    // Python evaluates the value once, then assigns each target from left to
+    // right.
+    fn chained_assignment(&mut self, targets: &[Expr], value: &Expr) -> Result<()> {
+        let (code, ty) = self.expr(value)?;
+        let code = ungroup(code);
+        let block = self.capture(|scope| {
+            scope.push(quote!(let value = #code;));
+            for (index, target) in targets.iter().enumerate() {
+                let value = if ty.is_copy() || index + 1 == targets.len() {
+                    quote!(value)
+                } else {
+                    quote!(value.clone())
+                };
+                match target {
+                    Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
+                        let value = expr::boxed((value, ty));
+                        scope.unpack(elts, &value)?;
+                    }
+                    _ => scope.assign_target(target, value, Source::Typed(ty))?,
+                }
+            }
+            Ok(())
+        })?;
+        self.push(quote!({ #block }));
         Ok(())
     }
 
