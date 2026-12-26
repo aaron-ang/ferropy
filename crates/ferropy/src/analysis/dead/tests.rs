@@ -158,6 +158,48 @@ fn checks_of_the_release_and_platform_are_constant() {
 }
 
 #[test]
+fn checks_of_what_the_module_changes_may_be_true() {
+    for write in [
+        "sys.platform = 'none'",
+        "system.platform = 'none'",
+        "alias = sys\nalias.platform = 'none'",
+        "def patch():\n    sys.platform = 'none'",
+        "setattr(sys, 'platform', 'none')",
+        "setattr(sys, name(), 'none')",
+        // ty takes this branch as unreachable.
+        "if not TYPE_CHECKING:\n    system.platform = 'none'",
+    ] {
+        let source = formatdoc! {"
+            import sys
+            import sys as system
+            from sys import platform
+            from typing import TYPE_CHECKING
+            {write}
+            if sys.platform == 'none':
+                live
+            if platform == 'none':
+                live
+        "};
+        assert_eq!(dead(&source), [""; 0], "{source}");
+    }
+}
+
+#[test]
+fn changes_of_other_attributes_keep_checks_constant() {
+    let source = indoc! {"
+        import sys
+        class Build:
+            def __init__(self):
+                self.version_info = (0,)
+                setattr(self, 'version_info', (0,))
+        sys.platform = 'none'
+        if sys.version_info < (3, 12):
+            a
+    "};
+    assert_eq!(dead(source), ["a"]);
+}
+
+#[test]
 fn typing_constant_is_false() {
     for (import, test) in [
         ("from typing import TYPE_CHECKING", "TYPE_CHECKING"),
@@ -231,6 +273,10 @@ fn another_type_checking_may_be_true() {
         ("import typing\ntyping = object()", "typing.TYPE_CHECKING"),
         ("import other as typing", "typing.TYPE_CHECKING"),
         ("", "TYPE_CHECKING"),
+        (
+            "TYPE_CHECKING = []\nTYPE_CHECKING.append(1)",
+            "TYPE_CHECKING",
+        ),
     ] {
         let source = format!("{setup}\nif {test}:\n    live\n");
         assert!(dead(&source).is_empty(), "{source}");

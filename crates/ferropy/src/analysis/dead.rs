@@ -6,9 +6,11 @@
 //! Here, code counts as dead only if its place in the source proves it, and
 //! may run otherwise.
 
+use std::cell::LazyCell;
+
 use ruff_db::parsed;
 use ruff_python_ast::{
-    Expr, ExprUnaryOp, Stmt, UnaryOp,
+    Expr, ExprAttribute, ExprCall, ExprUnaryOp, Stmt, UnaryOp,
     helpers::{self, Truthiness},
     visitor::{self, Visitor},
 };
@@ -26,13 +28,15 @@ pub(crate) struct Dead(Vec<TextRange>);
 impl Dead {
     /// Find the dead code in a program module, whose `body` ty parsed. The
     /// constant tests are literals, `TYPE_CHECKING` where it can only be
-    /// false, and checks of the release and platform.
+    /// false, and checks of the release and platform that `body` leaves
+    /// unchanged.
     pub(crate) fn in_module(model: &SemanticModel, body: &[Stmt]) -> Self {
+        let changed = LazyCell::new(|| changed(model, body));
         Self::find(body, &|test| {
             if type_checking(model, test) {
                 Some(false)
             } else {
-                environment(model, test)
+                environment(model, test, &changed)
             }
         })
     }
@@ -152,7 +156,10 @@ fn type_checking(model: &SemanticModel, test: &Expr) -> bool {
     match test {
         Expr::Name(name) => bound_only(model, &name.id, |binding| match binding {
             Bound::From(module, name) => name == "TYPE_CHECKING" && typing(model, module),
-            Bound::Value(value) => literal(value) == Some(false),
+            // Some other false literals, such as `[]`, can change in place.
+            Bound::Value(value) => value
+                .as_boolean_literal_expr()
+                .is_some_and(|literal| !literal.value),
             Bound::Module(_) => false,
         }),
         Expr::Attribute(attribute) => match &*attribute.value {
@@ -173,10 +180,75 @@ fn typing(model: &SemanticModel, module: &str) -> bool {
     matches!(module, "typing" | "typing_extensions") && !third_party::shadowed(model, module)
 }
 
+// The attributes of `sys` that describe the release and platform.
+const ENVIRONMENT: [&str; 2] = ["version_info", "platform"];
+
+// The attributes in `ENVIRONMENT` that the module may assign.
+fn changed(model: &SemanticModel, body: &[Stmt]) -> Vec<&'static str> {
+    struct Writes<'m, 'db> {
+        model: &'m SemanticModel<'db>,
+        found: Vec<&'static str>,
+    }
+    impl Writes<'_, '_> {
+        // Adds the attributes that `name` may be, or all if it is computed.
+        fn write(&mut self, object: &Expr, name: Option<&str>) {
+            if names_sys(self.model, object) {
+                let names = ENVIRONMENT.into_iter();
+                self.found
+                    .extend(names.filter(|&found| name.is_none_or(|name| name == found)));
+            }
+        }
+    }
+    impl Visitor<'_> for Writes<'_, '_> {
+        fn visit_expr(&mut self, expr: &Expr) {
+            match expr {
+                Expr::Attribute(ExprAttribute {
+                    value, attr, ctx, ..
+                }) if ctx.is_store() => self.write(value, Some(attr)),
+                Expr::Call(ExprCall {
+                    func, arguments, ..
+                }) if func.as_name_expr().is_some_and(|name| name.id == "setattr") => {
+                    if let [object, name, ..] = &*arguments.args {
+                        let name = name.as_string_literal_expr();
+                        self.write(object, name.map(|name| name.value.to_str()));
+                    }
+                }
+                _ => {}
+            }
+            visitor::walk_expr(self, expr);
+        }
+    }
+    let mut writes = Writes {
+        model,
+        found: Vec::new(),
+    };
+    writes.visit_body(body);
+    writes.found
+}
+
+// Whether `expr` may be the module `sys`. ty has no type for an expression it
+// proves unreachable, so an import of `sys` under the same name counts too.
+fn names_sys(model: &SemanticModel, expr: &Expr) -> bool {
+    let db = model.db();
+    if let Some(Type::ModuleLiteral(module)) = expr.inferred_type(model) {
+        return module.module(db).name(db).as_str() == "sys";
+    }
+    let parsed = parsed::parsed_module(db, model.python_file()).load(db);
+    expr.as_name_expr().is_some_and(|name| {
+        analysis::definitions_named(model, &name.id)
+            .into_iter()
+            .any(|definition| match definition.kind(db) {
+                DefinitionKind::Import(import) => import.alias(&parsed).name.as_str() == "sys",
+                _ => false,
+            })
+    })
+}
+
 // The value of a test that depends on nothing but the release and platform
-// the program is built for, as ty infers it.
-fn environment(model: &SemanticModel, test: &Expr) -> Option<bool> {
-    let constant = |name: &str| matches!(name, "version_info" | "platform");
+// the program is built for, as ty infers it. The module may assign the
+// attributes in `changed`.
+fn environment(model: &SemanticModel, test: &Expr, changed: &[&str]) -> Option<bool> {
+    let constant = |name: &str| ENVIRONMENT.contains(&name) && !changed.contains(&name);
     let varies = helpers::any_over_expr(test, |expr| match expr {
         Expr::Name(name) => !bound_only(model, &name.id, |binding| match binding {
             Bound::Module(module) => module == "sys",

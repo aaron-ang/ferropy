@@ -30,8 +30,8 @@ pub(crate) fn runs(body: &[Stmt], dead: &Dead) -> bool {
 /// that `doctest` finds from `body`, outside its `dead` code, on Python
 /// `version`: the module's, those of the functions and classes in its
 /// namespace and, recursively, in theirs, and the strings in its `__test__`
-/// dictionary. Each comes with the range of its docstring. An example that does not parse is skipped, as `doctest`
-/// reports it only when it runs.
+/// dictionary. Each comes with the range of its docstring. An example that
+/// does not parse is skipped, as `doctest` reports it only when it runs.
 pub(crate) fn imports(
     body: &[Stmt],
     dead: &Dead,
