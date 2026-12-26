@@ -3,7 +3,7 @@
 //! statements many cases need, so these tests isolate each rule from the
 //! gate's errors.
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use ruff_db::system::SystemPath;
 use ruff_python_ast::PythonVersion;
 use ruff_text_size::{TextRange, TextSize};
@@ -130,6 +130,267 @@ fn global_declarations_without_stores_bind_nothing() {
     assert_eq!(
         single(source, &[("print(1)", 8)]),
         ["input.py:4:5: `declare` needs the interpreter: the emitter failed on a statement in it"]
+    );
+}
+
+#[test]
+fn unreachable_global_bindings_bind_nothing() {
+    for binding in [
+        "total = 2",
+        "total += 1",
+        "del total",
+        "from math import pi as total",
+    ] {
+        let source = formatdoc! {"
+            total = 1
+
+
+            def writer() -> None:
+                global total
+                print(1)
+                return
+                {binding}
+
+
+            def reader() -> int:
+                return total
+        "};
+        assert_eq!(
+            single(&source, &[("print(1)", 8)]),
+            [
+                "input.py:4:5: `writer` needs the interpreter: the emitter failed on a statement in it"
+            ],
+            "{binding}"
+        );
+    }
+}
+
+#[test]
+fn unreachable_nested_global_bindings_bind_nothing() {
+    let source = indoc! {"
+        total = 1
+
+
+        def writer() -> None:
+            print(1)
+            return
+
+            def inner() -> None:
+                global total
+                total = 2
+                del total
+
+
+        def reader() -> int:
+            return total
+    "};
+    assert_eq!(
+        single(source, &[("print(1)", 8)]),
+        ["input.py:4:5: `writer` needs the interpreter: the emitter failed on a statement in it"]
+    );
+}
+
+#[test]
+fn loop_control_tails_bind_nothing() {
+    for terminal in ["break", "continue"] {
+        let source = formatdoc! {"
+            total = 1
+
+
+            def writer() -> None:
+                global total
+                print(1)
+                for item in (1, 2):
+                    {terminal}
+                    total = 2
+
+
+            def reader() -> int:
+                return total
+        "};
+        assert_eq!(
+            single(&source, &[("print(1)", 8)]),
+            [
+                "input.py:4:5: `writer` needs the interpreter: the emitter failed on a statement in it"
+            ],
+            "{terminal}"
+        );
+    }
+}
+
+#[test]
+fn finally_override_does_not_prune_later_global_writes() {
+    let source = indoc! {"
+        total = 1
+
+
+        def writer() -> None:
+            global total
+            print(1)
+            for item in (1, 2):
+                try:
+                    return
+                finally:
+                    break
+            total = 2
+
+
+        def reader() -> int:
+            return total
+    "};
+    assert_eq!(
+        single(source, &[("print(1)", 8)]),
+        [
+            "input.py:1:1: the top level of `__main__` needs the interpreter: it binds `total`, which code in the interpreter also binds",
+            "input.py:4:5: `writer` needs the interpreter: the emitter failed on a statement in it",
+            "input.py:15:5: `reader` needs the interpreter: it reads `total`, which code in the interpreter binds",
+        ]
+    );
+}
+
+#[test]
+fn conditional_global_bindings_without_runtime_proof_still_bind() {
+    let source = indoc! {"
+        total = 1
+
+
+        def writer() -> None:
+            global total
+            print(1)
+            if False:
+                total = 2
+                del total
+
+
+        def reader() -> int:
+            return total
+    "};
+    assert_eq!(
+        single(source, &[("print(1)", 8)]),
+        [
+            "input.py:1:1: the top level of `__main__` needs the interpreter: it binds `total`, which code in the interpreter also binds",
+            "input.py:4:5: `writer` needs the interpreter: the emitter failed on a statement in it",
+            "input.py:12:5: `reader` needs the interpreter: it reads `total`, which code in the interpreter binds",
+        ]
+    );
+}
+
+#[test]
+fn reachable_conditional_global_bindings_still_bind() {
+    let source = indoc! {"
+        total = 1
+
+
+        def writer(change: bool) -> None:
+            global total
+            print(1)
+            if change:
+                total = 2
+
+
+        def reader() -> int:
+            return total
+    "};
+    assert_eq!(
+        single(source, &[("print(1)", 8)]),
+        [
+            "input.py:1:1: the top level of `__main__` needs the interpreter: it binds `total`, which code in the interpreter also binds",
+            "input.py:4:5: `writer` needs the interpreter: the emitter failed on a statement in it",
+            "input.py:11:5: `reader` needs the interpreter: it reads `total`, which code in the interpreter binds",
+        ]
+    );
+}
+
+#[test]
+fn type_checking_conditional_global_bindings_still_bind() {
+    for (condition, when_true, when_false) in [
+        ("not TYPE_CHECKING", "total = 2", "pass"),
+        ("TYPE_CHECKING", "pass", "total = 2"),
+    ] {
+        let source = formatdoc! {"
+            from typing import TYPE_CHECKING
+            total = 1
+
+
+            def writer() -> None:
+                global total
+                print(1)
+                if {condition}:
+                    {when_true}
+                else:
+                    {when_false}
+
+
+            def reader() -> int:
+                return total
+        "};
+        assert_eq!(
+            single(&source, &[("print(1)", 8)]),
+            [
+                "input.py:2:1: the top level of `__main__` needs the interpreter: it binds `total`, which code in the interpreter also binds",
+                "input.py:5:5: `writer` needs the interpreter: the emitter failed on a statement in it",
+                "input.py:14:5: `reader` needs the interpreter: it reads `total`, which code in the interpreter binds",
+            ],
+            "{condition}"
+        );
+    }
+}
+
+#[test]
+fn opaque_type_checking_alias_does_not_prune_global_writes() {
+    let source = indoc! {"
+        from flags import FLAG
+        total = 1
+
+
+        def writer() -> None:
+            global total
+            print(1)
+            if not FLAG:
+                total = 2
+
+
+        def reader() -> int:
+            return total
+    "};
+    // The stub hides the runtime module's TYPE_CHECKING read from Program.modules.
+    let files = [
+        ("input.py", source),
+        (
+            "flags.pyi",
+            "from typing import Literal\nFLAG: Literal[True]\n",
+        ),
+        (
+            "flags.py",
+            "from typing import TYPE_CHECKING\nFLAG = TYPE_CHECKING\n",
+        ),
+    ];
+    assert_eq!(
+        notes(&files, &[("input.py", "print(1)", 8)]),
+        [
+            "input.py:2:1: the top level of `__main__` needs the interpreter: it binds `total`, which code in the interpreter also binds",
+            "input.py:5:5: `writer` needs the interpreter: the emitter failed on a statement in it",
+            "input.py:12:5: `reader` needs the interpreter: it reads `total`, which code in the interpreter binds",
+        ]
+    );
+}
+
+#[test]
+fn unreachable_star_imports_bind_nothing() {
+    let source = indoc! {"
+        def show() -> None:
+            print(1)
+
+
+        print(0)
+        raise RuntimeError()
+        from math import *
+    "};
+    assert_eq!(
+        single(source, &[("print(0)", 8)]),
+        [
+            "input.py:5:1: the top level of `__main__` needs the interpreter: the emitter failed on a statement in it"
+        ]
     );
 }
 
