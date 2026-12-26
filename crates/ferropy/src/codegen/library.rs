@@ -74,10 +74,8 @@ fn wrapper(def: &StmtFunctionDef, id: &Ident, signature: &Signature, header: &st
     let header = header.split_whitespace().collect::<Vec<_>>().join(" ");
     let doc = format!(" `{header}`");
     let mut taken = HashSet::new();
-    let params: Vec<Ident> = def
-        .parameters
-        .iter_non_variadic_params()
-        .map(|param| parameter(param.name().as_str(), &mut taken))
+    let params: Vec<Ident> = functions::parameters(def)
+        .map(|param| parameter(param.name.as_str(), &mut taken))
         .collect();
     let wide = signature
         .params

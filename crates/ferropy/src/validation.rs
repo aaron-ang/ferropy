@@ -7,11 +7,11 @@ use std::{collections::HashSet, mem, ptr, slice};
 
 use ruff_db::{parsed::ParsedModuleRef, source};
 use ruff_python_ast::{
-    Alias, CmpOp, Comprehension, ConversionFlag, Decorator, ExceptHandler, Expr, ExprCall,
-    ExprContext, ExprGenerator, ExprLambda, ExprList, ExprName, ExprStarred, ExprTuple, Identifier,
-    InterpolatedStringElement, Keyword, Operator, Parameter, ParameterWithDefault, Parameters,
-    Stmt, StmtAugAssign, StmtFor, StmtFunctionDef, StmtImportFrom, StmtRaise, StmtReturn, StmtTry,
-    UnaryOp,
+    Alias, AnyParameterRef, CmpOp, Comprehension, ConversionFlag, Decorator, ExceptHandler, Expr,
+    ExprCall, ExprContext, ExprGenerator, ExprLambda, ExprList, ExprName, ExprStarred, ExprTuple,
+    Identifier, InterpolatedStringElement, Keyword, Operator, Parameter, ParameterWithDefault,
+    Parameters, Stmt, StmtAugAssign, StmtFor, StmtFunctionDef, StmtImportFrom, StmtRaise,
+    StmtReturn, StmtTry, UnaryOp,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextLen, TextRange};
@@ -928,7 +928,9 @@ impl<'a, 'db> Validator<'a, 'db> {
             let bound = match binding {
                 Binding::Name(target) => vec![target.inferred_type(model)?],
                 Binding::Augmented(assign) => self.augmented(assign, model)?,
-                Binding::Parameter(parameter) => vec![parameter.inferred_type(model)?],
+                Binding::Parameter(parameter) => {
+                    vec![parameter.as_parameter().inferred_type(model)?]
+                }
                 Binding::Other => return None,
             };
             for bound in bound {
@@ -1014,8 +1016,12 @@ impl<'a, 'db> Validator<'a, 'db> {
     // parameter not annotated `Callable`.
     fn function_binding(&self, binding: &Binding) -> bool {
         match binding {
-            Binding::Name(_) | Binding::Augmented(_) => false,
-            Binding::Parameter(parameter) => self.callable_parameter(parameter),
+            Binding::Parameter(AnyParameterRef::NonVariadic(parameter)) => {
+                self.callable_parameter(parameter)
+            }
+            Binding::Name(_)
+            | Binding::Augmented(_)
+            | Binding::Parameter(AnyParameterRef::Variadic(_)) => false,
             Binding::Other => true,
         }
     }
@@ -1359,10 +1365,10 @@ impl<'a, 'db> Validator<'a, 'db> {
     // `**` mappings to the program's own functions, and `print`'s `sep`,
     // `end` and `flush`, and reports the others.
     fn visit_call_arguments(&mut self, call: &'a ExprCall, print: bool) {
-        // TODO(https://github.com/aaron-ang/ferropy/issues/10): after the ty upgrade
-        // described in `rust_type.rs`, accept `f(*t)` for fixed-length tuples.
-        // The emitter spreads starred arguments only into `print`.
-        if !analysis::builtin(self.model, &call.func, "print") {
+        let own = self.own_function(&call.func);
+        // The emitter spreads starred arguments only into `print` and the
+        // program's own functions.
+        if !own && !analysis::builtin(self.model, &call.func, "print") {
             for arg in call
                 .arguments
                 .args
@@ -1379,7 +1385,6 @@ impl<'a, 'db> Validator<'a, 'db> {
         let displays = ["print", "str"]
             .iter()
             .any(|name| analysis::builtin(self.model, &call.func, name));
-        let own = self.own_function(&call.func);
         // A `Callable` parameter receives the arguments an own function does.
         let passed = own
             || matches!(call.func.as_ref(), Expr::Name(_))
@@ -1554,13 +1559,10 @@ impl<'a, 'db> Validator<'a, 'db> {
             for parameter in parameters {
                 let variadic = parameter.is_variadic();
                 let parameter = parameter.as_parameter();
-                let ty = parameter.inferred_type(self.model);
-                let error = match ty {
-                    Some(ty) if variadic && self.dynamic_elements(ty) => {
-                        let ty = ty.display(self.model.db(), &self.environment);
-                        Some(("dynamic-type", format!("has type {ty}")))
-                    }
-                    _ => self.type_error_of(ty),
+                let error = if variadic {
+                    self.collection_error(parameter)
+                } else {
+                    self.type_error_of(parameter.inferred_type(self.model))
                 };
                 if self.typed
                     && let Some((code, reason)) = error
@@ -1579,6 +1581,18 @@ impl<'a, 'db> Validator<'a, 'db> {
             self.visit_expr(&lambda.body);
         } else {
             self.untyped(|validator| validator.visit_expr(&lambda.body));
+        }
+    }
+
+    // The type error of the tuple or dict that a variadic parameter collects.
+    fn collection_error(&self, parameter: &Parameter) -> Option<(&'static str, String)> {
+        let ty = parameter.inferred_type(self.model);
+        match ty {
+            Some(ty) if self.dynamic_elements(ty) => {
+                let ty = ty.display(self.model.db(), &self.environment);
+                Some(("dynamic-type", format!("has type {ty}")))
+            }
+            _ => self.type_error_of(ty),
         }
     }
 
@@ -1798,12 +1812,21 @@ impl<'a, 'db> Validator<'a, 'db> {
                 self.tainted.insert(param.parameter.name.range());
             }
         }
-        // Variadic parameters are already reported, so reading them repeats it.
-        for param in [&def.parameters.vararg, &def.parameters.kwarg]
-            .into_iter()
-            .flatten()
-        {
-            self.tainted.insert(param.name.range());
+        for (param, stars) in [(&def.parameters.vararg, "*"), (&def.parameters.kwarg, "**")] {
+            let Some(param) = param else {
+                continue;
+            };
+            if param.annotation.is_none() {
+                self.report.add(
+                    self.model.file(),
+                    param.name.range(),
+                    "missing-annotation",
+                    format!("unannotated parameter `{stars}{}`", param.name),
+                );
+                self.tainted.insert(param.name.range());
+            } else if self.collection_error(param).is_some() {
+                self.tainted.insert(param.name.range());
+            }
         }
     }
 }
@@ -2081,6 +2104,26 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
 
     // A `Callable` parameter's annotation has no type with a representation,
     // but each of its parts must have one.
+    fn visit_parameters(&mut self, parameters: &'a Parameters) {
+        for parameter in parameters.iter_non_variadic_params() {
+            if let Some(default) = &parameter.default {
+                self.visit_expr(default);
+            }
+        }
+        for parameter in parameters {
+            if !parameter.is_variadic() {
+                self.visit_parameter(parameter.as_parameter());
+            } else if let Some(annotation) = parameter.annotation() {
+                // Only the type of the collected values matters: the
+                // annotation can also be a starred tuple.
+                let error = self.collection_error(parameter.as_parameter());
+                if let Some((code, reason)) = error.filter(|_| self.typed) {
+                    self.add(annotation, code, &reason);
+                }
+            }
+        }
+    }
+
     fn visit_parameter(&mut self, parameter: &'a Parameter) {
         let Some(annotation) = parameter.annotation.as_deref() else {
             return;

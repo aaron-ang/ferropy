@@ -68,7 +68,7 @@ impl Emitter<'_, '_> {
         self.type_argument(receiver, KnownClass::Dict, 0)
     }
 
-    fn type_argument(
+    pub(super) fn type_argument(
         &self,
         receiver: &Expr,
         class: KnownClass,

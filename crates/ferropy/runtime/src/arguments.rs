@@ -1,9 +1,9 @@
-//! Binding the keyword arguments of a call with `**` unpacking, with the
-//! errors and ordering of `CPython`'s calls.
+//! Binding the arguments of a call that unpacks iterables or mappings, with
+//! the errors and ordering of `CPython`'s calls.
 
 use std::collections::HashSet;
 
-use crate::{Exception, PyDict, Result, Value, raise, strings};
+use crate::{Exception, PyDict, PyTuple, Result, Value, raise, strings};
 
 /// How a call can pass a parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,6 +14,22 @@ pub enum Kind {
     Positional,
     /// Only by name.
     KeywordOnly,
+    /// Holds the positional arguments that no other parameter takes, as
+    /// `*args` does.
+    Variadic,
+    /// Holds the keyword arguments that name no other parameter, as
+    /// `**kwargs` does.
+    Keywords,
+}
+
+impl Kind {
+    const fn takes_position(self) -> bool {
+        matches!(self, Self::PositionalOnly | Self::Positional)
+    }
+
+    const fn takes_name(self) -> bool {
+        matches!(self, Self::Positional | Self::KeywordOnly)
+    }
 }
 
 /// A parameter of the called function.
@@ -36,28 +52,46 @@ impl Parameter {
     }
 }
 
-/// The keyword arguments of one call, merged in source order as `CPython`
-/// merges them before the call binds them.
+/// The arguments of one call that its source does not match to parameters,
+/// merged in source order as `CPython` merges them before the call binds
+/// them.
 #[derive(Debug)]
-pub struct Keywords {
+pub struct Arguments {
     function: &'static str,
+    positional: Vec<Value>,
     names: HashSet<String>,
-    unpacked: Vec<(String, Value)>,
+    keywords: Vec<(String, Value)>,
 }
 
-impl Keywords {
-    /// Start the keywords of a call to `function`, the module-qualified name
-    /// that a duplicate keyword's error reports.
+impl Arguments {
+    /// Start the arguments of a call to `function`, the module-qualified
+    /// name that a duplicate keyword's error reports.
     #[must_use]
     pub fn new(function: &'static str) -> Self {
         Self {
             function,
+            positional: Vec::new(),
             names: HashSet::new(),
-            unpacked: Vec::new(),
+            keywords: Vec::new(),
         }
     }
 
-    /// Merge a run of keyword arguments that the call names.
+    /// Add a positional argument.
+    pub fn push(&mut self, value: Value) {
+        self.positional.push(value);
+    }
+
+    /// Add the items of a starred argument.
+    ///
+    /// # Errors
+    /// Raises a type error for a value that is not iterable.
+    pub fn extend(&mut self, iterable: Value) -> Result<()> {
+        self.positional.extend(iterable.starred()?);
+        Ok(())
+    }
+
+    /// Merge a run of keyword arguments that the source matches to
+    /// parameters.
     ///
     /// # Errors
     /// Raises a type error when an earlier `**` mapping passed a name.
@@ -65,6 +99,16 @@ impl Keywords {
         for name in names {
             self.merge(name)?;
         }
+        Ok(())
+    }
+
+    /// Merge a keyword argument for the function's `**kwargs`.
+    ///
+    /// # Errors
+    /// Raises a type error when an earlier `**` mapping passed the name.
+    pub fn keyword(&mut self, name: &str, value: Value) -> Result<()> {
+        self.merge(name)?;
+        self.keywords.push((name.to_owned(), value));
         Ok(())
     }
 
@@ -79,7 +123,7 @@ impl Keywords {
                 return Err(raise!(TypeError, "keywords must be strings"));
             };
             self.merge(&name)?;
-            self.unpacked.push((name, value));
+            self.keywords.push((name, value));
         }
         Ok(())
     }
@@ -96,30 +140,75 @@ impl Keywords {
         }
     }
 
-    /// Bind the unpacked entries to the parameters of the function whose
-    /// qualified name is `qualname`, given the parameters that the call
-    /// passes by position or by name.
+    /// Bind the arguments to the parameters of the function whose qualified
+    /// name is `qualname`. `given` marks the parameters that the source
+    /// passes an argument, the first `leading` of them by position.
     ///
     /// # Errors
-    /// Raises a type error, as `CPython` does, for an entry that names no
-    /// parameter or one the call already passed, and for a missing
-    /// argument.
-    pub fn bind(self, qualname: &str, parameters: &[Parameter], given: &[bool]) -> Result<Bound> {
+    /// Raises a type error, as `CPython` does, for too many positional
+    /// arguments, for a keyword that names no parameter or one the call
+    /// already passed, and for a missing argument.
+    pub fn bind(
+        self,
+        qualname: &str,
+        parameters: &[Parameter],
+        given: &[bool],
+        leading: usize,
+    ) -> Result<Bound> {
+        let variadic = |kind| {
+            parameters
+                .iter()
+                .position(|parameter| parameter.kind == kind)
+        };
+        let multiple = |name: &str| {
+            raise!(
+                TypeError,
+                "{qualname}() got multiple values for argument '{name}'"
+            )
+        };
         let mut values = vec![None; parameters.len()];
-        for (name, value) in self.unpacked {
-            let found = parameters.iter().position(|parameter| {
-                parameter.kind != Kind::PositionalOnly && parameter.name == name
-            });
-            let Some(index) = found else {
-                return Err(unexpected(qualname, &name, parameters, &self.names));
-            };
+        let positions = parameters
+            .iter()
+            .filter(|parameter| parameter.kind.takes_position())
+            .count();
+        let passed = leading + self.positional.len();
+        let mut positional = self.positional.into_iter();
+        for (index, value) in (leading..positions).zip(positional.by_ref()) {
             if given[index] {
-                return Err(raise!(
-                    TypeError,
-                    "{qualname}() got multiple values for argument '{name}'"
-                ));
+                return Err(multiple(parameters[index].name));
             }
             values[index] = Some(value);
+        }
+        if let Some(index) = variadic(Kind::Variadic) {
+            values[index] = Some(Value::Tuple(PyTuple::new(positional.collect())));
+        }
+        let mut rest = Vec::new();
+        for (name, value) in self.keywords {
+            let found = parameters
+                .iter()
+                .position(|parameter| parameter.kind.takes_name() && parameter.name == name);
+            let Some(index) = found else {
+                if variadic(Kind::Keywords).is_none() {
+                    return Err(unexpected(qualname, &name, parameters, &self.names));
+                }
+                rest.push((Value::Str(name), value));
+                continue;
+            };
+            if given[index] || values[index].is_some() {
+                return Err(multiple(&name));
+            }
+            values[index] = Some(value);
+        }
+        if let Some(index) = variadic(Kind::Keywords) {
+            values[index] = Some(Value::Dict(PyDict::from_pairs(rest)?));
+        }
+        if passed > positions && variadic(Kind::Variadic).is_none() {
+            let plural = if positions == 1 { "" } else { "s" };
+            let were = if passed == 1 { "was" } else { "were" };
+            return Err(raise!(
+                TypeError,
+                "{qualname}() takes {positions} positional argument{plural} but {passed} {were} given"
+            ));
         }
         let missing = |keyword_only: bool| -> Vec<String> {
             parameters
@@ -190,7 +279,7 @@ fn missing_arguments(qualname: &str, kind: &str, names: &[String]) -> Exception 
     )
 }
 
-/// The values that a call's `**` mappings bind, one slot per parameter.
+/// The values that the call binds when it runs, one slot per parameter.
 #[derive(Debug)]
 pub struct Bound(Vec<Option<Value>>);
 
@@ -204,7 +293,7 @@ impl Bound {
     /// binding has checked the call passes.
     ///
     /// # Panics
-    /// Panics if no mapping bound the parameter.
+    /// Panics if the call bound no value to the parameter.
     pub fn required(&mut self, index: usize) -> Value {
         self.take(index)
             .expect("binding reports a missing argument")

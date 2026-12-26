@@ -125,7 +125,6 @@ fn starred_arguments_are_rejected() {
             print(i)
     "});
     insta::assert_snapshot!(errors, @"
-    input.py:6:9: error[unsupported-syntax] starred argument is not supported yet
     input.py:6:26: error[unsupported-syntax] starred argument is not supported yet
     input.py:6:50: error[unsupported-syntax] starred argument is not supported yet
     input.py:7:16: error[unsupported-syntax] starred argument is not supported yet
@@ -539,8 +538,6 @@ fn class_bodies_report_type_errors() {
     input.py:25:20: error[dynamic-type] `json.loads('[]')` has type Any
     input.py:29:17: error[unsupported-syntax] nested function is not supported yet
     input.py:35:15: error[unsupported-syntax] `async` function is not supported
-    input.py:38:9: error[unsupported-syntax] `*args` or `**kwargs` parameter is not supported
-    input.py:45:9: error[unsupported-syntax] `*args` or `**kwargs` parameter is not supported
     ");
 }
 
@@ -630,15 +627,17 @@ fn emitter_rejections_report_across_modules() {
 #[test]
 fn rejected_signatures_keep_emitter_rejections() {
     let errors = report(indoc! {"
-        def f(*xs: int) -> int:
-            return len(xs)
+        def f[T](x: T) -> T:
+            return x
 
 
-        print(f())
+        print(f(1))
         print('1'.isdigit())
     "});
     insta::assert_snapshot!(errors, @r#"
-    input.py:1:5: error[unsupported-syntax] `*args` or `**kwargs` parameter is not supported
+    input.py:1:5: error[unsupported-syntax] type parameter list is not supported
+    input.py:1:13: error[unsupported-type] `T` has type T@f
+    input.py:1:19: error[unsupported-type] `T` has type T@f
     input.py:6:7: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
     "#);
 }

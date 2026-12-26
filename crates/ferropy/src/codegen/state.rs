@@ -74,6 +74,10 @@ pub(super) enum Kind {
     PositionalOnly,
     Positional,
     KeywordOnly,
+    // `*args`, which holds the other positional arguments.
+    Variadic,
+    // `**kwargs`, which holds the other keyword arguments.
+    Keywords,
 }
 
 // A value that a nested function reads from a function around it.
@@ -113,9 +117,25 @@ impl Signature {
     // The index of the parameter a keyword argument binds.
     pub(super) fn keyword(&self, arg: &str) -> Option<usize> {
         self.names.iter().position(|name| {
-            name.as_ref()
-                .is_some_and(|(name, kind)| name == arg && *kind != Kind::PositionalOnly)
+            name.as_ref().is_some_and(|(name, kind)| {
+                name == arg && matches!(kind, Kind::Positional | Kind::KeywordOnly)
+            })
         })
+    }
+
+    // The parameter of a kind that the function has at most once.
+    pub(super) fn variadic(&self, kind: Kind) -> Option<usize> {
+        self.names
+            .iter()
+            .position(|name| name.as_ref().is_some_and(|&(_, found)| found == kind))
+    }
+
+    // The index after the last parameter that takes a positional argument.
+    pub(super) fn positions(&self) -> usize {
+        self.names
+            .iter()
+            .rposition(|name| matches!(name, Some((_, Kind::PositionalOnly | Kind::Positional))))
+            .map_or(self.captures.len(), |last| last + 1)
     }
 
     pub(super) fn path(&self, from: usize, wide: bool) -> TokenStream {

@@ -10,6 +10,7 @@ use ruff_text_size::Ranged;
 use super::expr::{self, Typed};
 use super::functions::boundary;
 use super::operands::Operand;
+use super::state::Kind;
 use super::{Emitter, Signature, Unsupported, projection::Consumption};
 use crate::analysis;
 use crate::rust_type::{Callable, RustType};
@@ -333,10 +334,8 @@ impl Emitter<'_, '_> {
         let at = function.start();
         let mut arguments = self.capture_arguments(&mut sig, at)?;
         let first = sig.captures.len();
-        if first + args.len() > arguments.len() {
-            bail!("{}: too many arguments", self.location(at));
-        }
-        for (index, (code, ty)) in (first..).zip(args) {
+        let mut args = args.into_iter();
+        for (index, (code, ty)) in (first..sig.positions()).zip(args.by_ref()) {
             let target = sig.params[index];
             let value = if ty == RustType::Value && target != RustType::Value {
                 expr::unbox(code, target)?
@@ -344,6 +343,16 @@ impl Emitter<'_, '_> {
                 (code, ty)
             };
             arguments[index] = Some((at, value));
+        }
+        let rest = args.map(expr::boxed).collect::<Vec<_>>();
+        if let Some(index) = sig.variadic(Kind::Variadic) {
+            let items = quote!(PyTuple::new(vec![#(#rest),*]));
+            arguments[index] = Some((at, (items, RustType::Tuple)));
+        } else if !rest.is_empty() {
+            bail!("{}: too many arguments", self.location(at));
+        }
+        if let Some(index) = sig.variadic(Kind::Keywords) {
+            arguments[index] = Some((at, (quote!(PyDict::new()), RustType::Dict)));
         }
         for (index, argument) in arguments.iter_mut().enumerate() {
             if argument.is_none() {
