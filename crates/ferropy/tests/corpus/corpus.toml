@@ -31,6 +31,35 @@ repository = "https://github.com/TheAlgorithms/Python"
 "machine_learning/frequent_pattern_growth.py" = "prints sets of strings, whose order follows the hash seed"
 "scripts/hacktoberfest_prep_update.py" = "calls the GitHub API, so its log depends on the network and the rate limit"
 
+# The data files that programs read through `__file__`, by path, as values of
+# `ferropy build --add-data`. A source is relative to the corpus's root and a
+# destination to the program's directory. The build bundles no such file unless
+# an entry names it, and the program then fails.
+[add-data]
+"data_compression/peak_signal_to_noise_ratio.py" = ["data_compression/image_data=image_data"]
+"digital_image_processing/rotation/rotation.py" = ["digital_image_processing/image_data/lena.jpg=../image_data"]
+"docs/conf.py" = ["pyproject.toml=.."]
+"project_euler/problem_011/sol1.py" = ["project_euler/problem_011/grid.txt=."]
+"project_euler/problem_011/sol2.py" = ["project_euler/problem_011/grid.txt=."]
+"project_euler/problem_013/sol1.py" = ["project_euler/problem_013/num.txt=."]
+"project_euler/problem_013/sol2.py" = ["project_euler/problem_013/num.txt=."]
+"project_euler/problem_018/solution.py" = ["project_euler/problem_018/triangle.txt=."]
+"project_euler/problem_022/sol1.py" = ["project_euler/problem_022/p022_names.txt=."]
+"project_euler/problem_022/sol2.py" = ["project_euler/problem_022/p022_names.txt=."]
+"project_euler/problem_042/solution42.py" = ["project_euler/problem_042/words.txt=."]
+"project_euler/problem_054/sol1.py" = ["project_euler/problem_054/poker_hands.txt=."]
+"project_euler/problem_059/sol1.py" = ["project_euler/problem_059/p059_cipher.txt=."]
+"project_euler/problem_067/sol1.py" = ["project_euler/problem_067/triangle.txt=."]
+"project_euler/problem_067/sol2.py" = ["project_euler/problem_067/triangle.txt=."]
+"project_euler/problem_081/sol1.py" = ["project_euler/problem_081/matrix.txt=."]
+"project_euler/problem_082/sol1.py" = ["project_euler/problem_082/input.txt=."]
+"project_euler/problem_089/sol1.py" = ["project_euler/problem_089/p089_roman.txt=."]
+"project_euler/problem_099/sol1.py" = ["project_euler/problem_099/base_exp.txt=."]
+"project_euler/problem_102/sol1.py" = ["project_euler/problem_102/p102_triangles.txt=."]
+"project_euler/problem_107/sol1.py" = ["project_euler/problem_107/p107_network.txt=."]
+"strings/anagrams.py" = ["strings/words.txt=."]
+"strings/detecting_english_programmatically.py" = ["strings/dictionary.txt=."]
+
 # Accepted programs the differential test cannot run, by path, with the
 # reason. `--sync` does not vendor them. A program needs an entry when it
 # reads input, which tests leave empty, or when it runs for longer than the

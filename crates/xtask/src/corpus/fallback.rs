@@ -156,7 +156,8 @@ pub(super) enum Build {
 
 /// Build the program at `path` in `checkout` for the Python release
 /// `python` and compare the binary with `CPython`, only by exit code if
-/// `manifest` lists its output as varying. The binary goes in the
+/// `manifest` lists its output as varying. The binary bundles the data files
+/// that `manifest` lists for the program. It goes in the
 /// build directory, `.ferropy/<name>`, and unpacks into a private temporary
 /// directory, since it refuses a cache below a directory that others can
 /// write to, as the checkout can be. Both are removed afterwards: a fallback
@@ -190,6 +191,14 @@ pub(super) fn build(
             "-o",
         ])
         .arg(&binary)
+        .args(
+            manifest
+                .add_data
+                .get(path)
+                .into_iter()
+                .flatten()
+                .flat_map(|value| ["--add-data", value]),
+        )
         .arg(path)
         .output()
         .with_context(|| format!("cannot run {}", ferropy.display()))?;

@@ -64,6 +64,7 @@ fn program(path: &str) -> Program {
         verdict: Verdict::Accepted,
         everywhere: true,
         build: Build::Failed(String::new()),
+        missing_data: Vec::new(),
         profile: Profile::default(),
         units: Some(1),
     }
@@ -154,13 +155,25 @@ fn warns_about_entries_that_no_longer_apply() {
         [varying]
         "gone.py" = "prints a time"
         "kept.py" = "prints a time"
+
+        [add-data]
+        "gone.py" = ["words.txt=."]
+        "kept.py" = ["words.txt=."]
+        "moved.py" = ["words.txt=."]
     "#})
     .unwrap();
-    let programs = [program("kept.py")];
+    let programs = [Program {
+        missing_data: vec!["words.txt".to_owned()],
+        ..program("kept.py")
+    }];
     let report = Report::new(&manifest, "", "3.14", &programs, 0, &BTreeSet::new()).unwrap();
     assert_eq!(
         report.outdated(),
-        ["`gone.py`: the corpus has no such program"]
+        [
+            "`gone.py`: the corpus has no such program",
+            "`moved.py`: the corpus has no such program",
+            "`kept.py`: the corpus has no data source `words.txt`",
+        ]
     );
 }
 

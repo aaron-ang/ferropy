@@ -106,6 +106,8 @@ struct Program {
     /// differential test needs.
     everywhere: bool,
     build: Build,
+    /// The data sources the manifest lists that the corpus lacks.
+    missing_data: Vec<String>,
     profile: Profile,
     /// How many units the program has when the strict gate accepts it, all
     /// of them native. A rejected program's build warning states how many
@@ -196,6 +198,7 @@ pub(crate) fn run(args: &Args) -> Result<()> {
                 &environment,
                 &manifest,
             )?,
+            missing_data: manifest.missing_data(&checkout, path),
             profile: profile::profile(&checkout, path, minor)?,
             units,
         })

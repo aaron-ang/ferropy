@@ -243,7 +243,8 @@ impl Report {
              corpus's dependencies, then each ran as the binary and under CPython, both with \
              empty stdin. Identical: exit code, stdout and stderr match after path \
              normalization. Nondeterministic: CPython's two runs differ, or `corpus.toml` lists the \
-             output as varying and the exit codes match. Programs the strict \
+             output as varying and the exit codes match. A build bundles the data files that `corpus.toml` lists for its \
+             program. Programs the strict \
              gate accepts build natively; if one raises, it reports the exception without the \
              traceback's stack, so its stderr differs. Rates are of all programs.\n\n\
              | Python | Built | Rejected | Failed | Build rate |\n\
@@ -304,15 +305,27 @@ impl Report {
     }
 }
 
-/// Describe each entry of `manifest` whose program is not among `programs`.
+/// Describe each entry of `manifest` whose program is not among `programs`,
+/// and each data source that the corpus lacks.
 fn outdated(manifest: &Manifest, programs: &[Program]) -> Vec<String> {
     let paths: BTreeSet<_> = programs.iter().map(|program| &program.path).collect();
-    manifest
+    let listed: BTreeSet<_> = manifest
         .varying
         .keys()
-        .filter(|path| !paths.contains(path))
-        .map(|path| format!("`{path}`: the corpus has no such program"))
-        .collect()
+        .chain(manifest.add_data.keys())
+        .collect();
+    let gone = listed
+        .difference(&paths)
+        .map(|path| format!("`{path}`: the corpus has no such program"));
+    let missing = programs.iter().flat_map(|program| {
+        program.missing_data.iter().map(|source| {
+            format!(
+                "`{}`: the corpus has no data source `{source}`",
+                program.path
+            )
+        })
+    });
+    gone.chain(missing).collect()
 }
 
 fn ranked<K: Ord + Hash>(counts: HashMap<K, usize>) -> Vec<(K, usize)> {
