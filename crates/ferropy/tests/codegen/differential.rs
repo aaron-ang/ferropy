@@ -139,6 +139,18 @@ pub fn compare_error(program: impl Into<Program>) {
     assert!(raised, "{program:?} raises on no release");
 }
 
+// Compare stdout, stderr and the exit status on every release, for a program
+// that ends with `SystemExit`.
+#[track_caller]
+pub fn compare_exit(program: impl Into<Program>) {
+    let program = program.into();
+    let dir = support::test_dir();
+    for version in RELEASES {
+        let (_, python, native) = execute(&dir, &program, version);
+        assert_eq!(native, python, "{program:?} on {version}");
+    }
+}
+
 // What a run printed, its exit status and the type of the exception it
 // ended with, if any.
 #[derive(Debug, PartialEq, Eq)]

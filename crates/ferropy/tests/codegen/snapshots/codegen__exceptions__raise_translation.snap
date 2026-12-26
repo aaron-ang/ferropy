@@ -1,0 +1,19 @@
+---
+source: crates/ferropy/tests/codegen/exceptions.rs
+expression: translation
+---
+fn f0(v0: PyInt) -> rt::Result<PyInt> {
+    if v0 < PyInt::from(0i64) {
+        return Err(
+            rt::Exception::raised(
+                rt::ExceptionKind::ValueError,
+                Some(Value::from(format!("negative: {}", v0.to_str()?))),
+            ),
+        );
+    }
+    return Ok(v0);
+}
+fn run() -> rt::Result<()> {
+    rt::println!("{}", f0(PyInt::from(1i64))?.to_str()?);
+    Ok(())
+}
