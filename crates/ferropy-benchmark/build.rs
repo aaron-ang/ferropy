@@ -31,7 +31,13 @@ const NATIVE: [&str; 7] = [
 fn main() {
     pyo3_build_config::use_pyo3_cfgs();
     pyo3_build_config::add_libpython_rpath_link_args();
-    pyo3_build_config::add_python_framework_link_args();
+    // PyO3 passes the linker an empty rpath when the prefix is empty.
+    if pyo3_build_config::get()
+        .python_framework_prefix()
+        .is_some_and(|prefix| !prefix.is_empty())
+    {
+        pyo3_build_config::add_python_framework_link_args();
+    }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let programs = manifest.join("programs");

@@ -16,7 +16,13 @@ python_dlls!(dll_names);
 fn main() {
     pyo3_build_config::use_pyo3_cfgs();
     pyo3_build_config::add_libpython_rpath_link_args();
-    pyo3_build_config::add_python_framework_link_args();
+    // PyO3 passes the linker an empty rpath when the prefix is empty.
+    if pyo3_build_config::get()
+        .python_framework_prefix()
+        .is_some_and(|prefix| !prefix.is_empty())
+    {
+        pyo3_build_config::add_python_framework_link_args();
+    }
     println!("cargo::rerun-if-env-changed=FERROPY_TEST_PYTHON");
     println!("cargo::rustc-check-cfg=cfg(no_python)");
     if env::var("FERROPY_TEST_PYTHON").is_ok_and(|python| python == "none") {
