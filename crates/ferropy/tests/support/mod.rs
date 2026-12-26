@@ -1,4 +1,4 @@
-//! Shared integration helpers, re-exported below. See AGENTS.md for placement rules.
+//! Shared integration helpers, re-exported below. See CONTRIBUTING.md for placement rules.
 
 // Each binary uses only some of the helpers.
 #![allow(dead_code)]

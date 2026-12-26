@@ -12,6 +12,7 @@
 //! program's binary calls [`main`] with the functions whose bodies run
 //! natively, which calls from Python then reach.
 
+#![warn(missing_docs)]
 #![allow(unsafe_code)]
 
 mod cache;

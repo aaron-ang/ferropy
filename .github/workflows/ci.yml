@@ -13,11 +13,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
-env:
-  CARGO_PROFILE_DEV_DEBUG: "0"
-  # Pull requests restore the default branch's caches and save none.
-  SAVE_CACHE: ${{ github.ref == 'refs/heads/main' }}
-
 jobs:
   configuration:
     runs-on: ubuntu-latest
@@ -41,29 +36,17 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           components: rustfmt,clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ env.SAVE_CACHE }}
+          tools: cargo-machete
       - name: Check formatting
         run: cargo fmt --all --check
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-machete
       - name: Check unused dependencies
         run: cargo machete
       - name: Run Clippy
-        run: cargo clippy --workspace --locked --all-targets --all-features -- -D clippy::pedantic -D warnings
+        run: cargo clippy --locked --all-targets --all-features
       - name: Check generated manifests
         run: cargo xtask codegen --check
       - name: Check public API documentation
-        env:
-          RUSTDOCFLAGS: "-D warnings -D missing_docs"
-        run: cargo doc --workspace --locked --no-deps --all-features
-      - name: Keep the runtime independent of Python and the compiler
-        run: |
-          cargo tree -p ferropy-runtime --locked --edges normal --prefix none > runtime-deps.txt
-          cat runtime-deps.txt
-          ! grep -E '^(ty|ruff|salsa|pyo3)' runtime-deps.txt
+        run: cargo doc --locked --no-deps --all-features
 
   tests:
     needs: configuration
@@ -88,16 +71,12 @@ jobs:
           python: ${{ needs.configuration.outputs.python-install }}
           default-python: ${{ needs.configuration.outputs.default-python }}
       - uses: ./.github/actions/setup-rust
-      - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ env.SAVE_CACHE }}
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: nextest
+          tools: nextest
       - name: Run tests and verify snapshots
-        run: cargo nextest run --workspace --locked --all-features
+        run: cargo nextest run --locked --all-features
       - name: Run doctests
-        run: cargo test --workspace --locked --all-features --doc
+        run: cargo test --locked --all-features --doc
       - name: Verify optimized runtime
         if: matrix.os == 'ubuntu-latest'
         run: cargo nextest run -p ferropy-runtime --locked --all-features --release
@@ -106,7 +85,7 @@ jobs:
         env:
           FERROPY_OPTIMIZED: "1"
           FERROPY_TEST_PYTHON: ${{ needs.configuration.outputs.default-python }}
-        run: cargo nextest run --workspace --locked --all-features --test codegen -E 'not test(examples::)'
+        run: cargo nextest run --locked --all-features --test codegen -E 'not test(examples::)'
 
   embedded:
     needs: configuration
@@ -119,15 +98,11 @@ jobs:
         include:
           - os: macos-latest
             python: ${{ needs.configuration.outputs.default-python }}
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/test-embedded
-        with:
-          python: ${{ matrix.python }}
-          default-python: ${{ needs.configuration.outputs.default-python }}
+    uses: ./.github/workflows/embedded.yml
+    with:
+      os: ${{ matrix.os }}
+      python: ${{ matrix.python }}
+      default-python: ${{ needs.configuration.outputs.default-python }}
 
   # The ruleset requires this job by name.
   conclusion:

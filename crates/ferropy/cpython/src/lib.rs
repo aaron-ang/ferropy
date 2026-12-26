@@ -1,6 +1,8 @@
 //! Keep raw C API calls, object layout access, and interpreter watchers inside
 //! this crate so generated mixed code uses safe operations.
 
+#![warn(missing_docs)]
+
 mod boxing;
 #[cfg(any(Py_3_12, feature = "extension"))]
 mod capi;

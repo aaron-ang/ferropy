@@ -2,6 +2,8 @@
 //! [`codegen::emit_rust`] or compile a native binary with [`build::build`].
 //! Generation checks the whole file before emitting code.
 
+#![warn(missing_docs)]
+
 mod analysis;
 pub mod build;
 pub mod codegen;

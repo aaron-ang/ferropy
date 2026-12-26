@@ -27,6 +27,7 @@ const LOCK: &str = "lock";
 pub(super) struct Directory {
     path: PathBuf,
     lock: PathBuf,
+    #[cfg_attr(windows, allow(dead_code, reason = "keeps the lock while it is open"))]
     file: File,
 }
 
