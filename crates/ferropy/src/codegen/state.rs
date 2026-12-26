@@ -86,6 +86,9 @@ pub(super) struct Capture {
     // Whether the function or one nested in it reads the value by name,
     // which binds it under `local`.
     pub(super) direct: bool,
+    // Whether the function that binds the value keeps it in a cell, since
+    // it may change or be unbound when this function reads it.
+    pub(super) cell: bool,
 }
 
 // The value a call passes for a parameter it gives no argument.

@@ -158,33 +158,81 @@ pub(crate) fn shared<'a, 'ast>(
                 .filter(|load| load.id == free.name.id)
                 .collect();
             reads.sort_by_key(Ranged::start);
-            let bindings = free
-                .bindings
-                .iter()
-                .map(|&range| {
-                    let parameter = parameters.and_then(|parameters| {
-                        parameters
-                            .iter_non_variadic_params()
-                            .find(|parameter| parameter.name().range() == range)
-                    });
-                    if let Some(parameter) = parameter {
-                        return Binding::Parameter(parameter);
-                    }
-                    targets
-                        .0
-                        .iter()
-                        .find(|target| target.range() == range)
-                        .map_or(Binding::Other, |target| Binding::Name(target))
-                })
-                .collect();
+            let bindings = bindings(parameters, &targets, &free.bindings);
             Shared { reads, bindings }
         })
         .collect()
 }
 
-/// Report whether `binding`, the only binding of a name, binds it on every
-/// path before `start`: as a parameter, or in a statement directly in
-/// `body` that ends before `start`.
+// The binding at each of `ranges`: a parameter in `parameters`, or a name
+// among `targets`.
+fn bindings<'ast>(
+    parameters: Option<&'ast Parameters>,
+    targets: &Targets<'ast>,
+    ranges: &[TextRange],
+) -> Vec<Binding<'ast>> {
+    ranges
+        .iter()
+        .map(|&range| {
+            let parameter = parameters.and_then(|parameters| {
+                parameters
+                    .iter_non_variadic_params()
+                    .find(|parameter| parameter.name().range() == range)
+            });
+            if let Some(parameter) = parameter {
+                return Binding::Parameter(parameter);
+            }
+            targets
+                .0
+                .iter()
+                .find(|target| target.range() == range)
+                .map_or(Binding::Other, |target| Binding::Name(target))
+        })
+        .collect()
+}
+
+/// Report whether the function `outer` binds `free` once, before `def`, on
+/// every path, so `def`, which `outer` contains, can read the value the
+/// binding gives.
+pub(crate) fn fixed(outer: &StmtFunctionDef, def: &StmtFunctionDef, free: &Free) -> bool {
+    !deletes(&outer.body, &free.name.id)
+        && matches!(free.bindings.as_slice(),
+            [binding] if runs_before(Some(&outer.parameters), &outer.body, def.start(), *binding))
+}
+
+/// Report whether a function that `outer` defines reads `name` from `outer`
+/// without [`fixed`] proving its value, so `outer` keeps it in a cell that
+/// every function reading it shares.
+pub(crate) fn shared_with_functions(
+    model: &SemanticModel,
+    parsed: &ParsedModuleRef,
+    outer: &StmtFunctionDef,
+    name: &str,
+) -> bool {
+    super::scope_functions(model, &outer.body)
+        .into_iter()
+        .any(|def| {
+            free_names(model, parsed, def).iter().any(|free| {
+                free.name.id == name
+                    && free.binder == Some(outer.range())
+                    && !fixed(outer, def, free)
+            })
+        })
+}
+
+/// Every binding of `free` in the function `outer`.
+pub(crate) fn outer_bindings<'ast>(
+    outer: &'ast StmtFunctionDef,
+    free: &Free,
+) -> Vec<Binding<'ast>> {
+    let mut targets = Targets(Vec::new());
+    targets.visit_body(&outer.body);
+    bindings(Some(&outer.parameters), &targets, &free.bindings)
+}
+
+// Report whether `binding`, the only binding of a name, binds it on every
+// path before `start`: as a parameter, or in a statement directly in
+// `body` that ends before `start`.
 fn runs_before(
     parameters: Option<&Parameters>,
     body: &[Stmt],

@@ -710,12 +710,13 @@ fn rejected_nested_functions_fall_back_with_their_outer_function() {
         "input.py",
         indoc! {"
             def outer(n: int) -> int:
-                k = 1
+                if n > 0:
+                    def helper() -> int:
+                        return n
 
                 def rejected() -> int:
-                    return k + n
+                    return helper() + n
 
-                k = 2
                 return rejected()
 
 
@@ -732,7 +733,7 @@ fn rejected_nested_functions_fall_back_with_their_outer_function() {
     insta::assert_snapshot!(notes, @"
     input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level
     input.py:1:5: `outer` needs the interpreter: a nested function
-    input.py:11:5: `native` needs the interpreter: a nested function
+    input.py:12:5: `native` needs the interpreter: a nested function
     ");
 }
 

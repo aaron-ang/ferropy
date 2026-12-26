@@ -620,7 +620,6 @@ impl<'a> Validator<'a, '_> {
     // has ty's type, up to the literal value of a scalar, which only a
     // subscript or code that ty proves never runs could depend on.
     fn check_shared(&mut self, generator: &ExprGenerator) {
-        let db = self.model.db();
         let shared = closure::shared(self.model, self.parsed, generator);
         let pruned = !shared.is_empty() && analysis::prunes(self.model, generator.range());
         let mut indices = Indices(Vec::new());
@@ -633,50 +632,73 @@ impl<'a> Validator<'a, '_> {
         }
         for variable in &shared {
             for read in &variable.reads {
-                let Some(ty) = read.inferred_type(self.model) else {
+                if read.inferred_type(self.model).is_none() {
                     continue;
-                };
-                let kind = rust_type::to_rust_type(db, &self.environment, ty)
-                    .ok()
-                    .filter(|&kind| scalar(kind));
-                let mut exact = true;
-                let mut fits = true;
-                for binding in &variable.bindings {
-                    let bound = match binding {
-                        Binding::Name(target) => target.inferred_type(self.model),
-                        Binding::Parameter(parameter) => parameter.inferred_type(self.model),
-                        Binding::Other => None,
-                    };
-                    let Some(bound) = bound else {
-                        fits = false;
-                        continue;
-                    };
-                    if bound.is_assignable_to(db, &self.environment, ty) {
-                        continue;
-                    }
-                    let other = rust_type::to_rust_type(db, &self.environment, bound).ok();
-                    if kind
-                        .zip(other)
-                        .is_some_and(|(kind, other)| kind.join(other) == kind)
-                    {
-                        exact = false;
-                    } else {
-                        fits = false;
-                    }
                 }
+                let Some(exact) = self.fits(read, &variable.bindings) else {
+                    self.reject_shared(read);
+                    break;
+                };
                 let indexed = indices
                     .0
                     .iter()
                     .any(|index| index.contains_range(read.range()));
-                if !fits || (!exact && (pruned || indexed)) {
-                    let construct = format!(
-                        "generator expression that reads `{}`, which may hold another type when the generator runs",
-                        read.id
-                    );
-                    self.unsupported(read.range(), &Unsupported::new(construct, true));
+                if !exact && (pruned || indexed) {
+                    self.reject_shared(read);
                     break;
                 }
             }
+        }
+    }
+
+    fn reject_shared(&mut self, read: &ExprName) {
+        let construct = format!(
+            "generator expression that reads `{}`, which may hold another type when the generator runs",
+            read.id
+        );
+        self.unsupported(read.range(), &Unsupported::new(construct, true));
+    }
+
+    // Report whether a variable that `read` reads through a shared cell can
+    // hold the value of each of `bindings` at the type ty gives the read:
+    // `Some(true)` when ty's type accepts every binding, `Some(false)` when
+    // each other binding only has the same scalar Rust type, so code that ty
+    // decides from a literal value may be wrong, and `None` otherwise.
+    fn fits(&self, read: &ExprName, bindings: &[Binding]) -> Option<bool> {
+        let db = self.model.db();
+        let ty = read.inferred_type(self.model)?;
+        let kind = rust_type::to_rust_type(db, &self.environment, ty)
+            .ok()
+            .filter(|&kind| scalar(kind));
+        let mut exact = true;
+        for binding in bindings {
+            let bound = match binding {
+                Binding::Name(target) => target.inferred_type(self.model),
+                Binding::Parameter(parameter) => parameter.inferred_type(self.model),
+                Binding::Other => None,
+            }?;
+            if bound.is_assignable_to(db, &self.environment, ty) {
+                continue;
+            }
+            let other = rust_type::to_rust_type(db, &self.environment, bound).ok()?;
+            if !kind.is_some_and(|kind| kind.join(other) == kind) {
+                return None;
+            }
+            exact = false;
+        }
+        Some(exact)
+    }
+
+    // Report whether `binding` binds a function, a class or another value
+    // that no cell holds: anything but an assignment to a name or a
+    // parameter not annotated `Callable`.
+    fn function_binding(&self, binding: &Binding) -> bool {
+        match binding {
+            Binding::Name(_) => false,
+            Binding::Parameter(parameter) => parameter.annotation().is_some_and(|annotation| {
+                analysis::callable_annotation(self.model, annotation).is_some()
+            }),
+            Binding::Other => true,
         }
     }
 
@@ -1282,21 +1304,33 @@ impl<'a> Validator<'a, '_> {
                 continue;
             }
             let name = &free.name.id;
-            let construct = match free.bindings.as_slice() {
-                _ if closure::deletes(&outer.body, name) => {
+            let bindings = closure::outer_bindings(outer, &free);
+            let unsupported = if free.bindings.iter().any(|&binding| imports(outer, binding)) {
+                let construct = format!("closure over `{name}`, which `{}` imports", outer.name);
+                Unsupported::new(construct, false)
+            } else if closure::fixed(outer, def, &free) {
+                continue;
+            } else if bindings.is_empty()
+                || bindings
+                    .iter()
+                    .any(|binding| self.function_binding(binding))
+            {
+                let construct = if closure::deletes(&outer.body, name) {
                     format!("closure over `{name}`, which `{}` deletes", outer.name)
-                }
-                [binding] if bound_before(outer, def, *binding) => continue,
-                [binding] if imports(outer, *binding) => {
-                    format!("closure over `{name}`, which `{}` imports", outer.name)
-                }
-                [] | [_] => format!(
-                    "closure over `{name}`, which `{}` binds in a block or after the `def`",
-                    outer.name
-                ),
-                _ => format!("closure over `{name}`, which `{}` rebinds", outer.name),
+                } else if bindings.len() > 1 {
+                    format!("closure over `{name}`, which `{}` rebinds", outer.name)
+                } else {
+                    format!(
+                        "closure over `{name}`, which `{}` binds in a block or after the `def`",
+                        outer.name
+                    )
+                };
+                Unsupported::new(construct, false)
+            } else {
+                // ty types the read with every binding that can reach it.
+                continue;
             };
-            self.unsupported(free.name.range(), &Unsupported::new(construct, false));
+            self.unsupported(free.name.range(), &unsupported);
         }
     }
 
@@ -1378,26 +1412,6 @@ fn simple_parameters(lambda: &ExprLambda) -> bool {
             && parameters.vararg.is_none()
             && parameters.kwarg.is_none()
     })
-}
-
-// Report whether a binding in `outer` runs before `def` on every path: it
-// binds a parameter, or a statement directly in the body before `def` binds
-// it without a block around it.
-fn bound_before(outer: &StmtFunctionDef, def: &StmtFunctionDef, binding: TextRange) -> bool {
-    outer
-        .parameters
-        .iter()
-        .any(|param| param.name().range() == binding)
-        || outer
-            .body
-            .iter()
-            .take_while(|stmt| stmt.end() <= def.start())
-            .any(|stmt| {
-                matches!(
-                    stmt,
-                    Stmt::Assign(_) | Stmt::AnnAssign(_) | Stmt::FunctionDef(_)
-                ) && stmt.range().contains_range(binding)
-            })
 }
 
 // Report whether values of `ty` hold no other values that ty types, so a

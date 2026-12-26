@@ -55,7 +55,7 @@ impl Emitter<'_, '_> {
         let local = self
             .locals
             .get(name.id.as_str())
-            .filter(|local| !local.cell)?;
+            .filter(|local| !local.cell())?;
         let RustType::Callable(callable) = local.ty else {
             return None;
         };

@@ -13,7 +13,7 @@ use super::comprehensions::Variable;
 use super::{
     Emitter, Unsupported,
     expr::{self, Typed},
-    stmt,
+    functions, stmt,
 };
 use crate::analysis::{self, ownership::Operations};
 use crate::rust_type::RustType;
@@ -36,9 +36,24 @@ pub(super) struct Local {
     pub(super) ty: RustType,
     mutable: bool,
     parameter: bool,
-    // Whether a stored generator shares the variable, which keeps it in an
-    // `rt::Cell`. A parameter moves into its cell when the function starts.
-    pub(super) cell: bool,
+    pub(super) storage: Storage,
+}
+
+// Where a local keeps its value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Storage {
+    Plain,
+    // An `rt::Cell` that a stored generator or a nested function shares. A
+    // parameter moves into its cell when the function starts.
+    Cell,
+    // The cell of a captured variable, which the caller passes.
+    Handed,
+}
+
+impl Storage {
+    fn shared(cell: bool) -> Self {
+        if cell { Storage::Cell } else { Storage::Plain }
+    }
 }
 
 impl Local {
@@ -46,8 +61,12 @@ impl Local {
         format_ident!("v{}", self.slot)
     }
 
+    pub(super) fn cell(&self) -> bool {
+        self.storage != Storage::Plain
+    }
+
     pub(super) fn borrowable(&self) -> bool {
-        !self.cell && !self.mutable && !self.ty.is_copy()
+        !self.cell() && !self.mutable && !self.ty.is_copy()
     }
 
     // Read the value of a shared variable named `name`.
@@ -67,10 +86,13 @@ impl Local {
 
     pub(super) fn declaration(&self) -> TokenStream {
         let (id, ty) = (self.id(), self.ty);
-        if self.cell && !self.parameter {
+        if self.cell() && !self.parameter {
             return quote!(#id: rt::Cell<#ty> = rt::Cell::default());
         }
-        let qualifier = (self.mutable && !self.cell).then(|| quote!(mut));
+        if self.storage == Storage::Handed {
+            return quote!(#id: rt::Cell<#ty>);
+        }
+        let qualifier = (self.mutable && !self.cell()).then(|| quote!(mut));
         quote!(#qualifier #id: #ty)
     }
 }
@@ -171,10 +193,19 @@ impl Emitter<'_, '_> {
                 ty,
                 mutable: false,
                 parameter: true,
-                cell: self.cells.contains(name),
+                storage: Storage::shared(self.cells.contains(name)),
             },
         );
         self.bound.insert(name.to_owned());
+    }
+
+    // Bind a captured variable that the caller passes as its cell.
+    pub(super) fn bind_cell(&mut self, name: &str, ty: RustType) {
+        self.cells.insert(name.to_owned());
+        self.bind_parameter(name, ty);
+        if let Some(local) = self.locals.get_mut(name) {
+            local.storage = Storage::Handed;
+        }
     }
 
     // Emit the body of a lambda with its parameters bound to fresh locals,
@@ -199,7 +230,7 @@ impl Emitter<'_, '_> {
                 ty,
                 mutable: false,
                 parameter: true,
-                cell: false,
+                storage: Storage::Plain,
             };
             ids.push(local.id());
             let shadowed = self.locals.insert(name.to_owned(), local);
@@ -248,7 +279,7 @@ impl Emitter<'_, '_> {
             };
         }
         let local = self.locals.get(key).filter(|local| {
-            !local.cell && self.bound.contains(key) && !self.poisoned.contains(key)
+            !local.cell() && self.bound.contains(key) && !self.poisoned.contains(key)
         })?;
         let id = local.id();
         Some((quote!(#id), local.ty))
@@ -262,7 +293,7 @@ impl Emitter<'_, '_> {
             .get(name)
             .filter(|_| self.bound.contains(name) && !self.poisoned.contains(name))?;
         let id = local.id();
-        let value = if local.cell {
+        let value = if local.cell() {
             local.shared(name)
         } else if local.ty.is_copy() {
             quote!(#id)
@@ -332,7 +363,7 @@ impl Emitter<'_, '_> {
             self.widen(key, name.range(), narrowed)?
         };
         let local = &self.locals[key];
-        if local.cell {
+        if local.cell() {
             let place = local.shared(key);
             return load(&place, storage, narrowed, owned, |_| place.clone());
         }
@@ -565,7 +596,7 @@ impl Emitter<'_, '_> {
         let value = expr::convert((value, ty), storage).expect("storage holds every assigned type");
         let local = self.locals.get_mut(key).expect("local exists");
         local.mutable |= self.loop_depth > 0 || reassigned;
-        let (id, cell) = (local.id(), local.cell);
+        let (id, cell) = (local.id(), local.cell());
         self.bound.insert(key.to_owned());
         self.poisoned.remove(key);
         let value = Operations::owned(value);
@@ -579,13 +610,22 @@ impl Emitter<'_, '_> {
     }
 
     // Add a local at the storage an earlier pass widened it to, or else `ty`.
-    fn add_local(&mut self, key: &str, ty: RustType) {
+    pub(super) fn add_local(&mut self, key: &str, ty: RustType) {
+        let ty = self.widened.get(key).copied().unwrap_or(ty);
+        let cell = self.cells.contains(key);
+        // A wide copy shares cells with the wide copies of the functions it
+        // calls, which take every parameter wide.
+        let ty = if cell && self.wide_body {
+            functions::boundary(ty)
+        } else {
+            ty
+        };
         let local = Local {
             slot: self.locals.len(),
-            ty: self.widened.get(key).copied().unwrap_or(ty),
+            ty,
             mutable: false,
             parameter: false,
-            cell: self.cells.contains(key),
+            storage: Storage::shared(cell),
         };
         self.locals.insert(key.to_owned(), local);
     }
@@ -614,7 +654,7 @@ impl Emitter<'_, '_> {
         if self.returns.is_none() && self.is_global(key) {
             let (path, _) = self.global(self.module, key, RustType::Value);
             self.push(quote!(rt::Global::clear(&#path);));
-        } else if let Some(local) = self.locals.get(key).filter(|local| local.cell) {
+        } else if let Some(local) = self.locals.get(key).filter(|local| local.cell()) {
             let id = local.id();
             self.push(quote!(#id.clear();));
         }
