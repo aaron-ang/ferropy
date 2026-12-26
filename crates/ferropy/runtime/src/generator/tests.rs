@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::{Result, RuntimeError, Value};
+use crate::{Result, Value, raise};
 
 use super::{Generator, chained, generate, skipped, yielded};
 
@@ -32,10 +32,10 @@ fn steps_run_as_items_are_pulled() {
 fn an_error_is_the_last_item_of_its_step() {
     let items: Vec<Result<Value>> = generate(|| {
         Ok(chained(
-            [Ok(int(1)), Err(RuntimeError::new("ValueError: boom"))].into_iter(),
+            [Ok(int(1)), Err(raise!(ValueError, "boom"))].into_iter(),
         ))
     })
-    .chain(generate(|| Err(RuntimeError::new("KeyError: 'k'"))))
+    .chain(generate(|| Err(raise!(KeyError, "'k'"))))
     .collect();
     let errors: Vec<String> = items
         .iter()
@@ -55,7 +55,7 @@ fn handles_share_one_pass() {
 
 #[test]
 fn an_error_finishes_the_generator() {
-    let items = [Err(RuntimeError::new("ValueError: boom")), Ok(int(1))];
+    let items = [Err(raise!(ValueError, "boom")), Ok(int(1))];
     let mut generator = Generator::new(items.into_iter());
     assert!(matches!(generator.next(), Some(Err(_))));
     assert!(generator.next().is_none());

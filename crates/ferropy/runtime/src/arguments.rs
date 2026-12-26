@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use crate::{PyDict, Result, RuntimeError, Value, strings};
+use crate::{Exception, PyDict, Result, Value, raise, strings};
 
 /// How a call can pass a parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,7 +76,7 @@ impl Keywords {
     pub fn unpack(&mut self, mapping: &PyDict) -> Result<()> {
         for (key, value) in mapping.pairs() {
             let Value::Str(name) = key else {
-                return Err(RuntimeError::new("TypeError: keywords must be strings"));
+                return Err(raise!(TypeError, "keywords must be strings"));
             };
             self.merge(&name)?;
             self.unpacked.push((name, value));
@@ -88,10 +88,11 @@ impl Keywords {
         if self.names.insert(name.to_owned()) {
             Ok(())
         } else {
-            Err(RuntimeError::owned(format!(
-                "TypeError: {} got multiple values for keyword argument '{name}'",
+            Err(raise!(
+                TypeError,
+                "{} got multiple values for keyword argument '{name}'",
                 self.function
-            )))
+            ))
         }
     }
 
@@ -113,9 +114,10 @@ impl Keywords {
                 return Err(unexpected(qualname, &name, parameters, &self.names));
             };
             if given[index] {
-                return Err(RuntimeError::owned(format!(
-                    "TypeError: {qualname}() got multiple values for argument '{name}'"
-                )));
+                return Err(raise!(
+                    TypeError,
+                    "{qualname}() got multiple values for argument '{name}'"
+                ));
             }
             values[index] = Some(value);
         }
@@ -151,7 +153,7 @@ fn unexpected(
     name: &str,
     parameters: &[Parameter],
     names: &HashSet<String>,
-) -> RuntimeError {
+) -> Exception {
     let positional_only: Vec<&str> = parameters
         .iter()
         .filter(|parameter| {
@@ -160,18 +162,20 @@ fn unexpected(
         .map(|parameter| parameter.name)
         .collect();
     if !positional_only.is_empty() {
-        return RuntimeError::owned(format!(
-            "TypeError: {qualname}() got some positional-only arguments passed as keyword arguments: '{}'",
+        return raise!(
+            TypeError,
+            "{qualname}() got some positional-only arguments passed as keyword arguments: '{}'",
             positional_only.join(", ")
-        ));
+        );
     }
-    RuntimeError::owned(format!(
-        "TypeError: {qualname}() got an unexpected keyword argument '{name}'"
-    ))
+    raise!(
+        TypeError,
+        "{qualname}() got an unexpected keyword argument '{name}'"
+    )
 }
 
 #[cold]
-fn missing_arguments(qualname: &str, kind: &str, names: &[String]) -> RuntimeError {
+fn missing_arguments(qualname: &str, kind: &str, names: &[String]) -> Exception {
     let listed = match names {
         [name] => name.clone(),
         [first, second] => format!("{first} and {second}"),
@@ -179,10 +183,11 @@ fn missing_arguments(qualname: &str, kind: &str, names: &[String]) -> RuntimeErr
         [] => unreachable!("only a missing argument is reported"),
     };
     let plural = if names.len() == 1 { "" } else { "s" };
-    RuntimeError::owned(format!(
-        "TypeError: {qualname}() missing {} required {kind} argument{plural}: {listed}",
+    raise!(
+        TypeError,
+        "{qualname}() missing {} required {kind} argument{plural}: {listed}",
         names.len()
-    ))
+    )
 }
 
 /// The values that a call's `**` mappings bind, one slot per parameter.

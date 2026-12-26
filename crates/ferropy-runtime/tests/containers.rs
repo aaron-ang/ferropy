@@ -14,7 +14,7 @@ fn repr<const N: usize>(values: [Value; N]) -> [String; N] {
     values.map(|value| value.repr().unwrap())
 }
 
-fn class(error: &ferropy_runtime::RuntimeError) -> String {
+fn class(error: &ferropy_runtime::Exception) -> String {
     error.to_string().split(':').next().unwrap().to_owned()
 }
 

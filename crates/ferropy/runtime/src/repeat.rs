@@ -1,7 +1,7 @@
 //! Sequence repetition, as `CPython`'s `list_repeat`, `tuple_repeat` and
 //! `unicode_repeat` compute it.
 
-use crate::{PyInt, Result, RuntimeError, format::MEMORY};
+use crate::{PyInt, Result, format::MEMORY, raise};
 
 /// Convert a repeat count as `PyNumber_AsSsize_t` does. A negative count
 /// repeats zero times.
@@ -9,9 +9,12 @@ pub(crate) fn count(count: &PyInt) -> Result<usize> {
     let n = count
         .small()
         .and_then(|n| isize::try_from(n).ok())
-        .ok_or(RuntimeError::new(
-            "OverflowError: cannot fit 'int' into an index-sized integer",
-        ))?;
+        .ok_or_else(|| {
+            raise!(
+                OverflowError,
+                "cannot fit 'int' into an index-sized integer"
+            )
+        })?;
     Ok(usize::try_from(n).unwrap_or(0))
 }
 

@@ -11,7 +11,7 @@
 use std::cmp::Ordering;
 
 use crate::compare::{self, Order};
-use crate::{PyList, PyNumber, Result, RuntimeError, Value, identity};
+use crate::{Exception, PyList, PyNumber, Result, Value, identity, raise};
 
 /// Return the first smallest value, as `min` does.
 ///
@@ -199,7 +199,7 @@ pub(crate) fn sort(values: &mut [Value], reverse: bool) -> Result<()> {
 // stops at an element pair that holds one. Nested sequences wait on an
 // explicit stack, so nesting depth is not limited, and a pair of sequences
 // that recurs inside its own comparison records `RecursionError`.
-fn total(a: &Value, b: &Value, error: &mut Option<RuntimeError>) -> Ordering {
+fn total(a: &Value, b: &Value, error: &mut Option<Exception>) -> Ordering {
     let mut stack: Vec<(Value, Value, usize)> = Vec::new();
     // The order of the pair just compared, and whether it stopped at a NaN
     // without an identity.
@@ -245,7 +245,7 @@ fn enter(
     a: &Value,
     b: &Value,
     stack: &mut Vec<(Value, Value, usize)>,
-    error: &mut Option<RuntimeError>,
+    error: &mut Option<Exception>,
 ) -> Option<(Ordering, bool)> {
     let order = match (a, b) {
         (Value::Int(x), Value::Int(y)) => x.cmp(y),
@@ -329,6 +329,6 @@ fn kind(value: &Value) -> &'static str {
     }
 }
 
-fn empty(name: &str) -> RuntimeError {
-    RuntimeError::owned(format!("ValueError: {name}() iterable argument is empty"))
+fn empty(name: &str) -> Exception {
+    raise!(ValueError, "{name}() iterable argument is empty")
 }

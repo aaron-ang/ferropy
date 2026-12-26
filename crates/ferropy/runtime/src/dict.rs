@@ -10,7 +10,7 @@ use foldhash::fast::RandomState;
 use hashbrown::HashTable;
 use num_bigint::BigInt;
 
-use crate::{PyInt, PyTuple, Result, RuntimeError, Value, compare, key::Key, repr, value};
+use crate::{Exception, PyInt, PyTuple, Result, Value, compare, key::Key, raise, repr, value};
 
 /// Which part of each entry a dict iterator yields.
 #[derive(Debug, Clone, Copy)]
@@ -149,9 +149,9 @@ fn hash_at(slots: &[Option<Entry>], position: usize) -> u64 {
 }
 
 // A failed key repr must not mask the original missing-key exception.
-fn missing(key: &Key) -> RuntimeError {
+fn missing(key: &Key) -> Exception {
     let text = repr::render(&key.0).unwrap_or_else(|_| "<exception str() failed>".into());
-    RuntimeError::owned(format!("KeyError: {text}"))
+    Exception::missing_key(text)
 }
 
 impl Default for PyDict {
@@ -388,8 +388,9 @@ impl Iterator for DictIter {
     fn next(&mut self) -> Option<Result<Value>> {
         let entries = self.dict.as_ref()?.entries();
         if entries.changes != self.changes {
-            return Some(Err(RuntimeError::new(
-                "RuntimeError: dictionary keys changed during iteration",
+            return Some(Err(raise!(
+                RuntimeError,
+                "dictionary keys changed during iteration"
             )));
         }
         let Some(position) = entries.next(self.position) else {

@@ -21,7 +21,7 @@ use std::{
 };
 
 use self::buffer::Buffer;
-use crate::{Python, Result};
+use crate::{Exception, ExceptionKind, Python, Result};
 
 struct Output {
     unbuffered: bool,
@@ -213,14 +213,14 @@ fn report(result: io::Result<()>, name: &str) {
     }
 }
 
-fn os_error(error: &io::Error, name: &str) -> String {
+fn os_error(error: &io::Error, name: &str) -> Exception {
     let Some(code) = error.raw_os_error() else {
-        let class = if error.kind() == ErrorKind::BrokenPipe {
-            "BrokenPipeError"
+        let kind = if error.kind() == ErrorKind::BrokenPipe {
+            ExceptionKind::BrokenPipeError
         } else {
-            "OSError"
+            ExceptionKind::OSError
         };
-        return format!("{class}: cannot write to {name}: {error}");
+        return Exception::from_args(kind, format_args!("cannot write to {name}: {error}"));
     };
     #[cfg(windows)]
     let (errno, text) = {
@@ -236,12 +236,12 @@ fn os_error(error: &io::Error, name: &str) -> String {
         (code, text)
     };
     // `EPIPE` is 32 on every supported platform.
-    let class = if errno == 32 {
-        "BrokenPipeError"
+    let kind = if errno == 32 {
+        ExceptionKind::BrokenPipeError
     } else {
-        "OSError"
+        ExceptionKind::OSError
     };
-    format!("{class}: [Errno {errno}] {text}")
+    Exception::from_args(kind, format_args!("[Errno {errno}] {text}"))
 }
 
 // The errno that CPython reports for a Windows error from a write. Its

@@ -1,8 +1,6 @@
 use std::{cmp::Ordering, fmt};
 
-use crate::{
-    Complex64, PyInt, Python, Result, RuntimeError, Truth, complex, float, format, identity,
-};
+use crate::{Complex64, Exception, PyInt, Python, Result, Truth, complex, float, format, identity};
 
 /// A numeric value whose Python kind is only known at runtime.
 #[derive(Debug, Clone)]
@@ -117,7 +115,7 @@ impl PyNumber {
     pub fn integer(self) -> Result<PyInt> {
         match self.positive() {
             Self::Int(n) => Ok(n),
-            _ => Err(RuntimeError::TYPE),
+            _ => Err(Exception::TYPE),
         }
     }
 
@@ -130,7 +128,7 @@ impl PyNumber {
             Self::Bool(b) => Ok(f64::from(*b)),
             Self::Int(n) => n.float(),
             Self::Float(n) => Ok(*n),
-            Self::Complex(_) => Err(RuntimeError::TYPE),
+            Self::Complex(_) => Err(Exception::TYPE),
         }
     }
 
@@ -204,7 +202,7 @@ impl PyNumber {
             Self::Complex(z) => {
                 let r = z.norm();
                 if r.is_infinite() && z.is_finite() {
-                    return Err(RuntimeError::OVERFLOW);
+                    return Err(Exception::OVERFLOW);
                 }
                 Ok(identity::fresh(r).into())
             }
@@ -262,7 +260,7 @@ impl PyNumber {
                 Op::Sub => a - b,
                 Op::Mul => a * b,
                 Op::Div | Op::FloorDiv | Op::Mod if b == 0.0 => {
-                    return Err(RuntimeError::ZERO);
+                    return Err(Exception::ZERO);
                 }
                 Op::Div => a / b,
                 Op::FloorDiv => float::divmod(a, b).0,

@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use crate::{Complex64, Op, Python, Result, RuntimeError, float, identity};
+use crate::{Complex64, Exception, Op, Python, Result, float, identity};
 
 pub(crate) fn display(z: Complex64, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     let component = |value| {
@@ -90,7 +90,7 @@ fn divide(a: Complex64, b: Complex64, python: Python) -> Result<Complex64> {
     let (abs_re, abs_im) = (b.re.abs(), b.im.abs());
     let quotient = if abs_re >= abs_im {
         if abs_re == 0.0 {
-            return Err(RuntimeError::ZERO);
+            return Err(Exception::ZERO);
         }
         let ratio = b.im / b.re;
         let denom = b.re + b.im * ratio;
@@ -127,7 +127,7 @@ fn divide_real(a: f64, b: Complex64) -> Result<Complex64> {
     let (abs_re, abs_im) = (b.re.abs(), b.im.abs());
     let quotient = if abs_re >= abs_im {
         if abs_re == 0.0 {
-            return Err(RuntimeError::ZERO);
+            return Err(Exception::ZERO);
         }
         let ratio = b.im / b.re;
         let denom = b.re + b.im * ratio;
@@ -156,7 +156,7 @@ pub(crate) fn binary(op: Op, a: Complex64, b: Complex64, python: Python) -> Resu
         Op::Sub => Ok(a - b),
         Op::Mul => Ok(product(a, b, python)),
         Op::Div => divide(a, b, python),
-        Op::FloorDiv | Op::Mod => Err(RuntimeError::TYPE),
+        Op::FloorDiv | Op::Mod => Err(Exception::TYPE),
     }
 }
 
@@ -184,9 +184,9 @@ pub(crate) fn mixed(
         (Op::Sub, false) => Ok(Complex64::new(z.re - real, z.im)),
         (Op::Sub, true) => Ok(Complex64::new(real - z.re, -z.im)),
         (Op::Mul, _) => Ok(Complex64::new(z.re * real, z.im * real)),
-        (Op::Div, false) if real == 0.0 => Err(RuntimeError::ZERO),
+        (Op::Div, false) if real == 0.0 => Err(Exception::ZERO),
         (Op::Div, false) => Ok(Complex64::new(z.re / real, z.im / real)),
         (Op::Div, true) => divide_real(real, z),
-        (Op::FloorDiv | Op::Mod, _) => Err(RuntimeError::TYPE),
+        (Op::FloorDiv | Op::Mod, _) => Err(Exception::TYPE),
     }
 }

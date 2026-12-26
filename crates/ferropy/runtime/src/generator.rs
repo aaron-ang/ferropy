@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::iter;
 use std::rc::Rc;
 
-use crate::{Result, RuntimeError, Value};
+use crate::{Result, Value, raise};
 
 /// The items that one step of a generator expression yields.
 pub type Items = Box<dyn Iterator<Item = Result<Value>>>;
@@ -51,9 +51,7 @@ impl Iterator for Generator {
 
     fn next(&mut self) -> Option<Result<Value>> {
         let Ok(mut items) = self.0.try_borrow_mut() else {
-            return Some(Err(RuntimeError::new(
-                "ValueError: generator already executing",
-            )));
+            return Some(Err(raise!(ValueError, "generator already executing")));
         };
         let item = items.as_mut()?.next();
         if !matches!(item, Some(Ok(_))) {

@@ -5,9 +5,9 @@ use std::rc::Rc;
 use num_bigint::BigInt;
 
 use crate::{
-    PyInt, PyList, Result, RuntimeError, Slice, Value,
+    PyInt, PyList, Result, Slice, Value,
     compare::{self, Order},
-    repeat,
+    raise, repeat,
     value::{self, position},
 };
 
@@ -48,7 +48,7 @@ impl PyTuple {
     pub fn get(&self, index: &PyInt) -> Result<Value> {
         position(index, self.0.len())
             .map(|i| self.0[i].clone())
-            .ok_or(RuntimeError::new("IndexError: tuple index out of range"))
+            .ok_or_else(|| raise!(IndexError, "tuple index out of range"))
     }
 
     /// The elements a slice selects, as a tuple. Selecting every element

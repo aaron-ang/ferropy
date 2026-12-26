@@ -10,7 +10,7 @@ use foldhash::fast::RandomState;
 use num_bigint::BigInt;
 use num_traits::FromPrimitive;
 
-use crate::{PyInt, PyTuple, Result, RuntimeError, Value, compare};
+use crate::{Exception, PyInt, PyTuple, Result, Value, compare, raise};
 
 /// A hashable dict key or set element. Equal keys hash equally across
 /// `bool`, `int`, `float` and `complex`, as in Python.
@@ -32,10 +32,11 @@ impl Key {
     pub(crate) fn stored(value: Value, role: &str) -> Result<Self> {
         let name = value.type_name();
         Self::checked(value).map_err(|error| {
-            RuntimeError::owned(format!(
-                "TypeError: cannot use '{name}' as {role} (unhashable type: '{}')",
+            raise!(
+                TypeError,
+                "cannot use '{name}' as {role} (unhashable type: '{}')",
                 error.0
-            ))
+            )
         })
     }
 
@@ -58,8 +59,8 @@ pub(crate) fn shared_hash(value: &impl Hash) -> u64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Unhashable(pub(crate) &'static str);
 
-pub(crate) fn unhashable(Unhashable(name): Unhashable) -> RuntimeError {
-    RuntimeError::owned(format!("TypeError: unhashable type: '{name}'"))
+pub(crate) fn unhashable(Unhashable(name): Unhashable) -> Exception {
+    raise!(TypeError, "unhashable type: '{name}'")
 }
 
 // Visit `value` and its nested tuple elements in preorder, stopping at the

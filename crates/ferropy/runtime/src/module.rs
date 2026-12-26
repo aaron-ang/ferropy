@@ -10,7 +10,7 @@ use std::{
     thread::{self, LocalKey, ThreadId},
 };
 
-use crate::{Result, RuntimeError};
+use crate::{Result, raise};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum State {
@@ -71,9 +71,10 @@ impl Module {
     /// Raises `AttributeError` when a circular import reads it too early.
     pub fn submodule(key: &'static LocalKey<Self>, package: &str, name: &str) -> Result<()> {
         if Self::running(key) {
-            return Err(RuntimeError::owned(format!(
-                "AttributeError: module '{package}' has no attribute '{name}'"
-            )));
+            return Err(raise!(
+                AttributeError,
+                "module '{package}' has no attribute '{name}'"
+            ));
         }
         Ok(())
     }
@@ -104,9 +105,10 @@ impl Owner {
         if *self.0.get_or_init(|| current) == current {
             Ok(())
         } else {
-            Err(RuntimeError::new(
-                "RuntimeError: the library was first called from another thread, \
-                 and its module state belongs to that thread",
+            Err(raise!(
+                RuntimeError,
+                "the library was first called from another thread, \
+                 and its module state belongs to that thread"
             ))
         }
     }
@@ -165,8 +167,7 @@ impl<T: Clone + 'static> Global<T> {
     ///
     /// Raises `NameError` if the module has not assigned the name yet.
     pub fn name(key: &'static LocalKey<Self>, name: &str) -> Result<T> {
-        Self::load(key)
-            .ok_or_else(|| RuntimeError::owned(format!("NameError: name '{name}' is not defined")))
+        Self::load(key).ok_or_else(|| raise!(NameError, "name '{name}' is not defined"))
     }
 
     /// Read the name as an attribute of its module, as `module.name` does.
@@ -176,9 +177,10 @@ impl<T: Clone + 'static> Global<T> {
     /// Raises `AttributeError` if the module has not assigned the name.
     pub fn attribute(key: &'static LocalKey<Self>, module: &str, name: &str) -> Result<T> {
         Self::load(key).ok_or_else(|| {
-            RuntimeError::owned(format!(
-                "AttributeError: module '{module}' has no attribute '{name}'"
-            ))
+            raise!(
+                AttributeError,
+                "module '{module}' has no attribute '{name}'"
+            )
         })
     }
 
@@ -188,10 +190,7 @@ impl<T: Clone + 'static> Global<T> {
     ///
     /// Raises `ImportError` if the module has not assigned the name.
     pub fn import(key: &'static LocalKey<Self>, module: &str, name: &str) -> Result<T> {
-        Self::load(key).ok_or_else(|| {
-            RuntimeError::owned(format!(
-                "ImportError: cannot import name '{name}' from '{module}'"
-            ))
-        })
+        Self::load(key)
+            .ok_or_else(|| raise!(ImportError, "cannot import name '{name}' from '{module}'"))
     }
 }

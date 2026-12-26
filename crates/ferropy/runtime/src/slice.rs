@@ -3,7 +3,7 @@
 
 use num_traits::Signed;
 
-use crate::{PyInt, Result, RuntimeError};
+use crate::{PyInt, Result, raise};
 
 /// The bounds of a slice such as `xs[lower:upper:step]`, with omitted
 /// bounds as `None`.
@@ -40,7 +40,7 @@ impl Slice {
     pub fn new(lower: Option<PyInt>, upper: Option<PyInt>, step: Option<PyInt>) -> Result<Self> {
         let step = match step.map(|n| clamp(&n)) {
             None => 1,
-            Some(0) => return Err(RuntimeError::new("ValueError: slice step cannot be zero")),
+            Some(0) => return Err(raise!(ValueError, "slice step cannot be zero")),
             // Negating the step must not overflow.
             Some(n) => n.max(-isize::MAX),
         };

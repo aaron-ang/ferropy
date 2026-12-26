@@ -10,9 +10,9 @@ use std::{
 use num_bigint::BigInt;
 
 use crate::{
-    PyInt, Result, RuntimeError, Slice, Value,
+    PyInt, Result, Slice, Value,
     compare::{self, Order},
-    order, repeat,
+    order, raise, repeat,
     value::{self, position},
 };
 
@@ -44,7 +44,7 @@ impl PyList {
         let values = self.0.borrow();
         position(index, values.len())
             .map(|i| values[i].clone())
-            .ok_or(RuntimeError::new("IndexError: list index out of range"))
+            .ok_or_else(|| raise!(IndexError, "list index out of range"))
     }
 
     /// Replace an element, counting from the end for negative indices.
@@ -53,9 +53,8 @@ impl PyList {
     /// Raises an index error outside the list.
     pub fn set(&self, index: &PyInt, value: Value) -> Result<()> {
         let mut values = self.0.borrow_mut();
-        let i = position(index, values.len()).ok_or(RuntimeError::new(
-            "IndexError: list assignment index out of range",
-        ))?;
+        let i = position(index, values.len())
+            .ok_or_else(|| raise!(IndexError, "list assignment index out of range"))?;
         values[i] = value;
         Ok(())
     }
@@ -78,13 +77,13 @@ impl PyList {
     /// length, and a type error when `values` is not iterable.
     pub fn assign_slice(&self, slice: Slice, values: Value) -> Result<()> {
         let indices = slice.indices(self.len());
-        let values = values
-            .elements()
-            .ok_or(RuntimeError::new(if indices.step == 1 {
-                "TypeError: can only assign an iterable"
+        let values = values.elements().ok_or_else(|| {
+            if indices.step == 1 {
+                raise!(TypeError, "can only assign an iterable")
             } else {
-                "TypeError: must assign iterable to extended slice"
-            }))?;
+                raise!(TypeError, "must assign iterable to extended slice")
+            }
+        })?;
         let mut items = self.0.borrow_mut();
         let removed: Vec<Value> = if indices.step == 1 {
             let start = indices.first.unsigned_abs();
@@ -96,11 +95,12 @@ impl PyList {
                 .map(|(i, value)| mem::replace(&mut items[i], value))
                 .collect()
         } else {
-            return Err(RuntimeError::owned(format!(
-                "ValueError: attempt to assign sequence of size {} to extended slice of size {}",
+            return Err(raise!(
+                ValueError,
+                "attempt to assign sequence of size {} to extended slice of size {}",
                 values.len(),
                 indices.len
-            )));
+            ));
         };
         drop(items);
         value::release(removed);
@@ -141,9 +141,8 @@ impl PyList {
     /// Raises an index error outside the list.
     pub fn delete(&self, index: &PyInt) -> Result<()> {
         let mut values = self.0.borrow_mut();
-        let i = position(index, values.len()).ok_or(RuntimeError::new(
-            "IndexError: list assignment index out of range",
-        ))?;
+        let i = position(index, values.len())
+            .ok_or_else(|| raise!(IndexError, "list assignment index out of range"))?;
         let removed = values.remove(i);
         drop(values);
         value::release(vec![removed]);
@@ -190,9 +189,9 @@ impl PyList {
     /// Raises a type error when `values` is not iterable.
     pub fn extend(&self, values: Value) -> Result<()> {
         let type_name = values.type_name();
-        let values = values.elements().ok_or_else(|| {
-            RuntimeError::owned(format!("TypeError: '{type_name}' object is not iterable"))
-        })?;
+        let values = values
+            .elements()
+            .ok_or_else(|| raise!(TypeError, "'{type_name}' object is not iterable"))?;
         self.0.borrow_mut().extend(values);
         Ok(())
     }
@@ -222,7 +221,7 @@ impl PyList {
         let changed = mem::replace(&mut *self.0.borrow_mut(), values).capacity() != 0;
         sorted?;
         if changed {
-            return Err(RuntimeError::new("ValueError: list modified during sort"));
+            return Err(raise!(ValueError, "list modified during sort"));
         }
         Ok(())
     }
@@ -234,12 +233,12 @@ impl PyList {
     pub fn pop(&self, index: Option<&PyInt>) -> Result<Value> {
         let mut values = self.0.borrow_mut();
         if values.is_empty() {
-            return Err(RuntimeError::new("IndexError: pop from empty list"));
+            return Err(raise!(IndexError, "pop from empty list"));
         }
         let i = match index {
             None => values.len() - 1,
             Some(index) => position(index, values.len())
-                .ok_or(RuntimeError::new("IndexError: pop index out of range"))?,
+                .ok_or_else(|| raise!(IndexError, "pop index out of range"))?,
         };
         Ok(values.remove(i))
     }

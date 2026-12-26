@@ -19,7 +19,7 @@ pub const ABI_INVALID_ARGUMENT: u32 = 3;
 pub const ABI_CONVERSION_ERROR: u32 = 4;
 
 enum Failure {
-    Python(super::rt::RuntimeError),
+    Python(super::rt::Exception),
     Conversion(&'static str),
 }
 

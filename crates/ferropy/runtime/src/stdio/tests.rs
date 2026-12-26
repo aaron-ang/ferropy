@@ -9,7 +9,7 @@ fn closed_pipe_reports_broken_pipe_error() {
 
     let error = io::Error::from_raw_os_error(32);
     assert_eq!(
-        os_error(&error, "stdout"),
+        os_error(&error, "stdout").to_string(),
         "BrokenPipeError: [Errno 32] Broken pipe"
     );
 }
