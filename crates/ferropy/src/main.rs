@@ -123,8 +123,9 @@ struct Execution {
     /// Bundle a file or directory's contents in this relative directory
     ///
     /// SOURCE is relative to the current directory; DEST is relative to the
-    /// entry module. Repeat for extra assets. Parent destinations preserve
-    /// reads through __file__ without leaving the extracted program.
+    /// entry module. The last `=` separates them. Repeat for extra assets.
+    /// Parent destinations preserve reads through __file__ without leaving
+    /// the extracted program.
     #[arg(long, value_name = "SOURCE=DEST", conflicts_with = "strict")]
     add_data: Vec<DataInclude>,
     /// Bundle non-Python package resources selected by an existing wheel

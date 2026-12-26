@@ -61,7 +61,8 @@ ferropy build --add-data words.txt=. --add-data assets=localpkg/assets app.py
 ```
 
 `SOURCE=DEST` reads the source relative to the working directory and copies it
-into a directory relative to the entry module. Files keep their basenames;
+into a directory relative to the entry module. The last `=` separates them, so a
+source may contain `=` but a destination may not. Files keep their basenames;
 directories copy their contents, including empty directories. Repeat either
 flag to include more resources. Ferropy rejects symbolic links and destinations
 that replace bundled code or other files.

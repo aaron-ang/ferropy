@@ -167,3 +167,14 @@ fn reads_only_valid_program_locations() {
         dir.path().join("program/_/_")
     );
 }
+
+#[test]
+fn splits_a_mapping_at_the_last_equals_sign() {
+    let root = tempfile::tempdir().unwrap();
+    let sources = sources(root.path());
+    let file = root.path().join("key=value.txt");
+    fs::write(&file, "data").unwrap();
+    let include = format!("{}=data", file.display()).parse().unwrap();
+    let resources = super::collect(&sources, &[include], &[]).unwrap();
+    assert_eq!(resources.files["program/data/key=value.txt"], b"data");
+}

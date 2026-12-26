@@ -14,6 +14,7 @@ use super::{Resources, paths};
 /// Parse `SOURCE=DEST`, where `SOURCE` is relative to the working directory
 /// and `DEST` is a directory relative to the entry module. A directory copies
 /// its contents; a file keeps its basename. Parent destinations are allowed.
+/// The last `=` separates the two, so only `SOURCE` may contain one.
 #[derive(Clone, Debug)]
 pub struct DataInclude {
     source: PathBuf,
@@ -24,7 +25,7 @@ impl FromStr for DataInclude {
     type Err = anyhow::Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        let (source, destination) = value.split_once('=').context(
+        let (source, destination) = value.rsplit_once('=').context(
             "expected SOURCE=DEST, with a destination directory relative to the entry module",
         )?;
         if source.is_empty() {
