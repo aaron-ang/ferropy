@@ -77,7 +77,7 @@ fn read(path: &Path, sources: &Sources) -> Result<Selection> {
                 Path::new(name)
                     .extension()
                     .and_then(|suffix| suffix.to_str()),
-                Some("py" | "pyi" | "pyc" | "pyo")
+                Some("py" | "pyw" | "pyi" | "pyc" | "pyo")
             )
             || name.starts_with(&format!("{info}/")) && record::license(info, name).is_none()
         {

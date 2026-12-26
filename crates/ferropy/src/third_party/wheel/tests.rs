@@ -55,6 +55,7 @@ fn uses_recorded_resources_with_wheel_installation_paths() {
             ("pkg/__init__.py", ""),
             ("pkg/data.txt", "data"),
             ("pkg/unrecorded.txt", "exclude"),
+            ("pkg/window.pyw", "source"),
             ("pkg/a,b.txt", "comma"),
             ("demo-1.0.dist-info/licenses/LICENSE", "license"),
             ("pkg/__pycache__/compiled.pyc", "bytecode"),
@@ -65,6 +66,7 @@ fn uses_recorded_resources_with_wheel_installation_paths() {
         concat!(
             "pkg/__init__.py,,\n",
             "pkg/data.txt,,\n",
+            "pkg/window.pyw,,\n",
             "\"pkg/a,b.txt\",,\n",
             "demo-1.0.dist-info/licenses/LICENSE,,\n",
             "pkg/__pycache__/compiled.pyc,,\n",
