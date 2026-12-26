@@ -35,7 +35,6 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use ruff_db::{
     files::File,
-    source,
     system::{SystemPath, SystemPathBuf},
 };
 use ruff_python_ast::{PythonVersion, Stmt};
@@ -675,17 +674,8 @@ fn emit(
         undeclared: Vec::new(),
         kind,
     };
-    // Constant sites must differ between modules, so each module numbers
-    // them after the source text of the modules before it.
-    let mut sites = Vec::new();
-    let mut base = 0u32;
-    for module in &program.modules {
-        sites.push(base);
-        let length = source::source_text(db, module.model.file()).len();
-        base += u32::try_from(length).context("program source is too large")?;
-    }
     for index in 0..program.modules.len() {
-        let mut emitter = Emitter::new(program, index, &mut shared, HashMap::new(), 0);
+        let mut emitter = Emitter::new(program, index, &mut shared, HashMap::new());
         let suite = analysis::reachable(&emitter.model, program.modules[index].parsed.suite());
         if !program.modules[index].cyclic {
             emitter.find_constants(&suite);
@@ -699,8 +689,8 @@ fn emit(
     let emitted = loop {
         shared.retry = false;
         let mut emitted = Vec::new();
-        for (index, &base) in sites.iter().enumerate() {
-            emitted.push(emit_module(program, index, &mut shared, base)?);
+        for index in 0..program.modules.len() {
+            emitted.push(emit_module(program, index, &mut shared)?);
         }
         if !shared.retry {
             break emitted;

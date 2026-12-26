@@ -1,8 +1,8 @@
 use std::convert;
 
 use ferropy_runtime::{
-    Complex64, Order, PyDict, PyInt, PyList, PyNumber, PyTuple, Python, Slice, Value, View,
-    constant, fresh, order,
+    Complex64, Order, PyDict, PyInt, PyList, PyNumber, PyTuple, Python, Slice, Value, View, fresh,
+    order,
 };
 
 fn int(n: i64) -> Value {
@@ -113,17 +113,10 @@ fn nan_matches_only_itself_in_containers() {
 }
 
 #[test]
-fn constants_share_identity_per_site() {
-    let nan = || Value::Float(constant(f64::INFINITY - f64::INFINITY, 7));
-    let elsewhere = Value::Float(constant(f64::INFINITY - f64::INFINITY, 8));
-    let list = PyList::new(vec![nan()]);
-    assert!(list.contains(&nan()).unwrap());
-    assert!(!list.contains(&elsewhere).unwrap());
-    // Operations create new objects, and unary plus keeps the operand.
-    let number = PyNumber::Float(match nan() {
-        Value::Float(f) => f,
-        _ => unreachable!(),
-    });
+fn negation_creates_a_new_object() {
+    let nan = fresh(f64::INFINITY - f64::INFINITY);
+    let list = PyList::new(vec![Value::Float(nan)]);
+    let number = PyNumber::Float(nan);
     let negated: Value = number.clone().negative().negative().into();
     let kept: Value = number.positive().into();
     assert!(!list.contains(&negated).unwrap());

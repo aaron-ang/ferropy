@@ -1,6 +1,6 @@
 use indoc::indoc;
 
-use crate::differential;
+use crate::{differential, support};
 
 #[test]
 fn set_displays_and_methods() {
@@ -140,6 +140,14 @@ fn none_strings_and_tuples_in_sets() {
     "});
 }
 
+support::per_release!(issubset_stops_once_it_finds_every_element);
+
+// CPython 3.11 hashes every element of the iterable first, so it raises
+// here. Native code follows 3.12 and later on every release.
+fn issubset_stops_once_it_finds_every_element(python: &str) {
+    differential::native_prints("print({1}.issubset([1, []]))\n", python, "True\n");
+}
+
 #[test]
 fn set_errors_match_cpython() {
     differential::compare_error("s = {1}\ns.remove(2)\n");
@@ -153,8 +161,6 @@ fn set_errors_match_cpython() {
     differential::compare_error("print({1}.issubset([[1]]))\n");
     differential::compare_error("print({1}.intersection([[1]]))\n");
     differential::compare_error("print(hash(([1], 2)))\n");
-    // Python 3.11 hashes every item before it compares.
-    differential::compare_error("print({1}.issubset([1, [2]]))\n");
     differential::compare_error("print({1}.issuperset([[1]]))\n");
     differential::compare_error("print({1}.isdisjoint([[1]]))\n");
     differential::compare_error("print({1}.difference([[1]]))\n");

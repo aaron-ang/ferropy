@@ -22,6 +22,13 @@ entry, and uses one message for every case. CPython may instead finish the
 loop or visit the new key. Replacing the value of an existing key is
 allowed, and a loop that ends before its next step raises nothing.
 
+## `issubset` on Python 3.11
+
+On every release, `set.issubset` and `frozenset.issubset` with an iterable
+argument stop once they have found every element, as CPython does from 3.12.
+So on a 3.11 target, `{1}.issubset([1, []])` returns `True` where CPython
+3.11 raises `TypeError`.
+
 ## Running the program
 
 The binary runs like `python app.py` from the unpacked directory, except:

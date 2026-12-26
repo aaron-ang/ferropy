@@ -3,16 +3,15 @@
 
 use indoc::indoc;
 
-use super::{differential, native};
-use crate::support::{self, Program};
+use super::differential;
+use crate::support;
 
 support::per_release!(default: deep_nesting_has_no_limit);
 
 // CPython raises RecursionError or exhausts its stack at this depth. Native
 // code has no nesting limit, so this program does not compare with CPython.
 fn deep_nesting_has_no_limit(python: &str) {
-    let dir = support::test_dir();
-    let program = Program::from(indoc! {"
+    let program = indoc! {"
         def nest(depth: int) -> None:
             x: list[object] = []
             y: list[object] = []
@@ -31,15 +30,11 @@ fn deep_nesting_has_no_limit(python: &str) {
             print(keyed[u])
 
         nest(200_000)
-    "});
-    let checked = differential::check(&dir, &program, python);
-    assert!(checked.status.success(), "{checked:?}");
-    let rust = support::generated_rust(&dir, program.entry());
-    let output = native::native(&dir, &rust, python).output().unwrap();
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
-        support::text_mode("400002 600002 1000002\nTrue True True\n1\n")
+    "};
+    differential::native_prints(
+        program,
+        python,
+        "400002 600002 1000002\nTrue True True\n1\n",
     );
 }
 

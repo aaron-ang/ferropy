@@ -684,9 +684,6 @@ fn self_containing_list() {
 #[test]
 fn nan_identity() {
     differential::compare(indoc! {"
-        def folded() -> float:
-            return 1e308 * 10 - 1e308 * 10
-
         big = 1e308 * 10
         x = big - big
         y = big - big
@@ -694,11 +691,6 @@ fn nan_identity() {
         print(x in [x], x in [y], x in (y, x), x in {x: 1}, y in {x: 1})
         print({x: 'a'}[x], {x: 1} == {x: 1}, {1: x} == {1: x}, {1: x} == {1: y})
         print([abs(x)] == [x], [+x] == [x], [-(-x)] == [x])
-        print([folded()] == [folded()], folded() in [1e308 * 10 - 1e308 * 10])
-        items: list[float] = []
-        for _ in range(2):
-            items.append(1e308 * 10 - 1e308 * 10)
-        print(items[0] in [items[1]])
         z = complex(x, 1.0)
         print([z] == [z], [z] == [complex(x, 1.0)])
         inf = 1e308 * 10.0

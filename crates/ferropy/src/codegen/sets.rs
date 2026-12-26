@@ -108,11 +108,7 @@ impl Emitter<'_, '_> {
                 let other = self.source(other)?;
                 (quote!(#value.#method(#other)?), receiver)
             }
-            ("issubset", [other]) => {
-                let other = self.source(other)?;
-                (quote!(#value.#method(#other, PYTHON)?), RustType::Bool)
-            }
-            ("issuperset" | "isdisjoint", [other]) => {
+            ("issubset" | "issuperset" | "isdisjoint", [other]) => {
                 let other = self.source(other)?;
                 (quote!(#value.#method(#other)?), RustType::Bool)
             }
@@ -165,7 +161,7 @@ impl Emitter<'_, '_> {
             CmpOp::NotEq => quote!((!#a.equals(&Source::from(#b)))),
             CmpOp::Lt => quote!(#a.less(&Source::from(#b))),
             CmpOp::Gt => quote!(#a.greater(&Source::from(#b))),
-            CmpOp::LtE => quote!(#a.is_subset(Source::from(#b), PYTHON)?),
+            CmpOp::LtE => quote!(#a.is_subset(Source::from(#b))?),
             CmpOp::GtE => quote!(#a.is_superset(Source::from(#b))?),
             _ => unreachable!("only equality and ordering compare sets"),
         })

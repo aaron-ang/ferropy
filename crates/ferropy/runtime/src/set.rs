@@ -13,7 +13,7 @@ use hashbrown::{HashTable, hash_table::Entry};
 use num_bigint::BigInt;
 
 use crate::{
-    PyDict, PyInt, PyTuple, Python, Result, RuntimeError, Value, compare,
+    PyDict, PyInt, PyTuple, Result, RuntimeError, Value, compare,
     key::{self, Key},
     value,
 };
@@ -354,18 +354,13 @@ fn union(so: &Table, id: *const (), others: Vec<Source>) -> Result<Table> {
     Ok(result)
 }
 
-// From Python 3.12, `issubset` of an iterable intersects with it, so it
-// stops early and reports unhashable elements as `hash` does.
-fn is_subset(so: &Table, id: *const (), other: Source, python: Python) -> Result<bool> {
+// `issubset` of an iterable intersects with it, as `CPython` does from 3.12,
+// so it stops once it has found every element.
+fn is_subset(so: &Table, id: *const (), other: Source) -> Result<bool> {
     if let Some(table) = other.table() {
         return Ok(so.is_subset(&table));
     }
-    if python >= Python::V3_12 {
-        return Ok(intersection(so, id, other)?.len() == so.len());
-    }
-    let mut table = Table::default();
-    table.update(other)?;
-    Ok(so.is_subset(&table))
+    Ok(intersection(so, id, other)?.len() == so.len())
 }
 
 fn is_superset(so: &Table, other: Source) -> Result<bool> {
@@ -482,8 +477,8 @@ macro_rules! shared {
             /// # Errors
             /// Raises the errors of iterating `other`, and a type error for an
             /// unhashable element.
-            pub fn is_subset(&self, other: Source, python: Python) -> Result<bool> {
-                is_subset(&self.table(), self.id(), other, python)
+            pub fn is_subset(&self, other: Source) -> Result<bool> {
+                is_subset(&self.table(), self.id(), other)
             }
 
             /// Report whether every element of `other` is in the receiver, as

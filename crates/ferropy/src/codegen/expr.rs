@@ -214,36 +214,6 @@ pub(super) fn discard(code: &TokenStream, value: TokenStream) -> TokenStream {
     }
 }
 
-// Report whether `CPython` folds `expr` into a constant at compile time.
-fn folds(expr: &Expr) -> bool {
-    match expr {
-        Expr::NumberLiteral(_) | Expr::BooleanLiteral(_) => true,
-        Expr::UnaryOp(unary) => {
-            matches!(unary.op, UnaryOp::UAdd | UnaryOp::USub) && folds(&unary.operand)
-        }
-        Expr::BinOp(binary) => folds(&binary.left) && folds(&binary.right),
-        _ => false,
-    }
-}
-
-// Report whether a folded expression can produce NaN, which only float
-// arithmetic does. A NaN constant needs its own identity.
-fn may_be_nan(expr: &Expr) -> bool {
-    fn inexact(expr: &Expr) -> bool {
-        match expr {
-            Expr::NumberLiteral(n) => !matches!(n.value, Number::Int(_)),
-            Expr::UnaryOp(unary) => inexact(&unary.operand),
-            Expr::BinOp(binary) => inexact(&binary.left) || inexact(&binary.right),
-            _ => false,
-        }
-    }
-    match expr {
-        Expr::UnaryOp(unary) => may_be_nan(&unary.operand),
-        Expr::BinOp(_) => inexact(expr),
-        _ => false,
-    }
-}
-
 fn literal(number: &Number) -> Typed {
     match number {
         Number::Int(i) => (
@@ -432,9 +402,6 @@ impl Emitter<'_, '_> {
     }
 
     fn emit_expr(&mut self, expr: &Expr, consumption: Consumption) -> Result<Typed> {
-        if !self.folding && matches!(expr, Expr::UnaryOp(_) | Expr::BinOp(_)) && folds(expr) {
-            return self.constant(expr);
-        }
         let inferred = self.ty(expr)?;
         let code = match expr {
             Expr::NumberLiteral(n) => return Ok(literal(&n.value)),
@@ -555,7 +522,11 @@ impl Emitter<'_, '_> {
         Ok(match (unary.op, ty) {
             (UnaryOp::UAdd, RustType::Int | F64 | Complex) => (value, ty),
             (UnaryOp::USub, RustType::Int) => (quote!((-#value)), ty),
-            (UnaryOp::USub, F64 | Complex) => (self.fresh(&quote!(-#value)), ty),
+            // A negated literal is never NaN, so it needs no identity.
+            (UnaryOp::USub, F64 | Complex) if matches!(*unary.operand, Expr::NumberLiteral(_)) => {
+                (quote!((-#value)), ty)
+            }
+            (UnaryOp::USub, F64 | Complex) => (Self::fresh(&quote!(-#value)), ty),
             (UnaryOp::UAdd | UnaryOp::USub, Bool | RustType::Number) => {
                 let number = number((value, ty));
                 let code = if unary.op == UnaryOp::UAdd {
@@ -588,30 +559,10 @@ impl Emitter<'_, '_> {
         Ok((quote!(#value.#part()), RustType::Number))
     }
 
-    // `CPython` evaluates a folded expression once at compile time, so every
-    // evaluation of its site yields the same object.
-    fn constant(&mut self, expr: &Expr) -> Result<Typed> {
-        self.folding = true;
-        let result = self.expr(expr);
-        self.folding = false;
-        let (code, ty) = result?;
-        Ok(if may_be_nan(expr) {
-            let site = Literal::u32_unsuffixed(self.site + expr.start().to_u32());
-            let code = stmt::ungroup(code);
-            (quote!(rt::constant(#code, #site)), ty)
-        } else {
-            (code, ty)
-        })
-    }
-
     // Mark a native float or complex result as a new object, as `CPython`
-    // allocates one, unless the expression is a folded constant.
-    fn fresh(&self, code: &TokenStream) -> TokenStream {
-        if self.folding {
-            quote!((#code))
-        } else {
-            quote!(rt::fresh(#code))
-        }
+    // allocates one.
+    fn fresh(code: &TokenStream) -> TokenStream {
+        quote!(rt::fresh(#code))
     }
 
     // A `set` or `list` target updates in place, so every alias sees the
@@ -697,7 +648,7 @@ impl Emitter<'_, '_> {
             return Ok(if l == RustType::Int {
                 (quote!((#code)), l)
             } else {
-                (self.fresh(&code), l)
+                (Self::fresh(&code), l)
             });
         }
         if l == RustType::Int && r == l {
