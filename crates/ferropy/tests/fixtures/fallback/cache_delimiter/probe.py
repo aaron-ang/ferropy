@@ -10,7 +10,7 @@ import sysconfig
 from concurrent.futures import ProcessPoolExecutor
 
 
-def probe(prefix, executable):
+def probe(prefix, executable, base_executable):
     import helper
 
     resource = importlib.resources.files('email').joinpath('message.py')
@@ -19,7 +19,7 @@ def probe(prefix, executable):
     database.close()
     return (
         sys.prefix == sys.base_prefix == sys.exec_prefix == sys.base_exec_prefix == prefix,
-        sys.executable == sys._base_executable == executable,
+        sys.executable == executable and sys._base_executable == base_executable,
         os.path.isfile(sys.executable),
         os.path.isfile(sys.argv[0]),
         resource.is_file(),
@@ -42,8 +42,8 @@ def probe(prefix, executable):
 
 
 if __name__ == '__main__':
-    print(probe(sys.prefix, sys.executable))
+    print(probe(sys.prefix, sys.executable, sys._base_executable))
     print(sys.argv[1], len(sys.argv))
     context = multiprocessing.get_context(sys.argv[1])
     with ProcessPoolExecutor(1, mp_context=context) as pool:
-        print(pool.submit(probe, sys.prefix, sys.executable).result())
+        print(pool.submit(probe, sys.prefix, sys.executable, sys._base_executable).result())
