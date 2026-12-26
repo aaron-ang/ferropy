@@ -192,40 +192,120 @@ pub(crate) fn sort(values: &mut [Value], reverse: bool) -> Result<()> {
 // orders after every other number, and NaNs order by their identity, so a
 // NaN equals only itself, as container comparisons treat it. Values that
 // `<` does not compare order by kind, and record the first error.
+//
+// Lists and tuples compare elements in turn, as `<` on them does, then
+// lengths. Elements that are the same object are equal without a walk. A
+// NaN without an identity is never the same object as another, so the walk
+// stops at an element pair that holds one. Nested sequences wait on an
+// explicit stack, so nesting depth is not limited, and a pair of sequences
+// that recurs inside its own comparison records `RecursionError`.
 fn total(a: &Value, b: &Value, error: &mut Option<RuntimeError>) -> Ordering {
-    match (a, b) {
+    let mut stack: Vec<(Value, Value, usize)> = Vec::new();
+    // The order of the pair just compared, and whether it stopped at a NaN
+    // without an identity.
+    let mut done = enter(a, b, &mut stack, error);
+    loop {
+        if let Some((order, anonymous)) = done.take() {
+            if stack.is_empty() {
+                return order;
+            }
+            if order.is_ne() || anonymous {
+                stack.pop();
+                done = Some((order, anonymous));
+                continue;
+            }
+        }
+        let (left, right, index) = stack.last_mut().expect("a sequence is being compared");
+        let position = *index;
+        *index += 1;
+        done = if let Some((first, second)) = element(left, position).zip(element(right, position))
+        {
+            if compare::same(&first, &second) {
+                Some((Ordering::Equal, false))
+            } else {
+                enter(&first, &second, &mut stack, error)
+            }
+        } else {
+            let lengths = length(left).cmp(&length(right));
+            stack.pop();
+            Some((lengths, false))
+        };
+        if done.is_none() && stack.len() > 1 && recurs(&stack) {
+            if error.is_none() {
+                *error = Some(compare::RECURSION);
+            }
+            return Ordering::Equal;
+        }
+    }
+}
+
+// Start comparing a pair: push two sequences of one kind, or return the
+// order of anything else.
+fn enter(
+    a: &Value,
+    b: &Value,
+    stack: &mut Vec<(Value, Value, usize)>,
+    error: &mut Option<RuntimeError>,
+) -> Option<(Ordering, bool)> {
+    let order = match (a, b) {
         (Value::Int(x), Value::Int(y)) => x.cmp(y),
         (Value::Str(x), Value::Str(y)) => x.cmp(y),
-        (Value::List(x), Value::List(y)) => lexicographic(&x.items(), &y.items(), error),
-        (Value::Tuple(x), Value::Tuple(y)) => lexicographic(x.values(), y.values(), error),
+        (Value::List(_), Value::List(_)) | (Value::Tuple(_), Value::Tuple(_)) => {
+            stack.push((a.clone(), b.clone(), 0));
+            return None;
+        }
         (Value::Float(x), Value::Float(y)) if x.is_nan() && y.is_nan() => {
             x.to_bits().cmp(&y.to_bits())
         }
         _ => {
             if let (Some(x), Some(y)) = (real(a), real(b)) {
-                return x
-                    .partial_cmp(&y)
-                    .unwrap_or_else(|| is_nan(a).cmp(&is_nan(b)));
+                x.partial_cmp(&y)
+                    .unwrap_or_else(|| is_nan(a).cmp(&is_nan(b)))
+            } else {
+                if error.is_none() {
+                    *error = compare::order(a, b, Order::Lt).err();
+                }
+                kind(a).cmp(kind(b))
             }
-            if error.is_none() {
-                *error = compare::order(a, b, Order::Lt).err();
-            }
-            kind(a).cmp(kind(b))
         }
+    };
+    Some((
+        order,
+        matches!(a, Value::Float(f) if !identity::same(*f, *f)),
+    ))
+}
+
+fn element(sequence: &Value, index: usize) -> Option<Value> {
+    match sequence {
+        Value::List(list) => list.items().get(index).cloned(),
+        Value::Tuple(tuple) => tuple.values().get(index).cloned(),
+        _ => unreachable!("only sequences are pushed"),
     }
 }
 
-// Compare elements in turn, as `<` on lists and tuples does, then lengths.
-// A NaN without an identity is never the same object as another, so `<` on
-// containers stops at elements that hold one.
-fn lexicographic(x: &[Value], y: &[Value], error: &mut Option<RuntimeError>) -> Ordering {
-    for (a, b) in x.iter().zip(y) {
-        let order = total(a, b, error);
-        if order.is_ne() || anonymous_nan(a) {
-            return order;
-        }
+fn length(sequence: &Value) -> usize {
+    match sequence {
+        Value::List(list) => list.len(),
+        Value::Tuple(tuple) => tuple.values().len(),
+        _ => unreachable!("only sequences are pushed"),
     }
-    x.len().cmp(&y.len())
+}
+
+fn id(sequence: &Value) -> *const () {
+    match sequence {
+        Value::List(list) => list.id(),
+        Value::Tuple(tuple) => tuple.id(),
+        _ => unreachable!("only sequences are pushed"),
+    }
+}
+
+// Brent's cycle detection, as `compare` uses it: the newest pair against a
+// checkpoint at the last power of two. Nothing changes the sequences while
+// they are compared, so a repeated pair recurs forever.
+fn recurs(stack: &[(Value, Value, usize)]) -> bool {
+    let pair = |(x, y, _): &(Value, Value, usize)| (id(x), id(y));
+    let depth = stack.len() - 1;
+    pair(&stack[(1 << depth.ilog2()) - 1]) == pair(&stack[depth])
 }
 
 // A number that `<` compares with other such numbers.
@@ -237,15 +317,6 @@ fn real(value: &Value) -> Option<PyNumber> {
 
 fn is_nan(value: &Value) -> bool {
     matches!(value, Value::Float(f) if f.is_nan())
-}
-
-fn anonymous_nan(value: &Value) -> bool {
-    match value {
-        Value::Float(f) => !identity::same(*f, *f),
-        Value::List(list) => list.items().iter().any(anonymous_nan),
-        Value::Tuple(tuple) => tuple.values().iter().any(anonymous_nan),
-        _ => false,
-    }
 }
 
 // Group values whose order `total` decides by their contents, and tell

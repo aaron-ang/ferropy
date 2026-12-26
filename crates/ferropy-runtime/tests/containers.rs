@@ -1,6 +1,8 @@
+use std::convert;
+
 use ferropy_runtime::{
-    Complex64, PyDict, PyInt, PyList, PyNumber, PyTuple, Python, Slice, Value, View, constant,
-    fresh,
+    Complex64, Order, PyDict, PyInt, PyList, PyNumber, PyTuple, Python, Slice, Value, View,
+    constant, fresh, order,
 };
 
 fn int(n: i64) -> Value {
@@ -518,6 +520,33 @@ fn deep_repr_str_and_format_have_no_limit() {
 }
 
 #[test]
+fn deep_ordering_has_no_limit() {
+    let pair = |last: i64| Value::List(PyList::new(vec![Value::List(nested(DEEP)), int(last)]));
+    let (low, high) = (pair(1), pair(2));
+    let ordered = order::sorted([high.clone(), low.clone()], false).unwrap();
+    let expected = PyList::new(vec![low.clone(), high.clone()]);
+    assert_eq!(repr([Value::List(ordered)]), repr([Value::List(expected)]));
+    let largest = order::max([low, high.clone()]).unwrap();
+    assert_eq!(repr([largest]), repr([high]));
+    let ordered = order::sorted(
+        [nested_tuple(DEEP, int(2)), nested_tuple(DEEP, int(1))],
+        false,
+    )
+    .unwrap();
+    let text = repr([Value::List(ordered)]).concat();
+    assert!(text.find('1') < text.find('2'));
+    // `<` compares the rest of the depth with `==` at each level before it
+    // descends, so this walk is quadratic, as CPython's is.
+    let depth = 2_000;
+    let (Value::Tuple(a), Value::Tuple(b)) =
+        (nested_tuple(depth, int(1)), nested_tuple(depth, int(2)))
+    else {
+        unreachable!("nested tuples are tuples")
+    };
+    assert!(a.compare(&b, Order::Lt).unwrap());
+}
+
+#[test]
 fn slices_clamp_bounds_as_cpython_does() {
     let list = PyList::new((0..5).map(int).collect());
     let big = || Some("1180591620717411303424".parse::<PyInt>().unwrap());
@@ -633,4 +662,50 @@ fn starred_values_yield_their_elements() {
         error.to_string(),
         "TypeError: Value after * must be an iterable, not int"
     );
+}
+
+#[test]
+fn sorting_self_containing_lists_raises_recursion_error() {
+    let list = |values| Value::List(PyList::new(values));
+    let cyclic = |wrap: fn(Value) -> Value| {
+        let inner = PyList::new(vec![int(1)]);
+        inner.append(wrap(Value::List(inner.clone())));
+        Value::List(inner)
+    };
+    let tuple = |value| Value::Tuple(PyTuple::new(vec![value]));
+    for wrap in [convert::identity, tuple] {
+        let error = order::sorted([cyclic(wrap), cyclic(wrap)], false).unwrap_err();
+        assert_eq!(class(&error), "RecursionError");
+    }
+    let same = cyclic(convert::identity);
+    assert!(order::sorted([same.clone(), same.clone()], false).is_ok());
+    assert!(order::sorted([list(vec![same.clone()]), list(vec![same])], false).is_ok());
+}
+
+#[test]
+fn sorting_reports_the_first_unordered_pair() {
+    let list = |values| Value::List(PyList::new(values));
+    let dict = Value::Dict(PyDict::new());
+    let error = order::sorted([dict.clone(), dict.clone()], false).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "TypeError: '<' not supported between instances of 'dict' and 'dict'"
+    );
+    let nested = |value| list(vec![list(vec![value])]);
+    let error = order::sorted([nested(Value::None), nested(int(1))], false).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "TypeError: '<' not supported between instances of 'int' and 'NoneType'"
+    );
+    assert!(order::sorted([list(vec![dict.clone()]), list(vec![dict])], false).is_ok());
+}
+
+#[test]
+fn sorting_stops_at_a_nan_without_an_identity_at_any_depth() {
+    let list = |values| Value::List(PyList::new(values));
+    let nan = || Value::Float(fresh(f64::INFINITY - f64::INFINITY));
+    let deep = |last| list(vec![list(vec![list(vec![nan()])]), int(last)]);
+    let ordered = order::sorted([deep(2), deep(1)], false).unwrap();
+    let text = Value::List(ordered).repr().unwrap();
+    assert!(text.find('2') < text.find('1'), "{text}");
 }
