@@ -228,8 +228,13 @@ impl Emitter<'_, '_> {
         let endless = flow::is_true(&stmt.test);
         let orelse = (!endless).then_some(stmt.orelse.as_slice());
         let mut exits = self.exits(&stmt.body, orelse.unwrap_or_default(), 1);
+        let before = self.bound.clone();
+        self.loop_depth += 1;
         let test = self.condition(&stmt.test)?;
+        self.loop_depth -= 1;
+        self.bind_named(&before, &stmt.test, Some(true));
         let body = self.loop_body(&stmt.body, &mut exits, |_| Ok(()))?;
+        self.bind_named(&before, &stmt.test, Some(false));
         let label = exits.next.as_ref().map(|label| quote!(#label:));
         let loops = if endless {
             quote!(#label loop { #body })

@@ -1,11 +1,11 @@
 //! Assign stable slots and emit declarations for Python function locals.
 
-use std::mem;
+use std::{collections::HashSet, mem};
 
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprName};
+use ruff_python_ast::{Expr, ExprName, ExprNamed};
 use ruff_python_stdlib::builtins;
 use ruff_text_size::{Ranged, TextRange};
 
@@ -15,7 +15,7 @@ use super::{
     expr::{self, Typed},
     functions, stmt, unwind,
 };
-use crate::analysis::{self, ownership::Operations};
+use crate::analysis::{self, named, ownership::Operations};
 use crate::rust_type::RustType;
 
 // How code reads a module-level name kept as state, which decides the
@@ -182,6 +182,38 @@ impl Emitter<'_, '_> {
         }
     }
 
+    // Bind the names that `expr`, evaluated where `before` was bound, binds
+    // on every path, or on every path to `outcome`.
+    pub(super) fn bind_named(
+        &mut self,
+        before: &HashSet<String>,
+        expr: &Expr,
+        outcome: Option<bool>,
+    ) {
+        self.bound.clone_from(before);
+        let names = named::bound(expr, outcome);
+        self.bound.extend(names.into_iter().map(str::to_owned));
+    }
+
+    // Emit `name := value`, which produces the value it assigns.
+    pub(super) fn named(&mut self, named: &ExprNamed) -> Result<Typed> {
+        let Expr::Name(name) = named.target.as_ref() else {
+            bail!(
+                "{}: unsupported assignment target",
+                self.location(named.start())
+            );
+        };
+        let (value, ty) = self.expr(&named.value)?;
+        let value = stmt::ungroup(value);
+        let assigned = if ty.is_copy() {
+            quote!(value)
+        } else {
+            quote!(value.clone())
+        };
+        let assign = self.capture(|scope| scope.assign(name, assigned, ty))?;
+        Ok((quote!(({ let value = #value; #assign value })), ty))
+    }
+
     // Bind a name whose type is wrong because rejected code assigned it.
     pub(super) fn poison(&mut self, name: &str) {
         self.bound.insert(name.to_owned());
@@ -283,7 +315,10 @@ impl Emitter<'_, '_> {
             };
         }
         let local = self.locals.get(key).filter(|local| {
-            !local.cell() && self.bound.contains(key) && !self.poisoned.contains(key)
+            !local.cell()
+                && self.bound.contains(key)
+                && !self.poisoned.contains(key)
+                && !self.rebinding.contains(key)
         })?;
         let id = local.id();
         Some((quote!(#id), local.ty))
@@ -375,6 +410,15 @@ impl Emitter<'_, '_> {
             return load(&place, storage, narrowed, owned, |_| place.clone());
         }
         let id = local.id();
+        // Take the value out before the statement binds the name again.
+        if self.rebinding.contains(key) {
+            let place = if storage.is_copy() {
+                quote!(({ #id }))
+            } else {
+                quote!(#id.clone())
+            };
+            return load(&place, storage, narrowed, owned, |_| place.clone());
+        }
         let range = name.range();
         load(&quote!(#id), storage, narrowed, owned, |owned| {
             if owned {
@@ -578,13 +622,14 @@ impl Emitter<'_, '_> {
             return Ok(());
         }
         let reassigned = self.locals.contains_key(key);
+        let repeated = self.loop_depth > 0 || !self.comprehensions.is_empty();
         if !reassigned {
             self.add_local(key, ty);
         }
         let storage = self.widen(key, node, ty)?;
         let value = expr::convert((value, ty), storage).expect("storage holds every assigned type");
         let local = self.locals.get_mut(key).expect("local exists");
-        local.mutable |= self.loop_depth > 0 || reassigned;
+        local.mutable |= repeated || reassigned;
         let (id, cell) = (local.id(), local.cell());
         self.bound.insert(key.to_owned());
         self.poisoned.remove(key);

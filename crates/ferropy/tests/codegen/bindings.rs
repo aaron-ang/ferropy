@@ -109,6 +109,208 @@ fn rejects_unsupported_bindings() {
 }
 
 #[test]
+fn assignment_expressions() {
+    differential::compare(indoc! {r#"
+        def noisy(n: int) -> int:
+            print("noisy", n)
+            return n
+
+        if (n := noisy(3)) > 2:
+            print("big", n)
+        print((m := noisy(1)) + m, m)
+        x = 1
+        print(x + (x := 2), x, (x := 5) + x)
+        print(x, (x := 6), x)
+        (y := noisy(8))
+        print(y)
+
+        words = ["a", "bb", "ccc"]
+        while (size := len(words)) > 1:
+            print(size, words.pop())
+        print(size)
+
+        def first_long(words: list[str], limit: int) -> str | None:
+            index = 0
+            while index < len(words) and (length := len(words[index])) < limit:
+                print("skip", length)
+                index += 1
+            if index < len(words) and (word := words[index]) != "":
+                return word
+            return None
+
+        print(first_long(["a", "bb", "cccc"], 3), first_long(["a"], 3))
+
+        def shared() -> None:
+            xs = [1]
+            ys = (zs := xs)
+            zs.append(2)
+            print(xs, ys, zs)
+            print([ws := [0], ws], [0 for _ in ws])
+            ws.append(1)
+            print(ws)
+
+        shared()
+
+        def paths(a: int, b: int) -> int:
+            if not ((p := a) > 0 and (q := b) > 0):
+                return p
+            r = (s := q) if p > 1 else (s := p)
+            if (t := r) < 0 or (u := t + 1) > 100:
+                return t
+            return p + q + r + s + t + u
+
+        print(paths(0, 1), paths(1, 2), paths(3, 200), paths(2, 0))
+
+        def texts(name: str) -> str:
+            print(f"{(upper := name + '!')} {upper}")
+            if upper and (joined := upper + upper):
+                return joined
+            return upper
+
+        print(texts("a"))
+        t = (k := 1, l := 2)
+        print(t, k, l)
+        d = {(key := "a"): (value := 1), key + "b": value + 1}
+        print(d)
+        print(1 < (c := noisy(2)) < 3, c)
+    "#});
+}
+
+#[test]
+fn assignment_expressions_rebind_deleted_names() {
+    differential::compare(indoc! {"
+        def branches(xs: list[int]) -> int:
+            for x in xs:
+                v = w = x
+                del v, w
+                if (v := x) > 1 and (w := x) > 2:
+                    break
+                elif (w := -x) < -1:
+                    break
+            else:
+                v = w = 0
+            return v * 10 + w
+
+        print(branches([1, 2]), branches([1, 3]), branches([1]))
+
+        def loops(xs: list[int]) -> int:
+            for x in xs:
+                n = m = x
+                del n, m
+                while (n := x) > 5:
+                    x -= 1
+                for _ in range(m := x):
+                    pass
+                if n + m > 5:
+                    break
+            else:
+                n = m = 0
+            return n * 10 + m
+
+        print(loops([1, 9]), loops([1]))
+    "});
+}
+
+#[test]
+fn assignment_expressions_around_exceptions() {
+    differential::compare(indoc! {r#"
+        def divide(xs: list[int], stop: int) -> str:
+            log = ""
+            while len(xs) > 0 and (x := xs.pop()) != stop:
+                try:
+                    if (y := 12 // x) > 3:
+                        z = (w := y) + 1
+                    else:
+                        z = (w := x)
+                except ZeroDivisionError:
+                    log += "zero "
+                    continue
+                finally:
+                    log += f"x{x} " if (even := x % 2 == 0) else "odd "
+                log += f"{y} {z} {w} {even} "
+            else:
+                return log + "end"
+            return log
+
+        print(divide([1, 0, 4, 3], 9), divide([5, 6, 2], 6))
+    "#});
+}
+
+#[test]
+fn assignment_expressions_in_comprehensions() {
+    differential::compare(indoc! {r#"
+        def halves(xs: list[int]) -> list[int]:
+            last = 0
+            found = [half for x in xs if (half := x // 2) > 0]
+            total = [last := last + x for x in xs]
+            print(last, total)
+            return found
+
+        print(halves([1, 2, 5]))
+
+        def seen(words: list[str]) -> str:
+            longest = ""
+            sizes = {word: len(longest := word) for word in words if len(word) > len(longest)}
+            print(sizes)
+            return longest
+
+        print(seen(["a", "abc", "b"]))
+        total = 0
+        partial = [total := total + n for n in range(5)]
+        print(partial, total)
+        last = inner = 0
+        unique = {(last := n % 3) for n in range(5)}
+        print(len(unique), last)
+        nested = [[(inner := i * j) for j in range(3)] for i in range(3)]
+        print(nested, inner)
+    "#});
+}
+
+#[test]
+fn assignment_expressions_in_captured_names() {
+    differential::compare(indoc! {"
+        def outer() -> int:
+            total = 1
+
+            def show() -> int:
+                return total
+
+            print(show())
+            if (total := 5) > 2:
+                print(show())
+            return show()
+
+        print(outer())
+        level = 1
+
+        def read() -> int:
+            return level
+
+        print(read(), (level := 2), read())
+    "});
+}
+
+#[test]
+fn rejects_unsupported_assignment_expressions() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        print(sorted([2, 1], key=lambda n: (m := n) + m))
+        print(sorted((last := n) for n in range(3)))
+        def maybe(a: bool) -> int:
+            if a and (n := 1) > 0:
+                print(n)
+            return n
+        def skipped() -> int:
+            print([(k := i) for i in range(0)])
+            return k
+    "}), @"
+    input.py:1:37: error[unsupported-syntax] assignment expression in a lambda is not supported
+    input.py:2:15: error[unsupported-syntax] assignment expression in a generator expression is not supported
+    input.py:6:12: error[possibly-unbound] reading `n` before every path assigns it is not supported
+    input.py:9:12: error[possibly-unbound] reading `k` before every path assigns it is not supported
+    ");
+}
+
+#[test]
 fn stores_run_code_before_final_literals() {
     differential::compare_error(indoc! {"
         from typing import Final
@@ -120,4 +322,32 @@ fn stores_run_code_before_final_literals() {
         first = xs[index()] = 1
         LIMIT: Final = 0
     "});
+}
+
+#[test]
+fn deleted_loop_test_names() {
+    differential::compare(indoc! {"
+        def f(n: int) -> int:
+            return n * 2
+
+        i = 5
+        while (x := f(i)) > 4:
+            print(x)
+            i -= 1
+            del x
+        print(x)
+    "});
+}
+
+// A rejection in a header hides no names that the header binds before it.
+#[test]
+fn rejections_beside_assignment_expressions() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def f(n: int) -> int:
+            return n
+
+        xs = [1, 2]
+        if (x := f(1)) > 0 and f(x) > 0 and xs.index(1) > 0:
+            print(x)
+    "}), @"input.py:5:37: error[unsupported-operation] method `index` of `list[int]` is not supported");
 }

@@ -10,7 +10,7 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 
-use crate::analysis::flow::clauses_before_finally;
+use crate::analysis::{flow::clauses_before_finally, named};
 
 type Names<'s> = HashSet<&'s str>;
 
@@ -104,11 +104,17 @@ fn statement<'s>(
         Stmt::Return(_) | Stmt::Raise(_) => return None,
         Stmt::Expr(s) if s.value.is_call_expr() && never(&s.value) => return None,
         Stmt::If(branch) => {
-            let clauses = iter::once(&branch.body)
-                .chain(branch.elif_else_clauses.iter().map(|clause| &clause.body));
+            let clauses = iter::once((Some(branch.test.as_ref()), &branch.body)).chain(
+                branch
+                    .elif_else_clauses
+                    .iter()
+                    .map(|clause| (clause.test.as_ref(), &clause.body)),
+            );
             let mut after = None::<Names>;
-            for body in clauses {
-                if let Some(end) = block(body, deleted.clone(), exits, never) {
+            for (test, body) in clauses {
+                let taken = without(&deleted, test, Some(true));
+                deleted = without(&deleted, test, Some(false));
+                if let Some(end) = block(body, taken, exits, never) {
                     join(&mut after, end);
                 }
             }
@@ -121,14 +127,17 @@ fn statement<'s>(
             }
             return after;
         }
-        Stmt::For(StmtFor { body, orelse, .. }) | Stmt::While(StmtWhile { body, orelse, .. }) => {
-            let inner = in_loop(body, never);
-            let mut start = deleted.clone();
-            start.extend(inner.repeated);
-            if let Some(end) = block(orelse, start, exits, never) {
-                deleted.extend(end);
-            }
-            deleted.extend(inner.broken);
+        Stmt::For(StmtFor {
+            iter, body, orelse, ..
+        }) => {
+            deleted = without(&deleted, Some(iter), None);
+            repeated(body, orelse, None, &mut deleted, exits, never);
+        }
+        Stmt::While(StmtWhile {
+            test, body, orelse, ..
+        }) => {
+            deleted = without(&deleted, Some(test), None);
+            repeated(body, orelse, Some(test), &mut deleted, exits, never);
         }
         Stmt::AnnAssign(StmtAnnAssign { value: None, .. }) => {}
         Stmt::FunctionDef(function) => {
@@ -154,6 +163,32 @@ fn statement<'s>(
         }
     }
     Some(deleted)
+}
+
+// Follow a nested loop, whose `test` runs again after each iteration.
+fn repeated<'s>(
+    body: &'s [Stmt],
+    orelse: &'s [Stmt],
+    test: Option<&'s Expr>,
+    deleted: &mut Names<'s>,
+    exits: &mut Exits<'s>,
+    never: &dyn Fn(&Expr) -> bool,
+) {
+    let inner = in_loop(body, never);
+    let mut start = deleted.clone();
+    start.extend(inner.repeated);
+    if let Some(end) = block(orelse, without(&start, test, Some(false)), exits, never) {
+        deleted.extend(end);
+    }
+    deleted.extend(inner.broken);
+}
+
+// Drop the names that `test` binds wherever it has `outcome`.
+fn without<'s>(deleted: &Names<'s>, test: Option<&'s Expr>, outcome: Option<bool>) -> Names<'s> {
+    test.map_or_else(
+        || deleted.clone(),
+        |test| deleted - &named::bound(test, outcome),
+    )
 }
 
 fn try_statement<'s>(
@@ -253,21 +288,15 @@ impl<'s> Visitor<'s> for Nested<'s> {
     }
 }
 
-// The names that a simple statement binds in its own scope. A walrus in a
-// comprehension also binds the enclosing scope, but missing a binding only
-// keeps a name unbound.
+// The names that a simple statement binds in its own scope on every path.
 struct Stores<'s>(Vec<&'s str>);
 
 impl<'s> Visitor<'s> for Stores<'s> {
     fn visit_expr(&mut self, expr: &'s Expr) {
         match expr {
             Expr::Name(name) if name.ctx.is_store() => self.0.push(name.id.as_str()),
-            Expr::Lambda(_)
-            | Expr::ListComp(_)
-            | Expr::SetComp(_)
-            | Expr::DictComp(_)
-            | Expr::Generator(_) => {}
-            _ => visitor::walk_expr(self, expr),
+            Expr::Tuple(_) | Expr::List(_) | Expr::Starred(_) => visitor::walk_expr(self, expr),
+            _ => self.0.extend(named::bound(expr, None)),
         }
     }
 

@@ -175,6 +175,9 @@ pub(super) struct Emitter<'a, 'db> {
     // The number of `try` statements in the scope so far, which numbers
     // their labels.
     pub(super) tries: usize,
+    // The names that assignment expressions in the statement being emitted
+    // bind, whose values an operand read earlier must not share.
+    pub(super) rebinding: HashSet<String>,
     // Where the exits of the innermost loop go.
     pub(super) exits: Exits,
     // The comprehensions being emitted, innermost last.
@@ -223,6 +226,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             loop_depth: 0,
             caught: Vec::new(),
             tries: 0,
+            rebinding: HashSet::new(),
             exits: Exits::default(),
             comprehensions: Vec::new(),
             rejected: Vec::new(),

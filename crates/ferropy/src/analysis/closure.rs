@@ -16,6 +16,8 @@ use ty_python_core::{
 };
 use ty_python_semantic::SemanticModel;
 
+use super::named;
+
 /// A name that a nested function reads from a function around it.
 pub(crate) struct Free<'a> {
     /// The first read of the name in the nested function.
@@ -156,7 +158,8 @@ pub(crate) struct Shared<'a, 'ast> {
 
 /// How a scope binds a variable that it shares with a generator.
 pub(crate) enum Binding<'ast> {
-    /// An assignment target, a `for` target or an augmented assignment.
+    /// The target of an assignment, an assignment expression, a `for`
+    /// statement or an augmented assignment.
     Name(&'ast ExprName),
     Parameter(&'ast ParameterWithDefault),
     /// Another binding, such as an import.
@@ -284,7 +287,7 @@ pub(crate) fn outer_bindings<'ast>(
 
 // Report whether `binding`, the only binding of a name, binds it on every
 // path before `start`: as a parameter, or in a statement directly in
-// `body` that ends before `start`.
+// `body` that ends before `start`. An assignment expression may not run.
 fn runs_before(
     parameters: Option<&Parameters>,
     body: &[Stmt],
@@ -307,6 +310,9 @@ fn runs_before(
                     | Stmt::Import(_)
                     | Stmt::ImportFrom(_)
             ) && stmt.range().contains_range(binding)
+                && !named::header_targets(stmt)
+                    .iter()
+                    .any(|target| target.range() == binding)
         })
 }
 
@@ -411,8 +417,8 @@ fn reads<'a>(
 
 struct Loads<'a>(Vec<&'a ExprName>);
 
-// The names that assignments, `for` statements and augmented assignments
-// bind.
+// The names that assignments, assignment expressions, `for` statements and
+// augmented assignments bind.
 struct Targets<'a>(Vec<&'a ExprName>);
 
 impl<'a> Visitor<'a> for Targets<'a> {

@@ -36,7 +36,10 @@ impl Emitter<'_, '_> {
         }
         let (right, evaluate) = self.held(index + 1, right)?;
         let test = self.compared(cmp, index, left, &right)?;
+        // Later operands run only while the comparisons before them are true.
+        let bound = self.bound.clone();
         let rest = self.chain(cmp, index + 1, &right)?;
+        self.bound = bound;
         Ok(if evaluate.is_empty() {
             quote!((#test && #rest))
         } else {

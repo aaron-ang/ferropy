@@ -1,5 +1,6 @@
 //! Check syntax and types before emitting any statements.
 
+mod named;
 mod type_checking;
 
 use std::{collections::HashSet, mem, ptr, slice};
@@ -162,6 +163,7 @@ fn validate_module(
     };
     validator.visit_body(parsed.suite());
     validator.unproven(None, parsed.suite());
+    named::check(model, parsed.suite(), &mut validator.report);
     type_checking::check(model, parsed, &mut validator.report);
     (validator.report, validator.tainted)
 }
@@ -1996,6 +1998,10 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 {
                     self.visit_expr(bound);
                 }
+            }
+            Expr::Named(named) => {
+                self.visit_expr(&named.value);
+                self.visit_target(&named.target, Some(&named.value));
             }
             Expr::Call(call)
                 if analysis::builtin(self.model, &call.func, "isinstance")
