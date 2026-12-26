@@ -264,6 +264,50 @@ fn rejects_names_of_a_module_that_always_raises() {
 }
 
 #[test]
+fn unreachable_statements_still_end_their_block() {
+    differential::compare(indoc! {r#"
+        from typing import Literal, NoReturn
+
+        def fail(n: int) -> NoReturn:
+            raise ValueError(n)
+
+        def kind(x: int | str) -> int:
+            if isinstance(x, int):
+                return 1
+            elif isinstance(x, str):
+                return 2
+            raise AssertionError("no")
+
+        def color(c: Literal["r", "g"]) -> int:
+            if c == "r":
+                return 1
+            if c == "g":
+                return 2
+            fail(3)
+
+        def first(n: int) -> int:
+            for i in [1, 2]:
+                if n > i:
+                    fail(i)
+                return i
+            return n
+
+        def nested(x: int | str, n: int) -> str:
+            if n > 0:
+                text = "a"
+            else:
+                if isinstance(x, int):
+                    return "i"
+                elif isinstance(x, str):
+                    return "s"
+                raise AssertionError
+            return text
+
+        print(kind(1), kind("a"), color("g"), first(0), nested(1, 0), nested("b", 0), nested(1, 1))
+    "#});
+}
+
+#[test]
 fn passes_a_function_that_never_returns() {
     differential::compare_error(indoc! {"
         from typing import Callable, NoReturn

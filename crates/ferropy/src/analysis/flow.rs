@@ -13,12 +13,19 @@ pub(crate) fn always_returns(model: &SemanticModel, body: &[Stmt]) -> bool {
 }
 
 /// Report whether no path through `body` reaches the next statement.
-pub(crate) fn diverges(model: &SemanticModel, body: &[Stmt]) -> bool {
+pub(crate) fn diverges<'s>(
+    model: &SemanticModel,
+    body: impl IntoIterator<Item = &'s Stmt>,
+) -> bool {
     terminates(model, body, true)
 }
 
-fn terminates(model: &SemanticModel, body: &[Stmt], loop_exits: bool) -> bool {
-    body.iter().any(|stmt| match stmt {
+fn terminates<'s>(
+    model: &SemanticModel,
+    body: impl IntoIterator<Item = &'s Stmt>,
+    loop_exits: bool,
+) -> bool {
+    body.into_iter().any(|stmt| match stmt {
         Stmt::Return(_) | Stmt::Raise(_) => true,
         Stmt::Break(_) | Stmt::Continue(_) => loop_exits,
         Stmt::Expr(s) => s.value.is_call_expr() && analysis::never(model, &s.value),
