@@ -1,14 +1,14 @@
 //! Tagged Python values stored in containers.
 
-use std::{array, mem};
+use std::{array, mem, ptr};
 
 use crate::{
-    Complex64, Exception, Iterable, ListIter, PyBytes, PyDict, PyFrozenSet, PyInt, PyList,
-    PyNumber, PySet, PyTuple, Python, Result, Truth, TupleIter, compare, format, hash, key, raise,
-    repr, strings,
+    AnyObject, Complex64, Description, Exception, Instance, Iterable, ListIter, Object, PyBytes,
+    PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python, Result, Truth, TupleIter,
+    compare, format, hash, key, raise, repr, strings,
 };
 
-/// A builtin class that `isinstance` can test.
+/// A class that `isinstance` can test.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Class {
     /// `bool`.
@@ -33,6 +33,8 @@ pub enum Class {
     Set,
     /// `frozenset`.
     FrozenSet,
+    /// A class of the program.
+    Program(&'static Description),
 }
 
 /// A Python value whose kind is checked when it leaves a container.
@@ -62,6 +64,8 @@ pub enum Value {
     Set(PySet),
     /// An immutable `frozenset`.
     FrozenSet(PyFrozenSet),
+    /// An instance of one of the program's classes.
+    Object(AnyObject),
 }
 
 macro_rules! conversion {
@@ -159,6 +163,7 @@ impl Value {
             Self::Tuple(_) => "tuple",
             Self::Set(_) => "set",
             Self::FrozenSet(_) => "frozenset",
+            Self::Object(object) => object.class().name,
         }
     }
 
@@ -181,7 +186,8 @@ impl Value {
             | Self::Dict(_)
             | Self::Tuple(_)
             | Self::Set(_)
-            | Self::FrozenSet(_) => None,
+            | Self::FrozenSet(_)
+            | Self::Object(_) => None,
         }
     }
 
@@ -203,7 +209,8 @@ impl Value {
             | Self::Dict(_)
             | Self::Tuple(_)
             | Self::Set(_)
-            | Self::FrozenSet(_)) => Err(other.mismatch("a number")),
+            | Self::FrozenSet(_)
+            | Self::Object(_)) => Err(other.mismatch("a number")),
         }
     }
 
@@ -273,6 +280,18 @@ impl Value {
         FrozenSet
     );
 
+    /// Unbox an instance of the class whose attributes `T` holds.
+    ///
+    /// # Errors
+    /// Raises a type error for any other value.
+    pub fn object<T: Instance>(self) -> Result<Object<T>> {
+        let object = match &self {
+            Self::Object(object) => object.downcast(),
+            _ => None,
+        };
+        object.ok_or_else(|| self.mismatch(T::CLASS.name))
+    }
+
     /// Unbox a value that may be `None`, unboxing anything else with `unbox`.
     ///
     /// # Errors
@@ -281,6 +300,18 @@ impl Value {
         match self {
             Self::None => Ok(None),
             other => unbox(other).map(Some),
+        }
+    }
+
+    /// Report whether both values are the same object of the program's
+    /// classes, or both are `None`, as `is` does when one operand can only
+    /// be such an object or `None`.
+    #[must_use]
+    pub fn is(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::None, Self::None) => true,
+            (Self::Object(a), Self::Object(b)) => a.id() == b.id(),
+            _ => false,
         }
     }
 
@@ -302,6 +333,9 @@ impl Value {
     #[must_use]
     pub fn is_instance(&self, classes: &[Class]) -> bool {
         classes.iter().any(|class| {
+            if let (Class::Program(class), Self::Object(object)) = (class, self) {
+                return ptr::eq(*class, object.class());
+            }
             matches!(
                 (class, self),
                 (Class::Bool | Class::Int, Self::Bool(_))
@@ -515,7 +549,8 @@ impl Value {
             | Self::Dict(_)
             | Self::Tuple(_)
             | Self::Set(_)
-            | Self::FrozenSet(_) => {
+            | Self::FrozenSet(_)
+            | Self::Object(_) => {
                 format::object(self.type_name(), spec)?;
                 self.repr()
             }
@@ -575,7 +610,8 @@ fn characters(s: &str) -> Vec<Value> {
 }
 
 // Drain nested containers iteratively, as CPython's trashcan does.
-// Each final container handle moves its children here instead of recursing.
+// Each final container or object handle moves its children here instead of
+// recursing.
 pub(crate) fn release(mut pending: Vec<Value>) {
     while let Some(value) = pending.pop() {
         match value {
@@ -584,6 +620,7 @@ pub(crate) fn release(mut pending: Vec<Value>) {
             Value::Tuple(mut tuple) => tuple.take_unique(&mut pending),
             Value::Set(mut set) => set.take_unique(&mut pending),
             Value::FrozenSet(mut set) => set.take_unique(&mut pending),
+            Value::Object(object) => object.take_unique(&mut pending),
             _ => {}
         }
     }
@@ -596,7 +633,12 @@ pub(crate) fn take_containers<'a>(
     for value in values {
         if matches!(
             value,
-            Value::List(_) | Value::Dict(_) | Value::Tuple(_) | Value::Set(_) | Value::FrozenSet(_)
+            Value::List(_)
+                | Value::Dict(_)
+                | Value::Tuple(_)
+                | Value::Set(_)
+                | Value::FrozenSet(_)
+                | Value::Object(_)
         ) {
             out.push(mem::replace(value, Value::None));
         }

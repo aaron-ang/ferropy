@@ -157,6 +157,10 @@ fn hash_one<H: Hasher>(value: &Value, state: &mut H) {
             4_u8.hash(state);
             set.hash().hash(state);
         }
+        Value::Object(object) => {
+            5_u8.hash(state);
+            object.id().hash(state);
+        }
         number => {
             NUMBER_TAG.hash(state);
             match number {

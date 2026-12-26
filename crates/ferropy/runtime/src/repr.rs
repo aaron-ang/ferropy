@@ -2,7 +2,7 @@
 //! limited. Only containers on the current path are recursive. A shared
 //! sibling must print in full each time.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, fmt::Write as _};
 
 use crate::{PyDict, PyList, PyTuple, Result, Value, strings};
 
@@ -92,6 +92,12 @@ fn write(value: &Value, out: &mut String) -> Result<Step> {
         Value::Set(set) => return Ok(Step::Enter(Frame::Set(set.keys(), 0, Kind::Set))),
         Value::FrozenSet(set) => {
             return Ok(Step::Enter(Frame::Set(set.keys(), 0, Kind::FrozenSet)));
+        }
+        Value::Object(object) => {
+            let class = object.class();
+            let id = object.id().addr();
+            write!(out, "<{}.{} object at {id:#x}>", class.module, class.name)
+                .expect("writing to a string succeeds");
         }
         number => {
             let number = number.as_number().expect("remaining kinds are numeric");
