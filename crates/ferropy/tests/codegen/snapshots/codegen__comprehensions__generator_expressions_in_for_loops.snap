@@ -53,7 +53,7 @@ fn run() -> rt::Result<()> {
                 ],
             ),
         );
-        let [t0, t1] = item.unpack(PYTHON)?;
+        let [t0, t1] = item.unpack()?;
         v2 = t0.number()?;
         v3 = t1.number()?;
         for item in rt::range(PyInt::from(0), v2.clone().integer()?, 1) {

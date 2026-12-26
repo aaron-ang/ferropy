@@ -10,14 +10,13 @@ use super::expr::{Typed, unbox};
 use super::{Emitter, Unsupported, stmt};
 use crate::rust_type::RustType;
 
-// The set operation an operator performs, with whether it takes the
-// release for its error messages.
-fn operation(op: Operator) -> Option<(&'static str, bool)> {
+// The set operation an operator performs.
+fn operation(op: Operator) -> Option<&'static str> {
     Some(match op {
-        Operator::BitOr => ("union", true),
-        Operator::BitAnd => ("intersection", false),
-        Operator::Sub => ("difference", true),
-        Operator::BitXor => ("symmetric_difference", true),
+        Operator::BitOr => "union",
+        Operator::BitAnd => "intersection",
+        Operator::Sub => "difference",
+        Operator::BitXor => "symmetric_difference",
         _ => return None,
     })
 }
@@ -25,8 +24,8 @@ fn operation(op: Operator) -> Option<(&'static str, bool)> {
 /// Combine two sets or frozensets with `|`, `&`, `-` or `^`. The result has
 /// the left operand's type.
 pub(super) fn binary(left: &TokenStream, op: Operator, right: &TokenStream) -> Option<TokenStream> {
-    let (method, python) = operation(op)?;
-    Some(call(left, method, python, op == Operator::BitXor, right))
+    let method = operation(op)?;
+    Some(call(left, method, op == Operator::BitXor, right))
 }
 
 /// Update a set in place with `|=`, `&=`, `-=` or `^=`, producing the set.
@@ -35,24 +34,18 @@ pub(super) fn augmented(
     op: Operator,
     right: &TokenStream,
 ) -> Option<TokenStream> {
-    let (method, python) = operation(op)?;
+    let method = operation(op)?;
     let method = format!("{method}_update");
     let method = if op == Operator::BitOr {
         "update"
     } else {
         &method
     };
-    let update = call(&quote!(set), method, python, op == Operator::BitXor, right);
+    let update = call(&quote!(set), method, op == Operator::BitXor, right);
     Some(quote!({ let set = #left; #update; set }))
 }
 
-fn call(
-    receiver: &TokenStream,
-    method: &str,
-    python: bool,
-    single: bool,
-    other: &TokenStream,
-) -> TokenStream {
+fn call(receiver: &TokenStream, method: &str, single: bool, other: &TokenStream) -> TokenStream {
     let method = format_ident!("{method}");
     let other = stmt::ungroup(other.clone());
     let other = if single {
@@ -60,14 +53,13 @@ fn call(
     } else {
         quote!(vec![Source::from(#other)])
     };
-    let python = python.then(|| quote!(, PYTHON));
-    quote!(#receiver.#method(#other #python)?)
+    quote!(#receiver.#method(#other)?)
 }
 
 impl Emitter<'_, '_> {
     pub(super) fn set_display(&mut self, set: &ExprSet) -> Result<TokenStream> {
         let elements = self.elements(&set.elts)?;
-        Ok(quote!(PySet::from_values(#elements, PYTHON)?))
+        Ok(quote!(PySet::from_values(#elements)?))
     }
 
     /// An iterable that a set constructor or method consumes.
@@ -108,42 +100,42 @@ impl Emitter<'_, '_> {
         );
         let frozen = receiver == RustType::FrozenSet;
         Ok(match (name, args) {
-            ("union" | "difference", _) => {
-                let sources = self.sources(args)?;
-                (quote!(#value.#method(#sources, PYTHON)?), receiver)
-            }
-            ("intersection", _) => {
+            ("union" | "difference" | "intersection", _) => {
                 let sources = self.sources(args)?;
                 (quote!(#value.#method(#sources)?), receiver)
             }
             ("symmetric_difference", [other]) => {
                 let other = self.source(other)?;
-                (quote!(#value.#method(#other, PYTHON)?), receiver)
+                (quote!(#value.#method(#other)?), receiver)
             }
-            ("issubset" | "issuperset" | "isdisjoint", [other]) => {
+            ("issubset", [other]) => {
                 let other = self.source(other)?;
                 (quote!(#value.#method(#other, PYTHON)?), RustType::Bool)
+            }
+            ("issuperset" | "isdisjoint", [other]) => {
+                let other = self.source(other)?;
+                (quote!(#value.#method(#other)?), RustType::Bool)
             }
             ("copy", []) => (quote!(#value.copy()), receiver),
             ("add", [item]) if !frozen => {
                 let item = self.boxed(item)?;
-                (quote!(#value.add(#item, PYTHON)?), RustType::None)
+                (quote!(#value.add(#item)?), RustType::None)
             }
-            ("update" | "difference_update", _) if !frozen => {
-                let sources = self.sources(args)?;
-                (quote!(#value.#method(#sources, PYTHON)?), RustType::None)
-            }
-            ("intersection_update", _) if !frozen => {
+            ("update" | "difference_update" | "intersection_update", _) if !frozen => {
                 let sources = self.sources(args)?;
                 (quote!(#value.#method(#sources)?), RustType::None)
             }
             ("symmetric_difference_update", [other]) if !frozen => {
                 let other = self.source(other)?;
-                (quote!(#value.#method(#other, PYTHON)?), RustType::None)
+                (quote!(#value.#method(#other)?), RustType::None)
             }
-            ("discard" | "remove", [item]) if !frozen => {
+            ("discard", [item]) if !frozen => {
                 let item = self.boxed(item)?;
-                (quote!(#value.#method(&#item, PYTHON)?), RustType::None)
+                (quote!(#value.discard(&#item)?), RustType::None)
+            }
+            ("remove", [item]) if !frozen => {
+                let item = self.boxed(item)?;
+                (quote!(#value.remove(&#item, PYTHON)?), RustType::None)
             }
             ("pop", []) if !frozen => unbox(quote!(#value.pop()?), inferred)?,
             ("clear", []) if !frozen => (quote!(#value.clear()), RustType::None),
@@ -174,7 +166,7 @@ impl Emitter<'_, '_> {
             CmpOp::Lt => quote!(#a.less(&Source::from(#b))),
             CmpOp::Gt => quote!(#a.greater(&Source::from(#b))),
             CmpOp::LtE => quote!(#a.is_subset(Source::from(#b), PYTHON)?),
-            CmpOp::GtE => quote!(#a.is_superset(Source::from(#b), PYTHON)?),
+            CmpOp::GtE => quote!(#a.is_superset(Source::from(#b))?),
             _ => unreachable!("only equality and ordering compare sets"),
         })
     }

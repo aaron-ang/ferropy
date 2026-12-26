@@ -30,7 +30,7 @@ pub struct PyDict(Rc<Table>);
 
 #[derive(Debug)]
 struct Table {
-    // The release whose wording key errors use.
+    // The release whose table growth and key repr the dict follows.
     python: Python,
     entries: RefCell<Entries>,
 }
@@ -145,7 +145,7 @@ impl Entries {
             entries.kind = Some(if all_str { Kind::Str } else { Kind::General });
         }
         for (key, value) in pairs.take(len) {
-            entries.insert(Key::stored(key, "a dict key", python)?, value);
+            entries.insert(Key::stored(key, "a dict key")?, value);
         }
         Ok(entries)
     }
@@ -260,7 +260,7 @@ fn hash_at(slots: &[Option<Entry>], position: usize) -> u64 {
 }
 
 impl PyDict {
-    /// Create an empty dict that raises the errors of `python`.
+    /// Create an empty dict whose table grows as it does on `python`.
     #[must_use]
     pub fn new(python: Python) -> Self {
         Self::with_entries(Entries::new(python), python)
@@ -298,7 +298,7 @@ impl PyDict {
     /// # Errors
     /// Raises a key error for a missing key and a type error for an unhashable key.
     pub fn get(&self, key: Value) -> Result<Value> {
-        let key = self.key(key)?;
+        let key = key_of(key)?;
         if let Some(value) = self.entries().get(&key) {
             return Ok(value.clone());
         }
@@ -311,7 +311,7 @@ impl PyDict {
     /// Raises a type error for an unhashable key.
     #[inline]
     pub fn get_or(&self, key: Value, default: Value) -> Result<Value> {
-        let key = self.key(key)?;
+        let key = key_of(key)?;
         Ok(self.entries().get(&key).cloned().unwrap_or(default))
     }
 
@@ -321,7 +321,7 @@ impl PyDict {
     /// Raises a type error for an unhashable key.
     #[inline]
     pub fn set(&self, key: Value, value: Value) -> Result<()> {
-        let key = self.key(key)?;
+        let key = key_of(key)?;
         self.0.entries.borrow_mut().insert(key, value);
         Ok(())
     }
@@ -331,7 +331,7 @@ impl PyDict {
     /// # Errors
     /// Raises a key error for a missing key and a type error for an unhashable key.
     pub fn delete(&self, key: Value) -> Result<()> {
-        let key = self.key(key)?;
+        let key = key_of(key)?;
         let removed = self.0.entries.borrow_mut().remove(&key);
         match removed {
             Some(entry) => {
@@ -347,7 +347,7 @@ impl PyDict {
     /// # Errors
     /// Raises a type error for an unhashable key.
     pub fn contains(&self, key: &Value) -> Result<bool> {
-        let key = self.key(key.clone())?;
+        let key = key_of(key.clone())?;
         Ok(self.entries().find(&key).is_some())
     }
 
@@ -386,10 +386,6 @@ impl PyDict {
         let text = repr::render(&key.0, self.0.python)
             .unwrap_or_else(|_| "<exception str() failed>".into());
         RuntimeError::owned(format!("KeyError: {text}"))
-    }
-
-    fn key(&self, value: Value) -> Result<Key> {
-        Key::stored(value, "a dict key", self.0.python)
     }
 
     fn entries(&self) -> Ref<'_, Entries> {
@@ -517,6 +513,10 @@ impl Iterator for DictIter {
             View::Items => Value::Tuple(PyTuple::new(vec![key.0.clone(), value.clone()])),
         }))
     }
+}
+
+fn key_of(value: Value) -> Result<Key> {
+    Key::stored(value, "a dict key")
 }
 
 #[cfg(test)]

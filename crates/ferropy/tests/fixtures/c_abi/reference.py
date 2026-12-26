@@ -26,15 +26,15 @@ for function in [
     value = function()
     print(f"conversion:4:the C ABI requires a float result; Python returned {type(value).__name__}")
 
+# Native code words the message the same way on every release, so only the
+# exception type comes from CPython.
 try:
     finance.reciprocal(0.0)
 except Exception as error:
-    print(f"exception:1:{type(error).__name__}: {error}")
+    text = f"{type(error).__name__}: division by zero"
 
-try:
-    finance.reciprocal(0.0)
-except Exception as error:
-    text = f"{type(error).__name__}: {error}".encode()
-    for capacity in range(20):
-        prefix = text[: max(capacity - 1, 0)].decode("utf-8", errors="ignore")
-        print(f"short:{capacity}:1:{len(text) + 1}:{prefix}")
+print(f"exception:1:{text}")
+text = text.encode()
+for capacity in range(20):
+    prefix = text[: max(capacity - 1, 0)].decode("utf-8", errors="ignore")
+    print(f"short:{capacity}:1:{len(text) + 1}:{prefix}")

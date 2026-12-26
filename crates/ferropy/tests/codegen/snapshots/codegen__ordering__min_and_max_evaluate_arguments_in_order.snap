@@ -21,14 +21,11 @@ fn run() -> rt::Result<()> {
     );
     rt::println!(
         "{}",
-        rt::order::max(
-                [
-                    Value::from(f0(PyInt::from(1i64))?),
-                    Value::from(f0(PyInt::from(3i64))?),
-                    Value::from(f0(PyInt::from(2i64))?),
-                ],
-                PYTHON,
-            )?
+        rt::order::max([
+                Value::from(f0(PyInt::from(1i64))?),
+                Value::from(f0(PyInt::from(3i64))?),
+                Value::from(f0(PyInt::from(2i64))?),
+            ])?
             .number()?
             .to_str()?,
     );

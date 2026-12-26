@@ -208,7 +208,7 @@ impl<'db> Emitter<'_, 'db> {
                     quote!({
                         let values = #iterable;
                         #setup
-                        rt::order::#function(#values, #(#arguments,)* PYTHON)?
+                        rt::order::#function(#values, #(#arguments),*)?
                     })
                 }
             }
@@ -235,12 +235,12 @@ impl<'db> Emitter<'_, 'db> {
                 };
                 let arguments = key.into_iter().collect::<Vec<_>>();
                 if setup.is_empty() {
-                    quote!(rt::order::#function(#values, #(#arguments,)* PYTHON)?)
+                    quote!(rt::order::#function(#values, #(#arguments),*)?)
                 } else {
                     quote!({
                         let values = #values;
                         #setup
-                        rt::order::#function(values, #(#arguments,)* PYTHON)?
+                        rt::order::#function(values, #(#arguments),*)?
                     })
                 }
             }

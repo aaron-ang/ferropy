@@ -492,10 +492,7 @@ mod m0 {
         v0.append(Value::from(PyInt::from(0i64)));
         rt::println!(
             "{}",
-            PyInt::from(K0)
-                .divmod((v0.length() - PyInt::from(1i64)), PYTHON)?
-                .0
-                .to_str()?,
+            PyInt::from(K0).divmod((v0.length() - PyInt::from(1i64)))?.0.to_str()?,
         );
         if String::from("libt") == String::from("__main__") {
             rt::println!("{}", String::from("main block"));

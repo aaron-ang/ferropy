@@ -703,8 +703,8 @@ impl Emitter<'_, '_> {
         if l == RustType::Int && r == l {
             return Ok(match op {
                 Div => (quote!(#a.true_div(#b)?), F64),
-                FloorDiv => (quote!(#a.divmod(#b, PYTHON)?.0), l),
-                Mod => (quote!(#a.modulo(#b, PYTHON)?), l),
+                FloorDiv => (quote!(#a.divmod(#b)?.0), l),
+                Mod => (quote!(#a.modulo(#b)?), l),
                 _ => unreachable!(),
             });
         }

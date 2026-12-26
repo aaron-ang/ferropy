@@ -89,17 +89,11 @@ fn failed_shutdown_flush(python: &str) {
             expected.lines().last(),
             "{python}: {source}"
         );
-        for family in [
-            "Exception ignored in: <_io.TextIOWrapper name='<stdout>'",
-            "Exception ignored on flushing sys.stdout:",
-            "Exception ignored while flushing sys.stdout:",
-        ] {
-            assert_eq!(
-                actual.contains(family),
-                expected.contains(family),
-                "{python}: {source}\n{actual}"
-            );
-        }
+        assert_eq!(
+            actual.contains("Exception ignored"),
+            expected.contains("Exception ignored"),
+            "{python}: {source}\n{actual}"
+        );
     }
 }
 

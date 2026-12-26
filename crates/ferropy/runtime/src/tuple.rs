@@ -111,8 +111,8 @@ impl PyTuple {
     ///
     /// # Errors
     /// Raises a value error when the length differs from `N`.
-    pub fn unpack<const N: usize>(&self, python: Python) -> Result<[Value; N]> {
-        value::unpack(&self.0, true, python)
+    pub fn unpack<const N: usize>(&self) -> Result<[Value; N]> {
+        value::unpack(&self.0, true)
     }
 
     /// Unpack `B` leading and `A` trailing elements, as an assignment target

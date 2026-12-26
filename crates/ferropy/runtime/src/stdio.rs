@@ -24,7 +24,6 @@ use self::buffer::Buffer;
 use crate::{Python, Result};
 
 struct Output {
-    python: Python,
     unbuffered: bool,
     buffered: Option<Buffer<File>>,
 }
@@ -57,14 +56,12 @@ pub fn run(python: Python, program: impl FnOnce() -> Result<()>) -> ExitCode {
     };
     OUTPUT.with_borrow_mut(|output| {
         *output = Some(Output {
-            python,
             unbuffered,
             buffered,
         });
     });
     let result = program();
     ExitCode::from(finish(
-        python,
         result
             .as_ref()
             .err()
@@ -96,7 +93,7 @@ fn flush_stdout() -> io::Result<()> {
     })
 }
 
-fn finish(python: Python, error: Option<&dyn fmt::Display>) -> u8 {
+fn finish(error: Option<&dyn fmt::Display>) -> u8 {
     // CPython tries this flush before the uncaught exception report,
     // and retries a failed flush during finalization. Successful scripts
     // also perform the first flush.
@@ -107,16 +104,12 @@ fn finish(python: Python, error: Option<&dyn fmt::Display>) -> u8 {
     let flushed = flush_stdout();
     let output = OUTPUT.with_borrow_mut(Option::take);
     if let Err(error) = flushed {
-        let message = match python {
-            Python::V3_11 | Python::V3_12 => {
-                "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>"
-            }
-            Python::V3_13 => "Exception ignored on flushing sys.stdout:",
-            Python::V3_14 | Python::V3_15 => "Exception ignored while flushing sys.stdout:",
-        };
         let _ = write(
             io::stderr().lock(),
-            format_args!("{message}\n{}\n", os_error(&error, "stdout")),
+            format_args!(
+                "Exception ignored while flushing sys.stdout:\n{}\n",
+                os_error(&error, "stdout")
+            ),
         );
         // BufWriter's destructor would retry the failed write.
         if let Some(stream) = output.and_then(|output| output.buffered) {
@@ -211,10 +204,8 @@ fn write(mut stream: impl Write, text: fmt::Arguments<'_>) -> io::Result<()> {
 fn report(result: io::Result<()>, name: &str) {
     if let Err(error) = result {
         let error = os_error(&error, name);
-        if let Some(python) =
-            OUTPUT.with_borrow(|output| output.as_ref().map(|output| output.python))
-        {
-            process::exit(i32::from(finish(python, Some(&error))));
+        if OUTPUT.with_borrow(Option::is_some) {
+            process::exit(i32::from(finish(Some(&error))));
         }
         // Reporting may fail too, as when standard error is the closed stream.
         let _ = write(io::stderr().lock(), format_args!("{error}\n"));
