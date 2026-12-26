@@ -12,9 +12,11 @@ use syn::Lifetime;
 use ty_python_semantic::{HasType, SemanticModel};
 
 use super::comprehensions::Frame;
+use super::exceptions::Caught;
 use super::expr::Typed;
 use super::scope::Local;
 use super::{Crate, Unsupported, finals, functions};
+use crate::analysis::exceptions;
 use crate::analysis::ownership::Operations;
 use crate::diagnostics;
 use crate::program::Program;
@@ -167,6 +169,12 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) bound: HashSet<String>,
     pub(super) output: TokenStream,
     pub(super) loop_depth: usize,
+    // The exceptions that the `except` clauses around the code caught,
+    // innermost last.
+    pub(super) caught: Vec<Caught>,
+    // The number of `try` statements in the scope so far, which numbers
+    // their labels.
+    pub(super) tries: usize,
     // The label that `break` exits, when the innermost loop of the Python
     // body is not the Rust loop it breaks.
     pub(super) label: Option<Lifetime>,
@@ -214,6 +222,8 @@ impl<'a, 'db> Emitter<'a, 'db> {
             bound: HashSet::new(),
             output: TokenStream::new(),
             loop_depth: 0,
+            caught: Vec::new(),
+            tries: 0,
             label: None,
             comprehensions: Vec::new(),
             rejected: Vec::new(),
@@ -264,6 +274,10 @@ impl Emitter<'_, '_> {
         let ty = node
             .inferred_type(&self.model)
             .ok_or_else(|| anyhow!("{}: missing type", self.location(node.start())))?;
+        // The gate lets code read a caught exception only as its text.
+        if !self.caught.is_empty() && exceptions::is_exception(&self.model, ty) {
+            return Ok(RustType::String);
+        }
         rust_type::to_rust_type(self.model.db(), &self.model.program_environment(), ty)
             .with_context(|| self.location(node.start()))
     }

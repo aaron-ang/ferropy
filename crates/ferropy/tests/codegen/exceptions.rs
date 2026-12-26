@@ -235,7 +235,7 @@ fn rejects_what_raise_cannot_translate() {
     input.py:27:15: error[unsupported-syntax] raising `UnicodeDecodeError` is not supported yet
     input.py:29:31: error[unsupported-syntax] raising a value other than a built-in exception is not supported yet
     input.py:31:15: error[unsupported-type] `stop()` has type Never
-    input.py:32:5: error[unsupported-syntax] `raise` without an exception is not supported yet
+    input.py:32:5: error[unsupported-syntax] `raise` without an exception outside an `except` clause is not supported yet
     ");
 }
 

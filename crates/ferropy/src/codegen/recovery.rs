@@ -118,6 +118,8 @@ impl<'db> Emitter<'_, 'db> {
             bound: self.bound.clone(),
             output: TokenStream::new(),
             loop_depth: self.loop_depth,
+            caught: self.caught.clone(),
+            tries: self.tries,
             label: self.label.clone(),
             comprehensions: self.comprehensions.clone(),
             rejected: Vec::new(),

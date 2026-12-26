@@ -314,7 +314,7 @@ impl Lower<'_> {
                 let binding = self.path(&assign.left)?;
                 self.define(binding, source);
             }
-            Expr::Block(block) => self.block(&block.block)?,
+            Expr::Block(block) if block.label.is_none() => self.block(&block.block)?,
             Expr::Call(call) => self.call(&call.func, &call.args)?,
             Expr::MethodCall(call) => self.call(&call.receiver, &call.args)?,
             Expr::Reference(expr) => self.expr(&expr.expr)?,

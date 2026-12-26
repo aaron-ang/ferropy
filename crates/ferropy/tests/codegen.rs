@@ -26,6 +26,8 @@ mod examples;
 mod exceptions;
 #[path = "codegen/functions.rs"]
 mod functions;
+#[path = "codegen/handling.rs"]
+mod handling;
 #[path = "codegen/imports.rs"]
 mod imports;
 #[path = "codegen/iterables.rs"]

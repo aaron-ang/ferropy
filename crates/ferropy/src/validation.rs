@@ -6,10 +6,10 @@ use std::{collections::HashSet, mem, ptr, slice};
 
 use ruff_db::{parsed::ParsedModuleRef, source};
 use ruff_python_ast::{
-    Alias, CmpOp, Comprehension, Decorator, ExceptHandler, Expr, ExprCall, ExprContext,
-    ExprGenerator, ExprLambda, ExprList, ExprName, ExprStarred, ExprTuple, Keyword, Parameter,
-    ParameterWithDefault, Stmt, StmtFor, StmtFunctionDef, StmtImportFrom, StmtRaise, StmtReturn,
-    UnaryOp,
+    Alias, CmpOp, Comprehension, ConversionFlag, Decorator, ExceptHandler, Expr, ExprCall,
+    ExprContext, ExprGenerator, ExprLambda, ExprList, ExprName, ExprStarred, ExprTuple, Identifier,
+    InterpolatedStringElement, Keyword, Parameter, ParameterWithDefault, Parameters, Stmt, StmtFor,
+    StmtFunctionDef, StmtImportFrom, StmtRaise, StmtReturn, StmtTry, UnaryOp,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextLen, TextRange};
@@ -23,6 +23,7 @@ use crate::{
         self,
         closure::{self, Binding},
         exceptions::{self, Raised},
+        unwinding,
     },
     codegen::Crate,
     diagnostics::Report,
@@ -148,6 +149,7 @@ fn validate_module(
         environment: model.program_environment(),
         report,
         typed: true,
+        clauses: Vec::new(),
         class_body: false,
         enclosing: Vec::new(),
         in_method: false,
@@ -159,6 +161,7 @@ fn validate_module(
         holders: HashSet::new(),
     };
     validator.visit_body(parsed.suite());
+    validator.unproven(None, parsed.suite());
     type_checking::check(model, parsed, &mut validator.report);
     (validator.report, validator.tainted)
 }
@@ -171,10 +174,12 @@ struct Validator<'a, 'db> {
     source: &'a str,
     environment: ProgramEnvironment<'db>,
     report: Report,
-    // Whether to check types. Code inside a lambda, a `raise` that
-    // the gate rejects or an exception handler's classes only gets syntax
-    // checks, because its names have no usable types.
+    // Whether to check types. Code inside a lambda or a `raise` that
+    // the gate rejects only gets syntax checks, because its names have no
+    // usable types.
     typed: bool,
+    // The `except` and `finally` clauses around the code, innermost last.
+    clauses: Vec<Clause<'a>>,
     // Whether the code is in a class body, outside any function, where
     // every `def` defines a method.
     class_body: bool,
@@ -208,6 +213,12 @@ impl<'a> Validator<'a, '_> {
                 self.unsupported(arg.range(), &syntax::starred_argument());
             }
         }
+        if self.caught(value) {
+            if let Err((class, unsupported)) = exceptions::caught(self.model, classes) {
+                self.unsupported(class.range(), &unsupported);
+            }
+            return;
+        }
         self.visit_expr(value);
         let names = match classes {
             Expr::Tuple(tuple) => tuple.elts.iter().collect(),
@@ -225,7 +236,37 @@ impl<'a> Validator<'a, '_> {
         }
     }
 
+    // Check a `try` statement. CPython's `finally` clause raises the pending
+    // exception again for a `raise` without one, which the emitter does not.
+    fn visit_try(&mut self, clauses: &'a StmtTry) {
+        self.visit_body(&clauses.body);
+        for handler in &clauses.handlers {
+            self.visit_except_handler(handler);
+        }
+        self.visit_body(&clauses.orelse);
+        self.clauses.push(Clause::Finally);
+        self.visit_body(&clauses.finalbody);
+        self.clauses.pop();
+    }
+
+    fn unproven(&mut self, parameters: Option<&Parameters>, body: &[Stmt]) {
+        for (range, unsupported) in unwinding::unproven(self.model, parameters, body) {
+            self.unsupported(range, &unsupported);
+        }
+    }
+
+    // Report whether `expr` reads the exception that a clause around it
+    // caught. The emitter only displays, tests or raises one.
+    fn caught(&self, expr: &Expr) -> bool {
+        matches!(expr, Expr::Name(name) if self.clauses.contains(&Clause::Except(Some(name.id.as_str())))
+            && exceptions::names_caught(self.model, name))
+    }
+
     fn visit_raise(&mut self, raise: &'a StmtRaise) {
+        if raise.exc.is_none() && !matches!(self.clauses.last(), Some(Clause::Except(_))) {
+            let construct = "`raise` without an exception outside an `except` clause";
+            self.unsupported(raise.range(), &Unsupported::new(construct, true));
+        }
         for exception in raise
             .exc
             .as_deref()
@@ -240,6 +281,9 @@ impl<'a> Validator<'a, '_> {
     // or names as the cause. An exception has no Rust type, so one the emitter
     // does not translate is reported instead of its parts' types.
     fn visit_raised(&mut self, exception: &'a Expr) {
+        if self.caught(exception) {
+            return;
+        }
         let raised = match Raised::of(self.model, exception) {
             Ok(raised) => raised,
             Err(unsupported) => {
@@ -687,7 +731,11 @@ impl<'a> Validator<'a, '_> {
                 self.check_callables(generator);
                 self.check_shared(generator);
             }
+            // The generator can run after the clause ends, which unbinds the
+            // exception.
+            let clauses = mem::take(&mut self.clauses);
             self.visit_consumed(expr, generator);
+            self.clauses = clauses;
         }
         literal
     }
@@ -1138,6 +1186,9 @@ impl<'a> Validator<'a, '_> {
         let ordering = ["min", "max", "sorted"]
             .iter()
             .any(|name| analysis::builtin(self.model, &call.func, name));
+        let displays = ["print", "str"]
+            .iter()
+            .any(|name| analysis::builtin(self.model, &call.func, name));
         let own = self.own_function(&call.func);
         // A `Callable` parameter receives the arguments an own function does.
         let passed = own
@@ -1151,6 +1202,7 @@ impl<'a> Validator<'a, '_> {
                         self.holders.insert(arg.range());
                     }
                     match arg {
+                        _ if displays && self.caught(arg) => {}
                         Expr::Generator(generator) if consumes => {
                             self.visit_consumed(arg, generator);
                         }
@@ -1488,13 +1540,17 @@ impl<'a> Validator<'a, '_> {
             self.visit_type_params(parameters);
         }
         self.visit_parameters(&def.parameters);
+        // The clause unbinds its exception before the body may run.
+        let clauses = mem::take(&mut self.clauses);
         if let Some(returns) = &def.returns
             && !analysis::never(self.model, returns)
         {
             self.visit_annotation(returns);
         }
         self.visit_body(&def.body);
+        self.unproven(Some(&def.parameters), &def.body);
         self.class_body = class_body;
+        self.clauses = clauses;
     }
 
     // Check a function defined in a class body. The class report covers how
@@ -1758,6 +1814,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 self.class_body = class_body;
             }
             Stmt::Raise(raise) => self.visit_raise(raise),
+            Stmt::Try(clauses) => self.visit_try(clauses),
             Stmt::With(s) => {
                 for item in &s.items {
                     self.untyped(|validator| validator.visit_with_item(item));
@@ -1789,13 +1846,38 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
 
     fn visit_except_handler(&mut self, handler: &'a ExceptHandler) {
         let ExceptHandler::ExceptHandler(handler) = handler;
-        if let Some(name) = &handler.name {
-            self.tainted.insert(name.range());
+        if let Some(classes) = &handler.type_
+            && let Err((class, unsupported)) = exceptions::caught(self.model, classes)
+        {
+            self.unsupported(class.range(), &unsupported);
         }
-        if let Some(classes) = &handler.type_ {
-            self.untyped(|validator| validator.visit_expr(classes));
-        }
+        let name = handler.name.as_ref().map(Identifier::as_str);
+        self.clauses.push(Clause::Except(name));
         self.visit_body(&handler.body);
+        self.clauses.pop();
+    }
+
+    fn visit_interpolated_string_element(&mut self, element: &'a InterpolatedStringElement) {
+        if let InterpolatedStringElement::Interpolation(field) = element
+            && self.caught(&field.expression)
+        {
+            let plain = field.debug_text.is_none()
+                && field
+                    .format_spec
+                    .as_ref()
+                    .is_none_or(|spec| spec.elements.is_empty());
+            if field.conversion == ConversionFlag::Str
+                || field.conversion == ConversionFlag::None && plain
+            {
+                if let Some(spec) = &field.format_spec {
+                    for element in &spec.elements {
+                        self.visit_interpolated_string_element(element);
+                    }
+                }
+                return;
+            }
+        }
+        visitor::walk_interpolated_string_element(self, element);
     }
 
     fn visit_comprehension(&mut self, comprehension: &'a Comprehension) {
@@ -1940,6 +2022,14 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             _ => visitor::walk_expr(self, expr),
         }
     }
+}
+
+// A clause of a `try` statement that can run while an exception is handled.
+#[derive(PartialEq)]
+enum Clause<'a> {
+    // With the name that the clause binds to the exception it catches.
+    Except(Option<&'a str>),
+    Finally,
 }
 
 // What a set does with a value.

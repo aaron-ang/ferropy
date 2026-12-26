@@ -5,9 +5,12 @@ use std::collections::HashSet;
 use std::iter;
 
 use ruff_python_ast::{
-    Alias, ExceptHandler, Expr, ExprList, ExprTuple, Stmt, StmtAnnAssign, StmtFor, StmtWhile,
+    Alias, ExceptHandler, Expr, ExprList, ExprTuple, Identifier, Stmt, StmtAnnAssign, StmtFor,
+    StmtTry, StmtWhile,
     visitor::{self, Visitor},
 };
+
+use crate::analysis::unwinding::clauses_before_finally;
 
 type Names<'s> = HashSet<&'s str>;
 
@@ -30,23 +33,38 @@ pub(crate) fn in_loop<'s>(body: &'s [Stmt], never: &dyn Fn(&Expr) -> bool) -> De
     loop {
         let mut exits = Exits::default();
         if let Some(end) = block(body, repeated.clone(), &mut exits, never) {
-            exits.continues.extend(end);
+            join(&mut exits.continues, end);
         }
-        exits.continues.extend(&repeated);
-        if exits.continues == repeated {
+        let mut continues = exits.continues.unwrap_or_default();
+        continues.extend(&repeated);
+        if continues == repeated {
             return Deleted {
                 repeated,
-                broken: exits.breaks,
+                broken: exits.breaks.unwrap_or_default(),
             };
         }
-        repeated = exits.continues;
+        repeated = continues;
     }
 }
 
+/// Find the names that `body` deletes on some path, whether or not it binds
+/// them again, outside nested scopes.
+pub(crate) fn within(body: &[Stmt]) -> HashSet<&str> {
+    let mut nested = Nested(Names::new());
+    nested.visit_body(body);
+    nested.0
+}
+
+// The names deleted where the loop body is left early, or `None` when no
+// path does.
 #[derive(Default)]
 struct Exits<'s> {
-    continues: Names<'s>,
-    breaks: Names<'s>,
+    continues: Option<Names<'s>>,
+    breaks: Option<Names<'s>>,
+}
+
+fn join<'s>(names: &mut Option<Names<'s>>, others: impl IntoIterator<Item = &'s str>) {
+    names.get_or_insert_default().extend(others);
 }
 
 // Return the names deleted where `body` falls through, or `None` when no
@@ -76,11 +94,11 @@ fn statement<'s>(
             }
         }
         Stmt::Continue(_) => {
-            exits.continues.extend(deleted);
+            join(&mut exits.continues, deleted);
             return None;
         }
         Stmt::Break(_) => {
-            exits.breaks.extend(deleted);
+            join(&mut exits.breaks, deleted);
             return None;
         }
         Stmt::Return(_) | Stmt::Raise(_) => return None,
@@ -91,7 +109,7 @@ fn statement<'s>(
             let mut after = None::<Names>;
             for body in clauses {
                 if let Some(end) = block(body, deleted.clone(), exits, never) {
-                    after.get_or_insert_default().extend(end);
+                    join(&mut after, end);
                 }
             }
             if branch
@@ -119,12 +137,13 @@ fn statement<'s>(
         Stmt::ClassDef(class) => {
             deleted.remove(class.name.as_str());
         }
-        Stmt::With(_) | Stmt::Try(_) | Stmt::Match(_) => {
+        Stmt::Try(clauses) => return try_statement(clauses, deleted, exits, never),
+        Stmt::With(_) | Stmt::Match(_) => {
             let mut nested = Nested(Names::new());
             visitor::walk_stmt(&mut nested, stmt);
             deleted.extend(nested.0);
-            exits.continues.extend(&deleted);
-            exits.breaks.extend(&deleted);
+            join(&mut exits.continues, deleted.iter().copied());
+            join(&mut exits.breaks, deleted.iter().copied());
         }
         _ => {
             let mut stores = Stores(Vec::new());
@@ -135,6 +154,60 @@ fn statement<'s>(
         }
     }
     Some(deleted)
+}
+
+fn try_statement<'s>(
+    clauses: &'s StmtTry,
+    deleted: Names<'s>,
+    exits: &mut Exits<'s>,
+    never: &dyn Fn(&Expr) -> bool,
+) -> Option<Names<'s>> {
+    let mut inner = Exits::default();
+    // An exception can leave the `try` clause between any two statements.
+    let mut caught = deleted.clone();
+    caught.extend(within(&clauses.body));
+    let mut after = block(&clauses.body, deleted, &mut inner, never)
+        .and_then(|end| block(&clauses.orelse, end, &mut inner, never));
+    for ExceptHandler::ExceptHandler(handler) in &clauses.handlers {
+        let name = handler.name.as_ref().map(Identifier::as_str);
+        let mut jumps = Exits::default();
+        if let Some(mut end) = block(&handler.body, caught.clone(), &mut jumps, never) {
+            end.extend(name);
+            after.get_or_insert_default().extend(end);
+        }
+        for (from, to) in [
+            (jumps.continues, &mut inner.continues),
+            (jumps.breaks, &mut inner.breaks),
+        ] {
+            if let Some(from) = from {
+                join(to, from.into_iter().chain(name));
+            }
+        }
+    }
+    // An exception that no clause catches runs the `finally` clause too, which
+    // may jump back into the loop.
+    let mut escaped = caught;
+    for clause in clauses_before_finally(clauses) {
+        escaped.extend(within(clause));
+    }
+    escaped.extend(clauses.handlers.iter().filter_map(|handler| {
+        let ExceptHandler::ExceptHandler(handler) = handler;
+        handler.name.as_ref().map(Identifier::as_str)
+    }));
+    block(&clauses.finalbody, escaped, exits, never);
+    let mut finish = |deleted| block(&clauses.finalbody, deleted, exits, never);
+    let continues = inner.continues.and_then(&mut finish);
+    let breaks = inner.breaks.and_then(&mut finish);
+    let end = after.and_then(finish);
+    for (from, to) in [
+        (continues, &mut exits.continues),
+        (breaks, &mut exits.breaks),
+    ] {
+        if let Some(from) = from {
+            join(to, from);
+        }
+    }
+    end
 }
 
 fn delete_target<'s>(target: &'s Expr, deleted: &mut Names<'s>) {

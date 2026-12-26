@@ -38,6 +38,10 @@ CPython's traceback, such as `ValueError: text`. It prints no source lines
 and no exceptions that the reported one was raised from. The exit status is
 the same.
 
+`except` and `finally` do not run when native code runs out of stack or
+memory, when Ctrl-C interrupts it, or when `print` cannot write its output.
+The program ends instead.
+
 ## Running the program
 
 The binary runs like `python app.py` from the unpacked directory, except:

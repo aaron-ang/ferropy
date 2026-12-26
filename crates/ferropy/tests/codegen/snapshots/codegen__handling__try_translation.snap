@@ -1,0 +1,56 @@
+---
+source: crates/ferropy/tests/codegen/handling.rs
+expression: translation
+---
+fn f0(v0: PyList) -> rt::Result<PyNumber> {
+    let mut v1: PyNumber;
+    'loop0: for item in v0.clone().iter_with(Value::to_number) {
+        let item = item?;
+        v1 = item;
+        'next0: {
+            let exit0: rt::Exit<PyNumber> = 'finally0: {
+                'done1: {
+                    let error1: rt::Exception = 'try1: {
+                        if v1 > PyNumber::from(PyInt::from(2i64)) {
+                            break 'finally0 rt::Exit::Break;
+                        }
+                        break 'finally0 rt::Exit::Return(
+                            match PyNumber::from(PyInt::from(10i64))
+                                .binary(Op::FloorDiv, v1.clone(), PYTHON)
+                            {
+                                Ok(value) => value,
+                                Err(error) => break 'try1 error,
+                            },
+                        );
+                    };
+                    if (error1.kind().is(rt::ExceptionKind::ZeroDivisionError)) {
+                        break 'finally0 rt::Exit::Continue;
+                    } else {
+                        break 'finally0 rt::Exit::Raise(error1);
+                    }
+                }
+            };
+            rt::println!("{}", v1.to_str()?);
+            match exit0 {
+                rt::Exit::Raise(error) => return Err(error),
+                rt::Exit::Return(value) => return Ok(value),
+                rt::Exit::Break => break 'loop0,
+                rt::Exit::Continue => continue 'loop0,
+            }
+        }
+        unreachable!();
+    }
+    return Ok(PyNumber::from(PyInt::from(0i64)));
+}
+fn run() -> rt::Result<()> {
+    rt::println!(
+        "{}",
+        f0(
+                PyList::new(
+                    vec![Value::from(PyInt::from(0i64)), Value::from(PyInt::from(1i64))],
+                ),
+            )?
+            .to_str()?,
+    );
+    Ok(())
+}

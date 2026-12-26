@@ -336,6 +336,11 @@ impl Emitter<'_, '_> {
                 };
                 (code, RustType::Int)
             }
+            ("isinstance", [Operand::Expr(Expr::Name(name)), Operand::Expr(classes)])
+                if let Some(exception) = self.caught(name) =>
+            {
+                (self.catches(&exception, classes)?, Bool)
+            }
             ("isinstance", [value, Operand::Expr(classes)]) => {
                 let value = self.tagged_operand(value)?;
                 let classes = self.classes(classes)?;

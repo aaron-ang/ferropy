@@ -23,6 +23,7 @@ mod scope;
 mod sets;
 mod state;
 mod stmt;
+mod unwind;
 
 use std::{
     collections::{HashMap, HashSet},
