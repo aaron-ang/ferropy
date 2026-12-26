@@ -329,7 +329,7 @@ fn comprehension_reported_as_construct() {
         def f(n: int) -> int:
             return sum(i for i in range(n) if n)
     "});
-    insta::assert_snapshot!(errors, @"input.py:2:16: error[unsupported-syntax] generator expression outside a `for` statement, a comprehension, `set()`, `frozenset()` or a set method is not supported yet");
+    insta::assert_snapshot!(errors, @"input.py:2:16: error[unsupported-syntax] generator expression outside a `for` statement, a comprehension, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet");
 }
 
 #[test]
