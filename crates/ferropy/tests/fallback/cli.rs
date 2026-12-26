@@ -1,4 +1,4 @@
-use std::fs;
+use std::{ffi::OsStr, fs};
 
 use indoc::indoc;
 
@@ -9,10 +9,10 @@ use super::common::{HELLO, assert_same, build, cpython, native, run, venv};
 per_release!(free_threaded:
     rejects_invalid_local_syntax,
     preserves_deferred_import_errors,
+    ignores_files_beside_the_binary,
 );
 
 per_release!(default:
-    ignores_files_beside_the_binary,
     reports_only_why_a_build_falls_back,
 );
 
@@ -33,11 +33,21 @@ fn ignores_files_beside_the_binary(python: &str) {
     let probe: &[(&str, &str)] = &[(
         "probe.py",
         indoc! {"
-            import os, sqlite3, sys
+            import os, sqlite3, subprocess, sys
+            value = os.environ.get('PYTHONEXECUTABLE')
+            expected = sys.argv[-1]
             print(
                 sys.path[0] == os.path.dirname(__file__),
                 all(path.startswith(sys.prefix) for path in sys.path[1:]),
+                value is None if expected == 'unset' else
+                value == '' if expected == 'empty' else
+                os.path.samefile(value, sys.executable),
+                '__PYVENV_LAUNCHER__' not in os.environ,
             )
+            if len(sys.argv) == 2:
+                print(subprocess.check_output(
+                    [sys.executable, 'child', expected], text=True,
+                ), end='')
         "},
     )];
     let binary = build(&bin, probe, python);
@@ -58,17 +68,48 @@ fn ignores_files_beside_the_binary(python: &str) {
     for pth in ["probe._pth", pth.as_str()] {
         fs::write(bin.join(pth), "/tmp\n").unwrap();
     }
-    let output = native(&binary)
-        .env("PYTHONPATH", &*dir)
-        .env("PYTHONPLATLIBDIR", "lib64")
-        .output()
-        .unwrap();
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
-        "True True\n",
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let caches = [
+        support::cache(),
+        #[cfg(target_os = "linux")]
+        dir.join("cache:one"),
+    ];
+    for cache in caches {
+        for value in [
+            None::<&OsStr>,
+            #[cfg(unix)]
+            Some(OsStr::new("")),
+            #[cfg(unix)]
+            Some(binary.as_os_str()),
+        ] {
+            let mut command = native(&binary);
+            command.env_remove("__PYVENV_LAUNCHER__");
+            let expected = match value {
+                None => {
+                    command.env_remove("PYTHONEXECUTABLE");
+                    "unset"
+                }
+                Some(value) => {
+                    command.env("PYTHONEXECUTABLE", value);
+                    if value.is_empty() { "empty" } else { "binary" }
+                }
+            };
+            #[cfg(unix)]
+            command.env("__PYVENV_LAUNCHER__", &binary);
+            let output = command
+                .arg(expected)
+                .env("FERROPY_CACHE_DIR", &cache)
+                .env("PYTHONPATH", &*dir)
+                .env("PYTHONPLATLIBDIR", "lib64")
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+                "True True True True\nTrue True True True\n",
+                "{python}, {expected}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
 }
 
 fn reports_only_why_a_build_falls_back(python: &str) {

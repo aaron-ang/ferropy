@@ -21,8 +21,6 @@ use crate::cache::{COMPLETE, HASH, MARKER};
 mod staging;
 
 const SECTION: &str = "ferropy";
-/// The separator of the list that `CPython` reads its home as.
-const DELIMITER: char = if cfg!(windows) { ';' } else { ':' };
 
 pub(crate) struct Directories {
     pub(crate) run: PathBuf,
@@ -52,14 +50,18 @@ pub(crate) fn directories(cache: &Path) -> Result<Directories, String> {
     let (length, archives) = hex(rest, 16).ok_or(damaged)?;
     let size = usize::from_str_radix(length, 16).map_err(|_| damaged)?;
     let (stdlib, program) = archives.split_at_checked(size).ok_or(damaged)?;
-    // CPython splits its home at the separator, as `PYTHONHOME` does, and no
-    // escape keeps a path that holds one whole.
-    if cache.to_string_lossy().contains(DELIMITER) {
-        return Err(format!(
-            "the cache directory {} holds `{DELIMITER}`, which separates paths in CPython's home; \
-             set FERROPY_CACHE_DIR to a directory without it",
-            cache.display()
-        ));
+    // Windows and macOS can discover a neighboring ._pth through the actual
+    // executable or shared library, so its home must still be set.
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let delimiter = if cfg!(windows) { ';' } else { ':' };
+        if cache.to_string_lossy().contains(delimiter) {
+            return Err(format!(
+                "the cache directory {} holds `{delimiter}`, which separates paths in CPython's home; \
+                 set FERROPY_CACHE_DIR to a directory without it",
+                cache.display()
+            ));
+        }
     }
     let run = cache.join("run");
     let home = cache.join("stdlib");
