@@ -5,7 +5,7 @@ use std::rc::Rc;
 use num_bigint::BigInt;
 
 use crate::{
-    PyInt, PyList, Python, Result, RuntimeError, Slice, Value,
+    PyInt, PyList, Result, RuntimeError, Slice, Value,
     compare::{self, Order},
     repeat,
     value::{self, position},
@@ -135,9 +135,8 @@ impl PyTuple {
     ///
     /// # Errors
     /// Raises a value error for an integer with more than 4300 digits.
-    /// Raises a recursion error when container nesting exceeds the repr limit.
-    pub fn to_str(&self, python: Python) -> Result<String> {
-        Value::from(self.clone()).repr(python)
+    pub fn to_str(&self) -> Result<String> {
+        Value::from(self.clone()).repr()
     }
 }
 

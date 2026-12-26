@@ -39,7 +39,7 @@ fn f9(v0: &PyList, v1: PyList) -> rt::Result<()> {
     }
     {
         let p0 = !(Truth::truth(&(*v0)) && Truth::truth(&f8(v1.clone())?));
-        rt::println!("{} {}", PyNumber::from(p0), v1.to_str(PYTHON)?);
+        rt::println!("{} {}", PyNumber::from(p0), v1.to_str()?);
     }
     Ok(())
 }
@@ -90,13 +90,12 @@ fn run() -> rt::Result<()> {
         rt::println!("{} {}", PyNumber::from(p0), PyNumber::from(p1));
     }
     {
-        let p0 = f4(&PyDict::new(PYTHON))?;
+        let p0 = f4(&PyDict::new())?;
         let p1 = f4(
             &PyDict::from_pairs(
                 vec![
                     (Value::from(String::from("value")), Value::from(PyInt::from(1i64))),
                 ],
-                PYTHON,
             )?,
         )?;
         rt::println!("{} {}", PyNumber::from(p0), PyNumber::from(p1));

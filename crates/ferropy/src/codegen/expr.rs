@@ -51,11 +51,11 @@ pub(super) fn displayed((value, ty): Typed) -> Result<TokenStream> {
         }
         RustType::Int | RustType::Number => quote!(#value.to_str()?),
         List | Dict | Tuple | RustType::Set | RustType::FrozenSet | RustType::Value => {
-            quote!(#value.to_str(PYTHON)?)
+            quote!(#value.to_str()?)
         }
         RustType::None | RustType::Optional(_) => {
             let value = boxed((value, ty));
-            quote!(#value.to_str(PYTHON)?)
+            quote!(#value.to_str()?)
         }
         RustType::String => value,
         RustType::Callable(_) => unreachable!("the gate rejects displaying a function"),

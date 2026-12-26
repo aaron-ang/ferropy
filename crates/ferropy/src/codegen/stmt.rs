@@ -398,7 +398,7 @@ impl Emitter<'_, '_> {
                     if i > 0 {
                         rt::print!("{}", #separator);
                     }
-                    rt::print!("{}", value.to_str(PYTHON)?);
+                    rt::print!("{}", value.to_str()?);
                 }
                 rt::print!("{}", #end);
             })

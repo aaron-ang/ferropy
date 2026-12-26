@@ -135,7 +135,7 @@ impl Emitter<'_, '_> {
             }
             ("remove", [item]) if !frozen => {
                 let item = self.boxed(item)?;
-                (quote!(#value.remove(&#item, PYTHON)?), RustType::None)
+                (quote!(#value.remove(&#item)?), RustType::None)
             }
             ("pop", []) if !frozen => unbox(quote!(#value.pop()?), inferred)?,
             ("clear", []) if !frozen => (quote!(#value.clear()), RustType::None),

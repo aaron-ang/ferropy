@@ -535,9 +535,8 @@ macro_rules! shared {
             ///
             /// # Errors
             /// Raises a value error for an integer with more than 4300 digits.
-            /// Raises a recursion error when nesting exceeds the repr limit.
-            pub fn to_str(&self, python: Python) -> Result<String> {
-                Value::from(self.clone()).repr(python)
+            pub fn to_str(&self) -> Result<String> {
+                Value::from(self.clone()).repr()
             }
 
             pub(crate) fn keys(&self) -> Vec<Value> {
@@ -718,12 +717,12 @@ impl PySet {
     /// # Errors
     /// Raises a key error for a missing element and a type error for an
     /// unhashable one.
-    pub fn remove(&self, key: &Value, python: Python) -> Result<()> {
+    pub fn remove(&self, key: &Value) -> Result<()> {
         let found = lookup(key)?;
         if self.0.borrow_mut().discard(&found) {
             return Ok(());
         }
-        let text = key.repr(python)?;
+        let text = key.repr()?;
         Err(RuntimeError::owned(format!("KeyError: {text}")))
     }
 

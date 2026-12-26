@@ -33,7 +33,7 @@ fn f5(mut v0: PyList, v1: bool) -> rt::Result<()> {
         v0 = PyList::new(vec![Value::from(PyInt::from(7i64))]);
     }
     v0.append(Value::from(PyInt::from(6i64)));
-    rt::println!("{}", v0.to_str(PYTHON)?);
+    rt::println!("{}", v0.to_str()?);
     Ok(())
 }
 fn f6(v0: &PyDict) -> rt::Result<PyNumber> {
@@ -45,13 +45,13 @@ fn run() -> rt::Result<()> {
     v0 = PyList::new(vec![Value::from(PyInt::from(1i64))]);
     f0(&v0, &v0)?;
     f1(&v0, PyInt::from(3i64))?;
-    rt::println!("{}", v0.to_str(PYTHON)?);
+    rt::println!("{}", v0.to_str()?);
     v1 = f4(v0.clone())?;
     v1.append(Value::from(PyInt::from(9i64)));
-    rt::println!("{} {}", v0.to_str(PYTHON)?, v1.to_str(PYTHON)?);
+    rt::println!("{} {}", v0.to_str()?, v1.to_str()?);
     f5(v0.clone(), true)?;
     f5(v0.clone(), false)?;
-    rt::println!("{}", v0.to_str(PYTHON)?);
+    rt::println!("{}", v0.to_str()?);
     rt::println!(
         "{}",
         f6(
@@ -62,7 +62,6 @@ fn run() -> rt::Result<()> {
                             Value::from(PyInt::from(2i64)),
                         ),
                     ],
-                    PYTHON,
                 )?,
             )?
             .to_str()?,

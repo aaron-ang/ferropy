@@ -10,7 +10,7 @@ use foldhash::fast::RandomState;
 use hashbrown::HashTable;
 use num_bigint::BigInt;
 
-use crate::{PyInt, PyTuple, Python, Result, RuntimeError, Value, compare, key::Key, repr, value};
+use crate::{PyInt, PyTuple, Result, RuntimeError, Value, compare, key::Key, repr, value};
 
 /// Which part of each entry a dict iterator yields.
 #[derive(Debug, Clone, Copy)]
@@ -29,8 +29,6 @@ pub struct PyDict(Rc<Table>);
 
 #[derive(Debug)]
 struct Table {
-    // The release whose repr renders a missing key.
-    python: Python,
     entries: RefCell<Entries>,
 }
 
@@ -150,12 +148,23 @@ fn hash_at(slots: &[Option<Entry>], position: usize) -> u64 {
     filled(slots, position).hash
 }
 
+// A failed key repr must not mask the original missing-key exception.
+fn missing(key: &Key) -> RuntimeError {
+    let text = repr::render(&key.0).unwrap_or_else(|_| "<exception str() failed>".into());
+    RuntimeError::owned(format!("KeyError: {text}"))
+}
+
+impl Default for PyDict {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PyDict {
-    /// Create an empty dict whose missing-key errors render keys as
-    /// `python` does.
+    /// Create an empty dict.
     #[must_use]
-    pub fn new(python: Python) -> Self {
-        Self::with_entries(Entries::new(), python)
+    pub fn new() -> Self {
+        Self::with_entries(Entries::new())
     }
 
     /// Create a dict from entries in order, as a dict display does. A later
@@ -163,7 +172,7 @@ impl PyDict {
     ///
     /// # Errors
     /// Raises a type error for an unhashable key.
-    pub fn from_pairs(pairs: Vec<(Value, Value)>, python: Python) -> Result<Self> {
+    pub fn from_pairs(pairs: Vec<(Value, Value)>) -> Result<Self> {
         let mut entries = Entries::new();
         entries.slots.reserve(pairs.len());
         entries
@@ -172,12 +181,11 @@ impl PyDict {
         for (key, value) in pairs {
             entries.insert(key_of(key)?, value);
         }
-        Ok(Self::with_entries(entries, python))
+        Ok(Self::with_entries(entries))
     }
 
-    fn with_entries(entries: Entries, python: Python) -> Self {
+    fn with_entries(entries: Entries) -> Self {
         Self(Rc::new(Table {
-            python,
             entries: RefCell::new(entries),
         }))
     }
@@ -197,7 +205,7 @@ impl PyDict {
         if let Some(value) = self.entries().get(&key) {
             return Ok(value.clone());
         }
-        Err(self.missing(&key))
+        Err(missing(&key))
     }
 
     /// Look up `key`, returning `default` when it is missing, as `dict.get` does.
@@ -233,7 +241,7 @@ impl PyDict {
                 value::release(vec![entry.key.0, entry.value]);
                 Ok(())
             }
-            None => Err(self.missing(&key)),
+            None => Err(missing(&key)),
         }
     }
 
@@ -261,9 +269,8 @@ impl PyDict {
     ///
     /// # Errors
     /// Raises a value error for an integer with more than 4300 digits.
-    /// Raises a recursion error when container nesting exceeds the repr limit.
-    pub fn to_str(&self, python: Python) -> Result<String> {
-        Value::from(self.clone()).repr(python)
+    pub fn to_str(&self) -> Result<String> {
+        Value::from(self.clone()).repr()
     }
 
     /// Compare with another dict, as Python's `==` does.
@@ -272,13 +279,6 @@ impl PyDict {
     /// Raises `RecursionError` when comparing dicts that contain themselves.
     pub fn equals(&self, other: &Self) -> Result<bool> {
         compare::equal(&self.clone().into(), &other.clone().into())
-    }
-
-    // A failed key repr must not mask the original missing-key exception.
-    fn missing(&self, key: &Key) -> RuntimeError {
-        let text = repr::render(&key.0, self.0.python)
-            .unwrap_or_else(|_| "<exception str() failed>".into());
-        RuntimeError::owned(format!("KeyError: {text}"))
     }
 
     fn entries(&self) -> Ref<'_, Entries> {

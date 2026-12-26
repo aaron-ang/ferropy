@@ -1,36 +1,10 @@
-//! Container formatting on an explicit stack. Only containers on the current
-//! path are recursive. A shared sibling must print in full each time.
+//! Container formatting on an explicit stack, so nesting depth is not
+//! limited. Only containers on the current path are recursive. A shared
+//! sibling must print in full each time.
 
-use std::{collections::HashSet, result};
+use std::collections::HashSet;
 
-use crate::{PyDict, PyList, PyTuple, Python, RuntimeError, Value, strings};
-
-// Every supported release defaults to sys.getrecursionlimit() == 1000.
-// CPython's actual repr depth also depends on the call site and, since
-// 3.14, the native stack size. Use the default as a portable resource limit.
-const MAX_DEPTH: usize = 1000;
-
-pub(crate) enum Error {
-    Number(RuntimeError),
-    Depth,
-}
-
-impl Error {
-    pub(crate) fn exception(self) -> RuntimeError {
-        match self {
-            Self::Number(error) => error,
-            Self::Depth => {
-                // CPython reports stack use in KiB. Our frames live on the heap.
-                let used = MAX_DEPTH * size_of::<Frame>() / 1024;
-                RuntimeError::owned(format!(
-                    "RecursionError: Stack overflow (used {used} kB) while getting the repr of an object"
-                ))
-            }
-        }
-    }
-}
-
-type Result<T> = result::Result<T, Error>;
+use crate::{PyDict, PyList, PyTuple, Result, Value, strings};
 
 // A shared handle and the position of its next child. A dict alternates
 // between keys and values, so a tuple key can itself suspend the walk. It
@@ -120,23 +94,16 @@ fn write(value: &Value, out: &mut String) -> Result<Step> {
         }
         number => {
             let number = number.as_number().expect("remaining kinds are numeric");
-            out.push_str(&number.to_str().map_err(Error::Number)?);
+            out.push_str(&number.to_str()?);
         }
     }
     Ok(Step::Scalar)
 }
 
-pub(crate) fn render(value: &Value, python: Python) -> Result<String> {
+pub(crate) fn render(value: &Value) -> Result<String> {
     let mut out = String::new();
     // `active` holds the containers being formatted, outermost first.
     let mut active = Vec::<Frame>::new();
-    // `set_repr` reprs a list of the elements, so a set counts twice against
-    // the recursion limit. From 3.12 on the limit is far above `MAX_DEPTH`.
-    let weight = |frame: &Frame| match frame {
-        Frame::Set(..) if python < Python::V3_12 => 2,
-        _ => 1,
-    };
-    let mut depth = 0;
     let mut ids = HashSet::new();
     let mut step = write(value, &mut out)?;
     loop {
@@ -146,21 +113,17 @@ pub(crate) fn render(value: &Value, python: Python) -> Result<String> {
                 out.push_str(open);
                 // Write `placeholder` for a container already being formatted, as CPython
                 // does for a list or dict that contains itself.
-                if !ids.insert(frame.id()) {
+                if ids.insert(frame.id()) {
+                    active.push(frame);
+                } else {
                     let placeholder = "...";
                     out.push_str(placeholder);
                     out.push_str(close);
-                } else if depth + weight(&frame) > MAX_DEPTH {
-                    return Err(Error::Depth);
-                } else {
-                    depth += weight(&frame);
-                    active.push(frame);
                 }
             }
             Step::Scalar => {}
             Step::Done => {
                 let frame = active.pop().expect("finished an open container");
-                depth -= weight(&frame);
                 ids.remove(&frame.id());
             }
         }

@@ -1,64 +1,46 @@
-//! Compare deep container formatting against each supported `CPython` release.
+//! Container formatting: deep nesting natively, and other cases against
+//! each supported `CPython` release.
 
-use std::{path::Path, process::Output};
+use indoc::indoc;
 
-use indoc::{formatdoc, indoc};
+use super::{differential, native};
+use crate::support::{self, Program};
 
-use super::differential;
-use crate::support::{self, Program, RELEASES};
+support::per_release!(default: deep_nesting_has_no_limit);
 
-// Since 3.14, CPython can render all 100,000 levels on a large enough
-// native stack. Give the interpreter a 1 MiB worker stack so the fixture
-// reliably reaches its error path. Propagate worker exceptions to the CLI.
-fn run_nested(version: &str, script: &Path) -> Output {
-    if matches!(version, "3.11" | "3.12" | "3.13") {
-        return differential::cpython(version, script);
-    }
-    differential::cpython_command(version, "-c")
-        .arg(indoc! {"
-            import concurrent.futures, runpy, sys, threading
-            threading.stack_size(1024 * 1024)
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-                pool.submit(runpy.run_path, sys.argv[1]).result()
-        "})
-        .arg(script)
-        .output()
-        .unwrap()
-}
-
-#[test]
-fn deeply_nested_containers() {
+// CPython raises RecursionError or exhausts its stack at this depth. Native
+// code has no nesting limit, so this program does not compare with CPython.
+fn deep_nesting_has_no_limit(python: &str) {
     let dir = support::test_dir();
-    for (kind, empty, wrap, display) in [
-        ("list[object]", "[]", "[x]", "x"),
-        ("tuple[object, ...]", "()", "(x,)", "repr(x)"),
-        ("dict[int, object]", "{}", "{0: x}", "str(x)"),
-    ] {
-        let source = formatdoc! {"
-            def show(x: {kind}) -> None:
-                for _ in range(100_000):
-                    x = {wrap}
-                print({display})
+    let program = Program::from(indoc! {"
+        def nest(depth: int) -> None:
+            x: list[object] = []
+            y: list[object] = []
+            t: tuple[object, ...] = ()
+            u: tuple[object, ...] = ()
+            d: dict[int, object] = {}
+            for _ in range(depth):
+                x = [x]
+                y = [y]
+                t = (t,)
+                u = (u,)
+                d = {0: d}
+            print(len(repr(x)), len(str(t)), len(f'{d}'))
+            print(x == y, t == u, hash(t) == hash(u))
+            keyed: dict[tuple[object, ...], int] = {t: 1}
+            print(keyed[u])
 
-            show({empty})
-        "};
-        for version in RELEASES {
-            let (_, python, native) =
-                differential::execute_with(&dir, &Program::from(&source), version, run_nested);
-            assert!(
-                !python.status.success() && !native.status.success(),
-                "{source} on {version}, Python exited with {}, Rust exited with {}",
-                python.status,
-                native.status
-            );
-            assert_eq!(native.stdout, python.stdout, "{source} on {version}");
-            for stderr in [&native.stderr, &python.stderr] {
-                let stderr = String::from_utf8_lossy(stderr);
-                let line = stderr.lines().last().unwrap_or_default();
-                assert!(line.starts_with("RecursionError: "), "{stderr}");
-            }
-        }
-    }
+        nest(200_000)
+    "});
+    let checked = differential::check(&dir, &program, python);
+    assert!(checked.status.success(), "{checked:?}");
+    let rust = support::generated_rust(&dir, program.entry());
+    let output = native::native(&dir, &rust, python).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        support::text_mode("400002 600002 1000002\nTrue True True\n1\n")
+    );
 }
 
 #[test]
@@ -75,8 +57,8 @@ fn shallow_and_cyclic_containers() {
 
 #[test]
 fn missing_keys_keep_the_key_error() {
-    // The depth at which the key's repr fails depends on the release and
-    // platform, but the original exception must always be a KeyError.
+    // CPython's repr of the key may fail at this depth, but the exception
+    // is a KeyError either way.
     differential::compare_error(indoc! {"
             def lookup(k: tuple[object, ...]) -> int:
                 for _ in range(2_000):

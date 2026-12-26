@@ -1,4 +1,4 @@
-use crate::{PyDict, PyInt, Python, Value};
+use crate::{PyDict, PyInt, Value};
 
 use super::{Keywords, Kind, Parameter};
 
@@ -15,7 +15,7 @@ fn keywords(names: &[&str]) -> Keywords {
         .collect();
     let mut keywords = Keywords::new("m.f");
     keywords
-        .unpack(&PyDict::from_pairs(pairs, Python::V3_14).unwrap())
+        .unpack(&PyDict::from_pairs(pairs).unwrap())
         .unwrap();
     keywords
 }

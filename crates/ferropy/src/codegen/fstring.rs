@@ -191,7 +191,7 @@ fn converted((value, ty): Typed, conversion: ConversionFlag, owned: bool) -> Res
         RustType::String if quoted => quote!(rt::strings::repr(&#value)),
         RustType::Value | RustType::None | RustType::Optional(_) if quoted => {
             let value = expr::boxed((value, ty));
-            quote!(#value.repr(PYTHON)?)
+            quote!(#value.repr()?)
         }
         RustType::Bool | RustType::F64 | RustType::Complex if owned => {
             let value = expr::displayed((value, ty))?;

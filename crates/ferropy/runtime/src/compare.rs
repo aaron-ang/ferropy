@@ -12,7 +12,7 @@ use std::cmp::Ordering;
 
 use crate::{PyDict, PyList, PyTuple, Result, RuntimeError, Value, identity, set};
 
-const RECURSION: RuntimeError =
+pub(crate) const RECURSION: RuntimeError =
     RuntimeError::new("RecursionError: maximum recursion depth exceeded in comparison");
 
 /// Report whether two values are the same Python object, where the subset can

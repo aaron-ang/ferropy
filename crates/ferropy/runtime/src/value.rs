@@ -462,20 +462,18 @@ impl Value {
     ///
     /// # Errors
     /// Raises a value error for an integer with more than 4300 digits.
-    /// Raises a recursion error when container nesting exceeds the repr limit.
-    pub fn repr(&self, python: Python) -> Result<String> {
-        repr::render(self, python).map_err(repr::Error::exception)
+    pub fn repr(&self) -> Result<String> {
+        repr::render(self)
     }
 
     /// Format the value as Python's `str` does.
     ///
     /// # Errors
     /// Raises a value error for an integer with more than 4300 digits.
-    /// Raises a recursion error when container nesting exceeds the repr limit.
-    pub fn to_str(&self, python: Python) -> Result<String> {
+    pub fn to_str(&self) -> Result<String> {
         match self {
             Self::Str(s) => Ok(s.clone()),
-            other => other.repr(python),
+            other => other.repr(),
         }
     }
 
@@ -496,7 +494,7 @@ impl Value {
             | Self::Set(_)
             | Self::FrozenSet(_) => {
                 format::object(self.type_name(), spec)?;
-                self.repr(python)
+                self.repr()
             }
             Self::Bool(b) => format::boolean(*b, spec, python),
             Self::Int(n) => format::int(n, spec, python),

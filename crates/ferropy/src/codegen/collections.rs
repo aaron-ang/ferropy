@@ -72,7 +72,7 @@ impl Emitter<'_, '_> {
     // Python evaluates each key before its value.
     pub(super) fn dict(&mut self, dict: &ExprDict) -> Result<TokenStream> {
         if dict.items.is_empty() {
-            return Ok(quote!(PyDict::new(PYTHON)));
+            return Ok(quote!(PyDict::new()));
         }
         let mut pairs = Vec::new();
         for item in &dict.items {
@@ -86,7 +86,7 @@ impl Emitter<'_, '_> {
             let value = self.boxed(&item.value)?;
             pairs.push(quote!((#key, #value)));
         }
-        Ok(quote!(PyDict::from_pairs(vec![#(#pairs),*], PYTHON)?))
+        Ok(quote!(PyDict::from_pairs(vec![#(#pairs),*])?))
     }
 
     // Python extends the display with a starred element's items before it
