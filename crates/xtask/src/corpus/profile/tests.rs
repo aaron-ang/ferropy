@@ -3,7 +3,7 @@ use std::{env, process};
 use super::*;
 
 #[test]
-fn finds_imports_and_siblings() {
+fn finds_imports() {
     let dir = env::temp_dir().join(format!("xtask-profile-{}", process::id()));
     fs::create_dir_all(dir.join("graphs/pkg")).unwrap();
     for file in [
@@ -37,5 +37,4 @@ from pkg import missing
             "first party pkg",
         ]
     );
-    assert_eq!(profile.siblings, ["graphs/helper.py", "graphs/pkg/mod.py"]);
 }

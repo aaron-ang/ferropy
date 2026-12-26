@@ -2,12 +2,7 @@
 # builds.
 #
 # The report checks the head of the repository's default branch and names
-# the commit it checked. Programs the strict gate
-# accepts for every supported release, and whose imports of modules beside
-# them are vendored too, are vendored under `programs/` by
-# `cargo xtask corpus --sync`, and the codegen tests compare each of them
-# with CPython. The vendored files
-# keep the corpus's license, in LICENSE.md.
+# the commit it checked.
 
 repository = "https://github.com/TheAlgorithms/Python"
 
@@ -59,9 +54,3 @@ repository = "https://github.com/TheAlgorithms/Python"
 "project_euler/problem_107/sol1.py" = ["project_euler/problem_107/p107_network.txt=."]
 "strings/anagrams.py" = ["strings/words.txt=."]
 "strings/detecting_english_programmatically.py" = ["strings/dictionary.txt=."]
-
-# Accepted programs the differential test cannot run, by path, with the
-# reason. `--sync` does not vendor them. A program needs an entry when it
-# reads input, which tests leave empty, or when it runs for longer than the
-# test's time limit.
-[skip]
