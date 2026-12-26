@@ -12,6 +12,31 @@ support::per_release!(
     unbuffered_environment,
 );
 
+#[cfg(windows)]
+support::per_release!(detached_stdout);
+
+#[cfg(windows)]
+fn detached_stdout(python: &str) {
+    let dir = support::test_dir();
+    for source in [
+        "print('hello')\n",
+        "print('hello', flush=True)\n",
+        "print('x' * 200000)\n",
+    ] {
+        let program = Program::from(source);
+        let checked = differential::check(&dir, &program, python);
+        assert!(checked.status.success(), "{checked:?}");
+        let rust = support::generated_rust(&dir, program.entry());
+        let expected = support::detached_status(
+            &differential::cpython_command(python, dir.join(program.entry())),
+            python,
+        );
+        let actual = support::detached_status(&native::native(&dir, &rust, python), python);
+        assert_eq!(expected, 0, "{python}: {source}");
+        assert_eq!(actual, expected, "{python}: {source}");
+    }
+}
+
 fn stdout_precedes_uncaught_error(python: &str) {
     let dir = support::test_dir();
     let program = Program::from(indoc! {"

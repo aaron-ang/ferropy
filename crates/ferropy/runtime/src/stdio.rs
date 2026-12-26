@@ -40,9 +40,11 @@ thread_local! {
 /// stream ownership and process shutdown to their callers.
 pub fn run(python: Python, program: impl FnOnce() -> Result<()>) -> ExitCode {
     let unbuffered = env::var_os("PYTHONUNBUFFERED").is_some_and(|value| unbuffered(&value));
-    let buffered = (!unbuffered && !io::stdout().is_terminal())
-        .then(|| Buffer::stdout(python))
-        .transpose();
+    let buffered = if unbuffered || io::stdout().is_terminal() {
+        Ok(None)
+    } else {
+        Buffer::stdout(python)
+    };
     let buffered = match buffered {
         Ok(stream) => stream,
         Err(error) => {

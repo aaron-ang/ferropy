@@ -1,5 +1,5 @@
 #[cfg(windows)]
-use std::os::windows::io::AsHandle as _;
+use std::os::windows::io::{AsHandle as _, AsRawHandle as _};
 #[cfg(unix)]
 use std::os::{fd::AsFd as _, unix::fs::MetadataExt as _};
 use std::{
@@ -49,11 +49,19 @@ pub(super) struct Buffer<W: Write> {
 }
 
 impl Buffer<File> {
-    pub(super) fn stdout(python: Python) -> io::Result<Self> {
+    pub(super) fn stdout(python: Python) -> io::Result<Option<Self>> {
         #[cfg(unix)]
         let stream = File::from(io::stdout().as_fd().try_clone_to_owned()?);
         #[cfg(windows)]
-        let stream = File::from(io::stdout().as_handle().try_clone_to_owned()?);
+        let stream = {
+            let stdout = io::stdout();
+            let handle = stdout.as_handle();
+            // Detached processes have no stdout; Rust's standard stream discards their writes.
+            if handle.as_raw_handle().is_null() {
+                return Ok(None);
+            }
+            File::from(handle.try_clone_to_owned()?)
+        };
         let default = if python >= Python::V3_14 {
             128 * 1024
         } else {
@@ -73,7 +81,7 @@ impl Buffer<File> {
         } else {
             block
         };
-        Ok(Self::new(stream, capacity, python))
+        Ok(Some(Self::new(stream, capacity, python)))
     }
 }
 

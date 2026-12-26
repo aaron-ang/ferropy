@@ -10,6 +10,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
+use indoc::indoc;
+
 pub fn stdout(command: &mut Command) -> String {
     let output = command
         .output()
@@ -27,6 +30,35 @@ pub fn closed_stdout(command: &mut Command) -> Output {
     let (reader, writer) = io::pipe().unwrap();
     drop(reader);
     command.stdout(writer).output().unwrap()
+}
+
+#[cfg(windows)]
+pub fn detached_status(command: &Command, python: &str) -> i32 {
+    let mut launcher = super::cpython(python);
+    for (name, value) in command.get_envs() {
+        if let Some(value) = value {
+            launcher.env(name, value);
+        } else {
+            launcher.env_remove(name);
+        }
+    }
+    let output = stdout(
+        launcher
+            .env_remove("PYTHONUNBUFFERED")
+            .args([
+                "-c",
+                indoc! {"
+                    import subprocess, sys
+                    print(subprocess.run(
+                        sys.argv[1:], creationflags=subprocess.DETACHED_PROCESS,
+                        close_fds=True,
+                    ).returncode)
+                "},
+            ])
+            .arg(command.get_program())
+            .args(command.get_args()),
+    );
+    output.trim().parse().unwrap()
 }
 
 pub fn close_stdout_after_line(command: &mut Command) -> Output {

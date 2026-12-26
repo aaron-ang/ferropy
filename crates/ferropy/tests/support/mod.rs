@@ -12,6 +12,10 @@ mod program;
 mod release;
 mod unordered;
 
+#[cfg(windows)]
+#[allow(unused_imports)]
+pub use process::detached_status;
+
 // The index. A binary that uses none of a module's helpers would otherwise
 // warn about its re-export.
 #[allow(unused_imports)]
