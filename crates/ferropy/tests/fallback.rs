@@ -16,4 +16,6 @@ mod mixed;
 mod packages;
 #[path = "fallback/processes.rs"]
 mod processes;
+#[path = "fallback/resources.rs"]
+mod resources;
 mod support;

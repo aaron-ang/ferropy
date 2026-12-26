@@ -1,0 +1,138 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
+
+use anyhow::{Context, Result, bail};
+
+use crate::codegen::Sources;
+
+use super::installed_name;
+
+pub(super) struct Placement {
+    pub(super) depth: usize,
+    directories: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Placement {
+    pub(super) fn new(entries: &[String], data: &str, sources: &Sources) -> Result<Self> {
+        let names = entries
+            .iter()
+            .map(|entry| installed_name(entry, data))
+            .collect::<Result<Vec<_>>>()?;
+        let mut depths = BTreeSet::new();
+        let mut placement = Self {
+            depth: 0,
+            directories: BTreeMap::new(),
+        };
+        let paths = sources.modules.iter().map(|path| path.as_std_path()).chain(
+            sources
+                .files
+                .iter()
+                .filter(|(path, name)| {
+                    path.strip_prefix(&sources.root)
+                        .is_ok_and(|relative| relative == Path::new(name))
+                })
+                .map(|(path, _)| path.as_path()),
+        );
+        for module in paths {
+            let matched = names
+                .iter()
+                .flatten()
+                .filter(|name| {
+                    Path::new(name)
+                        .extension()
+                        .is_some_and(|extension| extension == "py")
+                        && module.ends_with(name)
+                })
+                .max_by_key(|name| name.split('/').count());
+            let Some(name) = matched else { continue };
+            let base = module.ancestors().nth(name.split('/').count()).unwrap();
+            let depth = sources
+                .root
+                .as_std_path()
+                .strip_prefix(base)
+                .map_or(0, |relative| relative.components().count());
+            depths.insert(depth);
+            let local = module
+                .strip_prefix(&sources.root)?
+                .to_str()
+                .context("a source path is not UTF-8")?
+                .replace('\\', "/");
+            placement.add(
+                name.rsplit_once('/').map_or("", |(parent, _)| parent),
+                local.rsplit_once('/').map_or("", |(parent, _)| parent),
+            );
+        }
+        for (_, name) in &sources.files {
+            if !name.ends_with('/') && names.iter().flatten().any(|member| member == name) {
+                let directory = name.rsplit_once('/').map_or("", |(parent, _)| parent);
+                placement.add(directory, directory);
+            }
+        }
+        if placement.directories.is_empty() {
+            bail!(
+                "wheel source paths do not identify one installation root; add the resource directories with --add-data SOURCE=DEST"
+            );
+        }
+        placement.depth = depths.last().copied().unwrap_or(0);
+        Ok(placement)
+    }
+
+    fn add(&mut self, source: &str, destination: &str) {
+        let mut source = source.to_owned();
+        let mut destination = destination.to_owned();
+        loop {
+            self.directories
+                .entry(source.clone())
+                .or_default()
+                .insert(destination.clone());
+            if source.is_empty() {
+                break;
+            }
+            source = source
+                .rsplit_once('/')
+                .map_or("", |(parent, _)| parent)
+                .to_owned();
+            destination = if destination.is_empty() {
+                "..".to_owned()
+            } else if destination.rsplit('/').next() == Some("..") {
+                format!("{destination}/..")
+            } else {
+                destination
+                    .rsplit_once('/')
+                    .map_or("", |(parent, _)| parent)
+                    .to_owned()
+            };
+        }
+    }
+
+    pub(super) fn destination(&self, name: &str) -> Result<String> {
+        let matched = self
+            .directories
+            .iter()
+            .filter_map(|(source, destinations)| {
+                let relative = if source.is_empty() {
+                    Some(name)
+                } else {
+                    name.strip_prefix(source)?.strip_prefix('/')
+                }?;
+                Some((source.len(), destinations, relative))
+            })
+            .max_by_key(|(length, _, _)| *length);
+        let Some((_, destinations, relative)) = matched else {
+            return Ok(format!("{}{name}", "../".repeat(self.depth)));
+        };
+        if destinations.len() != 1 {
+            bail!(
+                "wheel resource `{name}` has more than one possible bundled directory; map it explicitly with --add-data SOURCE=DEST"
+            );
+        }
+        let destination = destinations.first().unwrap();
+        Ok(if destination.is_empty() {
+            relative.to_owned()
+        } else {
+            format!("{destination}/{relative}")
+        })
+    }
+}

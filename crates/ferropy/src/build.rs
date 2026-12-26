@@ -39,8 +39,10 @@ mod lock;
 mod package;
 mod python;
 mod replace;
+mod resources;
 
 pub use artifact::{Artifact, remove_abandoned_executables};
+pub use resources::DataInclude;
 
 use std::{
     env,
@@ -98,6 +100,10 @@ pub struct Options {
     /// follow, such as through `importlib.import_module`, which it bundles
     /// with the modules they import.
     pub include: Vec<String>,
+    /// Files or directories mapped into a fallback program's directory tree.
+    pub data: Vec<DataInclude>,
+    /// Built wheels whose non-Python package resources the fallback bundles.
+    pub data_wheels: Vec<PathBuf>,
     /// How a program that falls back runs.
     pub backend: Backend,
 }
@@ -412,6 +418,7 @@ fn fall_back(program: &Program, options: &Options) -> Result<(PathBuf, Vec<PathB
         &fallback::decode,
         options.backend == Backend::Auto,
     )?;
+    let resources = resources::collect(&sources, &options.data, &options.data_wheels)?;
     let lock = lock::acquire(&program.build_dir, &program.name)?;
     let executable = program
         .build_dir
@@ -428,6 +435,7 @@ fn fall_back(program: &Program, options: &Options) -> Result<(PathBuf, Vec<PathB
         &cargo::target_dir()?,
         &executable,
         native.as_ref(),
+        &resources,
     )?;
     let release = options
         .python

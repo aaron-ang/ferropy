@@ -1,0 +1,96 @@
+use std::{borrow::Cow, fs::File, io::Read as _, path::Path};
+
+use anyhow::{Context, Result, bail};
+use zip::ZipArchive;
+
+mod placement;
+
+use self::placement::Placement;
+use super::record;
+use crate::codegen::Sources;
+
+pub(crate) struct Selection {
+    pub(crate) depth: usize,
+    pub(crate) files: Vec<(String, Vec<u8>)>,
+    pub(crate) licenses: Vec<(String, Vec<u8>)>,
+}
+
+pub(crate) fn resources(path: &Path, sources: &Sources) -> Result<Selection> {
+    read(path, sources)
+        .with_context(|| format!("cannot collect package resources from {}", path.display()))
+}
+
+fn read(path: &Path, sources: &Sources) -> Result<Selection> {
+    let mut archive = ZipArchive::new(File::open(path)?)?;
+    let records: Vec<_> = archive
+        .file_names()
+        .flatten()
+        .filter(|name| name.ends_with(".dist-info/RECORD") && name.matches('/').count() == 1)
+        .map(Cow::into_owned)
+        .collect();
+    let [record] = &records[..] else {
+        bail!("expected one wheel .dist-info/RECORD");
+    };
+    let info = record.strip_suffix("/RECORD").unwrap();
+    archive.by_name(&format!("{info}/WHEEL"))?;
+    let data = format!("{}.data/", info.strip_suffix(".dist-info").unwrap());
+    let mut text = String::new();
+    archive.by_name(record)?.read_to_string(&mut text)?;
+    let entries = record::entries(&text)?;
+    let placement = Placement::new(&entries, &data, sources)?;
+    let mut files = Vec::new();
+    let mut licenses = Vec::new();
+    for entry in entries {
+        let Some(name) = installed_name(&entry, &data)? else {
+            continue;
+        };
+        if name.ends_with('/')
+            || name.split('/').any(|part| part == "__pycache__")
+            || matches!(
+                Path::new(name)
+                    .extension()
+                    .and_then(|suffix| suffix.to_str()),
+                Some("py" | "pyi" | "pyc" | "pyo")
+            )
+            || name.starts_with(&format!("{info}/")) && record::license(info, name).is_none()
+        {
+            continue;
+        }
+        let mut file = archive.by_name(&entry)?;
+        if file.is_symlink() {
+            bail!("wheel resource `{entry}` is a symbolic link");
+        }
+        let mut contents = Vec::new();
+        file.read_to_end(&mut contents)?;
+        if let Some(license) = record::license(info, name) {
+            let project = info.split('-').next().unwrap_or_default();
+            licenses.push((format!("ferropy-licenses/{project}/{license}"), contents));
+        } else {
+            files.push((placement.destination(name)?, contents));
+        }
+    }
+    Ok(Selection {
+        depth: placement.depth,
+        files,
+        licenses,
+    })
+}
+
+fn installed_name<'a>(entry: &'a str, data: &str) -> Result<Option<&'a str>> {
+    let Some(rest) = entry.strip_prefix(data) else {
+        return Ok(Some(entry));
+    };
+    let Some((scheme, name)) = rest.split_once('/') else {
+        return Ok(None);
+    };
+    match scheme {
+        "purelib" | "platlib" => Ok(Some(name)),
+        "scripts" | "headers" => Ok(None),
+        _ => bail!(
+            "wheel data scheme `{scheme}` has no program-relative destination; add those files with --add-data SOURCE=DEST"
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests;

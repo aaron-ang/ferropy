@@ -39,6 +39,7 @@ use ruff_db::system::{SystemPath, SystemPathBuf};
 use serde_json::Value;
 
 use self::distribution::Python;
+use super::resources::Resources;
 use super::{Profile, cargo, embedded, package};
 use crate::{
     codegen::Sources,
@@ -74,6 +75,7 @@ pub(super) fn build(
     target: &Path,
     output: &Path,
     native: Option<&Native>,
+    resources: &Resources,
 ) -> Result<Vec<PathBuf>> {
     let python = distribution::fetch(sources.python)?;
     let metadata = metadata(&python)?;
@@ -91,7 +93,7 @@ pub(super) fn build(
     let host = host(&python, &metadata, target, native.as_ref())?;
     let libraries = libraries::list(&python.dir, &metadata, &sources.files)?;
     libraries::place(&libraries, output.parent().unwrap_or(Path::new("")))?;
-    let archive = bundle::archive(sources)?;
+    let archive = bundle::archive(sources, resources)?;
     let stdlib = bundle::stdlib(&python, &metadata)?;
     super::replace::file(output, |temporary| {
         section::write(&host, &stdlib, &archive, temporary).map_err(io::Error::other)?;

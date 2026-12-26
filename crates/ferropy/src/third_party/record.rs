@@ -80,19 +80,7 @@ impl Index {
             let path = distribution.root.join(entry);
             // PEP 639 puts license files in `licenses/`; older wheels put
             // them at the top of `.dist-info`.
-            let license = entry
-                .strip_prefix(info)
-                .and_then(|rest| rest.strip_prefix('/'))
-                .and_then(|rest| {
-                    rest.strip_prefix("licenses/").or_else(|| {
-                        let upper = rest.to_uppercase();
-                        let named = ["LICENSE", "LICENCE", "COPYING", "NOTICE"]
-                            .iter()
-                            .any(|prefix| upper.starts_with(prefix));
-                        (named && !rest.contains('/')).then_some(rest)
-                    })
-                });
-            if let Some(license) = license {
+            if let Some(license) = license(info, entry) {
                 files.push((
                     path.clone(),
                     format!("ferropy-licenses/{project}/{license}"),
@@ -104,7 +92,22 @@ impl Index {
     }
 }
 
-fn entries(record: &str) -> csv::Result<Vec<String>> {
+pub(super) fn license<'a>(info: &str, entry: &'a str) -> Option<&'a str> {
+    entry
+        .strip_prefix(info)?
+        .strip_prefix('/')
+        .and_then(|rest| {
+            rest.strip_prefix("licenses/").or_else(|| {
+                let upper = rest.to_uppercase();
+                let named = ["LICENSE", "LICENCE", "COPYING", "NOTICE"]
+                    .iter()
+                    .any(|prefix| upper.starts_with(prefix));
+                (named && !rest.contains('/')).then_some(rest)
+            })
+        })
+}
+
+pub(super) fn entries(record: &str) -> csv::Result<Vec<String>> {
     let mut reader = ReaderBuilder::new()
         .has_headers(false)
         .from_reader(record.as_bytes());

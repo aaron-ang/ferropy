@@ -8,7 +8,10 @@ use ruff_db::system::SystemPathBuf;
 use serde_json::json;
 use zip::ZipArchive;
 
-use crate::{build::fallback::distribution::Python, codegen::Sources};
+use crate::{
+    build::{fallback::distribution::Python, resources::Resources},
+    codegen::Sources,
+};
 
 // Lay out a static `CPython` build with one standard library module and a
 // pyc that a run of its interpreter left.
@@ -32,6 +35,30 @@ fn names(archive: &[u8]) -> Vec<String> {
         .file_names()
         .map(|name| name.unwrap().into_owned())
         .collect()
+}
+
+#[test]
+fn rejects_archive_paths_that_cannot_be_extracted() {
+    for name in ["../outside", "/absolute"] {
+        let mut archive = super::Archive::new();
+        archive.file(name, b"data").unwrap();
+        assert!(archive.finish().is_err(), "{name}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn rejects_windows_archive_filename_aliases() {
+    for name in [
+        "program/NUL",
+        "program/CON.txt",
+        "program/file.",
+        "program/file ",
+    ] {
+        let mut archive = super::Archive::new();
+        archive.file(name, b"data").unwrap();
+        assert!(archive.finish().is_err(), "{name}");
+    }
 }
 
 // The standard library is written beside the build once, and again only if
@@ -80,7 +107,10 @@ fn archives_the_standard_library_separately() {
     assert_eq!(names(&fs::read(&cached).unwrap()), stdlib);
     let program = ["program/__main__.py", "program/main.py", "program/"];
     assert_eq!(names(&written), stdlib);
-    assert_eq!(names(&super::archive(&sources).unwrap()), program);
+    assert_eq!(
+        names(&super::archive(&sources, &Resources::default()).unwrap()),
+        program
+    );
 }
 
 #[test]
@@ -178,7 +208,7 @@ fn embedded_modules_replace_duplicate_installed_files() {
         native: None,
         units: 1,
     };
-    let contents = super::archive(&sources).unwrap();
+    let contents = super::archive(&sources, &Resources::default()).unwrap();
     let mut archive = ZipArchive::new(Cursor::new(contents)).unwrap();
     let mut marker = String::new();
     archive
