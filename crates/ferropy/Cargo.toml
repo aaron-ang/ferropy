@@ -51,6 +51,7 @@ ty_python_core = "=0.0.25"
 ty_python_semantic = "=0.0.25"
 ty_vendored = "=0.0.25"
 ureq = { version = "3.5", default-features = false, features = ["rustls", "platform-verifier"] }
+walkdir = "2"
 zip = { workspace = true, default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(unix)'.dependencies]
@@ -59,6 +60,10 @@ signal-hook = "0.4"
 
 [target.'cfg(windows)'.dependencies]
 ctrlc = "3"
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+unicase = "2"
+unicode-normalization = "0.1"
 
 [build-dependencies]
 cargo_toml.workspace = true

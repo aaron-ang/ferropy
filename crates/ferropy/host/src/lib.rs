@@ -2,10 +2,10 @@
 //!
 //! ferropy stores two zip archives in a section of the program's binary. The
 //! first holds the standard library laid out as in a `CPython` installation.
-//! The second holds the program's entry file as `program/__main__.py`, its
-//! other modules and installed distributions. The host unpacks both
-//! archives into the cache and starts `CPython` there. It runs
-//! `program/__main__.py` as `python <file>` runs a script, or runs a
+//! The second holds the entry file as `__main__.py` in its bundled directory,
+//! the other modules and installed distributions. The host unpacks both
+//! archives into the cache and starts `CPython` there. It runs the entry
+//! file as `python <file>` runs a script, or runs a
 //! `multiprocessing` worker as `python -c` does.
 //!
 //! A program without native code is a copy of this crate's binary. A mixed
@@ -18,6 +18,7 @@ mod cache;
 #[cfg(unix)]
 mod environment;
 mod inittab;
+mod layout;
 mod unpack;
 mod worker;
 
@@ -96,11 +97,15 @@ pub fn main(functions: &[Function]) -> ExitCode {
         Ok(dir) => dir,
         Err(error) => return fatal(&error),
     };
+    let program = match layout::program(&dir.run) {
+        Ok(program) => program,
+        Err(error) => return fatal(&format!("cannot locate the program: {error}")),
+    };
     // SAFETY: the interpreter is configured and started once, on this thread,
     // before any other call into it or any other thread.
     unsafe {
-        initialize(&exe, &dir.run, &dir.home, &args, worker);
-        attach(&dir.run, functions);
+        initialize(&exe, &program, &dir.home, &args, worker);
+        attach(&program, functions);
         // `os.environ` copied the environment during startup, so only the
         // processes the program starts see the token and cache path.
         env::set_var(worker::TOKEN, exe);
@@ -110,13 +115,12 @@ pub fn main(functions: &[Function]) -> ExitCode {
 }
 
 // Native entries require UTF-8 paths matching the source code filenames.
-unsafe fn attach(dir: &Path, functions: &[Function]) {
+unsafe fn attach(program: &Path, functions: &[Function]) {
     if functions.is_empty() {
         return;
     }
-    let program = dir.join("program");
-    let mut roots = vec![program.clone()];
-    if let Ok(real) = fs::canonicalize(&program)
+    let mut roots = vec![program.to_path_buf()];
+    if let Ok(real) = fs::canonicalize(program)
         && real != program
     {
         roots.push(real);
@@ -158,7 +162,7 @@ unsafe fn check(status: ffi::PyStatus) {
 // Start inside the bundled home to avoid adopting a nearby pyvenv.cfg.
 // Explicit prefixes avoid treating the cache path as a path-list setting.
 // Restore sys.executable to the binary after interpreter initialization.
-unsafe fn initialize(exe: &Path, dir: &Path, home: &Path, args: &[CString], worker: bool) {
+unsafe fn initialize(exe: &Path, program: &Path, home: &Path, args: &[CString], worker: bool) {
     unsafe {
         for (name, init) in inittab::INITTAB {
             assert_eq!(ffi::PyImport_AppendInittab(name.as_ptr(), Some(*init)), 0);
@@ -169,7 +173,6 @@ unsafe fn initialize(exe: &Path, dir: &Path, home: &Path, args: &[CString], work
         config.parse_argv = c_int::from(worker);
         config.user_site_directory = 0;
         let config_ptr = &raw mut config;
-        let program = dir.join("program");
         let main = program.join("__main__.py");
         // CPython puts the directory of the first argument first on
         // `sys.path`, so the script stands in for the binary until it starts.

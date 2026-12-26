@@ -36,9 +36,46 @@ has and the packages those import.
 packages and modules a build rejects or leaves out, and how to bundle modules
 that only `importlib` names.
 
-Program data files and some recorded package/standard-library resources still
-have collection gaps. Test the distributed program with the files and packages
-it reads.
+## Program data
+
+Installed packages use their `RECORD` file to select resources. For a local
+packaged project, reuse an existing wheel's selection:
+
+```sh
+ferropy build --data-from-wheel dist/demo-1.0-py3-none-any.whl app.py
+```
+
+Ferropy reads the wheel's `RECORD` and maps non-Python resources to the
+corresponding bundled module directories, including package entrypoints and
+`src` layouts. If a mapping is ambiguous, leave out that wheel and include the
+resources it holds with `--add-data`. Ferropy handles
+`purelib` and `platlib` resource paths and preserves license files. Build the
+wheel with the project's existing tooling; Ferropy does not interpret backend
+include/exclude settings, install the wheel's Python code or compiled extension
+modules, or resolve dependencies. It warns about each extension module it leaves
+out that the program does not already bundle. Keep the wheel and the source tree
+in sync. Files installed relative to `sys.prefix` need an explicit
+program-relative mapping instead.
+
+For scripts and extra assets, map files or directory contents explicitly:
+
+```sh
+ferropy build --add-data words.txt=. --add-data assets=localpkg/assets app.py
+```
+
+`SOURCE=DEST` reads the source relative to the working directory and copies it
+into a directory relative to the entry module. The last `=` separates them, so a
+source may contain `=` but a destination may not. Files keep their basenames;
+directories copy their contents, including empty directories. Repeat either
+flag to include more resources. Ferropy rejects symbolic links and destinations
+that replace bundled code or other files.
+
+Parent destinations, such as `--add-data pyproject.toml=../..`, preserve reads
+through `Path(__file__).parents[2]`. Ferropy nests the program deeply enough to
+keep every destination inside its private extraction directory. A fallback binary
+embeds its resources and does not need the original source tree at runtime. A
+program that compiles entirely to Rust reads no bundled files, so its build only
+checks that the named sources and wheels are valid.
 
 ## Platform compatibility
 

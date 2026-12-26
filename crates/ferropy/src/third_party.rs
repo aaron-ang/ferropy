@@ -22,6 +22,7 @@ mod native;
 mod record;
 mod search;
 mod source;
+mod wheel;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -35,6 +36,7 @@ use ruff_db::{
 use ty_module_resolver::{Db, ImportingFile, Module, ModuleName, ResolverEnvironment, SearchPath};
 
 pub(crate) use self::{native::Target, search::installed};
+pub(crate) use wheel::{check as check_wheel, resources as wheel_resources};
 
 use crate::db::TranspilerDb;
 

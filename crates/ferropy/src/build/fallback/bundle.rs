@@ -1,7 +1,7 @@
 //! Write the zip archives that the host unpacks and runs: the program's
 //! modules and the installed distributions it imports in `program/`, the
 //! standard library where a `CPython` installation keeps it and the licenses
-//! of the code in the binary. `program/` comes first on `sys.path`, so no
+//! of the code in the binary. The entry directory comes first on `sys.path`, so no
 //! module of the program shares a directory with the standard library.
 
 use std::{
@@ -11,11 +11,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use super::{distribution::Python, libraries};
+use crate::build::resources::{self, LICENSES, Resources, layout};
 use crate::codegen::Sources;
 
 /// Standard library packages the archive leaves out: Tk needs its Tcl
@@ -29,19 +30,19 @@ pub(in crate::build) const MISSING: &[&str] = &[
     "turtledemo",
 ];
 
-const PROGRAM: &str = "program/";
-
-const LICENSES: &str = "ferropy-licenses/";
-
 const SKIPPED: &[&str] = &["lib-dynload", "site-packages"];
 
 /// Archive the program and the distributions it imports.
-pub(super) fn archive(sources: &Sources) -> Result<Vec<u8>> {
+pub(super) fn archive(sources: &Sources, resources: &Resources) -> Result<Vec<u8>> {
     let mut zip = Archive::new();
+    let prefix = resources.prefix();
+    if resources.depth > 0 {
+        zip.file(layout::LOCATION, prefix.trim_end_matches('/').as_bytes())?;
+    }
     // The entry file runs as `__main__.py` and is also importable by its
     // name. Other modules keep their paths, so imports resolve as from the
     // directory.
-    let mut directories = BTreeSet::from([PROGRAM.to_owned()]);
+    let mut directories = BTreeSet::from([prefix.clone()]);
     for (index, module) in sources.modules.iter().enumerate() {
         let contents = fs::read(module).with_context(|| format!("cannot read {module}"))?;
         let relative = module
@@ -52,22 +53,23 @@ pub(super) fn archive(sources: &Sources) -> Result<Vec<u8>> {
         let mut parts: Vec<&str> = relative.split('/').collect();
         parts.pop();
         for depth in 1..=parts.len() {
-            directories.insert(format!("{PROGRAM}{}/", parts[..depth].join("/")));
+            directories.insert(format!("{prefix}{}/", parts[..depth].join("/")));
         }
         if index == 0 {
-            zip.file(&format!("{PROGRAM}__main__.py"), &contents)?;
+            zip.file(&format!("{prefix}__main__.py"), &contents)?;
             if relative == "__main__.py" {
                 continue;
             }
         }
-        zip.file(&format!("{PROGRAM}{relative}"), &contents)?;
+        zip.file(&format!("{prefix}{relative}"), &contents)?;
     }
     for &(name, contents) in &sources.embedded {
         if let Some((parent, _)) = name.rsplit_once('/') {
-            directories.insert(format!("{PROGRAM}{parent}/"));
+            directories.insert(format!("{prefix}{parent}/"));
         }
-        zip.file(&format!("{PROGRAM}{name}"), contents.as_bytes())?;
+        zip.file(&format!("{prefix}{name}"), contents.as_bytes())?;
     }
+    directories.extend(resources.directories.iter().cloned());
     for directory in &directories {
         zip.directory(directory)?;
     }
@@ -80,11 +82,7 @@ pub(super) fn archive(sources: &Sources) -> Result<Vec<u8>> {
         {
             continue;
         }
-        let name = if name.starts_with(LICENSES) {
-            name.clone()
-        } else {
-            format!("{PROGRAM}{name}")
-        };
+        let name = resources::archive_name(&prefix, name);
         if name.ends_with('/') {
             if !directories.contains(&name) {
                 zip.directory(&name)?;
@@ -94,6 +92,9 @@ pub(super) fn archive(sources: &Sources) -> Result<Vec<u8>> {
                 fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
             zip.file(&name, &contents)?;
         }
+    }
+    for (name, contents) in &resources.files {
+        zip.file(name, contents)?;
     }
     zip.finish()
 }
@@ -182,20 +183,27 @@ impl Archive {
         Ok(())
     }
 
-    // Exclude __pycache__ so runtime activity cannot change the archive.
+    // Packages keep their resources; top-level files remain Python modules.
+    // Bytecode depends on runtime activity; build inputs are not runtime resources.
     fn stdlib(&mut self, dir: &Path, prefix: &str, top: bool) -> Result<()> {
         let left_out = |name: &str| top && MISSING.contains(&name);
         for path in sorted(dir)? {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            if path.is_dir() {
+            let kind = fs::symlink_metadata(&path)?.file_type();
+            if kind.is_dir() {
                 if !(name == "__pycache__"
                     || left_out(&name)
                     || top && (SKIPPED.contains(&name.as_ref()) || name.starts_with("config-")))
                 {
                     self.stdlib(&path, &format!("{prefix}{name}/"), false)?;
                 }
-            } else if let Some(module) = name.strip_suffix(".py")
-                && !left_out(module)
+            } else if kind.is_file()
+                && (!top || name.ends_with(".py"))
+                && !name.strip_suffix(".py").is_some_and(left_out)
+                && !matches!(
+                    path.extension().and_then(|suffix| suffix.to_str()),
+                    Some("pyc" | "pyo" | "o" | "obj" | "a" | "lib")
+                )
             {
                 self.file(&format!("{prefix}{name}"), &fs::read(&path)?)?;
             }
@@ -204,7 +212,19 @@ impl Archive {
     }
 
     fn finish(self) -> Result<Vec<u8>> {
-        Ok(self.0.finish()?.into_inner())
+        let bytes = self.0.finish()?.into_inner();
+        let mut archive = ZipArchive::new(Cursor::new(&bytes))?;
+        for index in 0..archive.len() {
+            let file = archive.by_index_raw(index)?;
+            let name = file.name()?;
+            let enclosed = file.enclosed_name().with_context(|| {
+                format!("archive path `{name}` cannot be extracted on this platform")
+            })?;
+            if enclosed != Path::new(name.as_ref()) {
+                bail!("archive path `{name}` is not a normalized relative path");
+            }
+        }
+        Ok(bytes)
     }
 }
 

@@ -2,15 +2,19 @@ use std::{
     env,
     fmt::Write as _,
     fs::{self, File},
+    io::Write as _,
     path::{Path, PathBuf},
     process::Command,
 };
 
 use indoc::indoc;
+use zip::{ZipWriter, write::SimpleFileOptions};
 
 use crate::support::{self, per_release};
 
-use super::common::{assert_same, build, copy, native, rejected, run, suffix, venv};
+use super::common::{
+    assert_same, build, copy, native, rejected, run, suffix, try_build_with, venv,
+};
 
 per_release!(free_threaded:
     runs_extension_modules,
@@ -21,6 +25,7 @@ per_release!(runs_stable_abi_extension_modules,);
 
 per_release!(default:
     rejects_extension_modules_that_cannot_load,
+    leaves_extension_modules_out_of_wheel_resources,
 );
 
 #[cfg(unix)]
@@ -327,4 +332,65 @@ fn rejects_extension_modules_that_cannot_load(python: &str) {
         )),
         "{error}"
     );
+}
+
+// A shared library that does not define the module it is named for, which
+// `ctypes` can load, is a resource.
+fn leaves_extension_modules_out_of_wheel_resources(python: &str) {
+    let dir = support::test_dir();
+    let site = venv(&dir, python);
+    install_extension(&dir, &site, python, &[]);
+    let module = fs::read(site.join(format!("fixture/_native{}", suffix(python)))).unwrap();
+    let library = fs::read(site.join(HELPER)).unwrap();
+    let extension = format!("demo/_native{}", suffix(python));
+    let record =
+        format!("demo/__init__.py,,\n{extension},,\ndemo/runtime.bin,,\ndemo/library.bin,,\n");
+    let wheel = dir.join("demo-1.0-py3-none-any.whl");
+    let mut archive = ZipWriter::new(File::create(&wheel).unwrap());
+    for (name, contents) in [
+        ("demo/__init__.py", &b""[..]),
+        (&extension, &module),
+        ("demo/runtime.bin", &module),
+        ("demo/library.bin", &library),
+        ("demo-1.0.dist-info/WHEEL", b"Wheel-Version: 1.0\n"),
+        ("demo-1.0.dist-info/RECORD", record.as_bytes()),
+    ] {
+        archive
+            .start_file(name, SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(contents).unwrap();
+    }
+    archive.finish().unwrap();
+    let program = [
+        (
+            "app.py",
+            indoc! {"
+                from pathlib import Path
+                import demo
+
+                print(sorted(path.name for path in Path(demo.__file__).parent.iterdir() if path.is_file()))
+            "},
+        ),
+        ("demo/__init__.py", ""),
+    ];
+    let args = ["--data-from-wheel", wheel.to_str().unwrap()];
+    let build = |args: &[&str]| {
+        let backend = ["--backend", "source"];
+        try_build_with(&dir, program.as_slice(), python, &backend, args).unwrap()
+    };
+    let (binary, warning) = build(&args);
+    // The rest of the report names the build's temporary paths.
+    let expected = format!("--data-from-wheel leaves out `{extension}`");
+    assert!(warning.contains(&expected), "{warning}");
+    let output = run(&mut native(&binary));
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim_end(),
+        "['__init__.py', 'library.bin', 'runtime.bin']"
+    );
+
+    // Bundling the module as the warning suggests ends the warning.
+    let native = site.join(format!("fixture/_native{}", suffix(python)));
+    let data = format!("{}=demo", native.display());
+    let (_, warning) = build(&[args[0], args[1], "--add-data", &data]);
+    assert!(!warning.contains("--data-from-wheel"), "{warning}");
 }

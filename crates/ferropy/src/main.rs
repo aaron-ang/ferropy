@@ -13,7 +13,7 @@ use ruff_python_stdlib::identifiers;
 
 use ferropy::{
     Release,
-    build::{self, Backend, Options, Profile, Program, Target},
+    build::{self, Backend, DataInclude, Options, Profile, Program, Target},
     diagnostics::{OutputFormat, Rejection},
     types_dump,
 };
@@ -70,7 +70,7 @@ struct Input {
     ArgGroup::new("library_options")
         .args(["lib", "python", "c_abi"])
         .multiple(true)
-        .conflicts_with_all(["include", "backend"])
+        .conflicts_with_all(["include", "add_data", "data_from_wheel", "backend"])
 ))]
 struct BuildArgs {
     #[command(flatten)]
@@ -120,6 +120,22 @@ struct Execution {
     /// flag for each module.
     #[arg(long, value_name = "MODULE", value_parser = parse_module, conflicts_with = "strict")]
     include: Vec<String>,
+    /// Bundle a file or directory's contents in this relative directory
+    ///
+    /// SOURCE is relative to the current directory; DEST is relative to the
+    /// entry module. The last `=` separates them. Repeat for extra assets.
+    /// Parent destinations preserve reads through __file__ without leaving
+    /// the extracted program.
+    #[arg(long, value_name = "SOURCE=DEST", conflicts_with = "strict")]
+    add_data: Vec<DataInclude>,
+    /// Bundle non-Python package resources selected by an existing wheel
+    ///
+    /// Uses the wheel's RECORD instead of interpreting backend include/exclude
+    /// settings. Build the wheel separately. This does not install Python code
+    /// or compiled extension modules, or resolve dependencies. Repeat for each
+    /// wheel.
+    #[arg(long, value_name = "WHEEL", conflicts_with = "strict")]
+    data_from_wheel: Vec<PathBuf>,
     /// How a program that falls back runs, for tests that compare the ways
     #[arg(long, value_enum, default_value_t = Backend::Auto, hide = true, conflicts_with = "strict")]
     backend: Backend,
@@ -198,6 +214,8 @@ impl Execution {
         Options {
             strict: self.strict,
             include: self.include,
+            data: self.add_data,
+            data_wheels: self.data_from_wheel,
             backend: self.backend,
             ..input.options(debug)
         }
