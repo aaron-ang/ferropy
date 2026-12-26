@@ -36,9 +36,40 @@ has and the packages those import.
 packages and modules a build rejects or leaves out, and how to bundle modules
 that only `importlib` names.
 
-Program data files and some recorded package/standard-library resources still
-have collection gaps. Test the distributed program with the files and packages
-it reads.
+## Program data
+
+Installed packages use their `RECORD` file to select resources. For a local
+packaged project, reuse an existing wheel's selection:
+
+```sh
+ferropy build --data-from-wheel dist/demo-1.0-py3-none-any.whl app.py
+```
+
+Ferropy reads the wheel's `RECORD` and maps non-Python resources to the
+corresponding bundled module directories, including package entrypoints and
+`src` layouts. Ambiguous mappings require explicit includes. It handles
+`purelib` and `platlib` resource paths and preserves license files. Build the
+wheel with the project's existing tooling; Ferropy does not interpret backend
+include/exclude settings, install the wheel's code or resolve dependencies.
+Keep the wheel and the source tree in sync. Files installed relative to
+`sys.prefix` need an explicit program-relative mapping instead.
+
+For scripts and extra assets, map files or directory contents explicitly:
+
+```sh
+ferropy build --add-data words.txt=. --add-data assets=localpkg/assets app.py
+```
+
+`SOURCE=DEST` reads the source relative to the working directory and copies it
+into a directory relative to the entry module. Files keep their basenames;
+directories copy their contents, including empty directories. Repeat either
+flag to include more resources. Ferropy rejects symbolic links and destinations
+that replace bundled code or other files.
+
+Parent destinations, such as `--add-data pyproject.toml=../..`, preserve reads
+through `Path(__file__).parents[2]`. Ferropy nests the program deeply enough to
+keep every destination inside its private extraction directory. Resources are
+embedded in the executable; the original source tree is not needed at runtime.
 
 ## Platform compatibility
 
