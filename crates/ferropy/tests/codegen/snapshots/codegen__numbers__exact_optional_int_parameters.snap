@@ -3,7 +3,7 @@ source: crates/ferropy/tests/codegen/numbers.rs
 expression: translation
 ---
 fn f0(v0: Option<PyInt>) -> rt::Result<()> {
-    rt::println!("{}", Value::from(v0.clone()).to_str(PYTHON)?);
+    rt::println!("{}", Value::from(v0.clone()).to_str()?);
     if !v0.is_none() {
         rt::println!("{}", (v0.unwrap() + PyInt::from(1i64)).to_str()?);
     }
@@ -14,11 +14,11 @@ fn f1(v0: Option<PyInt>) -> rt::Result<()> {
     Ok(())
 }
 fn f2(v0: Option<PyNumber>) -> rt::Result<()> {
-    rt::println!("{}", Value::from(v0).to_str(PYTHON)?);
+    rt::println!("{}", Value::from(v0).to_str()?);
     Ok(())
 }
 fn f3(v0: Option<PyNumber>) -> rt::Result<()> {
-    rt::println!("{}", Value::from(v0).to_str(PYTHON)?);
+    rt::println!("{}", Value::from(v0).to_str()?);
     Ok(())
 }
 fn f4(mut v0: Option<PyNumber>) -> rt::Result<()> {

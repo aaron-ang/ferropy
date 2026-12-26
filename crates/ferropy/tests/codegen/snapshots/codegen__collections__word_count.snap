@@ -5,7 +5,7 @@ expression: translation
 fn f0(v0: &String) -> rt::Result<PyDict> {
     let v1: PyDict;
     let mut v2: String;
-    v1 = PyDict::new(PYTHON);
+    v1 = PyDict::new();
     for item in rt::strings::split(&(*v0), None)? {
         v2 = item.string()?;
         {
@@ -32,7 +32,7 @@ fn run() -> rt::Result<()> {
         v2 = t1.number()?;
         rt::println!("{} {}", v1, v2.to_str()?);
     }
-    rt::println!("{}", v0.to_str(PYTHON)?);
+    rt::println!("{}", v0.to_str()?);
     rt::println!("{}", v0.length().to_str()?);
     Ok(())
 }

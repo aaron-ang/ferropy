@@ -5,7 +5,7 @@ use std::iter;
 use num_bigint::BigInt;
 use unicode_general_category::{self, GeneralCategory};
 
-use crate::{PyInt, PyList, Python, Result, RuntimeError, Slice, Value, format::MEMORY, repeat};
+use crate::{PyInt, PyList, Result, RuntimeError, Slice, Value, format::MEMORY, repeat};
 
 /// Count code points, including combining marks.
 #[must_use]
@@ -72,10 +72,10 @@ pub fn repeat(value: &str, count: &PyInt) -> Result<String> {
 ///
 /// # Errors
 /// Raises the error that converting a value to `str` raises.
-pub fn join_str(values: &[Value], separator: &str, python: Python) -> Result<String> {
+pub fn join_str(values: &[Value], separator: &str) -> Result<String> {
     let texts = values
         .iter()
-        .map(|value| value.to_str(python))
+        .map(Value::to_str)
         .collect::<Result<Vec<_>>>()?;
     Ok(texts.join(separator))
 }

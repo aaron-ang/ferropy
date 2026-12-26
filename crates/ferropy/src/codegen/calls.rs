@@ -343,11 +343,11 @@ impl Emitter<'_, '_> {
             }
             ("repr", [arg]) => {
                 let value = self.tagged_operand(arg)?;
-                (quote!(#value.repr(PYTHON)?), RustType::String)
+                (quote!(#value.repr()?), RustType::String)
             }
             ("str", [arg]) => {
                 let value = self.tagged_operand(arg)?;
-                (quote!(#value.to_str(PYTHON)?), RustType::String)
+                (quote!(#value.to_str()?), RustType::String)
             }
             ("complex", []) => (quote!(Complex64::default()), Complex),
             ("complex", [arg]) => {

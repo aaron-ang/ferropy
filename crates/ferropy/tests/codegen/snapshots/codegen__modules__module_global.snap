@@ -25,6 +25,6 @@ fn run() -> rt::Result<()> {
     rt::Global::store(&G0, Some(PyInt::from(5i64)));
     f1(f0()?)?;
     f1(PyInt::from(2i64))?;
-    rt::println!("{}", rt::Global::name(&G1, "ITEMS")?.to_str(PYTHON)?);
+    rt::println!("{}", rt::Global::name(&G1, "ITEMS")?.to_str()?);
     Ok(())
 }

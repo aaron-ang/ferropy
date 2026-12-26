@@ -1,4 +1,4 @@
-use crate::{Generator, PyDict, PyInt, PyList, Python, Result, Value, View, range};
+use crate::{Generator, PyDict, PyInt, PyList, Result, Value, View, range};
 
 use super::Iterable;
 
@@ -13,7 +13,7 @@ fn items(iterable: &Iterable) -> String {
         .collect::<Result<_>>()
         .expect("no item fails");
     Value::List(PyList::new(items))
-        .to_str(Python::V3_14)
+        .to_str()
         .expect("the items have a repr")
 }
 
@@ -49,7 +49,7 @@ fn a_string_yields_its_characters() {
 
 #[test]
 fn a_dict_yields_its_keys_and_a_view_its_part() {
-    let dict = PyDict::new(Python::V3_14);
+    let dict = PyDict::new();
     dict.set(int(1), int(2)).expect("an int hashes");
     let values = Iterable::view(dict.clone(), View::Values);
     let iterable = Value::Dict(dict).iterable().expect("a dict is iterable");

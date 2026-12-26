@@ -25,7 +25,7 @@ fn range(values: impl IntoIterator<Item = i64>) -> Source {
 }
 
 fn show(value: impl Into<Value>) -> String {
-    value.into().repr(PYTHON).unwrap()
+    value.into().repr().unwrap()
 }
 
 // The reprs of the elements, sorted, since sets iterate in no fixed order.
@@ -110,7 +110,7 @@ fn methods_accept_any_iterable() {
 #[test]
 fn in_place_methods_update_the_receiver() {
     let u = set(0..5);
-    let dict = PyDict::new(PYTHON);
+    let dict = PyDict::new();
     for (key, value) in [(10, 1), (9, 2), (-3, 3)] {
         dict.set(int(key), int(value)).unwrap();
     }
@@ -177,12 +177,9 @@ fn comparisons_test_subsets() {
 #[test]
 fn errors_match_cpython() {
     let tuple = Value::Tuple(PyTuple::new(ints([1, 2])));
-    assert_eq!(error(set([1]).remove(&tuple, PYTHON)), "KeyError: (1, 2)");
+    assert_eq!(error(set([1]).remove(&tuple)), "KeyError: (1, 2)");
     let own = set([1]);
-    assert_eq!(
-        error(own.remove(&own.clone().into(), PYTHON)),
-        "KeyError: {1}"
-    );
+    assert_eq!(error(own.remove(&own.clone().into())), "KeyError: {1}");
 
     let list = Value::List(PyList::new(Vec::new()));
     assert_eq!(
@@ -246,11 +243,20 @@ fn deep_frozensets_compare_without_overflowing_the_stack() {
     assert!(!super::equal(&a, &nested(199_999)));
 }
 
-// CPython's set_repr formats a list of the elements before 3.12, and the
-// list counts against the recursion limit as well.
 #[test]
-fn nested_set_reprs_count_their_element_lists_before_3_12() {
-    let value = nested(600);
-    assert!(value.repr(Python::V3_11).is_err());
-    assert!(value.repr(Python::V3_12).is_ok());
+fn deep_frozensets_hash_and_print_without_a_limit() {
+    let depth = 200_000;
+    let (a, b) = (nested(depth), nested(depth));
+    assert_eq!(a.hash().unwrap(), b.hash().unwrap());
+    let s = PySet::from_values(vec![a.clone()]).unwrap();
+    assert!(s.contains(&b).unwrap());
+    let text = a.repr().unwrap();
+    assert_eq!(
+        text,
+        format!(
+            "{}frozenset(){}",
+            "frozenset({".repeat(depth),
+            "})".repeat(depth)
+        )
+    );
 }

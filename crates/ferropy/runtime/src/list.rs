@@ -10,7 +10,7 @@ use std::{
 use num_bigint::BigInt;
 
 use crate::{
-    PyInt, Python, Result, RuntimeError, Slice, Value,
+    PyInt, Result, RuntimeError, Slice, Value,
     compare::{self, Order},
     order, repeat,
     value::{self, position},
@@ -320,9 +320,8 @@ impl PyList {
     ///
     /// # Errors
     /// Raises a value error for an integer with more than 4300 digits.
-    /// Raises a recursion error when container nesting exceeds the repr limit.
-    pub fn to_str(&self, python: Python) -> Result<String> {
-        Value::from(self.clone()).repr(python)
+    pub fn to_str(&self) -> Result<String> {
+        Value::from(self.clone()).repr()
     }
 }
 

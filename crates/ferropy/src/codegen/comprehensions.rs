@@ -147,7 +147,7 @@ impl Emitter<'_, '_> {
             scope.push(quote!(#result.set(#key, #value)?;));
             Ok(())
         })?;
-        Ok(quote!({ let #result = PyDict::new(PYTHON); #loops #result }))
+        Ok(quote!({ let #result = PyDict::new(); #loops #result }))
     }
 
     fn result(&self) -> Ident {

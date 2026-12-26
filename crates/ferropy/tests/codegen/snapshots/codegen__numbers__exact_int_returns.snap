@@ -25,8 +25,8 @@ fn run() -> rt::Result<()> {
         rt::println!(
             "{} {} {}",
             p0.to_str()?,
-            Value::from(p1).to_str(PYTHON)?,
-            Value::from(p2).to_str(PYTHON)?,
+            Value::from(p1).to_str()?,
+            Value::from(p2).to_str()?,
         );
     }
     {

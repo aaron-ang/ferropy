@@ -9,7 +9,7 @@ fn int(n: i64) -> Value {
 
 // Format values for comparison, since `==` on values needs a Python release.
 fn repr<const N: usize>(values: [Value; N]) -> [String; N] {
-    values.map(|value| value.repr(Python::V3_12).unwrap())
+    values.map(|value| value.repr().unwrap())
 }
 
 fn class(error: &ferropy_runtime::RuntimeError) -> String {
@@ -27,17 +27,14 @@ fn repr_matches_cpython() {
         Value::None,
         Value::Tuple(tuple),
         Value::List(PyList::default()),
-        Value::Dict(PyDict::new(Python::V3_12)),
+        Value::Dict(PyDict::new()),
     ]);
     assert_eq!(
-        list.to_str(Python::V3_12).unwrap(),
+        list.to_str().unwrap(),
         "[1, 2.5, True, 'x', None, (1, 'a'), [], {}]"
     );
-    assert_eq!(
-        PyTuple::new(vec![int(1)]).to_str(Python::V3_12).unwrap(),
-        "(1,)"
-    );
-    assert_eq!(PyTuple::new(vec![]).to_str(Python::V3_12).unwrap(), "()");
+    assert_eq!(PyTuple::new(vec![int(1)]).to_str().unwrap(), "(1,)");
+    assert_eq!(PyTuple::new(vec![]).to_str().unwrap(), "()");
     let floats = PyList::new(vec![
         Value::Float(-0.0),
         Value::Float(f64::INFINITY),
@@ -47,7 +44,7 @@ fn repr_matches_cpython() {
         Value::Complex(Complex64::new(1.0, -0.0)),
     ]);
     assert_eq!(
-        floats.to_str(Python::V3_12).unwrap(),
+        floats.to_str().unwrap(),
         "[-0.0, inf, nan, 1e+16, 2j, (1-0j)]"
     );
 }
@@ -58,11 +55,8 @@ fn lists_alias_and_report_index_errors() {
     let alias = list.clone();
     alias.append(int(3));
     alias.set(&(-1).into(), int(4)).unwrap();
-    assert_eq!(list.to_str(Python::V3_12).unwrap(), "[1, 2, 4]");
-    assert_eq!(
-        list.get(&(-3).into()).unwrap().repr(Python::V3_12).unwrap(),
-        "1"
-    );
+    assert_eq!(list.to_str().unwrap(), "[1, 2, 4]");
+    assert_eq!(list.get(&(-3).into()).unwrap().repr().unwrap(), "1");
     for index in [3, -4, i64::MAX, i64::MIN] {
         assert_eq!(class(&list.get(&index.into()).unwrap_err()), "IndexError");
     }
@@ -84,12 +78,8 @@ fn equality_follows_python() {
     let short = PyTuple::new(vec![int(1)]);
     let long = PyTuple::new(vec![int(1), int(2)]);
     assert!(!short.equals(&long).unwrap());
-    let x = PyDict::from_pairs(vec![(int(1), Value::Str("a".into()))], Python::V3_12).unwrap();
-    let y = PyDict::from_pairs(
-        vec![(Value::Float(1.0), Value::Str("a".into()))],
-        Python::V3_12,
-    )
-    .unwrap();
+    let x = PyDict::from_pairs(vec![(int(1), Value::Str("a".into()))]).unwrap();
+    let y = PyDict::from_pairs(vec![(Value::Float(1.0), Value::Str("a".into()))]).unwrap();
     assert!(x.equals(&y).unwrap());
     y.set(int(2), int(3)).unwrap();
     assert!(!x.equals(&y).unwrap());
@@ -108,7 +98,7 @@ fn nan_matches_only_itself_in_containers() {
     // An untagged NaN is never the same object as anything.
     let untagged = || PyList::new(vec![Value::Float(f64::NAN)]);
     assert!(!untagged().equals(&untagged()).unwrap());
-    let dict = PyDict::from_pairs(vec![(nan.clone(), int(1))], Python::V3_12).unwrap();
+    let dict = PyDict::from_pairs(vec![(nan.clone(), int(1))]).unwrap();
     assert!(dict.contains(&nan).unwrap());
     assert!(!dict.contains(&other).unwrap());
     let tuple = PyTuple::new(vec![nan.clone()]);
@@ -154,8 +144,8 @@ fn deep_nesting_compares_without_a_limit() {
 fn deeply_nested_containers_drop_without_overflow() {
     let depth = 200_000;
     drop(nested(depth));
-    let dict = (0..depth).fold(PyDict::new(Python::V3_12), |inner, _| {
-        PyDict::from_pairs(vec![(int(0), Value::Dict(inner))], Python::V3_12).unwrap()
+    let dict = (0..depth).fold(PyDict::new(), |inner, _| {
+        PyDict::from_pairs(vec![(int(0), Value::Dict(inner))]).unwrap()
     });
     drop(dict);
     let tuple = (0..depth).fold(PyTuple::new(vec![]), |inner, _| {
@@ -166,9 +156,9 @@ fn deeply_nested_containers_drop_without_overflow() {
         PyList::new(vec![int(1), Value::List(inner), Value::Str("x".into())])
     });
     drop(mixed);
-    let keyed = (0..depth).fold(PyDict::new(Python::V3_12), |inner, _| {
+    let keyed = (0..depth).fold(PyDict::new(), |inner, _| {
         let key = Value::Tuple(PyTuple::new(vec![int(0)]));
-        PyDict::from_pairs(vec![(key, Value::Dict(inner))], Python::V3_12).unwrap()
+        PyDict::from_pairs(vec![(key, Value::Dict(inner))]).unwrap()
     });
     drop(keyed);
 }
@@ -184,8 +174,8 @@ fn dropping_a_shared_handle_keeps_the_elements() {
     drop(list);
 
     let nested_dict = || {
-        (0..depth).fold(PyDict::new(Python::V3_12), |inner, _| {
-            PyDict::from_pairs(vec![(int(0), Value::Dict(inner))], Python::V3_12).unwrap()
+        (0..depth).fold(PyDict::new(), |inner, _| {
+            PyDict::from_pairs(vec![(int(0), Value::Dict(inner))]).unwrap()
         })
     };
     let dict = nested_dict();
@@ -198,7 +188,7 @@ fn dropping_a_shared_handle_keeps_the_elements() {
     assert!(tuple.equals(&nested_tuple(depth, int(0))).unwrap());
     drop(tuple);
 
-    let inner = PyList::new(vec![int(1), Value::Dict(PyDict::new(Python::V3_12))]);
+    let inner = PyList::new(vec![int(1), Value::Dict(PyDict::new())]);
     drop(PyTuple::new(vec![Value::List(inner.clone())]));
     assert_eq!(repr([Value::List(inner)]), ["[1, {}]"]);
 }
@@ -214,7 +204,7 @@ fn nested_tuple(depth: usize, innermost: Value) -> Value {
 fn deeply_nested_keys_hash_without_overflow() {
     let depth = 200_000;
     let key = nested_tuple(depth, Value::Tuple(PyTuple::new(vec![])));
-    let dict = PyDict::from_pairs(vec![(key.clone(), int(1))], Python::V3_12).unwrap();
+    let dict = PyDict::from_pairs(vec![(key.clone(), int(1))]).unwrap();
     assert!(dict.contains(&key).unwrap());
     assert_eq!(repr([dict.get(key).unwrap()]), ["1"]);
     // Tuples nested before other elements must resume each enclosing tuple.
@@ -235,7 +225,7 @@ fn deeply_nested_keys_hash_without_overflow() {
 fn deeply_nested_keys_compare_without_overflow() {
     let depth = 200_000;
     let trailing = || nested_tuple(depth, int(1));
-    let dict = PyDict::from_pairs(vec![(trailing(), int(1))], Python::V3_12).unwrap();
+    let dict = PyDict::from_pairs(vec![(trailing(), int(1))]).unwrap();
     assert_eq!(repr([dict.get(trailing()).unwrap()]), ["1"]);
     let leading = || {
         (0..depth).fold(int(0), |inner, _| {
@@ -271,7 +261,7 @@ fn self_containing_containers_raise_recursion_error() {
     let error = a.contains(&Value::List(cyclic())).unwrap_err();
     assert_eq!(class(&error), "RecursionError");
     let dict = || {
-        let dict = PyDict::new(Python::V3_12);
+        let dict = PyDict::new();
         dict.set(int(1), Value::Dict(dict.clone())).unwrap();
         dict
     };
@@ -309,24 +299,21 @@ fn self_containing_containers_raise_recursion_error() {
 
 #[test]
 fn dict_keys_collide_across_numeric_kinds() {
-    let dict = PyDict::from_pairs(
-        vec![
-            (int(1), Value::Str("a".into())),
-            (Value::Bool(true), Value::Str("b".into())),
-            (Value::Float(1.0), Value::Str("c".into())),
-            (
-                Value::Complex(Complex64::new(1.0, 0.0)),
-                Value::Str("d".into()),
-            ),
-        ],
-        Python::V3_12,
-    )
+    let dict = PyDict::from_pairs(vec![
+        (int(1), Value::Str("a".into())),
+        (Value::Bool(true), Value::Str("b".into())),
+        (Value::Float(1.0), Value::Str("c".into())),
+        (
+            Value::Complex(Complex64::new(1.0, 0.0)),
+            Value::Str("d".into()),
+        ),
+    ])
     .unwrap();
-    assert_eq!(dict.to_str(Python::V3_12).unwrap(), "{1: 'd'}");
+    assert_eq!(dict.to_str().unwrap(), "{1: 'd'}");
     let key = PyTuple::new(vec![int(1), int(2)]);
     dict.set(Value::Tuple(key), Value::List(PyList::default()))
         .unwrap();
-    assert_eq!(dict.to_str(Python::V3_12).unwrap(), "{1: 'd', (1, 2): []}");
+    assert_eq!(dict.to_str().unwrap(), "{1: 'd', (1, 2): []}");
     let error = dict.get(Value::Str("word".into())).unwrap_err();
     assert_eq!(error.to_string(), "KeyError: 'word'");
     let error = dict
@@ -339,7 +326,7 @@ fn dict_keys_collide_across_numeric_kinds() {
     assert_eq!(
         dict.get_or(Value::Float(2.0), int(7))
             .unwrap()
-            .repr(Python::V3_12)
+            .repr()
             .unwrap(),
         "7"
     );
@@ -347,7 +334,7 @@ fn dict_keys_collide_across_numeric_kinds() {
 
 #[test]
 fn integer_keys_match_across_the_inline_boundary() {
-    let dict = PyDict::new(Python::V3_12);
+    let dict = PyDict::new();
     let big = PyInt::from(i64::MAX) + PyInt::from(1);
     dict.set(Value::Int(big.clone()), int(1)).unwrap();
     dict.set(Value::Float(2.0_f64.powi(63)), int(2)).unwrap();
@@ -359,27 +346,11 @@ fn integer_keys_match_across_the_inline_boundary() {
 
 #[test]
 fn dict_iteration_detects_size_changes() {
-    let dict = PyDict::from_pairs(vec![(int(1), int(2)), (int(3), int(4))], Python::V3_12).unwrap();
+    let dict = PyDict::from_pairs(vec![(int(1), int(2)), (int(3), int(4))]).unwrap();
     let mut items = dict.view(View::Items);
-    assert_eq!(
-        items
-            .next()
-            .unwrap()
-            .unwrap()
-            .to_str(Python::V3_12)
-            .unwrap(),
-        "(1, 2)"
-    );
+    assert_eq!(items.next().unwrap().unwrap().to_str().unwrap(), "(1, 2)");
     dict.set(int(1), int(5)).unwrap();
-    assert_eq!(
-        items
-            .next()
-            .unwrap()
-            .unwrap()
-            .to_str(Python::V3_12)
-            .unwrap(),
-        "(3, 4)"
-    );
+    assert_eq!(items.next().unwrap().unwrap().to_str().unwrap(), "(3, 4)");
     dict.set(int(6), int(7)).unwrap();
     let error = items.next().unwrap().unwrap_err();
     assert_eq!(class(&error), "RuntimeError");
@@ -424,8 +395,7 @@ fn values_unpack_tuples_and_lists() {
         error.to_string(),
         "ValueError: too many values to unpack (expected 2)"
     );
-    let dict =
-        PyDict::from_pairs(vec![(int(1), int(10)), (int(2), int(20))], Python::V3_12).unwrap();
+    let dict = PyDict::from_pairs(vec![(int(1), int(10)), (int(2), int(20))]).unwrap();
     let [a, b] = Value::Dict(dict).unpack().unwrap();
     assert_eq!(repr([a, b]), ["1", "2"]);
     let error = int(1).unpack::<2>().unwrap_err();
@@ -454,14 +424,14 @@ fn truthiness_follows_python() {
 fn self_containing_containers_repr_once() {
     let list = PyList::new(vec![int(1)]);
     list.append(Value::List(list.clone()));
-    assert_eq!(list.to_str(Python::V3_12).unwrap(), "[1, [...]]");
-    let dict = PyDict::new(Python::V3_12);
+    assert_eq!(list.to_str().unwrap(), "[1, [...]]");
+    let dict = PyDict::new();
     dict.set(int(1), Value::Dict(dict.clone())).unwrap();
-    assert_eq!(dict.to_str(Python::V3_12).unwrap(), "{1: {...}}");
+    assert_eq!(dict.to_str().unwrap(), "{1: {...}}");
     // The guard only covers the container being formatted.
     let inner = PyList::new(vec![int(2)]);
     let outer = PyList::new(vec![Value::List(inner.clone()), Value::List(inner)]);
-    assert_eq!(outer.to_str(Python::V3_12).unwrap(), "[[2], [2]]");
+    assert_eq!(outer.to_str().unwrap(), "[[2], [2]]");
 }
 
 #[test]
@@ -472,7 +442,7 @@ fn list_iteration_observes_mutation() {
         if seen.is_empty() {
             list.append(int(3));
         }
-        seen.push(item.to_str(Python::V3_12).unwrap());
+        seen.push(item.to_str().unwrap());
     }
     assert_eq!(seen, ["1", "2", "3"]);
     let mut items = list.clone().into_iter();
@@ -480,7 +450,7 @@ fn list_iteration_observes_mutation() {
     list.append(int(4));
     assert!(items.next().is_none());
     let tuple = PyTuple::new(vec![int(4), int(5)]);
-    let items = tuple.into_iter().map(|v| v.to_str(Python::V3_12).unwrap());
+    let items = tuple.into_iter().map(|v| v.to_str().unwrap());
     assert_eq!(items.collect::<Vec<_>>(), ["4", "5"]);
 }
 
@@ -489,7 +459,7 @@ fn optional_values_box_unbox_and_test() {
     let missing: Option<PyInt> = None;
     assert!(Value::from(missing).is_none());
     let present = Value::from(Some(PyInt::from(0)));
-    assert_eq!(present.repr(Python::V3_12).unwrap(), "0");
+    assert_eq!(present.repr().unwrap(), "0");
     assert!(!present.truth());
     let unboxed = present.clone().optional(Value::number).unwrap();
     assert!(unboxed.is_some());
@@ -504,12 +474,7 @@ fn optional_values_box_unbox_and_test() {
         (Value::Tuple(PyTuple::new(vec![int(0)])), true),
         (Value::Float(-0.0), false),
     ] {
-        assert_eq!(
-            value.truth(),
-            truth,
-            "{}",
-            value.repr(Python::V3_12).unwrap()
-        );
+        assert_eq!(value.truth(), truth, "{}", value.repr().unwrap());
     }
 }
 
@@ -523,41 +488,33 @@ fn isinstance_follows_the_class_hierarchy() {
     assert!(!Value::None.is_instance(&[Class::Int, Class::Str]));
 }
 
+// CPython stops near 1,000 levels on 3.11, 10,000 on 3.12 and 3.13, and at
+// its native stack from 3.14. Native code has no limit.
+const DEEP: usize = 200_000;
+
 #[test]
-fn deep_repr_raises_instead_of_overflowing() {
-    let depth = 100_000;
-    let list = nested(depth);
-    let tuple = nested_tuple(depth, int(0));
-    let dict = (0..depth).fold(PyDict::new(Python::V3_12), |inner, _| {
-        PyDict::from_pairs(vec![(int(0), Value::Dict(inner))], Python::V3_12).unwrap()
-    });
-    for result in [
-        list.to_str(Python::V3_12),
-        tuple.repr(Python::V3_12),
-        dict.to_str(Python::V3_12),
-    ] {
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .starts_with("RecursionError: ")
-        );
-    }
-    let formatted = tuple.format("", Python::V3_14).unwrap_err();
-    let direct = tuple
-        .clone()
-        .tuple()
-        .unwrap()
-        .to_str(Python::V3_15)
-        .unwrap_err();
-    assert_eq!(formatted, direct);
-    assert!(
-        direct
-            .to_string()
-            .starts_with("RecursionError: Stack overflow (used ")
+fn deep_repr_str_and_format_have_no_limit() {
+    let list = nested(DEEP);
+    let text = list.to_str().unwrap();
+    assert_eq!(
+        text,
+        format!("{}{}", "[".repeat(DEEP + 1), "]".repeat(DEEP + 1))
     );
-    let error = PyDict::new(Python::V3_12).get(tuple).unwrap_err();
-    assert_eq!(error.to_string(), "KeyError: <exception str() failed>");
+    let tuple = nested_tuple(DEEP, int(0));
+    let text = tuple.repr().unwrap();
+    assert_eq!(text, format!("{}0{}", "(".repeat(DEEP), ",)".repeat(DEEP)));
+    assert_eq!(tuple.format("", Python::V3_14).unwrap(), text);
+    assert_eq!(tuple.to_str().unwrap(), text);
+    let dict = (0..DEEP).fold(PyDict::new(), |inner, _| {
+        PyDict::from_pairs(vec![(int(0), Value::Dict(inner))]).unwrap()
+    });
+    let text = dict.to_str().unwrap();
+    assert_eq!(
+        text,
+        format!("{}{{}}{}", "{0: ".repeat(DEEP), "}".repeat(DEEP))
+    );
+    let error = PyDict::new().get(tuple).unwrap_err().to_string();
+    assert!(error.starts_with("KeyError: (((") && error.ends_with(",),),)"));
 }
 
 #[test]
@@ -575,7 +532,7 @@ fn slices_clamp_bounds_as_cpython_does() {
         (slice(Some(1.into()), Some((-1).into()), Some(2)), "[1, 3]"),
     ];
     for (slice, expected) in cases {
-        assert_eq!(list.slice(slice).to_str(Python::V3_12).unwrap(), expected);
+        assert_eq!(list.slice(slice).to_str().unwrap(), expected);
     }
     let error = Slice::new(None, None, Some(0.into())).unwrap_err();
     assert_eq!(error.to_string(), "ValueError: slice step cannot be zero");
@@ -587,10 +544,7 @@ fn slice_assignment_reads_its_values_first() {
     let middle = Slice::new(Some(1.into()), Some(3.into()), None).unwrap();
     list.assign_slice(middle, Value::List(list.clone()))
         .unwrap();
-    assert_eq!(
-        list.to_str(Python::V3_12).unwrap(),
-        "[0, 0, 1, 2, 3, 4, 3, 4]"
-    );
+    assert_eq!(list.to_str().unwrap(), "[0, 0, 1, 2, 3, 4, 3, 4]");
     let every_other = Slice::new(None, None, Some(2.into())).unwrap();
     let error = list.assign_slice(every_other, Value::Str("ab".into()));
     assert_eq!(
@@ -604,7 +558,7 @@ fn lists_extend_in_place() {
     let list = PyList::new(vec![int(1)]);
     list.extend(Value::List(list.clone())).unwrap();
     list.extend(Value::Str("ab".into())).unwrap();
-    assert_eq!(list.to_str(Python::V3_12).unwrap(), "[1, 1, 'a', 'b']");
+    assert_eq!(list.to_str().unwrap(), "[1, 1, 'a', 'b']");
     let error = list.extend(int(1)).unwrap_err();
     assert_eq!(error.to_string(), "TypeError: 'int' object is not iterable");
 }
@@ -616,22 +570,22 @@ fn deletion_matches_cpython() {
     list.delete_slice(Slice::new(None, None, Some(i64::MIN.into())).unwrap());
     list.delete_slice(Slice::new(big().map(|n| -n), Some(1.into()), None).unwrap());
     list.delete_slice(Slice::new(big(), None, Some((-3).into())).unwrap());
-    assert_eq!(list.to_str(Python::V3_12).unwrap(), "[1, 2, 4, 5]");
+    assert_eq!(list.to_str().unwrap(), "[1, 2, 4, 5]");
     list.delete(&(-3).into()).unwrap();
     let error = list.delete(&3.into()).unwrap_err();
     assert_eq!(
         error.to_string(),
         "IndexError: list assignment index out of range"
     );
-    assert_eq!(list.to_str(Python::V3_12).unwrap(), "[1, 4, 5]");
+    assert_eq!(list.to_str().unwrap(), "[1, 4, 5]");
 
-    let dict = PyDict::new(Python::V3_12);
+    let dict = PyDict::new();
     for n in 0..3 {
         dict.set(int(n), int(n * 10)).unwrap();
     }
     dict.delete(int(1)).unwrap();
     dict.set(int(1), int(5)).unwrap();
-    assert_eq!(dict.to_str(Python::V3_12).unwrap(), "{0: 0, 2: 20, 1: 5}");
+    assert_eq!(dict.to_str().unwrap(), "{0: 0, 2: 20, 1: 5}");
     assert_eq!(dict.delete(int(7)).unwrap_err().to_string(), "KeyError: 7");
 }
 
@@ -661,18 +615,14 @@ fn values_unpack_around_a_starred_target() {
 
 #[test]
 fn starred_values_yield_their_elements() {
-    let show = |values: Vec<Value>| {
-        Value::List(PyList::new(values))
-            .repr(Python::V3_12)
-            .unwrap()
-    };
+    let show = |values: Vec<Value>| Value::List(PyList::new(values)).repr().unwrap();
     let tuple = Value::Tuple(PyTuple::new(vec![int(1), int(2)]));
     assert_eq!(show(tuple.starred().unwrap()), "[1, 2]");
     let list = PyList::new(vec![int(3)]);
     let elements = Value::List(list.clone()).starred().unwrap();
     list.append(int(4));
     assert_eq!(show(elements), "[3]");
-    let dict = PyDict::from_pairs(vec![(int(5), int(50))], Python::V3_12).unwrap();
+    let dict = PyDict::from_pairs(vec![(int(5), int(50))]).unwrap();
     assert_eq!(show(Value::Dict(dict).starred().unwrap()), "[5]");
     assert_eq!(
         show(Value::Str("ab".into()).starred().unwrap()),

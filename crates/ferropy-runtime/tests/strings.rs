@@ -1,4 +1,4 @@
-use ferropy_runtime::{PyInt, Python, strings};
+use ferropy_runtime::{PyInt, strings};
 
 #[test]
 fn code_points_and_bounds() {
@@ -35,7 +35,7 @@ fn repr_matches_cpython() {
 
 #[test]
 fn split_matches_cpython() {
-    let words = |list: ferropy_runtime::PyList| list.to_str(Python::V3_12).unwrap();
+    let words = |list: ferropy_runtime::PyList| list.to_str().unwrap();
     assert_eq!(
         words(strings::split("\x1c a\x1fb\u{85}c", None).unwrap()),
         "['a', 'b', 'c']"

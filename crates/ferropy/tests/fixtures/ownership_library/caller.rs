@@ -1,8 +1,8 @@
-use libt::rt::{self, PyDict, PyInt, PyList, PyNumber, Python, Value};
+use libt::rt::{self, PyDict, PyInt, PyList, PyNumber, Value};
 
 fn main() {
     let xs = PyList::new(vec![Value::from(PyInt::from(1))]);
-    let table = PyDict::new(Python::V3_12);
+    let table = PyDict::new();
     for value in [PyNumber::from(PyInt::from(2)), PyNumber::from(true)] {
         let result = libt::update(xs.clone(), table.clone(), value).unwrap();
         rt::println!("{}", result.to_str().unwrap());

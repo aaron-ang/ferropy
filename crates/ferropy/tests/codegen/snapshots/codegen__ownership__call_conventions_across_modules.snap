@@ -16,7 +16,7 @@ fn run() -> rt::Result<()> {
     v0 = PyList::new(vec![Value::from(PyInt::from(1i64))]);
     v1 = f0(v0.clone())?;
     f1(&v1)?;
-    rt::println!("{} {}", v0.to_str(PYTHON)?, v1.to_str(PYTHON)?);
+    rt::println!("{} {}", v0.to_str()?, v1.to_str()?);
     Ok(())
 }
 /// `worker`

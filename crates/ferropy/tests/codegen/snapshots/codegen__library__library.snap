@@ -293,10 +293,10 @@ mod m0 {
         return Ok(PyInt::from(0i64));
     }
     pub(crate) fn f5(v0: &PyInt, v1: Option<PyInt>) -> rt::Result<String> {
-        return Ok(format!("{} {}", (*v0).to_str()?, Value::from(v1).repr(PYTHON)?));
+        return Ok(format!("{} {}", (*v0).to_str()?, Value::from(v1).repr()?));
     }
     pub(crate) fn f5_wide(v0: &PyNumber, v1: Option<PyNumber>) -> rt::Result<String> {
-        return Ok(format!("{} {}", (*v0).to_str()?, Value::from(v1).repr(PYTHON)?));
+        return Ok(format!("{} {}", (*v0).to_str()?, Value::from(v1).repr()?));
     }
     pub(crate) fn f6(v0: PyInt) -> rt::Result<PyInt> {
         return Ok(crate::m1::f0(&PyInt::from(1i64), v0, PyInt::from(0i64))?);
@@ -487,7 +487,7 @@ mod m0 {
         let v0: PyList;
         crate::m1::run()?;
         v0 = rt::Global::import(&crate::m1::G0, "state", "attempts")?;
-        rt::Global::store(&G0, PyDict::new(PYTHON));
+        rt::Global::store(&G0, PyDict::new());
         rt::println!("{} {}", String::from("loading"), String::from("libt"));
         v0.append(Value::from(PyInt::from(0i64)));
         rt::println!(

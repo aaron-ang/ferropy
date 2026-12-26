@@ -21,7 +21,7 @@ fn f1(v0: PyList, v1: bool) -> rt::Result<PyList> {
     } else {
         v2 = PyList::new(vec![Value::from(PyInt::from(7i64))]);
     }
-    rt::println!("{}", v0.to_str(PYTHON)?);
+    rt::println!("{}", v0.to_str()?);
     return Ok(v2);
 }
 fn f2(mut v0: PyList, v1: bool) -> rt::Result<PyList> {
@@ -40,7 +40,7 @@ fn f2(mut v0: PyList, v1: bool) -> rt::Result<PyList> {
         }
         v2.append(Value::from(v0.get(&PyInt::from(0i64))?.number()?));
     }
-    rt::println!("{}", v0.to_str(PYTHON)?);
+    rt::println!("{}", v0.to_str()?);
     return Ok(v2);
 }
 fn f3(mut v0: PyList) -> rt::Result<PyList> {
@@ -57,7 +57,7 @@ fn f3(mut v0: PyList) -> rt::Result<PyList> {
         }
         v2.append(Value::from(v1.clone()));
     }
-    rt::println!("{}", v0.to_str(PYTHON)?);
+    rt::println!("{}", v0.to_str()?);
     return Ok(v2);
 }
 fn f4(v0: PyList) -> rt::Result<PyList> {
@@ -85,31 +85,17 @@ fn f7(v0: Value) -> rt::Result<String> {
         return Ok(v0.string()?);
     }
     return Ok(
-        format!(
-            "{}: {}",
-            v0.clone().list()?.to_str(PYTHON)?,
-            v0.list()?.length().to_str()?,
-        ),
+        format!("{}: {}", v0.clone().list()?.to_str()?, v0.list()?.length().to_str()?),
     );
 }
 fn f8(v0: PyList) -> rt::Result<()> {
     {
         let p1 = f4(v0.clone())?;
-        rt::println!(
-            "{} {} {}",
-            v0.to_str(PYTHON)?,
-            p1.to_str(PYTHON)?,
-            v0.to_str(PYTHON)?,
-        );
+        rt::println!("{} {} {}", v0.to_str()?, p1.to_str()?, v0.to_str()?);
     }
     rt::println!(
         "{}",
-        format!(
-            "{} {} {}",
-            v0.to_str(PYTHON)?,
-            f4(v0.clone())?.to_str(PYTHON)?,
-            v0.to_str(PYTHON)?,
-        ),
+        format!("{} {} {}", v0.to_str()?, f4(v0.clone())?.to_str()?, v0.to_str()?),
     );
     Ok(())
 }
@@ -130,11 +116,7 @@ fn f11(v0: &PyList) -> rt::Result<String> {
     return Ok(
         format!(
             "{}",
-            rt::format::string(
-                &(*v0).to_str(PYTHON)?,
-                &format!("{}", f10(&(*v0))?),
-                PYTHON,
-            )?,
+            rt::format::string(&(*v0).to_str()?, &format!("{}", f10(&(*v0))?), PYTHON)?,
         ),
     );
 }
@@ -145,15 +127,15 @@ fn f12(v0: bool) -> rt::Result<()> {
     );
     {
         let p0 = f0(v1.clone(), v0)?;
-        rt::println!("{} {}", p0.to_str(PYTHON)?, v1.to_str(PYTHON)?);
+        rt::println!("{} {}", p0.to_str()?, v1.to_str()?);
     }
     {
         let p0 = f1(v1.clone(), v0)?;
-        rt::println!("{} {}", p0.to_str(PYTHON)?, v1.to_str(PYTHON)?);
+        rt::println!("{} {}", p0.to_str()?, v1.to_str()?);
     }
     {
         let p0 = f2(v1.clone(), v0)?;
-        rt::println!("{} {}", p0.to_str(PYTHON)?, v1.to_str(PYTHON)?);
+        rt::println!("{} {}", p0.to_str()?, v1.to_str()?);
     }
     Ok(())
 }
@@ -169,16 +151,16 @@ fn run() -> rt::Result<()> {
     v0 = PyList::new(vec![Value::from(PyInt::from(1i64))]);
     {
         let p0 = f3(v0.clone())?;
-        rt::println!("{} {}", p0.to_str(PYTHON)?, v0.to_str(PYTHON)?);
+        rt::println!("{} {}", p0.to_str()?, v0.to_str()?);
     }
     {
         let p0 = f4(v0.clone())?;
-        rt::println!("{} {}", p0.to_str(PYTHON)?, v0.to_str(PYTHON)?);
+        rt::println!("{} {}", p0.to_str()?, v0.to_str()?);
     }
     rt::println!(
         "{}",
         f5("1208925819614629174706176".parse::<PyInt>()?, String::from("rust"))?
-            .to_str(PYTHON)?,
+            .to_str()?,
     );
     {
         let p0 = f6(None)?;
@@ -193,16 +175,16 @@ fn run() -> rt::Result<()> {
     f8(v0.clone())?;
     {
         let p0 = f9(v0.clone(), v0.clone())?;
-        rt::println!("{} {}", p0.to_str(PYTHON)?, v0.to_str(PYTHON)?);
+        rt::println!("{} {}", p0.to_str()?, v0.to_str()?);
     }
     {
         let p0 = f11(&v0)?;
-        rt::println!("{} {}", p0, v0.to_str(PYTHON)?);
+        rt::println!("{} {}", p0, v0.to_str()?);
     }
     v1 = PyList::new(vec![Value::from(PyInt::from(1i64))]);
     v2 = PyList::new(vec![Value::from(PyInt::from(2i64))]);
     f13(v1.clone(), v2.clone(), false)?.append(Value::from(PyInt::from(7i64)));
     f13(v1.clone(), v2.clone(), true)?.append(Value::from(PyInt::from(8i64)));
-    rt::println!("{} {}", v1.to_str(PYTHON)?, v2.to_str(PYTHON)?);
+    rt::println!("{} {}", v1.to_str()?, v2.to_str()?);
     Ok(())
 }

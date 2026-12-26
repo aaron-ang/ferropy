@@ -1,4 +1,10 @@
 //! Python value semantics for generated Rust programs.
+//!
+//! Containers may nest to any depth. Comparison, ordering, hashing, `repr`,
+//! `str`, `format` and dropping keep their work on the heap rather than the
+//! Rust stack, so they finish where `CPython` would raise `RecursionError` or
+//! exhaust its stack. Only a comparison that never ends, such as one between
+//! two distinct containers that contain themselves, raises `RecursionError`.
 
 pub mod arguments;
 mod cell;
