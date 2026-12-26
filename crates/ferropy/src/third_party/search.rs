@@ -23,14 +23,15 @@ use ty_python_semantic::{Db, SemanticModel};
 
 use super::{EMBEDDED, StandardLibrary, Target, archive, archived, disk, resolve, source, top};
 use super::{archive::Archive, native::Extension, record::Index};
+use crate::analysis::dead::Dead;
 use crate::diagnostics::Report;
 use crate::program;
 use crate::python_version::Environment;
 use crate::syntax;
 
 /// Find the installed modules that the program in the directory `root`,
-/// given as each of its modules with its statements and whether only doctest
-/// examples import it, imports when it runs on Python `python`, with the
+/// given as each of its modules with whether only doctest examples import
+/// it, imports when it runs on Python `python`, with the
 /// modules `include` names and, if `doctests`, those its doctest examples
 /// import, and report each import the archive cannot serve that runs as the
 /// program starts, such as one of a standard library package in `missing`. `target` describes the
@@ -52,7 +53,7 @@ pub(crate) fn installed(
     db: &dyn Db,
     root: &SystemPath,
     embedded_roots: &[SystemPathBuf],
-    program: &[(File, &[Stmt], bool)],
+    program: &[(&program::Module, bool)],
     doctests: bool,
     python: PythonVersion,
     missing: &[&str],
@@ -67,6 +68,8 @@ pub(crate) fn installed(
         |top: &str| !tops.contains(top) && !sys::is_known_standard_library(python.minor, top);
     let entry = program[0]
         .0
+        .model
+        .file()
         .path(db)
         .as_system_path()
         .context("the entry file is not on disk")?;
@@ -116,7 +119,7 @@ pub(crate) fn installed(
         stdlib_extensions: library.map_or_default(|library| library.extensions),
         program: program
             .iter()
-            .map(|(file, _, doctest)| (*file, *doctest))
+            .map(|(module, doctest)| (module.model.file(), *doctest))
             .collect(),
         archives,
         origins: Vec::new(),
@@ -141,7 +144,7 @@ pub(crate) fn installed(
         BTreeMap::new()
     } else {
         let index = Index::read(&roots)?;
-        search.native(&index, program[0].0)?;
+        search.native(&index, program[0].0.model.file())?;
         search.files(&index)?
     };
     // The program's own modules and the standard library win over installed
@@ -161,12 +164,18 @@ pub(crate) fn installed(
 fn own_packages(
     db: &dyn Db,
     root: &SystemPath,
-    program: &[(File, &[Stmt], bool)],
+    program: &[(&program::Module, bool)],
 ) -> BTreeSet<String> {
     program
         .iter()
-        .filter_map(|(file, ..)| {
-            let relative = file.path(db).as_system_path()?.strip_prefix(root).ok()?;
+        .filter_map(|(module, _)| {
+            let relative = module
+                .model
+                .file()
+                .path(db)
+                .as_system_path()?
+                .strip_prefix(root)
+                .ok()?;
             let top = relative.components().next()?.as_str();
             Some(top.trim_end_matches(".py").to_owned())
         })
@@ -273,15 +282,18 @@ impl Search<'_> {
     // Every import of a module that only doctest examples import runs in one.
     fn run(
         &mut self,
-        program: &[(File, &[Stmt], bool)],
+        program: &[(&program::Module, bool)],
         doctests: Option<PythonVersion>,
         include: &[ModuleName],
     ) -> Result<()> {
-        for &(file, body, doctest) in program {
+        for &(module, doctest) in program {
+            let file = module.model.file();
             // A doctest example runs only when `doctest` runs it, and a
             // module it cannot import fails only that example, as an import
             // in a function of an installed module does.
-            for (stmt, docstring) in program::imports_with_doctests(body, doctests) {
+            let imports =
+                program::imports_with_doctests(module.parsed.suite(), &module.dead, doctests);
+            for (stmt, docstring) in imports {
                 let deferred = doctest || docstring.is_some();
                 for (name, range) in self.candidates(file, &stmt) {
                     if self.queues(&name, deferred, doctest || docstring.is_some()) {
@@ -315,7 +327,7 @@ impl Search<'_> {
                 if self.queues(&ancestor, false, false) || ancestor == *name {
                     self.queue.push_back(Import {
                         name: ancestor,
-                        file: program[0].0,
+                        file: program[0].0.model.file(),
                         origin,
                         installed: false,
                         deferred: false,
@@ -551,7 +563,9 @@ impl Search<'_> {
             }
         };
         let body = parsed.as_ref().map_or(&[][..], |parsed| parsed.suite());
-        for (stmt, in_function) in program::runtime_imports(body) {
+        let model = SemanticModel::new(db, db.program_file(source));
+        let dead = Dead::in_installed(&model, body);
+        for (stmt, in_function) in program::runtime_imports(body, &dead) {
             let deferred = deferred || in_function;
             for (imported, _) in self.candidates(source, stmt) {
                 if self.queues(&imported, deferred, self.origins[origin].doctest) {

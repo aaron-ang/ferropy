@@ -1,6 +1,7 @@
 //! Shared Python loading, name resolution, control flow, ownership and execution effects.
 
 pub(crate) mod closure;
+pub(crate) mod dead;
 pub(crate) mod deletions;
 pub(crate) mod effects;
 pub(crate) mod flow;
@@ -14,6 +15,7 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
+use ty_python_core::{definition::Definition, place::ScopedPlaceId, semantic_index};
 use ty_python_semantic::types::{SpecialFormType, Type, ide_support};
 use ty_python_semantic::{HasType, SemanticModel, TypeQualifiers};
 
@@ -102,7 +104,10 @@ pub(crate) fn is_final(model: &SemanticModel, name: &ExprName) -> bool {
 }
 
 // ty proves this code never runs for the checked release, for example after
-// `return` or in a branch that narrowing rules out. CPython never runs it either.
+// `return` or in a branch that narrowing rules out, and types it as `Never`.
+// Native code skips it: the strict gate rejects reads of `TYPE_CHECKING` whose
+// value matters, and native functions enforce their annotations. CPython may
+// still run it, so what the interpreter does depends on [`dead::Dead`] instead.
 pub(crate) fn unreachable(model: &SemanticModel, range: TextRange) -> bool {
     ide_support::unreachable_ranges(model.db(), model.program_file())
         .iter()
@@ -153,6 +158,34 @@ pub(crate) fn scope_functions<'s>(
     };
     defs.visit_body(body);
     defs.found
+}
+
+/// The definitions of `name` in every scope of the module, including those in
+/// code that ty proves unreachable.
+pub(crate) fn definitions_named<'db>(
+    model: &SemanticModel<'db>,
+    name: &str,
+) -> Vec<Definition<'db>> {
+    let db: &dyn ty_python_core::Db = model.db();
+    let index = semantic_index(db, model.program_file());
+    let mut found = Vec::new();
+    for scope in index.scope_ids() {
+        let scope = scope.file_scope_id(db);
+        let Some(symbol) = index.place_table(scope).symbol_id(name) else {
+            continue;
+        };
+        found.extend(
+            index
+                .use_def_map(db, scope)
+                .definitions_with_usage()
+                .map(|(_, definition, _)| definition)
+                .filter(|definition| {
+                    definition.place(db) == ScopedPlaceId::Symbol(symbol)
+                        && definition.kind(db).is_user_visible()
+                }),
+        );
+    }
+    found
 }
 
 /// Report whether every binding that reaches `name` is a `def` statement.

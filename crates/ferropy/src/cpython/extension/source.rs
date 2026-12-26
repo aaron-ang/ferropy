@@ -111,7 +111,7 @@ pub(super) fn validate(program: &Program, report: &mut Report) {
         functions,
     }
     .visit_body(module.parsed.suite());
-    for stmt in program::import_statements(module.parsed.suite(), program::Reach::Runtime) {
+    for (stmt, _) in program::runtime_imports(module.parsed.suite(), &module.dead) {
         let names = match stmt {
             Stmt::Import(import) => import
                 .names
@@ -155,7 +155,7 @@ pub(super) fn embedded(program: &Program) -> TokenStream {
             .is_some_and(|resolved| resolved.file(module.model.db()) == Some(program.export_stub))
     };
     let mut replacements = Vec::new();
-    for stmt in program::import_statements(module.parsed.suite(), program::Reach::Runtime) {
+    for (stmt, _) in program::runtime_imports(module.parsed.suite(), &module.dead) {
         let replacement = match stmt {
             Stmt::Import(import) => {
                 let mut imports = Vec::new();

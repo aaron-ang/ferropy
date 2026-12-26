@@ -4,9 +4,10 @@ use ruff_python_ast::{
     Alias, Expr, PythonVersion, Stmt, StmtImportFrom,
     visitor::{self, Visitor},
 };
-use ruff_text_size::TextRange;
+use ruff_text_size::{Ranged, TextRange};
 
 use super::doctests;
+use crate::analysis::dead::Dead;
 
 /// Which nested import statements [`import_statements`] returns.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -18,9 +19,6 @@ pub(crate) enum Reach {
     Eager,
     /// Those in function bodies too.
     All,
-    /// Those in function bodies too, except under `if TYPE_CHECKING:`, which
-    /// only type checkers run.
-    Runtime,
 }
 
 /// Return the import statements in `body` and the blocks nested in it, in
@@ -32,32 +30,34 @@ pub(crate) fn import_statements(body: &[Stmt], reach: Reach) -> Vec<&Stmt> {
         .collect()
 }
 
-/// Return the import statements in `body` that [`Reach::Runtime`] reaches,
-/// then those of the doctest examples in its docstrings if the program runs
-/// them, on the release `doctests` gives, each with the range of its
-/// docstring.
-pub(crate) fn imports_with_doctests(
-    body: &[Stmt],
+/// Return the import statements in `body` outside its `dead` code, then those
+/// of the doctest examples in its docstrings if the program runs them, on the
+/// release `doctests` gives, each with the range of its docstring.
+pub(crate) fn imports_with_doctests<'a>(
+    body: &'a [Stmt],
+    dead: &Dead,
     doctests: Option<PythonVersion>,
-) -> Vec<(Cow<'_, Stmt>, Option<TextRange>)> {
+) -> Vec<(Cow<'a, Stmt>, Option<TextRange>)> {
     let doctests = match doctests {
-        Some(version) => doctests::imports(body, version),
+        Some(version) => doctests::imports(body, dead, version),
         None => Vec::new(),
     };
     let doctests = doctests
         .into_iter()
         .map(|(stmt, range)| (Cow::Owned(stmt), Some(range)));
-    import_statements(body, Reach::Runtime)
+    runtime_imports(body, dead)
         .into_iter()
-        .map(|stmt| (Cow::Borrowed(stmt), None))
+        .map(|(stmt, _)| (Cow::Borrowed(stmt), None))
         .chain(doctests)
         .collect()
 }
 
-/// Return the import statements in `body` that [`Reach::Runtime`] reaches,
-/// each with whether it runs only when a function is called.
-pub(crate) fn runtime_imports(body: &[Stmt]) -> Vec<(&Stmt, bool)> {
-    walk_imports(body, Reach::Runtime)
+/// Return the import statements in `body` outside its `dead` code, each with
+/// whether it runs only when a function is called.
+pub(crate) fn runtime_imports<'a>(body: &'a [Stmt], dead: &Dead) -> Vec<(&'a Stmt, bool)> {
+    let mut imports = walk_imports(body, Reach::All);
+    imports.retain(|(stmt, _)| !dead.contains(stmt.range()));
+    imports
 }
 
 fn walk_imports(body: &[Stmt], reach: Reach) -> Vec<(&Stmt, bool)> {
@@ -76,13 +76,6 @@ fn walk_imports(body: &[Stmt], reach: Reach) -> Vec<(&Stmt, bool)> {
                     let deferred = mem::replace(&mut self.deferred, true);
                     visitor::walk_stmt(self, stmt);
                     self.deferred = deferred;
-                }
-                Stmt::If(block)
-                    if self.reach == Reach::Runtime && is_type_checking(&block.test) =>
-                {
-                    for clause in &block.elif_else_clauses {
-                        self.visit_elif_else_clause(clause);
-                    }
                 }
                 _ => visitor::walk_stmt(self, stmt),
             }

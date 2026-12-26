@@ -17,6 +17,8 @@ per_release!(free_threaded:
     skips_doctest_imports_of_absent_modules,
     checks_standard_library_includes,
     bundles_local_typing_extensions,
+    bundles_what_type_checking_hides,
+    follows_a_local_type_checking_constant,
     bundles_the_export_marker,
     preserves_a_local_export_marker,
 );
@@ -419,5 +421,46 @@ fn preserves_a_local_export_marker(python: &str) {
     ];
     let binary = build(&dir, program, python);
     let expected = cpython(python, &dir, "main.py", &[]);
+    assert_same(python, &run(&mut native(&binary)), &expected);
+}
+
+// The program's `guards` package prints the name of each module it imports
+// around tests of `TYPE_CHECKING`, and an installed copy does the same.
+fn bundles_what_type_checking_hides(python: &str) {
+    let dir = support::test_dir();
+    let site = venv(&dir, python);
+    let program = Program::fixture("fallback/type_checking", "app.py");
+    for (path, source) in program.modules() {
+        if let Some(path) = path.strip_prefix("guards/") {
+            let path = site.join("installed_guards").join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, source).unwrap();
+        }
+    }
+    let binary = build(&dir, &program, python);
+    let expected = run(support::cpython(python)
+        .current_dir(&dir)
+        .env("PYTHONPATH", &site)
+        .arg(program.entry()));
+    assert_same(python, &run(&mut native(&binary)), &expected);
+}
+
+fn follows_a_local_type_checking_constant(python: &str) {
+    let dir = support::test_dir();
+    let program = [
+        (
+            "app.py",
+            indoc! {"
+                from typing_extensions import TYPE_CHECKING
+
+                if TYPE_CHECKING:
+                    import loaded
+            "},
+        ),
+        ("typing_extensions.py", "TYPE_CHECKING = True\n"),
+        ("loaded.py", "print(__name__)\n"),
+    ];
+    let binary = build(&dir, program, python);
+    let expected = cpython(python, &dir, "app.py", &[]);
     assert_same(python, &run(&mut native(&binary)), &expected);
 }

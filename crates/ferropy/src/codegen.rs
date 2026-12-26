@@ -337,7 +337,7 @@ pub(crate) fn sources(
         if module.model.file() != file {
             modules.push(module_path.to_path_buf());
         }
-        own.push((module.model.file(), &module.parsed.suite()[..], doctest));
+        own.push((module, doctest));
         // A doctest example that cannot import a module fails alone.
         if doctest {
             continue;
@@ -393,7 +393,7 @@ pub(crate) fn sources(
 
 // Report each import of a package in `missing` that runs as `module` runs.
 fn report_missing(module: &Module, missing: &[&str], report: &mut Report) {
-    for stmt in program::import_statements(module.parsed.suite(), program::Reach::Runtime) {
+    for (stmt, _) in program::runtime_imports(module.parsed.suite(), &module.dead) {
         let names: Vec<(&str, TextRange)> = match stmt {
             Stmt::Import(import) => import
                 .names
@@ -508,7 +508,9 @@ fn programs<'db>(
         let mut found = Vec::new();
         for module in &program.modules {
             let importing = module.model.file();
-            for (stmt, _) in program::doctests::imports(module.parsed.suite(), version) {
+            for (stmt, _) in
+                program::doctests::imports(module.parsed.suite(), &module.dead, version)
+            {
                 for name in doctest_names(db, importing, &stmt) {
                     if let Some(local) = third_party::local(db, root, importing, &name)
                         .and_then(|module| module.file(db))
@@ -540,7 +542,7 @@ fn runs_doctests(programs: &[Program]) -> bool {
     programs
         .iter()
         .flat_map(|program| &program.modules)
-        .any(|module| program::doctests::runs(module.parsed.suite()))
+        .any(|module| program::doctests::runs(module.parsed.suite(), &module.dead))
 }
 
 // The modules an import statement in `file` names, packages first.
