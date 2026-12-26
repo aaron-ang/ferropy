@@ -528,11 +528,8 @@ fn deep_ordering_has_no_limit() {
     .unwrap();
     let text = repr([Value::List(ordered)]).concat();
     assert!(text.find('1') < text.find('2'));
-    // `<` compares the rest of the depth with `==` at each level before it
-    // descends, so this walk is quadratic, as CPython's is.
-    let depth = 2_000;
     let (Value::Tuple(a), Value::Tuple(b)) =
-        (nested_tuple(depth, int(1)), nested_tuple(depth, int(2)))
+        (nested_tuple(DEEP, int(1)), nested_tuple(DEEP, int(2)))
     else {
         unreachable!("nested tuples are tuples")
     };
@@ -670,6 +667,15 @@ fn sorting_self_containing_lists_raises_recursion_error() {
         let error = order::sorted([cyclic(wrap), cyclic(wrap)], false).unwrap_err();
         assert_eq!(class(&error), "RecursionError");
     }
+    for wrap in [convert::identity, tuple] {
+        let b = PyList::new(Vec::new());
+        let a = PyList::new(vec![wrap(Value::List(b.clone())), int(1)]);
+        b.append(wrap(Value::List(a.clone())));
+        assert_eq!(
+            class(&a.compare(&b, Order::Lt).unwrap_err()),
+            "RecursionError"
+        );
+    }
     let same = cyclic(convert::identity);
     assert!(order::sorted([same.clone(), same.clone()], false).is_ok());
     assert!(order::sorted([list(vec![same.clone()]), list(vec![same])], false).is_ok());
@@ -701,4 +707,32 @@ fn sorting_stops_at_a_nan_without_an_identity_at_any_depth() {
     let ordered = order::sorted([deep(2), deep(1)], false).unwrap();
     let text = Value::List(ordered).repr().unwrap();
     assert!(text.find('2') < text.find('1'), "{text}");
+}
+
+#[test]
+fn ordering_continues_from_the_first_unequal_pair() {
+    let list = |values| PyList::new(values);
+    let tuple = |values| Value::Tuple(PyTuple::new(values));
+    let lt = |a: Vec<Value>, b: Vec<Value>| list(a).compare(&list(b), Order::Lt);
+    assert!(lt(vec![tuple(vec![int(1)])], vec![tuple(vec![int(1), int(2)])]).unwrap());
+    let short = Value::List(list(vec![int(1)]));
+    let long = Value::List(list(vec![int(1), int(2)]));
+    assert!(lt(vec![tuple(vec![short.clone()])], vec![tuple(vec![long])]).unwrap());
+    let dict = |value| Value::Dict(PyDict::from_pairs(vec![(int(1), value)]).unwrap());
+    for (low, high) in [(int(1), int(2)), (tuple(vec![int(1)]), tuple(vec![int(2)]))] {
+        let error = lt(vec![dict(low)], vec![dict(high)]).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "TypeError: '<' not supported between instances of 'dict' and 'dict'"
+        );
+    }
+    let error = lt(
+        vec![tuple(vec![short])],
+        vec![tuple(vec![tuple(vec![int(1)])])],
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "TypeError: '<' not supported between instances of 'list' and 'tuple'"
+    );
 }
