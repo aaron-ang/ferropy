@@ -397,11 +397,20 @@ impl Emitter<'_, '_> {
         }
         let family = format_ident!("E{}", class.index);
         let mut arms = Vec::new();
+        // Two overrides can have results that share no single type but the one
+        // that the class itself gives, so the join starts there.
+        let mut ty = None;
         for concrete in self.program.classes.family(class.index).collect::<Vec<_>>() {
-            arms.push((variant(concrete), emit(self, concrete, quote!(object))?));
+            let value = emit(self, concrete, quote!(object))?;
+            if concrete == class.index {
+                ty = Some(value.1);
+            }
+            arms.push((variant(concrete), value));
         }
-        let types = arms.iter().map(|(_, (_, ty))| *ty);
-        let ty = types.reduce(RustType::join).expect("a class has objects");
+        let ty = arms
+            .iter()
+            .map(|(_, (_, ty))| *ty)
+            .fold(ty.expect("a class is in its own family"), RustType::join);
         let arms = arms
             .into_iter()
             .map(|(variant, value)| {

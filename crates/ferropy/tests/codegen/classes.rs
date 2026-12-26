@@ -1,6 +1,9 @@
 use indoc::indoc;
 
-use crate::differential::{self, assert_translation};
+use crate::{
+    differential::{self, assert_translation},
+    support::Program,
+};
 
 #[test]
 fn methods_and_accessors() {
@@ -973,6 +976,36 @@ fn a_nested_function_rebinds_to_objects_of_several_classes() {
 #[test]
 fn inherited_methods_that_yield_or_take_type_variables() {
     differential::compare(include_str!("../fixtures/inherited_generators.py"));
+}
+
+#[test]
+fn several_base_classes() {
+    differential::compare(include_str!("../fixtures/inherited_mixins.py"));
+}
+
+#[test]
+fn super_follows_the_order_of_several_base_classes() {
+    differential::compare(include_str!("../fixtures/inherited_diamonds.py"));
+}
+
+#[test]
+fn initializers_forward_arguments_through_several_base_classes() {
+    differential::compare(include_str!("../fixtures/inherited_forwarding.py"));
+}
+
+#[test]
+fn methods_of_several_base_classes_yield_in_order() {
+    differential::compare(include_str!("../fixtures/inherited_yields.py"));
+}
+
+#[test]
+fn attributes_of_several_base_classes() {
+    differential::compare(include_str!("../fixtures/inherited_siblings.py"));
+}
+
+#[test]
+fn several_base_classes_across_modules() {
+    differential::compare(Program::fixture("inherited_modules", "input.py"));
 }
 
 #[test]

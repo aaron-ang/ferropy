@@ -790,7 +790,6 @@ fn base_classes() {
     "});
     insta::assert_snapshot!(errors, @"
     input.py:1:8: error[unsupported-syntax] importing `collections` from outside the source root is not supported yet
-    input.py:16:18: error[unsupported-syntax] class with more than one base class is not supported yet
     input.py:20:16: error[unsupported-syntax] base class from outside the program is not supported yet
     input.py:24:15: error[unsupported-type] `type[A]` has type type[A]
     input.py:25:12: error[unsupported-type] `A` has type <class 'A'>
@@ -946,6 +945,117 @@ fn values_of_another_type_than_in_a_base_class() {
     input.py:18:9: error[unsupported-syntax] overriding `name` of `Base` with a value of another type is not supported
     input.py:31:9: error[unsupported-syntax] overriding `size` of `Slots` with a value of another type is not supported
     ");
+}
+
+#[test]
+fn base_classes_that_conflict() {
+    let errors = report(indoc! {"
+        class Left:
+            limit = 1
+            same = 1
+
+            def __init__(self) -> None:
+                self.size = 1
+                self.plain = 1
+
+            def go(self) -> int:
+                return 1
+
+
+        class Right:
+            limit = 'one'
+            same = 2
+
+            def __init__(self) -> None:
+                self.size = 'one'
+                self.plain = 2
+
+            def go(self) -> str:
+                return 'one'
+
+
+        class Methods:
+            def size(self) -> int:
+                return 1
+
+
+        class Both(Left, Right):
+            pass
+
+
+        class Below(Both):
+            pass
+
+
+        class Hidden(Methods, Left):
+            pass
+
+
+        class Declares:
+            limit: str
+
+
+        class Declared(Declares, Left):
+            pass
+
+
+        class Agrees(Declares, Right):
+            pass
+
+
+        class Slots:
+            __slots__ = ('a',)
+
+
+        class OtherSlots:
+            __slots__ = ('b',)
+
+
+        class Layout(Slots, OtherSlots):
+            pass
+
+
+        class Order(Left, Both):
+            pass
+
+
+        def pick(value: Left) -> None:
+            if isinstance(value, Slots):
+                print(value.a)
+    "});
+    insta::assert_snapshot!(errors, @"
+    input.py:30:7: error[unsupported-syntax] inheriting `limit` from `Left` and `Right`, which define it differently, is not supported
+    input.py:30:7: error[unsupported-syntax] inheriting `size` from `Left` and `Right`, which define it differently, is not supported
+    input.py:30:7: error[incompatible-method-override] Base classes for class `Both` define method `go` incompatibly: `Left.go` is incompatible with `Right.go`
+    input.py:38:7: error[unsupported-syntax] inheriting `size` from `Methods` and `Left`, which define it differently, is not supported
+    input.py:46:7: error[unsupported-syntax] inheriting `limit` from `Declares` and `Left`, which define it differently, is not supported
+    input.py:62:7: error[instance-layout-conflict] Class will raise `TypeError` at runtime due to incompatible bases: Bases `Slots` and `OtherSlots` cannot be combined in multiple inheritance
+    input.py:66:7: error[inconsistent-mro] Cannot create a consistent method resolution order (MRO) for class `Order` with bases list `[<class 'Left'>, <class 'Both'>]`
+    input.py:72:15: error[unsupported-type] `value` has type Left & Slots
+    ");
+}
+
+#[test]
+fn super_call_that_reaches_another_base_class() {
+    let errors = report(indoc! {"
+        class Named:
+            def __init__(self, name: str) -> None:
+                self.name = name
+
+
+        class Counted:
+            def __init__(self) -> None:
+                super().__init__()
+                self.count = 0
+
+
+        class Item(Counted, Named):
+            pass
+
+
+        Item()
+    "});
+    insta::assert_snapshot!(errors, @"input.py:7:9: error[unsupported-operation] inheriting `__init__` in class `Item`, which overrides what the method uses with other types, is not supported");
 }
 
 #[test]
