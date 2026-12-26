@@ -23,6 +23,7 @@ use crate::program::Program;
 /// native emitter.
 const RUNTIME_ONLY: &[&str] = &[
     "import-cycle",
+    "possibly-unbound",
     "t-string",
     "unsupported-class",
     "unsupported-operation",

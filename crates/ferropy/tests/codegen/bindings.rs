@@ -63,6 +63,52 @@ fn chained_assignment_order() {
 }
 
 #[test]
+fn annotations_and_inert_expressions() {
+    differential::compare(indoc! {r#"
+        count: int
+        """A string literal that documents `count`."""
+        ...
+
+        def stub() -> None: ...
+
+        def pick(b: bool) -> str:
+            name: str
+            ...
+            if b:
+                name = "yes"
+            else:
+                name = "no"
+            total: float
+            total = 1.5
+            return name + str(total)
+
+        def shadow(n: int) -> int:
+            n: int
+            return n
+
+        print(stub(), pick(True), pick(False), shadow(3))
+        count = 4
+        print(count)
+        for i in range(2):
+            ...
+    "#});
+}
+
+#[test]
+fn rejects_unsupported_bindings() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        count: int
+        print(count)
+        value = ...
+        print(...)
+    "}), @"
+    input.py:2:7: error[unresolved-reference] Name `count` used when not defined
+    input.py:3:9: error[unsupported-syntax] `...` literal is not supported
+    input.py:4:7: error[unsupported-syntax] `...` literal is not supported
+    ");
+}
+
+#[test]
 fn stores_run_code_before_final_literals() {
     differential::compare_error(indoc! {"
         from typing import Final

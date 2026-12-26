@@ -1768,6 +1768,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             {
                 self.visit_call_arguments(call, false);
             }
+            Stmt::Expr(s) if syntax::inert(&s.value) => {}
             Stmt::For(s) => {
                 self.check_rebound_reads(s);
                 self.visit_iteration(&s.iter, &s.target);
@@ -1794,7 +1795,10 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                         self.taint(&s.target);
                     }
                 }
-                self.visit_target(&s.target, s.value.as_deref());
+                // An annotation alone binds nothing.
+                if s.value.is_some() || !s.target.is_name_expr() {
+                    self.visit_target(&s.target, s.value.as_deref());
+                }
             }
             // Names a rejected import binds have the types of a module the
             // program does not include.
