@@ -1,4 +1,4 @@
-use std::thread;
+use std::{cell::RefCell, mem, thread};
 
 use ferropy_runtime::{ExceptionKind, Global, Module, Owner};
 
@@ -72,6 +72,29 @@ fn cleared_globals_are_unbound() {
         (error.kind(), error.message()),
         (ExceptionKind::NameError, "name 'x' is not defined")
     );
+}
+
+#[test]
+fn a_replaced_value_drops_after_the_access_ends() {
+    #[derive(Clone)]
+    struct Reader;
+
+    thread_local! {
+        static READER: Global<Reader> = const { Global::new() };
+        static BOUND: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
+    }
+
+    impl Drop for Reader {
+        fn drop(&mut self) {
+            let bound = Global::name(&READER, "x").map(mem::forget).is_ok();
+            BOUND.with_borrow_mut(|reads| reads.push(bound));
+        }
+    }
+
+    Global::store(&READER, Reader);
+    Global::store(&READER, Reader);
+    Global::clear(&READER);
+    assert_eq!(BOUND.take(), [true, false]);
 }
 
 #[test]

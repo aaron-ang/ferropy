@@ -55,7 +55,10 @@ impl PyList {
         let mut values = self.0.borrow_mut();
         let i = position(index, values.len())
             .ok_or_else(|| raise!(IndexError, "list assignment index out of range"))?;
-        values[i] = value;
+        // Dropping the old element can run code that uses the list.
+        let old = mem::replace(&mut values[i], value);
+        drop(values);
+        drop(old);
         Ok(())
     }
 
@@ -218,9 +221,9 @@ impl PyList {
         let mut values = mem::take(&mut *self.0.borrow_mut());
         let sorted = order::sort_by(&mut values, reverse, key);
         // CPython detects a change by the storage the list allocated since.
-        let changed = mem::replace(&mut *self.0.borrow_mut(), values).capacity() != 0;
+        let added = self.0.replace(values);
         sorted?;
-        if changed {
+        if added.capacity() != 0 {
             return Err(raise!(ValueError, "list modified during sort"));
         }
         Ok(())
