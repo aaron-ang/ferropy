@@ -38,7 +38,7 @@ pub(super) struct Report {
     build_failures: BTreeMap<String, String>,
     /// Built programs that behave as under `CPython`.
     identical: usize,
-    /// Built programs `CPython` does not repeat.
+    /// Built programs whose differences vary under `CPython` too.
     nondeterministic: usize,
     /// Built programs that time out both as binaries and under `CPython`.
     timed_out: usize,
@@ -233,9 +233,10 @@ impl Report {
              `ferropy build` built the programs in a virtual environment with the \
              corpus's dependencies, then each ran as the binary and under CPython, both with \
              empty stdin. Identical: exit code, stdout and stderr match after path \
-             normalization. Nondeterministic: CPython's two runs differ. Programs the strict \
-             gate accepts build natively; if one raises, it reports the exception without the \
-             traceback's stack, so its stderr differs. Rates are of all programs.\n\n\
+             normalization. Nondeterministic: output varies under CPython too, \
+             and nothing that both sides repeat differs. \
+             Programs the strict gate accepts build natively; if one raises, it reports the \
+             exception without the traceback's stack, so its stderr differs. Rates are of all programs.\n\n\
              | Python | Built | Rejected | Failed | Build rate |\n\
              | --- | ---: | ---: | ---: | ---: |\n\
              | {} | {} | {} | {} | {} |\n\n\
@@ -371,7 +372,7 @@ pub(super) fn units(md: &mut String, results: &Results) {
             Build::Built { behavior, fallback } => {
                 let result = match behavior {
                     Behavior::Identical => "identical",
-                    Behavior::Nondeterministic => "nondeterministic CPython",
+                    Behavior::Nondeterministic => "nondeterministic",
                     Behavior::TimedOut => "both timed out",
                     Behavior::Mismatch(mismatch) => mismatch.label(),
                 };
