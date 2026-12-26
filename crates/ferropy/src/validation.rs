@@ -8,7 +8,8 @@ use ruff_db::{parsed::ParsedModuleRef, source};
 use ruff_python_ast::{
     Alias, CmpOp, Comprehension, Decorator, ExceptHandler, Expr, ExprCall, ExprContext,
     ExprGenerator, ExprLambda, ExprList, ExprName, ExprStarred, ExprTuple, Keyword, Parameter,
-    ParameterWithDefault, Stmt, StmtFor, StmtFunctionDef, StmtImportFrom, StmtReturn, UnaryOp,
+    ParameterWithDefault, Stmt, StmtFor, StmtFunctionDef, StmtImportFrom, StmtRaise, StmtReturn,
+    UnaryOp,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextLen, TextRange};
@@ -21,6 +22,7 @@ use crate::{
     analysis::{
         self,
         closure::{self, Binding},
+        exceptions::{self, Raised},
     },
     codegen::Crate,
     diagnostics::Report,
@@ -169,9 +171,9 @@ struct Validator<'a, 'db> {
     source: &'a str,
     environment: ProgramEnvironment<'db>,
     report: Report,
-    // Whether to check types. Code inside a lambda, a `raise` or an
-    // exception handler's classes only gets syntax checks, because its names
-    // have no usable types.
+    // Whether to check types. Code inside a lambda, a `raise` that
+    // the gate rejects or an exception handler's classes only gets syntax
+    // checks, because its names have no usable types.
     typed: bool,
     // Whether the code is in a class body, outside any function, where
     // every `def` defines a method.
@@ -219,6 +221,76 @@ impl<'a> Validator<'a, '_> {
                     "unsupported-class",
                     "is not a builtin class that isinstance supports",
                 );
+            }
+        }
+    }
+
+    fn visit_raise(&mut self, raise: &'a StmtRaise) {
+        for exception in raise
+            .exc
+            .as_deref()
+            .into_iter()
+            .chain(exceptions::cause(raise))
+        {
+            self.visit_raised(exception);
+        }
+    }
+
+    // Visit an expression that makes the exception a `raise` statement raises
+    // or names as the cause. An exception has no Rust type, so one the emitter
+    // does not translate is reported instead of its parts' types.
+    fn visit_raised(&mut self, exception: &'a Expr) {
+        let raised = match Raised::of(self.model, exception) {
+            Ok(raised) => raised,
+            Err(unsupported) => {
+                self.unsupported(exception.range(), &unsupported);
+                self.untyped(|validator| visitor::walk_expr(validator, exception));
+                return;
+            }
+        };
+        if let Expr::Call(call) = exception {
+            for keyword in &call.arguments.keywords {
+                self.visit_keyword(keyword);
+            }
+        }
+        let Some(argument) = raised.argument else {
+            return;
+        };
+        if argument.is_starred_expr() {
+            self.unsupported(argument.range(), &syntax::starred_argument());
+            return;
+        }
+        self.visit_expr(argument);
+        // The exception keeps the argument's text, which must not change.
+        let mutable = argument
+            .inferred_type(self.model)
+            .and_then(|ty| rust_type::to_rust_type(self.model.db(), &self.environment, ty).ok())
+            .is_some_and(|ty| !scalar(ty));
+        if mutable {
+            let construct = "exception argument other than a `str`, a number or `None`";
+            self.unsupported(argument.range(), &Unsupported::new(construct, true));
+        }
+    }
+
+    fn visit_import_from(&mut self, import: &'a StmtImportFrom) {
+        let range = import.module.as_ref().map_or(import.range(), Ranged::range);
+        if self.import(import.module.as_deref(), import.level, range) {
+            for alias in &import.names {
+                let name = alias.asname.as_ref().unwrap_or(&alias.name);
+                self.tainted.insert(name.range());
+            }
+        } else {
+            match self
+                .program
+                .source(self.module, import.module.as_deref(), import.level)
+            {
+                Source::FirstParty => self.first_party_import(import),
+                Source::Inert => {
+                    for alias in &import.names {
+                        self.check_inert(import, alias);
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -565,8 +637,9 @@ impl<'a> Validator<'a, '_> {
         }
         if attr.ctx.is_load() {
             // The module reports a value's error where it binds the value,
-            // but a function's only where the function is used.
-            if let Some(Type::FunctionLiteral(_)) = expr.inferred_type(self.model) {
+            // but a function's only where the function is used. A module that
+            // always raises leaves its names without a type.
+            if let Some(Type::FunctionLiteral(_) | Type::Never) = expr.inferred_type(self.model) {
                 self.check_type_from(expr, &[]);
             } else {
                 self.check_type(expr);
@@ -1350,7 +1423,7 @@ impl<'a> Validator<'a, '_> {
         }
         self.signature(def, None);
         self.enclosing.push((def, HashSet::new()));
-        self.body(stmt);
+        self.body(def);
         self.enclosing.pop();
     }
 
@@ -1409,15 +1482,24 @@ impl<'a> Validator<'a, '_> {
         }
     }
 
-    fn body(&mut self, stmt: &'a Stmt) {
+    fn body(&mut self, def: &'a StmtFunctionDef) {
         let class_body = mem::replace(&mut self.class_body, false);
-        visitor::walk_stmt(self, stmt);
+        if let Some(parameters) = &def.type_params {
+            self.visit_type_params(parameters);
+        }
+        self.visit_parameters(&def.parameters);
+        if let Some(returns) = &def.returns
+            && !analysis::never(self.model, returns)
+        {
+            self.visit_annotation(returns);
+        }
+        self.visit_body(&def.body);
         self.class_body = class_body;
     }
 
     // Check a function defined in a class body. The class report covers how
     // the class binds it and its decorators.
-    fn method(&mut self, stmt: &'a Stmt, def: &'a StmtFunctionDef) {
+    fn method(&mut self, def: &'a StmtFunctionDef) {
         if let Some(unsupported) = syntax::method(def) {
             self.unsupported(def.name.range(), &unsupported);
         }
@@ -1438,7 +1520,7 @@ impl<'a> Validator<'a, '_> {
         self.signature(def, implicit.map(|param| param.parameter.name.range()));
         let in_method = mem::replace(&mut self.in_method, true);
         self.enclosing.push((def, HashSet::new()));
-        self.body(stmt);
+        self.body(def);
         self.enclosing.pop();
         self.in_method = in_method;
     }
@@ -1595,7 +1677,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             match stmt {
                 Stmt::FunctionDef(def) if !analysis::unreachable(self.model, stmt.range()) => {
                     if self.class_body {
-                        self.method(stmt, def);
+                        self.method(def);
                         continue;
                     }
                     let top_level = ptr::eq(body, self.parsed.suite().as_slice());
@@ -1621,6 +1703,14 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             {
                 self.check_syntax(&s.value);
                 self.visit_call_arguments(call, true);
+            }
+            // A call that never returns has no result to represent.
+            Stmt::Expr(s)
+                if let Expr::Call(call) = s.value.as_ref()
+                    && analysis::never(self.model, &s.value)
+                    && self.own_function(&call.func) =>
+            {
+                self.visit_call_arguments(call, false);
             }
             Stmt::For(s) => {
                 self.check_rebound_reads(s);
@@ -1660,39 +1750,14 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                     }
                 }
             }
-            Stmt::ImportFrom(import) => {
-                let range = import.module.as_ref().map_or(stmt.range(), Ranged::range);
-                if self.import(import.module.as_deref(), import.level, range) {
-                    for alias in &import.names {
-                        let name = alias.asname.as_ref().unwrap_or(&alias.name);
-                        self.tainted.insert(name.range());
-                    }
-                } else {
-                    match self
-                        .program
-                        .source(self.module, import.module.as_deref(), import.level)
-                    {
-                        Source::FirstParty => self.first_party_import(import),
-                        Source::Inert => {
-                            for alias in &import.names {
-                                self.check_inert(import, alias);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
+            Stmt::ImportFrom(import) => self.visit_import_from(import),
             // The class report covers its decorators, bases and keywords.
             Stmt::ClassDef(class) => {
                 let class_body = mem::replace(&mut self.class_body, true);
                 self.visit_body(&class.body);
                 self.class_body = class_body;
             }
-            // The exceptions a `raise` names have no types to check until
-            // classes are supported.
-            Stmt::Raise(_) => {
-                self.untyped(|validator| visitor::walk_stmt(validator, stmt));
-            }
+            Stmt::Raise(raise) => self.visit_raise(raise),
             Stmt::With(s) => {
                 for item in &s.items {
                     self.untyped(|validator| validator.visit_with_item(item));

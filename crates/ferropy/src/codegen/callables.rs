@@ -119,7 +119,14 @@ impl Emitter<'_, '_> {
             value,
         } = self.function_body(expr, args, callable.returns)?;
         let returns = callable.returns;
-        let value = self.converted(value, returns, expr.start())?;
+        let none = (quote!(()), RustType::None);
+        let value = if value.1 == RustType::None && expr::convert(none, returns).is_none() {
+            // ty lets only a function that never returns stand in here.
+            let (call, _) = value;
+            quote!({ #call; unreachable!() })
+        } else {
+            self.converted(value, returns, expr.start())?
+        };
         let params = &callable.params;
         let closure = quote!(|#(#ids: #params),*| -> rt::Result<#returns> { #bindings Ok(#value) });
         // A closure that a generic function creates is generic too, so a

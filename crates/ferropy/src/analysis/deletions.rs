@@ -23,12 +23,13 @@ pub(crate) struct Deleted<'s> {
 }
 
 /// Find the names that `body`, run as a loop body any number of times, may
-/// leave deleted, outside nested scopes.
-pub(crate) fn in_loop(body: &[Stmt]) -> Deleted<'_> {
+/// leave deleted, outside nested scopes. `never` tells whether a call never
+/// returns.
+pub(crate) fn in_loop<'s>(body: &'s [Stmt], never: &dyn Fn(&Expr) -> bool) -> Deleted<'s> {
     let mut repeated = Names::new();
     loop {
         let mut exits = Exits::default();
-        if let Some(end) = block(body, repeated.clone(), &mut exits) {
+        if let Some(end) = block(body, repeated.clone(), &mut exits, never) {
             exits.continues.extend(end);
         }
         exits.continues.extend(&repeated);
@@ -50,9 +51,14 @@ struct Exits<'s> {
 
 // Return the names deleted where `body` falls through, or `None` when no
 // path does.
-fn block<'s>(body: &'s [Stmt], mut deleted: Names<'s>, exits: &mut Exits<'s>) -> Option<Names<'s>> {
+fn block<'s>(
+    body: &'s [Stmt],
+    mut deleted: Names<'s>,
+    exits: &mut Exits<'s>,
+    never: &dyn Fn(&Expr) -> bool,
+) -> Option<Names<'s>> {
     for stmt in body {
-        deleted = statement(stmt, deleted, exits)?;
+        deleted = statement(stmt, deleted, exits, never)?;
     }
     Some(deleted)
 }
@@ -61,6 +67,7 @@ fn statement<'s>(
     stmt: &'s Stmt,
     mut deleted: Names<'s>,
     exits: &mut Exits<'s>,
+    never: &dyn Fn(&Expr) -> bool,
 ) -> Option<Names<'s>> {
     match stmt {
         Stmt::Delete(delete) => {
@@ -77,12 +84,13 @@ fn statement<'s>(
             return None;
         }
         Stmt::Return(_) | Stmt::Raise(_) => return None,
+        Stmt::Expr(s) if s.value.is_call_expr() && never(&s.value) => return None,
         Stmt::If(branch) => {
             let clauses = iter::once(&branch.body)
                 .chain(branch.elif_else_clauses.iter().map(|clause| &clause.body));
             let mut after = None::<Names>;
             for body in clauses {
-                if let Some(end) = block(body, deleted.clone(), exits) {
+                if let Some(end) = block(body, deleted.clone(), exits, never) {
                     after.get_or_insert_default().extend(end);
                 }
             }
@@ -96,10 +104,10 @@ fn statement<'s>(
             return after;
         }
         Stmt::For(StmtFor { body, orelse, .. }) | Stmt::While(StmtWhile { body, orelse, .. }) => {
-            let inner = in_loop(body);
+            let inner = in_loop(body, never);
             let mut start = deleted.clone();
             start.extend(inner.repeated);
-            if let Some(end) = block(orelse, start, exits) {
+            if let Some(end) = block(orelse, start, exits, never) {
                 deleted.extend(end);
             }
             deleted.extend(inner.broken);

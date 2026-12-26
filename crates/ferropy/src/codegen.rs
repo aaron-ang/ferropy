@@ -6,6 +6,7 @@ mod calls;
 mod collections;
 mod comparisons;
 mod comprehensions;
+mod exceptions;
 mod expr;
 mod finals;
 mod fstring;

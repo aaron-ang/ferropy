@@ -1,25 +1,75 @@
 use std::{error::Error, fmt, result};
 
-/// The class of a Python exception that the runtime raises.
+use crate::{PyInt, Value};
+
+/// The class of a built-in Python exception.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(
     missing_docs,
     reason = "each variant is named after its Python exception"
 )]
 pub enum ExceptionKind {
+    ArithmeticError,
+    AssertionError,
     AttributeError,
+    BaseException,
+    BlockingIOError,
     BrokenPipeError,
+    BufferError,
+    BytesWarning,
+    ChildProcessError,
+    ConnectionAbortedError,
+    ConnectionError,
+    ConnectionRefusedError,
+    ConnectionResetError,
+    DeprecationWarning,
+    EOFError,
+    EncodingWarning,
+    Exception,
+    FileExistsError,
+    FileNotFoundError,
+    FloatingPointError,
+    FutureWarning,
+    GeneratorExit,
+    ImportCycleError,
     ImportError,
+    ImportWarning,
+    IndentationError,
     IndexError,
+    InterruptedError,
+    IsADirectoryError,
     KeyError,
+    LookupError,
     MemoryError,
+    ModuleNotFoundError,
     NameError,
+    NotADirectoryError,
+    NotImplementedError,
     OSError,
     OverflowError,
+    PendingDeprecationWarning,
+    PermissionError,
+    ProcessLookupError,
+    PythonFinalizationError,
     RecursionError,
+    ReferenceError,
+    ResourceWarning,
     RuntimeError,
+    RuntimeWarning,
+    StopAsyncIteration,
+    SyntaxError,
+    SyntaxWarning,
+    SystemError,
+    SystemExit,
+    TabError,
+    TimeoutError,
     TypeError,
+    UnboundLocalError,
+    UnicodeError,
+    UnicodeWarning,
+    UserWarning,
     ValueError,
+    Warning,
     ZeroDivisionError,
 }
 
@@ -39,6 +89,8 @@ pub struct Exception(Repr);
 enum Repr {
     Static(ExceptionKind, &'static str),
     Owned(ExceptionKind, Box<str>),
+    // A `SystemExit` whose argument is a status rather than a message.
+    Exit(i32, Box<str>),
 }
 
 /// Build an [`Exception`] of the named kind from a format string. A message
@@ -77,6 +129,44 @@ impl Exception {
         }
     }
 
+    /// The exception that calling the class `kind` with `argument` makes.
+    ///
+    /// It keeps the argument's text, so the argument must be immutable.
+    #[must_use]
+    pub fn raised(kind: ExceptionKind, argument: Option<Value>) -> Self {
+        let status = match (kind, &argument) {
+            (ExceptionKind::SystemExit, None | Some(Value::None)) => Some(0),
+            (ExceptionKind::SystemExit, Some(Value::Bool(flag))) => Some(i32::from(*flag)),
+            (ExceptionKind::SystemExit, Some(Value::Int(status))) => Some(exit_status(status)),
+            _ => None,
+        };
+        let text = match argument {
+            None => Ok(String::new()),
+            Some(argument) if kind == ExceptionKind::KeyError => argument.repr(),
+            Some(Value::Str(text)) => Ok(text),
+            Some(argument) => argument.to_str(),
+        };
+        // An integer can have too many digits to print. The exception is
+        // raised all the same, and CPython reports it with this text.
+        let text = text
+            .unwrap_or_else(|_| "<exception str() failed>".to_owned())
+            .into_boxed_str();
+        Self(match status {
+            Some(status) => Repr::Exit(status, text),
+            None => Repr::Owned(kind, text),
+        })
+    }
+
+    /// The status that an uncaught exception ends the program with, and the
+    /// line it prints first, if any.
+    pub(crate) fn ending(&self) -> (i32, Option<String>) {
+        match &self.0 {
+            Repr::Exit(status, _) => (*status, None),
+            Repr::Owned(ExceptionKind::SystemExit, message) => (1, Some(message.to_string())),
+            _ => (1, Some(self.to_string())),
+        }
+    }
+
     /// A `KeyError` for a missing key, given the key's `repr`.
     pub(crate) fn missing_key(repr: String) -> Self {
         Self(Repr::Owned(ExceptionKind::KeyError, repr.into()))
@@ -87,6 +177,7 @@ impl Exception {
     pub fn kind(&self) -> ExceptionKind {
         match self.0 {
             Repr::Static(kind, _) | Repr::Owned(kind, _) => kind,
+            Repr::Exit(..) => ExceptionKind::SystemExit,
         }
     }
 
@@ -95,8 +186,19 @@ impl Exception {
     pub fn message(&self) -> &str {
         match &self.0 {
             Repr::Static(_, message) => message,
-            Repr::Owned(_, message) => message,
+            Repr::Owned(_, message) | Repr::Exit(_, message) => message,
         }
+    }
+}
+
+// CPython converts the status to a C `long`, which is -1 for an integer that
+// does not fit, and then truncates it to a C `int`. Windows has 32-bit longs.
+#[expect(clippy::cast_possible_truncation, reason = "as CPython does")]
+fn exit_status(status: &PyInt) -> i32 {
+    match status.small() {
+        Some(status) if cfg!(windows) => i32::try_from(status).unwrap_or(-1),
+        Some(status) => status as i32,
+        None => -1,
     }
 }
 

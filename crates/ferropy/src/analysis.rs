@@ -4,6 +4,7 @@ pub(crate) mod closure;
 pub(crate) mod dead;
 pub(crate) mod deletions;
 pub(crate) mod effects;
+pub(crate) mod exceptions;
 pub(crate) mod flow;
 pub(crate) mod ownership;
 
@@ -101,6 +102,12 @@ pub(crate) fn is_final(model: &SemanticModel, name: &ExprName) -> bool {
     model
         .type_qualifiers(ExprRef::Name(name))
         .contains(TypeQualifiers::FINAL)
+}
+
+// Report whether ty types `expr` as `Never`, as it does a `NoReturn`
+// annotation and a call of a function with that annotation.
+pub(crate) fn never(model: &SemanticModel, expr: &Expr) -> bool {
+    matches!(expr.inferred_type(model), Some(Type::Never))
 }
 
 // ty proves this code never runs for the checked release, for example after

@@ -97,7 +97,10 @@ fn function<'a>(engine: &mut Engine<'a, '_>, node: usize, def: &'a StmtFunctionD
             Cause::Lifetime,
         );
     }
-    if !analysis::flow::always_returns(&def.body) {
+    if !analysis::flow::always_returns(
+        &engine.program.modules[engine.bodies[node].0].model,
+        &def.body,
+    ) {
         engine.result(node, &plain());
     }
     Collector {

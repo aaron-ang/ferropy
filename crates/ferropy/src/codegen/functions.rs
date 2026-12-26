@@ -376,7 +376,7 @@ impl Emitter<'_, '_> {
             params,
             names,
             defaults,
-            returns: self.ty(annotation)?,
+            returns: self.return_type(annotation)?,
             needs_wide: self.shared.kind == Crate::Library
                 && self.module == 0
                 && !nested
@@ -400,12 +400,23 @@ impl Emitter<'_, '_> {
                 _ => self.poison(param.name()),
             }
         }
-        let returns = def.returns.as_deref().and_then(|a| self.ty(a).ok());
+        let returns = def
+            .returns
+            .as_deref()
+            .and_then(|annotation| self.return_type(annotation).ok());
         self.returns = Some(returns.map_or(RustType::Value, boundary));
         let body = self.block(&def.body);
         self.returns = None;
         self.finish_scope(0);
         body
+    }
+
+    // A function that never returns has no value to represent.
+    fn return_type(&self, annotation: &Expr) -> Result<RustType> {
+        if analysis::never(&self.model, annotation) {
+            return Ok(RustType::None);
+        }
+        self.ty(annotation)
     }
 
     // A tagged return type joins any union, so check ty's type for `None`.
@@ -501,7 +512,7 @@ impl Emitter<'_, '_> {
         let cells = self.share_parameters(&names);
         let mut body = self.block(&def.body)?;
         body = quote!(#(#cells)* #body);
-        if !flow::always_returns(&def.body) {
+        if !flow::always_returns(&self.model, &def.body) {
             // Falling off the end returns `None`, when the annotation allows it.
             body.extend(
                 if let Some(none) = expr::convert((quote!(()), RustType::None), returns)

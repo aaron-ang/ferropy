@@ -22,6 +22,8 @@ mod differential;
 mod effects;
 #[path = "codegen/examples.rs"]
 mod examples;
+#[path = "codegen/exceptions.rs"]
+mod exceptions;
 #[path = "codegen/functions.rs"]
 mod functions;
 #[path = "codegen/imports.rs"]
