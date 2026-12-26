@@ -98,11 +98,8 @@ pub(super) fn emit_module(
         items.extend(quote! {
             #[global_allocator]
             static ALLOCATOR: rt::Allocator = rt::Allocator;
-            fn main() {
-                if let Err(error) = run() {
-                    rt::eprintln!("{error}");
-                    std::process::exit(1);
-                }
+            fn main() -> std::process::ExitCode {
+                rt::stdio::run(PYTHON, run)
             }
         });
     }

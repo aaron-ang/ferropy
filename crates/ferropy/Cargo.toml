@@ -73,5 +73,8 @@ insta = { version = "1.49.0", default-features = false }
 object = { workspace = true, default-features = false, features = ["read_core", "elf", "macho", "pe", "coff", "std", "write"] }
 syn = { workspace = true, default-features = false, features = ["full", "parsing", "printing", "visit-mut"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+which = "8"
+
 [lints]
 workspace = true

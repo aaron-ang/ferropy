@@ -1,12 +1,17 @@
 use std::{
     env,
-    io::{ErrorKind, Read},
+    fs::{self, File},
+    io::{self, BufRead as _, BufReader, ErrorKind, Read},
     mem, panic,
+    path::Path,
     process::{Child, Command, Output, Stdio},
     sync::{Arc, Mutex},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+
+#[cfg(windows)]
+use indoc::indoc;
 
 pub fn stdout(command: &mut Command) -> String {
     let output = command
@@ -18,6 +23,68 @@ pub fn stdout(command: &mut Command) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).unwrap()
+}
+
+// Close the read end before the child starts, avoiding a race with its writes.
+pub fn closed_stdout(command: &mut Command) -> Output {
+    let (reader, writer) = io::pipe().unwrap();
+    drop(reader);
+    command.stdout(writer).output().unwrap()
+}
+
+#[cfg(windows)]
+pub fn detached_status(command: &Command, python: &str) -> i32 {
+    let mut launcher = super::cpython(python);
+    for (name, value) in command.get_envs() {
+        if let Some(value) = value {
+            launcher.env(name, value);
+        } else {
+            launcher.env_remove(name);
+        }
+    }
+    let output = stdout(
+        launcher
+            .env_remove("PYTHONUNBUFFERED")
+            .args([
+                "-c",
+                indoc! {"
+                    import subprocess, sys
+                    print(subprocess.run(
+                        sys.argv[1:], creationflags=subprocess.DETACHED_PROCESS,
+                        close_fds=True,
+                    ).returncode)
+                "},
+            ])
+            .arg(command.get_program())
+            .args(command.get_args()),
+    );
+    output.trim().parse().unwrap()
+}
+
+pub fn close_stdout_after_line(command: &mut Command) -> Output {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut line = Vec::new();
+    reader.read_until(b'\n', &mut line).unwrap();
+    drop(reader);
+    let mut output = child.wait_with_output().unwrap();
+    output.stdout = line;
+    output
+}
+
+pub fn combined_output(command: &mut Command, path: &Path) -> Output {
+    let file = File::create(path).unwrap();
+    let mut output = command
+        .stdout(file.try_clone().unwrap())
+        .stderr(file)
+        .output()
+        .unwrap();
+    output.stdout = fs::read(path).unwrap();
+    output
 }
 
 // Run `command` with empty standard input until it and every process that

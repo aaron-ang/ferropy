@@ -1,4 +1,4 @@
-use super::{crt_errno, text_mode};
+use super::crt_errno;
 
 #[cfg(unix)]
 #[test]
@@ -22,9 +22,25 @@ fn windows_write_errors_map_as_the_c_runtime_does() {
 }
 
 #[test]
-fn text_mode_ends_every_line_with_crlf() {
-    assert_eq!(text_mode("42"), "42");
-    assert_eq!(text_mode("a\nb\n"), "a\r\nb\r\n");
-    assert_eq!(text_mode("\n\n"), "\r\n\r\n");
-    assert_eq!(text_mode("a\r\n"), "a\r\r\n");
+fn unbuffered_environment_parses_cpython_flags() {
+    use std::ffi::OsStr;
+
+    for (value, expected) in [
+        ("", false),
+        ("0", false),
+        ("1", true),
+        ("00", false),
+        ("+0", false),
+        ("-0", false),
+        (" \t0", false),
+        ("\x0b0", false),
+        ("0 ", true),
+        ("0\x0b", true),
+        ("-1", true),
+        ("foo", true),
+        ("0x0", true),
+        ("2147483648", true),
+    ] {
+        assert_eq!(super::unbuffered(OsStr::new(value)), expected, "{value:?}");
+    }
 }

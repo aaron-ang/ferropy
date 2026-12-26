@@ -12,6 +12,10 @@ mod program;
 mod release;
 mod unordered;
 
+#[cfg(windows)]
+#[allow(unused_imports)]
+pub use process::detached_status;
+
 // The index. A binary that uses none of a module's helpers would otherwise
 // warn about its re-export.
 #[allow(unused_imports)]
@@ -20,7 +24,10 @@ pub use self::{
     cli::{errors, ferropy, generated_rust, lock, rejection},
     cpython::cpython,
     dirs::{cache, target, tempdir, test_dir},
-    process::{Outcome, exe, run_within, stdout, text_mode},
+    process::{
+        Outcome, close_stdout_after_line, closed_stdout, combined_output, exe, run_within, stdout,
+        text_mode,
+    },
     program::{Program, fixture},
     release::{RELEASES, SNAPSHOT_RELEASE},
     unordered::{has_set, unordered},

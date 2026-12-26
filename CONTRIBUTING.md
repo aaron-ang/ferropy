@@ -36,15 +36,13 @@ You need:
 - [cargo-insta](https://insta.rs) to review snapshots
 - [cargo-machete](https://github.com/bnjbvr/cargo-machete) to check for
   unused dependencies
-- every Python release in
-  [`crates/ferropy/.python-versions`](crates/ferropy/.python-versions). Tests run
-  `pythonX.Y` on Linux and macOS and `py -X.Y` on Windows.
-- the free-threaded releases in the `embedded` job's matrix, such as 3.14t.
-  On Linux and macOS, `uv python install 3.14t` installs `python3.14t`,
-  which the tests run. On Windows, `py` does not find uv's builds, so run
-  each free-threaded release on its own, with `FERROPY_TEST_PYTHON` set to
-  the release and `PYO3_PYTHON` to the path `uv python find` prints
-  for it, as CI does.
+- current patch versions of every Python release in
+  [`crates/ferropy/.python-versions`](crates/ferropy/.python-versions), including
+  the free-threaded builds. CI installs them through [uv](https://docs.astral.sh/uv/).
+  Tests use its `pythonX.Y` executables on `PATH`, with `py -X.Y` as a Windows
+  fallback. For a single release, set `FERROPY_TEST_PYTHON` to the release and
+  `PYO3_PYTHON` to the path printed by
+  `uv python find --managed-python "$FERROPY_TEST_PYTHON"`.
 
 ```bash
 cargo install --locked cargo-nextest cargo-insta cargo-machete

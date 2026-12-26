@@ -46,6 +46,8 @@ mod python_extension;
 mod repr;
 #[path = "codegen/sets.rs"]
 mod sets;
+#[path = "codegen/shutdown.rs"]
+mod shutdown;
 #[path = "codegen/slicing.rs"]
 mod slicing;
 #[path = "codegen/strings.rs"]
