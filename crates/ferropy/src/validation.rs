@@ -218,6 +218,7 @@ fn validate_module(
         classes,
         class: None,
         enclosing: Vec::new(),
+        supers: HashSet::new(),
         in_method: false,
         functions: HashSet::new(),
         imported: imported(model, parsed.suite()),
@@ -258,6 +259,8 @@ struct Validator<'a, 'db> {
     // The functions whose bodies the visitor is in, outermost first, each
     // with the names of the functions defined in its scope.
     enclosing: Vec<(&'a StmtFunctionDef, HashSet<&'a str>)>,
+    // The calls of `super` that stand directly in the body of a method.
+    supers: HashSet<TextRange>,
     // Whether the outermost enclosing function is a method, whose nested
     // functions the emitter does not lift.
     in_method: bool,
@@ -1339,10 +1342,13 @@ impl<'a, 'db> Validator<'a, 'db> {
         let Some(ty) = expr.inferred_type(self.model) else {
             return;
         };
-        if !matches!(
-            self.rust_type(ty),
-            Ok(RustType::Optional(_) | RustType::Value)
-        ) {
+        let several = match self.rust_type(ty) {
+            Ok(RustType::Optional(_) | RustType::Value) => true,
+            // A union of classes with a common base.
+            Ok(RustType::Object(_)) => matches!(ty, Type::Union(_)),
+            _ => false,
+        };
+        if !several {
             return;
         }
         let kind = if rust_type::is_type_variable(db, ty) {
@@ -1877,9 +1883,11 @@ impl<'a, 'db> Validator<'a, 'db> {
         let Expr::Attribute(attr) = callee else {
             return false;
         };
-        attr.value
-            .inferred_type(self.model)
-            .is_some_and(|ty| self.classes.exact(self.model, ty, self.class).is_some())
+        analysis::is_super(self.model, &attr.value)
+            || attr
+                .value
+                .inferred_type(self.model)
+                .is_some_and(|ty| self.classes.exact(self.model, ty, self.class).is_some())
     }
 
     // Report whether a callee names, directly or through its module, a
@@ -2041,6 +2049,11 @@ impl<'a, 'db> Validator<'a, 'db> {
             self.unsupported(default.range(), &Unsupported::new(construct, false));
         }
         self.signature(def, implicit.map(|param| param.parameter.name.range()));
+        if role != Role::Static {
+            let mut supers = classes::Supers::new(self.model);
+            supers.visit_body(&def.body);
+            self.supers.extend(supers.found);
+        }
         let in_method = mem::replace(&mut self.in_method, true);
         self.enclosing.push((def, HashSet::new()));
         self.body(def);

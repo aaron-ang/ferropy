@@ -4,8 +4,8 @@ use std::{array, mem};
 
 use crate::{
     AnyObject, Complex64, Description, Exception, Handle, Iterable, ListIter, PyBytes, PyDict,
-    PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python, Result, Truth, TupleIter, compare,
-    format, hash, key, raise, repr, strings,
+    PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python, Result, Truth, TupleIter,
+    compare, format, hash, key, raise, repr, strings,
 };
 
 /// A class that `isinstance` can test.
