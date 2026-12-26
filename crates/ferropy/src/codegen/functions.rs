@@ -140,7 +140,7 @@ impl Visitor<'_> for CallFree {
                 visitor::walk_expr(self, expr);
             }
             _ if syntax::constant(expr) => {}
-            Expr::BytesLiteral(_) | Expr::EllipsisLiteral(_) => {}
+            Expr::EllipsisLiteral(_) => {}
             _ => self.free = false,
         }
     }
@@ -1017,6 +1017,7 @@ impl Emitter<'_, '_> {
         let class = match self.ty(iterable)? {
             RustType::Tuple => return Ok(None),
             RustType::String => return Ok(Some(RustType::String)),
+            RustType::Bytes => return Ok(Some(RustType::Int)),
             RustType::List => KnownClass::List,
             RustType::Dict => KnownClass::Dict,
             RustType::Set => KnownClass::Set,

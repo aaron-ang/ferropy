@@ -83,6 +83,7 @@ fn write(value: &Value, out: &mut String) -> Result<Step> {
     match value {
         Value::None => out.push_str("None"),
         Value::Str(s) => out.push_str(&strings::repr(s)),
+        Value::Bytes(bytes) => out.push_str(&bytes.to_str()),
         Value::List(list) => return Ok(Step::Enter(Frame::List(list.clone(), 0))),
         Value::Dict(dict) => return Ok(Step::Enter(Frame::Dict(dict.clone(), 0, 0))),
         Value::Tuple(tuple) => return Ok(Step::Enter(Frame::Tuple(tuple.clone(), 0))),

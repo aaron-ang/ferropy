@@ -211,7 +211,7 @@ impl Emitter<'_, '_> {
             let haystack = self.string_operand(right)?;
             return Ok(quote!(rt::strings::contains(&#needle, &#haystack)));
         }
-        if !matches!(haystack, List | Dict | Tuple) && !haystack.is_set() {
+        if !matches!(haystack, RustType::Bytes | List | Dict | Tuple) && !haystack.is_set() {
             bail!(
                 "{}: unsupported membership test",
                 self.location(cmp.start())

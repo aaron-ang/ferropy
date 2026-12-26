@@ -137,7 +137,7 @@ fn unsupported_constructs_in_source_order() {
         ys = [v * 2 for v in [1, 2]]
         g = lambda v: v
         print(f"{1:>3}", file=None)
-        s = b"ab"
+        s = ...
         class P:
             pass
         n = 2 @ 3
@@ -145,7 +145,7 @@ fn unsupported_constructs_in_source_order() {
     insta::assert_snapshot!(errors, @"
     input.py:2:5: error[unsupported-syntax] lambda is not supported yet
     input.py:3:18: error[unsupported-syntax] keyword argument is not supported yet
-    input.py:4:5: error[unsupported-syntax] bytes literal is not supported
+    input.py:4:5: error[unsupported-syntax] `...` literal is not supported
     input.py:5:7: error[unsupported-syntax] class definition is not supported yet
     input.py:7:5: error[unsupported-operator] Operator `@` is not supported between objects of type `Literal[2]` and `Literal[3]`
     input.py:7:5: error[unsupported-syntax] `@` operator is not supported

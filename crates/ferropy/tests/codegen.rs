@@ -2,6 +2,8 @@
 mod bindings;
 #[path = "codegen/boolean.rs"]
 mod boolean;
+#[path = "codegen/bytes.rs"]
+mod bytes;
 #[path = "codegen/c_abi.rs"]
 mod c_abi;
 #[path = "codegen/cli.rs"]

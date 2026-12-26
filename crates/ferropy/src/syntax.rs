@@ -137,7 +137,6 @@ pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
             star_unpacking(elts)
         }
         Expr::TString(_) => unsupported("t-string", UNPLANNED),
-        Expr::BytesLiteral(_) => unsupported("bytes literal", UNPLANNED),
         Expr::EllipsisLiteral(_) => unsupported("`...` literal", UNPLANNED),
         Expr::Await(_) => unsupported("`await` expression", UNPLANNED),
         Expr::Yield(_) | Expr::YieldFrom(_) => unsupported("`yield` expression", UNPLANNED),
@@ -220,6 +219,7 @@ pub(crate) fn constant(expr: &Expr) -> bool {
         Expr::NoneLiteral(_)
         | Expr::NumberLiteral(_)
         | Expr::StringLiteral(_)
+        | Expr::BytesLiteral(_)
         | Expr::BooleanLiteral(_) => true,
         Expr::UnaryOp(unary) => {
             matches!(unary.op, UnaryOp::USub | UnaryOp::UAdd)

@@ -40,6 +40,7 @@ pub(crate) fn scalar_equal(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::None, Value::None) => true,
         (Value::Str(x), Value::Str(y)) => x == y,
+        (Value::Bytes(x), Value::Bytes(y)) => x == y,
         (Value::Int(x), Value::Int(y)) => x == y,
         _ => match (a.as_number(), b.as_number()) {
             (Some(x), Some(y)) => x == y,
@@ -237,7 +238,7 @@ impl Order {
         }
     }
 
-    fn holds(self, ordering: Ordering) -> bool {
+    pub(crate) fn holds(self, ordering: Ordering) -> bool {
         match self {
             Self::Lt => ordering.is_lt(),
             Self::Le => ordering.is_le(),
@@ -319,6 +320,7 @@ fn order_scalars(a: &Value, b: &Value, op: Order) -> Result<bool> {
     };
     match (a, b) {
         (Value::Str(x), Value::Str(y)) => Ok(op.holds(x.cmp(y))),
+        (Value::Bytes(x), Value::Bytes(y)) => Ok(x.compare(y, op)),
         (Value::Complex(_), _) | (_, Value::Complex(_)) => Err(unsupported()),
         _ => match (a.as_number(), b.as_number()) {
             (Some(x), Some(y)) => Ok(x.partial_cmp(&y).is_some_and(|o| op.holds(o))),

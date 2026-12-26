@@ -211,6 +211,7 @@ impl Emitter<'_, '_> {
                 };
                 let class = match analysis::builtin_class(&self.model, &attr.value) {
                     Some("Str") => RustType::String,
+                    Some("Bytes") => RustType::Bytes,
                     Some("List") => RustType::List,
                     Some("Dict") => RustType::Dict,
                     Some("Tuple") => RustType::Tuple,

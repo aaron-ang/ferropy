@@ -27,6 +27,8 @@ pub enum RustType {
     Number,
     /// Owned UTF-8 text for Python `str`.
     String,
+    /// An immutable Python `bytes`.
+    Bytes,
     /// A shared Python `list` of tagged values.
     List,
     /// A shared Python `dict` of tagged values.
@@ -126,6 +128,7 @@ impl RustType {
             RustType::Complex => &RustType::Complex,
             RustType::Number => &RustType::Number,
             RustType::String => &RustType::String,
+            RustType::Bytes => &RustType::Bytes,
             RustType::List => &RustType::List,
             RustType::Dict => &RustType::Dict,
             RustType::Tuple => &RustType::Tuple,
@@ -173,6 +176,7 @@ impl fmt::Display for RustType {
             RustType::Complex => f.write_str("Complex64"),
             RustType::Number => f.write_str("PyNumber"),
             RustType::String => f.write_str("String"),
+            RustType::Bytes => f.write_str("PyBytes"),
             RustType::List => f.write_str("PyList"),
             RustType::Dict => f.write_str("PyDict"),
             RustType::Tuple => f.write_str("PyTuple"),
@@ -205,6 +209,7 @@ impl ToTokens for RustType {
             RustType::Complex => quote!(Complex64),
             RustType::Number => quote!(PyNumber),
             RustType::String => quote!(String),
+            RustType::Bytes => quote!(PyBytes),
             RustType::List => quote!(PyList),
             RustType::Dict => quote!(PyDict),
             RustType::Tuple => quote!(PyTuple),
@@ -230,7 +235,7 @@ impl ToTokens for RustType {
 pub enum UnsupportedType {
     /// `Any` or `Unknown`: ty could not prove a type, e.g. an unannotated parameter.
     Dynamic,
-    /// A real type the transpiler does not map yet, e.g. `bytes`.
+    /// A real type the transpiler does not map yet, e.g. `bytearray`.
     NotMapped(String),
 }
 
@@ -334,6 +339,7 @@ pub fn to_rust_type<'db>(
         (instance(KnownClass::Float), RustType::F64),
         (instance(KnownClass::Complex), RustType::Complex),
         (instance(KnownClass::Str), RustType::String),
+        (instance(KnownClass::Bytes), RustType::Bytes),
         (instance(KnownClass::List), RustType::List),
         (instance(KnownClass::Dict), RustType::Dict),
         (instance(KnownClass::Set), RustType::Set),
@@ -404,7 +410,7 @@ fn holds_generator<'db>(
 }
 
 /// Report whether every value of `ty` is one the runtime can hash: `None`,
-/// a number, a string, a frozenset, or a tuple of such values.
+/// a number, a string, bytes, a frozenset, or a tuple of such values.
 pub(crate) fn hashable<'db>(
     db: &'db dyn Db,
     environment: &ProgramEnvironment<'db>,
@@ -419,6 +425,7 @@ pub(crate) fn hashable<'db>(
         KnownClass::Float,
         KnownClass::Complex,
         KnownClass::Str,
+        KnownClass::Bytes,
         KnownClass::FrozenSet,
     ]
     .into_iter()

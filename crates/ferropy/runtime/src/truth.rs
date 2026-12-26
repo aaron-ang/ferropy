@@ -1,6 +1,8 @@
 use num_traits::Zero;
 
-use crate::{Complex64, PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Value};
+use crate::{
+    Complex64, PyBytes, PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Value,
+};
 
 /// Python truth testing without consuming a value.
 pub trait Truth {
@@ -48,6 +50,12 @@ impl Truth for str {
 impl Truth for String {
     fn truth(&self) -> bool {
         self.as_str().truth()
+    }
+}
+
+impl Truth for PyBytes {
+    fn truth(&self) -> bool {
+        !self.contents().is_empty()
     }
 }
 
@@ -107,6 +115,7 @@ impl Truth for Value {
             Self::Float(value) => value.truth(),
             Self::Complex(value) => value.truth(),
             Self::Str(value) => value.truth(),
+            Self::Bytes(value) => value.truth(),
             Self::List(value) => value.truth(),
             Self::Dict(value) => value.truth(),
             Self::Tuple(value) => value.truth(),
