@@ -1176,6 +1176,8 @@ impl<'a> Validator<'a, '_> {
     // `**` mappings to the program's own functions, and `print`'s `sep`,
     // `end` and `flush`, and reports the others.
     fn visit_call_arguments(&mut self, call: &'a ExprCall, print: bool) {
+        // TODO(https://github.com/aaron-ang/ferropy/issues/10): after the ty upgrade
+        // described in `rust_type.rs`, accept `f(*t)` for fixed-length tuples.
         // The emitter spreads starred arguments only into `print`.
         if !analysis::builtin(self.model, &call.func, "print") {
             for arg in call
