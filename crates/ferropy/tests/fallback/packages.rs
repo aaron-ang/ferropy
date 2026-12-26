@@ -1,4 +1,9 @@
-use std::{env, fs};
+use std::{
+    env, fs,
+    io::Write as _,
+    path::{Path, PathBuf},
+    process::Output,
+};
 
 use indoc::{formatdoc, indoc};
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
@@ -6,7 +11,7 @@ use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 use crate::support::{self, per_release};
 
 use super::common::{
-    assert_same, build, native, other_release, rejected, run, suffix, unpacked, venv,
+    assert_same, build, native, other_release, rejected, run, suffix, try_build, unpacked, venv,
 };
 
 per_release!(free_threaded:
@@ -24,6 +29,8 @@ per_release!(default:
     rejects_packages_left_out,
     builds_past_doctest_imports_left_out,
     rejects_modules_without_source,
+    rejects_unsupported_modules_first_on_the_path,
+    bundles_source_first_on_the_path,
     rejects_packages_of_another_release,
     builds_past_doctest_imports_of_another_release,
     rejects_source_it_cannot_read,
@@ -709,21 +716,243 @@ fn rejects_eager_imports_also_reached_deferred(python: &str) {
     }
 }
 
-fn preserves_site_packages_order(python: &str) {
-    let dir = support::test_dir();
-    let early = venv(&dir, python);
+fn archive(path: &Path, files: &[(&str, &str)]) {
+    let mut archive = ZipWriter::new(fs::File::create(path).unwrap());
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    for (name, source) in files {
+        archive.start_file(*name, options).unwrap();
+        archive.write_all(source.as_bytes()).unwrap();
+    }
+    archive.finish().unwrap();
+}
+
+// Write the bytecode of a module whose `ORIGIN` is `origin` to `path`.
+fn bytecode(python: &str, path: &Path, origin: &str) {
+    let source = path.with_extension("source");
+    fs::write(&source, format!("ORIGIN = '{origin}'\n")).unwrap();
+    support::stdout(
+        support::cpython(python)
+            .args([
+                "-c",
+                "import py_compile, sys; py_compile.compile(*sys.argv[1:])",
+            ])
+            .args([&source, path]),
+    );
+    fs::remove_file(source).unwrap();
+}
+
+// A virtual environment for `python` in `dir` that also sees the
+// site-packages of its base installation, and both directories in the order
+// of `sys.path`.
+fn layered_venv(dir: &Path, python: &str) -> [PathBuf; 2] {
+    let early = venv(dir, python);
     let base = dir.join("base");
-    let home = if cfg!(windows) {
-        base.clone()
+    let (home, late) = if cfg!(windows) {
+        (base.clone(), base.join("Lib/site-packages"))
     } else {
-        base.join("bin")
-    };
-    let late = if cfg!(windows) {
-        base.join("Lib/site-packages")
-    } else {
-        base.join(format!("lib/python{python}/site-packages"))
+        (
+            base.join("bin"),
+            base.join(format!("lib/python{python}/site-packages")),
+        )
     };
     fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&late).unwrap();
+    fs::write(
+        dir.join(".venv/pyvenv.cfg"),
+        formatdoc! {"
+            home = {}
+            version = {}.0
+            include-system-site-packages = true
+        ", home.display(), python.trim_end_matches('t')},
+    )
+    .unwrap();
+    [early, late]
+}
+
+// Run `app.py` in `dir` on CPython, with `sites` on `sys.path` as `site` adds
+// them, which processes their `.pth` files.
+fn with_sites(python: &str, dir: &Path, sites: &[PathBuf]) -> Output {
+    let run_app = indoc! {"
+        import runpy, site, sys
+        for directory in sys.argv[1:]:
+            site.addsitedir(directory)
+        runpy.run_path('app.py', run_name='__main__')
+    "};
+    run(support::cpython(python)
+        .current_dir(dir)
+        .args(["-c", run_app])
+        .args(sites))
+}
+
+const ORIGIN: &str = indoc! {"
+    import mod
+
+    def untyped(x):
+        return x
+
+    print(untyped(mod.ORIGIN))
+"};
+
+// A module that the binary cannot run fails the build when the interpreter
+// finds it first, even if a later entry of `sys.path` has its source.
+fn rejects_unsupported_modules_first_on_the_path(python: &str) {
+    type Install = fn(&str, &Path, &[PathBuf; 2]);
+    let cases: [(&str, Install, &str); 7] = [
+        (
+            "archive",
+            |_, _, [early, late]| {
+                archive(
+                    &early.join("mod.zip"),
+                    &[("mod.py", "ORIGIN = 'archive'\n")],
+                );
+                fs::write(early.join("mod.pth"), "mod.zip\n").unwrap();
+                fs::write(late.join("mod.py"), "ORIGIN = 'late'\n").unwrap();
+            },
+            "installed in the archive",
+        ),
+        (
+            "archive",
+            |_, dir, [early, _]| {
+                let lib = dir.join("lib");
+                fs::create_dir(&lib).unwrap();
+                fs::create_dir(early.join("mod")).unwrap();
+                fs::write(lib.join("mod.py"), "ORIGIN = 'lib'\n").unwrap();
+                archive(
+                    &early.join("mod.zip"),
+                    &[("mod.py", "ORIGIN = 'archive'\n")],
+                );
+                fs::write(
+                    early.join("mod.pth"),
+                    format!("mod.zip\n{}\n", lib.display()),
+                )
+                .unwrap();
+            },
+            "installed in the archive",
+        ),
+        (
+            "program",
+            |python, dir, [early, _]| {
+                bytecode(python, &dir.join("mod.pyc"), "program");
+                fs::write(early.join("mod.py"), "ORIGIN = 'early'\n").unwrap();
+            },
+            "only as bytecode",
+        ),
+        (
+            "program",
+            |python, dir, [early, _]| {
+                fs::create_dir(dir.join("mod")).unwrap();
+                bytecode(python, &dir.join("mod/__init__.pyc"), "program");
+                fs::write(early.join("mod.py"), "ORIGIN = 'early'\n").unwrap();
+            },
+            "only as bytecode",
+        ),
+        (
+            "package",
+            |python, dir, _| {
+                fs::create_dir(dir.join("mod")).unwrap();
+                bytecode(python, &dir.join("mod/__init__.pyc"), "package");
+                fs::write(dir.join("mod.py"), "ORIGIN = 'module'\n").unwrap();
+            },
+            "only as bytecode",
+        ),
+        (
+            "early",
+            |python, _, [early, late]| {
+                bytecode(python, &early.join("mod.pyc"), "early");
+                fs::write(late.join("mod.py"), "ORIGIN = 'late'\n").unwrap();
+            },
+            "only as bytecode",
+        ),
+        // CPython reaches the extension module, which is no shared library,
+        // rather than the archive.
+        (
+            "",
+            |python, _, [early, _]| {
+                fs::write(early.join(format!("mod{}", suffix(python))), "").unwrap();
+                archive(
+                    &early.join("mod.zip"),
+                    &[("mod.py", "ORIGIN = 'archive'\n")],
+                );
+                fs::write(early.join("mod.pth"), "mod.zip\n").unwrap();
+            },
+            "which has an extension module's name but is no shared library",
+        ),
+    ];
+    for (origin, install, reason) in cases {
+        let dir = support::test_dir();
+        let sites = layered_venv(&dir, python);
+        install(python, &dir, &sites);
+        fs::write(dir.join("app.py"), ORIGIN).unwrap();
+        let cpython = with_sites(python, &dir, &sites);
+        assert_eq!(
+            String::from_utf8_lossy(&cpython.stdout).trim_end(),
+            origin,
+            "{python}: {}",
+            String::from_utf8_lossy(&cpython.stderr)
+        );
+        // The error names the module's temporary path.
+        let error = try_build(&dir, [("app.py", ORIGIN)], python, &[]).unwrap_err();
+        assert!(
+            error.contains("importing `mod`, which needs") && error.contains(reason),
+            "{origin}: {error}"
+        );
+    }
+}
+
+// Bytecode and archives that the interpreter would find later, or not at all
+// for a frozen module such as `stat` or a directory that a standard library
+// package hides, leave the source that it runs. So do extension modules for
+// other releases, which it passes over.
+fn bundles_source_first_on_the_path(python: &str) {
+    let dir = support::test_dir();
+    let sites = layered_venv(&dir, python);
+    let [early, late] = &sites;
+    let lib = dir.join("lib");
+    fs::create_dir(&lib).unwrap();
+    fs::write(dir.join("own.py"), "ORIGIN = 'program'\n").unwrap();
+    bytecode(python, &dir.join("own.pyc"), "program bytecode");
+    fs::write(early.join("installed.py"), "ORIGIN = 'early'\n").unwrap();
+    bytecode(python, &late.join("installed.pyc"), "late bytecode");
+    fs::write(lib.join("editable.py"), "ORIGIN = 'lib'\n").unwrap();
+    fs::write(early.join(format!("passed{}", suffix("3.10"))), "").unwrap();
+    fs::write(late.join("passed.py"), "ORIGIN = 'late'\n").unwrap();
+    bytecode(python, &dir.join("stat.pyc"), "program bytecode");
+    fs::create_dir(dir.join("json")).unwrap();
+    bytecode(python, &dir.join("json/decoder.pyc"), "program bytecode");
+    // The archives come after `lib`, though `late` comes before it.
+    for (site, paths) in [
+        (early, format!("{}\n{}\n", late.display(), lib.display())),
+        (late, String::new()),
+    ] {
+        archive(
+            &site.join("last.zip"),
+            &["installed.py", "editable.py"].map(|name| (name, "ORIGIN = 'archive'\n")),
+        );
+        fs::write(site.join("paths.pth"), format!("{paths}last.zip\n")).unwrap();
+    }
+    // The package's own directory is on the path, too.
+    fs::create_dir(early.join("package")).unwrap();
+    fs::write(early.join("package/__init__.py"), "").unwrap();
+    fs::write(early.join("package/inner.py"), "ORIGIN = 'package'\n").unwrap();
+    fs::write(early.join("package.pth"), "package\n").unwrap();
+    let program = indoc! {"
+        import editable, installed, json.decoder, own, package.inner, passed, stat
+
+        def untyped(x):
+            return x
+
+        for module in (own, installed, editable, passed, package.inner):
+            print(untyped(module.ORIGIN))
+        print(hasattr(stat, 'ORIGIN'), hasattr(json.decoder, 'ORIGIN'))
+    "};
+    let binary = build(&dir, [("app.py", program)], python);
+    let actual = run(&mut native(&binary));
+    assert_same(python, &actual, &with_sites(python, &dir, &sites));
+}
+
+fn preserves_site_packages_order(python: &str) {
+    let dir = support::test_dir();
+    let [early, late] = layered_venv(&dir, python);
     fs::create_dir_all(late.join("trigger-1.dist-info")).unwrap();
     fs::create_dir_all(late.join("pkg")).unwrap();
     fs::create_dir_all(early.join("pkg")).unwrap();
@@ -757,15 +986,6 @@ fn preserves_site_packages_order(python: &str) {
     fs::write(
         late.join("trigger-1.dist-info/RECORD"),
         format!("trigger.py,,\n{extension},,\npkg/extra.py,,\nns/second.py,,\n"),
-    )
-    .unwrap();
-    fs::write(
-        dir.join(".venv/pyvenv.cfg"),
-        formatdoc! {"
-        home = {}
-        version = {}.0
-        include-system-site-packages = true
-    ", home.display(), python.trim_end_matches('t')},
     )
     .unwrap();
     let source = indoc! {"

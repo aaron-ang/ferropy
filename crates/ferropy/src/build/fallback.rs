@@ -196,8 +196,11 @@ pub(super) fn target(release: Release) -> Result<Target> {
             "-I",
             "-S",
             "-c",
-            "import importlib.machinery, json, sysconfig\n\
+            "import importlib.machinery, json, sys, sysconfig\n\
+             finders = importlib.machinery.BuiltinImporter, importlib.machinery.FrozenImporter\n\
              print(json.dumps([importlib.machinery.EXTENSION_SUFFIXES,\n\
+             [name for name in sys.stdlib_module_names\n\
+              if any(finder.find_spec(name) for finder in finders)],\n\
              sysconfig.get_config_var('Py_GIL_DISABLED') == 1]))",
         ])
         .output()
@@ -209,13 +212,14 @@ pub(super) fn target(release: Release) -> Result<Target> {
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    let (suffixes, free_threaded): (Vec<String>, bool) = serde_json::from_slice(&output.stdout)
+    let (suffixes, internal, free_threaded) = serde_json::from_slice(&output.stdout)
         .with_context(|| format!("cannot read what {} reports", executable.display()))?;
     Target::new(
         release.version,
         &executable,
         &libraries::beside(&python.dir, &metadata)?,
         suffixes,
+        internal,
         free_threaded,
     )
 }

@@ -75,9 +75,11 @@ defines no function to initialize it, one that calls C API the release
 lacks, or one that loads a shared library its package does not ship and not
 every system has. It does not check an extension module that only imports
 inside functions of installed packages reach, nor one that comes only with
-its package, as each fails only if it runs. Ferropy also rejects modules
-installed only as bytecode and modules in zip archives. The binary does not
-run the packages' `.pth` files.
+its package, as each fails only if it runs. Ferropy also rejects an import
+for which CPython finds bytecode without source, beside the program or among
+the installed packages, or a module in a zip archive, even where a later
+entry of `sys.path` has the source. The binary does not run the packages'
+`.pth` files.
 
 The build does not search user site-packages (`pip install --user`) or
 `PYTHONPATH`. It follows only `import` statements, so modules that a package

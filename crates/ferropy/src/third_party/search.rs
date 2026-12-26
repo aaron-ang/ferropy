@@ -1,15 +1,17 @@
 mod extensions;
+mod locate;
+
 use std::{
-    cell::OnceCell,
+    cell::{OnceCell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     ffi::OsStr,
     iter,
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use ruff_db::{
-    files::File,
+    files::{self, File},
     system::{SystemPath, SystemPathBuf},
 };
 use ruff_python_ast::{PythonVersion, Stmt};
@@ -21,8 +23,9 @@ use ty_module_resolver::{
 };
 use ty_python_semantic::{Db, SemanticModel};
 
-use super::{EMBEDDED, StandardLibrary, Target, archive, archived, disk, resolve, source, top};
-use super::{archive::Archive, native::Extension, record::Index};
+use self::locate::{Found, Place};
+use super::record::Index;
+use super::{EMBEDDED, StandardLibrary, Target, archived, disk, resolve, source, top};
 use crate::analysis::dead::Dead;
 use crate::diagnostics::Report;
 use crate::program;
@@ -103,14 +106,16 @@ pub(crate) fn installed(
         Some(environment) => format!("cannot read {}", environment.origin()),
         None => format!("cannot read {root}"),
     })?;
-    let mut archives = Vec::new();
-    for site in &sites {
-        archives.extend(archive::listed(site.as_std_path())?);
-    }
+    let resolver = ResolverEnvironment::new(db, python, search_paths);
+    let path = locate::path(
+        ty_module_resolver::system_module_search_paths(db, resolver),
+        &sites,
+    )?;
     let mut search = Search {
         db,
         root,
-        resolver: ResolverEnvironment::new(db, python, search_paths),
+        embedded_roots,
+        resolver,
         minor: python.minor,
         missing,
         target,
@@ -121,7 +126,8 @@ pub(crate) fn installed(
             .iter()
             .map(|(module, doctest)| (module.model.file(), *doctest))
             .collect(),
-        archives,
+        path,
+        located: RefCell::default(),
         origins: Vec::new(),
         queue: VecDeque::new(),
         seen: HashMap::new(),
@@ -185,6 +191,7 @@ fn own_packages(
 struct Search<'db> {
     db: &'db dyn Db,
     root: &'db SystemPath,
+    embedded_roots: &'db [SystemPathBuf],
     resolver: ResolverEnvironment<'db>,
     minor: u8,
     missing: &'db [&'db str],
@@ -193,7 +200,9 @@ struct Search<'db> {
     described: OnceCell<Target>,
     stdlib_extensions: HashSet<String>,
     program: HashMap<File, bool>,
-    archives: Vec<Archive>,
+    // The entries of `sys.path`, but for the standard library's.
+    path: Vec<Place>,
+    located: RefCell<HashMap<ModuleName, Option<Found>>>,
     origins: Vec<Origin>,
     queue: VecDeque<Import>,
     // Track deferred reachability separately for doctest and ordinary origins.
@@ -427,7 +436,9 @@ impl Search<'_> {
     // A standard library module needs no files from the environment.
     // Only an explicit include has to exist. An installed distribution
     // may guard an import of a module for a different platform.
-    fn standard_library(&mut self, import: &Import, path: Option<&SearchPath>) -> bool {
+    fn standard_library(&mut self, import: &Import) -> bool {
+        let path = resolve(self.db, self.resolver, self.root, import.file, &import.name)
+            .and_then(|module| module.search_path(self.db));
         // The frozen `os` module registers the platform's path module as
         // `os.path` in sys.modules. It has no file or extension of that name.
         if path.is_some_and(SearchPath::is_standard_library) || import.name.as_str() == "os.path" {
@@ -445,13 +456,32 @@ impl Search<'_> {
         true
     }
 
+    // Whether the program's directory provides `found`, the module `name`,
+    // before the standard library. The modules that the interpreter holds
+    // come first, and so does a package over a directory without `__init__`.
+    fn shadows(&self, name: &ModuleName, found: Option<&Found>) -> Result<bool> {
+        if found.and_then(Found::root) != Some(self.root) {
+            return Ok(false);
+        }
+        if matches!(found, Some(Found::Source { .. })) {
+            return Ok(true);
+        }
+        let top = name.first_component();
+        let package = match ModuleName::new(top) {
+            Some(top) => self.locate(&top)?,
+            None => None,
+        };
+        Ok(package.as_ref().and_then(Found::root) == Some(self.root)
+            && !self.interpreter()?.holds(top))
+    }
+
     fn visit(&mut self, import: &Import) -> Result<()> {
         let &Import {
             ref name,
-            file,
             origin,
             installed,
             deferred,
+            ..
         } = import;
         let db = self.db;
         let what = self.origins[origin].what();
@@ -471,13 +501,13 @@ impl Search<'_> {
             self.rejected.push((origin, format!("{what} {EMBEDDED}")));
             return Ok(());
         }
-        let module = resolve(self.db, self.resolver, self.root, file, name);
-        let search_path = module.and_then(|module| module.search_path(db));
-        if let Some(module) = module
-            && search_path.is_some_and(SearchPath::is_first_party)
+        let found = self.locate(name)?;
+        let local = self.shadows(name, found.as_ref())?;
+        if let Some(Found::Source { path, root }) = &found
+            && (local || self.embedded_roots.contains(root))
         {
-            let bundled = module
-                .file(db)
+            let bundled = files::system_path_to_file(db, path)
+                .ok()
                 .and_then(|file| self.program.get(&file))
                 .copied();
             if !installed || bundled.is_some_and(|doctest| !doctest || self.origins[origin].doctest)
@@ -494,46 +524,31 @@ impl Search<'_> {
                 return Ok(());
             }
         }
-        if !search_path.is_some_and(SearchPath::is_first_party)
-            && self.standard_library(import, search_path)
-        {
+        if !local && self.standard_library(import) {
             return Ok(());
         }
-        let Some(module) = module else {
-            match self.absent(file, name)? {
-                Some(absent) => self.provide(absent, origin, &what, deferred),
-                None if included && !installed => self.unknown.push(origin),
-                None => {}
+        match found {
+            Some(Found::Source { path, root }) => self.source(import, &path, &root)?,
+            Some(Found::Namespace(_)) => {
+                self.namespaces.insert(name.as_str().replace('.', "/"));
             }
-            return Ok(());
-        };
-        let (Some(source), Some(search_path)) = (module.file(db), search_path) else {
-            return self.namespace(file, name, origin, &what, deferred);
-        };
-        self.source(import, source, search_path)
+            Some(found) => self.provide(found, name, origin, deferred)?,
+            None if included && !installed => self.unknown.push(origin),
+            None => {}
+        }
+        Ok(())
     }
 
-    fn source(&mut self, import: &Import, source: File, search_path: &SearchPath) -> Result<()> {
+    fn source(&mut self, import: &Import, path: &SystemPath, root: &SystemPath) -> Result<()> {
         let &Import {
             ref name,
-            file,
             origin,
             deferred,
             ..
         } = import;
-        let db = self.db;
         let what = self.origins[origin].what();
-        let path = source
-            .path(db)
-            .as_system_path()
-            .context("an installed module is not on disk")?;
-        let root = search_path
-            .as_system_path()
-            .context("an installed module is not on disk")?;
-        if let Some(compiled) = self.beside(file, name, path, root)? {
-            self.provide(compiled, origin, &what, deferred);
-            return Ok(());
-        }
+        let source = files::system_path_to_file(self.db, path)
+            .with_context(|| format!("cannot read {path}"))?;
         if !self.program.contains_key(&source) {
             self.reach(path.to_path_buf(), archive_name(path, root)?, root, origin);
         }
@@ -563,7 +578,7 @@ impl Search<'_> {
             }
         };
         let body = parsed.as_ref().map_or(&[][..], |parsed| parsed.suite());
-        let model = SemanticModel::new(db, db.program_file(source));
+        let model = SemanticModel::new(self.db, self.db.program_file(source));
         let dead = Dead::in_installed(&model, body);
         for (stmt, in_function) in program::runtime_imports(body, &dead) {
             let deferred = deferred || in_function;
@@ -583,34 +598,11 @@ impl Search<'_> {
     }
 }
 
-// What provides a module that ty finds no source for.
-enum Absent {
-    // An extension module the interpreter loads, with its archive name and
-    // the search path that holds it.
-    Extension(SystemPathBuf, String, SystemPathBuf),
-    // What the interpreter cannot run, as a rejection names it.
-    Needs(String),
-}
-
 // Report whether the file `name` may be a compiled extension module
 // `stem`, whatever release or platform it is for.
 fn compiled(name: &str, stem: &str) -> bool {
     let extension = Path::new(name).extension().and_then(OsStr::to_str);
     matches!(extension, Some("so" | "pyd")) && name.split('.').next() == Some(stem)
-}
-
-impl Absent {
-    fn from(extension: Extension, root: &SystemPath) -> Result<Self> {
-        Ok(match extension {
-            Extension::Loads(path) => {
-                let path = SystemPathBuf::from_path_buf(path)
-                    .map_err(|path| anyhow!("{} is not valid UTF-8", path.display()))?;
-                let name = archive_name(&path, root)?;
-                Self::Extension(path, name, root.to_path_buf())
-            }
-            Extension::Refused(reason) => Self::Needs(reason),
-        })
-    }
 }
 
 fn archive_name(path: &SystemPath, root: &SystemPath) -> Result<String> {

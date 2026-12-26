@@ -1,5 +1,5 @@
 use std::{
-    cell::OnceCell,
+    cell::{OnceCell, RefCell},
     collections::{BTreeSet, HashMap, HashSet, VecDeque},
     env, fs,
 };
@@ -8,7 +8,7 @@ use ruff_db::{Db as _, system::SystemPath};
 use ruff_python_ast::PythonVersion;
 use ty_module_resolver::{FallibleStrategy, ResolverEnvironment, SearchPathSettings};
 
-use super::super::Search;
+use super::super::{Search, locate};
 use crate::{
     analysis::{self, Purpose},
     testing,
@@ -76,11 +76,13 @@ fn distribution_files_preserve_search_path_precedence() {
     }
     .to_search_paths(db.system(), db.vendored(), &FallibleStrategy)
     .unwrap();
+    let resolver = ResolverEnvironment::new(&db, PythonVersion::PY314, settings);
     let target = || unreachable!("shadowed extension must not be inspected");
     let search = Search {
         db: &db,
         root: SystemPath::from_std_path(&root).unwrap(),
-        resolver: ResolverEnvironment::new(&db, PythonVersion::PY314, settings),
+        embedded_roots: &[],
+        resolver,
         minor: 14,
         missing: &[],
         target: &target,
@@ -88,7 +90,12 @@ fn distribution_files_preserve_search_path_precedence() {
         described: OnceCell::new(),
         stdlib_extensions: HashSet::new(),
         program: HashMap::from([(entry, false)]),
-        archives: Vec::new(),
+        path: locate::path(
+            ty_module_resolver::system_module_search_paths(&db, resolver),
+            &[],
+        )
+        .unwrap(),
+        located: RefCell::default(),
         origins: Vec::new(),
         queue: VecDeque::new(),
         seen: HashMap::new(),
@@ -133,10 +140,12 @@ fn distribution_files_preserve_search_path_precedence() {
         &env::current_exe().unwrap(),
         &[],
         vec![".abi3.so".into(), ".so".into()],
+        HashSet::new(),
         false,
     )
     .unwrap();
     assert!(search.described.set(native).is_ok());
+    search.located.take();
     let index = Index::read(&roots).unwrap();
     let files = search.files(&index).unwrap();
     assert!(files.contains_key("native.so"));

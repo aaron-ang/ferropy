@@ -16,6 +16,7 @@ fn target(free_threaded: bool) -> Target {
             ".so".to_owned(),
         ]
         .to_vec(),
+        internal: HashSet::new(),
         free_threaded,
         hooks: &["PyInit_"],
         format: BinaryFormat::Elf,
