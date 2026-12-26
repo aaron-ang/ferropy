@@ -7,6 +7,10 @@
 //! can raise. This follows every path through a scope, with the types that
 //! each variable can hold there. A read is safe where its type also covers the
 //! values that arrive on the paths that ty ignores.
+//!
+//! TODO: ty releases after 0.0.25 follow exceptions and jumps into `finally`
+//! (<https://github.com/astral-sh/ruff/pull/24886>). After upgrading, remove the
+//! checks that this makes redundant.
 
 mod places;
 mod state;
