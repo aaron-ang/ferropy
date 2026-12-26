@@ -12,8 +12,7 @@ use super::{Emitter, unwind};
 use crate::analysis::{
     deletions,
     exceptions::{self, Raised},
-    flow,
-    unwinding::{self, clauses_before_finally},
+    flow::{self, clauses_before_finally},
 };
 use crate::rust_type::RustType;
 
@@ -142,7 +141,7 @@ impl Emitter<'_, '_> {
         for ExceptHandler::ExceptHandler(handler) in &clauses.handlers {
             self.bound.clone_from(&entry);
             self.poisoned.clone_from(&poisoned);
-            let runs = unwinding::runs(&self.model, &handler.body);
+            let runs = flow::runs(&self.model, &handler.body);
             let body = if runs {
                 self.handler(handler, &id)?
             } else {

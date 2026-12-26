@@ -10,7 +10,7 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 
-use crate::analysis::unwinding::clauses_before_finally;
+use crate::analysis::flow::clauses_before_finally;
 
 type Names<'s> = HashSet<&'s str>;
 

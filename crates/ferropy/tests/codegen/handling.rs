@@ -357,16 +357,98 @@ fn rejects_reads_after_a_jump_from_a_later_clause() {
                     break
             print(name)
 
+        def pair(value: int) -> tuple[int | None, str]:
+            return (value if value > 0 else None, "t")
+
+        def holds() -> None:
+            both = pair(1)
+            if both[0] is None:
+                return
+            for _ in range(2):
+                print(both[0] is None)
+                try:
+                    continue
+                finally:
+                    both = pair(0)
+
+        def indexes(both: tuple[int | None, str], count: int) -> None:
+            try:
+                if both[-2] is None or both[False] is None:
+                    return
+                print(1 // count)
+            finally:
+                print(both[-2] is None, both[0] is None)
+
         alias("a")
         cleans(0)
         handles("z")
         deletes(0)
+        holds()
+        indexes(pair(0), 1)
     "#}), @"
     input.py:7:15: error[unsupported-syntax] reading `value` where a `try` statement that ends early can leave another type is not supported yet
     input.py:17:11: error[unsupported-syntax] reading `state` where a `try` statement that ends early can leave another type is not supported yet
     input.py:22:15: error[unsupported-syntax] reading `state` where a `try` statement that ends early can leave another type is not supported yet
     input.py:33:11: error[unsupported-syntax] reading `state` where a `try` statement that ends early can leave another type is not supported yet
     input.py:44:11: error[possibly-unbound] reading `name` before every path assigns it is not supported
+    input.py:54:15: error[unsupported-syntax] reading `both` where a `try` statement that ends early can leave another type is not supported yet
+    input.py:66:15: error[unsupported-syntax] reading `both` where a `try` statement that ends early can leave another type is not supported yet
+    input.py:66:33: error[unsupported-syntax] reading `both` where a `try` statement that ends early can leave another type is not supported yet
+    ");
+}
+
+// The gate does not follow the paths itself, so it also rejects safe reads.
+#[test]
+fn rejects_reads_that_ty_cannot_show_to_be_safe() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        def rebinds(name: str | None, count: int) -> int:
+            if name is None:
+                return 0
+            try:
+                name = name + "x"
+                return 1 // count
+            finally:
+                print(len(name))
+
+        def items(numbers: list[int]) -> None:
+            counts = {"done": 0}
+            try:
+                for number in numbers:
+                    counts["done"] += 6 // number
+            finally:
+                print(counts["done"])
+
+        def replaces(count: int) -> None:
+            for index in range(3):
+                try:
+                    print(1 // count)
+                    state = "a"
+                finally:
+                    state = None
+                    if index == 1:
+                        continue
+                    state = "b"
+                print(state + "!")
+
+        def compares(limit: int) -> None:
+            for number in range(limit):
+                try:
+                    if number == 6:
+                        continue
+                    print(str(number))
+                finally:
+                    if number == 6:
+                        print("six", number)
+
+        rebinds("a", 1)
+        items([1, 0])
+        replaces(1)
+        compares(8)
+    "#}), @"
+    input.py:8:19: error[unsupported-syntax] reading `name` where a `try` statement that ends early can leave another type is not supported yet
+    input.py:16:15: error[unsupported-syntax] reading `counts` where a `try` statement that ends early can leave another type is not supported yet
+    input.py:28:15: error[unsupported-syntax] reading `state` where a `try` statement that ends early can leave another type is not supported yet
+    input.py:38:30: error[unsupported-syntax] reading `number` where a `try` statement that ends early can leave another type is not supported yet
     ");
 }
 
