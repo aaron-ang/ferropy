@@ -7,7 +7,7 @@ use ruff_python_ast::{CmpOp, Expr, ExprAttribute, ExprSet, Operator};
 use ruff_text_size::{Ranged, TextRange};
 
 use super::expr::{Typed, unbox};
-use super::{Emitter, Unsupported, stmt};
+use super::{Emitter, Unsupported, operands::Operand, stmt};
 use crate::rust_type::RustType;
 
 // The set operation an operator performs.
@@ -150,11 +150,11 @@ impl Emitter<'_, '_> {
     pub(super) fn set_comparison(
         &mut self,
         op: CmpOp,
-        left: &Expr,
-        right: &Expr,
+        left: &Operand,
+        right: &Operand,
     ) -> Result<TokenStream> {
-        let (a, _) = self.borrowed(left)?;
-        let (b, _) = self.expr(right)?;
+        let (a, _) = self.borrowed_operand(left)?;
+        let (b, _) = self.value_operand(right)?;
         let b = stmt::ungroup(b);
         Ok(match op {
             CmpOp::Eq => quote!(#a.equals(&Source::from(#b))),

@@ -1,22 +1,72 @@
 use super::expr::{discard, supports_comparison};
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{format_ident, quote};
 use ruff_python_ast::{CmpOp, Expr, ExprCompare};
 use ruff_text_size::Ranged;
 
 use super::expr::{comparator, number};
-use super::{Emitter, Unsupported};
+use super::{Emitter, Unsupported, operands::Operand, stmt};
 use crate::rust_type::RustType::{self, Dict, List, Tuple};
 
 impl Emitter<'_, '_> {
     pub(super) fn comparison(&mut self, cmp: &ExprCompare) -> Result<TokenStream> {
-        let ([op], [left, right]) = (cmp.ops.as_ref(), cmp.operands.as_ref()) else {
-            bail!(
-                "{}: chained comparisons are unsupported",
-                self.location(cmp.start())
-            )
-        };
+        let first = Operand::Expr(&cmp.operands[0]);
+        if cmp.ops.len() == 1 {
+            return self.compared(cmp, 0, &first, &Operand::Expr(&cmp.operands[1]));
+        }
+        // Python evaluates both sides of the first comparison before it
+        // compares them.
+        let (first, evaluate) = self.held(0, &cmp.operands[0])?;
+        let tests = self.chain(cmp, 0, &first)?;
+        Ok(if evaluate.is_empty() {
+            tests
+        } else {
+            quote!(({ #evaluate #tests }))
+        })
+    }
+
+    // Emit the comparisons of a chain from the one at `index`, whose left
+    // operand is `left`. Python evaluates each operand once, and stops at the
+    // first comparison that is false.
+    fn chain(&mut self, cmp: &ExprCompare, index: usize, left: &Operand) -> Result<TokenStream> {
+        let right = &cmp.operands[index + 1];
+        if index + 1 == cmp.ops.len() {
+            return self.compared(cmp, index, left, &Operand::Expr(right));
+        }
+        let (right, evaluate) = self.held(index + 1, right)?;
+        let test = self.compared(cmp, index, left, &right)?;
+        let rest = self.chain(cmp, index + 1, &right)?;
+        Ok(if evaluate.is_empty() {
+            quote!((#test && #rest))
+        } else {
+            quote!(({ #evaluate #test && #rest }))
+        })
+    }
+
+    // Prepare an operand that a chain compares twice or before another
+    // operand runs: the code that evaluates it into a temporary, which an
+    // operand that code can read again in place does not need.
+    fn held<'e>(&mut self, index: usize, expr: &'e Expr) -> Result<(Operand<'e>, TokenStream)> {
+        if self.stable(expr) {
+            return Ok((Operand::Expr(expr), TokenStream::new()));
+        }
+        let (code, ty) = self.expr(expr)?;
+        let (name, code) = (format_ident!("o{index}"), stmt::ungroup(code));
+        Ok((
+            Operand::Held((quote!(#name), ty), expr),
+            quote!(let #name = #code;),
+        ))
+    }
+
+    fn compared(
+        &mut self,
+        cmp: &ExprCompare,
+        index: usize,
+        left: &Operand,
+        right: &Operand,
+    ) -> Result<TokenStream> {
+        let op = &cmp.ops[index];
         if matches!(op, CmpOp::Is | CmpOp::IsNot) {
             let test = self.is_none(cmp, left, right)?;
             return Ok(if *op == CmpOp::Is {
@@ -43,14 +93,14 @@ impl Emitter<'_, '_> {
                 op.as_str()
             );
         }
-        if self.ty(left)?.is_set() && self.ty(right)?.is_set() {
+        if self.operand_type(left)?.is_set() && self.operand_type(right)?.is_set() {
             return self.set_comparison(*op, left, right);
         }
         let ordering = !matches!(op, CmpOp::Eq | CmpOp::NotEq);
         let union = |ty| matches!(ty, RustType::Optional(_) | RustType::Value);
-        if !ordering && (union(self.ty(left)?) || union(self.ty(right)?)) {
-            let a = self.tagged(left)?;
-            let b = self.tagged(right)?;
+        if !ordering && (union(self.operand_type(left)?) || union(self.operand_type(right)?)) {
+            let a = self.tagged_operand(left)?;
+            let b = self.tagged_operand(right)?;
             let test = quote!(#a.equals(&#b)?);
             return Ok(if *op == CmpOp::Eq {
                 test
@@ -58,8 +108,8 @@ impl Emitter<'_, '_> {
                 quote!((!#test))
             });
         }
-        let (a, l) = self.borrowed(left)?;
-        let (b, r) = self.borrowed(right)?;
+        let (a, l) = self.borrowed_operand(left)?;
+        let (b, r) = self.borrowed_operand(right)?;
         if l == r && !ordering && matches!(l, List | Dict | Tuple) {
             let test = quote!(#a.equals(&#b)?);
             return Ok(if *op == CmpOp::Eq {
@@ -84,8 +134,8 @@ impl Emitter<'_, '_> {
                 "unsupported-operation",
                 format!(
                     "comparing `{}` with `{}` using `{}`",
-                    self.python_type(left),
-                    self.python_type(right),
+                    self.python_type(&cmp.operands[index]),
+                    self.python_type(&cmp.operands[index + 1]),
                     op.as_str()
                 ),
                 false,
@@ -96,8 +146,10 @@ impl Emitter<'_, '_> {
             return Ok(quote!((#a #op #b)));
         }
         // Mixed comparisons convert owned temporaries without moving a local.
-        let owned = |expr: &Expr, code: TokenStream, ty| {
-            if matches!(expr, Expr::Name(_)) && ty == RustType::Int {
+        let owned = |operand: &Operand, code: TokenStream, ty| {
+            if matches!(operand, Operand::Expr(Expr::Name(_)) | Operand::Held(..))
+                && ty == RustType::Int
+            {
                 quote!(#code.clone())
             } else {
                 code
@@ -109,30 +161,34 @@ impl Emitter<'_, '_> {
     }
 
     // Identity between objects other than `None` waits for classes.
-    pub(super) fn is_none(
+    fn is_none(
         &mut self,
         cmp: &ExprCompare,
-        left: &Expr,
-        right: &Expr,
+        left: &Operand,
+        right: &Operand,
     ) -> Result<TokenStream> {
-        let ((operand, Expr::NoneLiteral(_)) | (Expr::NoneLiteral(_), operand)) = (left, right)
+        let ((operand, Operand::Expr(Expr::NoneLiteral(_)))
+        | (Operand::Expr(Expr::NoneLiteral(_)), operand)) = (left, right)
         else {
             bail!(
                 "{}: identity is only supported with None",
                 self.location(cmp.start())
             )
         };
-        if let Expr::Name(name) = operand
+        if let Operand::Expr(Expr::Name(name)) = operand
             && let Some((place, RustType::Optional(_) | RustType::Value)) = self.stored(name)
         {
             return Ok(quote!(#place.is_none()));
         }
-        let (code, ty) = self.borrowed(operand)?;
+        let (code, ty) = self.borrowed_operand(operand)?;
         Ok(match ty {
             RustType::Optional(_) | RustType::Value => quote!(#code.is_none()),
             RustType::None => discard(&code, quote!(true)),
             // Reading a local has no effect; a global read can raise.
-            _ if matches!(operand, Expr::Name(name) if self.stored(name).is_some()) => {
+            _ if matches!(operand, Operand::Held(..))
+                || matches!(operand, Operand::Expr(Expr::Name(name))
+                    if self.stored(name).is_some()) =>
+            {
                 quote!(false)
             }
             _ => quote!({ #code; false }),
@@ -140,16 +196,16 @@ impl Emitter<'_, '_> {
     }
 
     // Python evaluates the needle before the container.
-    pub(super) fn membership(
+    fn membership(
         &mut self,
         cmp: &ExprCompare,
-        left: &Expr,
-        right: &Expr,
+        left: &Operand,
+        right: &Operand,
     ) -> Result<TokenStream> {
-        let haystack = self.ty(right)?;
+        let haystack = self.operand_type(right)?;
         if haystack == RustType::String {
-            let needle = self.string(left)?;
-            let haystack = self.string(right)?;
+            let needle = self.string_operand(left)?;
+            let haystack = self.string_operand(right)?;
             return Ok(quote!(rt::strings::contains(&#needle, &#haystack)));
         }
         if !matches!(haystack, List | Dict | Tuple) && !haystack.is_set() {
@@ -158,10 +214,13 @@ impl Emitter<'_, '_> {
                 self.location(cmp.start())
             );
         }
-        let needle = self.boxed(left)?;
+        let needle = self.boxed_operand(left)?;
         // Reading a local in place has no side effects, so it can follow the
         // needle directly. Unwrapping or unboxing it can fail, so it cannot.
-        if let Expr::Name(name) = right {
+        if let Operand::Held((haystack, _), _) = right {
+            return Ok(quote!(#haystack.contains(&#needle)?));
+        }
+        if let Operand::Expr(Expr::Name(name)) = right {
             let (haystack, _) = self.read(name, false)?;
             if self
                 .stored(name)
@@ -170,7 +229,7 @@ impl Emitter<'_, '_> {
                 return Ok(quote!(#haystack.contains(&#needle)?));
             }
         }
-        let (haystack, _) = self.expr(right)?;
+        let (haystack, _) = self.value_operand(right)?;
         Ok(quote!(({ let needle = #needle; #haystack.contains(&needle)? })))
     }
 }

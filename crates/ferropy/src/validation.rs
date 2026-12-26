@@ -985,24 +985,17 @@ impl<'a> Validator<'a, '_> {
             Expr::UnaryOp(unary) if matches!(unary.op, UnaryOp::UAdd | UnaryOp::USub) => {
                 self.check_union(&unary.operand);
             }
-            Expr::Compare(compare)
-                if compare
-                    .ops
-                    .iter()
-                    .any(|op| matches!(op, CmpOp::Lt | CmpOp::LtE | CmpOp::Gt | CmpOp::GtE)) =>
-            {
-                for operand in &compare.operands {
-                    self.check_union(operand);
-                }
-            }
-            Expr::Compare(compare)
-                if compare
-                    .ops
-                    .iter()
-                    .any(|op| matches!(op, CmpOp::In | CmpOp::NotIn)) =>
-            {
-                for haystack in &compare.operands[1..] {
-                    self.check_union(haystack);
+            Expr::Compare(compare) => {
+                for (index, operand) in compare.operands.iter().enumerate() {
+                    let left = index.checked_sub(1).map(|index| compare.ops[index]);
+                    let right = compare.ops.get(index).copied();
+                    let ordered = [left, right]
+                        .into_iter()
+                        .flatten()
+                        .any(|op| matches!(op, CmpOp::Lt | CmpOp::LtE | CmpOp::Gt | CmpOp::GtE));
+                    if ordered || matches!(left, Some(CmpOp::In | CmpOp::NotIn)) {
+                        self.check_union(operand);
+                    }
                 }
             }
             Expr::Subscript(subscript) => self.check_union(&subscript.value),

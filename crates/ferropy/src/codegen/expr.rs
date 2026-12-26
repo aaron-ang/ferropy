@@ -6,7 +6,10 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
-use super::{Emitter, Unsupported, imports, projection::Consumption, scope::Access, sets, stmt};
+use super::{
+    Emitter, Unsupported, imports, operands::Operand, projection::Consumption, scope::Access, sets,
+    stmt,
+};
 use crate::analysis::{self, ownership::Operations};
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, F64, List, Tuple};
 use crate::syntax;
@@ -354,11 +357,7 @@ impl Emitter<'_, '_> {
     }
 
     pub(super) fn string(&mut self, expr: &Expr) -> Result<TokenStream> {
-        let (value, ty) = self.borrowed(expr)?;
-        if ty != RustType::String {
-            bail!("{}: expected a string", self.location(expr.start()));
-        }
-        Ok(value)
+        self.string_operand(&Operand::Expr(expr))
     }
 
     // Produce a `&str` for a `str` operand. A literal needs no `String`.

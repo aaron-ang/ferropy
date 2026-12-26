@@ -6,6 +6,8 @@ mod c_abi;
 mod cli;
 #[path = "codegen/collections.rs"]
 mod collections;
+#[path = "codegen/comparisons.rs"]
+mod comparisons;
 #[path = "codegen/comprehensions.rs"]
 mod comprehensions;
 #[path = "codegen/control_flow.rs"]

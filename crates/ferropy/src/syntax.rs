@@ -176,12 +176,15 @@ pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
         Expr::UnaryOp(unary) if unary.op == UnaryOp::Invert => {
             unsupported("`~` operator", UNPLANNED)
         }
-        Expr::Compare(compare) if compare.ops.len() > 1 => {
-            unsupported("chained comparison", UNPLANNED)
-        }
         Expr::Compare(compare)
-            if matches!(compare.ops[0], CmpOp::Is | CmpOp::IsNot)
-                && !compare.operands.iter().any(Expr::is_none_literal_expr) =>
+            if compare
+                .ops
+                .iter()
+                .zip(compare.operands.windows(2))
+                .any(|(op, pair)| {
+                    matches!(op, CmpOp::Is | CmpOp::IsNot)
+                        && !pair.iter().any(Expr::is_none_literal_expr)
+                }) =>
         {
             unsupported(
                 "identity comparison with a value other than `None`",

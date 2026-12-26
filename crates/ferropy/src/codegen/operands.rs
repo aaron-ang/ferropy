@@ -18,12 +18,15 @@ pub(super) enum Operand<'e> {
     Value(Typed, TextSize),
     /// A value that is already evaluated from an expression.
     Read(Typed, &'e Expr),
+    /// A value from an expression that a temporary holds, so that the code
+    /// can read it several times.
+    Held(Typed, &'e Expr),
 }
 
 impl Operand<'_> {
     pub(super) fn start(&self) -> TextSize {
         match self {
-            Operand::Expr(expr) | Operand::Read(_, expr) => expr.start(),
+            Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr) => expr.start(),
             Operand::Value(_, at) => *at,
         }
     }
@@ -33,14 +36,18 @@ impl Emitter<'_, '_> {
     pub(super) fn operand_type(&self, operand: &Operand) -> Result<RustType> {
         match operand {
             Operand::Expr(expr) => self.ty(*expr),
-            Operand::Value((_, ty), _) | Operand::Read((_, ty), _) => Ok(*ty),
+            Operand::Value((_, ty), _) | Operand::Read((_, ty), _) | Operand::Held((_, ty), _) => {
+                Ok(*ty)
+            }
         }
     }
 
     pub(super) fn borrowed_operand(&mut self, operand: &Operand) -> Result<Typed> {
         match operand {
             Operand::Expr(expr) => self.borrowed(expr),
-            Operand::Value(value, _) | Operand::Read(value, _) => Ok(value.clone()),
+            Operand::Value(value, _) | Operand::Read(value, _) | Operand::Held(value, _) => {
+                Ok(value.clone())
+            }
         }
     }
 
@@ -48,6 +55,8 @@ impl Emitter<'_, '_> {
         match operand {
             Operand::Expr(expr) => self.expr(expr),
             Operand::Value(value, _) | Operand::Read(value, _) => Ok(value.clone()),
+            Operand::Held((code, ty), _) if ty.is_copy() => Ok((code.clone(), *ty)),
+            Operand::Held((code, ty), _) => Ok((quote!(#code.clone()), *ty)),
         }
     }
 
@@ -59,7 +68,9 @@ impl Emitter<'_, '_> {
         container: RustType,
     ) -> Result<RustType> {
         match operand {
-            Operand::Expr(expr) | Operand::Read(_, expr) => self.mutable_item_type(expr, container),
+            Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr) => {
+                self.mutable_item_type(expr, container)
+            }
             Operand::Value(..) => Ok(RustType::Value),
         }
     }
@@ -67,14 +78,15 @@ impl Emitter<'_, '_> {
     pub(super) fn tagged_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
         match operand {
             Operand::Expr(expr) => self.tagged(expr),
-            Operand::Value(value, _) | Operand::Read(value, _) => Ok(expr::boxed(value.clone())),
+            Operand::Held((code, RustType::Value), _) => Ok(code.clone()),
+            _ => self.boxed_operand(operand),
         }
     }
 
     pub(super) fn boxed_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
         match operand {
             Operand::Expr(expr) => self.boxed(expr),
-            Operand::Value(value, _) | Operand::Read(value, _) => Ok(expr::boxed(value.clone())),
+            _ => Ok(expr::boxed(self.value_operand(operand)?)),
         }
     }
 
@@ -83,13 +95,20 @@ impl Emitter<'_, '_> {
         operand: &Operand,
         target: RustType,
     ) -> Result<TokenStream> {
-        match operand {
-            Operand::Expr(expr) => self.expected(expr, target),
-            Operand::Value(..) | Operand::Read(..) => {
-                let value = self.value_operand(operand)?;
-                self.converted(value, target, operand.start())
-            }
+        if let Operand::Expr(expr) = operand {
+            self.expected(expr, target)
+        } else {
+            let value = self.value_operand(operand)?;
+            self.converted(value, target, operand.start())
         }
+    }
+
+    pub(super) fn string_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
+        let (value, ty) = self.borrowed_operand(operand)?;
+        if ty != RustType::String {
+            bail!("{}: expected a string", self.location(operand.start()));
+        }
+        Ok(value)
     }
 
     pub(super) fn numeric_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
@@ -108,20 +127,20 @@ impl Emitter<'_, '_> {
     }
 
     pub(super) fn index_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
-        match operand {
-            Operand::Expr(expr) => self.index(expr),
-            Operand::Value(..) | Operand::Read(..) => {
-                let value = self.expected_operand(operand, RustType::Int)?;
-                Ok(quote!(&#value))
-            }
+        if let Operand::Expr(expr) = operand {
+            self.index(expr)
+        } else {
+            let value = self.expected_operand(operand, RustType::Int)?;
+            Ok(quote!(&#value))
         }
     }
 
     pub(super) fn source_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
         match operand {
             Operand::Expr(expr) => self.source(expr),
-            Operand::Read(value, expr) => {
-                sets::typed_source(value.clone(), expr.range(), Some(self.python_type(expr)))
+            Operand::Read(_, expr) | Operand::Held(_, expr) => {
+                let value = self.value_operand(operand)?;
+                sets::typed_source(value, expr.range(), Some(self.python_type(expr)))
             }
             Operand::Value(value, at) => {
                 sets::typed_source(value.clone(), TextRange::empty(*at), None)
