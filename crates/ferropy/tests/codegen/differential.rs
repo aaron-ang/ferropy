@@ -71,6 +71,23 @@ pub fn execute_with(
     (rust, expected, native)
 }
 
+// Run `program` natively without CPython, for behavior that differs from
+// CPython on purpose, and check what it prints. The test directory lives
+// until the check, so a mismatch keeps the generated files.
+pub fn native_prints(program: impl Into<Program>, python: &str, expected: &str) {
+    let dir = support::test_dir();
+    let program = program.into();
+    let checked = check(&dir, &program, python);
+    assert!(checked.status.success(), "{checked:?}");
+    let rust = support::generated_rust(&dir, program.entry());
+    let output = native::native(&dir, &rust, python).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        support::text_mode(expected)
+    );
+}
+
 pub fn cpython(version: &str, script: &Path) -> Output {
     cpython_command(version, script)
         .output()
