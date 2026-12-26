@@ -8,14 +8,28 @@ thread_local! {
     /// ITEMS
     static G1: rt::Global<PyList> = const { rt::Global::new() };
 }
+const NAMES: &[rt::Name] = &[
+    rt::Name::Bound("__name__"),
+    rt::Name::Bound("__doc__"),
+    rt::Name::Bound("__package__"),
+    rt::Name::Bound("__loader__"),
+    rt::Name::Bound("__spec__"),
+    rt::Name::Bound("__builtins__"),
+    rt::Name::Bound("__annotate__"),
+    rt::Name::Bound("__conditional_annotations__"),
+    rt::Name::Checked("LIMIT", || rt::Global::bound(&G0)),
+    rt::Name::Checked("ITEMS", || rt::Global::bound(&G1)),
+    rt::Name::Bound("limit"),
+    rt::Name::Bound("add"),
+];
 fn f0() -> rt::Result<PyInt> {
-    if rt::Global::name(&G0, "LIMIT")?.is_none() {
+    if rt::Global::name(&G0, &N0, PYTHON)?.is_none() {
         return Ok(PyInt::from(-1i64));
     }
-    return Ok(rt::Global::name(&G0, "LIMIT")?.unwrap());
+    return Ok(rt::Global::name(&G0, &N0, PYTHON)?.unwrap());
 }
 fn f1(v0: PyInt) -> rt::Result<()> {
-    rt::Global::name(&G1, "ITEMS")?.append(Value::from(v0));
+    rt::Global::name(&G1, &N1, PYTHON)?.append(Value::from(v0));
     Ok(())
 }
 fn run() -> rt::Result<()> {
@@ -25,6 +39,27 @@ fn run() -> rt::Result<()> {
     rt::Global::store(&G0, Some(PyInt::from(5i64)));
     f1(f0()?)?;
     f1(PyInt::from(2i64))?;
-    rt::println!("{}", rt::Global::name(&G1, "ITEMS")?.to_str(PYTHON)?);
+    rt::println!("{}", rt::Global::name(&G1, &N2, PYTHON)?.to_str(PYTHON)?);
     Ok(())
 }
+const N0: rt::Missing = rt::Missing {
+    name: "LIMIT",
+    locals: &[],
+    globals: NAMES,
+    self_attribute: false,
+    standard_library: false,
+};
+const N1: rt::Missing = rt::Missing {
+    name: "ITEMS",
+    locals: &["n"],
+    globals: NAMES,
+    self_attribute: false,
+    standard_library: false,
+};
+const N2: rt::Missing = rt::Missing {
+    name: "ITEMS",
+    locals: &[],
+    globals: NAMES,
+    self_attribute: false,
+    standard_library: false,
+};

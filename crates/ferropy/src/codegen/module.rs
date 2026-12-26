@@ -9,7 +9,7 @@ use quote::{format_ident, quote};
 use ruff_python_ast::StmtFunctionDef;
 use ruff_text_size::{Ranged, TextRange};
 
-use super::{Crate, Emitter, Shared, Unsupported, functions};
+use super::{Crate, Emitter, Shared, Unsupported, functions, missing};
 use crate::analysis;
 use crate::program::Program;
 
@@ -106,6 +106,7 @@ pub(super) fn emit_module(
             }
         });
     }
+    items.extend(missing::declare(&emitter.missing));
     Ok(Emitted {
         items,
         rejected: emitter.rejected,
@@ -162,8 +163,14 @@ fn emit_function(emitter: &mut Emitter, def: &StmtFunctionDef, key: &str) -> Res
 }
 
 // A module whose code runs on import also gets `reset`, which unbinds every
-// name.
-pub(super) fn declare_globals(shared: &Shared, index: usize) -> TokenStream {
+// name, and one whose `items` can raise `NameError` gets the names its hint
+// searches.
+pub(super) fn declare_globals(
+    program: &Program,
+    shared: &Shared,
+    index: usize,
+    items: &TokenStream,
+) -> TokenStream {
     let mut globals = shared
         .globals
         .iter()
@@ -191,7 +198,8 @@ pub(super) fn declare_globals(shared: &Shared, index: usize) -> TokenStream {
             }
         }
     });
-    quote!(#statics #reset)
+    let names = missing::names(program, shared, index, items);
+    quote!(#statics #reset #names)
 }
 
 pub(super) fn runtime_imports(used: &HashSet<String>) -> TokenStream {

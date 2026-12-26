@@ -178,6 +178,9 @@ pub(super) struct Emitter<'a, 'db> {
     // its functions.
     pub(super) early: HashSet<String>,
     pub(super) early_modules: HashMap<String, Vec<String>>,
+    // The reads whose `NameError` hints the module declares as constants,
+    // in the order the code first emits them.
+    pub(super) missing: Vec<TokenStream>,
 }
 
 impl<'a, 'db> Emitter<'a, 'db> {
@@ -217,6 +220,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             poisoned: HashSet::new(),
             early: HashSet::new(),
             early_modules: HashMap::new(),
+            missing: Vec::new(),
         }
     }
 }

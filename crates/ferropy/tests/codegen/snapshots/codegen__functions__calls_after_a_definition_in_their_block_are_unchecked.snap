@@ -6,12 +6,23 @@ thread_local! {
     /// first
     static G0: rt::Global<()> = const { rt::Global::new() };
 }
+const NAMES: &[rt::Name] = &[
+    rt::Name::Bound("__name__"),
+    rt::Name::Bound("__doc__"),
+    rt::Name::Bound("__package__"),
+    rt::Name::Bound("__loader__"),
+    rt::Name::Bound("__spec__"),
+    rt::Name::Bound("__builtins__"),
+    rt::Name::Bound("n"),
+    rt::Name::Checked("first", || rt::Global::bound(&G0)),
+    rt::Name::Bound("later"),
+];
 fn f0(v0: PyInt) -> rt::Result<PyInt> {
     return Ok((v0 + PyInt::from(1i64)));
 }
 fn f1() -> rt::Result<PyInt> {
     return Ok({
-        rt::Global::name(&G0, "first")?;
+        rt::Global::name(&G0, &N0, PYTHON)?;
         f0(PyInt::from(2i64))?
     });
 }
@@ -25,3 +36,10 @@ fn run() -> rt::Result<()> {
     rt::println!("{}", f1()?.to_str()?);
     Ok(())
 }
+const N0: rt::Missing = rt::Missing {
+    name: "first",
+    locals: &[],
+    globals: NAMES,
+    self_attribute: false,
+    standard_library: false,
+};

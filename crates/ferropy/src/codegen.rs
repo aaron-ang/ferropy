@@ -13,6 +13,7 @@ mod functions;
 mod imports;
 mod library;
 mod loops;
+mod missing;
 mod module;
 mod operands;
 mod ordering;
@@ -720,8 +721,8 @@ fn emit(
         rejected.extend(module.rejected.into_iter().map(|r| (index, r)));
         silenced.extend(module.silenced.into_iter().map(|range| (index, range)));
         let constants = finals::declare_constants(&shared, index);
-        let globals = declare_globals(&shared, index);
         let items = module.items;
+        let globals = declare_globals(program, &shared, index, &items);
         let body = quote!(#constants #globals #items);
         let used = identifiers(&body);
         bodies.push((body, used));

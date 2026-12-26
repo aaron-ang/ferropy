@@ -10,7 +10,7 @@ use std::{
     thread::{self, LocalKey, ThreadId},
 };
 
-use crate::{Python, Result, RuntimeError, strings};
+use crate::{Missing, Python, Result, RuntimeError, strings};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum State {
@@ -196,6 +196,12 @@ impl<T> Global<T> {
         Self(RefCell::new(None))
     }
 
+    /// Whether the module has bound the name.
+    #[must_use]
+    pub fn bound(key: &'static LocalKey<Self>) -> bool {
+        key.with(|global| global.0.borrow().is_some())
+    }
+
     /// Unbind the name, as a module whose code runs again starts with an
     /// empty namespace.
     pub fn clear(key: &'static LocalKey<Self>) {
@@ -226,14 +232,20 @@ impl<T: Clone + 'static> Global<T> {
         Self::load(key).expect("the module stores the value before any code reads it")
     }
 
-    /// Read the name from code in its own module.
+    /// Read the name from code in its own module, where `missing` describes
+    /// the read for the hint the error carries on `python`.
     ///
     /// # Errors
     ///
     /// Raises `NameError` if the module has not assigned the name yet.
-    pub fn name(key: &'static LocalKey<Self>, name: &str) -> Result<T> {
-        Self::load(key)
-            .ok_or_else(|| RuntimeError::owned(format!("NameError: name '{name}' is not defined")))
+    pub fn name(key: &'static LocalKey<Self>, missing: &Missing, python: Python) -> Result<T> {
+        Self::load(key).ok_or_else(|| {
+            RuntimeError::owned(format!(
+                "NameError: name '{}' is not defined{}",
+                missing.name,
+                missing.hint(python)
+            ))
+        })
     }
 
     /// Read the name as an attribute of its module, as `module.name` does.

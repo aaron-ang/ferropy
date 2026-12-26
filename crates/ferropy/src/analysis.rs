@@ -4,6 +4,7 @@ pub(crate) mod closure;
 pub(crate) mod deletions;
 pub(crate) mod effects;
 pub(crate) mod flow;
+pub(crate) mod frames;
 pub(crate) mod ownership;
 
 use anyhow::{Context, Result, anyhow};

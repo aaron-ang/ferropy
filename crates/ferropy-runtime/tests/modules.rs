@@ -1,13 +1,23 @@
 use std::thread;
 
-use ferropy_runtime::{Global, Module, Owner, Python};
+use ferropy_runtime::{Global, Missing, Module, Name, Owner, Python};
 
 thread_local! {
     static MODULE: Module = const { Module::new() };
     static FAILED: Module = const { Module::new() };
     static VALUE: Global<i64> = const { Global::new() };
     static CLEARED: Global<i64> = const { Global::new() };
+    static LENS: Global<i64> = const { Global::new() };
+    static VALUE_LATER: Global<i64> = const { Global::new() };
 }
+
+const X: Missing = Missing {
+    name: "x",
+    locals: &[],
+    globals: &[],
+    self_attribute: false,
+    standard_library: false,
+};
 
 #[test]
 fn modules_start_once_per_thread() {
@@ -20,7 +30,7 @@ fn modules_start_once_per_thread() {
 fn globals_raise_python_errors_until_bound() {
     let error = |result: ferropy_runtime::Result<i64>| result.unwrap_err().to_string();
     assert_eq!(
-        error(Global::name(&VALUE, "x")),
+        error(Global::name(&VALUE, &X, Python::V3_14)),
         "NameError: name 'x' is not defined"
     );
     assert_eq!(
@@ -32,7 +42,7 @@ fn globals_raise_python_errors_until_bound() {
         "ImportError: cannot import name 'x' from 'm' (/src/m.py)"
     );
     Global::store(&VALUE, 3);
-    assert_eq!(Global::name(&VALUE, "x").unwrap(), 3);
+    assert_eq!(Global::name(&VALUE, &X, Python::V3_14).unwrap(), 3);
     assert_eq!(Global::get(&VALUE), 3);
 }
 
@@ -75,7 +85,9 @@ fn cleared_globals_are_unbound() {
     Global::store(&CLEARED, 1);
     Global::clear(&CLEARED);
     assert_eq!(
-        Global::name(&CLEARED, "x").unwrap_err().to_string(),
+        Global::name(&CLEARED, &X, Python::V3_14)
+            .unwrap_err()
+            .to_string(),
         "NameError: name 'x' is not defined"
     );
 }
@@ -87,4 +99,33 @@ fn only_the_first_thread_enters_a_library() {
     assert!(OWNER.enter().is_ok());
     let other = thread::spawn(|| OWNER.enter()).join().unwrap();
     assert!(other.unwrap_err().to_string().starts_with("RuntimeError: "));
+}
+
+// The hint suggests a module-level name only once the module binds it.
+#[test]
+fn name_errors_suggest_names_bound_when_raised() {
+    static LENN: Missing = Missing {
+        name: "lenn",
+        locals: &[],
+        globals: &[
+            Name::Bound("f"),
+            Name::Checked("lens", || Global::bound(&LENS)),
+        ],
+        self_attribute: false,
+        standard_library: false,
+    };
+    let error = || {
+        Global::name(&VALUE_LATER, &LENN, Python::V3_14)
+            .unwrap_err()
+            .to_string()
+    };
+    assert_eq!(
+        error(),
+        "NameError: name 'lenn' is not defined. Did you mean: 'len'?"
+    );
+    Global::store(&LENS, 1);
+    assert_eq!(
+        error(),
+        "NameError: name 'lenn' is not defined. Did you mean: 'lens'?"
+    );
 }

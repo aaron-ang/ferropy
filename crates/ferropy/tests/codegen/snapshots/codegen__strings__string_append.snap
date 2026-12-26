@@ -6,6 +6,20 @@ thread_local! {
     /// GREETING
     static G0: rt::Global<String> = const { rt::Global::new() };
 }
+const NAMES: &[rt::Name] = &[
+    rt::Name::Bound("__name__"),
+    rt::Name::Bound("__doc__"),
+    rt::Name::Bound("__package__"),
+    rt::Name::Bound("__loader__"),
+    rt::Name::Bound("__spec__"),
+    rt::Name::Bound("__builtins__"),
+    rt::Name::Bound("build"),
+    rt::Name::Bound("double"),
+    rt::Name::Bound("prefix"),
+    rt::Name::Bound("alias"),
+    rt::Name::Checked("GREETING", || rt::Global::bound(&G0)),
+    rt::Name::Bound("greet"),
+];
 fn f0(v0: PyInt) -> rt::Result<String> {
     let mut v1: String;
     let mut v2: PyInt;
@@ -25,7 +39,7 @@ fn f1(mut v0: String) -> rt::Result<String> {
     return Ok(((v1 + &String::from("|")) + &v0));
 }
 fn f2() -> rt::Result<String> {
-    return Ok(rt::Global::name(&G0, "GREETING")?);
+    return Ok(rt::Global::name(&G0, &N0, PYTHON)?);
 }
 fn run() -> rt::Result<()> {
     let mut v0: String;
@@ -40,7 +54,14 @@ fn run() -> rt::Result<()> {
         rt::println!("{} {} {} {}", p0, p1, v0, v1);
     }
     rt::Global::store(&G0, String::from("hi"));
-    rt::Global::store(&G0, rt::Global::name(&G0, "GREETING")? + &String::from("!"));
+    rt::Global::store(&G0, rt::Global::name(&G0, &N0, PYTHON)? + &String::from("!"));
     rt::println!("{}", f2()?);
     Ok(())
 }
+const N0: rt::Missing = rt::Missing {
+    name: "GREETING",
+    locals: &[],
+    globals: NAMES,
+    self_attribute: false,
+    standard_library: false,
+};

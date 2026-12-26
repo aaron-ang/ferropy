@@ -410,7 +410,8 @@ impl Emitter<'_, '_> {
             }
             self.check_builtin_fallback(name)?;
             let (path, _) = self.global(self.module, key, RustType::None);
-            return Ok(Some(quote!(rt::Global::name(&#path, #key)?;)));
+            let missing = self.missing(name);
+            return Ok(Some(quote!(rt::Global::name(&#path, #missing, PYTHON)?;)));
         }
         if self.bound.contains(key) {
             return Ok(None);

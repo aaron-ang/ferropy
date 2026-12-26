@@ -243,18 +243,50 @@ mod m0 {
     fn reset() {
         rt::Global::clear(&G0);
     }
+    const NAMES: &[rt::Name] = &[
+        rt::Name::Bound("__name__"),
+        rt::Name::Bound("__doc__"),
+        rt::Name::Bound("__package__"),
+        rt::Name::Bound("__loader__"),
+        rt::Name::Bound("__spec__"),
+        rt::Name::Bound("__file__"),
+        rt::Name::Bound("__cached__"),
+        rt::Name::Bound("__builtins__"),
+        rt::Name::Bound("__annotate__"),
+        rt::Name::Bound("__conditional_annotations__"),
+        rt::Name::Bound("Callable"),
+        rt::Name::Bound("Final"),
+        rt::Name::Bound("attempts"),
+        rt::Name::Bound("select_value"),
+        rt::Name::Bound("SCALE"),
+        rt::Name::Checked("counts", || rt::Global::bound(&G0)),
+        rt::Name::Bound("tally"),
+        rt::Name::Bound("type"),
+        rt::Name::Bound("gen"),
+        rt::Name::Bound("describe"),
+        rt::Name::Bound("_hidden"),
+        rt::Name::Bound("describe_pair"),
+        rt::Name::Bound("_identity"),
+        rt::Name::Bound("descend"),
+        rt::Name::Bound("optional"),
+        rt::Name::Bound("scaled"),
+        rt::Name::Bound("apply"),
+        rt::Name::Bound("relay"),
+        rt::Name::Bound("_twice"),
+        rt::Name::Bound("doubled"),
+    ];
     pub(crate) fn f0(v0: String) -> rt::Result<PyNumber> {
         {
             let value = Value::from(
-                rt::Global::name(&G0, "counts")?
+                rt::Global::name(&G0, &N0, PYTHON)?
                     .get_or(Value::from(v0.clone()), Value::from(PyInt::from(0i64)))?
                     .number()?
                     .binary(Op::Add, PyNumber::from(PyInt::from(1i64)), PYTHON)?,
             );
-            rt::Global::name(&G0, "counts")?.set(Value::from(v0.clone()), value)?;
+            rt::Global::name(&G0, &N0, PYTHON)?.set(Value::from(v0.clone()), value)?;
         }
         return Ok(
-            rt::Global::name(&G0, "counts")?
+            rt::Global::name(&G0, &N0, PYTHON)?
                 .get(Value::from(v0))?
                 .number()?
                 .binary(Op::Mul, PyNumber::from(PyInt::from(K0)), PYTHON)?,
@@ -508,6 +540,13 @@ mod m0 {
         OWNER.enter()?;
         run()
     }
+    const N0: rt::Missing = rt::Missing {
+        name: "counts",
+        locals: &["word"],
+        globals: NAMES,
+        self_attribute: false,
+        standard_library: false,
+    };
 }
 /// `state`
 mod m1 {

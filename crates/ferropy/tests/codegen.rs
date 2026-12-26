@@ -30,6 +30,8 @@ mod imports;
 mod library;
 #[path = "codegen/modules.rs"]
 mod modules;
+#[path = "codegen/name_errors.rs"]
+mod name_errors;
 #[path = "codegen/native.rs"]
 mod native;
 #[path = "codegen/numbers.rs"]

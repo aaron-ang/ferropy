@@ -21,9 +21,9 @@ use crate::rust_type::RustType;
 // How code reads a module-level name kept as state, which decides the
 // exception Python raises while the name is unbound.
 #[derive(Clone, Copy)]
-pub(super) enum Access {
+pub(super) enum Access<'a> {
     // A name in its own module's code.
-    Name,
+    Name(&'a ExprName),
     // `module.name`.
     Attribute,
     // `from module import name`.
@@ -288,7 +288,7 @@ impl Emitter<'_, '_> {
         if function && !self.bound.contains(key) && analysis::module_level(&self.model, name) {
             self.check_builtin_fallback(name)?;
             let narrowed = self.ty(name)?;
-            return Ok(self.read_global(self.module, key, narrowed, Access::Name));
+            return Ok(self.read_global(self.module, key, narrowed, Access::Name(name)));
         }
         if !self.bound.contains(key) {
             return Err(unbound(name));
@@ -302,7 +302,7 @@ impl Emitter<'_, '_> {
             return Ok(constant);
         }
         if !function && self.is_global(key) {
-            return Ok(self.read_global(self.module, key, narrowed, Access::Name));
+            return Ok(self.read_global(self.module, key, narrowed, Access::Name(name)));
         }
         let storage = self.locals[key].ty;
         let storage = if holds(storage, narrowed) {
@@ -412,7 +412,7 @@ impl Emitter<'_, '_> {
         module: usize,
         name: &str,
         narrowed: RustType,
-        access: Access,
+        access: Access<'_>,
     ) -> Typed {
         // A function can read `module.name` before the import runs, which
         // only module state detects. Elsewhere the module has run unless an
@@ -450,7 +450,10 @@ impl Emitter<'_, '_> {
                 };
                 quote!(rt::Module::#method(&crate::#state::MODULE, &#path, #owner, #name, #origin, PYTHON)?)
             }
-            Access::Name => quote!(rt::Global::name(&#path, #name)?),
+            Access::Name(read) => {
+                let missing = self.missing(read);
+                quote!(rt::Global::name(&#path, #missing, PYTHON)?)
+            }
             Access::Attribute => quote!(rt::Global::attribute(&#path, #owner, #name)?),
             Access::Import => {
                 let origin = target.path.as_str();

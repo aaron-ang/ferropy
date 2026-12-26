@@ -8,19 +8,31 @@ thread_local! {
     /// double
     static G1: rt::Global<()> = const { rt::Global::new() };
 }
+const NAMES: &[rt::Name] = &[
+    rt::Name::Bound("__name__"),
+    rt::Name::Bound("__doc__"),
+    rt::Name::Bound("__package__"),
+    rt::Name::Bound("__loader__"),
+    rt::Name::Bound("__spec__"),
+    rt::Name::Bound("__builtins__"),
+    rt::Name::Bound("early"),
+    rt::Name::Bound("total"),
+    rt::Name::Checked("late", || rt::Global::bound(&G0)),
+    rt::Name::Checked("double", || rt::Global::bound(&G1)),
+];
 fn f0() -> rt::Result<PyInt> {
     return Ok(
         (((rt::Global::attribute(&crate::m1::G0, "early", "BASE")?
             + {
-                rt::Global::name(&G0, "late")?;
+                rt::Global::name(&G0, &N0, PYTHON)?;
                 rt::Global::attribute(&crate::m2::G0, "late", "VALUE")?
             })
             + {
-                rt::Global::name(&G0, "late")?;
+                rt::Global::name(&G0, &N0, PYTHON)?;
                 crate::m2::f0(PyInt::from(2i64))?
             })
             + {
-                rt::Global::name(&G1, "double")?;
+                rt::Global::name(&G1, &N1, PYTHON)?;
                 crate::m2::f0(PyInt::from(1i64))?
             }),
     );
@@ -38,6 +50,20 @@ fn run() -> rt::Result<()> {
     rt::println!("{}", f0()?.to_str()?);
     Ok(())
 }
+const N0: rt::Missing = rt::Missing {
+    name: "late",
+    locals: &[],
+    globals: NAMES,
+    self_attribute: false,
+    standard_library: false,
+};
+const N1: rt::Missing = rt::Missing {
+    name: "double",
+    locals: &[],
+    globals: NAMES,
+    self_attribute: false,
+    standard_library: false,
+};
 /// `early`
 mod m1 {
     use ferropy_runtime::{self as rt, PyInt};

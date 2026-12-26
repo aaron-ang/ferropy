@@ -125,6 +125,7 @@ impl<'db> Emitter<'_, 'db> {
             poisoned: self.poisoned.clone(),
             early: self.early.clone(),
             early_modules: self.early_modules.clone(),
+            missing: Vec::new(),
         }
     }
 
