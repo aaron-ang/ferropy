@@ -84,6 +84,77 @@ fn archives_the_standard_library_separately() {
 }
 
 #[test]
+fn standard_library_packages_keep_regular_resources() {
+    let dir = tempfile::tempdir().unwrap();
+    let kept = [
+        "module.py",
+        "package/Grammar.txt",
+        "package/__init__.py",
+        "package/data/grammar.pickle",
+        "package/data/image.png",
+        "package/data/settings.json",
+        "package/template",
+    ];
+    let omitted = [
+        "root-data.txt",
+        "__pycache__/module.pyc",
+        "config-3.14/Makefile",
+        "config-3.14/config.py",
+        "lib-dynload/extension.so",
+        "site-packages/installed/data.txt",
+        "test/data.txt",
+        "test/__init__.py",
+        "tkinter/data.txt",
+        "turtle.py",
+        "package/__pycache__/cached.py",
+        "package/__pycache__/cached.pyc",
+        "package/stale.pyc",
+        "package/stale.pyo",
+        "package/build.o",
+        "package/build.obj",
+        "package/build.a",
+        "package/build.lib",
+    ];
+    for name in kept.into_iter().chain(omitted) {
+        let path = dir.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"resource\0\xff").unwrap();
+    }
+    let mut archive = super::Archive::new();
+    archive.stdlib(dir.path(), "stdlib/", true).unwrap();
+    let contents = archive.finish().unwrap();
+    assert_eq!(names(&contents), kept.map(|name| format!("stdlib/{name}")));
+    let mut archive = ZipArchive::new(Cursor::new(contents)).unwrap();
+    for name in kept {
+        let mut contents = Vec::new();
+        archive
+            .by_name(&format!("stdlib/{name}"))
+            .unwrap()
+            .read_to_end(&mut contents)
+            .unwrap();
+        assert_eq!(contents, b"resource\0\xff");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn standard_library_resources_do_not_follow_symbolic_links() {
+    use std::os::unix::fs as unix_fs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let package = dir.path().join("package");
+    fs::create_dir(&package).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let resource = outside.path().join("resource.txt");
+    fs::write(&resource, "outside").unwrap();
+    unix_fs::symlink(&resource, package.join("linked.txt")).unwrap();
+    unix_fs::symlink(outside.path(), package.join("linked-directory")).unwrap();
+    let mut archive = super::Archive::new();
+    archive.stdlib(dir.path(), "stdlib/", true).unwrap();
+    assert_eq!(names(&archive.finish().unwrap()), Vec::<String>::new());
+}
+
+#[test]
 fn embedded_modules_replace_duplicate_installed_files() {
     let dir = tempfile::tempdir().unwrap();
     let root = SystemPathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();

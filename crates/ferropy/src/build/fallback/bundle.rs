@@ -182,20 +182,27 @@ impl Archive {
         Ok(())
     }
 
-    // Exclude __pycache__ so runtime activity cannot change the archive.
+    // Packages keep their resources; top-level files remain Python modules.
+    // Bytecode depends on runtime activity; build inputs are not runtime resources.
     fn stdlib(&mut self, dir: &Path, prefix: &str, top: bool) -> Result<()> {
         let left_out = |name: &str| top && MISSING.contains(&name);
         for path in sorted(dir)? {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            if path.is_dir() {
+            let kind = fs::symlink_metadata(&path)?.file_type();
+            if kind.is_dir() {
                 if !(name == "__pycache__"
                     || left_out(&name)
                     || top && (SKIPPED.contains(&name.as_ref()) || name.starts_with("config-")))
                 {
                     self.stdlib(&path, &format!("{prefix}{name}/"), false)?;
                 }
-            } else if let Some(module) = name.strip_suffix(".py")
-                && !left_out(module)
+            } else if kind.is_file()
+                && (!top || name.ends_with(".py"))
+                && !name.strip_suffix(".py").is_some_and(left_out)
+                && !matches!(
+                    path.extension().and_then(|suffix| suffix.to_str()),
+                    Some("pyc" | "pyo" | "o" | "obj" | "a" | "lib")
+                )
             {
                 self.file(&format!("{prefix}{name}"), &fs::read(&path)?)?;
             }

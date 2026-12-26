@@ -19,6 +19,14 @@ per_release!(free_threaded:
     exits_like_cpython,
     raises_like_cpython,
     runs_from_another_directory,
+    reads_standard_library_resources,
+);
+
+per_release!([
+    "3.11" python_3_11,
+    "3.12" python_3_12,
+]:
+    loads_standard_library_grammars,
 );
 
 #[cfg(target_os = "linux")]
@@ -62,6 +70,51 @@ fn runs_like_cpython(python: &str) {
     binary.to_str().unwrap().clone_into(&mut invoked[0]);
     assert_eq!(decode(&mut native), invoked, "{python}");
     assert_same(python, &native, &expected);
+}
+
+fn reads_standard_library_resources(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::from(indoc! {"
+        import hashlib
+        import importlib.resources
+
+        for package, name in [
+            ('pydoc_data', '_pydoc.css'),
+            ('venv', 'scripts/common/activate'),
+        ]:
+            resource = importlib.resources.files(package).joinpath(name)
+            print(package, hashlib.sha256(resource.read_bytes()).hexdigest())
+    "});
+    let binary = build(&dir, &program, python);
+    let actual = run(&mut native(&binary));
+    assert!(actual.status.success(), "{python}: {actual:?}");
+    assert_same(
+        python,
+        &actual,
+        &cpython(python, &dir, program.entry(), &[]),
+    );
+}
+
+fn loads_standard_library_grammars(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::from(indoc! {"
+        import warnings
+
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', DeprecationWarning)
+            from lib2to3.refactor import RefactoringTool
+
+        tool = RefactoringTool(['lib2to3.fixes.fix_print'])
+        print(str(tool.refactor_string('print 42\\n', 'example.py')), end='')
+    "});
+    let binary = build(&dir, &program, python);
+    let actual = run(&mut native(&binary));
+    assert!(actual.status.success(), "{python}: {actual:?}");
+    assert_same(
+        python,
+        &actual,
+        &cpython(python, &dir, program.entry(), &[]),
+    );
 }
 
 // Settings the interpreter reads from the environment. With `PYTHONINSPECT`
