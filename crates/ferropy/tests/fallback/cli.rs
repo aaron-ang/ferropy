@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+use std::process::Command;
 use std::{ffi::OsStr, fs};
 
 use indoc::indoc;
@@ -25,6 +27,11 @@ per_release!(default:
 #[cfg(target_os = "linux")]
 per_release!(default:
     strips_the_host,
+);
+
+#[cfg(target_os = "macos")]
+per_release!(default:
+    signs_the_binary,
 );
 
 fn rejects_missing_data_when_a_program_compiles_to_rust(python: &str) {
@@ -440,4 +447,30 @@ fn preserves_deferred_import_errors(python: &str) {
         .env("PYTHONPATH", &site)
         .arg("app.py"));
     assert_same(python, &actual, &expected);
+}
+
+// Signing again, as a distributor does, must keep the appended program.
+#[cfg(target_os = "macos")]
+fn signs_the_binary(python: &str) {
+    let dir = support::test_dir();
+    let binary = build(&dir, [("hello.py", HELLO)], python);
+    let codesign = |args: &[&str]| {
+        let output = Command::new("codesign")
+            .args(args)
+            .arg(&binary)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "codesign {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let verify = ["--verify", "--strict", "--verbose=2"];
+    codesign(&verify);
+    codesign(&["--force", "--sign", "-"]);
+    codesign(&verify);
+    let output = run(&mut native(&binary));
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"hello\n");
 }
