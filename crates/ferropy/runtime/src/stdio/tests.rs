@@ -6,11 +6,12 @@ fn closed_pipe_reports_broken_pipe_error() {
     use std::io;
 
     use super::os_error;
+    use crate::{Exception, ExceptionKind};
 
     let error = io::Error::from_raw_os_error(32);
     assert_eq!(
         os_error(&error, "stdout"),
-        "BrokenPipeError: [Errno 32] Broken pipe"
+        Exception::new(ExceptionKind::BrokenPipeError, "[Errno 32] Broken pipe")
     );
 }
 

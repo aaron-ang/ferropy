@@ -10,7 +10,7 @@ use num_integer::Integer;
 use num_rational::BigRational;
 use num_traits::{FromPrimitive, ToPrimitive, Zero};
 
-use crate::{Result, RuntimeError, small_int};
+use crate::{Exception, Result, raise, small_int};
 
 /// An integer with inline storage for signed 64-bit values.
 // Values that fit in i64 always use `Small`, so the derived `Hash` agrees with `Eq`.
@@ -52,7 +52,7 @@ impl From<BigInt> for PyInt {
 }
 
 impl FromStr for PyInt {
-    type Err = RuntimeError;
+    type Err = Exception;
 
     fn from_str(text: &str) -> Result<Self> {
         let (digits, radix) = match text.as_bytes() {
@@ -63,7 +63,7 @@ impl FromStr for PyInt {
         };
         BigInt::parse_bytes(digits.replace('_', "").as_bytes(), radix)
             .map(Self::from)
-            .ok_or(RuntimeError::new("ValueError: invalid integer literal"))
+            .ok_or_else(|| raise!(ValueError, "invalid integer literal"))
     }
 }
 
@@ -83,11 +83,11 @@ impl PyInt {
         if let IntRepr::Other(n) = &self.0
             && n.bits() >= MAX_STR_BITS
         {
-            return Err(RuntimeError::STR_DIGITS);
+            return Err(Exception::STR_DIGITS);
         }
         let text = self.to_string();
         if text.trim_start_matches('-').len() > MAX_STR_DIGITS {
-            return Err(RuntimeError::STR_DIGITS);
+            return Err(Exception::STR_DIGITS);
         }
         Ok(text)
     }
@@ -202,7 +202,7 @@ impl PyInt {
             IntRepr::Other(n) => n.to_f64(),
         }
         .filter(|f| f.is_finite())
-        .ok_or(RuntimeError::OVERFLOW)
+        .ok_or(Exception::OVERFLOW)
     }
 
     // Preserve low integer bits when the float lies beyond the exact integer range of f64.
@@ -235,13 +235,13 @@ impl PyInt {
     fn true_div_big(self, divisor: Self) -> Result<f64> {
         let denominator = divisor.into_big();
         if denominator.is_zero() {
-            return Err(RuntimeError::ZERO);
+            return Err(Exception::ZERO);
         }
         // Round the exact ratio once. Converting either operand to f64 first loses bits above 2^53.
         BigRational::new_raw(self.into_big(), denominator)
             .to_f64()
             .filter(|value| value.is_finite())
-            .ok_or(RuntimeError::OVERFLOW)
+            .ok_or(Exception::OVERFLOW)
     }
 
     /// Return the remainder with the divisor's sign, as Python's `%` does.
@@ -261,7 +261,7 @@ impl PyInt {
     #[inline(never)]
     fn modulo_big(self, divisor: Self) -> Result<Self> {
         if divisor.small() == Some(0) {
-            return Err(RuntimeError::ZERO);
+            return Err(Exception::ZERO);
         }
         Ok(self.into_big().mod_floor(&divisor.into_big()).into())
     }
@@ -283,7 +283,7 @@ impl PyInt {
     #[inline(never)]
     fn divmod_big(self, divisor: Self) -> Result<(Self, Self)> {
         if divisor.small() == Some(0) {
-            return Err(RuntimeError::ZERO);
+            return Err(Exception::ZERO);
         }
         let (q, r) = self.into_big().div_mod_floor(&divisor.into_big());
         Ok((q.into(), r.into()))

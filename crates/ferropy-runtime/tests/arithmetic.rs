@@ -1,4 +1,4 @@
-use ferropy_runtime::{Op, PyInt, PyNumber, Python};
+use ferropy_runtime::{ExceptionKind, Op, PyInt, PyNumber, Python};
 
 #[test]
 fn floor_identity() {
@@ -58,8 +58,9 @@ fn zero_division_raises_on_every_release() {
         for op in [Op::Div, Op::FloorDiv, Op::Mod] {
             for python in releases {
                 let error = a.clone().binary(op, zero(), python).unwrap_err();
-                assert!(
-                    error.to_string().starts_with("ZeroDivisionError: "),
+                assert_eq!(
+                    error.kind(),
+                    ExceptionKind::ZeroDivisionError,
                     "{op:?} on {python:?}"
                 );
             }

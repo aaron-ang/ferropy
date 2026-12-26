@@ -3,9 +3,7 @@ use libt::rt;
 fn main() {
     rt::println!("start");
     if let Err(error) = libt::__import__() {
-        let message = error.to_string();
-        let class = message.split_once(':').map_or(message.as_str(), |(class, _)| class);
-        rt::println!("{class}");
+        rt::println!("{}", error.kind());
     }
     let int = |n: i64| rt::PyNumber::from(rt::PyInt::from(n));
     let first = libt::tally("x").unwrap();
@@ -80,5 +78,5 @@ fn main() {
         .join()
         .unwrap()
         .unwrap_err();
-    assert!(error.to_string().starts_with("RuntimeError: "), "{error}");
+    assert_eq!(error.kind(), rt::ExceptionKind::RuntimeError, "{error}");
 }

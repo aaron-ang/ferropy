@@ -1,4 +1,4 @@
-use ferropy_runtime::{PyInt, strings};
+use ferropy_runtime::{ExceptionKind, PyInt, strings};
 
 #[test]
 fn code_points_and_bounds() {
@@ -46,8 +46,8 @@ fn split_matches_cpython() {
     );
     assert_eq!(words(strings::split("", None).unwrap()), "[]");
     assert_eq!(words(strings::split("", Some(",")).unwrap()), "['']");
-    let error = strings::split("a", Some("")).unwrap_err().to_string();
-    assert!(error.starts_with("ValueError:"), "{error}");
+    let error = strings::split("a", Some("")).unwrap_err();
+    assert_eq!(error.kind(), ExceptionKind::ValueError);
 }
 
 #[test]

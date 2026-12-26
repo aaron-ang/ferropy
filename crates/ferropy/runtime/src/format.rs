@@ -10,7 +10,7 @@ use std::{fmt::Write, iter, str};
 
 use unicode_general_category::{self, GeneralCategory};
 
-use crate::{Complex64, PyInt, PyNumber, Python, Result, RuntimeError, float};
+use crate::{Complex64, Exception, ExceptionKind, PyInt, PyNumber, Python, Result, float, raise};
 
 /// Format an `int` as `format(value, spec)` does.
 ///
@@ -70,15 +70,17 @@ pub fn complex(value: Complex64, spec: &str, python: Python) -> Result<String> {
         return Err(unknown(kind, "complex"));
     }
     if spec.precision.is_some_and(|p| p > i32::MAX as u64) {
-        return Err(value_error("precision too big"));
+        return Err(raise!(ValueError, "precision too big"));
     }
     if spec.fill == '0' {
-        return Err(value_error(
+        return Err(raise!(
+            ValueError,
             "Zero padding is not allowed in complex format specifier",
         ));
     }
     if spec.align == '=' {
-        return Err(value_error(
+        return Err(raise!(
+            ValueError,
             "'=' alignment flag is not allowed in complex format specifier",
         ));
     }
@@ -126,24 +128,27 @@ pub fn string(value: &str, spec: &str, python: Python) -> Result<String> {
         return Err(unknown(spec.kind.unwrap_or('\0'), "str"));
     }
     if let Some(sign) = spec.sign {
-        return Err(value_error(if sign == ' ' {
-            "Space not allowed in string format specifier"
+        return Err(if sign == ' ' {
+            raise!(ValueError, "Space not allowed in string format specifier")
         } else {
-            "Sign not allowed in string format specifier"
-        }));
+            raise!(ValueError, "Sign not allowed in string format specifier")
+        });
     }
     if spec.no_neg_0 {
-        return Err(value_error(
+        return Err(raise!(
+            ValueError,
             "Negative zero coercion (z) not allowed in string format specifier",
         ));
     }
     if spec.alternate {
-        return Err(value_error(
+        return Err(raise!(
+            ValueError,
             "Alternate form (#) not allowed in string format specifier",
         ));
     }
     if spec.align == '=' {
-        return Err(value_error(
+        return Err(raise!(
+            ValueError,
             "'=' alignment not allowed in string format specifier",
         ));
     }
@@ -189,22 +194,19 @@ pub fn object(type_name: &str, spec: &str) -> Result<()> {
     if spec.is_empty() {
         Ok(())
     } else {
-        Err(RuntimeError::owned(format!(
-            "TypeError: unsupported format string passed to {type_name}.__format__"
-        )))
+        Err(raise!(
+            TypeError,
+            "unsupported format string passed to {type_name}.__format__"
+        ))
     }
 }
 
-pub(crate) const MEMORY: RuntimeError = RuntimeError::new("MemoryError");
+pub(crate) const MEMORY: Exception = Exception::new(ExceptionKind::MemoryError, "");
 
 // Check allocation before formatting; Rust aborts on allocation failure.
 fn reserve(size: u64) -> Result<()> {
     let size = usize::try_from(size).map_err(|_| MEMORY)?;
     Vec::<u8>::new().try_reserve_exact(size).map_err(|_| MEMORY)
-}
-
-fn value_error(message: &str) -> RuntimeError {
-    RuntimeError::owned(format!("ValueError: {message}"))
 }
 
 fn code(kind: char) -> String {
@@ -215,11 +217,12 @@ fn code(kind: char) -> String {
     }
 }
 
-fn unknown(kind: char, type_name: &str) -> RuntimeError {
-    value_error(&format!(
+fn unknown(kind: char, type_name: &str) -> Exception {
+    raise!(
+        ValueError,
         "Unknown format code '{}' for object of type '{type_name}'",
         code(kind)
-    ))
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -291,7 +294,7 @@ fn next(chars: &mut &[char], expected: &[char]) -> Option<char> {
 }
 
 fn read_grouping(chars: &mut &[char]) -> Result<Grouping> {
-    let both = || value_error("Cannot specify both ',' and '_'.");
+    let both = || raise!(ValueError, "Cannot specify both ',' and '_'.");
     let mut grouping = Grouping::None;
     if next(chars, &[',']).is_some() {
         grouping = Grouping::Comma;
@@ -318,7 +321,7 @@ fn read_integer(chars: &mut &[char]) -> Result<(u64, usize)> {
             .checked_mul(10)
             .and_then(|v| v.checked_add(digit))
             .filter(|&v| i64::try_from(v).is_ok())
-            .ok_or_else(|| value_error("Too many decimal digits in format string"))?;
+            .ok_or_else(|| raise!(ValueError, "Too many decimal digits in format string"))?;
         count += 1;
         *chars = &chars[1..];
     }
@@ -386,16 +389,17 @@ impl Spec {
                 }
             }
             if digits == 0 && spec.fraction == Grouping::None {
-                return Err(value_error("Format specifier missing precision"));
+                return Err(raise!(ValueError, "Format specifier missing precision"));
             }
         }
         match *chars {
             [] => {}
             [kind] => spec.kind = Some(kind),
             _ => {
-                return Err(value_error(&format!(
+                return Err(raise!(
+                    ValueError,
                     "Invalid format specifier '{text}' for object of type '{type_name}'"
-                )));
+                ));
             }
         }
         if spec.grouping != Grouping::None {
@@ -425,12 +429,13 @@ impl Spec {
     }
 }
 
-fn separator_error(grouping: Grouping, kind: char) -> RuntimeError {
-    value_error(&format!(
+fn separator_error(grouping: Grouping, kind: char) -> Exception {
+    raise!(
+        ValueError,
         "Cannot specify '{}' with '{}'.",
         grouping.symbol(),
         code(kind)
-    ))
+    )
 }
 
 fn integer(value: &PyInt, type_name: &str, spec: &str, python: Python) -> Result<String> {
@@ -438,9 +443,9 @@ fn integer(value: &PyInt, type_name: &str, spec: &str, python: Python) -> Result
     match spec.kind {
         Some('b' | 'c' | 'd' | 'o' | 'x' | 'X' | 'n') => long(value, &spec),
         Some('e' | 'E' | 'f' | 'F' | 'g' | 'G' | '%') => {
-            let value = value.float().map_err(|_| {
-                RuntimeError::new("OverflowError: int too large to convert to float")
-            })?;
+            let value = value
+                .float()
+                .map_err(|_| raise!(OverflowError, "int too large to convert to float"))?;
             real(value, &spec, false)
         }
         kind => Err(unknown(kind.unwrap_or('\0'), type_name)),
@@ -449,24 +454,28 @@ fn integer(value: &PyInt, type_name: &str, spec: &str, python: Python) -> Result
 
 fn long(value: &PyInt, spec: &Spec) -> Result<String> {
     if spec.precision.is_some() {
-        return Err(value_error(
+        return Err(raise!(
+            ValueError,
             "Precision not allowed in integer format specifier",
         ));
     }
     if spec.no_neg_0 {
-        return Err(value_error(
+        return Err(raise!(
+            ValueError,
             "Negative zero coercion (z) not allowed in integer format specifier",
         ));
     }
     let kind = spec.kind.unwrap_or('d');
     if kind == 'c' {
         if spec.sign.is_some() {
-            return Err(value_error(
+            return Err(raise!(
+                ValueError,
                 "Sign not allowed with integer format specifier 'c'",
             ));
         }
         if spec.alternate {
-            return Err(value_error(
+            return Err(raise!(
+                ValueError,
                 "Alternate form (#) not allowed with integer format specifier 'c'",
             ));
         }
@@ -474,19 +483,14 @@ fn long(value: &PyInt, spec: &Spec) -> Result<String> {
         let long = value
             .small()
             .filter(|&n| cfg!(not(windows)) || i32::try_from(n).is_ok())
-            .ok_or(RuntimeError::new(
-                "OverflowError: Python int too large to convert to C long",
-            ))?;
+            .ok_or_else(|| raise!(OverflowError, "Python int too large to convert to C long"))?;
         let c = u32::try_from(long)
             .ok()
             .filter(|&n| n <= 0x10_ffff)
-            .ok_or(RuntimeError::new(
-                "OverflowError: %c arg not in range(0x110000)",
-            ))?;
+            .ok_or_else(|| raise!(OverflowError, "%c arg not in range(0x110000)"))?;
         // Rust strings cannot hold the lone surrogates that Python can.
-        let c = char::from_u32(c).ok_or(RuntimeError::new(
-            "ValueError: lone surrogate code points are not supported",
-        ))?;
+        let c = char::from_u32(c)
+            .ok_or_else(|| raise!(ValueError, "lone surrogate code points are not supported"))?;
         let number = Number {
             negative: false,
             prefix: "",
@@ -537,7 +541,7 @@ fn long(value: &PyInt, spec: &Spec) -> Result<String> {
 fn real(value: f64, spec: &Spec, add_dot_0: bool) -> Result<String> {
     let precision = match spec.precision {
         Some(precision) if precision > i32::MAX as u64 => {
-            return Err(value_error("precision too big"));
+            return Err(raise!(ValueError, "precision too big"));
         }
         precision => precision,
     };

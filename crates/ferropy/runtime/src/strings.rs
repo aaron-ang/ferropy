@@ -5,7 +5,9 @@ use std::iter;
 use num_bigint::BigInt;
 use unicode_general_category::{self, GeneralCategory};
 
-use crate::{PyInt, PyList, Result, RuntimeError, Slice, Value, format::MEMORY, repeat};
+use crate::{
+    Exception, ExceptionKind, PyInt, PyList, Result, Slice, Value, format::MEMORY, raise, repeat,
+};
 
 /// Count code points, including combining marks.
 #[must_use]
@@ -18,7 +20,7 @@ pub fn length(value: &str) -> PyInt {
 /// # Errors
 /// Raises an index error outside the string.
 pub fn index(value: &str, index: &PyInt) -> Result<String> {
-    const ERROR: RuntimeError = RuntimeError::new("IndexError: string index out of range");
+    const ERROR: Exception = Exception::new(ExceptionKind::IndexError, "string index out of range");
     let n = index.small().ok_or(ERROR)?;
     let position = usize::try_from(n.unsigned_abs()).map_err(|_| ERROR)?;
     if n < 0 {
@@ -54,9 +56,7 @@ pub fn repeat(value: &str, count: &PyInt) -> Result<String> {
         return Ok(String::new());
     }
     if value.chars().count() > isize::MAX.unsigned_abs() / count {
-        return Err(RuntimeError::new(
-            "OverflowError: repeated string is too long",
-        ));
+        return Err(raise!(OverflowError, "repeated string is too long"));
     }
     let size = value.len().checked_mul(count).ok_or(MEMORY)?;
     let mut out = String::new();
@@ -113,7 +113,7 @@ pub fn split(value: &str, separator: Option<&str>) -> Result<PyList> {
             .filter(|word| !word.is_empty())
             .map(|word| Value::Str(word.to_owned()))
             .collect(),
-        Some("") => return Err(RuntimeError::new("ValueError: empty separator")),
+        Some("") => return Err(raise!(ValueError, "empty separator")),
         Some(separator) => value
             .split(separator)
             .map(|word| Value::Str(word.to_owned()))

@@ -3,7 +3,7 @@ use num_integer::Integer;
 use num_rational::BigRational;
 use num_traits::{FromPrimitive, Pow, ToPrimitive};
 
-use crate::{PyInt, PyNumber, Result, RuntimeError};
+use crate::{Exception, PyInt, PyNumber, Result, raise};
 
 pub(crate) fn display(value: f64) -> String {
     if value.is_nan() {
@@ -81,11 +81,9 @@ pub(crate) fn round_integer(n: PyInt, digits: Option<PyInt>) -> PyInt {
 pub(crate) fn round(value: f64, digits: Option<PyInt>) -> Result<PyNumber> {
     let Some(digits) = digits else {
         if value.is_nan() {
-            return Err(RuntimeError::new(
-                "ValueError: cannot convert float NaN to integer",
-            ));
+            return Err(raise!(ValueError, "cannot convert float NaN to integer"));
         }
-        let n = BigInt::from_f64(value.round_ties_even()).ok_or(RuntimeError::OVERFLOW)?;
+        let n = BigInt::from_f64(value.round_ties_even()).ok_or(Exception::OVERFLOW)?;
         return Ok(PyInt::from(n).into());
     };
     if !value.is_finite() || digits > 323.into() {
@@ -94,12 +92,12 @@ pub(crate) fn round(value: f64, digits: Option<PyInt>) -> Result<PyNumber> {
     if digits < (-308).into() {
         return Ok(0.0_f64.copysign(value).into());
     }
-    let places = digits.small().ok_or(RuntimeError::OVERFLOW)?;
+    let places = digits.small().ok_or(Exception::OVERFLOW)?;
     let scale = BigInt::from(10)
-        .pow(u32::try_from(places.unsigned_abs()).map_err(|_| RuntimeError::OVERFLOW)?);
+        .pow(u32::try_from(places.unsigned_abs()).map_err(|_| Exception::OVERFLOW)?);
     // Round the exact binary rational at the requested decimal place.
     let (n, d) = BigRational::from_float(value.abs())
-        .ok_or(RuntimeError::OVERFLOW)?
+        .ok_or(Exception::OVERFLOW)?
         .into_raw();
     let rounded = if places >= 0 {
         BigRational::new_raw(nearest(&(n * &scale), &d), scale)
@@ -109,6 +107,6 @@ pub(crate) fn round(value: f64, digits: Option<PyInt>) -> Result<PyNumber> {
     let result = rounded
         .to_f64()
         .filter(|f| f.is_finite())
-        .ok_or(RuntimeError::OVERFLOW)?;
+        .ok_or(Exception::OVERFLOW)?;
     Ok(result.copysign(value).into())
 }

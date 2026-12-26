@@ -13,9 +13,9 @@ use hashbrown::HashTable;
 use num_bigint::BigInt;
 
 use crate::{
-    PyDict, PyInt, PyTuple, Result, RuntimeError, Value, compare,
+    Exception, PyDict, PyInt, PyTuple, Result, Value, compare,
     key::{self, Key},
-    value,
+    raise, value,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -69,7 +69,7 @@ impl Table {
             .chain(0..self.finger)
             .find(|&i| self.keys.get_bucket(i).is_some());
         let Some(index) = found else {
-            return Err(RuntimeError::new("KeyError: 'pop from an empty set'"));
+            return Err(raise!(KeyError, "'pop from an empty set'"));
         };
         self.finger = index + 1;
         self.changes += 1;
@@ -743,8 +743,7 @@ impl PySet {
         if self.0.borrow_mut().discard(&found) {
             return Ok(());
         }
-        let text = key.repr()?;
-        Err(RuntimeError::owned(format!("KeyError: {text}")))
+        Err(Exception::missing_key(key.repr()?))
     }
 
     /// Remove and return an element, as `set.pop` does.
@@ -1044,9 +1043,7 @@ impl Iterator for SetIter {
             let set = self.set.as_ref()?;
             let table = table(set);
             if table.changes != self.changes {
-                return Some(Err(RuntimeError::new(
-                    "RuntimeError: set changed during iteration",
-                )));
+                return Some(Err(raise!(RuntimeError, "set changed during iteration")));
             }
             let buckets = table.keys.num_buckets();
             let mut found = None;

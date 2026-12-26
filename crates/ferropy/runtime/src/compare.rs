@@ -10,10 +10,14 @@
 
 use std::cmp::Ordering;
 
-use crate::{PyDict, PyList, PyTuple, Result, RuntimeError, Value, identity, set};
+use crate::{
+    Exception, ExceptionKind, PyDict, PyList, PyTuple, Result, Value, identity, raise, set,
+};
 
-pub(crate) const RECURSION: RuntimeError =
-    RuntimeError::new("RecursionError: maximum recursion depth exceeded in comparison");
+pub(crate) const RECURSION: Exception = Exception::new(
+    ExceptionKind::RecursionError,
+    "maximum recursion depth exceeded in comparison",
+);
 
 /// Report whether two values are the same Python object, where the subset can
 /// observe identity. Equal scalars of other kinds compare equal anyway.
@@ -305,12 +309,13 @@ pub(crate) fn order(a: &Value, b: &Value, op: Order) -> Result<bool> {
 
 fn order_scalars(a: &Value, b: &Value, op: Order) -> Result<bool> {
     let unsupported = || {
-        RuntimeError::owned(format!(
-            "TypeError: '{}' not supported between instances of '{}' and '{}'",
+        raise!(
+            TypeError,
+            "'{}' not supported between instances of '{}' and '{}'",
             op.symbol(),
             a.type_name(),
             b.type_name()
-        ))
+        )
     };
     match (a, b) {
         (Value::Str(x), Value::Str(y)) => Ok(op.holds(x.cmp(y))),

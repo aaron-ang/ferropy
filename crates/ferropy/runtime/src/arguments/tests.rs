@@ -1,4 +1,4 @@
-use crate::{PyDict, PyInt, Value};
+use crate::{Exception, PyDict, PyInt, Value, raise};
 
 use super::{Keywords, Kind, Parameter};
 
@@ -20,42 +20,51 @@ fn keywords(names: &[&str]) -> Keywords {
     keywords
 }
 
-fn bind(names: &[&str], given: [bool; 3]) -> String {
-    keywords(names)
-        .bind("f", &PARAMETERS, &given)
-        .unwrap_err()
-        .to_string()
+fn bind(names: &[&str], given: [bool; 3]) -> Exception {
+    keywords(names).bind("f", &PARAMETERS, &given).unwrap_err()
 }
 
 #[test]
 fn errors_name_the_arguments() {
     assert_eq!(
         bind(&["x"], [true, true, true]),
-        "TypeError: f() got an unexpected keyword argument 'x'"
+        raise!(TypeError, "f() got an unexpected keyword argument 'x'")
     );
     assert_eq!(
         bind(&["x"], [false, false, false]),
-        "TypeError: f() got an unexpected keyword argument 'x'"
+        raise!(TypeError, "f() got an unexpected keyword argument 'x'")
     );
     assert_eq!(
         bind(&["x", "a"], [true, true, true]),
-        "TypeError: f() got some positional-only arguments passed as keyword arguments: 'a'"
+        raise!(
+            TypeError,
+            "f() got some positional-only arguments passed as keyword arguments: 'a'"
+        )
     );
     assert_eq!(
         bind(&["b"], [true, true, true]),
-        "TypeError: f() got multiple values for argument 'b'"
+        raise!(TypeError, "f() got multiple values for argument 'b'")
     );
     assert_eq!(
         bind(&[], [false, false, false]),
-        "TypeError: f() missing 2 required positional arguments: 'a' and 'b'"
+        raise!(
+            TypeError,
+            "f() missing 2 required positional arguments: 'a' and 'b'"
+        )
     );
     assert_eq!(
         bind(&["b"], [true, false, false]),
-        "TypeError: f() missing 1 required keyword-only argument: 'c'"
+        raise!(
+            TypeError,
+            "f() missing 1 required keyword-only argument: 'c'"
+        )
     );
     let mut repeated = keywords(&["b"]);
     assert_eq!(
-        repeated.named(&["b"]).unwrap_err().to_string(),
-        "TypeError: m.f got multiple values for keyword argument 'b'"
+        repeated.named(&["b"]).unwrap_err(),
+        raise!(
+            TypeError,
+            "m.f got multiple values for keyword argument 'b'"
+        )
     );
 }

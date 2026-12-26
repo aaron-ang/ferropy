@@ -1,8 +1,8 @@
 use std::convert;
 
 use ferropy_runtime::{
-    Complex64, Order, PyDict, PyInt, PyList, PyNumber, PyTuple, Python, Slice, Value, View, fresh,
-    order,
+    Complex64, ExceptionKind, Order, PyDict, PyInt, PyList, PyNumber, PyTuple, Python, Slice,
+    Value, View, fresh, order,
 };
 
 fn int(n: i64) -> Value {
@@ -12,10 +12,6 @@ fn int(n: i64) -> Value {
 // Format values for comparison, since `==` on values needs a Python release.
 fn repr<const N: usize>(values: [Value; N]) -> [String; N] {
     values.map(|value| value.repr().unwrap())
-}
-
-fn class(error: &ferropy_runtime::RuntimeError) -> String {
-    error.to_string().split(':').next().unwrap().to_owned()
 }
 
 #[test]
@@ -60,14 +56,20 @@ fn lists_alias_and_report_index_errors() {
     assert_eq!(list.to_str().unwrap(), "[1, 2, 4]");
     assert_eq!(list.get(&(-3).into()).unwrap().repr().unwrap(), "1");
     for index in [3, -4, i64::MAX, i64::MIN] {
-        assert_eq!(class(&list.get(&index.into()).unwrap_err()), "IndexError");
+        assert_eq!(
+            list.get(&index.into()).unwrap_err().kind(),
+            ExceptionKind::IndexError
+        );
     }
     assert_eq!(
         repr([list.pop(Some(&0.into())).unwrap(), list.pop(None).unwrap()]),
         ["1", "4"]
     );
     list.pop(None).unwrap();
-    assert_eq!(class(&list.pop(None).unwrap_err()), "IndexError");
+    assert_eq!(
+        list.pop(None).unwrap_err().kind(),
+        ExceptionKind::IndexError
+    );
     assert_eq!(list.length(), PyInt::from(0));
 }
 
@@ -211,8 +213,11 @@ fn deeply_nested_keys_hash_without_overflow() {
     let unhashable = nested_tuple(depth, Value::List(PyList::default()));
     let error = dict.set(unhashable, int(2)).unwrap_err();
     assert_eq!(
-        error.to_string(),
-        "TypeError: cannot use 'tuple' as a dict key (unhashable type: 'list')"
+        (error.kind(), error.message()),
+        (
+            ExceptionKind::TypeError,
+            "cannot use 'tuple' as a dict key (unhashable type: 'list')"
+        )
     );
 }
 
@@ -250,18 +255,21 @@ fn self_containing_containers_raise_recursion_error() {
     assert!(a.equals(&a).unwrap());
     let error = a.equals(&cyclic()).unwrap_err();
     assert_eq!(
-        error.to_string(),
-        "RecursionError: maximum recursion depth exceeded in comparison"
+        (error.kind(), error.message()),
+        (
+            ExceptionKind::RecursionError,
+            "maximum recursion depth exceeded in comparison"
+        )
     );
     let error = a.contains(&Value::List(cyclic())).unwrap_err();
-    assert_eq!(class(&error), "RecursionError");
+    assert_eq!(error.kind(), ExceptionKind::RecursionError);
     let dict = || {
         let dict = PyDict::new();
         dict.set(int(1), Value::Dict(dict.clone())).unwrap();
         dict
     };
     let error = dict().equals(&dict()).unwrap_err();
-    assert_eq!(class(&error), "RecursionError");
+    assert_eq!(error.kind(), ExceptionKind::RecursionError);
     // A long cycle raises too, once the stack has repeated its period.
     let ring = || {
         let innermost = PyList::default();
@@ -272,7 +280,7 @@ fn self_containing_containers_raise_recursion_error() {
         outer
     };
     let error = ring().equals(&ring()).unwrap_err();
-    assert_eq!(class(&error), "RecursionError");
+    assert_eq!(error.kind(), ExceptionKind::RecursionError);
     // So does a cycle that starts below acyclic nesting, through a tuple.
     let prefixed = || {
         (0..70).fold(Value::List(ring()), |inner, _| {
@@ -280,7 +288,7 @@ fn self_containing_containers_raise_recursion_error() {
         })
     };
     let error = prefixed().equals(&prefixed()).unwrap_err();
-    assert_eq!(class(&error), "RecursionError");
+    assert_eq!(error.kind(), ExceptionKind::RecursionError);
     // The same pair met again in sequence, rather than nested, is not a cycle.
     let shared = cyclic();
     let twice = || {
@@ -310,13 +318,19 @@ fn dict_keys_collide_across_numeric_kinds() {
         .unwrap();
     assert_eq!(dict.to_str().unwrap(), "{1: 'd', (1, 2): []}");
     let error = dict.get(Value::Str("word".into())).unwrap_err();
-    assert_eq!(error.to_string(), "KeyError: 'word'");
+    assert_eq!(
+        (error.kind(), error.message()),
+        (ExceptionKind::KeyError, "'word'")
+    );
     let error = dict
         .set(Value::List(PyList::default()), int(0))
         .unwrap_err();
     assert_eq!(
-        error.to_string(),
-        "TypeError: cannot use 'list' as a dict key (unhashable type: 'list')"
+        (error.kind(), error.message()),
+        (
+            ExceptionKind::TypeError,
+            "cannot use 'list' as a dict key (unhashable type: 'list')"
+        )
     );
     assert_eq!(
         dict.get_or(Value::Float(2.0), int(7))
@@ -348,7 +362,7 @@ fn dict_iteration_detects_size_changes() {
     assert_eq!(items.next().unwrap().unwrap().to_str().unwrap(), "(3, 4)");
     dict.set(int(6), int(7)).unwrap();
     let error = items.next().unwrap().unwrap_err();
-    assert_eq!(class(&error), "RuntimeError");
+    assert_eq!(error.kind(), ExceptionKind::RuntimeError);
 }
 
 #[test]
@@ -358,14 +372,20 @@ fn tuples_unpack_exactly() {
     assert_eq!(repr([a, c]), ["1", "3"]);
     let error = tuple.unpack::<2>().unwrap_err();
     assert_eq!(
-        error.to_string(),
-        "ValueError: too many values to unpack (expected 2, got 3)"
+        (error.kind(), error.message()),
+        (
+            ExceptionKind::ValueError,
+            "too many values to unpack (expected 2, got 3)"
+        )
     );
 }
 
 #[test]
 fn unboxing_checks_the_kind() {
-    assert_eq!(class(&int(1).string().unwrap_err()), "TypeError");
+    assert_eq!(
+        int(1).string().unwrap_err().kind(),
+        ExceptionKind::TypeError
+    );
     assert!(Value::Bool(true).number().is_ok());
 }
 
@@ -379,24 +399,33 @@ fn values_unpack_tuples_and_lists() {
         .unpack::<2>()
         .unwrap_err();
     assert_eq!(
-        error.to_string(),
-        "ValueError: not enough values to unpack (expected 2, got 1)"
+        (error.kind(), error.message()),
+        (
+            ExceptionKind::ValueError,
+            "not enough values to unpack (expected 2, got 1)"
+        )
     );
     let [a, b] = Value::Str("ab".into()).unpack().unwrap();
     assert_eq!(repr([a, b]), ["'a'", "'b'"]);
     // The message counts only sized containers, so not strings.
     let error = Value::Str("abc".into()).unpack::<2>().unwrap_err();
     assert_eq!(
-        error.to_string(),
-        "ValueError: too many values to unpack (expected 2)"
+        (error.kind(), error.message()),
+        (
+            ExceptionKind::ValueError,
+            "too many values to unpack (expected 2)"
+        )
     );
     let dict = PyDict::from_pairs(vec![(int(1), int(10)), (int(2), int(20))]).unwrap();
     let [a, b] = Value::Dict(dict).unpack().unwrap();
     assert_eq!(repr([a, b]), ["1", "2"]);
     let error = int(1).unpack::<2>().unwrap_err();
     assert_eq!(
-        error.to_string(),
-        "TypeError: cannot unpack non-iterable int object"
+        (error.kind(), error.message()),
+        (
+            ExceptionKind::TypeError,
+            "cannot unpack non-iterable int object"
+        )
     );
 }
 
@@ -460,7 +489,7 @@ fn optional_values_box_unbox_and_test() {
     assert!(unboxed.is_some());
     assert!(Value::None.optional(Value::number).unwrap().is_none());
     let error = Value::Str("a".into()).optional(Value::number).unwrap_err();
-    assert_eq!(class(&error), "TypeError");
+    assert_eq!(error.kind(), ExceptionKind::TypeError);
     for (value, truth) in [
         (Value::None, false),
         (Value::Str(String::new()), false),
@@ -508,8 +537,9 @@ fn deep_repr_str_and_format_have_no_limit() {
         text,
         format!("{}{{}}{}", "{0: ".repeat(DEEP), "}".repeat(DEEP))
     );
-    let error = PyDict::new().get(tuple).unwrap_err().to_string();
-    assert!(error.starts_with("KeyError: (((") && error.ends_with(",),),)"));
+    let error = PyDict::new().get(tuple).unwrap_err();
+    assert_eq!(error.kind(), ExceptionKind::KeyError);
+    assert!(error.message().starts_with("(((") && error.message().ends_with(",),),)"));
 }
 
 #[test]
@@ -554,7 +584,10 @@ fn slices_clamp_bounds_as_cpython_does() {
         assert_eq!(list.slice(slice).to_str().unwrap(), expected);
     }
     let error = Slice::new(None, None, Some(0.into())).unwrap_err();
-    assert_eq!(error.to_string(), "ValueError: slice step cannot be zero");
+    assert_eq!(
+        (error.kind(), error.message()),
+        (ExceptionKind::ValueError, "slice step cannot be zero")
+    );
 }
 
 #[test]
@@ -565,10 +598,15 @@ fn slice_assignment_reads_its_values_first() {
         .unwrap();
     assert_eq!(list.to_str().unwrap(), "[0, 0, 1, 2, 3, 4, 3, 4]");
     let every_other = Slice::new(None, None, Some(2.into())).unwrap();
-    let error = list.assign_slice(every_other, Value::Str("ab".into()));
+    let error = list
+        .assign_slice(every_other, Value::Str("ab".into()))
+        .unwrap_err();
     assert_eq!(
-        error.unwrap_err().to_string(),
-        "ValueError: attempt to assign sequence of size 2 to extended slice of size 4"
+        (error.kind(), error.message()),
+        (
+            ExceptionKind::ValueError,
+            "attempt to assign sequence of size 2 to extended slice of size 4"
+        )
     );
 }
 
@@ -579,7 +617,10 @@ fn lists_extend_in_place() {
     list.extend(Value::Str("ab".into())).unwrap();
     assert_eq!(list.to_str().unwrap(), "[1, 1, 'a', 'b']");
     let error = list.extend(int(1)).unwrap_err();
-    assert_eq!(error.to_string(), "TypeError: 'int' object is not iterable");
+    assert_eq!(
+        (error.kind(), error.message()),
+        (ExceptionKind::TypeError, "'int' object is not iterable")
+    );
 }
 
 #[test]
@@ -593,8 +634,11 @@ fn deletion_matches_cpython() {
     list.delete(&(-3).into()).unwrap();
     let error = list.delete(&3.into()).unwrap_err();
     assert_eq!(
-        error.to_string(),
-        "IndexError: list assignment index out of range"
+        (error.kind(), error.message()),
+        (
+            ExceptionKind::IndexError,
+            "list assignment index out of range"
+        )
     );
     assert_eq!(list.to_str().unwrap(), "[1, 4, 5]");
 
@@ -605,7 +649,11 @@ fn deletion_matches_cpython() {
     dict.delete(int(1)).unwrap();
     dict.set(int(1), int(5)).unwrap();
     assert_eq!(dict.to_str().unwrap(), "{0: 0, 2: 20, 1: 5}");
-    assert_eq!(dict.delete(int(7)).unwrap_err().to_string(), "KeyError: 7");
+    let error = dict.delete(int(7)).unwrap_err();
+    assert_eq!(
+        (error.kind(), error.message()),
+        (ExceptionKind::KeyError, "7")
+    );
 }
 
 #[test]
@@ -622,13 +670,19 @@ fn values_unpack_around_a_starred_target() {
         .unpack_starred::<1, 2>()
         .unwrap_err();
     assert_eq!(
-        error.to_string(),
-        "ValueError: not enough values to unpack (expected at least 3, got 1)"
+        (error.kind(), error.message()),
+        (
+            ExceptionKind::ValueError,
+            "not enough values to unpack (expected at least 3, got 1)"
+        )
     );
     let error = int(1).unpack_starred::<1, 0>().unwrap_err();
     assert_eq!(
-        error.to_string(),
-        "TypeError: cannot unpack non-iterable int object"
+        (error.kind(), error.message()),
+        (
+            ExceptionKind::TypeError,
+            "cannot unpack non-iterable int object"
+        )
     );
 }
 
@@ -649,8 +703,11 @@ fn starred_values_yield_their_elements() {
     );
     let error = int(1).starred().unwrap_err();
     assert_eq!(
-        error.to_string(),
-        "TypeError: Value after * must be an iterable, not int"
+        (error.kind(), error.message()),
+        (
+            ExceptionKind::TypeError,
+            "Value after * must be an iterable, not int"
+        )
     );
 }
 
@@ -665,15 +722,15 @@ fn sorting_self_containing_lists_raises_recursion_error() {
     let tuple = |value| Value::Tuple(PyTuple::new(vec![value]));
     for wrap in [convert::identity, tuple] {
         let error = order::sorted([cyclic(wrap), cyclic(wrap)], false).unwrap_err();
-        assert_eq!(class(&error), "RecursionError");
+        assert_eq!(error.kind(), ExceptionKind::RecursionError);
     }
     for wrap in [convert::identity, tuple] {
         let b = PyList::new(Vec::new());
         let a = PyList::new(vec![wrap(Value::List(b.clone())), int(1)]);
         b.append(wrap(Value::List(a.clone())));
         assert_eq!(
-            class(&a.compare(&b, Order::Lt).unwrap_err()),
-            "RecursionError"
+            a.compare(&b, Order::Lt).unwrap_err().kind(),
+            ExceptionKind::RecursionError
         );
     }
     let same = cyclic(convert::identity);
@@ -687,14 +744,20 @@ fn sorting_reports_the_first_unordered_pair() {
     let dict = Value::Dict(PyDict::new());
     let error = order::sorted([dict.clone(), dict.clone()], false).unwrap_err();
     assert_eq!(
-        error.to_string(),
-        "TypeError: '<' not supported between instances of 'dict' and 'dict'"
+        (error.kind(), error.message()),
+        (
+            ExceptionKind::TypeError,
+            "'<' not supported between instances of 'dict' and 'dict'"
+        )
     );
     let nested = |value| list(vec![list(vec![value])]);
     let error = order::sorted([nested(Value::None), nested(int(1))], false).unwrap_err();
     assert_eq!(
-        error.to_string(),
-        "TypeError: '<' not supported between instances of 'int' and 'NoneType'"
+        (error.kind(), error.message()),
+        (
+            ExceptionKind::TypeError,
+            "'<' not supported between instances of 'int' and 'NoneType'"
+        )
     );
     assert!(order::sorted([list(vec![dict.clone()]), list(vec![dict])], false).is_ok());
 }
@@ -722,8 +785,11 @@ fn ordering_continues_from_the_first_unequal_pair() {
     for (low, high) in [(int(1), int(2)), (tuple(vec![int(1)]), tuple(vec![int(2)]))] {
         let error = lt(vec![dict(low)], vec![dict(high)]).unwrap_err();
         assert_eq!(
-            error.to_string(),
-            "TypeError: '<' not supported between instances of 'dict' and 'dict'"
+            (error.kind(), error.message()),
+            (
+                ExceptionKind::TypeError,
+                "'<' not supported between instances of 'dict' and 'dict'"
+            )
         );
     }
     let error = lt(
@@ -732,7 +798,10 @@ fn ordering_continues_from_the_first_unequal_pair() {
     )
     .unwrap_err();
     assert_eq!(
-        error.to_string(),
-        "TypeError: '<' not supported between instances of 'list' and 'tuple'"
+        (error.kind(), error.message()),
+        (
+            ExceptionKind::TypeError,
+            "'<' not supported between instances of 'list' and 'tuple'"
+        )
     );
 }

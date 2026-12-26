@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::{Result, RuntimeError};
+use crate::{Result, raise};
 
 /// A function's variable that a generator or a nested function reads
 /// after the function creates it. Every handle shares one binding, so each
@@ -51,10 +51,11 @@ impl<T: Clone> Cell<T> {
     /// Raises `NameError` if the variable is unbound.
     pub fn get(&self, name: &str) -> Result<T> {
         self.0.borrow().clone().ok_or_else(|| {
-            RuntimeError::owned(format!(
-                "NameError: cannot access free variable '{name}' where it is not \
+            raise!(
+                NameError,
+                "cannot access free variable '{name}' where it is not \
                  associated with a value in enclosing scope"
-            ))
+            )
         })
     }
 }
