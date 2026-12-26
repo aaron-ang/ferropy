@@ -19,16 +19,11 @@ pub(super) struct Emitted {
     pub(super) silenced: Vec<TextRange>,
 }
 
-pub(super) fn emit_module(
-    program: &Program,
-    index: usize,
-    shared: &mut Shared,
-    base: u32,
-) -> Result<Emitted> {
+pub(super) fn emit_module(program: &Program, index: usize, shared: &mut Shared) -> Result<Emitted> {
     let functions = shared.signatures[index].clone();
     let root = index == 0 && shared.kind == Crate::Binary;
     let library = index == 0 && !root;
-    let mut emitter = Emitter::new(program, index, shared, functions, base);
+    let mut emitter = Emitter::new(program, index, shared, functions);
     let suite = analysis::reachable(&emitter.model, program.modules[index].parsed.suite());
     let cyclic = program.modules[index].cyclic;
     if !cyclic {

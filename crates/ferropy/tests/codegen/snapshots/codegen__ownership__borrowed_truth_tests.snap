@@ -70,7 +70,7 @@ fn run() -> rt::Result<()> {
                 Value::from(2.5f64),
                 Value::from(Complex64::new(0.0f64, 0.0f64)),
                 Value::from(Complex64::new(0.0f64, 2.0f64)),
-                Value::from(rt::constant(f64::INFINITY - f64::INFINITY, 684)),
+                Value::from(rt::fresh(f64::INFINITY - f64::INFINITY)),
             ],
         )
         .iter_with(Value::to_number)

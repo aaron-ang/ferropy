@@ -137,7 +137,6 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) module: usize,
     pub(super) model: SemanticModel<'db>,
     pub(super) shared: &'a mut Shared,
-    pub(super) site: u32,
     pub(super) functions: HashMap<String, Signature>,
     // The keys of the functions defined in the function being emitted and
     // in the functions around it, by name, including those that did not
@@ -173,9 +172,6 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) label: Option<Lifetime>,
     // The comprehensions being emitted, innermost last.
     pub(super) comprehensions: Vec<Frame>,
-    // Set while emitting a constant expression that `CPython` folds, whose
-    // operations create no objects at runtime.
-    pub(super) folding: bool,
     pub(super) rejected: Vec<Unsupported>,
     // Statements in a rejected program that the emitter failed on without a
     // rejection, so their units fall back.
@@ -195,7 +191,6 @@ impl<'a, 'db> Emitter<'a, 'db> {
         module: usize,
         shared: &'a mut Shared,
         functions: HashMap<String, Signature>,
-        site: u32,
     ) -> Self {
         let model = &program.modules[module].model;
         Self {
@@ -203,7 +198,6 @@ impl<'a, 'db> Emitter<'a, 'db> {
             module,
             model: SemanticModel::new(model.db(), model.program_file()),
             shared,
-            site,
             functions,
             nested: HashMap::new(),
             defined: HashSet::new(),
@@ -222,7 +216,6 @@ impl<'a, 'db> Emitter<'a, 'db> {
             loop_depth: 0,
             label: None,
             comprehensions: Vec::new(),
-            folding: false,
             rejected: Vec::new(),
             silenced: Vec::new(),
             poisoned: HashSet::new(),

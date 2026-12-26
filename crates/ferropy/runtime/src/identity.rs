@@ -12,9 +12,8 @@ use crate::{Complex64, PyNumber};
 
 const SIGN: u64 = 1 << 63;
 const QUIET_NAN: u64 = 0x7ff8_0000_0000_0000;
-// Payloads below this bit come from the counter. Constant sites set it.
-const CONSTANT: u64 = 1 << 50;
-const ID: u64 = CONSTANT - 1;
+// The payload bits below the quiet bit carry the identity.
+const ID: u64 = (1 << 51) - 1;
 
 // A plain static needs `Sync`. A relaxed atomic add compiles to an ordinary add.
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -41,7 +40,7 @@ fn next_id() -> u64 {
 /// observable. A NaN that no operation tagged, such as `f64::NAN`, is never
 /// identical to anything.
 pub(crate) fn same(a: f64, b: f64) -> bool {
-    a.to_bits() == b.to_bits() && (!a.is_nan() || a.to_bits() & (CONSTANT | ID) != 0)
+    a.to_bits() == b.to_bits() && (!a.is_nan() || a.to_bits() & ID != 0)
 }
 
 /// A numeric value whose NaN parts can carry a Python object identity.
@@ -110,12 +109,4 @@ pub fn fresh<T: Identity>(value: T) -> T {
     } else {
         value
     }
-}
-
-/// Mark the value of a constant expression that `CPython` folds at compile
-/// time. Each source site is one constant object, so every evaluation of the
-/// site yields the same identity.
-#[must_use]
-pub fn constant<T: Identity>(value: T, site: u32) -> T {
-    value.tag(CONSTANT | u64::from(site))
 }

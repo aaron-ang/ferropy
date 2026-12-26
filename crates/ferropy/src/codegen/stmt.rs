@@ -43,7 +43,7 @@ impl Emitter<'_, '_> {
     // possibly unbound, and reads of them take ty's type without repeating
     // the rejection.
     pub(super) fn checked(&mut self, stmt: &Stmt) -> Result<()> {
-        let (loop_depth, folding) = (self.loop_depth, self.folding);
+        let loop_depth = self.loop_depth;
         let bound = self.bound.clone();
         let result = self.stmt(stmt);
         // A statement that ty or the strict gate rejected is already
@@ -63,7 +63,7 @@ impl Emitter<'_, '_> {
                     Err(_) if !gated => self.silenced.push(stmt.range()),
                     _ => {}
                 }
-                (self.loop_depth, self.folding, self.bound) = (loop_depth, folding, bound);
+                (self.loop_depth, self.bound) = (loop_depth, bound);
             }
         }
         self.independent_rejections(stmt);
