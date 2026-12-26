@@ -25,9 +25,13 @@ pub(crate) use imports::{
 };
 pub(crate) use resolution::{Source, stub, stubbed};
 
-use crate::analysis::{self, dead::Dead};
-use crate::db::TranspilerDb;
-use crate::{exports, third_party};
+use crate::{
+    analysis::{self, classes::Classes, dead::Dead},
+    db::TranspilerDb,
+    exports,
+    rust_type::ClassTable,
+    third_party,
+};
 
 pub(crate) struct Module<'db> {
     pub(crate) model: SemanticModel<'db>,
@@ -48,6 +52,7 @@ pub(crate) struct Program<'db> {
     pub(crate) modules: Vec<Module<'db>>,
     pub(crate) export_stub: File,
     pub(crate) explicit_exports: HashSet<TextSize>,
+    pub(crate) classes: ClassTable,
     index: HashMap<File, usize>,
     cycles: Vec<(usize, TextRange, String)>,
 }
@@ -67,6 +72,7 @@ impl<'db> Program<'db> {
             modules: Vec::new(),
             export_stub: db.export_file(),
             explicit_exports: HashSet::new(),
+            classes: ClassTable::default(),
             index: HashMap::new(),
             cycles: Vec::new(),
         };
@@ -91,6 +97,7 @@ impl<'db> Program<'db> {
                 exports::marked(&program, 0, def).then(|| def.name.range().start())
             })
             .collect();
+        program.classes = Classes::table(&program);
         program
     }
 

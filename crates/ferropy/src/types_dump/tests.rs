@@ -1,3 +1,4 @@
+use indoc::indoc;
 use ruff_db::system::SystemPathBuf;
 use ruff_python_ast::PythonVersion;
 
@@ -113,6 +114,39 @@ fn unions_join_their_members() {
         ("find([1, 2], 2)", "Option<PyInt>"),
         ("r + 1", "PyInt"),
         ("mixed(True)", "Value"),
+    ] {
+        assert_eq!(find(&found, expr).rust_type, ty, "{expr}");
+    }
+}
+
+#[test]
+fn objects_map_to_their_class() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = indoc! {"
+        from typing import Self
+
+        from shapes import Shape
+
+
+        class Node:
+            def me(self) -> Self:
+                return self
+
+
+        Node().me()
+        Shape()
+    "};
+    let modules = [
+        ("input.py", source),
+        ("shapes.py", "class Shape:\n    pass\n"),
+    ];
+    testing::write(directory.path(), &modules);
+    let path = SystemPathBuf::from_path_buf(directory.path().join("input.py")).unwrap();
+    let found = types_dump::dump_types(&path, Some(PythonVersion::PY312)).unwrap();
+    for (expr, ty) in [
+        ("self", "Node"),
+        ("Node().me()", "Node"),
+        ("Shape()", "Shape"),
     ] {
         assert_eq!(find(&found, expr).rust_type, ty, "{expr}");
     }

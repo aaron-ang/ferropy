@@ -1,6 +1,6 @@
 use std::{collections::HashSet, ptr};
 
-use ruff_python_ast::StmtFunctionDef;
+use ruff_python_ast::{StmtClassDef, StmtFunctionDef};
 use ty_python_core::{BindingKind, definition::DefinitionKind};
 use ty_python_semantic::DefinitionResolution;
 
@@ -10,11 +10,13 @@ use super::Program;
 pub(crate) enum Binding<'a> {
     /// A function the program defines, with the module that defines it.
     Function(usize, &'a StmtFunctionDef),
+    /// A class the program defines, with the module that defines it.
+    Class(usize, &'a StmtClassDef),
     /// A module whose binding is not proven to have one defined end-of-scope value.
     Block(usize),
     /// A name imported from outside the program, such as `typing.cast`.
     External,
-    /// No function: another value, or nothing.
+    /// No function or class: another value, or nothing.
     Other,
 }
 
@@ -76,6 +78,9 @@ impl<'db> Program<'db> {
             match definition.kind(db) {
                 DefinitionKind::Function(function) => {
                     return Binding::Function(module, function.node(&current.parsed));
+                }
+                DefinitionKind::Class(class) => {
+                    return Binding::Class(module, class.node(&current.parsed));
                 }
                 DefinitionKind::ImportFrom(import) => {
                     let Some(source) = self.source_index(module, import.import(&current.parsed))
