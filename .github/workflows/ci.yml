@@ -98,15 +98,11 @@ jobs:
         include:
           - os: macos-latest
             python: ${{ needs.configuration.outputs.default-python }}
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/test-embedded
-        with:
-          python: ${{ matrix.python }}
-          default-python: ${{ needs.configuration.outputs.default-python }}
+    uses: ./.github/workflows/embedded.yml
+    with:
+      os: ${{ matrix.os }}
+      python: ${{ matrix.python }}
+      default-python: ${{ needs.configuration.outputs.default-python }}
 
   # The ruleset requires this job by name.
   conclusion:
