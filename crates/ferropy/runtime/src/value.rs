@@ -1,11 +1,11 @@
 //! Tagged Python values stored in containers.
 
-use std::{array, mem, ptr};
+use std::{array, mem};
 
 use crate::{
-    AnyObject, Complex64, Description, Exception, Instance, Iterable, ListIter, Object, PyBytes,
-    PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python, Result, Truth, TupleIter,
-    compare, format, hash, key, raise, repr, strings,
+    AnyObject, Complex64, Description, Exception, Handle, Iterable, ListIter, PyBytes, PyDict,
+    PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python, Result, Truth, TupleIter, compare,
+    format, hash, key, raise, repr, strings,
 };
 
 /// A class that `isinstance` can test.
@@ -280,13 +280,13 @@ impl Value {
         FrozenSet
     );
 
-    /// Unbox an instance of the class whose attributes `T` holds.
+    /// Unbox an instance of the class whose handle `T` is.
     ///
     /// # Errors
     /// Raises a type error for any other value.
-    pub fn object<T: Instance>(self) -> Result<Object<T>> {
+    pub fn object<T: Handle>(self) -> Result<T> {
         let object = match &self {
-            Self::Object(object) => object.downcast(),
+            Self::Object(object) => T::downcast(object),
             _ => None,
         };
         object.ok_or_else(|| self.mismatch(T::CLASS.name))
@@ -334,7 +334,7 @@ impl Value {
     pub fn is_instance(&self, classes: &[Class]) -> bool {
         classes.iter().any(|class| {
             if let (Class::Program(class), Self::Object(object)) = (class, self) {
-                return ptr::eq(*class, object.class());
+                return object.class().inherits(class);
             }
             matches!(
                 (class, self),
