@@ -38,9 +38,11 @@ CPython's traceback, such as `ValueError: text`. It prints no source lines
 and no exceptions that the reported one was raised from. The exit status is
 the same.
 
-`except` and `finally` do not run when native code runs out of stack or
-memory, when Ctrl-C interrupts it, or when `print` cannot write its output.
-The program ends instead.
+In a program built without CPython, `except` and `finally` do not run when
+the stack overflows, when the allocator runs out of memory, when Ctrl-C
+interrupts the program, or when `print` cannot write its output. The program
+ends instead. A sequence repetition whose result does not fit in memory
+raises `MemoryError`, which they do handle.
 
 ## Running the program
 
