@@ -9,7 +9,7 @@ use std::{
     vec,
 };
 
-use hashbrown::{HashTable, hash_table::Entry};
+use hashbrown::HashTable;
 use num_bigint::BigInt;
 
 use crate::{
@@ -24,6 +24,9 @@ pub(crate) struct Table {
     // The bucket after the last one `pop` emptied, so that popping every
     // element scans the table once.
     finger: usize,
+    // Counts the additions and removals of elements, which end any
+    // iteration in progress.
+    changes: u64,
 }
 
 impl Table {
@@ -39,10 +42,13 @@ impl Table {
         self.keys.find(key.shared_hash(), |k| k == key).is_some()
     }
 
+    // `HashTable::entry` reserves room before it looks, so it can grow the
+    // table even for a present key, which would reorder an iteration.
     fn add(&mut self, key: Key) {
         let hash = key.shared_hash();
-        if let Entry::Vacant(entry) = self.keys.entry(hash, |k| *k == key, Key::shared_hash) {
-            entry.insert(key);
+        if self.keys.find(hash, |k| *k == key).is_none() {
+            self.keys.insert_unique(hash, key, Key::shared_hash);
+            self.changes += 1;
         }
     }
 
@@ -50,6 +56,7 @@ impl Table {
         match self.keys.find_entry(key.shared_hash(), |k| k == key) {
             Ok(entry) => {
                 entry.remove();
+                self.changes += 1;
                 true
             }
             Err(_) => false,
@@ -65,6 +72,7 @@ impl Table {
             return Err(RuntimeError::new("KeyError: 'pop from an empty set'"));
         };
         self.finger = index + 1;
+        self.changes += 1;
         let entry = self
             .keys
             .get_bucket_entry(index)
@@ -73,8 +81,26 @@ impl Table {
     }
 
     fn clear(&mut self) {
+        if self.len() > 0 {
+            self.changes += 1;
+        }
         self.keys.clear();
         self.finger = 0;
+    }
+
+    // Keep only the elements of `subset`, which holds no others, as the
+    // objects `subset` holds. With every element kept, each object is
+    // replaced in place, so the table does not change.
+    fn keep(&mut self, subset: Table) {
+        if subset.len() != self.len() {
+            let changes = self.changes + 1;
+            *self = Self { changes, ..subset };
+            return;
+        }
+        for key in subset.keys {
+            let slot = self.keys.find_mut(key.shared_hash(), |k| *k == key);
+            *slot.expect("a subset of equal size holds the same elements") = key;
+        }
     }
 
     fn is_subset(&self, other: &Self) -> bool {
@@ -557,11 +583,11 @@ macro_rules! shared {
 
             /// Iterate over the elements in table order.
             fn into_iter(self) -> SetIter {
-                let len = Some(self.table().len());
+                let changes = self.table().changes;
                 SetIter {
                     set: Some(Value::from(self)),
                     bucket: 0,
-                    len,
+                    changes,
                 }
             }
         }
@@ -653,7 +679,7 @@ impl PySet {
     /// unhashable element.
     pub fn intersection_update(&self, others: Vec<Source>) -> Result<()> {
         let result = intersection_multi(&self.table(), self.id(), others)?;
-        *self.0.borrow_mut() = result;
+        self.0.borrow_mut().keep(result);
         Ok(())
     }
 
@@ -997,15 +1023,17 @@ pub(crate) fn equal(a: &Value, b: &Value) -> bool {
     left.len() == right.len() && left.is_subset(&right)
 }
 
-/// An iterator over a set that detects size changes.
+/// An iterator over a set that detects changes to its elements.
 ///
 /// # Errors
-/// Yields a runtime error when the set changed size since iteration began.
+/// Yields a runtime error at the first step after an element was added to
+/// or removed from the set, even if its size is unchanged.
 #[derive(Debug)]
 pub struct SetIter {
+    // None once the iteration has ended.
     set: Option<Value>,
     bucket: usize,
-    len: Option<usize>,
+    changes: u64,
 }
 
 impl Iterator for SetIter {
@@ -1015,10 +1043,9 @@ impl Iterator for SetIter {
         let found = {
             let set = self.set.as_ref()?;
             let table = table(set);
-            if self.len != Some(table.len()) {
-                self.len = None;
+            if table.changes != self.changes {
                 return Some(Err(RuntimeError::new(
-                    "RuntimeError: Set changed size during iteration",
+                    "RuntimeError: set changed during iteration",
                 )));
             }
             let buckets = table.keys.num_buckets();

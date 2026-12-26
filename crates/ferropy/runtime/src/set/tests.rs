@@ -199,21 +199,79 @@ fn errors_match_cpython() {
     assert_eq!(error(list.hash()), "TypeError: unhashable type: 'list'");
 }
 
+const CHANGED: &str = "RuntimeError: set changed during iteration";
+
 #[test]
-fn iteration_stops_once_the_size_changes() {
+fn iteration_stops_after_any_change_to_the_elements() {
     let s = set([1, 2]);
     let mut iter = s.clone().into_iter();
     iter.next().unwrap().unwrap();
     s.add(int(3)).unwrap();
-    assert_eq!(
-        error(iter.next().unwrap()),
-        "RuntimeError: Set changed size during iteration"
-    );
+    assert_eq!(error(iter.next().unwrap()), CHANGED);
     s.discard(&int(3)).unwrap();
-    assert_eq!(
-        error(iter.next().unwrap()),
-        "RuntimeError: Set changed size during iteration"
-    );
+    assert_eq!(error(iter.next().unwrap()), CHANGED);
+    let changes: [fn(&PySet); 4] = [
+        |s| {
+            s.remove(&int(1)).unwrap();
+            s.add(int(5)).unwrap();
+        },
+        |s| {
+            s.pop().unwrap();
+            s.add(int(5)).unwrap();
+        },
+        |s| s.symmetric_difference_update(range([1, 5])).unwrap(),
+        |s| {
+            s.clear();
+            s.update(vec![range([7, 8])]).unwrap();
+        },
+    ];
+    for change in changes {
+        // The change comes at the last element, so only the next step sees it.
+        let s = set([1, 2]);
+        let mut iter = s.clone().into_iter();
+        iter.next().unwrap().unwrap();
+        iter.next().unwrap().unwrap();
+        change(&s);
+        assert_eq!(s.len(), 2);
+        assert_eq!(error(iter.next().unwrap()), CHANGED);
+    }
+}
+
+#[test]
+fn iteration_continues_past_operations_that_change_nothing() {
+    let s = set([1, 2]);
+    let mut iter = s.clone().into_iter();
+    iter.next().unwrap().unwrap();
+    s.add(int(1)).unwrap();
+    s.discard(&int(9)).unwrap();
+    s.update(vec![range([2])]).unwrap();
+    s.intersection_update(vec![range([1, 2, 3])]).unwrap();
+    s.difference_update(vec![range([9])]).unwrap();
+    s.symmetric_difference_update(range([])).unwrap();
+    iter.next().unwrap().unwrap();
+    assert!(iter.next().is_none());
+    // An ended iteration stays ended after a change.
+    s.add(int(3)).unwrap();
+    assert!(iter.next().is_none());
+    let empty = PySet::new();
+    let mut iter = empty.clone().into_iter();
+    empty.clear();
+    empty
+        .difference_update(vec![Source::fallible(empty.clone())])
+        .unwrap();
+    empty
+        .symmetric_difference_update(Source::fallible(empty.clone()))
+        .unwrap();
+    assert!(iter.next().is_none());
+}
+
+#[test]
+fn adding_a_present_element_keeps_the_table() {
+    // Three elements fill the smallest table, so making room would grow it.
+    let s = set([0, 1, 2]);
+    let buckets = s.table().keys.num_buckets();
+    s.add(int(0)).unwrap();
+    assert_eq!(s.table().keys.num_buckets(), buckets);
 }
 
 #[test]
@@ -223,7 +281,7 @@ fn in_place_methods_iterate_their_own_receiver() {
     assert_eq!(sorted(s.clone()), ["1", "2"]);
     assert_eq!(
         error(s.difference_update(vec![Source::fallible(s.clone())])),
-        "RuntimeError: Set changed size during iteration"
+        CHANGED
     );
     assert_eq!(s.len(), 1);
     s.symmetric_difference_update(Source::fallible(s.clone()))

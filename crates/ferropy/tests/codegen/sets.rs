@@ -1,4 +1,4 @@
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 
 use crate::{differential, support};
 
@@ -138,6 +138,91 @@ fn none_strings_and_tuples_in_sets() {
         print(hash('apple') == hash('apple'), hash(('apple', 1)) == hash(('apple', 1.0)))
         print({'', 'x', 'ab-c', 'é', '日本', 'a', 'b', 'c'}, {'it\\'s', 'a, b', '{c}'})
     "});
+}
+
+// A loop may change a set if it stops before the next step, and operations
+// that leave the elements as they were are not changes. Native code raises
+// after any change to the elements, so only changes of size compare with
+// CPython.
+#[test]
+fn changes_while_iterating() {
+    differential::compare(indoc! {"
+        s: set[int] = {0, 1, 2}
+        n = 0
+        for x in s:
+            s.add(0)
+            s.discard(9)
+            s |= {1}
+            s &= {0, 1, 2, 3}
+            s -= {9}
+            s ^= set()
+            s.update([2])
+            s.intersection_update({0, 1, 2})
+            s.difference_update([7])
+            s.symmetric_difference_update([])
+            n += 1
+        print(n, sorted(s))
+        for x in s:
+            s.remove(x)
+            s.add(x + 100)
+            break
+        print(len(s))
+        ints = {1}
+        ints &= {1.0}
+        floats = {1.0}
+        floats.intersection_update([1])
+        print(ints, floats)
+    "});
+    let changes = [
+        "s.add(10)",
+        "s.remove(x)",
+        "s.discard(x)",
+        "s.pop()",
+        "s.clear()",
+        "s.update([10])",
+        "s |= {10}",
+        "s &= {x}",
+        "s -= {x}",
+        "s ^= {10}",
+        "s.intersection_update([x])",
+        "s.difference_update([x])",
+        "s.symmetric_difference_update([x])",
+    ]
+    .map(|change| (change, 1));
+    for (change, step) in changes.into_iter().chain([("s.add(10)", 3)]) {
+        differential::compare_error(&formatdoc! {"
+            s: set[int] = {{0, 1, 2}}
+            n = 0
+            for x in s:
+                n += 1
+                if n == {step}:
+                    {change}
+        "});
+    }
+}
+
+support::per_release!(default: same_size_changes_end_set_loops);
+
+// CPython checks only the size, so it finishes these loops.
+fn same_size_changes_end_set_loops(python: &str) {
+    for (change, step) in [("s.remove(x)", 1), ("s.pop()", 3)] {
+        let program = formatdoc! {"
+            s: set[int] = {{0, 1, 2}}
+            n = 0
+            for x in s:
+                n += 1
+                if n == {step}:
+                    {change}
+                    s.add(10)
+            print(n)
+        "};
+        // The traceback around the error names temporary paths.
+        differential::native_fails(
+            &program,
+            python,
+            "RuntimeError: set changed during iteration",
+        );
+    }
 }
 
 support::per_release!(issubset_stops_once_it_finds_every_element);
