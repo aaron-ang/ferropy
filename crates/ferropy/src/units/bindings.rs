@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use ruff_db::source;
 use ruff_python_ast::{
@@ -265,25 +265,26 @@ impl Finder<'_, '_> {
             }
         }
         for (expr, attribute) in stores.attributes {
-            if let Some(target) = module_of(program, index, &attribute.value) {
+            for target in modules_of(program, index, &attribute.value) {
                 let spelling = written(program, index, expr);
                 let binding = Binding::new(unit, target, &attribute.attr, &spelling, expr.range());
                 self.bindings.push(binding);
             }
         }
         for call in stores.calls {
-            match setattr(program, index, call) {
-                Some((target, Some(name))) => {
+            let Some((targets, name)) = setattr(program, index, call) else {
+                continue;
+            };
+            for target in targets {
+                if let Some(name) = name {
                     let object = written(program, index, &call.arguments.args[0]);
                     let spelling = attribute(&object, name);
                     let binding = Binding::new(unit, target, name, &spelling, call.range());
                     self.bindings.push(binding);
-                }
-                Some((target, None)) => {
+                } else {
                     let star = (unit, spelling(program, index, call));
                     self.owners.add_star(target, star);
                 }
-                None => {}
             }
         }
     }
@@ -362,20 +363,20 @@ impl<'a> Visitor<'a> for Stores<'a, '_> {
     }
 }
 
-// The program module that `expr` evaluates to. ty types an expression that it
-// proves unreachable as `Never`, but the interpreter may run it, so there the
-// module comes from the imports that bind the name.
-fn module_of(program: &Program, module: usize, expr: &Expr) -> Option<usize> {
+// The program modules that `expr` may evaluate to. ty types an expression that
+// it proves unreachable as `Never`, but the interpreter may run it, so there
+// the modules come from the imports that bind the name.
+fn modules_of(program: &Program, module: usize, expr: &Expr) -> BTreeSet<usize> {
     let Module { model, parsed, .. } = &program.modules[module];
     if !analysis::unreachable(model, expr.range()) {
-        return program.module_of(module, expr);
+        return program.module_of(module, expr).into_iter().collect();
     }
     let db = model.db();
     let resolve = |name: &str| program.module_index(model.resolve_module(Some(name), 0)?.file(db)?);
     match expr {
         Expr::Name(name) => analysis::definitions_named(model, &name.id)
             .into_iter()
-            .find_map(|definition| match definition.kind(db) {
+            .filter_map(|definition| match definition.kind(db) {
                 DefinitionKind::Import(import) => {
                     let alias = import.alias(parsed);
                     // `import a.b` binds `a`.
@@ -388,24 +389,27 @@ fn module_of(program: &Program, module: usize, expr: &Expr) -> Option<usize> {
                     resolve(&format!("{}.{name}", source.name(db)))
                 }
                 _ => None,
-            }),
-        Expr::Attribute(attribute) => {
-            let package = module_of(program, module, &attribute.value)?;
-            let package = &program.modules[package].name;
-            resolve(&format!("{package}.{}", attribute.attr))
-        }
-        _ => None,
+            })
+            .collect(),
+        Expr::Attribute(attribute) => modules_of(program, module, &attribute.value)
+            .into_iter()
+            .filter_map(|package| {
+                let package = &program.modules[package].name;
+                resolve(&format!("{package}.{}", attribute.attr))
+            })
+            .collect(),
+        _ => BTreeSet::new(),
     }
 }
 
-/// The program module whose attribute a call to the builtin `setattr` or
-/// `delattr` binds, and the attribute's name when the call spells it as a
+/// The program modules whose attribute a call to the builtin `setattr` or
+/// `delattr` may bind, and the attribute's name when the call spells it as a
 /// literal.
 pub(super) fn setattr<'a>(
     program: &Program,
     module: usize,
     call: &'a ExprCall,
-) -> Option<(usize, Option<&'a str>)> {
+) -> Option<(BTreeSet<usize>, Option<&'a str>)> {
     let [object, name, ..] = &*call.arguments.args else {
         return None;
     };
@@ -428,12 +432,14 @@ pub(super) fn setattr<'a>(
         definition.file(db) == builtins
             && matches!(function.as_deref(), Some("setattr" | "delattr"))
     };
-    let target = module_of(program, module, object).filter(|_| builtin)?;
+    if !builtin {
+        return None;
+    }
     let name = match name {
         Expr::StringLiteral(string) => Some(string.value.to_str()),
         _ => None,
     };
-    Some((target, name))
+    Some((modules_of(program, module, object), name))
 }
 
 /// How the code spells a name or attribute, on one line even when the

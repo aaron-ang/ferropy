@@ -107,11 +107,14 @@ impl Collector<'_, '_> {
     }
 
     fn setattr(&mut self, call: &ExprCall) {
-        let Some((module, None)) = bindings::setattr(self.program, self.module, call) else {
+        let Some((modules, None)) = bindings::setattr(self.program, self.module, call) else {
             return;
         };
         let object = bindings::written(self.program, self.module, &call.arguments.args[0]);
-        for (name, target, star) in self.owners.module(module) {
+        for (name, target, star) in modules
+            .into_iter()
+            .flat_map(|module| self.owners.module(module))
+        {
             let spelling = match name {
                 Some(name) => bindings::attribute(&object, &name),
                 None => bindings::spelling(self.program, self.module, call),

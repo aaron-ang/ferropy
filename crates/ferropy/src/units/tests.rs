@@ -1363,3 +1363,45 @@ fn module_attributes_bound_where_only_the_interpreter_runs_still_bind() {
         );
     }
 }
+
+#[test]
+fn writes_through_a_name_of_several_modules_bind_in_each() {
+    for write in ["m.total = 2", "setattr(m, 'total', 2)"] {
+        let source = formatdoc! {"
+            import a
+            import b
+            from typing import TYPE_CHECKING
+
+
+            def writer(first: bool) -> None:
+                print(1)
+                if not TYPE_CHECKING:
+                    if first:
+                        import a as m
+                    else:
+                        import b as m
+                    {write}
+
+
+            def reader_a() -> int:
+                return a.total
+
+
+            def reader_b() -> int:
+                return b.total
+        "};
+        let files = [
+            ("input.py", source.as_str()),
+            ("a.py", "total: int = 1\n"),
+            ("b.py", "total: int = 1\n"),
+        ];
+        let notes = notes(&files, &[("input.py", "print(1)", 8)]);
+        for reader in ["reader_a", "reader_b"] {
+            let needs = format!("`{reader}` needs the interpreter");
+            assert!(
+                notes.iter().any(|note| note.contains(&needs)),
+                "{write}: {notes:#?}"
+            );
+        }
+    }
+}
