@@ -13,6 +13,9 @@ pub(crate) struct Selection {
     pub(crate) depth: usize,
     pub(crate) files: Vec<(String, Vec<u8>)>,
     pub(crate) licenses: Vec<(String, Vec<u8>)>,
+    /// The compiled extension modules left out, each with its place in the
+    /// program unless that is ambiguous.
+    pub(crate) extensions: Vec<(String, Option<String>)>,
 }
 
 pub(crate) fn resources(path: &Path, sources: &Sources) -> Result<Selection> {
@@ -62,6 +65,7 @@ fn read(path: &Path, sources: &Sources) -> Result<Selection> {
     let placement = Placement::new(&entries, &data, sources)?;
     let mut files = Vec::new();
     let mut licenses = Vec::new();
+    let mut extensions = Vec::new();
     for entry in entries {
         let Some(name) = installed_name(&entry, &data)? else {
             continue;
@@ -84,6 +88,10 @@ fn read(path: &Path, sources: &Sources) -> Result<Selection> {
         }
         let mut contents = Vec::new();
         file.read_to_end(&mut contents)?;
+        if native::is_extension(name, &contents) {
+            extensions.push((name.to_owned(), placement.destination(name).ok()));
+            continue;
+        }
         if let Some(license) = record::license(info, name) {
             let project = info.split('-').next().unwrap_or_default();
             licenses.push((format!("ferropy-licenses/{project}/{license}"), contents));
@@ -95,6 +103,7 @@ fn read(path: &Path, sources: &Sources) -> Result<Selection> {
         depth: placement.depth,
         files,
         licenses,
+        extensions,
     })
 }
 

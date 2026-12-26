@@ -50,9 +50,11 @@ corresponding bundled module directories, including package entrypoints and
 `src` layouts. Ambiguous mappings require explicit includes. It handles
 `purelib` and `platlib` resource paths and preserves license files. Build the
 wheel with the project's existing tooling; Ferropy does not interpret backend
-include/exclude settings, install the wheel's code or resolve dependencies.
-Keep the wheel and the source tree in sync. Files installed relative to
-`sys.prefix` need an explicit program-relative mapping instead.
+include/exclude settings, install the wheel's Python code or compiled extension
+modules, or resolve dependencies. It warns about each extension module it leaves
+out that the program does not already bundle. Keep the wheel and the source tree
+in sync. Files installed relative to `sys.prefix` need an explicit
+program-relative mapping instead.
 
 For scripts and extra assets, map files or directory contents explicitly:
 

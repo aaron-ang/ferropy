@@ -417,13 +417,7 @@ impl Target {
     // for an `__init__`. None for a name that is not ASCII, which `CPython`
     // encodes with Punycode, and no check here follows.
     fn initializers(&self, name: &str) -> Option<Vec<String>> {
-        let mut parts = name.rsplit('/');
-        let stem = parts.next()?.split('.').next()?;
-        let module = if stem == "__init__" {
-            parts.next()?
-        } else {
-            stem
-        };
+        let module = module(name)?;
         module.is_ascii().then(|| {
             self.hooks
                 .iter()
@@ -452,6 +446,61 @@ impl Target {
             BinaryFormat::MachO => MACOS.iter().any(|directory| name.starts_with(directory)),
             _ => self.present.contains(name) || listed(MANYLINUX, name),
         }
+    }
+}
+
+/// Report whether the file installed as `name` with contents `data` is a
+/// compiled extension module, for any platform and release: whether it
+/// exports a function that initializes the module `name` imports as. Other
+/// shared libraries, such as those that `ctypes` loads, do not.
+pub(super) fn is_extension(name: &str, data: &[u8]) -> bool {
+    let Some(module) = module(name) else {
+        return false;
+    };
+    let data = match FileKind::parse(data) {
+        Ok(FileKind::MachOFat32) => MachOFatFile32::parse(data)
+            .ok()
+            .and_then(|fat| fat.arches().first()?.data(data).ok()),
+        Ok(FileKind::MachOFat64) => MachOFatFile64::parse(data)
+            .ok()
+            .and_then(|fat| fat.arches().first()?.data(data).ok()),
+        _ => Some(data),
+    };
+    let Some(Ok(file)) = data.map(File::parse) else {
+        return false;
+    };
+    let Ok(exports) = file.exports() else {
+        return false;
+    };
+    exports.flatten().any(|export| {
+        let NameOrOrdinal::Name(name) = export.name() else {
+            return false;
+        };
+        let name = name.strip_prefix(b"_").unwrap_or(name);
+        let Some(rest) = name
+            .strip_prefix(b"PyInit")
+            .or_else(|| name.strip_prefix(b"PyModExport"))
+        else {
+            return false;
+        };
+        if module.is_ascii() {
+            rest.strip_prefix(b"_") == Some(module.as_bytes())
+        } else {
+            // The rest is the name in Punycode.
+            rest.starts_with(b"U_")
+        }
+    })
+}
+
+// The module that an extension module archived as `name` defines: its last
+// name, or its package's for an `__init__`.
+fn module(name: &str) -> Option<&str> {
+    let mut parts = name.rsplit('/');
+    let stem = parts.next()?.split('.').next()?;
+    if stem == "__init__" {
+        parts.next()
+    } else {
+        Some(stem)
     }
 }
 

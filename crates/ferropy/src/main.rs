@@ -132,7 +132,8 @@ struct Execution {
     ///
     /// Uses the wheel's RECORD instead of interpreting backend include/exclude
     /// settings. Build the wheel separately. This does not install Python code
-    /// or resolve dependencies. Repeat for each wheel.
+    /// or compiled extension modules, or resolve dependencies. Repeat for each
+    /// wheel.
     #[arg(long, value_name = "WHEEL", conflicts_with = "strict")]
     data_from_wheel: Vec<PathBuf>,
     /// How a program that falls back runs, for tests that compare the ways

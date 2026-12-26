@@ -60,6 +60,32 @@ impl Resources {
         Ok(())
     }
 
+    // Warn about each extension module a wheel left out that the program does
+    // not bundle in its place.
+    fn warn_left_out(
+        &self,
+        extensions: Vec<(String, Option<String>)>,
+        sources: &Sources,
+    ) -> Result<()> {
+        for (name, destination) in extensions {
+            let destination = destination.as_deref().map(paths::normalize).transpose()?;
+            if destination.is_some_and(|destination| {
+                self.files.contains_key(&destination)
+                    || sources
+                        .files
+                        .iter()
+                        .any(|(_, bundled)| *bundled == destination)
+            }) {
+                continue;
+            }
+            eprintln!(
+                "warning: --data-from-wheel leaves out `{name}`, a compiled extension module; \
+                 bundle it with --add-data if the program needs it"
+            );
+        }
+        Ok(())
+    }
+
     fn location(&mut self, name: &str) -> Result<String> {
         let name = paths::normalize(name)?;
         self.depth = self
@@ -94,6 +120,7 @@ pub(super) fn collect(
     for wheel in wheels {
         let selection = third_party::wheel_resources(wheel, sources)?;
         resources.depth = resources.depth.max(selection.depth);
+        resources.warn_left_out(selection.extensions, sources)?;
         for (name, contents) in selection.licenses {
             let name = paths::normalize(&name)?;
             if let Some(previous) = licenses.insert(name.clone(), contents.clone())

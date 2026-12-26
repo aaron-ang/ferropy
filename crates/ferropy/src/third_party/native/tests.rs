@@ -1,6 +1,9 @@
 use std::fs;
 
-use object::macho;
+use object::{
+    macho,
+    write::{StandardSection, Symbol, SymbolSection},
+};
 
 use super::*;
 
@@ -209,6 +212,66 @@ fn finds_the_c_api_a_module_needs() {
     assert_eq!(missing, ["_PyMissing", "__PyMissing"]);
 }
 
+// A universal file: its header, then each slice at a 4096-byte boundary, all
+// big-endian.
+fn universal(slices: &[(macho::CpuType, Vec<u8>); 2]) -> Vec<u8> {
+    let mut data = [macho::FAT_MAGIC, 2].map(u32::to_be_bytes).concat();
+    let mut offset = 4096;
+    for (cpu, slice) in slices {
+        let size = u32::try_from(slice.len()).unwrap();
+        data.extend([cpu.0, 0, offset, size, 12].map(u32::to_be_bytes).concat());
+        offset += size.next_multiple_of(4096);
+    }
+    for (_, slice) in slices {
+        data.resize(data.len().next_multiple_of(4096), 0);
+        data.extend(slice);
+    }
+    data
+}
+
+#[test]
+fn tells_extension_modules_by_the_function_that_initializes_them() {
+    let library = |symbol: &str| {
+        [
+            (macho::CPU_TYPE_X86_64, Architecture::X86_64),
+            (macho::CPU_TYPE_ARM64, Architecture::Aarch64),
+        ]
+        .map(|(cpu, architecture)| {
+            let mut object = object::write::Object::new(
+                BinaryFormat::MachO,
+                architecture,
+                object::Endianness::Little,
+            );
+            let section = object.section_id(StandardSection::Text);
+            object.add_symbol(Symbol {
+                name: symbol.into(),
+                value: 0,
+                size: 0,
+                kind: object::SymbolKind::Text,
+                scope: object::SymbolScope::Dynamic,
+                weak: false,
+                section: SymbolSection::Section(section),
+                flags: object::SymbolFlags::None,
+            });
+            (cpu, object.write().unwrap())
+        })
+    };
+    for (name, symbol, expected) in [
+        ("pkg/fast.cpython-314-darwin.so", "PyInit_fast", true),
+        ("pkg/fast.abi3.so", "PyModExport_fast", true),
+        ("pkg/__init__.so", "PyInit_pkg", true),
+        ("pkg/caf\u{e9}.so", "PyInitU_caf_dma", true),
+        // CPython's library initializes its own modules.
+        ("pkg/libpython3.14.dylib", "PyInit__ast", false),
+        ("pkg/libfast.dylib", "fast", false),
+    ] {
+        let slices = library(symbol);
+        assert_eq!(is_extension(name, &slices[0].1), expected, "{name}");
+        assert_eq!(is_extension(name, &universal(&slices)), expected, "{name}");
+    }
+    assert!(!is_extension("pkg/data.so", b"text"));
+}
+
 #[test]
 fn reads_the_slice_of_a_universal_file_for_the_target() {
     let slices = [
@@ -221,19 +284,7 @@ fn reads_the_slice_of_a_universal_file_for_the_target() {
             object(BinaryFormat::MachO, Architecture::Aarch64),
         ),
     ];
-    // A universal file: its header, then each slice at a 4096-byte
-    // boundary, all big-endian.
-    let mut data = [macho::FAT_MAGIC, 2].map(u32::to_be_bytes).concat();
-    let mut offset = 4096;
-    for (cpu, slice) in &slices {
-        let size = u32::try_from(slice.len()).unwrap();
-        data.extend([cpu.0, 0, offset, size, 12].map(u32::to_be_bytes).concat());
-        offset += size.next_multiple_of(4096);
-    }
-    for (_, slice) in &slices {
-        data.resize(data.len().next_multiple_of(4096), 0);
-        data.extend(slice);
-    }
+    let data = universal(&slices);
     let mut target = target(false);
     target.format = BinaryFormat::MachO;
     for (architecture, (_, slice)) in [Architecture::X86_64, Architecture::Aarch64]
