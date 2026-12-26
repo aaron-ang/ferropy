@@ -142,24 +142,62 @@ cargo nextest run --locked --all-features --test codegen -E 'test(examples::)'
 The Rust workflow also checks its caller with `cargo fmt`, using the edition
 declared in the example's manifest after its library dependency is generated.
 
-### Snapshots
+## Writing tests
+
+[`tests/conventions.rs`](crates/ferropy/tests/conventions.rs) checks some of
+these rules and explains how to fix each violation. Extend it when a new shortcut
+lets tests drift.
+
+### Placement
+
+- Test library internals in unit tests beside the code, in
+  `src/<module>/tests.rs`. Test the command line from `crates/ferropy/tests`,
+  with one binary per area. Add a module to an existing binary before adding a
+  binary.
+- Share integration test helpers through `tests/support` once a second binary
+  needs them, or when they run the command line or another process. Check the
+  index in `support/mod.rs` before writing one. A helper for one area stays in
+  that area's binary.
+
+### Comparing with CPython
 
 Most codegen tests run a program natively and under each supported Python
-release and compare the output, without a snapshot. A few also snapshot the Rust
-that Ferropy emits, where its shape matters and the output cannot show it, such
-as a value moved instead of cloned. When a change alters a snapshot on purpose,
-review it and accept it:
+release and compare the output. Choose the helper by what the program does:
 
-```bash
-cargo insta review
-```
+- `differential::compare(program)` for behavior.
+- `compare_unordered` when the program prints sets.
+- `compare_error` for errors. It compares stdout, the exit status and the
+  exception type.
 
-Never accept a snapshot you have not read.
+Depend on no other external program except the Rust toolchain. The C ABI
+integration test may also use the existing platform C compiler, and macOS tests
+may use `codesign`.
+
+### Snapshots
+
+- Snapshot generated Rust with `assert_translation!(program)` only where its
+  shape matters and the output cannot show it, such as a clone, a borrow or a
+  skipped check. Give a new snapshot only the few lines that need it.
+- Pin strict-gate rejection reports with inline snapshots. One test may hold
+  several related ones, since `cargo insta test` reports every mismatch.
+- Check other output for a fragment with `contains` when it holds temporary
+  paths, tracebacks or the release, and say why in a comment.
+
+When a change alters a snapshot on purpose, read it and accept it with
+`cargo insta review`. Never accept a snapshot you have not read.
+
+### Python sources
+
+- Write multi-line sources with `indoc!` or `formatdoc!`, and keep `"\n"` for
+  one-line sources.
+- Move a long single-module program to `tests/fixtures/<name>.py` and load it
+  with `include_str!`. Move a program with several modules, or one that other
+  tools read, to `tests/fixtures/<name>/` and load it with `Program::fixture`.
 
 ## Making a change
 
-Before you write code, read the design principles, Rust conventions and testing
-rules in [`AGENTS.md`](AGENTS.md). They apply to every contributor.
+Before you write code, read the design principles and Rust conventions in
+[`AGENTS.md`](AGENTS.md). They apply to every contributor.
 
 The [mutable-value ownership contract](docs/ownership.md) governs container
 storage, aliasing, lifetime and borrow optimizations in generated Rust.

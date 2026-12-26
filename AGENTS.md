@@ -5,6 +5,7 @@
 - Split work into commits that each make one logical change. Keep them separate during review; PRs are squashed on merge.
 - Use comments and docstrings only to explain what the code cannot express or to satisfy tooling requirements.
 - Update the documentation in the same pull request as the change that makes it stale. Edit or prune existing text before adding more, and add a new page only when no existing one fits. State each fact in one place and link to it from the others.
+- Put a new rule in the first place that fits: a lint or a test whose failure message explains the fix, then the document for that kind of work, then this file if it applies to most changes.
 
 ## Design principles
 
@@ -33,33 +34,8 @@
 - Use `anyhow::Result` for application errors and typed errors for domain decisions. Add context at the boundary where a failure becomes actionable.
 - Keep implementation details private. Document public items and include an Errors section for fallible functions.
 - Keep orchestration in a module's root file and put each concern in its own submodule.
-- Run the checks in [`CONTRIBUTING.md`](CONTRIBUTING.md#running-checks) before pushing. Review intentional snapshot changes before accepting them.
+- Run the checks in [`CONTRIBUTING.md`](CONTRIBUTING.md#running-checks) before pushing.
 
 ## Testing
 
-### Placement
-
-- Test library internals in unit tests beside the code, in `src/<module>/tests.rs`. Test the CLI from `crates/ferropy/tests`, with one binary per area. Add a module to an existing binary before adding a binary.
-- Share integration test helpers through `tests/support` once a second binary needs them, or when they run the CLI or another process. Check the index in `support/mod.rs` before writing one. A helper for one area stays in that area's binary.
-- Let `tests/conventions.rs` check what it can: releases come from `per_release!`, CPython starts through `support::cpython`, snapshots take their test's name, and unit tests live beside their module. Extend it when a new shortcut lets tests drift.
-
-### Comparing with CPython
-
-- Compare on every supported release. Generate per-release tests with `support::per_release!` and start CPython with `support::cpython`.
-- In codegen, choose the helper by what the program does:
-  - `differential::compare(program)` for behavior.
-  - `compare_unordered` when the program prints sets.
-  - `compare_error` for errors. It compares stdout, the exit status and the exception type.
-- Depend on no other external program except the Rust toolchain. The C ABI integration test may also use the existing platform C compiler, and macOS tests may use `codesign`.
-
-### Snapshots
-
-- Give each file snapshot its own test and let insta name it after the test.
-- Snapshot generated Rust with `assert_translation!(program)` only where its shape matters and the output cannot show it, such as a clone, a borrow or a skipped check. Give a new snapshot only the few lines that need it.
-- Pin strict-gate rejection reports with inline snapshots. One test may hold several related ones, since `cargo insta test` reports every mismatch.
-- Check other output for a fragment with `contains` when it holds temporary paths, tracebacks or the release, and say why in a comment.
-
-### Python sources
-
-- Write multi-line sources with `indoc!` or `formatdoc!`, and keep `"\n"` for one-line sources.
-- Move a long single-module program to `tests/fixtures/<name>.py` and load it with `include_str!`. Move a program with several modules, or one that other tools read, to `tests/fixtures/<name>/` and load it with `Program::fixture`.
+Before adding or changing a test, read [Writing tests](CONTRIBUTING.md#writing-tests) for where it goes and which helper and snapshot style to use.
