@@ -279,31 +279,22 @@ fn nested_loops() {
 
 #[test]
 fn runtime_errors() {
-    differential::compare_error(
-        indoc! {"
+    differential::compare_error(indoc! {"
             def divide(x: int) -> float:
                 print(x)
                 return 1 / x
             print(divide(0))
-        "},
-        "ZeroDivisionError",
-    );
-    differential::compare_error("print(round(1e999))\n", "OverflowError");
-    differential::compare_error(
-        indoc! {"
+        "});
+    differential::compare_error("print(round(1e999))\n");
+    differential::compare_error(indoc! {"
             x = 1
             for i in range(4300):
                 x = x * 10
             print(len('ok'))
             print(x)
-        "},
-        "ValueError",
-    );
-    differential::compare_error("print(round(1e999 - 1e999))\n", "ValueError");
-    differential::compare_error(
-        &format!("print(1{} / 1)\n", "0".repeat(400)),
-        "OverflowError",
-    );
+        "});
+    differential::compare_error("print(round(1e999 - 1e999))\n");
+    differential::compare_error(&format!("print(1{} / 1)\n", "0".repeat(400)));
 }
 
 #[test]

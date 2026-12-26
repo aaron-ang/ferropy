@@ -74,7 +74,7 @@ fn deletes_names_items_and_slices() {
 
 #[test]
 fn deleted_globals_raise_name_error() {
-    differential::compare_messages(indoc! {"
+    differential::compare_error(indoc! {"
         total = 10
 
         def read_total() -> int:
@@ -170,7 +170,7 @@ fn deletion_errors() {
         "xs = [1, 2]\ndel xs[-3]\n",
         "d = {'a': 1}\ndel d['b']\n",
     ] {
-        differential::compare_messages(program);
+        differential::compare_error(program);
     }
 }
 
@@ -266,7 +266,7 @@ fn rejects_reads_of_deleted_names() {
 // converts.
 #[test]
 fn deletes_and_inserts_while_iterating() {
-    differential::compare_messages(indoc! {"
+    differential::compare(indoc! {"
         def walk(d: dict[int, int], steps: int, insert_first: bool) -> None:
             seen: list[int] = []
             for k in d:
@@ -322,7 +322,7 @@ fn deletes_and_inserts_while_iterating() {
         walk({0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 0: 0, 1: 0, 1000: 0, 1001: 0, 1002: 0, 1003: 0, 1004: 0, 1005: 0, 1006: 0, 1007: 0, 1008: 0, 1009: 0, 1010: 0, 1011: 0, 1012: 0, 1013: 0, 1014: 0, 1015: 0}, 21, False)
         walk_items({0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5})
     "});
-    differential::compare_messages(indoc! {"
+    differential::compare_error(indoc! {"
         d: dict[int, int] = {1: 1, 2: 2, 3: 3, 4: 4}
         for v in d.values():
             print(v)

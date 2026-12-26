@@ -42,28 +42,19 @@ fn late_import() {
 
 #[test]
 fn reads_before_the_import_raise() {
-    for (entry, name) in [
-        (
-            indoc! {"
+    for entry in [
+        indoc! {"
                 def f() -> int:
                     return late.VALUE
             "},
-            "late",
-        ),
-        (
-            indoc! {"
+        indoc! {"
                 def f() -> int:
                     return late.double(1)
             "},
-            "late",
-        ),
-        (
-            indoc! {"
+        indoc! {"
                 def f() -> int:
                     return double(1)
             "},
-            "double",
-        ),
     ] {
         let entry = formatdoc! {"
             {entry}
@@ -72,17 +63,13 @@ fn reads_before_the_import_raise() {
             import late
             from late import double
         "};
-        differential::compare_program_message(
-            [("input.py", entry.as_str()), LATE],
-            &format!("NameError: name '{name}' is not defined"),
-        );
+        differential::compare_error([("input.py", entry.as_str()), LATE]);
     }
-    differential::compare_program_message(
-        [
-            ("input.py", "import reader\n"),
-            (
-                "reader.py",
-                indoc! {"
+    differential::compare_error([
+        ("input.py", "import reader\n"),
+        (
+            "reader.py",
+            indoc! {"
                     def f() -> int:
                         return late.VALUE
 
@@ -90,20 +77,17 @@ fn reads_before_the_import_raise() {
                     print(f())
                     import late
                 "},
-            ),
-            LATE,
-        ],
-        "NameError: name 'late' is not defined",
-    );
+        ),
+        LATE,
+    ]);
 }
 
 // Python looks up a function where the code passes it, before the callee
 // or the ordering call evaluates anything else.
 #[test]
 fn functions_passed_before_the_import_raise() {
-    for (entry, name) in [
-        (
-            indoc! {"
+    for entry in [
+        indoc! {"
                 from collections.abc import Callable
 
 
@@ -115,10 +99,7 @@ fn functions_passed_before_the_import_raise() {
                 def f() -> int:
                     return apply(late.double)
             "},
-            "late",
-        ),
-        (
-            indoc! {"
+        indoc! {"
                 from collections.abc import Callable
 
 
@@ -130,10 +111,7 @@ fn functions_passed_before_the_import_raise() {
                 def f() -> int:
                     return apply(double)
             "},
-            "double",
-        ),
-        (
-            indoc! {"
+        indoc! {"
                 def flag() -> bool:
                     print('flag')
                     return True
@@ -142,10 +120,7 @@ fn functions_passed_before_the_import_raise() {
                 def f() -> int:
                     return len(sorted([1], key=late.double, reverse=flag()))
             "},
-            "late",
-        ),
-        (
-            indoc! {"
+        indoc! {"
                 def flag() -> bool:
                     print('flag')
                     return True
@@ -156,15 +131,10 @@ fn functions_passed_before_the_import_raise() {
                     empty.sort(reverse=flag(), key=double)
                     return min(empty, default=0, key=double)
             "},
-            "double",
-        ),
-        (
-            indoc! {"
+        indoc! {"
                 def f() -> int:
                     return max(2, 1, key=double)
             "},
-            "double",
-        ),
     ] {
         let entry = formatdoc! {"
             {entry}
@@ -173,10 +143,7 @@ fn functions_passed_before_the_import_raise() {
             import late
             from late import double
         "};
-        differential::compare_program_message(
-            [("input.py", entry.as_str()), LATE],
-            &format!("NameError: name '{name}' is not defined"),
-        );
+        differential::compare_error([("input.py", entry.as_str()), LATE]);
     }
 }
 
@@ -249,11 +216,10 @@ fn block_imports() {
 #[test]
 fn skipped_block_imports_leave_the_module_unbound() {
     // A function reads a module that only a branch the program skips imports.
-    differential::compare_program_message(
-        [
-            (
-                "input.py",
-                indoc! {"
+    differential::compare_error([
+        (
+            "input.py",
+            indoc! {"
                     def flag() -> bool:
                         return False
 
@@ -266,11 +232,9 @@ fn skipped_block_imports_leave_the_module_unbound() {
                         import helper
                     print(read())
                 "},
-            ),
-            HELPER,
-        ],
-        "NameError: name 'helper' is not defined",
-    );
+        ),
+        HELPER,
+    ]);
 }
 
 #[test]

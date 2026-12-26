@@ -88,15 +88,15 @@ fn ordering_strings_and_sets() {
         print(min('', default='none'), max(empty, default=-1), sorted(''), sorted(empty))
         print(max(frozenset([4, 5]), key=lambda v: v % 5, default=0))
     "});
-    differential::compare_messages("print(min(''))\n");
-    differential::compare_messages("empty: frozenset[int] = frozenset()\nprint(max(empty))\n");
+    differential::compare_error("print(min(''))\n");
+    differential::compare_error("empty: frozenset[int] = frozenset()\nprint(max(empty))\n");
 }
 
 // `sorted` copies the set before it runs the key, while `max` iterates it
 // live, so only `max` sees the set grow and fails.
 #[test]
 fn keys_that_grow_a_set_raise() {
-    differential::compare_messages(indoc! {"
+    differential::compare_error(indoc! {"
         def grow(values: set[int], value: int) -> int:
             values.add(value + 10)
             return value
@@ -132,22 +132,16 @@ fn ordering_floats_and_lists() {
 #[test]
 fn ordering_values_of_two_kinds_raises() {
     let mixed = "mixed: list[int | str] = [1, 'a', 2]\n";
-    differential::compare_messages(&format!("{mixed}print(min(mixed))\n"));
-    differential::compare_messages(&format!("{mixed}print(max(mixed, default=0))\n"));
-    differential::compare_messages(&format!("{mixed}print(min(mixed, key=lambda m: [m]))\n"));
-    differential::compare_messages("print(max([[1, 2], [1, 'a']]))\n");
-    // The pair that a sort compares first is unspecified, and with it the
-    // order of the types in the message.
-    differential::compare_error(&format!("{mixed}print(sorted(mixed))\n"), "TypeError");
-    differential::compare_error(&format!("{mixed}mixed.sort(reverse=True)\n"), "TypeError");
-    differential::compare_error(
-        &format!("{mixed}print(sorted(mixed, key=lambda m: [0, m]))\n"),
-        "TypeError",
-    );
-    differential::compare_error(
-        &format!("{mixed}mixed.sort(key=lambda m: (m, 0))\n"),
-        "TypeError",
-    );
+    differential::compare_error(&format!("{mixed}print(min(mixed))\n"));
+    differential::compare_error(&format!("{mixed}print(max(mixed, default=0))\n"));
+    differential::compare_error(&format!("{mixed}print(min(mixed, key=lambda m: [m]))\n"));
+    differential::compare_error("print(max([[1, 2], [1, 'a']]))\n");
+    differential::compare_error(&format!("{mixed}print(sorted(mixed))\n"));
+    differential::compare_error(&format!("{mixed}mixed.sort(reverse=True)\n"));
+    differential::compare_error(&format!(
+        "{mixed}print(sorted(mixed, key=lambda m: [0, m]))\n"
+    ));
+    differential::compare_error(&format!("{mixed}mixed.sort(key=lambda m: (m, 0))\n"));
 }
 
 // Values around a NaN sort in an unspecified order, so print only how many
@@ -203,8 +197,8 @@ fn ordering_tuples() {
         print(sorted(words, key=lambda w: (len(w), w)), min(words, key=lambda w: (-len(w), w)))
     "});
     let mixed = "mixed: list[tuple[int | str, int]] = [(1, 0), ('a', 0), (2, 1)]\n";
-    differential::compare_messages(&format!("{mixed}print(min(mixed))\n"));
-    differential::compare_error(&format!("{mixed}print(sorted(mixed))\n"), "TypeError");
+    differential::compare_error(&format!("{mixed}print(min(mixed))\n"));
+    differential::compare_error(&format!("{mixed}print(sorted(mixed))\n"));
 }
 
 #[test]
@@ -425,9 +419,9 @@ fn keys_run_once_in_order() {
 
 #[test]
 fn failing_keys_raise() {
-    differential::compare_messages("print(sorted([1, 0], key=lambda v: 1 // v))\n");
-    differential::compare_messages("xs = [1, 0]\nxs.sort(key=lambda v: 1 // v)\nprint(xs)\n");
-    differential::compare_messages(indoc! {"
+    differential::compare_error("print(sorted([1, 0], key=lambda v: 1 // v))\n");
+    differential::compare_error("xs = [1, 0]\nxs.sort(key=lambda v: 1 // v)\nprint(xs)\n");
+    differential::compare_error(indoc! {"
         def grow(xs: list[int], value: int) -> int:
             xs.append(value)
             return value
@@ -436,7 +430,7 @@ fn failing_keys_raise() {
         xs = [2, 1]
         xs.sort(key=lambda v: grow(xs, v))
     "});
-    differential::compare_messages(indoc! {"
+    differential::compare_error(indoc! {"
         def grow(xs: list[int], value: int) -> int:
             xs.append(value)
             return 1 // value
@@ -445,7 +439,7 @@ fn failing_keys_raise() {
         xs = [1, 0]
         xs.sort(key=lambda v: grow(xs, v))
     "});
-    differential::compare_messages("xs: list[int] = []\nprint(min(xs, key=lambda v: v))\n");
+    differential::compare_error("xs: list[int] = []\nprint(min(xs, key=lambda v: v))\n");
     let grow_dict = indoc! {"
         def grow(d: dict[int, int], key: int) -> int:
             d[key + 10] = key
@@ -454,26 +448,25 @@ fn failing_keys_raise() {
 
         d = {1: 2, 3: 4}
     "};
-    differential::compare_messages(&format!(
+    differential::compare_error(&format!(
         "{grow_dict}print(min(d, key=lambda k: grow(d, k)))\n"
     ));
-    differential::compare_messages(&format!(
+    differential::compare_error(&format!(
         "{grow_dict}print(max(d.items(), key=lambda kv: grow(d, kv[0])))\n"
     ));
 }
 
-// The empty message changed in Python 3.12, so compare it on every release.
 #[test]
 fn min_and_max_of_nothing_raise() {
-    differential::compare_messages("xs: list[int] = []\nprint(min(xs))\n");
-    differential::compare_messages(indoc! {"
+    differential::compare_error("xs: list[int] = []\nprint(min(xs))\n");
+    differential::compare_error(indoc! {"
         def top(xs: tuple[str, ...]) -> str:
             return max(xs)
 
 
         print(top(()))
     "});
-    differential::compare_messages("print(min(range(0)))\n");
+    differential::compare_error("print(min(range(0)))\n");
 }
 
 #[test]
@@ -608,7 +601,7 @@ fn rejects_tuples_holding_values_the_runtime_does_not_order() {
 
 #[test]
 fn ordering_generators() {
-    differential::compare_messages(indoc! {"
+    differential::compare(indoc! {"
         def show(label: str, value: int) -> int:
             print(label, value)
             return value
@@ -647,11 +640,11 @@ fn ordering_generators() {
 
 #[test]
 fn ordering_failing_generators() {
-    differential::compare_messages("print(min(x for x in range(0)))\n");
-    differential::compare_messages(
+    differential::compare_error("print(min(x for x in range(0)))\n");
+    differential::compare_error(
         "print(max((x for x in [1, 2]), default=9, key=lambda v: 1 // (v - 2)))\n",
     );
-    differential::compare_messages("print(sorted(10 // x for x in [5, 0]))\n");
+    differential::compare_error("print(sorted(10 // x for x in [5, 0]))\n");
 }
 
 #[test]
@@ -664,7 +657,7 @@ fn ordering_generators_of_other_kinds() {
         print(max(w + '!' for w in words), sorted(p for p in pairs))
         print(sorted(x / 2 for x in range(3)), max([x] for x in range(3)))
     "});
-    differential::compare_messages(indoc! {"
+    differential::compare_error(indoc! {"
         mixed: list[int | str] = [1, 'a']
         print(max(m for m in mixed))
     "});

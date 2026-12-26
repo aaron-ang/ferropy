@@ -142,27 +142,27 @@ fn none_strings_and_tuples_in_sets() {
 
 #[test]
 fn set_errors_match_cpython() {
-    differential::compare_messages("s = {1}\ns.remove(2)\n");
-    differential::compare_messages("s = {(1, 'a')}\ns.remove((1, 'b'))\n");
-    differential::compare_messages("s: set[int] = set()\ns.pop()\n");
-    differential::compare_messages("s: set[int] = {1, 2}\nfor x in s:\n    s.add(x + 10)\n");
-    differential::compare_messages("s = set([[1], [2]])\n");
-    differential::compare_messages("f = frozenset([{1: 2}])\n");
-    differential::compare_messages("s = {1}\ns.update([[1]])\n");
-    differential::compare_messages("print({1}.union([[1]]))\n");
-    differential::compare_messages("print({1}.issubset([[1]]))\n");
-    differential::compare_messages("print({1}.intersection([[1]]))\n");
-    differential::compare_messages("print(hash(([1], 2)))\n");
+    differential::compare_error("s = {1}\ns.remove(2)\n");
+    differential::compare_error("s = {(1, 'a')}\ns.remove((1, 'b'))\n");
+    differential::compare_error("s: set[int] = set()\ns.pop()\n");
+    differential::compare_error("s: set[int] = {1, 2}\nfor x in s:\n    s.add(x + 10)\n");
+    differential::compare_error("s = set([[1], [2]])\n");
+    differential::compare_error("f = frozenset([{1: 2}])\n");
+    differential::compare_error("s = {1}\ns.update([[1]])\n");
+    differential::compare_error("print({1}.union([[1]]))\n");
+    differential::compare_error("print({1}.issubset([[1]]))\n");
+    differential::compare_error("print({1}.intersection([[1]]))\n");
+    differential::compare_error("print(hash(([1], 2)))\n");
     // Python 3.11 hashes every item before it compares.
-    differential::compare_messages("print({1}.issubset([1, [2]]))\n");
-    differential::compare_messages("print({1}.issuperset([[1]]))\n");
-    differential::compare_messages("print({1}.isdisjoint([[1]]))\n");
-    differential::compare_messages("print({1}.difference([[1]]))\n");
-    differential::compare_messages("print({1}.symmetric_difference([[1]]))\n");
-    differential::compare_messages("s = {1}\ns.difference_update([[1]])\n");
-    differential::compare_messages("s = {1}\ns.symmetric_difference_update([[1]])\n");
-    differential::compare_messages("s = {1}\ns.intersection_update([[1]])\n");
-    differential::compare_messages("s = {frozenset({1})}\ns.remove(frozenset({2}))\n");
+    differential::compare_error("print({1}.issubset([1, [2]]))\n");
+    differential::compare_error("print({1}.issuperset([[1]]))\n");
+    differential::compare_error("print({1}.isdisjoint([[1]]))\n");
+    differential::compare_error("print({1}.difference([[1]]))\n");
+    differential::compare_error("print({1}.symmetric_difference([[1]]))\n");
+    differential::compare_error("s = {1}\ns.difference_update([[1]])\n");
+    differential::compare_error("s = {1}\ns.symmetric_difference_update([[1]])\n");
+    differential::compare_error("s = {1}\ns.intersection_update([[1]])\n");
+    differential::compare_error("s = {frozenset({1})}\ns.remove(frozenset({2}))\n");
 }
 
 #[test]

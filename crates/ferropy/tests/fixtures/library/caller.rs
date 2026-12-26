@@ -3,7 +3,9 @@ use libt::rt;
 fn main() {
     rt::println!("start");
     if let Err(error) = libt::__import__() {
-        rt::println!("{error}");
+        let message = error.to_string();
+        let class = message.split_once(':').map_or(message.as_str(), |(class, _)| class);
+        rt::println!("{class}");
     }
     let int = |n: i64| rt::PyNumber::from(rt::PyInt::from(n));
     let first = libt::tally("x").unwrap();

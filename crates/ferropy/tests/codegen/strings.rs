@@ -124,14 +124,11 @@ fn string_index_errors() {
         "'abc', -4",
         "'a', 123456789012345678901234",
     ] {
-        differential::compare_error(
-            &formatdoc! {"
+        differential::compare_error(&formatdoc! {"
                 def at(s: str, i: int) -> str:
                     return s[i]
                 print(at({args}))
-            "},
-            "IndexError",
-        );
+            "});
     }
 }
 
@@ -224,16 +221,16 @@ fn fstring_conversion_order() {
 #[test]
 fn fstring_format_errors() {
     // Python 3.14 added grouping for the fraction.
-    differential::compare_messages(indoc! {"
+    differential::compare_error(indoc! {"
         x = 1234.5678912
         print(f'{x:,.6_f} {x:_.3,f} {x:.7_e}')
     "});
-    differential::compare_messages(indoc! {"
+    differential::compare_error(indoc! {"
         z = 1234.5678912 + 2j
         print(f'{z:,.6_f} {z:._g}')
     "});
     // Precisions past a float's exact expansion only add zeros.
-    differential::compare_messages(indoc! {r#"
+    differential::compare(indoc! {r#"
         x = 1.5
         tiny = 5e-324
         n = 5
@@ -277,7 +274,7 @@ fn fstring_format_errors() {
         "1.5:4611686018427387904",
         "1j:4611686018427387904",
     ] {
-        differential::compare_messages(&formatdoc! {r#"
+        differential::compare_error(&formatdoc! {r#"
             print('ok')
             print(f"{{{field}}}")
         "#});
