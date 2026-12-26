@@ -976,6 +976,7 @@ dependencies = [
  "ty_python_semantic",
  "ty_vendored",
  "ureq",
+ "which",
  "zip",
 ]
 

@@ -5,7 +5,7 @@ outputs:
     description: Supported Python releases as a JSON array.
     value: ${{ steps.read.outputs.python }}
   python-install:
-    description: Regular Python releases for setup-python.
+    description: Regular Python releases, one per line.
     value: ${{ steps.read.outputs.python-install }}
   default-python:
     description: Representative Python release.

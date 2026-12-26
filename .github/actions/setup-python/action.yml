@@ -1,0 +1,32 @@
+name: Set up reference Python
+description: Install current managed CPython patches and select the interpreter used by PyO3.
+inputs:
+  python:
+    description: Python releases to install, one per line.
+    required: true
+  default-python:
+    description: Installed release used by PyO3.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@v10.4.2
+      with:
+        enable-cache: false
+    - name: Install reference interpreters
+      shell: bash
+      env:
+        PYTHONS: ${{ inputs.python }}
+        SELECTED_PYTHON: ${{ inputs.default-python }}
+      run: |
+        while IFS= read -r python; do
+          if [[ -n "$python" ]]; then
+            uv python install --upgrade "$python"
+          fi
+        done <<< "$PYTHONS"
+        uv python dir --bin >> "$GITHUB_PATH"
+        python_path="$(uv python find --managed-python "$SELECTED_PYTHON")"
+        printf 'PYO3_PYTHON=%s\n' "$python_path" >> "$GITHUB_ENV"
+        # Windows test binaries also need the directory containing python3XY.dll.
+        "$python_path" -c 'import os, sys; print(os.path.dirname(sys.executable))' >> "$GITHUB_PATH"
+        "$python_path" --version

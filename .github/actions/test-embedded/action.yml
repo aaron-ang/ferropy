@@ -10,35 +10,18 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-python@v7
-      if: ${{ !endsWith(inputs.python, 't') }}
-      id: python
+    - uses: ./.github/actions/setup-python
       with:
-        python-version: ${{ inputs.python }}
-        allow-prereleases: true
-    - uses: astral-sh/setup-uv@v10.4.2
-      if: endsWith(inputs.python, 't')
-      with:
-        enable-cache: false
-    - name: Install free-threaded CPython
-      if: endsWith(inputs.python, 't')
-      id: free-threaded
+        python: ${{ inputs.python }}
+        default-python: ${{ inputs.python }}
+    - name: Select the test release and directories
       shell: bash
       env:
         PYTHON: ${{ inputs.python }}
-      run: |
-        uv python install "$PYTHON"
-        echo "python-path=$(uv python find "$PYTHON")" >> "$GITHUB_OUTPUT"
-    - name: Select the interpreter and test directories
-      shell: bash
-      env:
-        PYTHON: ${{ inputs.python }}
-        PYTHON_PATH: ${{ steps.python.outputs.python-path || steps.free-threaded.outputs.python-path }}
         WORKSPACE: ${{ github.workspace }}
       run: |
         {
           echo "FERROPY_TEST_PYTHON=$PYTHON"
-          echo "PYO3_PYTHON=$PYTHON_PATH"
           # Outside `target`, which rust-cache strips.
           echo "FERROPY_CACHE_DIR=$WORKSPACE/.ferropy-cache"
           echo "FERROPY_TEST_ROOT=target/tmp/ferropy"
