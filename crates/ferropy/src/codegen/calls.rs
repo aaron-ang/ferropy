@@ -1,12 +1,14 @@
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprAttribute, ExprCall, ExprName};
+use ruff_python_ast::{Expr, ExprAttribute, ExprCall, ExprName, StmtClassDef, StmtFunctionDef};
 use ruff_text_size::Ranged;
 
 use super::expr::{self, Typed};
 use super::operands::Operand;
-use super::{Emitter, Signature, Unsupported, imports, projection::Consumption, scope::Access};
+use super::{
+    Emitter, Signature, Unsupported, classes, imports, projection::Consumption, scope::Access,
+};
 use crate::analysis;
 use crate::program::Binding;
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, List, Tuple};
@@ -19,6 +21,9 @@ impl Emitter<'_, '_> {
         consumption: Consumption,
     ) -> Result<Typed> {
         let args = call.arguments.args.as_ref();
+        if let Some(called) = self.class_call(call, inferred)? {
+            return specialized(called, inferred);
+        }
         if let Expr::Attribute(attr) = call.func.as_ref() {
             if let Some((sig, guard)) = self.module_attribute_function(call, attr, "calling")? {
                 let called = self.invoke(call, sig, &attr.attr)?;
@@ -74,14 +79,15 @@ impl Emitter<'_, '_> {
         };
         let binding = self.program.binding(module, &attr.attr);
         let found = match binding {
-            Binding::Function(source, def) => self.shared.signatures[source]
-                .get(def.name.as_str())
-                .cloned(),
+            Binding::Function(source, StmtFunctionDef { name, .. })
+            | Binding::Class(source, StmtClassDef { name, .. }) => {
+                self.shared.signatures[source].get(name.as_str()).cloned()
+            }
             _ => None,
         };
         let Some(sig) = found else {
             let construct = match binding {
-                Binding::Function(..) => {
+                Binding::Function(..) | Binding::Class(..) => {
                     bail!("{}: undeclared function", self.location(node.start()))
                 }
                 Binding::Block(owner) => format!(
@@ -166,7 +172,8 @@ impl Emitter<'_, '_> {
     ) -> Result<(Signature, Option<TokenStream>)> {
         let Some(sig) = self.functions.get(name.id.as_str()).cloned() else {
             if analysis::module_level(&self.model, name)
-                && let Binding::Function(..) = self.program.binding(self.module, &name.id)
+                && let Binding::Function(..) | Binding::Class(..) =
+                    self.program.binding(self.module, &name.id)
             {
                 bail!("{}: undeclared function", self.location(call.start()));
             }
@@ -177,6 +184,9 @@ impl Emitter<'_, '_> {
                 false,
             ));
         };
+        if self.unbound(name) {
+            return Err(unrun(name, verb));
+        }
         // A callback during initialization can precede a later def.
         let guard = if sig.block && self.returns.is_none() {
             if !self.bound.contains(name.id.as_str()) {
@@ -191,7 +201,8 @@ impl Emitter<'_, '_> {
                 // A caller cannot run before its own def. A forward
                 // call is safe too if nothing between the two defs can
                 // invoke the caller, even indirectly.
-                if name.start() < sig.last_effect {
+                // Code in a class runs only once its statement has.
+                if name.start() < sig.last_effect && !self.enclosed(name) {
                     return Err(unrun(name, verb));
                 }
             }
@@ -346,8 +357,14 @@ impl Emitter<'_, '_> {
             }
             ("isinstance", [value, Operand::Expr(classes)]) => {
                 let value = self.tagged_operand(value)?;
-                let classes = self.classes(classes)?;
-                (quote!(#value.is_instance(&[#(#classes),*])), Bool)
+                let (classes, guard) = self.classes(classes)?;
+                let test = quote!(is_instance(&[#(#classes),*]));
+                let test = if let Some(guard) = guard {
+                    quote!({ let value = #value; #guard value.#test })
+                } else {
+                    quote!(#value.#test)
+                };
+                (test, Bool)
             }
             ("repr", [arg]) => {
                 let value = self.tagged_operand(arg)?;
@@ -417,23 +434,36 @@ impl Emitter<'_, '_> {
         Ok(result)
     }
 
-    pub(super) fn classes(&self, expr: &Expr) -> Result<Vec<TokenStream>> {
+    // The classes an `isinstance` call names, with any check that the
+    // program has defined them.
+    fn classes(&mut self, expr: &Expr) -> Result<(Vec<TokenStream>, Option<TokenStream>)> {
         let names = match expr {
             Expr::Tuple(tuple) => tuple.elts.iter().collect(),
             _ => vec![expr],
         };
-        let mut classes = Vec::new();
+        let mut found = Vec::new();
+        let mut guards = None;
         for name in names {
+            if let Some((class, true)) = self.class_of(name)? {
+                if let classes::ClassGuard::Declared(Some(guard)) =
+                    self.class_guard(name, "reading")?
+                {
+                    guards = Some(quote!(#guards #guard));
+                }
+                let description = classes::description(class);
+                found.push(quote!(rt::Class::Program(&#description)));
+                continue;
+            }
             let Some(class) = analysis::builtin_class(&self.model, name) else {
                 bail!(
-                    "{}: isinstance needs builtin classes",
+                    "{}: isinstance needs known classes",
                     self.location(name.start())
                 );
             };
             let class = format_ident!("{class}");
-            classes.push(quote!(rt::Class::#class));
+            found.push(quote!(rt::Class::#class));
         }
-        Ok(classes)
+        Ok((found, guards))
     }
 }
 
@@ -448,13 +478,13 @@ fn specialized((code, ty): Typed, inferred: RustType) -> Result<Typed> {
     }
 }
 
-// Reject `verb` applied to the function `name` where some path may not have
-// run its def.
+// Reject `verb` applied to the function or class `name` where some path may
+// not have run its definition.
 fn unrun(name: &ExprName, verb: &str) -> anyhow::Error {
     Unsupported::error(
         name,
         "possibly-unbound",
-        format!("{verb} `{}` where its `def` may not have run", name.id),
+        format!("{verb} `{}` where its definition may not have run", name.id),
         false,
     )
 }

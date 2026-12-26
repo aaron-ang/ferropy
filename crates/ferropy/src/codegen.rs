@@ -3,6 +3,7 @@
 pub(crate) mod c_abi;
 mod callables;
 mod calls;
+mod classes;
 mod collections;
 mod comparisons;
 mod comprehensions;
@@ -48,7 +49,7 @@ use ty_module_resolver::{ImportingFile, ModuleName};
 pub(crate) use self::expr::signed_literal;
 use self::module::{declare_globals, emit_module, identifiers, runtime_imports};
 use self::state::{Emitter, Shared, Signature};
-use crate::analysis::ownership::Operations;
+use crate::analysis::{classes::Classes, ownership::Operations};
 use crate::db::TranspilerDb;
 use crate::diagnostics::{OutputFormat, Report};
 use crate::program::{self, Module, Program};
@@ -210,12 +211,13 @@ fn check(program: &Program, db: &TranspilerDb, kind: Crate) -> Result<Checked> {
             );
         }
     };
-    let Err(mut report) = validation::validate(program, kind) else {
+    let classes = Classes::collect(program);
+    let Err(mut report) = validation::validate(program, &classes, kind) else {
         // Emitter rejections report like the gate's. Any other emitter error
         // means the gate missed a construct. ty's warnings show with them.
         let mut report = Report::from_ty_all(program.modules.iter().map(|module| &module.model));
         let gated = vec![Vec::new(); program.modules.len()];
-        let Emission { code, rejected, .. } = emit(program, db, gated, kind).context(
+        let Emission { code, rejected, .. } = emit(program, &classes, db, gated, kind).context(
             "internal error: the strict gate accepted a program that the emitter rejects",
         )?;
         if rejected.is_empty() {
@@ -239,7 +241,7 @@ fn check(program: &Program, db: &TranspilerDb, kind: Crate) -> Result<Checked> {
         .collect();
     let Emission {
         rejected, silenced, ..
-    } = emit(program, db, gated, kind)
+    } = emit(program, &classes, db, gated, kind)
         .context("internal error: the emitter failed outside the code the gate rejected")?;
     add(&mut report, rejected);
     Ok(Checked::Rejected(report, Some(silenced)))
@@ -664,8 +666,9 @@ fn pretty(code: TokenStream) -> Result<String> {
     Ok(prettyplease::unparse(&file))
 }
 
-fn emit(
-    program: &Program,
+fn emit<'db>(
+    program: &Program<'db>,
+    classes: &Classes<'_, 'db>,
     db: &TranspilerDb,
     gated: Vec<Vec<TextRange>>,
     kind: Crate,
@@ -678,10 +681,11 @@ fn emit(
         retry: false,
         gated,
         undeclared: Vec::new(),
+        attributes: HashMap::new(),
         kind,
     };
     for index in 0..program.modules.len() {
-        let mut emitter = Emitter::new(program, index, &mut shared, HashMap::new());
+        let mut emitter = Emitter::new(program, index, classes, &mut shared, HashMap::new());
         let suite = analysis::reachable(&emitter.model, program.modules[index].parsed.suite());
         if !program.modules[index].cyclic {
             emitter.find_constants(&suite);
@@ -696,7 +700,7 @@ fn emit(
         shared.retry = false;
         let mut emitted = Vec::new();
         for index in 0..program.modules.len() {
-            emitted.push(emit_module(program, index, &mut shared)?);
+            emitted.push(emit_module(program, index, classes, &mut shared)?);
         }
         if !shared.retry {
             break emitted;
@@ -731,7 +735,7 @@ fn emit(
         quote!(const PYTHON: rt::Python = rt::Python::#release;)
     });
     let library = kind == Crate::Library;
-    let mut code = TokenStream::new();
+    let mut code = classes::define(program, classes, &shared);
     if library {
         code.extend(library::root(program, db, &shared.signatures[0]));
     }

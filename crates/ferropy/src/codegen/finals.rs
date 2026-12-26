@@ -52,6 +52,9 @@ pub(super) fn inert(model: &SemanticModel, stmt: &Stmt) -> bool {
     match stmt {
         _ if analysis::type_variable(model, stmt).is_some() => true,
         Stmt::FunctionDef(def) => functions::literal_defaults(def),
+        Stmt::ClassDef(class) => {
+            class.arguments.is_none() && class.body.iter().all(|stmt| inert(model, stmt))
+        }
         Stmt::Pass(_) | Stmt::Import(_) | Stmt::ImportFrom(_) => true,
         Stmt::Expr(s) => syntax::inert(&s.value),
         // Storing in an element or attribute evaluates the target.

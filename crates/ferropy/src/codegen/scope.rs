@@ -11,7 +11,7 @@ use ruff_text_size::{Ranged, TextRange};
 
 use super::comprehensions::Variable;
 use super::{
-    Emitter, Unsupported,
+    Emitter, Unsupported, classes,
     expr::{self, Typed},
     functions, stmt, unwind,
 };
@@ -372,6 +372,9 @@ impl Emitter<'_, '_> {
                 }
             });
         }
+        if !parameter && let Some(value) = self.class_name(name)? {
+            return Ok(value);
+        }
         if !parameter && analysis::implicit(&self.model, name) {
             return self.module_attribute(name);
         }
@@ -434,9 +437,9 @@ impl Emitter<'_, '_> {
             return load(&place, storage, narrowed, owned, |_| place.clone());
         }
         let range = name.range();
-        // Moving a generator out of its variable would run its `finally`
-        // clauses while Python still keeps it.
-        let kept = local.closes();
+        // Moving the last read out of a variable would run a generator's `finally`
+        // clauses or a `__del__` while Python still keeps the value.
+        let kept = local.closes() || self.classes.finalizes() && classes::nests(storage);
         load(&quote!(#id), storage, narrowed, owned, |owned| {
             if owned && kept {
                 quote!(#id.clone())
@@ -530,7 +533,7 @@ impl Emitter<'_, '_> {
 
     // Widen a global's storage so it also holds `ty`, and return the storage.
     // Other modules may have read it already, so the program emits again.
-    fn widen_global(&mut self, module: usize, name: &str, ty: RustType) -> RustType {
+    pub(super) fn widen_global(&mut self, module: usize, name: &str, ty: RustType) -> RustType {
         let entry = self
             .shared
             .globals
@@ -742,6 +745,7 @@ impl Emitter<'_, '_> {
                 self.push(quote!(drop(#id);));
             }
         }
+        self.release_deleted(key);
         self.bound.remove(key);
         Ok(())
     }

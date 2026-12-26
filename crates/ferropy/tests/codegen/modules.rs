@@ -40,7 +40,7 @@ fn rejects_call_before_definition() {
 
         def g() -> int:
             return 99
-    "}), @"input.py:2:12: error[possibly-unbound] calling `g` where its `def` may not have run is not supported");
+    "}), @"input.py:2:12: error[possibly-unbound] calling `g` where its definition may not have run is not supported");
     insta::assert_snapshot!(differential::rejected(indoc! {"
         items = [0]
 
@@ -54,7 +54,7 @@ fn rejects_call_before_definition() {
 
         def later() -> int:
             return 0
-    "}), @"input.py:5:12: error[possibly-unbound] calling `later` where its `def` may not have run is not supported");
+    "}), @"input.py:5:12: error[possibly-unbound] calling `later` where its definition may not have run is not supported");
     // ty rejects a call at the top level before the def.
     insta::assert_snapshot!(differential::rejected(indoc! {"
         print(g())
@@ -82,7 +82,7 @@ fn rejects_call_before_definition() {
 
         def g() -> int:
             return 1
-    "}), @"input.py:6:12: error[possibly-unbound] calling `g` where its `def` may not have run is not supported");
+    "}), @"input.py:6:12: error[possibly-unbound] calling `g` where its definition may not have run is not supported");
     // A def runs its decorators and defaults, which can call `f` before `g`
     // exists.
     insta::assert_snapshot!(differential::rejected(indoc! {"
@@ -103,7 +103,7 @@ fn rejects_call_before_definition() {
         def g() -> int:
             return 1
     "}), @"
-    input.py:2:12: error[possibly-unbound] calling `g` where its `def` may not have run is not supported
+    input.py:2:12: error[possibly-unbound] calling `g` where its definition may not have run is not supported
     input.py:5:5: error[missing-annotation] unannotated return for `deco`
     input.py:5:10: error[missing-annotation] unannotated parameter `fn`
     input.py:11:5: error[unsupported-syntax] decorator is not supported yet
@@ -119,7 +119,7 @@ fn rejects_call_before_definition() {
 
         def g() -> int:
             return 1
-    "}), @"input.py:2:12: error[possibly-unbound] calling `g` where its `def` may not have run is not supported");
+    "}), @"input.py:2:12: error[possibly-unbound] calling `g` where its definition may not have run is not supported");
     insta::assert_snapshot!(differential::rejected(indoc! {"
         def f() -> int:
             return g()
@@ -131,7 +131,7 @@ fn rejects_call_before_definition() {
 
         def g() -> int:
             return 1
-    "}), @"input.py:2:12: error[possibly-unbound] calling `g` where its `def` may not have run is not supported");
+    "}), @"input.py:2:12: error[possibly-unbound] calling `g` where its definition may not have run is not supported");
     // Before Python 3.14, a def and an annotated assignment evaluate their
     // annotations.
     insta::assert_snapshot!(differential::rejected(indoc! {"
@@ -148,7 +148,7 @@ fn rejects_call_before_definition() {
 
         def g() -> int:
             return 99
-    "}), @"input.py:5:12: error[possibly-unbound] calling `g` where its `def` may not have run is not supported");
+    "}), @"input.py:5:12: error[possibly-unbound] calling `g` where its definition may not have run is not supported");
     insta::assert_snapshot!(differential::rejected(indoc! {"
         from typing import Annotated
 
@@ -162,7 +162,7 @@ fn rejects_call_before_definition() {
 
         def g() -> int:
             return 99
-    "}), @"input.py:5:12: error[possibly-unbound] calling `g` where its `def` may not have run is not supported");
+    "}), @"input.py:5:12: error[possibly-unbound] calling `g` where its definition may not have run is not supported");
 }
 
 #[test]

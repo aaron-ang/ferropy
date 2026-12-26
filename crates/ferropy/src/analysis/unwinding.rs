@@ -319,7 +319,7 @@ impl<'db> Scope<'_, 'db> {
         if let Some(RustType::List | RustType::Dict | RustType::Set) = assign
             .target
             .inferred_type(self.model)
-            .and_then(|ty| represented(self.model, ty))
+            .and_then(|ty| represented(self.model, self.classes, ty))
         {
             return;
         }

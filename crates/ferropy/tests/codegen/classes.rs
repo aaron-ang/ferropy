@@ -1,0 +1,845 @@
+use indoc::indoc;
+
+use crate::differential;
+
+#[test]
+fn methods_and_accessors() {
+    differential::compare(indoc! {r#"
+        class Counter:
+            """Counts."""
+
+            total = 0
+            __slots__ = ("count", "__hidden")
+
+            def __init__(self, count: int = 1) -> None:
+                self.count = count
+                self.__hidden = "h"
+
+            def bump(self, by: int = 1) -> "Counter":
+                self.count += by
+                Counter.total += by
+                return self
+
+            @property
+            def double(self) -> int:
+                return self.count * 2
+
+            @double.setter
+            def double(self, value: int) -> None:
+                self.count = value // 2
+
+            @staticmethod
+            def add(a: int, b: int) -> int:
+                return a + b
+
+            @classmethod
+            def make(cls, count: int) -> "Counter":
+                return cls(count)
+
+            def hidden(self) -> str:
+                return self.__hidden
+
+
+        def main() -> None:
+            c = Counter()
+            c.bump().bump(by=3)
+            print(c.count, c.double, c.hidden(), Counter.total, c.total)
+            c.double = 20
+            print(c.count)
+            c.double += 2
+            print(c.count, Counter.add(1, 2), c.add(3, 4))
+            d = Counter.make(5)
+            print(d.count, d is c, d is not c, d is d, d == d, d != c)
+            print(isinstance(d, Counter), Counter.bump(d, 2).count)
+
+
+        main()
+    "#});
+}
+
+#[test]
+fn linked_objects() {
+    differential::compare(indoc! {"
+        class Tree:
+            def __init__(self, key: int) -> None:
+                self.key = key
+                self.left: Tree | None = None
+                self.right: Tree | None = None
+                self.parent: Tree | None = None
+
+            def insert(self, key: int) -> None:
+                if key < self.key:
+                    if self.left is None:
+                        self.left = Tree(key)
+                    else:
+                        self.left.insert(key)
+                elif self.right is None:
+                    self.right = Tree(key)
+                else:
+                    self.right.insert(key)
+
+            def walk(self, out: list[int]) -> None:
+                if self.left:
+                    self.left.walk(out)
+                out.append(self.key)
+                if self.right is not None:
+                    self.right.walk(out)
+
+
+        t = Tree(5)
+        for k in [3, 8, 1, 4, 9, 7]:
+            t.insert(k)
+        out: list[int] = []
+        t.walk(out)
+        print(out, t.parent)
+    "});
+}
+
+#[test]
+fn lists_in_attributes() {
+    differential::compare(indoc! {r#"
+        class Stack:
+            def __init__(self) -> None:
+                self.data: list[int] = []
+                self.hits = {}
+                self.pending = []
+                self.running = True
+
+            def push(self, v: int) -> None:
+                self.data.append(v)
+                self.data[-1] += 1
+                self.data += [v]
+
+            def step(self) -> None:
+                if len(self.data) > 5:
+                    self.running = False
+                self.push(1)
+
+            def loop(self) -> None:
+                self.running = True
+                while self.running:
+                    self.step()
+
+            @property
+            def top(self) -> int:
+                return self.data[-1]
+
+            @classmethod
+            def of(cls, *, n: int) -> "Stack":
+                s = cls()
+                for i in range(n):
+                    s.push(i)
+                return s
+
+            @staticmethod
+            def zero() -> int:
+                return 0
+
+
+        s = Stack.of(n=2)
+        s.loop()
+        print(s.data, s.top, s.running, s.zero(), Stack.zero())
+    "#});
+}
+
+#[test]
+fn evaluation_order() {
+    differential::compare(indoc! {r#"
+        class Order:
+            def __init__(self, a: int, b: int) -> None:
+                print("init", a, b)
+                self.a = a
+                self.b = b
+
+            def get(self, tag: str) -> int:
+                print("get", tag)
+                return self.a
+
+
+        def side(n: int) -> int:
+            print("side", n)
+            return n
+
+
+        def obj(n: int) -> Order:
+            print("obj", n)
+            return Order(n, n)
+
+
+        o = Order(b=side(1), a=side(2))
+        obj(side(3)).a = side(4)
+        obj(5).b += side(6)
+        print(obj(7).get(str(side(8))))
+        o.a, o.b = o.b, o.a
+        print(o.a, o.b)
+        for o.a in [1, 2]:
+            pass
+        print(o.a)
+        lst = [o]
+        lst[0].a = 99
+        print(o.a, f"{o.a:>5} {o.b!r}")
+        del lst[0].a
+        try_ = 0
+        objs = {"k": o}
+        objs["k"].b = 1
+        print(objs["k"].b)
+    "#});
+}
+
+#[test]
+fn instance_values_hide_class_values() {
+    differential::compare(indoc! {r#"
+        class Node:
+            size = 3
+
+            def __init__(self, name: str) -> None:
+                self.name = name
+                self.next: Node | None = None
+                self.items: list[int] = []
+
+            def link(self, other: "Node") -> None:
+                self.next = other
+
+
+        def length(node: Node | None) -> int:
+            n = 0
+            while node is not None:
+                n += 1
+                node = node.next
+            return n
+
+
+        a = Node("a")
+        b = Node("b")
+        a.link(b)
+        print(length(a), a.size, Node.size)
+        a.size = 9
+        print(a.size, Node.size)
+        Node.size = 4
+        print(a.size, Node.size)
+        del a.size
+        print(a.size)
+    "#});
+}
+
+#[test]
+fn class_attributes_and_declarations() {
+    differential::compare(indoc! {r#"
+        class Empty:
+            pass
+
+
+        class A:
+            limit: int = 10
+            names = ["x"]
+            double = limit * 2
+            maybe: str | None = None
+            declared: float
+
+            def __init__(self) -> None:
+                self.declared = 1
+                self.count: int
+                self._late: int | None = None
+
+            @property
+            def late(self) -> int:
+                if self._late is None:
+                    self._late = 42
+                return self._late
+
+            @property
+            def ro(self) -> str:
+                return "ro"
+
+            @late.deleter
+            def late(self) -> None:
+                self._late = None
+
+            def name(self) -> str:
+                return self.maybe if self.maybe else "none"
+
+            def rec(self, n: int) -> int:
+                return 1 if n == 0 else n * self.rec(n - 1)
+
+
+        e = Empty()
+        print(isinstance(e, Empty), isinstance(e, A), isinstance(e, (int, Empty)))
+        a = A()
+        print(a.declared, a.limit, A.double, a.names, a.name())
+        a.names.append("y")
+        print(A.names, A().names)
+        a.maybe = "set"
+        print(a.name(), A.maybe)
+        print(a.late, a._late, a.ro, a.rec(20))
+        del a.late
+        print(a._late)
+        A.limit += 1
+        a.limit += 5
+        print(A.limit, a.limit)
+
+
+        def f(a: A, x: int = A.limit) -> int:
+            return a.limit + x
+
+
+        print(f(a), f(a=a, x=1))
+    "#});
+}
+
+#[test]
+fn class_bodies_read_their_own_names() {
+    differential::compare(indoc! {r#"
+        class Limits:
+            low: int
+            low = 1
+            high = low + 1
+            names = sorted(["bb", "a"], key=lambda low: len(low))
+            pairs = sorted([(1, 2), (2, 1)], key=lambda high: high[1])
+            doubled = [low * 2 for low in [3, 4]]
+
+
+        print(Limits.low, Limits.high, Limits.names, Limits.pairs, Limits.doubled)
+    "#});
+}
+
+#[test]
+fn unassigned_attribute_raises() {
+    differential::compare_error(indoc! {"
+        class Late:
+            def set(self) -> None:
+                self.value = 1
+
+
+        late = Late()
+        try_it = late.value
+    "});
+}
+
+#[test]
+fn deleted_attribute_raises() {
+    differential::compare_error(indoc! {"
+        class A:
+            def __init__(self) -> None:
+                self.x = 1
+
+
+        a = A()
+        del a.x
+        deleted = True
+        print(deleted)
+        del a.x
+    "});
+}
+
+#[test]
+fn objects_in_containers() {
+    differential::compare(indoc! {r#"
+        class P:
+            def __init__(self, x: int, y: int = 2, *, z: str = "z") -> None:
+                self.x, self.y = x, y
+                self.z = z
+
+            def total(self) -> float:
+                return self.x + self.y
+
+            def pair(self) -> tuple[int, int]:
+                return self.y, self.x
+
+
+        p = P(1)
+        q = P(y=5, x=6, z="q")
+        ps = [p, q]
+        print([i.total() for i in ps], p in ps)
+        print(sorted(ps, key=lambda i: -i.x)[0].z, {i.z: i.x for i in ps})
+        s = {p, q, p}
+        print(len(s), p in s, q == p, hash(p) == hash(p))
+        d = {p: 1, q: 2}
+        print(d[p], d[q])
+        t = (p, 1)
+        print(t[0].x, t[1])
+        for one in ps:
+            one.x += 10
+        print(p.x, q.x, p.pair())
+        v: P | int = p if p.x > 3 else 7
+        if isinstance(v, P):
+            print("P", v.x)
+        else:
+            print("int", v)
+        w: P | None = None
+        print(w is None, w is p, p is not None, not p)
+
+
+        def find(ps: list[P], x: int) -> P | None:
+            for p in ps:
+                if p.x == x:
+                    return p
+            return None
+
+
+        found = find(ps, 16)
+        print(found is q, found is not None and found.x == 16)
+        other = find(ps, 99)
+        if other is None:
+            print("no")
+    "#});
+}
+
+#[test]
+fn methods_raise_and_handle_exceptions() {
+    differential::compare(include_str!("../fixtures/object_exceptions.py"));
+}
+
+#[test]
+fn an_exception_in_a_constructor_ends_the_program() {
+    differential::compare_error(indoc! {r#"
+        class Account:
+            def __init__(self, balance: int) -> None:
+                try:
+                    if balance < 0:
+                        raise ValueError("negative")
+                    self.balance = balance
+                finally:
+                    print("checked", balance)
+
+        print(Account(1).balance)
+        Account(-1)
+    "#});
+}
+
+#[test]
+fn del_runs_around_try_clauses() {
+    differential::compare(include_str!("../fixtures/object_cleanup.py"));
+}
+
+#[test]
+fn last_reference_runs_del() {
+    differential::compare(include_str!("../fixtures/object_finalizers.py"));
+}
+
+#[test]
+fn containers_drop_objects_without_a_borrow() {
+    differential::compare(indoc! {r#"
+        class Log:
+            lines: list[str] = []
+
+            def __init__(self, name: str) -> None:
+                self.name = name
+
+            def __del__(self) -> None:
+                Log.lines.append(self.name)
+                print("drop", self.name, len(Log.lines))
+
+
+        class Bag:
+            def __init__(self) -> None:
+                self.items: list[Log] = []
+                self.table: dict[str, Log] = {}
+                self.last: Log | None = None
+
+            def put(self, name: str) -> None:
+                self.items.append(Log(name))
+                self.table[name] = self.items[-1]
+
+            def replace(self, log: Log) -> None:
+                self.last = log
+
+
+        bag = Bag()
+        bag.put("a")
+        bag.put("b")
+        print("two")
+        bag.items = []
+        print("cleared")
+        bag.table["a"] = Log("a2")
+        print("replaced")
+        del bag.table["b"]
+        print("deleted")
+        bag.table = {}
+        print("emptied")
+        bag.replace(Log("x"))
+        bag.replace(Log("y"))
+        print("swapped")
+        bag.last = None
+        print(Log.lines)
+    "#});
+}
+
+#[test]
+fn del_can_keep_the_object_and_runs_once() {
+    differential::compare(indoc! {r#"
+        class Resurrect:
+            kept: "list[Resurrect]" = []
+
+            def __init__(self, n: int) -> None:
+                self.n = n
+
+            def __del__(self) -> None:
+                print("del", self.n)
+                Resurrect.kept.append(self)
+
+
+        r = Resurrect(1)
+        del r
+        print(len(Resurrect.kept), Resurrect.kept[0].n)
+        Resurrect.kept = []
+        print("gone")
+    "#});
+}
+
+#[test]
+fn exceptions_in_del_are_ignored() {
+    differential::compare(indoc! {r#"
+        class Bad:
+            def __del__(self) -> None:
+                print("bad")
+                print([1][5])
+
+
+        b = Bad()
+        del b
+        print("continues")
+    "#});
+}
+
+#[test]
+fn attributes_through_calls_and_checks() {
+    differential::compare(include_str!("../fixtures/object_attributes.py"));
+}
+
+#[test]
+fn comparisons_of_an_attribute_just_set() {
+    differential::compare(indoc! {r#"
+        LIMIT = 10
+        IDLE = "idle"
+
+
+        class Meter:
+            def __init__(self, total: float) -> None:
+                self.total = total
+                self.low = 0.0
+                self.high = 1.0
+                self.last: int | None = None
+                self.state: str | None = None
+
+            def add(self, x: float) -> None:
+                self.total += x
+                self.low = min(self.low, x)
+                self.high = max(self.high, x)
+
+            def exceeds(self, xs: list[float], limit: float) -> bool:
+                self.total = 0.0
+                for x in xs:
+                    self.add(x)
+                if self.total > limit:
+                    return True
+                return False
+
+            def equals(self, x: float) -> bool:
+                self.total = 0.0
+                if self.total == x:
+                    return True
+                return False
+
+            def place(self, x: float) -> str:
+                self.low = 0.0
+                self.high = 1.0
+                if x < self.low:
+                    return "low"
+                if self.high < x:
+                    return "high"
+                return "in"
+
+            def enter(self, number: int, state: str) -> int:
+                self.last = number
+                self.state = state
+                if self.last > LIMIT:
+                    return 1
+                if self.state == IDLE:
+                    return 2
+                return 0
+
+            def best(self, number: int) -> int:
+                best = 0
+                self.last = number
+                if self.last > best:
+                    best = self.last
+                return best
+
+
+        meter = Meter(1.5)
+        print(meter.exceeds([1.0, 2.5], 3.0), meter.exceeds([1.0], 3.0))
+        print(meter.equals(0.0), meter.equals(2.0))
+        print(meter.place(0.5), meter.place(2.0), meter.place(-1.0))
+        print(meter.enter(11, "x"), meter.enter(1, "idle"), meter.enter(1, "z"))
+        print(meter.best(4), meter.best(-1))
+    "#});
+}
+
+#[test]
+fn del_uses_the_container_that_drops_the_object() {
+    differential::compare(indoc! {r#"
+        class Spy:
+            seen: "list[Spy]" = []
+
+            def __init__(self, n: int, box: "list[Spy]", table: "dict[int, Spy]") -> None:
+                self.n = n
+                self.box = box
+                self.table = table
+
+            def __del__(self) -> None:
+                print("del", self.n, len(self.box), len(self.table))
+                if self.n == 1:
+                    self.box.append(Spy(50, self.box, self.table))
+                    self.table[9] = Spy(60, self.box, self.table)
+
+
+        box: list[Spy] = []
+        table: dict[int, Spy] = {}
+        box.append(Spy(1, box, table))
+        box.append(Spy(2, box, table))
+        table[1] = Spy(3, box, table)
+        box[0] = Spy(4, box, table)
+        print("replaced", len(box), len(table))
+        table[1] = Spy(5, box, table)
+        print("table replaced")
+        del box[1]
+        print("del item")
+        del box[0:2]
+        print("sliced", len(box))
+        box += [Spy(6, box, table)]
+        last = box.pop()
+        print("popped")
+        del last
+        print("dropped")
+        del table[1]
+        print("table popped")
+        del table[9]
+        print("table emptied")
+    "#});
+}
+
+#[test]
+fn del_after_an_exception() {
+    differential::compare_error(indoc! {r#"
+        class Raises:
+            def __init__(self, n: int) -> None:
+                self.n = n
+                print([1][n])
+
+            def __del__(self) -> None:
+                print("partial", self.n)
+
+
+        def use() -> None:
+            ok = Raises(0)
+            print("ok", ok.n)
+            ok.n = 5
+            Raises(3)
+
+
+        class Attr:
+            def __init__(self, d: Raises) -> None:
+                self.d: Raises | None = d
+
+            def clear(self) -> None:
+                self.d = None
+                print("cleared")
+
+
+        at = Attr(Raises(0))
+        at.clear()
+        s = {Raises(0)}
+        s.discard(s.pop())
+        print("set")
+        t = (Raises(0), 1)
+        t = (None, 2)
+        print("tuple")
+        use()
+    "#});
+}
+
+#[test]
+fn class_bodies_and_isinstance() {
+    differential::compare(include_str!("../fixtures/class_bodies.py"));
+}
+
+#[test]
+fn classes_across_modules() {
+    differential::compare([
+        (
+            "input.py",
+            indoc! {"
+                import shapes
+                from shapes import Point as Pt, origin
+
+                p = Pt(1, 2)
+                q = shapes.Point(3, 4)
+                shapes.Point.made += 5
+                print(p.x, q.y, Pt.made, shapes.Point.made, origin.x, isinstance(p, shapes.Point))
+                print(shapes.make(9).x, shapes.Point.unit().y, p.plus(q).x)
+                print(shapes.origin is not p, origin is p)
+            "},
+        ),
+        (
+            "shapes.py",
+            indoc! {r#"
+                class Point:
+                    made = 0
+
+                    def __init__(self, x: int, y: int) -> None:
+                        self.x = x
+                        self.y = y
+                        Point.made += 1
+
+                    @classmethod
+                    def unit(cls) -> "Point":
+                        cls.made += 100
+                        return cls(1, 1)
+
+                    def plus(self, other: "Point") -> "Point":
+                        return Point(self.x + other.x, self.y + other.y)
+
+
+                origin = Point(0, 0)
+
+
+                def make(x: int) -> Point:
+                    return Point(x, x)
+            "#},
+        ),
+    ]);
+}
+
+#[test]
+fn attribute_reads_run_in_order() {
+    differential::compare(include_str!("../fixtures/object_evaluation_order.py"));
+}
+
+#[test]
+fn identity_reads_attributes_as_they_are() {
+    differential::compare(indoc! {r#"
+        class Node:
+            def __init__(self) -> None:
+                self.next: Node | None = None
+
+            def clear(self) -> None:
+                self.next = None
+
+            def link(self, other: "Node") -> None:
+                self.next = other
+                print(self.next is other, self.next == other)
+                self.clear()
+                print(self.next is other, self.next == other)
+
+
+        Node().link(Node())
+    "#});
+}
+
+#[test]
+fn set_methods_run_finalizers_after_they_change_the_set() {
+    differential::compare(indoc! {r#"
+        class Token:
+            def __init__(self, n: int) -> None:
+                self.n = n
+
+            def __del__(self) -> None:
+                print("del", self.n, len(tokens))
+
+
+        tokens: set[Token] = set()
+
+
+        def update(kept: Token) -> None:
+            tokens.add(kept)
+            tokens.symmetric_difference_update([Token(1)])
+            tokens.symmetric_difference_update([token for token in tokens if token is not kept])
+            print(len(tokens))
+            tokens.add(Token(2))
+            tokens.intersection_update([kept])
+            print(len(tokens))
+
+
+        def difference() -> None:
+            tokens.add(Token(3))
+            tokens.difference_update({token for token in tokens})
+            tokens.add(Token(4))
+            tokens.difference_update({Token(5)})
+            print(len(tokens))
+
+
+        update(Token(0))
+        tokens.clear()
+        difference()
+        tokens.clear()
+    "#});
+}
+
+#[test]
+fn an_unused_default_runs_del_after_the_lookup() {
+    differential::compare(indoc! {r#"
+        class Default:
+            def __del__(self) -> None:
+                d["y"] = 2
+
+
+        d: dict[str, int] = {"x": 1}
+        d.get("x", Default())
+        print(len(d))
+    "#});
+}
+
+#[test]
+fn keywords_that_init_rejects_leave_an_object_to_finalize() {
+    differential::compare(indoc! {r#"
+        class Point:
+            def __init__(self, x: int) -> None:
+                self.x = x
+
+            def __del__(self) -> None:
+                print("del")
+
+
+        def build(keywords: dict[str, int]) -> None:
+            try:
+                point = Point(**keywords)
+                print(point.x)
+            except TypeError:
+                print("rejected")
+
+
+        build({})
+        build({"y": 1})
+        build({"x": 1})
+    "#});
+}
+
+#[test]
+fn methods_with_variadic_parameters_and_unpacking() {
+    differential::compare(include_str!("../fixtures/object_arguments.py"));
+}
+
+#[test]
+fn chained_and_named_assignments_of_objects() {
+    differential::compare(include_str!("../fixtures/object_targets.py"));
+}
+
+#[test]
+fn match_statements_on_attributes_and_objects() {
+    differential::compare(include_str!("../fixtures/object_patterns.py"));
+}
+
+#[test]
+fn methods_that_yield() {
+    differential::compare(include_str!("../fixtures/object_generators.py"));
+}
+
+#[test]
+fn generic_methods_and_functions_of_objects() {
+    differential::compare_since("3.12", include_str!("../fixtures/object_generics.py"));
+}
+
+#[test]
+fn global_and_nonlocal_objects() {
+    differential::compare(include_str!("../fixtures/object_rebinding.py"));
+}

@@ -4,8 +4,8 @@ use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    Expr, ExprCall, ExprList, ExprSubscript, ExprTuple, ExprYield, ExprYieldFrom, Identifier,
-    Operator, Stmt, StmtAssign, StmtAugAssign, StmtFunctionDef, StmtIf,
+    Expr, ExprAttribute, ExprCall, ExprList, ExprSubscript, ExprTuple, ExprYield, ExprYieldFrom,
+    Identifier, Operator, Stmt, StmtAssign, StmtAugAssign, StmtFunctionDef, StmtIf,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
@@ -76,6 +76,10 @@ impl Emitter<'_, '_> {
         self.independent_rejections(stmt);
         // A def's defaults assign no names, and its body binds its own. A
         // rejected nested def leaves its name without a function to call.
+        if let Stmt::ClassDef(class) = stmt {
+            self.bound.insert(class.name.to_string());
+            return Ok(());
+        }
         if let Stmt::FunctionDef(def) = stmt {
             if self.returns.is_some() {
                 self.poison(&def.name);
@@ -92,7 +96,7 @@ impl Emitter<'_, '_> {
 
     // Report whether ty or the strict gate rejected `stmt` outside the
     // statements nested in it, which are checked on their own.
-    fn gated(&self, stmt: &Stmt) -> bool {
+    pub(super) fn gated(&self, stmt: &Stmt) -> bool {
         struct Nested(Vec<TextRange>);
         impl<'e> Visitor<'e> for Nested {
             fn visit_stmt(&mut self, stmt: &'e Stmt) {
@@ -255,6 +259,7 @@ impl Emitter<'_, '_> {
                     self.assign(name, value, ty)?;
                 }
                 Expr::Subscript(sub) => self.augment_item(assign, sub)?,
+                Expr::Attribute(attr) => self.augment_attribute(assign, attr)?,
                 _ => bail!(
                     "{}: unsupported assignment target",
                     self.location(stmt.start())
@@ -267,6 +272,7 @@ impl Emitter<'_, '_> {
             }
             Stmt::Pass(_) | Stmt::Global(_) | Stmt::Nonlocal(_) => {}
             Stmt::FunctionDef(def) => self.function_definition(def)?,
+            Stmt::ClassDef(class) => self.class_definition(class)?,
             // CPython keeps a docstring in `__doc__`, which reads reject, and
             // discards any other string literal or `...` statement.
             Stmt::Expr(s) if syntax::inert(&s.value) => {}
@@ -277,6 +283,12 @@ impl Emitter<'_, '_> {
             Stmt::While(stmt) => self.while_loop(stmt)?,
             Stmt::If(branch) => self.conditional(branch)?,
             Stmt::Match(stmt) => self.match_statement(stmt)?,
+            // The annotation of an attribute declares it for ty only.
+            Stmt::AnnAssign(assign) if let Expr::Attribute(attr) = assign.target.as_ref() => {
+                if let Some(value) = &assign.value {
+                    self.assign_attribute(attr, value)?;
+                }
+            }
             Stmt::AnnAssign(assign) => {
                 let (Expr::Name(name), Some(value)) =
                     (assign.target.as_ref(), assign.value.as_deref())
@@ -357,6 +369,7 @@ impl Emitter<'_, '_> {
                 })?;
                 self.push(quote!({ #block }));
             }
+            Expr::Attribute(attr) => self.assign_attribute(attr, &assign.value)?,
             Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
                 self.unpack_assignment(elts, &assign.value)?;
             }
@@ -390,6 +403,21 @@ impl Emitter<'_, '_> {
                 }
             }
             Ok(())
+        })?;
+        self.push(quote!({ #block }));
+        Ok(())
+    }
+
+    // Python evaluates the value before the object.
+    fn assign_attribute(&mut self, attr: &ExprAttribute, value: &Expr) -> Result<()> {
+        let (code, ty) = self.expr(value)?;
+        if is_literal(value) {
+            return self.set_attribute(attr, code, Source::Typed(ty));
+        }
+        let code = ungroup(code);
+        let block = self.capture(|scope| {
+            scope.push(quote!(let value = #code;));
+            scope.set_attribute(attr, quote!(value), Source::Typed(ty))
         })?;
         self.push(quote!({ #block }));
         Ok(())
@@ -634,6 +662,7 @@ impl Emitter<'_, '_> {
                 }
                 self.push(quote!(#container.delete(#key)?;));
             }
+            Expr::Attribute(attr) => self.delete_attribute(attr)?,
             _ => bail!(
                 "{}: unsupported deletion target",
                 self.location(target.start())
@@ -663,6 +692,7 @@ impl Emitter<'_, '_> {
                 };
                 self.store(sub, &value)
             }
+            Expr::Attribute(attr) => self.set_attribute(attr, value, source),
             _ => bail!(
                 "{}: unsupported assignment target",
                 self.location(target.start())

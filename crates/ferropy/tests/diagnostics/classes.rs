@@ -120,6 +120,12 @@ fn class_bodies() {
             @v.setter
             def v(self, *x: int) -> None:
                 pass
+
+
+        # The rejected members leave their uses without a report of their own.
+        def use(value: NoSelf) -> int:
+            value.v = 3
+            return value.v
     "#});
     insta::assert_snapshot!(errors, @"
     input.py:2:9: error[unsupported-syntax] method `__eq__` is not supported yet
@@ -236,6 +242,288 @@ fn attributes() {
     input.py:40:7: error[unsupported-syntax] identity comparison with a value other than `None` is not supported yet
     input.py:40:18: error[unsupported-type] `Base` has type <class 'Base'>
     input.py:41:15: error[unsupported-syntax] identity comparison with a value other than `None` is not supported yet
+    ");
+}
+
+#[test]
+fn literal_values_that_a_call_replaces() {
+    let errors = report(indoc! {r#"
+        def change(xs: list[int]) -> None:
+            xs[0] = 1
+
+
+        def follows(xs: list[int]) -> int:
+            xs[0] = 0
+            change(xs)
+            if xs[0] == 0:
+                return 1
+            return 2
+
+
+        def has_else(xs: list[int]) -> int:
+            xs[0] = 0
+            change(xs)
+            if xs[0] == 0:
+                return 1
+            else:
+                return 2
+
+
+        def has_cases(xs: list[int]) -> int:
+            xs[0] = 0
+            change(xs)
+            match xs[0]:
+                case 0:
+                    return 1
+                case _:
+                    return 2
+
+
+        def change_entry(entries: dict[str, int]) -> None:
+            entries["a"] = 1
+
+
+        def entry(entries: dict[str, int]) -> int:
+            entries["a"] = 0
+            change_entry(entries)
+            if entries["a"] == 0:
+                return 1
+            return 2
+
+
+        class Counter:
+            def __init__(self) -> None:
+                self.count = 0
+
+            def change(self) -> None:
+                self.count = 1
+
+            def own(self) -> int:
+                self.count = 0
+                self.change()
+                if self.count == 0:
+                    return 1
+                return 2
+
+
+        def attribute(counter: Counter) -> int:
+            counter.count = 0
+            counter.change()
+            match counter.count:
+                case 0:
+                    return 1
+            return 2
+
+
+        def captured(counter: Counter) -> int:
+            counter.count = 0
+            counter.change()
+            match counter.count:
+                case count if count == 0:
+                    return 1
+            return 2
+    "#});
+    insta::assert_snapshot!(errors, @"
+    input.py:8:8: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
+    input.py:16:8: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
+    input.py:25:11: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
+    input.py:39:8: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
+    input.py:54:12: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
+    input.py:62:11: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
+    input.py:71:11: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
+    input.py:72:23: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
+    ");
+}
+
+#[test]
+fn stale_tests_that_guard_an_assignment() {
+    let errors = report(indoc! {r#"
+        class Flag:
+            def __init__(self) -> None:
+                self.done = False
+                self.count = 0
+
+            def run(self) -> None:
+                self.done = True
+                self.count = 7
+
+            def assigns(self) -> str | None:
+                self.done = False
+                self.run()
+                name: str | None = "a"
+                if not self.done:
+                    name = None
+                return name
+
+            def matches(self) -> str | None:
+                self.count = 0
+                self.run()
+                name: str | None = "a"
+                match self.count:
+                    case 0 | 1:
+                        name = None
+                return name
+
+            def binds(self) -> str | None:
+                self.done = False
+                self.run()
+                name: str | None = "a"
+                if not self.done and (name := None) is None:
+                    print("done")
+                return name
+
+            def returns(self) -> int:
+                self.done = False
+                self.run()
+                if not self.done:
+                    return 1
+
+            def only_prints(self) -> None:
+                self.done = False
+                self.run()
+                if not self.done:
+                    print("not done")
+                print("ran")
+
+            def ends(self) -> None:
+                self.count = 0
+                self.run()
+                if self.count == 0:
+                    self.done = False
+
+            def undecided(self, count: int) -> str:
+                self.count = count
+                name = "a"
+                match self.count:
+                    case 0:
+                        name = "b"
+                return name
+                print("never")
+
+            def narrows(self, name: str | None) -> str | None:
+                self.done = False
+                self.run()
+                if not self.done and name is None:
+                    print("not done")
+                else:
+                    return name
+                return None
+
+            def narrows_before(self, name: str | None) -> str | None:
+                self.done = False
+                self.run()
+                if name is None or self.done:
+                    return name
+                return None
+
+            def tick(self) -> None:
+                self.count += 1
+
+            def elements(self, name: str) -> str:
+                match (self.count, name):
+                    case (0, found):
+                        return found
+                    case (4 as count, _):
+                        return str(count)
+                return "none"
+
+
+        def item(counts: list[int], flag: Flag) -> str | None:
+            counts[0] = 0
+            flag.run()
+            name: str | None = "a"
+            if counts[0] == 0:
+                name = None
+            return name
+    "#});
+    insta::assert_snapshot!(errors, @"
+    input.py:14:12: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
+    input.py:22:15: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
+    input.py:31:12: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
+    input.py:38:12: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
+    input.py:66:12: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
+    input.py:75:28: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
+    input.py:95:8: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
+    ");
+}
+
+#[test]
+fn stale_values_that_narrow_a_variable() {
+    let errors = report(indoc! {r#"
+        class Flag:
+            def __init__(self) -> None:
+                self.done = False
+                self.best: int | None = None
+
+            def run(self) -> None:
+                self.done = True
+                self.best = 3
+
+
+        def equal_flag(flag: Flag, wanted: bool) -> str:
+            flag.done = False
+            flag.run()
+            if wanted == flag.done:
+                if wanted:
+                    return "done"
+                return "not done"
+            return "other"
+
+
+        def equal_number(flag: Flag, number: int | None) -> None:
+            flag.best = None
+            flag.run()
+            if number == flag.best:
+                print(number)
+
+
+        def equal_item(items: list[bool], flag: Flag, wanted: bool) -> None:
+            items[0] = False
+            flag.run()
+            if wanted != items[0]:
+                print("other")
+            elif wanted:
+                print("set")
+
+
+        def equal_case(flag: Flag, wanted: bool) -> None:
+            flag.done = False
+            flag.run()
+            match wanted:
+                case flag.done:
+                    print("done" if wanted else "not done")
+
+
+        def guarded_case(flag: Flag, name: str | None) -> None:
+            flag.done = False
+            flag.run()
+            match name:
+                case None if not flag.done:
+                    print("not done")
+                case _:
+                    print(name)
+
+
+        # Comparing a variable of one class other than `bool` leaves its type.
+        def plain(flag: Flag, number: int) -> None:
+            flag.best = 1
+            flag.run()
+            if number == flag.best:
+                print(number)
+            flag.done = False
+            flag.run()
+            match number:
+                case 1:
+                    print("one")
+                case _ if not flag.done:
+                    print("not done")
+    "#});
+    insta::assert_snapshot!(errors, @"
+    input.py:14:8: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
+    input.py:24:8: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
+    input.py:31:8: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
+    input.py:41:14: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
+    input.py:49:22: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
     ");
 }
 

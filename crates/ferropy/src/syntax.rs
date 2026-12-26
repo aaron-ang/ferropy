@@ -69,9 +69,9 @@ pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
     }
 }
 
-// Name the construct a function's definition uses that the emitter never
-// translates.
-fn function(def: &StmtFunctionDef) -> Option<Unsupported> {
+/// Name the construct a function's definition uses that the emitter never
+/// translates, other than its decorators.
+pub(crate) fn function(def: &StmtFunctionDef) -> Option<Unsupported> {
     let unsupported = |construct: &str| Some(Unsupported::new(construct, UNPLANNED));
     let mut variables = def.type_params.iter().flat_map(|list| list.iter());
     if def.is_async {
@@ -80,19 +80,6 @@ fn function(def: &StmtFunctionDef) -> Option<Unsupported> {
         unsupported("`ParamSpec` or `TypeVarTuple` type parameter")
     } else {
         None
-    }
-}
-
-/// Name the construct a method's definition uses that the emitter never
-/// translates. The class report covers its decorators.
-pub(crate) fn method(def: &StmtFunctionDef) -> Option<Unsupported> {
-    if def.type_params.is_some() {
-        Some(Unsupported::new(
-            "type parameter list of a method",
-            UNPLANNED,
-        ))
-    } else {
-        function(def)
     }
 }
 

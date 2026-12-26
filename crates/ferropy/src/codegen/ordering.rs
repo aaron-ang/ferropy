@@ -489,7 +489,7 @@ impl<'db> Emitter<'_, 'db> {
         // for `len`, which only a tagged value represents.
         let mut item = None;
         for &ty in items.iter().flatten() {
-            let ty = rust_type::to_rust_type(db, &environment, ty).unwrap_or(RustType::Value);
+            let ty = self.rust_type(ty).unwrap_or(RustType::Value);
             item = Some(item.map_or(ty, |item: RustType| item.join(ty)));
         }
         let (setup, closure, returns) = self.key_function(key, item.unwrap_or(RustType::Value))?;

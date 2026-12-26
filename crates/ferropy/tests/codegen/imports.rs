@@ -293,7 +293,7 @@ fn rejects_unbound_reads_and_unsupported_block_imports() {
             def g(n: int) -> int:
                 return n
         "}),
-    ]), @"input.py:9:7: error[unsupported-operation] calling `g`, which imports bind to different functions is not supported");
+    ]), @"input.py:9:7: error[unsupported-operation] calling `g`, which imports bind to different definitions is not supported");
     // The gate rejects a module the program cannot include, but accepts an
     // import cycle that an import in a function closes.
     insta::assert_snapshot!(differential::rejected([

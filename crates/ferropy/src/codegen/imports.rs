@@ -1,12 +1,14 @@
 //! Emit import statements and check that the names they bind are bound
 //! where code reads them.
 
-use std::{collections::HashSet, ptr};
+use std::collections::HashSet;
 
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_python_ast::{Alias, Expr, ExprAttribute, ExprName, Stmt, StmtFunctionDef};
+use ruff_python_ast::{
+    Alias, Expr, ExprAttribute, ExprName, Identifier, Stmt, StmtClassDef, StmtFunctionDef,
+};
 use ruff_text_size::Ranged;
 use ty_python_core::definition::DefinitionKind;
 use ty_python_semantic::{HasType, types::Type};
@@ -55,6 +57,10 @@ impl Emitter<'_, '_> {
         self.early = bound_names(prefix.iter().copied());
         for stmt in &prefix {
             let targets = match stmt {
+                Stmt::ClassDef(class) => {
+                    self.early.insert(class.name.to_string());
+                    continue;
+                }
                 Stmt::FunctionDef(def) => {
                     self.early.insert(def.name.to_string());
                     continue;
@@ -124,7 +130,7 @@ impl Emitter<'_, '_> {
             // Calls reach a function by path, so the function a module binds
             // must not depend on the path the module took.
             if let Some(source) = source
-                && matches!(ty, Some(Type::FunctionLiteral(_)))
+                && matches!(ty, Some(Type::FunctionLiteral(_) | Type::ClassLiteral(_)))
                 && let Binding::Block(module) = self.program.binding(source, &alias.name)
             {
                 let module = &self.program.modules[module].name;
@@ -149,7 +155,10 @@ impl Emitter<'_, '_> {
                 ));
             }
             let marker = type_variable
-                || matches!(ty, Some(Type::ModuleLiteral(_) | Type::FunctionLiteral(_)));
+                || matches!(
+                    ty,
+                    Some(Type::ModuleLiteral(_) | Type::FunctionLiteral(_) | Type::ClassLiteral(_))
+                );
             match source {
                 Some(source) if !marker => {
                     let narrowed = self.ty(alias)?;
@@ -161,7 +170,10 @@ impl Emitter<'_, '_> {
                     if type_variable
                         || (self.program.modules[source].cyclic
                             || self.block_function(source, alias))
-                            && matches!(ty, Some(Type::FunctionLiteral(_))) =>
+                            && matches!(
+                                ty,
+                                Some(Type::FunctionLiteral(_) | Type::ClassLiteral(_))
+                            ) =>
                 {
                     let (check, _) = self.read_global(
                         source,
@@ -370,16 +382,17 @@ impl Emitter<'_, '_> {
                 _ => Binding::Other,
             };
             let construct = match binding {
-                Binding::Function(module, def)
-                    if found.is_none_or(|(other, other_def): (usize, &StmtFunctionDef)| {
-                        other == module && ptr::eq(other_def, def)
+                Binding::Function(module, StmtFunctionDef { name: defined, .. })
+                | Binding::Class(module, StmtClassDef { name: defined, .. })
+                    if found.is_none_or(|(other, name): (usize, &Identifier)| {
+                        other == module && name.range() == defined.range()
                     }) =>
                 {
-                    found = Some((module, def));
+                    found = Some((module, defined));
                     continue;
                 }
-                Binding::Function(..) => format!(
-                    "{verb} `{}`, which imports bind to different functions",
+                Binding::Function(..) | Binding::Class(..) => format!(
+                    "{verb} `{}`, which imports bind to different definitions",
                     name.id
                 ),
                 Binding::Block(module) => format!(
@@ -398,11 +411,8 @@ impl Emitter<'_, '_> {
                 false,
             ));
         }
-        let signature = found.and_then(|(source, def)| {
-            self.shared.signatures[source]
-                .get(def.name.as_str())
-                .cloned()
-        });
+        let signature = found
+            .and_then(|(source, name)| self.shared.signatures[source].get(name.as_str()).cloned());
         let Some(signature) = signature else {
             if found.is_some() {
                 bail!("{}: undeclared function", self.location(call.start()));

@@ -8,7 +8,7 @@ use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, PythonVersion};
 use ruff_text_size::{Ranged, TextRange, TextSize};
-use ty_python_semantic::{HasType, SemanticModel};
+use ty_python_semantic::{HasType, SemanticModel, types::Type};
 
 use super::comprehensions::Frame;
 use super::exceptions::Caught;
@@ -16,10 +16,10 @@ use super::expr::Typed;
 use super::loops::Exits;
 use super::scope::Local;
 use super::{Crate, Unsupported, finals, functions};
-use crate::analysis::{exceptions, ownership::Operations, rebinding::Rebound};
+use crate::analysis::{classes::Classes, exceptions, ownership::Operations, rebinding::Rebound};
 use crate::diagnostics;
 use crate::program::{Module, Program};
-use crate::rust_type::{self, RustType};
+use crate::rust_type::{self, RustType, UnsupportedType};
 
 #[derive(Clone)]
 pub(super) struct Shared {
@@ -34,6 +34,9 @@ pub(super) struct Shared {
     // The names of functions that did not declare in a rejected program,
     // by module. Their bodies are only checked.
     pub(super) undeclared: Vec<(usize, TextRange)>,
+    // The storage of the attributes of each class's instances, by class and
+    // name, each with its slot.
+    pub(super) attributes: HashMap<(usize, String), (usize, RustType)>,
     pub(super) kind: Crate,
 }
 
@@ -61,6 +64,8 @@ pub(super) struct Signature {
     // The name of each parameter and how a call passes it, which captures
     // lack.
     pub(super) names: Vec<Option<(String, Kind)>>,
+    // The `cls` of a class method, which takes no Rust argument.
+    pub(super) class_parameter: Option<(String, Kind)>,
     pub(super) defaults: Vec<Option<Fallback>>,
     pub(super) returns: RustType,
     // A library wrapper or another wide body can call this function with
@@ -158,6 +163,11 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) module: usize,
     pub(super) model: SemanticModel<'db>,
     pub(super) shared: &'a mut Shared,
+    pub(super) classes: &'a Classes<'a, 'db>,
+    // The class whose body holds the function being emitted.
+    pub(super) class: Option<usize>,
+    // The class whose own statements are being emitted.
+    pub(super) class_body: Option<usize>,
     pub(super) functions: HashMap<String, Signature>,
     // The keys of the functions defined in the function being emitted and
     // in the functions around it, by name, including those that did not
@@ -222,6 +232,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
     pub(super) fn new(
         program: &'a Program<'db>,
         module: usize,
+        classes: &'a Classes<'a, 'db>,
         shared: &'a mut Shared,
         functions: HashMap<String, Signature>,
     ) -> Self {
@@ -232,6 +243,9 @@ impl<'a, 'db> Emitter<'a, 'db> {
             module,
             model: SemanticModel::new(model.db(), model.program_file()),
             shared,
+            classes,
+            class: None,
+            class_body: None,
             functions,
             nested: HashMap::new(),
             defined: HashSet::new(),
@@ -264,7 +278,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
     }
 }
 
-impl Emitter<'_, '_> {
+impl<'db> Emitter<'_, 'db> {
     pub(super) fn location(&self, offset: TextSize) -> String {
         let position = diagnostics::position(self.model.db(), self.model.file(), offset);
         format!("{}:{position}", self.program.modules[self.module].path)
@@ -307,7 +321,13 @@ impl Emitter<'_, '_> {
         if !self.caught.is_empty() && exceptions::is_exception(&self.model, ty) {
             return Ok(RustType::String);
         }
-        rust_type::to_rust_type(self.model.db(), &self.model.program_environment(), ty)
+        self.rust_type(ty)
             .with_context(|| self.location(node.start()))
+    }
+
+    pub(super) fn rust_type(&self, ty: Type<'db>) -> Result<RustType, UnsupportedType> {
+        let classes = self.program.classes.scope(self.class);
+        let environment = self.model.program_environment();
+        rust_type::to_rust_type(self.model.db(), &environment, classes, ty)
     }
 }

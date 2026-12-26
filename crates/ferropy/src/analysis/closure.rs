@@ -403,6 +403,7 @@ fn runs_before(
                 Stmt::Assign(_)
                     | Stmt::AnnAssign(_)
                     | Stmt::FunctionDef(_)
+                    | Stmt::ClassDef(_)
                     | Stmt::Import(_)
                     | Stmt::ImportFrom(_)
             ) && stmt.range().contains_range(binding)

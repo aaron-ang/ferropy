@@ -61,6 +61,16 @@ When an operation needs the narrowed kind, read the item into a local variable
 and check that variable. Strict mode can reject a second read whose kind it
 cannot prove.
 
+An object's attribute, and an item under a literal key, has the type of its last
+assignment or check until the code assigns it again, even if a call changes it
+in between. A test that combines such a value with another attribute or item,
+as in `if self.done or self.name is None: ...`, can give that one a wrong type
+too. Native code raises `TypeError` where a read finds a value of another type.
+Where the stale type would make ty skip code that can run or give a variable a
+wrong type, as in `self.done = False; self.run(); if self.done: ...`, Ferropy
+rejects the test in strict mode and uses CPython otherwise. To avoid both, read
+the value through a function, method or property.
+
 Open an issue with a small example if you need a construct compiled.
 
 [Why Ferropy embeds CPython](fallback.md) explains the execution model.

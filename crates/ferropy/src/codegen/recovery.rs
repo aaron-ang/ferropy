@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use proc_macro2::TokenStream;
 use quote::quote;
 use ruff_python_ast::{
-    Alias, Expr, Stmt,
+    Alias, Expr, ExprAttribute, Stmt,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
@@ -27,6 +27,32 @@ impl PartialTypes<'_, '_, '_> {
             _ => self.scope.ty(node).is_err(),
         }
     }
+
+    fn gated(&self, module: usize, defined: TextRange) -> bool {
+        self.scope.shared.gated[module]
+            .iter()
+            .any(|range| range.intersect(defined).is_some())
+    }
+
+    // Report whether `attr` names a member of a class whose definition was
+    // rejected.
+    fn rejected_member(&self, attr: &ExprAttribute) -> bool {
+        let Some(ty) = attr.value.inferred_type(&self.scope.model) else {
+            return false;
+        };
+        let classes = self.scope.classes;
+        let name = classes.mangled(self.scope.class, &attr.attr);
+        classes
+            .of_type(&self.scope.model, ty, self.scope.class)
+            .into_iter()
+            .filter_map(|(class, _)| classes.member(class, &name))
+            .any(|(owner, members)| {
+                let module = classes.classes[owner].module;
+                members
+                    .iter()
+                    .any(|member| self.gated(module, member.range))
+            })
+    }
 }
 
 impl<'a> Visitor<'a> for PartialTypes<'_, '_, '_> {
@@ -49,11 +75,12 @@ impl<'a> Visitor<'a> for PartialTypes<'_, '_, '_> {
                             let defined = definition
                                 .full_range(db, &self.scope.program.modules[module].parsed)
                                 .range();
-                            self.scope.shared.gated[module]
-                                .iter()
-                                .any(|range| range.intersect(defined).is_some())
+                            self.gated(module, defined)
                         })
                 });
+            }
+            if let Expr::Attribute(attr) = expr {
+                self.partial |= self.rejected_member(attr);
             }
             visitor::walk_expr(self, expr);
         }
@@ -102,6 +129,9 @@ impl<'db> Emitter<'_, 'db> {
             module: self.module,
             model: SemanticModel::new(self.model.db(), self.model.program_file()),
             shared,
+            classes: self.classes,
+            class: self.class,
+            class_body: self.class_body,
             functions: self.functions.clone(),
             nested: self.nested.clone(),
             defined: self.defined.clone(),

@@ -24,6 +24,15 @@ of an existing key is allowed, as is an operation that leaves a set's
 elements as they were, such as adding one it already holds. A loop that ends
 before its next step raises nothing.
 
+## When `__del__` runs
+
+Native code runs `__del__` when the last reference to an object goes away. It
+can drop a local variable's reference after the variable's last use, before
+CPython would, and keep a value that an expression only passes along until the
+end of the statement, after CPython would. Objects that refer to each other in
+a cycle are never freed, and objects that global variables still hold when the
+program ends do not run `__del__`.
+
 ## `issubset` on Python 3.11
 
 On every release, `set.issubset` and `frozenset.issubset` with an iterable

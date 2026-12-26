@@ -2,7 +2,7 @@
 
 mod classes;
 mod named;
-mod narrowing;
+mod stale;
 mod type_checking;
 
 use std::{collections::HashSet, mem, ptr, slice};
@@ -66,7 +66,7 @@ pub(crate) fn validate(program: &Program, classes: &Classes, kind: Crate) -> Res
             break report;
         }
     };
-    narrowing::check(program, classes, &mut report);
+    stale::check(program, classes, &mut report);
     program.check_cycles(&mut report);
     if kind == Crate::Library {
         check_library(program, &mut report);
@@ -692,6 +692,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                 || operands.iter().any(|operand| {
                     !self.function_value(operand)
                         && !self.iterable_source(operand)
+                        && self.named_class(operand).is_none()
                         && self
                             .type_error(operand)
                             .is_some_and(|(found, _)| found == code)
@@ -1918,7 +1919,7 @@ impl<'a, 'db> Validator<'a, 'db> {
     fn function(&mut self, stmt: &'a Stmt, def: &'a StmtFunctionDef, top_level: bool) {
         let marked = exports::marked(self.program, self.module, def);
         let unsupported = if marked {
-            syntax::method(def)
+            syntax::function(def)
         } else {
             syntax::statement(stmt)
         };
@@ -2023,7 +2024,7 @@ impl<'a, 'db> Validator<'a, 'db> {
     // Check a function defined in a class body. The class check covers how
     // the class binds it and its decorators.
     fn method(&mut self, def: &'a StmtFunctionDef, role: Role) {
-        if let Some(unsupported) = syntax::method(def) {
+        if let Some(unsupported) = syntax::function(def) {
             self.unsupported(def.name.range(), &unsupported);
         }
         // Python passes the instance or the class as the first parameter of
