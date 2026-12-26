@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use crate::{PyDict, Python, Result, RuntimeError, Value, strings, suggestions};
+use crate::{PyDict, Result, RuntimeError, Value, strings};
 
 /// How a call can pass a parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,20 +103,14 @@ impl Keywords {
     /// Raises a type error, as `CPython` does, for an entry that names no
     /// parameter or one the call already passed, and for a missing
     /// argument.
-    pub fn bind(
-        self,
-        qualname: &str,
-        parameters: &[Parameter],
-        given: &[bool],
-        python: Python,
-    ) -> Result<Bound> {
+    pub fn bind(self, qualname: &str, parameters: &[Parameter], given: &[bool]) -> Result<Bound> {
         let mut values = vec![None; parameters.len()];
         for (name, value) in self.unpacked {
             let found = parameters.iter().position(|parameter| {
                 parameter.kind != Kind::PositionalOnly && parameter.name == name
             });
             let Some(index) = found else {
-                return Err(unexpected(qualname, &name, parameters, &self.names, python));
+                return Err(unexpected(qualname, &name, parameters, &self.names));
             };
             if given[index] {
                 return Err(RuntimeError::owned(format!(
@@ -157,7 +151,6 @@ fn unexpected(
     name: &str,
     parameters: &[Parameter],
     names: &HashSet<String>,
-    python: Python,
 ) -> RuntimeError {
     let positional_only: Vec<&str> = parameters
         .iter()
@@ -172,19 +165,9 @@ fn unexpected(
             positional_only.join(", ")
         ));
     }
-    let mut message =
-        format!("TypeError: {qualname}() got an unexpected keyword argument '{name}'");
-    if python >= Python::V3_13 {
-        let candidates: Vec<&str> = parameters
-            .iter()
-            .filter(|parameter| parameter.kind != Kind::PositionalOnly)
-            .map(|parameter| parameter.name)
-            .collect();
-        if let Some(suggestion) = suggestions::closest(name, &candidates) {
-            message.extend([". Did you mean '", suggestion, "'?"]);
-        }
-    }
-    RuntimeError::owned(message)
+    RuntimeError::owned(format!(
+        "TypeError: {qualname}() got an unexpected keyword argument '{name}'"
+    ))
 }
 
 #[cold]
@@ -222,3 +205,6 @@ impl Bound {
             .expect("binding reports a missing argument")
     }
 }
+
+#[cfg(test)]
+mod tests;
