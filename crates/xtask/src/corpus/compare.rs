@@ -26,7 +26,8 @@ const TIME_LIMIT: Duration = Duration::from_mins(1);
 #[derive(Deserialize, Serialize)]
 pub(super) enum Behavior {
     Identical,
-    /// `CPython` itself behaves differently when the program runs again.
+    /// `CPython` itself behaves differently when the program runs again, or
+    /// the manifest lists the output as varying.
     Nondeterministic,
     /// Both run for longer than the time limit.
     TimedOut,
@@ -34,7 +35,7 @@ pub(super) enum Behavior {
 }
 
 /// The first way a built program differs from `CPython`.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
 pub(super) enum Mismatch {
     BinaryTimedOut,
     CPythonTimedOut,
@@ -88,7 +89,9 @@ impl Output {
 /// them again would cost the two limits this saves. Other runs may have got
 /// in each other's way, as two servers on one port do, so they run again
 /// one at a time. If they still differ, `CPython` runs once more: a program
-/// `CPython` does not repeat cannot be compared.
+/// `CPython` does not repeat cannot be compared. As one more run can repeat
+/// varying output by chance, the manifest lists such programs, and only the
+/// exit code of one that `varies` is compared.
 ///
 /// The binary unpacks its program into `cache` rather than the user's
 /// cache, which would keep every corpus binary's copy, 18 GB in all. The
@@ -100,6 +103,7 @@ pub(super) fn compare(
     path: &str,
     python: &str,
     environment: &Environment,
+    varies: bool,
 ) -> Result<Behavior> {
     let native = || {
         run(
@@ -134,7 +138,27 @@ pub(super) fn compare(
     if let Some(behavior) = settled(native.as_ref(), expected.as_ref()) {
         return Ok(behavior);
     }
-    if normalize(cpython()?) != expected {
+    judge(native.as_ref(), expected.as_ref(), varies, || {
+        Ok(normalize(cpython()?))
+    })
+}
+
+/// How the binary behaves if its run differs from `CPython`'s, with `again`
+/// for one more run of `CPython`.
+fn judge(
+    native: Option<&Run>,
+    expected: Option<&Run>,
+    varies: bool,
+    again: impl FnOnce() -> Result<Option<Run>>,
+) -> Result<Behavior> {
+    // A run that times out has no exit code.
+    let exit = |run: Option<&Run>| run.map(|run| run.code);
+    let repeats = if varies {
+        exit(native) != exit(expected) && exit(again()?.as_ref()) == exit(expected)
+    } else {
+        again()?.as_ref() == expected
+    };
+    if !repeats {
         return Ok(Behavior::Nondeterministic);
     }
     Ok(Behavior::Mismatch(match (native, expected) {

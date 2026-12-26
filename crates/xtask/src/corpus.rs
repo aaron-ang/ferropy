@@ -194,6 +194,7 @@ pub(crate) fn run(args: &Args) -> Result<()> {
                 path,
                 &args.python_version,
                 &environment,
+                &manifest,
             )?,
             profile: profile::profile(&checkout, path, minor)?,
             units,
@@ -332,6 +333,9 @@ fn report(
     report::units(&mut contents, results);
     fs::write(&markdown, contents)
         .with_context(|| format!("cannot write {}", markdown.display()))?;
+    for warning in report.outdated() {
+        eprintln!("warning: {warning}");
+    }
     println!("{}", report.summary());
     println!("Wrote {}", markdown.display());
     Ok(())

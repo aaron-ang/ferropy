@@ -38,7 +38,8 @@ pub(super) struct Report {
     build_failures: BTreeMap<String, String>,
     /// Built programs that behave as under `CPython`.
     identical: usize,
-    /// Built programs `CPython` does not repeat.
+    /// Built programs `CPython` does not repeat, or the manifest lists as
+    /// varying.
     nondeterministic: usize,
     /// Built programs that time out both as binaries and under `CPython`.
     timed_out: usize,
@@ -46,6 +47,8 @@ pub(super) struct Report {
     mismatches: Vec<(Mismatch, usize)>,
     /// Each built program that differs from `CPython`, with how.
     differing: BTreeMap<String, Mismatch>,
+    /// Each entry of the manifest that no longer applies.
+    outdated: Vec<String>,
 }
 
 impl Report {
@@ -137,7 +140,13 @@ impl Report {
             timed_out,
             mismatches: ranked(mismatches),
             differing,
+            outdated: outdated(manifest, programs),
         })
+    }
+
+    /// Each entry of the manifest that no longer applies.
+    pub(super) fn outdated(&self) -> &[String] {
+        &self.outdated
     }
 
     /// One line with the acceptance, build and identity rates.
@@ -233,7 +242,8 @@ impl Report {
              `ferropy build` built the programs in a virtual environment with the \
              corpus's dependencies, then each ran as the binary and under CPython, both with \
              empty stdin. Identical: exit code, stdout and stderr match after path \
-             normalization. Nondeterministic: CPython's two runs differ. Programs the strict \
+             normalization. Nondeterministic: CPython's two runs differ, or `corpus.toml` lists the \
+             output as varying and the exit codes match. Programs the strict \
              gate accepts build natively; if one raises, it reports the exception without the \
              traceback's stack, so its stderr differs. Rates are of all programs.\n\n\
              | Python | Built | Rejected | Failed | Build rate |\n\
@@ -282,6 +292,7 @@ impl Report {
                 .iter()
                 .map(|(path, mismatch)| format!("`{path}`: {}", mismatch.label())),
         );
+        list(md, "Outdated entries in `corpus.toml`", &self.outdated);
         list(
             md,
             "Programs the fallback build failed on",
@@ -291,6 +302,17 @@ impl Report {
             }),
         );
     }
+}
+
+/// Describe each entry of `manifest` whose program is not among `programs`.
+fn outdated(manifest: &Manifest, programs: &[Program]) -> Vec<String> {
+    let paths: BTreeSet<_> = programs.iter().map(|program| &program.path).collect();
+    manifest
+        .varying
+        .keys()
+        .filter(|path| !paths.contains(path))
+        .map(|path| format!("`{path}`: the corpus has no such program"))
+        .collect()
 }
 
 fn ranked<K: Ord + Hash>(counts: HashMap<K, usize>) -> Vec<(K, usize)> {

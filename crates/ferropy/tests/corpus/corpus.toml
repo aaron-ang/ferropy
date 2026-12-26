@@ -11,6 +11,26 @@
 
 repository = "https://github.com/TheAlgorithms/Python"
 
+# Programs whose output varies from run to run, by path, with the cause. The
+# comparison recognises most such programs by running CPython once more. List
+# one here only if that run can repeat the output by chance. The report still
+# compares its exit code.
+[varying]
+"computer_vision/harris_corner.py" = "lets OpenCV print a warning stamped with the time since start"
+"data_structures/linked_list/skip_list.py" = "prints a list with random levels"
+"digital_image_processing/convert_to_negative.py" = "lets OpenCV print a warning stamped with the time since start"
+"digital_image_processing/dithering/burkes.py" = "lets OpenCV print a warning stamped with the time since start"
+"digital_image_processing/filters/bilateral_filter.py" = "lets OpenCV print a warning stamped with the time since start"
+"digital_image_processing/filters/convolve.py" = "lets OpenCV print a warning stamped with the time since start"
+"digital_image_processing/filters/gabor_filter.py" = "lets OpenCV print a warning stamped with the time since start"
+"digital_image_processing/filters/gaussian_filter.py" = "lets OpenCV print a warning stamped with the time since start"
+"digital_image_processing/filters/median_filter.py" = "lets OpenCV print a warning stamped with the time since start"
+"digital_image_processing/resize/resize.py" = "lets OpenCV print a warning stamped with the time since start"
+"digital_image_processing/sepia.py" = "lets OpenCV print a warning stamped with the time since start"
+"graphs/karger.py" = "prints a randomly chosen cut of a graph"
+"machine_learning/frequent_pattern_growth.py" = "prints sets of strings, whose order follows the hash seed"
+"scripts/hacktoberfest_prep_update.py" = "calls the GitHub API, so its log depends on the network and the rate limit"
+
 # Accepted programs the differential test cannot run, by path, with the
 # reason. `--sync` does not vendor them. A program needs an entry when it
 # reads input, which tests leave empty, or when it runs for longer than the

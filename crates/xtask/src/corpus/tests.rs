@@ -1,16 +1,20 @@
 use std::{
+    collections::BTreeSet,
     fs,
     path::{self, Path},
 };
+
+use indoc::indoc;
 
 use super::{
     Program, Results, Shard, Verdict,
     compare::{Behavior, Mismatch},
     count_units,
     fallback::{Build, Units},
+    manifest::Manifest,
     merge,
     profile::Profile,
-    report,
+    report::{self, Report},
 };
 
 #[test]
@@ -140,6 +144,24 @@ fn rejects_incomplete_or_inconsistent_shards() {
     ] {
         assert_eq!(merged(shards), Err(error));
     }
+}
+
+#[test]
+fn warns_about_entries_that_no_longer_apply() {
+    let manifest: Manifest = toml::from_str(indoc! {r#"
+        repository = ""
+
+        [varying]
+        "gone.py" = "prints a time"
+        "kept.py" = "prints a time"
+    "#})
+    .unwrap();
+    let programs = [program("kept.py")];
+    let report = Report::new(&manifest, "", "3.14", &programs, 0, &BTreeSet::new()).unwrap();
+    assert_eq!(
+        report.outdated(),
+        ["`gone.py`: the corpus has no such program"]
+    );
 }
 
 #[test]

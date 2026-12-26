@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     check::{self, Rejection},
     compare::{self, Behavior},
+    manifest::Manifest,
 };
 
 /// The line ferropy prints between the strict gate's report and the
@@ -154,7 +155,8 @@ pub(super) enum Build {
 }
 
 /// Build the program at `path` in `checkout` for the Python release
-/// `python` and compare the binary with `CPython`. The binary goes in the
+/// `python` and compare the binary with `CPython`, only by exit code if
+/// `manifest` lists its output as varying. The binary goes in the
 /// build directory, `.ferropy/<name>`, and unpacks into a private temporary
 /// directory, since it refuses a cache below a directory that others can
 /// write to, as the checkout can be. Both are removed afterwards: a fallback
@@ -167,6 +169,7 @@ pub(super) fn build(
     path: &str,
     python: &str,
     environment: &Environment,
+    manifest: &Manifest,
 ) -> Result<Build> {
     let source = Path::new(path);
     let (Some(dir), Some(name), Some(stem)) =
@@ -192,14 +195,21 @@ pub(super) fn build(
         .with_context(|| format!("cannot run {}", ferropy.display()))?;
     let build = if output.status.success() {
         let cache = tempfile::tempdir().context("cannot create a cache directory")?;
-        compare::compare(&binary, cache.path(), checkout, path, python, environment).map(
-            |behavior| {
-                let fallback = units(&String::from_utf8_lossy(&output.stderr))
-                    .inspect_err(|error| eprintln!("warning: {path}: {error}"))
-                    .unwrap_or_default();
-                Build::Built { behavior, fallback }
-            },
+        compare::compare(
+            &binary,
+            cache.path(),
+            checkout,
+            path,
+            python,
+            environment,
+            manifest.varying.contains_key(path),
         )
+        .map(|behavior| {
+            let fallback = units(&String::from_utf8_lossy(&output.stderr))
+                .inspect_err(|error| eprintln!("warning: {path}: {error}"))
+                .unwrap_or_default();
+            Build::Built { behavior, fallback }
+        })
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let errors = errors(&stderr);

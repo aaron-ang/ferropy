@@ -10,10 +10,15 @@ use std::{
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
-/// Where the corpus comes from and which accepted programs tests skip.
+/// Where the corpus comes from, which programs vary, and which accepted
+/// programs tests skip.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Manifest {
     pub(super) repository: String,
+    /// Why each program's output varies from run to run.
+    #[serde(default)]
+    pub(super) varying: BTreeMap<String, String>,
     /// The reason the differential test skips each accepted program.
     #[serde(default)]
     pub(super) skip: BTreeMap<String, String>,

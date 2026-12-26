@@ -4,6 +4,7 @@ use super::*;
 fn vendors_programs_with_their_siblings() {
     let manifest = Manifest {
         repository: String::new(),
+        varying: BTreeMap::new(),
         skip: BTreeMap::from([("skipped.py".to_owned(), "reads input".to_owned())]),
         dir: PathBuf::new(),
     };
