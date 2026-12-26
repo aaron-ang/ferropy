@@ -13,14 +13,16 @@ name, but use one wording for every release. They do not suggest similar
 names, and an import error does not name the module's file or suggest a
 circular import.
 
-## Dicts changed during iteration
+## Dicts and sets changed during iteration
 
-Native code raises `RuntimeError` at the next step of a loop over a dict, or
-over one of its views, after the loop adds or removes a key. It raises even
-when the dict ends up the same size, and even when the loop was at its last
-entry, and uses one message for every case. CPython may instead finish the
-loop or visit the new key. Replacing the value of an existing key is
-allowed, and a loop that ends before its next step raises nothing.
+Native code raises `RuntimeError` at the next step of a loop over a dict, one
+of its views or a set, after the loop adds or removes a key or element. It
+raises even when the container ends up the same size, and even when the loop
+was at its last entry, and uses one message for each kind of container.
+CPython may instead finish the loop or visit the new key. Replacing the value
+of an existing key is allowed, as is an operation that leaves a set's
+elements as they were, such as adding one it already holds. A loop that ends
+before its next step raises nothing.
 
 ## `issubset` on Python 3.11
 

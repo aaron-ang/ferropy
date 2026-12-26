@@ -72,20 +72,35 @@ pub fn execute_with(
 }
 
 // Run `program` natively without CPython, for behavior that differs from
-// CPython on purpose, and check what it prints. The test directory lives
-// until the check, so a mismatch keeps the generated files.
+// CPython on purpose, and check what it prints.
 pub fn native_prints(program: impl Into<Program>, python: &str, expected: &str) {
+    run_native(&program.into(), python, |output| {
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            support::text_mode(expected)
+        );
+    });
+}
+
+// Run `program` as `native_prints` does, and check that it fails with
+// `fragment` in its standard error.
+pub fn native_fails(program: impl Into<Program>, python: &str, fragment: &str) {
+    run_native(&program.into(), python, |output| {
+        assert!(!output.status.success(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(fragment), "{stderr}");
+    });
+}
+
+// The test directory lives until `check_output` returns, so a failed check keeps
+// the generated files.
+fn run_native(program: &Program, python: &str, check_output: impl FnOnce(&Output)) {
     let dir = support::test_dir();
-    let program = program.into();
-    let checked = check(&dir, &program, python);
+    let checked = check(&dir, program, python);
     assert!(checked.status.success(), "{checked:?}");
     let rust = support::generated_rust(&dir, program.entry());
-    let output = native::native(&dir, &rust, python).output().unwrap();
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
-        support::text_mode(expected)
-    );
+    check_output(&native::native(&dir, &rust, python).output().unwrap());
 }
 
 pub fn cpython(version: &str, script: &Path) -> Output {
