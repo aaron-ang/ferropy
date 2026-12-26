@@ -47,7 +47,8 @@ ferropy build --data-from-wheel dist/demo-1.0-py3-none-any.whl app.py
 
 Ferropy reads the wheel's `RECORD` and maps non-Python resources to the
 corresponding bundled module directories, including package entrypoints and
-`src` layouts. Ambiguous mappings require explicit includes. It handles
+`src` layouts. If a mapping is ambiguous, leave out that wheel and include the
+resources it holds with `--add-data`. Ferropy handles
 `purelib` and `platlib` resource paths and preserves license files. Build the
 wheel with the project's existing tooling; Ferropy does not interpret backend
 include/exclude settings, install the wheel's Python code or compiled extension
@@ -71,8 +72,10 @@ that replace bundled code or other files.
 
 Parent destinations, such as `--add-data pyproject.toml=../..`, preserve reads
 through `Path(__file__).parents[2]`. Ferropy nests the program deeply enough to
-keep every destination inside its private extraction directory. Resources are
-embedded in the executable; the original source tree is not needed at runtime.
+keep every destination inside its private extraction directory. A fallback binary
+embeds its resources and does not need the original source tree at runtime. A
+program that compiles entirely to Rust reads no bundled files, so its build only
+checks that the named sources and wheels are valid.
 
 ## Platform compatibility
 
