@@ -36,11 +36,7 @@ pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
     let unsupported = |construct: &str, planned| Some(Unsupported::new(construct, planned));
     match stmt {
         Stmt::ClassDef(_) => unsupported("class definition", PLANNED),
-        Stmt::Try(_) => unsupported("`try` statement", PLANNED),
-        // Only an exception handler gives it an exception to raise again.
-        Stmt::Raise(raise) if raise.exc.is_none() => {
-            unsupported("`raise` without an exception", PLANNED)
-        }
+        Stmt::Try(clauses) if clauses.is_star => unsupported("`except*` clause", PLANNED),
         Stmt::With(_) => unsupported("`with` statement", PLANNED),
         Stmt::Global(_) => unsupported("`global` statement", UNPLANNED),
         Stmt::Nonlocal(_) => unsupported("`nonlocal` statement", UNPLANNED),

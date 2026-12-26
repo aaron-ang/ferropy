@@ -1605,12 +1605,6 @@ fn rejects_function_definitions_that_may_not_run() {
             def marked() -> int:
                 return 1
 
-        try:
-            def tried() -> int:
-                return 1
-        finally:
-            pass
-        print(tried())
         print(local(True), emptied(1), sibling(True), branches(True))
         print(passing(True))
     "}), @"
@@ -1622,7 +1616,6 @@ fn rejects_function_definitions_that_may_not_run() {
     input.py:58:28: error[possibly-unbound] passing `key` where its `def` may not have run is not supported
     input.py:66:7: error[possibly-unbound] calling `stopped` where its `def` may not have run is not supported
     input.py:70:9: error[unsupported-syntax] export marker on a function defined in a block is not supported
-    input.py:73:1: error[unsupported-syntax] `try` statement is not supported yet
     ");
 }
 

@@ -7,6 +7,7 @@ pub(crate) mod effects;
 pub(crate) mod exceptions;
 pub(crate) mod flow;
 pub(crate) mod ownership;
+pub(crate) mod unwinding;
 
 use anyhow::{Context, Result, anyhow};
 use ruff_db::files::{self, File};

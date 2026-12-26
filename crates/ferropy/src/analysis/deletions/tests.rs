@@ -93,12 +93,46 @@ fn nested_scopes_and_annotations_do_not_rebind() {
 fn untranslated_statements_stay_conservative() {
     let (repeated, broken) = deleted(indoc! {"
         while c:
-            try:
+            with x:
                 del a
                 a = 1
+    "});
+    assert_eq!(repeated, ["a"]);
+    assert_eq!(broken, ["a"]);
+}
+
+#[test]
+fn an_exception_can_follow_any_deletion_in_a_try_clause() {
+    let (repeated, broken) = deleted(indoc! {"
+        while c:
+            try:
+                del a, b, d
+                a = b = 1
+                if x:
+                    break
             except E as e:
-                pass
+                b = 1
+            finally:
+                d = 1
+                del f
+    "});
+    assert_eq!(repeated, ["a", "e", "f"]);
+    assert_eq!(broken, ["e", "f"]);
+}
+
+#[test]
+fn a_try_statement_that_only_continues_deletes_what_its_clauses_do() {
+    let (repeated, broken) = deleted(indoc! {"
+        while c:
+            try:
+                del a
+                continue
+            except E as e:
+                continue
+            finally:
+                del b
+                b = 1
     "});
     assert_eq!(repeated, ["a", "e"]);
-    assert_eq!(broken, ["a", "e"]);
+    assert_eq!(broken, Vec::<String>::new());
 }

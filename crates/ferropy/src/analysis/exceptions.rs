@@ -1,10 +1,17 @@
-//! Recognize the built-in exceptions that a `raise` statement constructs.
+//! Recognize the built-in exceptions that `raise` statements construct and
+//! `except` clauses catch.
 
-use ruff_python_ast::{Expr, ExprCall, StmtRaise};
+use std::slice;
+
+use ruff_python_ast::{Expr, ExprCall, ExprName, StmtRaise};
 use ruff_python_stdlib::builtins;
-use ty_python_semantic::SemanticModel;
+use ty_python_core::definition::DefinitionKind;
+use ty_python_semantic::{
+    SemanticModel,
+    types::{KnownClass, Type},
+};
 
-use crate::{analysis, syntax::Unsupported};
+use crate::{analysis, rust_type, syntax::Unsupported};
 
 /// The built-in exception that an expression in a `raise` statement makes.
 pub(crate) struct Raised<'e> {
@@ -26,17 +33,7 @@ impl<'e> Raised<'e> {
         let class = builtin_exception(model, class).ok_or_else(|| {
             Unsupported::new("raising a value other than a built-in exception", true)
         })?;
-        let planned = match class {
-            // Generators and iterators give it a meaning of its own.
-            "StopIteration"
-            // They have attributes that their constructors require.
-            | "BaseExceptionGroup" | "ExceptionGroup" | "UnicodeDecodeError"
-            | "UnicodeEncodeError" | "UnicodeTranslateError" => Some(true),
-            // CPython ends the process with a signal for it.
-            "KeyboardInterrupt" => Some(false),
-            _ => None,
-        };
-        if let Some(planned) = planned {
+        if let Some(planned) = missing(class) {
             return Err(Unsupported::new(format!("raising `{class}`"), planned));
         }
         let argument = match arguments.map(|arguments| arguments.args.as_ref()) {
@@ -51,6 +48,68 @@ impl<'e> Raised<'e> {
         };
         Ok(Self { class, argument })
     }
+}
+
+// Report whether support is planned for a class that `rt::ExceptionKind`
+// lacks, or return `None` for one it has.
+fn missing(class: &str) -> Option<bool> {
+    match class {
+        // Generators and iterators give it a meaning of its own.
+        "StopIteration"
+        // They have attributes that their constructors require.
+        | "BaseExceptionGroup" | "ExceptionGroup" | "UnicodeDecodeError"
+        | "UnicodeEncodeError" | "UnicodeTranslateError" => Some(true),
+        // CPython raises it for a signal, which ends a native program.
+        "KeyboardInterrupt" => Some(false),
+        _ => None,
+    }
+}
+
+/// For each class that an `except` clause names, its name in
+/// `rt::ExceptionKind`, or the expression the emitter does not translate.
+pub(crate) fn caught<'e>(
+    model: &SemanticModel,
+    classes: &'e Expr,
+) -> impl Iterator<Item = Result<&'e str, (&'e Expr, Unsupported)>> {
+    let names = match classes {
+        Expr::Tuple(tuple) => &tuple.elts[..],
+        class => slice::from_ref(class),
+    };
+    names.iter().map(|name| {
+        let class = builtin_exception(model, name).ok_or_else(|| {
+            let construct =
+                "matching an exception with a value other than a built-in exception class";
+            (name, Unsupported::new(construct, true))
+        })?;
+        match missing(class) {
+            Some(planned) => {
+                let construct = format!("matching an exception with `{class}`");
+                Err((name, Unsupported::new(construct, planned)))
+            }
+            None => Ok(class),
+        }
+    })
+}
+
+/// Report whether every value of `ty` is an exception.
+pub(crate) fn is_exception<'db>(model: &SemanticModel<'db>, ty: Type<'db>) -> bool {
+    let (db, environment) = (model.db(), model.program_environment());
+    let exceptions = KnownClass::BaseException.to_instance(db, &environment);
+    !matches!(ty, Type::Never)
+        && !rust_type::contains_dynamic(db, ty)
+        && ty.is_assignable_to(db, &environment, exceptions)
+}
+
+/// Report whether `name` reads the exception that an `except` clause binds.
+pub(crate) fn names_caught(model: &SemanticModel, name: &ExprName) -> bool {
+    let db: &dyn ty_python_core::Db = model.db();
+    model.reaching_definitions(name).is_some_and(|reaching| {
+        let definitions = reaching.definitions();
+        !definitions.is_empty()
+            && definitions
+                .iter()
+                .all(|definition| matches!(definition.kind(db), DefinitionKind::ExceptHandler(_)))
+    })
 }
 
 // The name of the built-in exception class that `expr` refers to. ty rejects

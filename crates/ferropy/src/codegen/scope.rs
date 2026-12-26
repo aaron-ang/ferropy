@@ -13,7 +13,7 @@ use super::comprehensions::Variable;
 use super::{
     Emitter, Unsupported,
     expr::{self, Typed},
-    functions, stmt,
+    functions, stmt, unwind,
 };
 use crate::analysis::{self, ownership::Operations};
 use crate::rust_type::RustType;
@@ -170,6 +170,7 @@ impl Emitter<'_, '_> {
         loop {
             self.retry = false;
             self.ownership = Operations::default();
+            self.tries = 0;
             // Each pass checks the whole scope again.
             self.rejected.truncate(rejected);
             self.silenced.truncate(silenced);
@@ -332,6 +333,9 @@ impl Emitter<'_, '_> {
         }
         if !parameter && analysis::implicit(&self.model, name) {
             return self.module_attribute(name);
+        }
+        if !parameter && let Some(exception) = self.caught(name) {
+            return Ok((quote!(String::from(#exception.message())), RustType::String));
         }
         // A lambda's parameter is a local, even in module code.
         let function = parameter || self.returns.is_some();
@@ -686,7 +690,7 @@ impl Emitter<'_, '_> {
     ) -> Result<TokenStream> {
         let locals = self.finish_scope(parameters.len());
         let operations = mem::take(&mut self.ownership);
-        operations.finish(
+        let body = operations.finish(
             parameters,
             borrowed,
             quote!(#locals #body),
@@ -694,7 +698,11 @@ impl Emitter<'_, '_> {
                 && self.rejected.is_empty()
                 && !self.retry
                 && !self.shared.retry,
-        )
+        )?;
+        if self.tries == 0 {
+            return Ok(body);
+        }
+        unwind::route(&body)
     }
 
     // Hoist declarations because Python locals have function scope.

@@ -42,7 +42,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = "0.11"
 shlex = "2"
-syn = { workspace = true, default-features = false, features = ["full", "parsing", "printing"] }
+syn = { workspace = true, default-features = false, features = ["full", "parsing", "printing", "visit-mut"] }
 tar = { version = "0.4", default-features = false }
 tempfile = { workspace = true }
 toml = { workspace = true }

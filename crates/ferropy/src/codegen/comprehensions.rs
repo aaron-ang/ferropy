@@ -8,8 +8,7 @@ use anyhow::{Result, bail};
 use proc_macro2::{Ident, Span, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    Comprehension, ExceptHandler, Expr, ExprDictComp, ExprGenerator, ExprListComp, ExprSetComp,
-    Stmt, StmtFor,
+    Comprehension, Expr, ExprDictComp, ExprGenerator, ExprListComp, ExprSetComp, StmtFor,
 };
 use ruff_text_size::Ranged;
 use syn::Lifetime;
@@ -17,7 +16,7 @@ use syn::Lifetime;
 use super::loops::Head;
 use super::stmt::{self, Source};
 use super::{Emitter, expr::Typed};
-use crate::analysis::closure;
+use crate::analysis::{closure, flow};
 use crate::rust_type::RustType;
 
 // The names a comprehension's targets bind, which only its own code sees.
@@ -161,7 +160,7 @@ impl Emitter<'_, '_> {
         stmt: &StmtFor,
         generator: &ExprGenerator,
     ) -> Result<()> {
-        let label = (generator.generators.len() > 1 && breaks(&stmt.body))
+        let label = (generator.generators.len() > 1 && flow::breaks(&stmt.body))
             .then(|| Lifetime::new(&format!("'l{}", self.loop_depth), Span::call_site()));
         let loops = self.comprehension(&generator.generators, label.as_ref(), |scope| {
             let (item, ty) = scope.expr(&generator.elt)?;
@@ -244,6 +243,7 @@ impl Emitter<'_, '_> {
             .bound
             .values()
             .map(|(place, _)| place.to_string())
+            .chain(self.caught.iter().map(|caught| caught.id.to_string()))
             .collect();
         let body = self.capture(|scope| {
             scope.bind_head(head)?;
@@ -364,30 +364,4 @@ fn captures(code: TokenStream, depth: usize, outer: &HashSet<String>, out: &mut 
             _ => {}
         }
     }
-}
-
-// Report whether `body` breaks out of its own loop.
-fn breaks(body: &[Stmt]) -> bool {
-    body.iter().any(|stmt| match stmt {
-        Stmt::Break(_) => true,
-        Stmt::If(branch) => {
-            breaks(&branch.body)
-                || branch
-                    .elif_else_clauses
-                    .iter()
-                    .any(|clause| breaks(&clause.body))
-        }
-        Stmt::With(with) => breaks(&with.body),
-        Stmt::Try(block) => {
-            breaks(&block.body)
-                || breaks(&block.orelse)
-                || breaks(&block.finalbody)
-                || block.handlers.iter().any(|handler| {
-                    let ExceptHandler::ExceptHandler(handler) = handler;
-                    breaks(&handler.body)
-                })
-        }
-        Stmt::Match(block) => block.cases.iter().any(|case| breaks(&case.body)),
-        _ => false,
-    })
 }

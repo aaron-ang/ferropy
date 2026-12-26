@@ -138,6 +138,17 @@ impl<T> Global<T> {
     }
 }
 
+/// Unbinds a name when an `except` clause that binds it ends, however
+/// control leaves the clause.
+#[derive(Debug)]
+pub struct Unbind<T: 'static>(pub &'static LocalKey<Global<T>>);
+
+impl<T> Drop for Unbind<T> {
+    fn drop(&mut self) {
+        Global::clear(self.0);
+    }
+}
+
 impl<T: Clone + 'static> Global<T> {
     /// Bind the name to `value`. The caller evaluates `value` first, so
     /// reading the name while computing it is allowed.

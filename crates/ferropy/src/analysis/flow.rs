@@ -1,10 +1,10 @@
 //! Decide where control can go after a block, as Rust's checks see it: a
 //! `while True` loop without a `break` becomes a `loop` that never ends.
 
-use ruff_python_ast::{Expr, Stmt};
+use ruff_python_ast::{ExceptHandler, Expr, Stmt, StmtTry};
 use ty_python_semantic::SemanticModel;
 
-use crate::analysis;
+use crate::analysis::{self, unwinding};
 
 /// Report whether every path through `body` returns from the function, raises
 /// an exception or calls a function that never returns.
@@ -44,16 +44,33 @@ fn terminates<'s>(
                     .iter()
                     .all(|clause| terminates(model, &clause.body, loop_exits))
         }
+        Stmt::Try(clauses) => {
+            terminates(model, &clauses.finalbody, loop_exits) || leaves(model, clauses, loop_exits)
+        }
         _ => false,
     })
+}
+
+/// Report whether no path through the clauses of a `try` statement reaches
+/// the end of its last clause before `finally`.
+pub(crate) fn clauses_diverge(model: &SemanticModel, clauses: &StmtTry) -> bool {
+    leaves(model, clauses, true)
+}
+
+fn leaves(model: &SemanticModel, clauses: &StmtTry, loop_exits: bool) -> bool {
+    (terminates(model, &clauses.body, loop_exits) || terminates(model, &clauses.orelse, loop_exits))
+        && clauses.handlers.iter().all(|handler| {
+            let ExceptHandler::ExceptHandler(handler) = handler;
+            terminates(model, &handler.body, loop_exits) || !unwinding::runs(model, &handler.body)
+        })
 }
 
 fn is_true(test: &Expr) -> bool {
     matches!(test, Expr::BooleanLiteral(b) if b.value)
 }
 
-// Find a `break` that exits the enclosing loop, not a nested one.
-fn breaks(body: &[Stmt]) -> bool {
+/// Report whether `body` breaks out of the loop around it, not a nested one.
+pub(crate) fn breaks(body: &[Stmt]) -> bool {
     body.iter().any(|stmt| match stmt {
         Stmt::Break(_) => true,
         Stmt::If(branch) => {
@@ -63,6 +80,17 @@ fn breaks(body: &[Stmt]) -> bool {
                     .iter()
                     .any(|clause| breaks(&clause.body))
         }
+        Stmt::With(with) => breaks(&with.body),
+        Stmt::Try(block) => {
+            breaks(&block.body)
+                || breaks(&block.orelse)
+                || breaks(&block.finalbody)
+                || block.handlers.iter().any(|handler| {
+                    let ExceptHandler::ExceptHandler(handler) = handler;
+                    breaks(&handler.body)
+                })
+        }
+        Stmt::Match(block) => block.cases.iter().any(|case| breaks(&case.body)),
         _ => false,
     })
 }

@@ -9,6 +9,9 @@ use quote::{ToTokens, quote};
 use ty_python_semantic::Db;
 use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type, UnionType};
 
+// TODO(https://github.com/aaron-ang/ferropy/issues/10): ty releases after 0.0.25
+// expose tuple element types (https://github.com/astral-sh/ruff/pull/31972).
+// After upgrading, store native container elements instead of tagged values.
 /// Rust representations supported by the emitter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RustType {

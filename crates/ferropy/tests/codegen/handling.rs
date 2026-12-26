@@ -1,0 +1,455 @@
+use indoc::indoc;
+
+use crate::differential::{self, assert_translation};
+
+#[test]
+fn runs_every_clause() {
+    differential::compare(include_str!("../fixtures/try_clauses.py"));
+}
+
+#[test]
+fn binds_names_on_every_path() {
+    differential::compare(include_str!("../fixtures/try_names.py"));
+}
+
+#[test]
+fn nests_clauses_loops_and_scopes() {
+    differential::compare(include_str!("../fixtures/try_nesting.py"));
+}
+
+#[test]
+fn narrows_names_after_an_early_exit() {
+    differential::compare(include_str!("../fixtures/try_narrowing.py"));
+}
+
+#[test]
+fn an_exception_no_clause_catches_ends_the_program() {
+    differential::compare_error(indoc! {r#"
+        def check(items: list[int]) -> int:
+            try:
+                return items[3]
+            except (KeyError, ValueError) as error:
+                print(error)
+                return 0
+            finally:
+                print("finally")
+
+        print(check([1]))
+    "#});
+    differential::compare_error(indoc! {r#"
+        try:
+            raise KeyError("first")
+        except KeyError as error:
+            raise ValueError(f"second {error}") from error
+        finally:
+            raise TypeError("third")
+    "#});
+    differential::compare_exit(indoc! {r#"
+        try:
+            print("try")
+        except BaseException:
+            print("not caught")
+        else:
+            raise SystemExit("bye")
+        finally:
+            print("finally")
+    "#});
+}
+
+#[test]
+fn an_import_can_fail_in_a_try_clause() {
+    differential::compare([
+        (
+            "app.py",
+            indoc! {r#"
+                try:
+                    import broken
+                except ValueError as error:
+                    print("import", error)
+                try:
+                    import broken
+                except ValueError as error:
+                    print("again", error)
+            "#},
+        ),
+        (
+            "broken.py",
+            indoc! {r#"
+                print("broken")
+                raise ValueError("broken")
+            "#},
+        ),
+    ]);
+}
+
+#[test]
+fn a_clause_unbinds_an_attribute_of_its_module() {
+    differential::compare([
+        (
+            "app.py",
+            indoc! {r#"
+                import broken
+
+                try:
+                    print(broken.name)
+                except AttributeError:
+                    print("no attribute")
+                try:
+                    print(broken.other)
+                except AttributeError:
+                    print("no attribute")
+            "#},
+        ),
+        (
+            "broken.py",
+            indoc! {r#"
+                def identity(n: int) -> int:
+                    return n
+
+                name = 1
+                try:
+                    if identity(name) == 1:
+                        raise ValueError("text")
+                except ValueError as name:
+                    print(name)
+                other = 1
+                for number in range(3):
+                    try:
+                        if identity(number) == 1:
+                            raise ValueError("other")
+                    except ValueError as other:
+                        other = 2
+                        break
+            "#},
+        ),
+    ]);
+}
+
+#[test]
+fn an_exception_keeps_the_elements_added_before_it() {
+    differential::compare(indoc! {r"
+        def inverse(n: int) -> int:
+            return 6 // (3 - n)
+
+        unique = {1}
+        try:
+            unique.update(inverse(n) for n in range(5))
+        except ZeroDivisionError:
+            print(sorted(unique))
+    "});
+}
+
+#[test]
+fn try_translation() {
+    assert_translation!(indoc! {"
+        def first(items: list[int]) -> int:
+            for item in items:
+                try:
+                    if item > 2:
+                        break
+                    return 10 // item
+                except ZeroDivisionError:
+                    continue
+                finally:
+                    print(item)
+            return 0
+
+        print(first([0, 1]))
+    "});
+}
+
+#[test]
+fn rejects_what_try_cannot_translate() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        def fail(kind: int, classes: type[ValueError]) -> str:
+            try:
+                raise ValueError(kind)
+            except StopIteration:
+                pass
+            except KeyboardInterrupt:
+                pass
+            except (UnicodeDecodeError, KeyError, ExceptionGroup):
+                pass
+            except classes:
+                pass
+            except ValueError as error:
+                print(repr(error), error.args, f"{error=}", f"{error!r}", f"{error:>4}")
+                kept = error
+                shown = (str(error) for _ in range(2))
+                def show() -> None:
+                    print(error)
+                show()
+                print(list(shown), isinstance(error, int))
+            try:
+                pass
+            except* TypeError:
+                pass
+            return ""
+
+        fail(1, ValueError)
+    "#}), @"
+    input.py:1:30: error[unsupported-type] `type[ValueError]` has type type[ValueError]
+    input.py:4:12: error[unsupported-syntax] matching an exception with `StopIteration` is not supported yet
+    input.py:6:12: error[unsupported-syntax] matching an exception with `KeyboardInterrupt` is not supported
+    input.py:8:13: error[unsupported-syntax] matching an exception with `UnicodeDecodeError` is not supported yet
+    input.py:8:43: error[unsupported-syntax] matching an exception with `ExceptionGroup` is not supported yet
+    input.py:10:12: error[unsupported-syntax] matching an exception with a value other than a built-in exception class is not supported yet
+    input.py:13:20: error[unsupported-type] `error` has type ValueError
+    input.py:13:28: error[unsupported-type] `error` has type ValueError
+    input.py:13:28: error[unsupported-syntax] attribute access is not supported yet
+    input.py:13:43: error[unsupported-type] `error` has type ValueError
+    input.py:13:56: error[unsupported-type] `error` has type ValueError
+    input.py:13:70: error[unsupported-type] `error` has type ValueError
+    input.py:14:16: error[unsupported-type] `error` has type ValueError
+    input.py:15:22: error[unsupported-syntax] generator expression that reads `error`, which may hold another type when the generator runs is not supported yet
+    input.py:15:22: error[unsupported-type] `error` has type ValueError
+    input.py:17:19: error[unsupported-syntax] closure over `error`, which `fail` binds in a block or after the `def` is not supported
+    input.py:17:19: error[unsupported-type] `error` has type ValueError
+    input.py:19:20: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
+    input.py:19:46: error[unsupported-syntax] matching an exception with a value other than a built-in exception class is not supported yet
+    input.py:20:5: error[unsupported-syntax] `except*` clause is not supported yet
+    ");
+}
+
+#[test]
+fn rejects_raising_again_outside_a_handler() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def fail() -> None:
+            raise
+
+        try:
+            raise ValueError
+        except ValueError:
+            fail()
+
+            def again() -> None:
+                raise
+        finally:
+            raise
+    "}), @"
+    input.py:2:5: error[unsupported-syntax] `raise` without an exception outside an `except` clause is not supported yet
+    input.py:10:9: error[unsupported-syntax] `raise` without an exception outside an `except` clause is not supported yet
+    input.py:12:5: error[unsupported-syntax] `raise` without an exception outside an `except` clause is not supported yet
+    ");
+}
+
+#[test]
+fn rejects_names_that_a_clause_may_not_bind() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        def names(kind: int) -> None:
+            kept = 1
+            try:
+                if kind:
+                    raise ValueError("a")
+                value = 1
+                del kept
+                print(kind)
+            except ValueError as error:
+                print(value, kept)
+            else:
+                print(value)
+            finally:
+                print(value)
+            print(value, error)
+
+        names(1)
+    "#}), @"
+    input.py:10:15: error[possibly-unbound] reading `value` before every path assigns it is not supported
+    input.py:14:15: error[possibly-unbound] reading `value` before every path assigns it is not supported
+    input.py:15:18: error[unresolved-reference] Name `error` used when not defined
+    ");
+}
+
+#[test]
+fn rejects_reads_whose_type_ignores_an_early_exit() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        def returns(value: str | None) -> None:
+            done = False
+            try:
+                if value is not None:
+                    return
+                value = None
+                done = True
+            finally:
+                if done:
+                    print(value)
+
+        def repeats() -> None:
+            shown: str | None = None
+            for index in range(3):
+                if shown is None:
+                    print(index)
+                try:
+                    if index:
+                        break
+                    continue
+                finally:
+                    shown = "x"
+            print(shown is None)
+
+        def formats(value: int, spec: str) -> None:
+            state: str | None = None
+            try:
+                state = "set"
+                shown = f"{value:{spec}}"
+                state = None
+                print(shown)
+            except ValueError:
+                print(state is None)
+
+        returns("a")
+        repeats()
+        formats(1, "z")
+    "#}), @"
+    input.py:9:12: error[unsupported-syntax] reading `done` where a `try` statement that ends early can leave another type is not supported yet
+    input.py:10:19: error[unsupported-syntax] reading `value` where a `try` statement that ends early can leave another type is not supported yet
+    input.py:15:12: error[unsupported-syntax] reading `shown` where a `try` statement that ends early can leave another type is not supported yet
+    input.py:23:11: error[unsupported-syntax] reading `shown` where a `try` statement that ends early can leave another type is not supported yet
+    input.py:33:15: error[unsupported-syntax] reading `state` where a `try` statement that ends early can leave another type is not supported yet
+    ");
+}
+
+#[test]
+fn rejects_reads_after_a_jump_from_a_later_clause() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        def alias(value: str | None) -> None:
+            absent = value is None
+            try:
+                if absent:
+                    return
+            finally:
+                print(value)
+
+        def cleans(count: int) -> None:
+            state: str | None = None
+            while True:
+                try:
+                    print(1 // count)
+                    state = "a"
+                finally:
+                    break
+            print(state is None)
+
+        def handles(spec: str) -> None:
+            state: str | None = None
+            for index in range(2):
+                print(state is None)
+                try:
+                    print(1 // 1)
+                    state = "a"
+                    shown = f"{index:{spec}}"
+                    state = None
+                    print(shown)
+                except ValueError:
+                    if index == 0:
+                        continue
+                    break
+            print(state is None)
+
+        def deletes(count: int) -> None:
+            name = "a"
+            for index in range(2):
+                try:
+                    del name
+                    print(index // count)
+                    name = "b"
+                finally:
+                    break
+            print(name)
+
+        alias("a")
+        cleans(0)
+        handles("z")
+        deletes(0)
+    "#}), @"
+    input.py:7:15: error[unsupported-syntax] reading `value` where a `try` statement that ends early can leave another type is not supported yet
+    input.py:17:11: error[unsupported-syntax] reading `state` where a `try` statement that ends early can leave another type is not supported yet
+    input.py:22:15: error[unsupported-syntax] reading `state` where a `try` statement that ends early can leave another type is not supported yet
+    input.py:33:11: error[unsupported-syntax] reading `state` where a `try` statement that ends early can leave another type is not supported yet
+    input.py:44:11: error[possibly-unbound] reading `name` before every path assigns it is not supported
+    ");
+}
+
+#[test]
+fn rejects_clauses_that_ty_finds_unreachable() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        from typing import NoReturn
+
+        def formats(value: int, spec: str) -> str:
+            try:
+                return f"{value:{spec}}"
+            except ValueError:
+                return "bad"
+
+        def cleans(value: int) -> str:
+            try:
+                try:
+                    return f"{value}"
+                finally:
+                    pass
+            except ValueError:
+                return "bad"
+
+        def stop() -> NoReturn:
+            raise ValueError
+
+        def fails() -> None:
+            try:
+                stop()
+            finally:
+                print("last")
+
+        print(formats(1, "z"))
+        fails()
+    "#}), @"
+    input.py:6:5: error[unsupported-syntax] `except` clause that ty reports as unreachable is not supported yet
+    input.py:15:5: error[unsupported-syntax] `except` clause that ty reports as unreachable is not supported yet
+    input.py:25:9: error[unsupported-syntax] `finally` clause that only an exception reaches is not supported yet
+    ");
+}
+
+#[test]
+fn a_clause_that_cannot_raise_binds_its_names() {
+    differential::compare(indoc! {r#"
+        def word() -> str:
+            try:
+                text = "a"
+            except ValueError:
+                text = "b"
+            return text
+
+        print(word())
+        try:
+            items = [1, 2]
+        except ValueError:
+            items = []
+        print(items)
+    "#});
+}
+
+#[test]
+fn a_clause_in_a_loop_deletes_and_binds_a_name() {
+    differential::compare(indoc! {r#"
+        def deletes(count: int) -> int:
+            total = 0
+            text = "a"
+            other = "b"
+            for index in range(count):
+                print(text, other)
+                try:
+                    del text
+                    text = str(10 // index)
+                    if index == 2:
+                        continue
+                except ZeroDivisionError:
+                    text = "zero"
+                finally:
+                    total += 1
+                    del other
+                    other = "c"
+            print(text, other)
+            return total
+
+        print(deletes(4))
+    "#});
+}
