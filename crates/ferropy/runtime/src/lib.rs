@@ -1,6 +1,7 @@
 //! Python value semantics for generated Rust programs.
 
 pub mod arguments;
+mod cell;
 mod compare;
 pub mod complex;
 mod dict;
@@ -30,6 +31,7 @@ mod truth;
 mod tuple;
 mod value;
 
+pub use cell::Cell;
 pub use compare::Order;
 pub use dict::{DictIter, PyDict, View};
 pub use error::{Result, RuntimeError};

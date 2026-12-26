@@ -8,17 +8,20 @@ use ruff_db::{parsed::ParsedModuleRef, source};
 use ruff_python_ast::{
     Alias, CmpOp, Comprehension, Decorator, ExceptHandler, Expr, ExprCall, ExprContext,
     ExprGenerator, ExprLambda, ExprList, ExprName, ExprStarred, ExprTuple, Keyword, Parameter,
-    Parameters, Stmt, StmtFor, StmtFunctionDef, StmtImportFrom, StmtReturn, UnaryOp,
+    Stmt, StmtFor, StmtFunctionDef, StmtImportFrom, StmtReturn, UnaryOp,
     visitor::{self, Visitor},
 };
-use ruff_text_size::{Ranged, TextLen, TextRange, TextSize};
+use ruff_text_size::{Ranged, TextLen, TextRange};
 use ty_python_semantic::{
     HasType, SemanticModel,
     types::{KnownClass, ProgramEnvironment, Type},
 };
 
 use crate::{
-    analysis::{self, closure},
+    analysis::{
+        self,
+        closure::{self, Binding},
+    },
     codegen::Crate,
     diagnostics::Report,
     exports,
@@ -602,33 +605,85 @@ impl<'a> Validator<'a, '_> {
         }
         if let Expr::Generator(generator) = expr {
             if !self.check_syntax(expr) {
-                self.check_captures(generator);
+                self.check_callables(generator);
+                self.check_shared(generator);
             }
             self.visit_consumed(expr, generator);
         }
         literal
     }
 
-    // A generator that outlives the statement creating it holds copies of
-    // the variables it reads. Report a read of a variable that its scope
-    // may bind again or delete, which the generator would not see.
-    fn check_captures(&mut self, generator: &'a ExprGenerator) {
-        let scope = self.enclosing.last().map(|(def, _)| *def);
-        let (label, parameters, body) = match scope {
-            Some(def) => (
-                format!("`{}`", def.name),
-                Some(&*def.parameters),
-                &def.body[..],
-            ),
-            None => (
-                format!("`{}`", self.program.modules[self.module].name),
-                None,
-                &self.parsed.suite()[..],
-            ),
-        };
-        // A `Callable` parameter borrows the function it receives, which a
-        // stored generator cannot outlive. Lifted nested functions receive
-        // their captures as parameters, so every enclosing `def` counts.
+    // ty types the code of a generator expression with the values the
+    // variables it reads hold when the scope creates it, though a variable
+    // the scope shares with it may change before it runs (astral-sh/ty#4876).
+    // Accept a shared variable only where each value the scope can bind
+    // has ty's type, up to the literal value of a scalar, which only a
+    // subscript or code that ty proves never runs could depend on.
+    fn check_shared(&mut self, generator: &ExprGenerator) {
+        let db = self.model.db();
+        let shared = closure::shared(self.model, self.parsed, generator);
+        let pruned = !shared.is_empty() && analysis::prunes(self.model, generator.range());
+        let mut indices = Indices(Vec::new());
+        indices.visit_expr(&generator.elt);
+        for clause in &generator.generators {
+            indices.visit_expr(&clause.iter);
+            for condition in &clause.ifs {
+                indices.visit_expr(condition);
+            }
+        }
+        for variable in &shared {
+            for read in &variable.reads {
+                let Some(ty) = read.inferred_type(self.model) else {
+                    continue;
+                };
+                let kind = rust_type::to_rust_type(db, &self.environment, ty)
+                    .ok()
+                    .filter(|&kind| scalar(kind));
+                let mut exact = true;
+                let mut fits = true;
+                for binding in &variable.bindings {
+                    let bound = match binding {
+                        Binding::Name(target) => target.inferred_type(self.model),
+                        Binding::Parameter(parameter) => parameter.inferred_type(self.model),
+                        Binding::Other => None,
+                    };
+                    let Some(bound) = bound else {
+                        fits = false;
+                        continue;
+                    };
+                    if bound.is_assignable_to(db, &self.environment, ty) {
+                        continue;
+                    }
+                    let other = rust_type::to_rust_type(db, &self.environment, bound).ok();
+                    if kind
+                        .zip(other)
+                        .is_some_and(|(kind, other)| kind.join(other) == kind)
+                    {
+                        exact = false;
+                    } else {
+                        fits = false;
+                    }
+                }
+                let indexed = indices
+                    .0
+                    .iter()
+                    .any(|index| index.contains_range(read.range()));
+                if !fits || (!exact && (pruned || indexed)) {
+                    let construct = format!(
+                        "generator expression that reads `{}`, which may hold another type when the generator runs",
+                        read.id
+                    );
+                    self.unsupported(read.range(), &Unsupported::new(construct, true));
+                    break;
+                }
+            }
+        }
+    }
+
+    // A `Callable` parameter borrows the function it receives, which a
+    // stored generator cannot outlive. Lifted nested functions receive their
+    // captures as parameters, so every enclosing `def` counts.
+    fn check_callables(&mut self, generator: &ExprGenerator) {
         let callable = self.enclosing.iter().find_map(|(def, _)| {
             def.parameters.iter().find(|parameter| {
                 parameter.annotation().is_some_and(|annotation| {
@@ -642,25 +697,6 @@ impl<'a> Validator<'a, '_> {
                 parameter.name().id
             );
             self.unsupported(generator.range(), &Unsupported::new(construct, true));
-            return;
-        }
-        let binder = scope.map(Ranged::range);
-        for free in
-            closure::generator_free_names(self.model, self.parsed, generator, scope.is_none())
-        {
-            if free.binder != binder {
-                continue;
-            }
-            let name = &free.name.id;
-            let rebound = match free.bindings.as_slice() {
-                _ if deletes(body, name) => "deletes",
-                [binding] if runs_before(parameters, body, generator.start(), *binding) => continue,
-                [] | [_] => "binds in a block or after the generator",
-                _ => "rebinds",
-            };
-            let construct =
-                format!("generator expression that reads `{name}`, which {label} {rebound}");
-            self.unsupported(free.name.range(), &Unsupported::new(construct, true));
         }
     }
 
@@ -1247,7 +1283,7 @@ impl<'a> Validator<'a, '_> {
             }
             let name = &free.name.id;
             let construct = match free.bindings.as_slice() {
-                _ if deletes(&outer.body, name) => {
+                _ if closure::deletes(&outer.body, name) => {
                     format!("closure over `{name}`, which `{}` deletes", outer.name)
                 }
                 [binding] if bound_before(outer, def, *binding) => continue,
@@ -1364,69 +1400,26 @@ fn bound_before(outer: &StmtFunctionDef, def: &StmtFunctionDef, binding: TextRan
             })
 }
 
-// Report whether a binding runs once, before `start`, on every path: it
-// binds a parameter, or a statement directly in `body` before `start` binds
-// it without a block around it.
-fn runs_before(
-    parameters: Option<&Parameters>,
-    body: &[Stmt],
-    start: TextSize,
-    binding: TextRange,
-) -> bool {
-    parameters.is_some_and(|parameters| {
-        parameters
-            .iter()
-            .any(|param| param.name().range() == binding)
-    }) || body
-        .iter()
-        .take_while(|stmt| stmt.end() <= start)
-        .any(|stmt| {
-            matches!(
-                stmt,
-                Stmt::Assign(_)
-                    | Stmt::AnnAssign(_)
-                    | Stmt::FunctionDef(_)
-                    | Stmt::Import(_)
-                    | Stmt::ImportFrom(_)
-            ) && stmt.range().contains_range(binding)
-        })
+// Report whether values of `ty` hold no other values that ty types, so a
+// value of a literal type acts as any other of its kind.
+fn scalar(ty: RustType) -> bool {
+    match ty {
+        RustType::Optional(inner) => scalar(*inner),
+        RustType::String | RustType::None => true,
+        _ => ty.is_numeric(),
+    }
 }
 
-// Report whether a `del` statement in `body` deletes `name`, outside nested
-// scopes.
-fn deletes(body: &[Stmt], name: &str) -> bool {
-    struct Deletes<'n> {
-        name: &'n str,
-        found: bool,
-    }
+// The subscripts' indices, whose literal values ty uses to type an item.
+struct Indices(Vec<TextRange>);
 
-    impl<'a> Visitor<'a> for Deletes<'_> {
-        fn visit_stmt(&mut self, stmt: &'a Stmt) {
-            match stmt {
-                Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
-                Stmt::Delete(delete) => {
-                    for target in &delete.targets {
-                        self.visit_expr(target);
-                    }
-                }
-                _ => visitor::walk_stmt(self, stmt),
-            }
+impl<'a> Visitor<'a> for Indices {
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        if let Expr::Subscript(subscript) = expr {
+            self.0.push(subscript.slice.range());
         }
-
-        fn visit_expr(&mut self, expr: &'a Expr) {
-            match expr {
-                Expr::Name(target) if target.ctx == ExprContext::Del => {
-                    self.found |= target.id == self.name;
-                }
-                Expr::Lambda(_) => {}
-                _ => visitor::walk_expr(self, expr),
-            }
-        }
+        visitor::walk_expr(self, expr);
     }
-
-    let mut deletes = Deletes { name, found: false };
-    deletes.visit_body(body);
-    deletes.found
 }
 
 // Report whether an import directly in the body of `outer` binds a name.

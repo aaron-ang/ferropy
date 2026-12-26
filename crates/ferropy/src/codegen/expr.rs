@@ -439,10 +439,7 @@ impl Emitter<'_, '_> {
             Expr::ListComp(comprehension) => self.list_comprehension(comprehension)?,
             Expr::DictComp(comprehension) => self.dict_comprehension(comprehension)?,
             Expr::SetComp(comprehension) => self.set_comprehension(comprehension)?,
-            Expr::Generator(generator) => {
-                let items = self.generator_items(generator)?;
-                quote!(rt::Generator::new(#items))
-            }
+            Expr::Generator(generator) => self.stored_generator(generator)?,
             Expr::Set(set) => self.set_display(set)?,
             // Cloning a list or dict handle aliases it, as Python binding does.
             Expr::Name(name) => return self.read(name, true),

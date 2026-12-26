@@ -155,6 +155,12 @@ pub(super) struct Emitter<'a, 'db> {
     // shadows every binding of its name except a nearer comprehension's.
     pub(super) lambda_parameters: Vec<(String, usize)>,
     pub(super) widened: HashMap<String, RustType>,
+    // The variables of the scope that a stored generator reads at their
+    // current value. A function keeps them in cells.
+    pub(super) cells: HashSet<String>,
+    // The number of stored generators whose steps are being emitted, which
+    // run after their scope goes on.
+    pub(super) generating: usize,
     pub(super) retry: bool,
     pub(super) bound: HashSet<String>,
     pub(super) output: TokenStream,
@@ -205,6 +211,8 @@ impl<'a, 'db> Emitter<'a, 'db> {
             ownership: Operations::default(),
             lambda_parameters: Vec::new(),
             widened: HashMap::new(),
+            cells: HashSet::new(),
+            generating: 0,
             retry: false,
             bound: HashSet::new(),
             output: TokenStream::new(),
