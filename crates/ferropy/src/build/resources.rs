@@ -187,7 +187,9 @@ pub(super) fn collect(
         if !archive.starts_with(&format!("{}/", layout::PROGRAM)) {
             bail!("data destination `{name}` lies outside the program");
         }
-        program_files.insert(archive, contents);
+        if program_files.insert(archive.clone(), contents).is_some() {
+            bail!("more than one data file maps to `{archive}`");
+        }
     }
     program_files.extend(licenses);
     for (archive, contents) in program_files {

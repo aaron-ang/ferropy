@@ -178,3 +178,22 @@ fn splits_a_mapping_at_the_last_equals_sign() {
     let resources = super::collect(&sources, &[include], &[]).unwrap();
     assert_eq!(resources.files["program/data/key=value.txt"], b"data");
 }
+
+#[test]
+fn rejects_two_spellings_of_one_destination() {
+    let root = tempfile::tempdir().unwrap();
+    let entry = root.path().join("project/nested");
+    fs::create_dir_all(&entry).unwrap();
+    let sources = sources(&entry);
+    let includes = [("a", "."), ("b", "../nested")].map(|(directory, destination)| {
+        let file = root.path().join(directory).join("x.txt");
+        fs::create_dir(file.parent().unwrap()).unwrap();
+        fs::write(&file, directory).unwrap();
+        format!("{}={destination}", file.display()).parse().unwrap()
+    });
+    let error = super::collect(&sources, &includes, &[]).err().unwrap();
+    assert!(
+        error.to_string().contains("more than one data file"),
+        "{error}"
+    );
+}
