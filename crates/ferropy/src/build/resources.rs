@@ -69,6 +69,18 @@ impl Resources {
     }
 }
 
+/// Check that the data a build names exists, since a program that compiles
+/// entirely to Rust never collects it.
+pub(super) fn check(includes: &[DataInclude], wheels: &[PathBuf]) -> Result<()> {
+    for include in includes {
+        include::check(include)?;
+    }
+    for wheel in wheels {
+        third_party::check_wheel(wheel)?;
+    }
+    Ok(())
+}
+
 pub(super) fn collect(
     sources: &Sources,
     includes: &[DataInclude],

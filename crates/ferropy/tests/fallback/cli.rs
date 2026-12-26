@@ -14,6 +14,7 @@ per_release!(free_threaded:
 
 per_release!(default:
     reports_only_why_a_build_falls_back,
+    rejects_missing_data_when_a_program_compiles_to_rust,
 );
 
 #[cfg(unix)]
@@ -25,6 +26,37 @@ per_release!(default:
 per_release!(default:
     strips_the_host,
 );
+
+fn rejects_missing_data_when_a_program_compiles_to_rust(python: &str) {
+    let dir = support::test_dir();
+    fs::write(dir.join("app.py"), "print(1)\n").unwrap();
+    fs::write(dir.join("broken.whl"), "").unwrap();
+    for (args, expected) in [
+        (
+            ["--add-data", "missing.txt=."],
+            "cannot read data source missing.txt",
+        ),
+        (
+            ["--data-from-wheel", "missing.whl"],
+            "cannot collect package resources from missing.whl",
+        ),
+        (
+            ["--data-from-wheel", "broken.whl"],
+            "cannot collect package resources from broken.whl",
+        ),
+    ] {
+        let output = support::ferropy(&dir)
+            .args(["build", "--python-version", python, "app.py"])
+            .args(args)
+            .output()
+            .unwrap();
+        // The cause's wording depends on the operating system.
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{error}");
+        assert!(error.contains(expected), "{error}");
+        assert!(!dir.join(".ferropy").exists());
+    }
+}
 
 fn ignores_files_beside_the_binary(python: &str) {
     let dir = support::test_dir();

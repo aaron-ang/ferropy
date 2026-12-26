@@ -357,6 +357,7 @@ pub fn build(program: &Program, output: Option<&Path>, options: &Options) -> Res
             given.display()
         );
     }
+    resources::check(&options.data, &options.data_wheels)?;
     let (executable, libraries, _lock) = match package(program, options) {
         Ok((target, lock)) => (
             cargo::build(&program.build_dir, &target, options.profile, &[])?

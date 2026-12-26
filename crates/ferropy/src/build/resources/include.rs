@@ -1,5 +1,5 @@
 use std::{
-    fs,
+    fs::{self, Metadata},
     path::{Path, PathBuf},
     str::FromStr,
 };
@@ -38,10 +38,21 @@ impl FromStr for DataInclude {
     }
 }
 
+pub(super) fn check(include: &DataInclude) -> Result<Metadata> {
+    let source = &include.source;
+    let metadata = fs::symlink_metadata(source)
+        .with_context(|| format!("cannot read data source {}", source.display()))?;
+    if !metadata.is_file() && !metadata.is_dir() {
+        bail!(
+            "data source {} is not a regular file or directory",
+            source.display()
+        );
+    }
+    Ok(metadata)
+}
+
 pub(super) fn collect(include: &DataInclude, resources: &mut Resources) -> Result<()> {
-    let metadata = fs::symlink_metadata(&include.source)
-        .with_context(|| format!("cannot read data source {}", include.source.display()))?;
-    let directory = metadata.is_dir();
+    let directory = check(include)?.is_dir();
     for entry in WalkDir::new(&include.source).sort_by_file_name() {
         let entry = entry
             .with_context(|| format!("cannot read data source {}", include.source.display()))?;

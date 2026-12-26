@@ -6,7 +6,7 @@ use zip::ZipArchive;
 mod placement;
 
 use self::placement::Placement;
-use super::record;
+use super::{native, record};
 use crate::codegen::Sources;
 
 pub(crate) struct Selection {
@@ -20,8 +20,20 @@ pub(crate) fn resources(path: &Path, sources: &Sources) -> Result<Selection> {
         .with_context(|| format!("cannot collect package resources from {}", path.display()))
 }
 
-fn read(path: &Path, sources: &Sources) -> Result<Selection> {
-    let mut archive = ZipArchive::new(File::open(path)?)?;
+/// Check that the file at `path` is a wheel, whether or not the program needs
+/// its resources.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read or does not hold one wheel.
+pub(crate) fn check(path: &Path) -> Result<()> {
+    File::open(path)
+        .map_err(Into::into)
+        .and_then(|file| information(&ZipArchive::new(file)?).map(drop))
+        .with_context(|| format!("cannot collect package resources from {}", path.display()))
+}
+
+fn information(archive: &ZipArchive<File>) -> Result<String> {
     let records: Vec<_> = archive
         .file_names()
         .flatten()
@@ -32,10 +44,20 @@ fn read(path: &Path, sources: &Sources) -> Result<Selection> {
         bail!("expected one wheel .dist-info/RECORD");
     };
     let info = record.strip_suffix("/RECORD").unwrap();
-    archive.by_name(&format!("{info}/WHEEL"))?;
+    if archive.index_for_name(&format!("{info}/WHEEL")).is_none() {
+        bail!("expected a wheel {info}/WHEEL");
+    }
+    Ok(info.to_owned())
+}
+
+fn read(path: &Path, sources: &Sources) -> Result<Selection> {
+    let mut archive = ZipArchive::new(File::open(path)?)?;
+    let info = &information(&archive)?;
     let data = format!("{}.data/", info.strip_suffix(".dist-info").unwrap());
     let mut text = String::new();
-    archive.by_name(record)?.read_to_string(&mut text)?;
+    archive
+        .by_name(&format!("{info}/RECORD"))?
+        .read_to_string(&mut text)?;
     let entries = record::entries(&text)?;
     let placement = Placement::new(&entries, &data, sources)?;
     let mut files = Vec::new();

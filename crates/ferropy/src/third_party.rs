@@ -36,7 +36,7 @@ use ruff_db::{
 use ty_module_resolver::{Db, ImportingFile, Module, ModuleName, ResolverEnvironment, SearchPath};
 
 pub(crate) use self::{native::Target, search::installed};
-pub(crate) use wheel::resources as wheel_resources;
+pub(crate) use wheel::{check as check_wheel, resources as wheel_resources};
 
 use crate::db::TranspilerDb;
 
