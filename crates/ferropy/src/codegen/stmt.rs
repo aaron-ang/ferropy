@@ -252,6 +252,7 @@ impl Emitter<'_, '_> {
             Stmt::For(stmt) => self.for_loop(stmt)?,
             Stmt::While(stmt) => self.while_loop(stmt)?,
             Stmt::If(branch) => self.conditional(branch)?,
+            Stmt::Match(stmt) => self.match_statement(stmt)?,
             Stmt::AnnAssign(assign) => {
                 let (Expr::Name(name), Some(value)) =
                     (assign.target.as_ref(), assign.value.as_deref())

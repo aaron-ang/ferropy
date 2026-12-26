@@ -82,6 +82,7 @@ impl<'a> Visitor<'a> for Uses<'_, '_> {
             Stmt::If(stmt) => self.add_test(&stmt.test),
             Stmt::While(stmt) => self.add_test(&stmt.test),
             Stmt::Assert(stmt) => self.add_test(&stmt.test),
+            Stmt::Match(stmt) => self.add_test(&stmt.subject),
             Stmt::AugAssign(stmt) if stmt.op == Operator::Pow => self.add(&stmt.value),
             _ => {}
         }

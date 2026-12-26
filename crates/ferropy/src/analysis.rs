@@ -16,7 +16,8 @@ use anyhow::{Context, Result, anyhow};
 use ruff_db::files::{self, File};
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_ast::{
-    Alias, Expr, ExprName, ExprRef, PythonVersion, Stmt, StmtAssert, StmtFunctionDef, helpers,
+    Alias, Expr, ExprName, ExprRef, Identifier, Pattern, PythonVersion, Stmt, StmtAssert,
+    StmtFunctionDef, helpers,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
@@ -284,6 +285,12 @@ pub(crate) fn stored_names(stmt: &Stmt) -> Vec<&str> {
         fn visit_alias(&mut self, alias: &'e Alias) {
             let name = alias.asname.as_ref().unwrap_or(&alias.name);
             self.0.push(name.split('.').next().unwrap_or_default());
+        }
+
+        fn visit_pattern(&mut self, pattern: &'e Pattern) {
+            self.0
+                .extend(pattern.capture_name().map(Identifier::as_str));
+            visitor::walk_pattern(self, pattern);
         }
 
         // A def binds its name, and its body binds its own scope.

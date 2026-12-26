@@ -6,8 +6,8 @@ use std::{
 use proc_macro2::Ident;
 use ruff_text_size::TextRange;
 use syn::{
-    BinOp, Block, Expr, ExprBinary, ExprBlock, ExprIf, Label, Lifetime, Macro, Pat, Stmt, Token,
-    parse::Parser, punctuated::Punctuated,
+    BinOp, Block, Expr, ExprBinary, ExprBlock, ExprIf, ExprLet, Label, Lifetime, Macro, Pat, Stmt,
+    Token, parse::Parser, punctuated::Punctuated,
 };
 
 use super::{Access, Action, Body, Event, Operations, UNKNOWN_OBJECT, operations};
@@ -181,6 +181,11 @@ impl Lower<'_> {
                     self.pattern(pat, bindings)?;
                 }
             }
+            Pat::TupleStruct(pat) => {
+                for pat in &pat.elems {
+                    self.pattern(pat, bindings)?;
+                }
+            }
             Pat::Wild(_) => {}
             _ => return None,
         }
@@ -331,6 +336,7 @@ impl Lower<'_> {
             Expr::Array(array) => array.elems.iter().try_for_each(|expr| self.expr(expr))?,
             Expr::Tuple(tuple) => tuple.elems.iter().try_for_each(|expr| self.expr(expr))?,
             Expr::Binary(binary) => self.binary(binary)?,
+            Expr::Let(test) => self.condition(test)?,
             Expr::If(branch) => self.branch(branch)?,
             Expr::While(loop_) => {
                 let header = self.nop();
@@ -375,6 +381,17 @@ impl Lower<'_> {
                 self.cursor.clear();
             }
             _ => return None,
+        }
+        Some(())
+    }
+
+    // The enclosing branch holds the scope of the names that `test` binds.
+    fn condition(&mut self, test: &ExprLet) -> Option<()> {
+        self.expr(&test.expr)?;
+        let mut bindings = Vec::new();
+        self.pattern(&test.pat, &mut bindings)?;
+        for binding in bindings {
+            self.define(binding, Source::Unknown);
         }
         Some(())
     }
@@ -440,9 +457,11 @@ impl Lower<'_> {
     }
 
     fn branch(&mut self, branch: &ExprIf) -> Option<()> {
+        self.scopes.push(HashMap::new());
         self.expr(&branch.cond)?;
         let before = self.cursor.clone();
         self.block(&branch.then_branch)?;
+        self.scopes.pop();
         let yes = mem::replace(&mut self.cursor, before);
         if let Some((_, no)) = &branch.else_branch {
             self.expr(no)?;

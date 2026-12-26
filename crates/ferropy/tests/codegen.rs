@@ -38,6 +38,8 @@ mod imports;
 mod iterables;
 #[path = "codegen/library.rs"]
 mod library;
+#[path = "codegen/matching.rs"]
+mod matching;
 #[path = "codegen/modules.rs"]
 mod modules;
 #[path = "codegen/native.rs"]

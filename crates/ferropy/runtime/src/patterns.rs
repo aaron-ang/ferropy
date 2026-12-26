@@ -1,0 +1,102 @@
+//! The tests that `match` patterns make on a subject.
+
+use crate::{PyDict, PyList, PyNumber, Result, Value, raise};
+
+/// Report whether the subject is the `bool` object `expected`, as `case True`
+/// and `case False` test.
+#[must_use]
+pub fn is_bool(subject: &Value, expected: bool) -> bool {
+    matches!(subject, Value::Bool(value) if *value == expected)
+}
+
+/// Report whether a number is the `bool` object `expected`.
+#[must_use]
+pub fn is_bool_number(subject: &PyNumber, expected: bool) -> bool {
+    matches!(subject, PyNumber::Bool(value) if *value == expected)
+}
+
+/// Report whether the subject equals a string.
+#[must_use]
+pub fn is_str(subject: &Value, expected: &str) -> bool {
+    matches!(subject, Value::Str(value) if value == expected)
+}
+
+/// The items of a list or tuple of `N` items.
+#[must_use]
+pub fn sequence<const N: usize>(subject: &Value) -> Option<[Value; N]> {
+    items(subject, |items| {
+        <&[Value; N]>::try_from(items).ok().cloned()
+    })
+}
+
+/// The first `B` and last `A` items of a list or tuple that has as many.
+#[must_use]
+pub fn ends<const B: usize, const A: usize>(subject: &Value) -> Option<([Value; B], [Value; A])> {
+    items(subject, |items| {
+        let (before, rest) = items.split_first_chunk()?;
+        Some((before.clone(), rest.last_chunk()?.clone()))
+    })
+}
+
+/// The first `B` and last `A` items of a list or tuple that has as many, and
+/// a list of the items between them.
+#[must_use]
+pub fn starred<const B: usize, const A: usize>(
+    subject: &Value,
+) -> Option<([Value; B], PyList, [Value; A])> {
+    items(subject, |items| {
+        let (before, rest) = items.split_first_chunk()?;
+        let (between, after) = rest.split_last_chunk()?;
+        Some((before.clone(), PyList::new(between.to_vec()), after.clone()))
+    })
+}
+
+/// The values that a dict has for all of `keys`.
+///
+/// # Errors
+/// Raises a value error when two of the keys are equal.
+pub fn mapping<const N: usize>(subject: &Value, keys: &[Value; N]) -> Result<Option<[Value; N]>> {
+    let Value::Dict(dict) = subject else {
+        return Ok(None);
+    };
+    if dict.len() < N {
+        return Ok(None);
+    }
+    let mut values = [const { Value::None }; N];
+    for (index, key) in keys.iter().enumerate() {
+        for earlier in &keys[..index] {
+            if earlier.equals(key)? {
+                return Err(raise!(
+                    ValueError,
+                    "mapping pattern checks duplicate key ({})",
+                    key.repr()?
+                ));
+            }
+        }
+        let Some(value) = dict.find(key.clone())? else {
+            return Ok(None);
+        };
+        values[index] = value;
+    }
+    Ok(Some(values))
+}
+
+/// A copy of a dict without `keys`, which it has.
+///
+/// # Errors
+/// Raises a type error for a subject other than a dict.
+pub fn rest(subject: &Value, keys: &[Value]) -> Result<PyDict> {
+    let rest = PyDict::from_pairs(subject.clone().dict()?.pairs())?;
+    for key in keys {
+        rest.delete(key.clone())?;
+    }
+    Ok(rest)
+}
+
+fn items<T>(subject: &Value, read: impl FnOnce(&[Value]) -> Option<T>) -> Option<T> {
+    match subject {
+        Value::List(list) => read(&list.items()),
+        Value::Tuple(tuple) => read(tuple.values()),
+        _ => None,
+    }
+}

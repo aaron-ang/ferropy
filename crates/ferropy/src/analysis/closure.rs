@@ -3,8 +3,8 @@
 
 use ruff_db::parsed::ParsedModuleRef;
 use ruff_python_ast::{
-    AnyParameterRef, Expr, ExprContext, ExprGenerator, ExprName, Parameters, Stmt, StmtAugAssign,
-    StmtFunctionDef,
+    AnyParameterRef, Expr, ExprContext, ExprGenerator, ExprName, Parameters, Pattern, Stmt,
+    StmtAugAssign, StmtFunctionDef,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
@@ -168,6 +168,8 @@ pub(crate) enum Binding<'ast> {
     /// An augmented assignment, whose result ty does not record.
     Augmented(&'ast StmtAugAssign),
     Parameter(AnyParameterRef<'ast>),
+    /// A name that a `match` pattern captures, which ty gives no type.
+    Capture,
     /// Another binding, such as an import.
     Other,
 }
@@ -263,11 +265,16 @@ fn bindings<'ast>(
             if let Some(assign) = augmented {
                 return Binding::Augmented(assign);
             }
+            let other = if targets.captures.contains(&range) {
+                Binding::Capture
+            } else {
+                Binding::Other
+            };
             targets
                 .names
                 .iter()
                 .find(|target| target.range() == range)
-                .map_or(Binding::Other, |target| Binding::Name(target))
+                .map_or(other, |target| Binding::Name(target))
         })
         .collect()
 }
@@ -466,11 +473,12 @@ fn reads<'a>(
 struct Loads<'a>(Vec<&'a ExprName>);
 
 // The names that assignments, assignment expressions, `for` statements and
-// augmented assignments bind.
+// augmented assignments bind, and where `match` patterns capture a name.
 #[derive(Default)]
 struct Targets<'a> {
     names: Vec<&'a ExprName>,
     augmented: Vec<&'a StmtAugAssign>,
+    captures: Vec<TextRange>,
 }
 
 impl<'a> Visitor<'a> for Targets<'a> {
@@ -488,6 +496,12 @@ impl<'a> Visitor<'a> for Targets<'a> {
             self.names.push(name);
         }
         visitor::walk_expr(self, expr);
+    }
+
+    fn visit_pattern(&mut self, pattern: &'a Pattern) {
+        self.captures
+            .extend(pattern.capture_name().map(Ranged::range));
+        visitor::walk_pattern(self, pattern);
     }
 }
 

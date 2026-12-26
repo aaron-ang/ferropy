@@ -14,8 +14,8 @@
 use std::collections::{HashMap, HashSet};
 
 use ruff_python_ast::{
-    Alias, ExceptHandler, Expr, ExprName, InterpolatedStringElement, Operator, Parameters, Stmt,
-    StmtAugAssign, StmtTry,
+    Alias, ExceptHandler, Expr, ExprName, InterpolatedStringElement, Operator, Parameters, Pattern,
+    Stmt, StmtAugAssign, StmtTry,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
@@ -445,6 +445,20 @@ impl<'a> Visitor<'a> for Scope<'_, '_> {
         let name = name.split('.').next().unwrap_or_default().to_owned();
         let key = (Some(definition.scope(db).file_scope_id(db)), name);
         self.store(key, alias.start(), alias.inferred_type(self.model));
+    }
+
+    // ty records no type for a captured name.
+    fn visit_pattern(&mut self, pattern: &'a Pattern) {
+        if let Some(name) = pattern.capture_name() {
+            let (db, file) = (self.model.db(), self.model.program_file());
+            let definition = semantic_index(db, file).expect_single_definition(db, name);
+            let key = (
+                Some(definition.scope(db).file_scope_id(db)),
+                name.to_string(),
+            );
+            self.store(key, name.start(), None);
+        }
+        visitor::walk_pattern(self, pattern);
     }
 
     fn visit_annotation(&mut self, _: &'a Expr) {}
