@@ -81,12 +81,15 @@ impl Emitter<'_, '_> {
     // Test whether an `except` clause for `classes` catches `exception`.
     pub(super) fn catches(&self, exception: &Ident, classes: &Expr) -> Result<TokenStream> {
         let kinds = exceptions::caught(&self.model, classes)
-            .map_err(|(class, error)| {
-                anyhow!("{}: {}", self.location(class.start()), error.message())
-            })?
-            .into_iter()
-            .map(|class| format_ident!("{class}"))
-            .collect::<Vec<_>>();
+            .map(|class| match class {
+                Ok(class) => Ok(format_ident!("{class}")),
+                Err((class, error)) => Err(anyhow!(
+                    "{}: {}",
+                    self.location(class.start()),
+                    error.message()
+                )),
+            })
+            .collect::<Result<Vec<_>>>()?;
         if kinds.is_empty() {
             return Ok(quote!(false));
         }

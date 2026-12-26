@@ -206,6 +206,13 @@ struct Validator<'a, 'db> {
 }
 
 impl<'a> Validator<'a, '_> {
+    fn visit_caught_classes(&mut self, classes: &Expr) {
+        for (class, unsupported) in exceptions::caught(self.model, classes).filter_map(Result::err)
+        {
+            self.unsupported(class.range(), &unsupported);
+        }
+    }
+
     // The emitter resolves the classes an `isinstance` call names.
     fn visit_isinstance(&mut self, value: &'a Expr, classes: &'a Expr) {
         for arg in [value, classes] {
@@ -214,9 +221,7 @@ impl<'a> Validator<'a, '_> {
             }
         }
         if self.caught(value) {
-            if let Err((class, unsupported)) = exceptions::caught(self.model, classes) {
-                self.unsupported(class.range(), &unsupported);
-            }
+            self.visit_caught_classes(classes);
             return;
         }
         self.visit_expr(value);
@@ -1846,10 +1851,8 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
 
     fn visit_except_handler(&mut self, handler: &'a ExceptHandler) {
         let ExceptHandler::ExceptHandler(handler) = handler;
-        if let Some(classes) = &handler.type_
-            && let Err((class, unsupported)) = exceptions::caught(self.model, classes)
-        {
-            self.unsupported(class.range(), &unsupported);
+        if let Some(classes) = &handler.type_ {
+            self.visit_caught_classes(classes);
         }
         let name = handler.name.as_ref().map(Identifier::as_str);
         self.clauses.push(Clause::Except(name));

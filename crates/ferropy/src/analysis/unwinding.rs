@@ -554,10 +554,11 @@ impl<'a, 'db> Flow<'a, 'db> {
     fn handler(&mut self, handler: &'a ExceptHandler, entries: &Handlers<'db>) {
         let ExceptHandler::ExceptHandler(clause) = handler;
         let value_error = clause.type_.as_ref().is_none_or(|classes| {
-            exceptions::caught(self.model, classes).map_or(true, |classes| {
-                classes
-                    .iter()
-                    .any(|class| matches!(*class, "ValueError" | "Exception" | "BaseException"))
+            exceptions::caught(self.model, classes).any(|class| {
+                matches!(
+                    class,
+                    Err(_) | Ok("ValueError" | "Exception" | "BaseException")
+                )
             })
         });
         let mut entry = entries.any.clone();

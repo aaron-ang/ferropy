@@ -65,33 +65,30 @@ fn missing(class: &str) -> Option<bool> {
     }
 }
 
-/// The names in `rt::ExceptionKind` of the classes that an `except` clause
-/// names, or the expression the emitter does not translate.
+/// For each class that an `except` clause names, its name in
+/// `rt::ExceptionKind`, or the expression the emitter does not translate.
 pub(crate) fn caught<'e>(
     model: &SemanticModel,
     classes: &'e Expr,
-) -> Result<Vec<&'e str>, (&'e Expr, Unsupported)> {
+) -> impl Iterator<Item = Result<&'e str, (&'e Expr, Unsupported)>> {
     let names = match classes {
         Expr::Tuple(tuple) => &tuple.elts[..],
         class => slice::from_ref(class),
     };
-    names
-        .iter()
-        .map(|name| {
-            let class = builtin_exception(model, name).ok_or_else(|| {
-                let construct =
-                    "matching an exception with a value other than a built-in exception class";
-                (name, Unsupported::new(construct, true))
-            })?;
-            match missing(class) {
-                Some(planned) => {
-                    let construct = format!("matching an exception with `{class}`");
-                    Err((name, Unsupported::new(construct, planned)))
-                }
-                None => Ok(class),
+    names.iter().map(|name| {
+        let class = builtin_exception(model, name).ok_or_else(|| {
+            let construct =
+                "matching an exception with a value other than a built-in exception class";
+            (name, Unsupported::new(construct, true))
+        })?;
+        match missing(class) {
+            Some(planned) => {
+                let construct = format!("matching an exception with `{class}`");
+                Err((name, Unsupported::new(construct, planned)))
             }
-        })
-        .collect()
+            None => Ok(class),
+        }
+    })
 }
 
 /// Report whether every value of `ty` is an exception.
