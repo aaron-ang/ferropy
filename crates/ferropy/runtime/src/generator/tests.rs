@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::{Result, Value, raise};
+use crate::{Exception, Result, Value, raise};
 
 use super::{Generator, chained, generate, skipped, yielded};
 
@@ -37,11 +37,14 @@ fn an_error_is_the_last_item_of_its_step() {
     })
     .chain(generate(|| Err(raise!(KeyError, "'k'"))))
     .collect();
-    let errors: Vec<String> = items
+    let errors: Vec<&Exception> = items
         .iter()
-        .filter_map(|item| item.as_ref().err().map(ToString::to_string))
+        .filter_map(|item| item.as_ref().err())
         .collect();
-    assert_eq!(errors, ["ValueError: boom", "KeyError: 'k'"]);
+    assert_eq!(
+        errors,
+        [&raise!(ValueError, "boom"), &raise!(KeyError, "'k'")]
+    );
 }
 
 #[test]
@@ -71,7 +74,7 @@ fn a_generator_that_advances_itself_raises() {
     }));
     *slot.borrow_mut() = Some(generator.clone());
     let error = generator.clone().next().expect("an item").unwrap_err();
-    assert_eq!(error.to_string(), "ValueError: generator already executing");
+    assert_eq!(error, raise!(ValueError, "generator already executing"));
     assert!(generator.clone().next().is_none());
     slot.borrow_mut().take();
 }

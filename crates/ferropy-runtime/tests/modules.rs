@@ -1,6 +1,6 @@
 use std::thread;
 
-use ferropy_runtime::{Global, Module, Owner};
+use ferropy_runtime::{ExceptionKind, Global, Module, Owner};
 
 thread_local! {
     static MODULE: Module = const { Module::new() };
@@ -18,18 +18,27 @@ fn modules_start_once_per_thread() {
 
 #[test]
 fn globals_raise_python_errors_until_bound() {
-    let error = |result: ferropy_runtime::Result<i64>| result.unwrap_err().to_string();
+    let error = |result: ferropy_runtime::Result<i64>| {
+        let error = result.unwrap_err();
+        (error.kind(), error.message().to_owned())
+    };
     assert_eq!(
         error(Global::name(&VALUE, "x")),
-        "NameError: name 'x' is not defined"
+        (ExceptionKind::NameError, "name 'x' is not defined".into())
     );
     assert_eq!(
         error(Global::attribute(&VALUE, "m", "x")),
-        "AttributeError: module 'm' has no attribute 'x'"
+        (
+            ExceptionKind::AttributeError,
+            "module 'm' has no attribute 'x'".into()
+        )
     );
     assert_eq!(
         error(Global::import(&VALUE, "m", "x")),
-        "ImportError: cannot import name 'x' from 'm'"
+        (
+            ExceptionKind::ImportError,
+            "cannot import name 'x' from 'm'".into()
+        )
     );
     Global::store(&VALUE, 3);
     assert_eq!(Global::name(&VALUE, "x").unwrap(), 3);
@@ -58,9 +67,10 @@ fn a_failed_module_starts_again() {
 fn cleared_globals_are_unbound() {
     Global::store(&CLEARED, 1);
     Global::clear(&CLEARED);
+    let error = Global::name(&CLEARED, "x").unwrap_err();
     assert_eq!(
-        Global::name(&CLEARED, "x").unwrap_err().to_string(),
-        "NameError: name 'x' is not defined"
+        (error.kind(), error.message()),
+        (ExceptionKind::NameError, "name 'x' is not defined")
     );
 }
 
@@ -70,5 +80,5 @@ fn only_the_first_thread_enters_a_library() {
     assert!(OWNER.enter().is_ok());
     assert!(OWNER.enter().is_ok());
     let other = thread::spawn(|| OWNER.enter()).join().unwrap();
-    assert!(other.unwrap_err().to_string().starts_with("RuntimeError: "));
+    assert_eq!(other.unwrap_err().kind(), ExceptionKind::RuntimeError);
 }

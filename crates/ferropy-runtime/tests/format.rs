@@ -1,4 +1,4 @@
-use ferropy_runtime::{PyInt, Python, format};
+use ferropy_runtime::{ExceptionKind, PyInt, Python, format};
 
 #[test]
 fn widths_and_precisions_take_any_decimal_digits() {
@@ -14,8 +14,11 @@ fn widths_and_precisions_take_any_decimal_digits() {
     );
     let error = format::int(&PyInt::from(1), &"9".repeat(20), python).unwrap_err();
     assert_eq!(
-        error.to_string(),
-        "ValueError: Too many decimal digits in format string"
+        (error.kind(), error.message()),
+        (
+            ExceptionKind::ValueError,
+            "Too many decimal digits in format string"
+        )
     );
 }
 
@@ -24,18 +27,18 @@ fn python_3_14_groups_fraction_digits() {
     let cases = [
         (
             ",.2_f",
-            "ValueError: Invalid format specifier ',.2_f' for object of type 'float'",
+            "Invalid format specifier ',.2_f' for object of type 'float'",
             "1,234.50",
         ),
-        (
-            ".,f",
-            "ValueError: Format specifier missing precision",
-            "1234.500,000",
-        ),
+        (".,f", "Format specifier missing precision", "1234.500,000"),
     ];
     for (spec, before, after) in cases {
         let error = format::float(1234.5, spec, Python::V3_13).unwrap_err();
-        assert_eq!(error.to_string(), before, "{spec}");
+        assert_eq!(
+            (error.kind(), error.message()),
+            (ExceptionKind::ValueError, before),
+            "{spec}"
+        );
         assert_eq!(format::float(1234.5, spec, Python::V3_14).unwrap(), after);
     }
 }
@@ -45,7 +48,10 @@ fn python_3_14_groups_fraction_digits() {
 fn surrogate_characters_raise() {
     let error = format::int(&PyInt::from(0xD800), "c", Python::V3_12).unwrap_err();
     assert_eq!(
-        error.to_string(),
-        "ValueError: lone surrogate code points are not supported"
+        (error.kind(), error.message()),
+        (
+            ExceptionKind::ValueError,
+            "lone surrogate code points are not supported"
+        )
     );
 }

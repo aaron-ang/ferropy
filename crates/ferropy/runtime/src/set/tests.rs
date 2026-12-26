@@ -1,8 +1,9 @@
-use std::fmt::Debug;
-
 use num_bigint::BigInt;
 
-use crate::{Complex64, PyDict, PyFrozenSet, PyInt, PyList, PySet, PyTuple, Result, Value};
+use crate::{
+    Complex64, Exception, ExceptionKind, PyDict, PyFrozenSet, PyInt, PyList, PySet, PyTuple,
+    Result, Value, raise,
+};
 
 use super::Source;
 
@@ -31,10 +32,6 @@ fn sorted(set: impl IntoIterator<Item = Result<Value>>) -> Vec<String> {
     let mut elements: Vec<String> = set.into_iter().map(|value| show(value.unwrap())).collect();
     elements.sort();
     elements
-}
-
-fn error(result: Result<impl Debug>) -> String {
-    result.unwrap_err().to_string()
 }
 
 #[test]
@@ -131,7 +128,10 @@ fn pop_removes_each_element_once() {
     let mut popped: Vec<String> = (0..100).map(|_| show(s.pop().unwrap())).collect();
     popped.sort();
     assert_eq!(popped, sorted(set(0..100)));
-    assert_eq!(error(s.pop()), "KeyError: 'pop from an empty set'");
+    assert_eq!(
+        s.pop().unwrap_err(),
+        raise!(KeyError, "'pop from an empty set'")
+    );
 }
 
 #[test]
@@ -178,28 +178,46 @@ fn comparisons_test_subsets() {
 #[test]
 fn errors_match_cpython() {
     let tuple = Value::Tuple(PyTuple::new(ints([1, 2])));
-    assert_eq!(error(set([1]).remove(&tuple)), "KeyError: (1, 2)");
+    assert_eq!(
+        set([1]).remove(&tuple).unwrap_err(),
+        raise!(KeyError, "(1, 2)")
+    );
     let own = set([1]);
-    assert_eq!(error(own.remove(&own.clone().into())), "KeyError: {1}");
+    assert_eq!(
+        own.remove(&own.clone().into()).unwrap_err(),
+        raise!(KeyError, "{{1}}")
+    );
 
     let list = Value::List(PyList::new(Vec::new()));
     assert_eq!(
-        error(set([1]).add(list.clone())),
-        "TypeError: cannot use 'list' as a set element (unhashable type: 'list')"
+        set([1]).add(list.clone()).unwrap_err(),
+        raise!(
+            TypeError,
+            "cannot use 'list' as a set element (unhashable type: 'list')"
+        )
     );
     let holder = Value::Tuple(PyTuple::new(vec![list.clone()]));
     assert_eq!(
-        error(set([1]).add(holder)),
-        "TypeError: cannot use 'tuple' as a set element (unhashable type: 'list')"
+        set([1]).add(holder).unwrap_err(),
+        raise!(
+            TypeError,
+            "cannot use 'tuple' as a set element (unhashable type: 'list')"
+        )
     );
     assert_eq!(
-        error(set([1]).intersection(vec![Source::values([list.clone()])])),
-        "TypeError: unhashable type: 'list'"
+        set([1])
+            .intersection(vec![Source::values([list.clone()])])
+            .unwrap_err(),
+        raise!(TypeError, "unhashable type: 'list'")
     );
-    assert_eq!(error(list.hash()), "TypeError: unhashable type: 'list'");
+    assert_eq!(
+        list.hash().unwrap_err(),
+        raise!(TypeError, "unhashable type: 'list'")
+    );
 }
 
-const CHANGED: &str = "RuntimeError: set changed during iteration";
+const CHANGED: Exception =
+    Exception::new(ExceptionKind::RuntimeError, "set changed during iteration");
 
 #[test]
 fn iteration_stops_after_any_change_to_the_elements() {
@@ -207,9 +225,9 @@ fn iteration_stops_after_any_change_to_the_elements() {
     let mut iter = s.clone().into_iter();
     iter.next().unwrap().unwrap();
     s.add(int(3)).unwrap();
-    assert_eq!(error(iter.next().unwrap()), CHANGED);
+    assert_eq!(iter.next().unwrap().unwrap_err(), CHANGED);
     s.discard(&int(3)).unwrap();
-    assert_eq!(error(iter.next().unwrap()), CHANGED);
+    assert_eq!(iter.next().unwrap().unwrap_err(), CHANGED);
     let changes: [fn(&PySet); 4] = [
         |s| {
             s.remove(&int(1)).unwrap();
@@ -233,7 +251,7 @@ fn iteration_stops_after_any_change_to_the_elements() {
         iter.next().unwrap().unwrap();
         change(&s);
         assert_eq!(s.len(), 2);
-        assert_eq!(error(iter.next().unwrap()), CHANGED);
+        assert_eq!(iter.next().unwrap().unwrap_err(), CHANGED);
     }
 }
 
@@ -280,7 +298,8 @@ fn in_place_methods_iterate_their_own_receiver() {
     s.update(vec![Source::fallible(s.clone())]).unwrap();
     assert_eq!(sorted(s.clone()), ["1", "2"]);
     assert_eq!(
-        error(s.difference_update(vec![Source::fallible(s.clone())])),
+        s.difference_update(vec![Source::fallible(s.clone())])
+            .unwrap_err(),
         CHANGED
     );
     assert_eq!(s.len(), 1);

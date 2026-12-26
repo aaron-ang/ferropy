@@ -1,6 +1,6 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use crate::{PyDict, PyInt, PyList, PyTuple, Value, View};
+use crate::{Exception, ExceptionKind, PyDict, PyInt, PyList, PyTuple, Value, View, raise};
 
 use super::Key;
 
@@ -31,11 +31,14 @@ fn tuple_shapes_hash_apart() {
 #[test]
 fn unhashable_keys_name_their_type() {
     let key = || tuple(vec![Value::List(PyList::new(vec![]))]);
-    let message = "TypeError: cannot use 'tuple' as a dict key (unhashable type: 'list')";
+    let error = raise!(
+        TypeError,
+        "cannot use 'tuple' as a dict key (unhashable type: 'list')"
+    );
     let stored = PyDict::new().set(key(), tuple(vec![]));
-    assert_eq!(stored.unwrap_err().to_string(), message);
+    assert_eq!(stored.unwrap_err(), error);
     let found = PyDict::new().contains(&key());
-    assert_eq!(found.unwrap_err().to_string(), message);
+    assert_eq!(found.unwrap_err(), error);
 }
 
 fn int(n: i64) -> Value {
@@ -58,7 +61,10 @@ fn numbers(n: i64) -> PyDict {
     PyDict::from_pairs((0..n).map(|n| (int(n), int(n))).collect()).unwrap()
 }
 
-const CHANGED: &str = "RuntimeError: dictionary keys changed during iteration";
+const CHANGED: Exception = Exception::new(
+    ExceptionKind::RuntimeError,
+    "dictionary keys changed during iteration",
+);
 
 #[test]
 fn a_change_of_keys_ends_iteration_even_at_the_same_size() {
@@ -66,15 +72,15 @@ fn a_change_of_keys_ends_iteration_even_at_the_same_size() {
     let mut iter = dict.view(View::Keys);
     dict.delete(int(0)).unwrap();
     dict.set(int(0), int(0)).unwrap();
-    assert_eq!(iter.next().unwrap().unwrap_err().to_string(), CHANGED);
+    assert_eq!(iter.next().unwrap().unwrap_err(), CHANGED);
     for view in [View::Keys, View::Values, View::Items] {
         let dict = numbers(3);
         let mut iter = dict.view(view);
         iter.next().unwrap().unwrap();
         dict.delete(int(0)).unwrap();
         dict.set(int(10), int(10)).unwrap();
-        assert_eq!(iter.next().unwrap().unwrap_err().to_string(), CHANGED);
-        assert_eq!(iter.next().unwrap().unwrap_err().to_string(), CHANGED);
+        assert_eq!(iter.next().unwrap().unwrap_err(), CHANGED);
+        assert_eq!(iter.next().unwrap().unwrap_err(), CHANGED);
     }
 }
 
@@ -86,7 +92,7 @@ fn a_change_at_the_last_entry_raises_at_the_next_step() {
     iter.next().unwrap().unwrap();
     dict.delete(int(1)).unwrap();
     dict.set(int(1), int(1)).unwrap();
-    assert_eq!(iter.next().unwrap().unwrap_err().to_string(), CHANGED);
+    assert_eq!(iter.next().unwrap().unwrap_err(), CHANGED);
 }
 
 #[test]

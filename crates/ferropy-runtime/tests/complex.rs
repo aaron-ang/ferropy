@@ -1,4 +1,4 @@
-use ferropy_runtime::{Complex64, Op, PyNumber, Python};
+use ferropy_runtime::{Complex64, ExceptionKind, Op, PyNumber, Python};
 
 #[test]
 fn scaled_division() {
@@ -62,6 +62,6 @@ fn zero_division_raises_on_every_release() {
             .clone()
             .binary(Op::Div, PyNumber::from(0.0), python)
             .unwrap_err();
-        assert!(error.to_string().starts_with("ZeroDivisionError: "));
+        assert_eq!(error.kind(), ExceptionKind::ZeroDivisionError);
     }
 }

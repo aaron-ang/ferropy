@@ -121,3 +121,6 @@ impl Error for Exception {}
 
 /// A value or an exception propagated to the generated entry point.
 pub type Result<T> = result::Result<T, Exception>;
+
+#[cfg(test)]
+mod tests;
