@@ -4,7 +4,7 @@
 use ruff_db::parsed::ParsedModuleRef;
 use ruff_python_ast::{
     Expr, ExprContext, ExprGenerator, ExprName, ParameterWithDefault, Parameters, Stmt,
-    StmtFunctionDef,
+    StmtAugAssign, StmtFunctionDef,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
@@ -16,21 +16,25 @@ use ty_python_core::{
 };
 use ty_python_semantic::SemanticModel;
 
-use super::named;
+use super::{named, rebinding::Rebound};
 
-/// A name that a nested function reads from a function around it.
+/// A name that a nested function reads or rebinds from a function around it.
 pub(crate) struct Free<'a> {
-    /// The first read of the name in the nested function.
+    /// The first use of the name in the nested function.
     pub(crate) name: &'a ExprName,
     /// The range of the enclosing function that binds the name, or `None`
     /// for the module.
     pub(crate) binder: Option<TextRange>,
-    /// The targets of every binding of the name in that function.
+    /// The targets of every binding of the name in that function and, through
+    /// `nonlocal`, in the functions nested in it.
     pub(crate) bindings: Vec<TextRange>,
+    /// Whether a function nested in that function rebinds the name, in one
+    /// of `bindings`.
+    pub(crate) rebound: bool,
 }
 
-/// The names `def` and the functions nested in it read from the functions
-/// around it, in the order it first reads them.
+/// The names `def` and the functions nested in it read or rebind from the
+/// functions around it, in the order it first uses them.
 pub(crate) fn free_names<'a>(
     model: &SemanticModel,
     parsed: &ParsedModuleRef,
@@ -158,9 +162,11 @@ pub(crate) struct Shared<'a, 'ast> {
 
 /// How a scope binds a variable that it shares with a generator.
 pub(crate) enum Binding<'ast> {
-    /// The target of an assignment, an assignment expression, a `for`
-    /// statement or an augmented assignment.
+    /// The target of an assignment, an assignment expression or a `for`
+    /// statement.
     Name(&'ast ExprName),
+    /// An augmented assignment, whose result ty does not record.
+    Augmented(&'ast StmtAugAssign),
     Parameter(&'ast ParameterWithDefault),
     /// Another binding, such as an import.
     Other,
@@ -196,13 +202,14 @@ pub(crate) fn shared<'a, 'ast>(
         _ => return Vec::new(),
     };
     let loads = lazy_loads(generator);
-    let mut targets = Targets(Vec::new());
+    let mut targets = Targets::default();
     targets.visit_body(body);
     generator_free_names(model, parsed, generator, binder.is_none())
         .into_iter()
         .filter(|free| {
             free.binder == binder
-                && (deletes(body, &free.name.id)
+                && (free.rebound
+                    || deletes(body, &free.name.id)
                     || !matches!(free.bindings.as_slice(),
                         [binding] if runs_before(parameters, body, generator.start(), *binding)))
         })
@@ -210,13 +217,25 @@ pub(crate) fn shared<'a, 'ast>(
             let mut reads: Vec<&ExprName> = loads
                 .iter()
                 .copied()
-                .filter(|load| load.id == free.name.id)
+                .filter(|load| load.ctx.is_load() && load.id == free.name.id)
                 .collect();
             reads.sort_by_key(Ranged::start);
             let bindings = bindings(parameters, &targets, &free.bindings);
             Shared { reads, bindings }
         })
         .collect()
+}
+
+/// The binding at each of `ranges` in `suite`, of a variable that `function`
+/// holds, or the module without one.
+pub(crate) fn bindings_at<'ast>(
+    function: Option<&'ast StmtFunctionDef>,
+    suite: &'ast [Stmt],
+    ranges: &[TextRange],
+) -> Vec<Binding<'ast>> {
+    let mut targets = Targets::default();
+    targets.visit_body(suite);
+    bindings(function.map(|def| &*def.parameters), &targets, ranges)
 }
 
 // The binding at each of `ranges`: a parameter in `parameters`, or a name
@@ -237,8 +256,15 @@ fn bindings<'ast>(
             if let Some(parameter) = parameter {
                 return Binding::Parameter(parameter);
             }
+            let augmented = targets
+                .augmented
+                .iter()
+                .find(|assign| assign.target.range() == range);
+            if let Some(assign) = augmented {
+                return Binding::Augmented(assign);
+            }
             targets
-                .0
+                .names
                 .iter()
                 .find(|target| target.range() == range)
                 .map_or(Binding::Other, |target| Binding::Name(target))
@@ -250,7 +276,8 @@ fn bindings<'ast>(
 /// every path, so `def`, which `outer` contains, can read the value the
 /// binding gives.
 pub(crate) fn fixed(outer: &StmtFunctionDef, def: &StmtFunctionDef, free: &Free) -> bool {
-    !deletes(&outer.body, &free.name.id)
+    !free.rebound
+        && !deletes(&outer.body, &free.name.id)
         && matches!(free.bindings.as_slice(),
             [binding] if runs_before(Some(&outer.parameters), &outer.body, def.start(), *binding))
 }
@@ -280,7 +307,7 @@ pub(crate) fn outer_bindings<'ast>(
     outer: &'ast StmtFunctionDef,
     free: &Free,
 ) -> Vec<Binding<'ast>> {
-    let mut targets = Targets(Vec::new());
+    let mut targets = Targets::default();
     targets.visit_body(&outer.body);
     bindings(Some(&outer.parameters), &targets, &free.bindings)
 }
@@ -353,7 +380,7 @@ pub(crate) fn deletes(body: &[Stmt], name: &str) -> bool {
     deletes.found
 }
 
-// The reads among `loads` of names that a scope outside `inner` binds.
+// The names in `loads` that a scope outside `inner` binds.
 fn reads<'a>(
     model: &SemanticModel,
     parsed: &ParsedModuleRef,
@@ -363,11 +390,29 @@ fn reads<'a>(
 ) -> Vec<Free<'a>> {
     let db: &dyn ty_python_core::Db = model.db();
     let index = semantic_index(db, model.program_file());
+    let rebound = Rebound::new(model, parsed);
     let mut free: Vec<Free> = Vec::new();
     for name in loads {
         if free.iter().any(|found| found.name.id == name.id)
             || super::unreachable(model, name.range())
         {
+            continue;
+        }
+        // A function's own bindings of a `nonlocal` name can reach a read.
+        if let Some(((scope, _), bindings)) = rebound.find(model, name)
+            && !scope.is_global()
+        {
+            if let Some(function) = index.scope(scope).node().as_function() {
+                let binder = function.node(parsed).range();
+                if !inner.contains_range(binder) {
+                    free.push(Free {
+                        name,
+                        binder: Some(binder),
+                        bindings: bindings.to_vec(),
+                        rebound: true,
+                    });
+                }
+            }
             continue;
         }
         let Some(reaching) = model.reaching_definitions(name) else {
@@ -410,23 +455,37 @@ fn reads<'a>(
             name,
             binder,
             bindings,
+            rebound: false,
         });
     }
     free
 }
 
+// Every use of a name. A binding counts only for a `nonlocal` name, since no
+// definition reaches it.
 struct Loads<'a>(Vec<&'a ExprName>);
 
 // The names that assignments, assignment expressions, `for` statements and
 // augmented assignments bind.
-struct Targets<'a>(Vec<&'a ExprName>);
+#[derive(Default)]
+struct Targets<'a> {
+    names: Vec<&'a ExprName>,
+    augmented: Vec<&'a StmtAugAssign>,
+}
 
 impl<'a> Visitor<'a> for Targets<'a> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        if let Stmt::AugAssign(assign) = stmt {
+            self.augmented.push(assign);
+        }
+        visitor::walk_stmt(self, stmt);
+    }
+
     fn visit_expr(&mut self, expr: &'a Expr) {
         if let Expr::Name(name) = expr
             && name.ctx.is_store()
         {
-            self.0.push(name);
+            self.names.push(name);
         }
         visitor::walk_expr(self, expr);
     }
@@ -434,9 +493,7 @@ impl<'a> Visitor<'a> for Targets<'a> {
 
 impl<'a> Visitor<'a> for Loads<'a> {
     fn visit_expr(&mut self, expr: &'a Expr) {
-        if let Expr::Name(name) = expr
-            && name.ctx.is_load()
-        {
+        if let Expr::Name(name) = expr {
             self.0.push(name);
         }
         visitor::walk_expr(self, expr);

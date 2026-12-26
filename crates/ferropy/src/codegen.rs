@@ -44,6 +44,7 @@ use ruff_python_stdlib::identifiers;
 use ruff_text_size::{Ranged, TextRange};
 use ty_module_resolver::{ImportingFile, ModuleName};
 
+pub(crate) use self::expr::signed_literal;
 use self::module::{declare_globals, emit_module, identifiers, runtime_imports};
 use self::state::{Emitter, Shared, Signature};
 use crate::analysis::ownership::Operations;

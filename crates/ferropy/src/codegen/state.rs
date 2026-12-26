@@ -16,10 +16,9 @@ use super::expr::Typed;
 use super::loops::Exits;
 use super::scope::Local;
 use super::{Crate, Unsupported, finals, functions};
-use crate::analysis::exceptions;
-use crate::analysis::ownership::Operations;
+use crate::analysis::{exceptions, ownership::Operations, rebinding::Rebound};
 use crate::diagnostics;
-use crate::program::Program;
+use crate::program::{Module, Program};
 use crate::rust_type::{self, RustType};
 
 #[derive(Clone)]
@@ -192,6 +191,10 @@ pub(super) struct Emitter<'a, 'db> {
     // Names that the module binds before it runs any code that could call
     // its functions.
     pub(super) early: HashSet<String>,
+    // Module-level names that a function rebinds.
+    pub(super) rebound: HashSet<String>,
+    // Names that the function being emitted declares `global`.
+    pub(super) declared: HashSet<String>,
     pub(super) early_modules: HashMap<String, Vec<String>>,
 }
 
@@ -202,7 +205,8 @@ impl<'a, 'db> Emitter<'a, 'db> {
         shared: &'a mut Shared,
         functions: HashMap<String, Signature>,
     ) -> Self {
-        let model = &program.modules[module].model;
+        let Module { model, parsed, .. } = &program.modules[module];
+        let rebound = Rebound::new(model, parsed);
         Self {
             program,
             module,
@@ -233,6 +237,8 @@ impl<'a, 'db> Emitter<'a, 'db> {
             silenced: Vec::new(),
             poisoned: HashSet::new(),
             early: HashSet::new(),
+            rebound: rebound.globals().map(str::to_owned).collect(),
+            declared: HashSet::new(),
             early_modules: HashMap::new(),
         }
     }

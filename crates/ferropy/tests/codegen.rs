@@ -46,6 +46,8 @@ mod numbers;
 mod operators;
 #[path = "codegen/ordering.rs"]
 mod ordering;
+#[path = "codegen/outer_names.rs"]
+mod outer_names;
 #[path = "codegen/ownership.rs"]
 mod ownership;
 #[path = "codegen/python.rs"]

@@ -241,7 +241,7 @@ impl Emitter<'_, '_> {
                 let label = &self.exits.next;
                 self.push(quote!(continue #label;));
             }
-            Stmt::Pass(_) => {}
+            Stmt::Pass(_) | Stmt::Global(_) | Stmt::Nonlocal(_) => {}
             Stmt::FunctionDef(def) => self.function_definition(def)?,
             // CPython keeps a docstring in `__doc__`, which reads reject, and
             // discards any other string literal or `...` statement.
@@ -297,6 +297,7 @@ impl Emitter<'_, '_> {
                 let (value, ty) = self.expr(&named.value)?;
                 self.assign_target(&named.target, value, Source::Typed(ty))?;
             }
+            // The emitter resolves the names where it reads and binds them.
             _ => bail!("{}: unsupported statement", self.location(stmt.start())),
         }
         Ok(())

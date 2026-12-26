@@ -23,3 +23,18 @@ reference = weakref.ref(x)
 read()
 del x
 print("after deletion", reference() is None)
+
+
+cache: list[int] | None = None
+
+
+def load() -> list[int]:
+    global cache
+    if cache is None:
+        print("loading")
+        cache = [1, 2]
+    return cache
+
+
+load().append(3)
+print(load())

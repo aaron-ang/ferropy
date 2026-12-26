@@ -9,7 +9,7 @@ use ruff_python_ast::{
     AnyParameterRef, Expr, ExprCall, Operator, Stmt, StmtFunctionDef,
     visitor::{self, Visitor},
 };
-use ruff_text_size::{Ranged, TextSize};
+use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::{HasType, SemanticModel, types::Type};
 
 use super::{
@@ -20,7 +20,7 @@ use super::{
     state::{Capture, Fallback, Kind},
     stmt,
 };
-use crate::analysis::{self, closure, flow};
+use crate::analysis::{self, closure, flow, rebinding};
 use crate::exports;
 use crate::rust_type::RustType;
 use crate::syntax;
@@ -405,7 +405,9 @@ impl Emitter<'_, '_> {
             .as_deref()
             .and_then(|annotation| self.return_type(annotation).ok());
         self.returns = Some(returns.map_or(RustType::Value, boundary));
+        self.declared = rebinding::declared_globals(def);
         let body = self.block(&def.body);
+        self.declared.clear();
         self.returns = None;
         self.finish_scope(0);
         body
@@ -509,6 +511,7 @@ impl Emitter<'_, '_> {
             }
         }
         self.returns = Some(returns);
+        self.declared = rebinding::declared_globals(def);
         let cells = self.share_parameters(&names);
         let mut body = self.block(&def.body)?;
         body = quote!(#(#cells)* #body);
@@ -564,6 +567,7 @@ impl Emitter<'_, '_> {
             .filter_map(|(place, &borrowed)| borrowed.then_some(place.clone()))
             .collect::<Vec<_>>();
         let body = self.finish_body(&places, &borrowed_places, &body)?;
+        self.declared.clear();
         self.returns = None;
         Ok(quote! {
             #visibility fn #id(#(#args),*) -> rt::Result<#returns> {
@@ -712,19 +716,35 @@ impl Emitter<'_, '_> {
     // The cell of a variable a nested function captures, preferring one this
     // function only passes through. The variable may be unbound yet, so the
     // binder declares its cell where the call needs it.
-    fn capture_cell(&mut self, id: &str, local: &str, ty: RustType) -> Option<Typed> {
-        let inherited = inherited_key(id);
+    // Both functions store in it, so it takes the type that holds the values
+    // of both.
+    fn capture_cell(
+        &mut self,
+        capture: &Capture,
+        ty: RustType,
+        at: TextSize,
+    ) -> Result<Option<Typed>> {
+        let inherited = inherited_key(&capture.id);
         let key = if self.locals.contains_key(&inherited) {
             inherited
         } else {
-            local.to_owned()
+            capture.local.clone()
         };
         if !self.locals.contains_key(&key) {
             self.add_local(&key, ty);
         }
-        let local = self.locals.get(&key).filter(|local| local.cell())?;
+        let Some(local) = self.locals.get(&key).filter(|local| local.cell()) else {
+            return Ok(None);
+        };
         let cell = local.id();
-        Some((quote!(#cell.clone()), local.ty))
+        let joined = local.ty.join(ty);
+        let joined = if self.wide_body {
+            boundary(joined)
+        } else {
+            joined
+        };
+        let ty = self.widen(&key, TextRange::empty(at), joined)?;
+        Ok(Some((quote!(#cell.clone()), ty)))
     }
 
     // Read a value a nested function captures, preferring one this function
@@ -969,7 +989,7 @@ impl Emitter<'_, '_> {
         let mut arguments = vec![None; sig.params.len()];
         for (index, capture) in sig.captures.iter().enumerate() {
             let value = if capture.cell {
-                self.capture_cell(&capture.id, &capture.local, sig.params[index])
+                self.capture_cell(capture, sig.params[index], at)?
             } else {
                 self.captured_value(&capture.id, &capture.local)
             }

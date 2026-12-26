@@ -134,8 +134,8 @@ fn load(
         read(owned)
     };
     match storage {
-        // ty proves a narrowed local holds a value, because calls cannot
-        // rebind a function's locals.
+        // ty proves a narrowed local holds a value, and the strict gate
+        // rejects a read that a call could make stale.
         RustType::Optional(_) if narrowed == RustType::None => Ok((quote!(()), RustType::None)),
         RustType::Optional(inner) if !matches!(narrowed, RustType::Optional(_)) => {
             let value = if inner.is_copy() {
@@ -374,7 +374,15 @@ impl Emitter<'_, '_> {
         }
         // A lambda's parameter is a local, even in module code.
         let function = parameter || self.returns.is_some();
-        if function && !self.bound.contains(key) && analysis::module_level(&self.model, name) {
+        // Functions can bind a name that the module's own code has not, or
+        // has deleted.
+        let state = if function {
+            self.declared.contains(key)
+                || !self.bound.contains(key) && analysis::module_level(&self.model, name)
+        } else {
+            !self.bound.contains(key) && self.rebound.contains(key)
+        };
+        if !parameter && state && !self.poisoned.contains(key) {
             self.check_builtin_fallback(name)?;
             let narrowed = self.ty(name)?;
             return self.read_global(self.module, key, narrowed, Access::Name);
@@ -427,6 +435,16 @@ impl Emitter<'_, '_> {
                 self.ownership.borrow(id.clone(), range)
             }
         })
+    }
+
+    // Report whether the code being emitted keeps the name it binds as module
+    // state.
+    fn binds_global(&self, name: &str) -> bool {
+        if self.returns.is_some() {
+            self.declared.contains(name)
+        } else {
+            self.is_global(name) || self.rebound.contains(name)
+        }
     }
 
     // Python looks a global up in the module and then in `builtins`. A
@@ -513,8 +531,8 @@ impl Emitter<'_, '_> {
     }
 
     // Read a module-level name kept as state at the type ty narrows it to.
-    // Only the module's own top-level code assigns it, so no call between
-    // ty's narrowing test and this read can rebind it.
+    // The strict gate rejects a read that a call could make stale after ty's
+    // narrowing test.
     pub(super) fn read_global(
         &mut self,
         module: usize,
@@ -560,7 +578,7 @@ impl Emitter<'_, '_> {
     }
 
     // Widen a local's storage so it also holds `ty`, and return the storage.
-    fn widen(&mut self, key: &str, node: TextRange, ty: RustType) -> Result<RustType> {
+    pub(super) fn widen(&mut self, key: &str, node: TextRange, ty: RustType) -> Result<RustType> {
         let local = &self.locals[key];
         let joined = local.ty.join(ty);
         if joined == local.ty {
@@ -610,7 +628,7 @@ impl Emitter<'_, '_> {
         if self.bind_comprehension(key, &value, ty) {
             return Ok(());
         }
-        if self.returns.is_none() && self.is_global(key) {
+        if self.binds_global(key) {
             let (path, _) = self.global(self.module, key, ty);
             let storage = self.widen_global(self.module, key, ty);
             let value =
@@ -668,7 +686,10 @@ impl Emitter<'_, '_> {
     // to emit, while module state keeps a global unbound for functions.
     pub(super) fn unbind(&mut self, name: &ExprName) -> Result<()> {
         let key = name.id.as_str();
-        if !self.bound.contains(key) {
+        let global = self.binds_global(key);
+        // Another function can bind or delete the name first.
+        let rebound = global && self.rebound.contains(key);
+        if !self.bound.contains(key) && !rebound {
             return Err(Unsupported::error(
                 name,
                 "possibly-unbound",
@@ -677,7 +698,9 @@ impl Emitter<'_, '_> {
             ));
         }
         // Python reads the builtin again once the module's name is gone.
-        if self.returns.is_none() && builtins::is_python_builtin(key, self.python().minor, false) {
+        if (global || self.returns.is_none())
+            && builtins::is_python_builtin(key, self.python().minor, false)
+        {
             return Err(Unsupported::error(
                 name,
                 "unsupported-operation",
@@ -685,8 +708,11 @@ impl Emitter<'_, '_> {
                 false,
             ));
         }
-        if self.returns.is_none() && self.is_global(key) {
-            let (path, _) = self.global(self.module, key, RustType::Value);
+        if global {
+            let (path, _) = self.global(self.module, key, RustType::None);
+            if rebound {
+                self.push(quote!(rt::Global::name(&#path, #key)?;));
+            }
             self.push(quote!(rt::Global::clear(&#path);));
         } else if let Some(local) = self.locals.get(key).filter(|local| local.cell()) {
             let id = local.id();
@@ -702,7 +728,7 @@ impl Emitter<'_, '_> {
     // exception while evaluating `right` leaves the local as it was.
     pub(super) fn append(&mut self, name: &ExprName, left: &Expr, right: &Expr) -> Result<bool> {
         let key = name.id.as_str();
-        if self.returns.is_none() && self.is_global(key) {
+        if self.binds_global(key) {
             return Ok(false);
         }
         let Some((id, RustType::String)) = self.stored(name) else {

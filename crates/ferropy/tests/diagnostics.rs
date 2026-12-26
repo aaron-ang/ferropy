@@ -942,7 +942,7 @@ fn fallback_spreads_to_readers_of_global_rebindings() {
             x = 1
 
 
-            def setter() -> None:
+            async def setter() -> None:
                 global x
                 x = 2
 
@@ -953,7 +953,7 @@ fn fallback_spreads_to_readers_of_global_rebindings() {
     )]);
     insta::assert_snapshot!(notes, @"
     input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level
-    input.py:4:5: `setter` needs the interpreter: a `global` statement
+    input.py:4:11: `setter` needs the interpreter: an `async` function
     ");
 }
 
