@@ -1,4 +1,4 @@
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 
 use crate::differential;
 
@@ -259,74 +259,41 @@ fn rejects_reads_of_deleted_names() {
     ");
 }
 
-// Where the walk stops depends on when an insertion compacts the holes that
-// deletions leave. The dicts cover CPython's resize points, which differ
-// before 3.13 for small tables, its presized displays, the chunks it merges
-// a long display from, and its tables of `str` keys that another key
-// converts.
+// A loop may replace values, and may change the keys if it stops before the
+// next step. Native code raises after any change to the keys, so only
+// changes of size compare with CPython; dict/tests.rs pins the rest.
 #[test]
-fn deletes_and_inserts_while_iterating() {
+fn changes_while_iterating() {
     differential::compare(indoc! {"
-        def walk(d: dict[int, int], steps: int, insert_first: bool) -> None:
-            seen: list[int] = []
-            for k in d:
-                seen.append(k)
-                if len(seen) == steps:
-                    break
-                if insert_first:
-                    d[k + 100] = k
-                    del d[k]
-                else:
-                    del d[k]
-                    d[k + 100] = k
-            print(seen)
-
-        def walk_mixed(d: dict[str | int, int], steps: int) -> None:
-            seen: list[str | int] = []
-            for k in d:
-                seen.append(k)
-                if len(seen) == steps:
-                    break
-                del d[k]
-                d[len(seen)] = 0
-            print(seen)
-
-        def churn(d: dict[int, int]) -> dict[int, int]:
-            for old, new in [(2, 50), (50, 51), (51, 52), (52, 53), (0, 54)]:
-                del d[old]
-                d[new] = 0
-            return d
-
-        def walk_items(d: dict[int, int]) -> None:
-            seen: list[tuple[int, int]] = []
-            for k, v in d.items():
-                seen.append((k, v))
-                if len(seen) == 6:
-                    break
-                del d[k]
-                d[k + 100] = v
-            print(seen)
-
-        for n in range(1, 24):
-            walk({i: i for i in range(n)}, n, False)
-            walk({i: i for i in range(n)}, n, True)
-        walk({0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5}, 6, True)
-        walk({0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7, 8: 8, 9: 9, 10: 10}, 11, False)
-        walk({0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7, 8: 8, 9: 9, 10: 10, 11: 11, 12: 12, 13: 13, 14: 14, 15: 15, 16: 16}, 17, False)
-        walk({0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 0: 0}, 5, False)
-        walk_mixed({'a': 0, 'b': 0, 'c': 0, 'd': 0}, 4)
-        walk_mixed({'a': 0, 'b': 0, 'c': 0, 'd': 0, 'e': 0, 'f': 0}, 6)
-        walk_mixed({'a': 0, 'b': 0, 'c': 0, 'd': 0, 'e': 0, 0: 0}, 6)
-        walk_mixed({k: 0 for k in ['a', 'b', 'c', 'd', 'e', 'f', 'g']}, 7)
-        walk(churn({0: 0, 1: 0, 2: 0}), 3, False)
-        walk({0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 0: 0, 1: 0, 1000: 0, 1001: 0, 1002: 0, 1003: 0, 1004: 0, 1005: 0, 1006: 0, 1007: 0, 1008: 0, 1009: 0, 1010: 0, 1011: 0, 1012: 0, 1013: 0, 1014: 0, 1015: 0}, 21, False)
-        walk_items({0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5})
-    "});
-    differential::compare_error(indoc! {"
-        d: dict[int, int] = {1: 1, 2: 2, 3: 3, 4: 4}
+        d: dict[int, int] = {0: 0, 1: 1, 2: 2}
+        for k in d:
+            d[k] = k * 10
+        for k, v in d.items():
+            d[k] = v + 1
+        print(d)
+        for k in d:
+            del d[k]
+            d[k + 100] = k
+            break
         for v in d.values():
-            print(v)
-            del d[v]
-            d[v + 10] = v + 10
+            d[-1] = v
+            break
+        print(d)
     "});
+    let views = ["d", "d.keys()", "d.values()", "d.items()"]
+        .map(|view| (view, "d[k + 100] = k", 3))
+        .into_iter()
+        .chain([("d", "del d[k]", 1), ("d", "del d[k]", 3)]);
+    for (view, change, step) in views {
+        differential::compare_error(&formatdoc! {"
+            d: dict[int, int] = {{0: 0, 1: 1, 2: 2}}
+            n = 0
+            for item in {view}:
+                print(item)
+                n += 1
+                k = n - 1
+                if n == {step}:
+                    {change}
+        "});
+    }
 }

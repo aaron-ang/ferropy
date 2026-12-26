@@ -10,7 +10,7 @@
 - Rely on ty and ruff for correctness instead of reimplementing what they prove, and use existing workspace code or an established, maintained crate for nontrivial functionality before writing our own. When ty cannot prove a construct safe, reject it rather than emulate CPython at runtime.
 - For each supported construct, match what the Python documentation guarantees, and the type of exception CPython raises and when it raises it, on every supported release. Word each error message one way for every release.
   - Where the documentation leaves a result unspecified, such as set iteration order or `str` hashes, use the smallest and fastest native behavior.
-  - Where it permits several outcomes, such as a dict changed during iteration, follow CPython.
+  - Where it permits several outcomes, such as which error a call with several invalid arguments reports, follow CPython.
   - Test each construct against CPython on every supported release, with tests that do not depend on unspecified results.
 - Report every rejection from the strict gate. Name the construct, build the message with the shared helper, and keep issue numbers out of messages. Treat any other emitter failure as an internal error.
 - Keep the runtime crate independent of the transpiler: it never depends on ty, ruff, salsa or PyO3. The transpiler embeds the runtime, and generated code depends on that embedded copy.

@@ -6,11 +6,21 @@ binary runs its program in an embedded CPython, so most behavior matches
 
 ## Native error messages
 
-Native code raises the exception type CPython raises, at the same point, on
-every supported release. Its messages keep the details that identify the
-failure, such as a missing key or an argument's name, but use one wording
-for every release. They do not suggest similar names, and an import error
-does not name the module's file or suggest a circular import.
+Except as this page lists, native code raises the exception type CPython
+raises, at the same point, on every supported release. Its messages keep the
+details that identify the failure, such as a missing key or an argument's
+name, but use one wording for every release. They do not suggest similar
+names, and an import error does not name the module's file or suggest a
+circular import.
+
+## Dicts changed during iteration
+
+Native code raises `RuntimeError` at the next step of a loop over a dict, or
+over one of its views, after the loop adds or removes a key. It raises even
+when the dict ends up the same size, and even when the loop was at its last
+entry, and uses one message for every case. CPython may instead finish the
+loop or visit the new key. Replacing the value of an existing key is
+allowed, and a loop that ends before its next step raises nothing.
 
 ## Running the program
 

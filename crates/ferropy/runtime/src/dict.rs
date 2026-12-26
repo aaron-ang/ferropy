@@ -55,6 +55,9 @@ struct Entries {
     // The kind of CPython's table, which its first key decides unless a
     // display presized it.
     kind: Option<Kind>,
+    // Counts the insertions of new keys and the removals, which end any
+    // iteration in progress.
+    changes: u64,
 }
 
 // CPython stores a table whose keys are all `str` apart, and resizes it
@@ -125,6 +128,7 @@ impl Entries {
             len: 0,
             usable: usable(MIN_SIZE),
             kind: None,
+            changes: 0,
         }
     }
 
@@ -207,6 +211,7 @@ impl Entries {
         index.insert_unique(hash, slots.len(), |&position| hash_at(slots, position));
         slots.push(Some(Entry { hash, key, value }));
         self.len += 1;
+        self.changes += 1;
     }
 
     fn remove(&mut self, key: &Key) -> Option<Entry> {
@@ -215,6 +220,7 @@ impl Entries {
         let found = index.find_entry(hash, |&position| filled(slots, position).key == *key);
         let (position, _) = found.ok()?.remove();
         self.len -= 1;
+        self.changes += 1;
         slots[position].take()
     }
 
@@ -354,13 +360,11 @@ impl PyDict {
     /// Iterate over one view of the entries in insertion order.
     #[must_use]
     pub fn view(&self, view: View) -> DictIter {
-        let len = self.len();
         DictIter {
-            dict: self.clone(),
+            dict: Some(self.clone()),
             view,
             position: 0,
-            len,
-            remaining: len,
+            changes: self.entries().changes,
         }
     }
 
@@ -474,38 +478,37 @@ impl Drop for PyDict {
     }
 }
 
-/// An iterator over a dict view that detects changes, as `CPython` does.
+/// An iterator over a dict view that detects changes to the keys.
 ///
 /// # Errors
-/// Yields a runtime error when the dict changed size since iteration began,
-/// or holds more entries ahead than it had left to yield.
+/// Yields a runtime error at the first step after a key was added to or
+/// removed from the dict, even if its size is unchanged. Replacing the value
+/// of a key is not a change.
 #[derive(Debug)]
 pub struct DictIter {
-    dict: PyDict,
+    // None once the iteration has ended.
+    dict: Option<PyDict>,
     view: View,
     position: usize,
-    len: usize,
-    remaining: usize,
+    changes: u64,
 }
 
 impl Iterator for DictIter {
     type Item = Result<Value>;
 
     fn next(&mut self) -> Option<Result<Value>> {
-        let entries = self.dict.entries();
-        if entries.len != self.len {
-            return Some(Err(RuntimeError::new(
-                "RuntimeError: dictionary changed size during iteration",
-            )));
-        }
-        let position = entries.next(self.position)?;
-        if self.remaining == 0 {
+        let entries = self.dict.as_ref()?.entries();
+        if entries.changes != self.changes {
             return Some(Err(RuntimeError::new(
                 "RuntimeError: dictionary keys changed during iteration",
             )));
         }
+        let Some(position) = entries.next(self.position) else {
+            drop(entries);
+            self.dict = None;
+            return None;
+        };
         self.position = position + 1;
-        self.remaining -= 1;
         let Entry { key, value, .. } = entries.entry(position);
         Some(Ok(match self.view {
             View::Keys => key.0.clone(),
