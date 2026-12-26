@@ -1,6 +1,6 @@
 use indoc::indoc;
 
-use crate::differential;
+use crate::differential::{self, assert_translation};
 
 #[test]
 fn methods_and_accessors() {
@@ -878,5 +878,260 @@ fn set_methods_keep_their_operands_until_they_finish() {
         s = {1, 2}
         found = s.symmetric_difference({5: Discard()})
         print(sorted(found), sorted(s))
+    "});
+}
+
+#[test]
+fn inherited_methods_and_properties() {
+    differential::compare(include_str!("../fixtures/inherited_shapes.py"));
+}
+
+#[test]
+fn inherited_accessors_and_finalizers() {
+    differential::compare(include_str!("../fixtures/inherited_accounts.py"));
+}
+
+#[test]
+fn inherited_attributes_and_slots() {
+    differential::compare(include_str!("../fixtures/inherited_attributes.py"));
+}
+
+#[test]
+fn inherited_class_and_static_methods() {
+    differential::compare(include_str!("../fixtures/inherited_class_methods.py"));
+}
+
+#[test]
+fn overridden_methods_with_defaults() {
+    differential::compare(include_str!("../fixtures/inherited_calls.py"));
+}
+
+#[test]
+fn inherited_methods_with_variadic_parameters() {
+    differential::compare(include_str!("../fixtures/inherited_arguments.py"));
+}
+
+#[test]
+fn overriding_methods_collect_what_others_name() {
+    differential::compare(include_str!("../fixtures/overridden_parameters.py"));
+}
+
+#[test]
+fn targets_and_matches_with_objects_of_a_subclass() {
+    differential::compare(include_str!("../fixtures/inherited_targets.py"));
+}
+
+#[test]
+fn a_call_of_the_default_init_holds_its_object() {
+    differential::compare(indoc! {r#"
+        class D:
+            def __del__(self) -> None:
+                print("del D")
+
+
+        def items(count: int) -> list[int]:
+            print("items")
+            return [1] * count
+
+
+        D.__init__(D(), *items(0))
+    "#});
+}
+
+#[test]
+fn a_nested_function_rebinds_to_objects_of_several_classes() {
+    differential::compare(indoc! {"
+        class A:
+            pass
+
+
+        class B(A):
+            pass
+
+
+        def rebind() -> None:
+            held: A | None = None
+            other: A = B()
+
+            def change(k: int) -> None:
+                nonlocal held, other
+                held = B()
+                if k == 1:
+                    held = A()
+                    other = A()
+
+            for k in range(2):
+                change(k)
+                seen = held
+                print(isinstance(seen, B), isinstance(other, B))
+
+
+        rebind()
+    "});
+}
+
+#[test]
+fn inherited_methods_that_yield_or_take_type_variables() {
+    differential::compare(include_str!("../fixtures/inherited_generators.py"));
+}
+
+#[test]
+fn inherited_attribute_never_assigned_raises() {
+    differential::compare_error(indoc! {"
+        class Base:
+            size: int
+
+            def read(self) -> int:
+                return self.size
+
+
+        class Filled(Base):
+            size = 3
+
+
+        class Empty(Base):
+            pass
+
+
+        def show(base: Base) -> None:
+            print(base.read())
+
+
+        show(Filled())
+        show(Empty())
+    "});
+}
+
+#[test]
+fn inheritance_across_modules() {
+    differential::compare([
+        (
+            "input.py",
+            indoc! {r#"
+                import animals
+                from animals import Animal, chorus
+
+
+                class Dog(Animal):
+                    def sound(self) -> str:
+                        return "woof " + super().sound()
+
+
+                class Puppy(Dog):
+                    def __init__(self) -> None:
+                        super().__init__("puppy")
+
+
+                class Cat(animals.Animal):
+                    legs = 3
+
+
+                print(chorus([Dog("dog"), Puppy(), Cat("cat"), Animal("any")]))
+                print(animals.made(), Dog.legs, Cat.legs)
+                print(Dog("dog").twice(), animals.first(Puppy()).twice())
+            "#},
+        ),
+        (
+            "animals.py",
+            indoc! {r#"
+                class Animal:
+                    legs = 4
+                    count = 0
+
+                    def __init__(self, name: str) -> None:
+                        self.name = name
+                        Animal.count += 1
+
+                    def sound(self) -> str:
+                        return self.name + "?"
+
+                    def twice(self) -> str:
+                        return self.sound() + self.sound()
+
+
+                def first(animal: Animal) -> Animal:
+                    return animal
+
+
+                def chorus(animals: list[Animal]) -> list[str]:
+                    return [a.sound() + str(a.legs) for a in animals]
+
+
+                def made() -> int:
+                    return Animal.count
+            "#},
+        ),
+    ]);
+}
+
+// An object of a class without subclasses is used through its own struct.
+#[test]
+fn calls_on_a_known_class_are_direct() {
+    assert_translation!(indoc! {"
+        class Base:
+            def __init__(self) -> None:
+                self.size = 1
+
+            def grow(self) -> int:
+                self.size += 1
+                return self.size
+
+
+        class Leaf(Base):
+            pass
+
+
+        def leaf(leaf: Leaf) -> int:
+            return leaf.grow() + leaf.size
+
+
+        def base(base: Base) -> int:
+            return base.grow() + base.size
+
+
+        leaf(Leaf())
+        base(Leaf())
+    "});
+}
+
+// A copied method reads the override's own type where ty saw the base's.
+#[test]
+fn overrides_that_narrow_a_type() {
+    differential::compare(indoc! {"
+        class A:
+            def mix(self) -> int | str:
+                return 1
+
+            def maybe(self) -> int | None:
+                return 2
+
+            @property
+            def items(self) -> list[int] | tuple[int, ...]:
+                return (1,)
+
+            def run(self) -> None:
+                print(isinstance(self.mix(), str), self.mix() == 1, str(self.mix()))
+                print(self.maybe() == 2, self.maybe() is None, self.items == [1])
+
+
+        class B(A):
+            def mix(self) -> str:
+                return 'm'
+
+            def maybe(self) -> int:
+                return 3
+
+            @property
+            def items(self) -> list[int]:
+                return [1]
+
+
+        class C(A):
+            def maybe(self) -> None:
+                return None
+
+
+        for a in [A(), B(), C()]:
+            a.run()
     "});
 }

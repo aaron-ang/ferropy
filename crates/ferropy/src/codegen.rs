@@ -654,6 +654,25 @@ impl fmt::Display for Unsupported {
 
 impl Error for Unsupported {}
 
+/// A value or call that does not fit the type or function it is used with.
+/// ty rules this out, except in a method that a class inherits.
+#[derive(Debug)]
+struct Mismatch(String);
+
+impl Mismatch {
+    fn error(message: String) -> anyhow::Error {
+        anyhow::Error::new(Self(message))
+    }
+}
+
+impl fmt::Display for Mismatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Error for Mismatch {}
+
 struct Emission {
     code: TokenStream,
     rejected: Vec<(usize, Unsupported)>,
@@ -682,6 +701,7 @@ fn emit<'db>(
         gated,
         undeclared: Vec::new(),
         attributes: HashMap::new(),
+        inherited: HashSet::new(),
         kind,
     };
     for index in 0..program.modules.len() {

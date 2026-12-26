@@ -454,9 +454,19 @@ fn borrowed_handles_in_wide_wrappers() {
 // wide types, which the wide copies of those functions take.
 #[test]
 fn cells_in_wide_wrappers() {
+    compare_library("cell_library");
+}
+
+// The modules a library imports read what its entry module defines.
+#[test]
+fn inheritance_across_library_modules() {
+    compare_library("inheritance_library");
+}
+
+fn compare_library(fixture: &str) {
     for version in RELEASES {
         let dir = support::test_dir();
-        Program::fixture("cell_library", "libt.py").write(&dir);
+        Program::fixture(fixture, "libt.py").write(&dir);
         support::stdout(differential::ferropy(&dir, "check").args([
             "--lib",
             "--python-version",
@@ -467,7 +477,11 @@ fn cells_in_wide_wrappers() {
         let python = differential::cpython(version, &dir.join("caller.py"));
         assert!(python.status.success(), "{python:?}");
         assert_eq!(
-            call_library_from(&dir, &rust, &support::fixture("cell_library/caller.rs")),
+            call_library_from(
+                &dir,
+                &rust,
+                &support::fixture(&format!("{fixture}/caller.rs"))
+            ),
             String::from_utf8(python.stdout).unwrap(),
             "{version}",
         );

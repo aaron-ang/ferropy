@@ -37,12 +37,24 @@ pub(super) struct Shared {
     // The storage of the attributes of each class's instances, by class and
     // name, each with its slot.
     pub(super) attributes: HashMap<(usize, String), (usize, RustType)>,
+    // The copies of inherited methods that code calls, by module and key.
+    pub(super) inherited: HashSet<(usize, String)>,
     pub(super) kind: Crate,
 }
 
 impl Shared {
     pub(super) fn rejected(&self) -> bool {
         self.gated.iter().any(|ranges| !ranges.is_empty())
+    }
+
+    // The path of `id`, an item that the code of `module` declares. The entry
+    // module of a program is the root of its crate.
+    pub(super) fn path(&self, module: usize, id: &Ident) -> TokenStream {
+        if module == 0 && self.kind == Crate::Binary {
+            return quote!(crate::#id);
+        }
+        let module = format_ident!("m{module}");
+        quote!(crate::#module::#id)
     }
 }
 
@@ -135,6 +147,14 @@ impl Signature {
             .position(|name| name.as_ref().is_some_and(|&(_, found)| found == kind))
     }
 
+    // The kind of the parameter at `index` when it collects arguments.
+    pub(super) fn collects(&self, index: usize) -> Option<Kind> {
+        match self.names[index] {
+            Some((_, kind @ (Kind::Variadic | Kind::Keywords))) => Some(kind),
+            _ => None,
+        }
+    }
+
     // The index after the last parameter that takes a positional argument.
     pub(super) fn positions(&self) -> usize {
         self.names
@@ -143,7 +163,7 @@ impl Signature {
             .map_or(self.captures.len(), |last| last + 1)
     }
 
-    pub(super) fn path(&self, from: usize, wide: bool) -> TokenStream {
+    pub(super) fn path(&self, shared: &Shared, from: usize, wide: bool) -> TokenStream {
         let id = if wide {
             functions::wide_id(self)
         } else {
@@ -152,8 +172,7 @@ impl Signature {
         if from == self.module {
             quote!(#id)
         } else {
-            let module = format_ident!("m{}", self.module);
-            quote!(crate::#module::#id)
+            shared.path(self.module, &id)
         }
     }
 }
@@ -164,8 +183,12 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) model: SemanticModel<'db>,
     pub(super) shared: &'a mut Shared,
     pub(super) classes: &'a Classes<'a, 'db>,
-    // The class whose body holds the function being emitted.
+    // The class of the objects that the method being emitted runs for, which
+    // `Self` means there.
     pub(super) class: Option<usize>,
+    // The class whose body holds the code being emitted. A class can inherit
+    // the method from it.
+    pub(super) defining: Option<usize>,
     // The class whose own statements are being emitted.
     pub(super) class_body: Option<usize>,
     pub(super) functions: HashMap<String, Signature>,
@@ -245,6 +268,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             shared,
             classes,
             class: None,
+            defining: None,
             class_body: None,
             functions,
             nested: HashMap::new(),

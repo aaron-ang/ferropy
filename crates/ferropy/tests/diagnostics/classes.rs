@@ -866,6 +866,37 @@ fn overrides_of_another_kind() {
 }
 
 #[test]
+fn a_rejected_override_that_a_call_through_the_base_class_reaches() {
+    let errors = report(indoc! {"
+        class Base:
+            @property
+            def level(self) -> int:
+                return 1
+
+            @level.setter
+            def level(self, value: int, /) -> None:
+                pass
+
+
+        class Derived(Base):
+            @property
+            def level(self) -> int:
+                return 2
+
+            @level.setter
+            def level(self, *values: int) -> None:
+                pass
+
+
+        def use(value: Base) -> int:
+            value.level = 3
+            value.level += 1
+            return value.level
+    "});
+    insta::assert_snapshot!(errors, @"input.py:17:9: error[unsupported-syntax] `level` with parameters other than the 2 that Python passes by position is not supported");
+}
+
+#[test]
 fn values_of_another_type_than_in_a_base_class() {
     let errors = report(indoc! {"
         class Base:
@@ -1042,7 +1073,7 @@ fn unpacking_in_a_call_of_several_methods() {
         def run(base: Base, options: dict[str, int]) -> int:
             return base.go(**options)
     "});
-    insta::assert_snapshot!(errors, @"input.py:11:12: error[unsupported-operation] `**` unpacking in a call to `Base.go`, which can call several methods, is not supported");
+    insta::assert_snapshot!(errors, @"input.py:11:12: error[unsupported-operation] argument unpacking in a call to `Base.go`, which can call several methods, is not supported");
 }
 
 #[test]

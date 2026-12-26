@@ -34,8 +34,8 @@ impl PartialTypes<'_, '_, '_> {
             .any(|range| range.intersect(defined).is_some())
     }
 
-    // Report whether `attr` names a member of a class whose definition was
-    // rejected.
+    // Report whether `attr` can name a member of a class, or of one of its
+    // subclasses, whose definition was rejected.
     fn rejected_member(&self, attr: &ExprAttribute) -> bool {
         let Some(ty) = attr.value.inferred_type(&self.scope.model) else {
             return false;
@@ -45,7 +45,8 @@ impl PartialTypes<'_, '_, '_> {
         classes
             .of_type(&self.scope.model, ty, self.scope.class)
             .into_iter()
-            .filter_map(|(class, _)| classes.member(class, &name))
+            .flat_map(|(class, _)| self.scope.program.classes.family(class))
+            .filter_map(|class| classes.member(class, &name))
             .any(|(owner, members)| {
                 let module = classes.entries[owner].module;
                 members
@@ -131,6 +132,7 @@ impl<'db> Emitter<'_, 'db> {
             shared,
             classes: self.classes,
             class: self.class,
+            defining: self.defining,
             class_body: self.class_body,
             functions: self.functions.clone(),
             nested: self.nested.clone(),

@@ -37,11 +37,12 @@ pub(super) fn emit_module<'db>(
     let mut items = TokenStream::new();
     for &stmt in &suite {
         if let Stmt::ClassDef(class) = stmt {
-            let index = classes.defined_by(&emitter.model, class);
-            for (def, key, _) in emitter.methods(index, class) {
-                items.extend(emitter.in_class(index, |emitter| {
+            let owner = classes.defined_by(&emitter.model, class);
+            for (def, key, _) in emitter.methods(owner, class) {
+                items.extend(emitter.in_class(owner, owner, |emitter| {
                     emit_functions(emitter, def, &key, &HashMap::new())
                 })?);
+                items.extend(emitter.inherited(owner, def, &key)?);
             }
         }
         for def in analysis::scope_functions(&emitter.model, slice::from_ref(stmt)) {
@@ -121,7 +122,7 @@ pub(super) fn emit_module<'db>(
 // Emit a function and the functions nested in it. Their bodies call by name
 // the functions of their own scope and of the scopes around them, which
 // `visible` holds by name.
-fn emit_functions(
+pub(super) fn emit_functions(
     emitter: &mut Emitter,
     def: &StmtFunctionDef,
     key: &str,
@@ -180,7 +181,8 @@ pub(super) fn declare_globals(shared: &Shared, index: usize) -> TokenStream {
         .iter()
         .map(|(slot, _, _)| format_ident!("G{slot}"))
         .collect();
-    let visibility = (index != 0).then(|| quote!(pub(crate)));
+    let nested = index != 0 || shared.kind == Crate::Library;
+    let visibility = nested.then(|| quote!(pub(crate)));
     let statics = globals.iter().zip(&ids).map(|((_, name, ty), id)| {
         let name = format!(" {name}");
         quote! {
@@ -189,7 +191,7 @@ pub(super) fn declare_globals(shared: &Shared, index: usize) -> TokenStream {
         }
     });
     let statics = (!globals.is_empty()).then(|| quote!(thread_local! { #(#statics)* }));
-    let reset = (index != 0 || shared.kind == Crate::Library).then(|| {
+    let reset = nested.then(|| {
         quote! {
             fn reset() {
                 #(rt::Global::clear(&#ids);)*

@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
@@ -8,7 +8,7 @@ use ruff_python_ast::{
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::{
-    Emitter, Unsupported, classes, functions, imports, operands::Operand, projection::Consumption,
+    Emitter, Mismatch, Unsupported, functions, imports, operands::Operand, projection::Consumption,
     scope::Access, sets, stmt,
 };
 use crate::analysis::{self, ownership::Operations};
@@ -99,10 +99,7 @@ pub(super) fn unbox(code: TokenStream, ty: RustType) -> Result<Typed> {
             RustType::Callable(_) => unreachable!("no value holds a function"),
             RustType::Generator => bail!("no value holds a generator"),
             RustType::Iterable => ("iterable", ty),
-            RustType::Object(class) => {
-                let class = classes::path(class.index);
-                return Ok((quote!(object::<#class>), ty));
-            }
+            RustType::Object(_) => return Ok((quote!(object::<#ty>), ty)),
         };
         let name = format_ident!("{name}");
         Ok((quote!(#name), ty))
@@ -118,6 +115,25 @@ pub(super) fn unbox(code: TokenStream, ty: RustType) -> Result<Typed> {
             (quote!(#code.#method()?), ty)
         }
     })
+}
+
+// Report whether an object stored as `storage` needs a cast to be read as
+// `narrowed`, which a test proved to be a class that inherits from it.
+pub(super) fn casts(storage: RustType, narrowed: RustType) -> bool {
+    match (storage, narrowed) {
+        (RustType::Optional(storage), RustType::Optional(narrowed)) => casts(*storage, *narrowed),
+        (RustType::Optional(storage), narrowed) => casts(*storage, narrowed),
+        (RustType::Object(storage), RustType::Object(narrowed)) => !narrowed.holds(storage),
+        _ => false,
+    }
+}
+
+pub(super) fn cast(value: Typed, narrowed: RustType) -> Result<Typed> {
+    if casts(value.1, narrowed) {
+        unbox(boxed(value), narrowed)
+    } else {
+        Ok(value)
+    }
 }
 
 // Convert a value to a representation that holds it, or return `None` when
@@ -156,6 +172,17 @@ pub(super) fn convert((code, ty): Typed, target: RustType) -> Option<TokenStream
         }
         (RustType::Optional(RustType::Number), RustType::Optional(RustType::Int)) => {
             quote!(#code.map(PyNumber::integer).transpose()?)
+        }
+        (RustType::Object(class), RustType::Object(base)) if base.holds(class) => {
+            let code = stmt::ungroup(code);
+            quote!(#target::from(#code))
+        }
+        (
+            RustType::Optional(RustType::Object(class)),
+            RustType::Optional(RustType::Object(base)),
+        ) if base.holds(class) => {
+            let base = RustType::Object(base);
+            quote!(#code.map(#base::from))
         }
         (RustType::Optional(_), _) => return None,
         (_, RustType::Optional(inner)) => {
@@ -361,7 +388,10 @@ impl Emitter<'_, '_> {
                     false,
                 )
             } else {
-                anyhow!("{}: expected {target}, got {found}", self.location(at))
+                Mismatch::error(format!(
+                    "{}: expected {target}, got {found}",
+                    self.location(at)
+                ))
             }
         })
     }
@@ -674,7 +704,7 @@ impl Emitter<'_, '_> {
             return Ok(imports::guarded(guard, read));
         }
         if let Some(read) = self.member(attr, inferred, consumption)? {
-            return Ok(read);
+            return self.widened(read, inferred, attr.start());
         }
         if !matches!(attr.attr.as_str(), "real" | "imag") {
             bail!("{}: unsupported expression", self.location(attr.start()));

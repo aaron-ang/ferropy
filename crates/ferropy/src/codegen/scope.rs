@@ -12,7 +12,7 @@ use ruff_text_size::{Ranged, TextRange};
 use super::comprehensions::Variable;
 use super::{
     Emitter, Unsupported, classes,
-    expr::{self, Typed},
+    expr::{self, Typed, casts},
     functions, stmt, unwind,
 };
 use crate::analysis::{self, named, ownership::Operations};
@@ -110,6 +110,7 @@ fn holds(storage: RustType, narrowed: RustType) -> bool {
     match (storage, narrowed) {
         _ if storage.join(narrowed) == storage => true,
         _ if storage.is_numeric() && narrowed.is_numeric() => true,
+        (RustType::Object(_), RustType::Object(_)) => true,
         (RustType::Optional(inner), RustType::Optional(narrowed)) => holds(*inner, *narrowed),
         (RustType::Optional(inner), narrowed) => holds(*inner, narrowed),
         _ => false,
@@ -134,12 +135,13 @@ fn load(
     owned: bool,
     mut read: impl FnMut(bool) -> TokenStream,
 ) -> Result<Typed> {
+    let owned = owned || casts(storage, narrowed);
     let value = if storage.is_copy() {
         place.clone()
     } else {
         read(owned)
     };
-    match storage {
+    let value = match storage {
         // ty proves a narrowed local holds a value, and the strict gate
         // rejects a read that a call could make stale.
         RustType::Optional(_) if narrowed == RustType::None => Ok((quote!(()), RustType::None)),
@@ -160,7 +162,8 @@ fn load(
         }
         // A tagged number stays tagged when ty narrows it.
         _ => Ok((value, storage)),
-    }
+    }?;
+    expr::cast(value, narrowed)
 }
 
 impl Emitter<'_, '_> {
@@ -328,6 +331,25 @@ impl Emitter<'_, '_> {
         })?;
         let id = local.id();
         Some((quote!(#id), local.ty))
+    }
+
+    // Read the first parameter of the function being emitted for the code at
+    // `range`, unless the function shares or deletes it.
+    pub(super) fn first_parameter(&mut self, range: TextRange, owned: bool) -> Option<Typed> {
+        let (name, local) = self
+            .locals
+            .iter()
+            .find(|(_, local)| local.slot == 0 && local.parameter)?;
+        if !self.bound.contains(name) || local.cell() || self.poisoned.contains(name) {
+            return None;
+        }
+        let (id, ty) = (local.id(), local.ty);
+        let value = if owned {
+            self.ownership.read(id, range)
+        } else {
+            self.ownership.borrow(id, range)
+        };
+        Some((value, ty))
     }
 
     // Read the value of a local that a nested function reads, at its
@@ -525,8 +547,7 @@ impl Emitter<'_, '_> {
         let path = if module == self.module {
             quote!(#id)
         } else {
-            let module = format_ident!("m{module}");
-            quote!(crate::#module::#id)
+            self.shared.path(module, &id)
         };
         (path, storage)
     }
@@ -584,7 +605,7 @@ impl Emitter<'_, '_> {
             Access::Attribute => quote!(rt::Global::attribute(&#path, #owner, #name)?),
             Access::Import => quote!(rt::Global::import(&#path, #owner, #name)?),
         };
-        Ok(match storage {
+        let value = match storage {
             RustType::Optional(_) if narrowed == RustType::None => {
                 (expr::discard(&load, quote!(())), RustType::None)
             }
@@ -597,7 +618,8 @@ impl Emitter<'_, '_> {
                 (quote!(#load.iter()), RustType::Generator)
             }
             _ => (load, storage),
-        })
+        };
+        expr::cast(value, narrowed)
     }
 
     // Widen a local's storage so it also holds `ty`, and return the storage.

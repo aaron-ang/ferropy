@@ -1,0 +1,150 @@
+---
+source: crates/ferropy/tests/codegen/classes.rs
+expression: translation
+---
+mod classes {
+    use ferropy_runtime::{self as rt, PyInt, Truth, Value};
+    pub(crate) static D0: rt::Description = rt::Description {
+        name: "Base",
+        module: "__main__",
+        bases: &[],
+    };
+    /// `__main__.Base`
+    #[derive(Default)]
+    pub(crate) struct C0 {
+        /// size
+        pub(crate) a0: rt::Attribute<PyInt>,
+    }
+    impl rt::Instance for C0 {
+        const CLASS: &'static rt::Description = &D0;
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub(crate) enum E0 {
+        V0(rt::Object<C0>),
+        V1(rt::Object<C1>),
+    }
+    impl E0 {
+        pub(crate) fn class(&self) -> &'static rt::Description {
+            rt::Handle::class(self)
+        }
+        /// size
+        #[inline]
+        pub(crate) fn a0(&self) -> &rt::Attribute<PyInt> {
+            match self {
+                Self::V0(object) => &object.a0,
+                Self::V1(object) => &object.a0,
+            }
+        }
+    }
+    impl rt::Handle for E0 {
+        const CLASS: &'static rt::Description = &crate::classes::D0;
+        fn class(&self) -> &'static rt::Description {
+            match self {
+                Self::V0(object) => rt::Handle::class(object),
+                Self::V1(object) => rt::Handle::class(object),
+            }
+        }
+        fn downcast(object: &rt::AnyObject) -> Option<Self> {
+            if let Some(object) = rt::Handle::downcast(object) {
+                return Some(Self::V0(object));
+            }
+            if let Some(object) = rt::Handle::downcast(object) {
+                return Some(Self::V1(object));
+            }
+            None
+        }
+    }
+    impl Truth for E0 {
+        fn truth(&self) -> bool {
+            true
+        }
+    }
+    impl From<E0> for Value {
+        fn from(object: E0) -> Self {
+            match object {
+                E0::V0(object) => Self::from(object),
+                E0::V1(object) => Self::from(object),
+            }
+        }
+    }
+    impl From<rt::Object<C0>> for E0 {
+        fn from(object: rt::Object<C0>) -> Self {
+            Self::V0(object)
+        }
+    }
+    impl From<rt::Object<C1>> for E0 {
+        fn from(object: rt::Object<C1>) -> Self {
+            Self::V1(object)
+        }
+    }
+    pub(crate) static D1: rt::Description = rt::Description {
+        name: "Leaf",
+        module: "__main__",
+        bases: &[&D0],
+    };
+    /// `__main__.Leaf`
+    #[derive(Default)]
+    pub(crate) struct C1 {
+        /// size
+        pub(crate) a0: rt::Attribute<PyInt>,
+    }
+    impl rt::Instance for C1 {
+        const CLASS: &'static rt::Description = &D1;
+    }
+}
+fn f1(v0: &rt::Object<crate::classes::C0>) -> rt::Result<()> {
+    (*v0).a0.set(PyInt::from(1i64));
+    Ok(())
+}
+fn f3(v0: &rt::Object<crate::classes::C1>) -> rt::Result<()> {
+    (*v0).a0.set(PyInt::from(1i64));
+    Ok(())
+}
+fn f2(v0: &rt::Object<crate::classes::C0>) -> rt::Result<PyInt> {
+    {
+        let target = (*v0).clone();
+        let value = target.a0.get(&crate::classes::D0, "size")? + PyInt::from(1i64);
+        target.a0.set(value);
+    }
+    return Ok((*v0).a0.get(&crate::classes::D0, "size")?);
+}
+fn f4(v0: &rt::Object<crate::classes::C1>) -> rt::Result<PyInt> {
+    {
+        let target = (*v0).clone();
+        let value = target.a0.get(&crate::classes::D1, "size")? + PyInt::from(1i64);
+        target.a0.set(value);
+    }
+    return Ok((*v0).a0.get(&crate::classes::D1, "size")?);
+}
+fn f6(v0: &rt::Object<crate::classes::C1>) -> rt::Result<PyInt> {
+    return Ok((f4(&(*v0))? + (*v0).a0.get(&crate::classes::D1, "size")?));
+}
+fn f7(v0: &crate::classes::E0) -> rt::Result<PyInt> {
+    return Ok(
+        ((match &(*v0) {
+            crate::classes::E0::V0(object) => f2(&object)?,
+            crate::classes::E0::V1(object) => f4(&object)?,
+        })
+            + ({
+                let object = &(*v0);
+                object.a0().get(object.class(), "size")?
+            })),
+    );
+}
+fn run() -> rt::Result<()> {
+    f6(
+        &({
+            let object = rt::Object::new(crate::classes::C1::default());
+            f3(&object)?;
+            object
+        }),
+    )?;
+    f7(
+        &crate::classes::E0::from({
+            let object = rt::Object::new(crate::classes::C1::default());
+            f3(&object)?;
+            object
+        }),
+    )?;
+    Ok(())
+}
