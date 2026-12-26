@@ -154,11 +154,13 @@ pub(super) enum Build {
 }
 
 /// Build the program at `path` in `checkout` for the Python release
-/// `python` and compare the binary with `CPython`. The binary, and the
-/// cache it unpacks into, go in the build directory, `.ferropy/<name>`,
-/// which is removed afterwards: a fallback binary holds the standard
-/// library, and the corpus's would not fit on a CI runner. It keeps the
-/// program's file name, so both report the same name for themselves.
+/// `python` and compare the binary with `CPython`. The binary goes in the
+/// build directory, `.ferropy/<name>`, and unpacks into a private temporary
+/// directory, since it refuses a cache below a directory that others can
+/// write to, as the checkout can be. Both are removed afterwards: a fallback
+/// binary holds the standard library, and the corpus's would not fit on a CI
+/// runner. It keeps the program's file name, so both report the same name
+/// for themselves.
 pub(super) fn build(
     ferropy: &Path,
     checkout: &Path,
@@ -189,20 +191,15 @@ pub(super) fn build(
         .output()
         .with_context(|| format!("cannot run {}", ferropy.display()))?;
     let build = if output.status.success() {
-        compare::compare(
-            &binary,
-            &package.join("cache"),
-            checkout,
-            path,
-            python,
-            environment,
+        let cache = tempfile::tempdir().context("cannot create a cache directory")?;
+        compare::compare(&binary, cache.path(), checkout, path, python, environment).map(
+            |behavior| {
+                let fallback = units(&String::from_utf8_lossy(&output.stderr))
+                    .inspect_err(|error| eprintln!("warning: {path}: {error}"))
+                    .unwrap_or_default();
+                Build::Built { behavior, fallback }
+            },
         )
-        .map(|behavior| {
-            let fallback = units(&String::from_utf8_lossy(&output.stderr))
-                .inspect_err(|error| eprintln!("warning: {path}: {error}"))
-                .unwrap_or_default();
-            Build::Built { behavior, fallback }
-        })
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let errors = errors(&stderr);
