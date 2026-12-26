@@ -8,7 +8,7 @@ use ruff_db::{parsed::ParsedModuleRef, source};
 use ruff_python_ast::{
     Alias, CmpOp, Comprehension, Decorator, ExceptHandler, Expr, ExprCall, ExprContext,
     ExprGenerator, ExprLambda, ExprList, ExprName, ExprStarred, ExprTuple, Keyword, Parameter,
-    Stmt, StmtFor, StmtFunctionDef, StmtImportFrom, StmtReturn, UnaryOp,
+    ParameterWithDefault, Stmt, StmtFor, StmtFunctionDef, StmtImportFrom, StmtReturn, UnaryOp,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextLen, TextRange};
@@ -695,30 +695,47 @@ impl<'a> Validator<'a, '_> {
     fn function_binding(&self, binding: &Binding) -> bool {
         match binding {
             Binding::Name(_) => false,
-            Binding::Parameter(parameter) => parameter.annotation().is_some_and(|annotation| {
-                analysis::callable_annotation(self.model, annotation).is_some()
-            }),
+            Binding::Parameter(parameter) => self.callable_parameter(parameter),
             Binding::Other => true,
         }
     }
 
+    fn callable_parameter(&self, parameter: &ParameterWithDefault) -> bool {
+        parameter.annotation().is_some_and(|annotation| {
+            analysis::callable_annotation(self.model, annotation).is_some()
+        })
+    }
+
     // A `Callable` parameter borrows the function it receives, which a
-    // stored generator cannot outlive. Lifted nested functions receive their
-    // captures as parameters, so every enclosing `def` counts.
-    fn check_callables(&mut self, generator: &ExprGenerator) {
-        let callable = self.enclosing.iter().find_map(|(def, _)| {
-            def.parameters.iter().find(|parameter| {
-                parameter.annotation().is_some_and(|annotation| {
-                    analysis::callable_annotation(self.model, annotation).is_some()
-                })
-            })
-        });
-        if let Some(parameter) = callable {
-            let construct = format!(
-                "generator expression stored in a function with `Callable` parameter `{}`",
-                parameter.name().id
-            );
-            self.unsupported(generator.range(), &Unsupported::new(construct, true));
+    // stored generator cannot outlive. A lifted nested function receives the
+    // parameters it reads as arguments, so a generator that reads one
+    // borrows them too.
+    fn check_callables(&mut self, generator: &'a ExprGenerator) {
+        let callables: Vec<TextRange> = self
+            .enclosing
+            .iter()
+            .flat_map(|(def, _)| def.parameters.iter_non_variadic_params())
+            .filter(|parameter| self.callable_parameter(parameter))
+            .map(|parameter| parameter.name().range())
+            .collect();
+        if callables.is_empty() {
+            return;
+        }
+        let enclosing: Vec<&StmtFunctionDef> = self.enclosing.iter().map(|(def, _)| *def).collect();
+        let reached = closure::reaches(self.model, self.parsed, generator, &enclosing, &callables);
+        if let Some((read, parameter)) = reached {
+            let construct = if read.range() == parameter.range() {
+                format!(
+                    "stored generator expression that reads `Callable` parameter `{}`",
+                    parameter.id
+                )
+            } else {
+                format!(
+                    "stored generator expression that reads `{}`, which reaches `Callable` parameter `{}`",
+                    read.id, parameter.id
+                )
+            };
+            self.unsupported(read.range(), &Unsupported::new(construct, true));
         }
     }
 
