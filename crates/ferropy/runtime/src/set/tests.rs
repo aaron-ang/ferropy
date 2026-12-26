@@ -2,11 +2,9 @@ use std::fmt::Debug;
 
 use num_bigint::BigInt;
 
-use crate::{Complex64, PyDict, PyFrozenSet, PyInt, PyList, PySet, PyTuple, Python, Result, Value};
+use crate::{Complex64, PyDict, PyFrozenSet, PyInt, PyList, PySet, PyTuple, Result, Value};
 
 use super::Source;
-
-const PYTHON: Python = Python::V3_14;
 
 fn int(n: impl Into<BigInt>) -> Value {
     Value::Int(PyInt::from(n.into()))
@@ -170,7 +168,10 @@ fn comparisons_test_subsets() {
     assert!(set([1, 2]).greater(&set([1]).into()));
     assert!(!set([1]).less(&set([1]).into()));
     assert!(set([1, 2]).is_disjoint(range([3])).unwrap());
-    assert!(set([1]).is_subset(range(0..3), PYTHON).unwrap());
+    assert!(set([1]).is_subset(range(0..3)).unwrap());
+    let unhashable = Value::List(PyList::new(Vec::new()));
+    let rest = Source::values(vec![int(1), unhashable]);
+    assert!(set([1]).is_subset(rest).unwrap());
     assert!(set([1, 5]).is_superset(range([5])).unwrap());
 }
 
