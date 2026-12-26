@@ -7,7 +7,7 @@ use ty_python_semantic::{HasType, SemanticModel, types::Type};
 
 use crate::analysis;
 use crate::db::TranspilerDb;
-use crate::program::{self, Program, Reach};
+use crate::program::{self, Program};
 
 pub(crate) const SOURCE: &str = include_str!("../python/ferropy/__init__.py");
 
@@ -78,9 +78,9 @@ pub(crate) fn selected(program: &Program, def: &StmtFunctionDef) -> bool {
 
 fn imported(program: &Program) -> bool {
     program.modules.iter().any(|module| {
-        program::import_statements(module.parsed.suite(), Reach::Runtime)
+        program::runtime_imports(module.parsed.suite(), &module.dead)
             .into_iter()
-            .any(|stmt| {
+            .any(|(stmt, _)| {
                 let resolves = |name: Option<&str>, level| {
                     module
                         .model

@@ -1,10 +1,6 @@
 use std::collections::HashSet;
 
-use ruff_python_ast::{
-    Expr, Stmt,
-    visitor::{self, Visitor},
-};
-use ruff_text_size::{Ranged as _, TextRange};
+use ruff_python_ast::Expr;
 use ty_python_core::{
     FileScopeId,
     definition::{Definition, DefinitionKind},
@@ -12,7 +8,7 @@ use ty_python_core::{
 };
 use ty_python_semantic::{HasType as _, types::Type};
 
-use crate::program::{self, Program};
+use crate::program::Program;
 
 pub(super) fn available(program: &Program, module: usize, expr: &Expr) -> bool {
     Bindings {
@@ -86,7 +82,9 @@ impl<'db> Bindings<'_, 'db> {
         }
         let parsed = &program.modules[module].parsed;
         let kind = definition.kind(db);
-        let available = !type_only(parsed.suite(), kind.target_range(parsed))
+        let available = !program.modules[module]
+            .dead
+            .contains(kind.target_range(parsed))
             && match kind {
                 DefinitionKind::ImportFrom(import) => program
                     .source_index(module, import.import(parsed))
@@ -110,35 +108,4 @@ impl<'db> Bindings<'_, 'db> {
         self.pending.remove(&definition);
         available
     }
-}
-
-fn type_only(body: &[Stmt], range: TextRange) -> bool {
-    struct Find {
-        range: TextRange,
-        found: bool,
-    }
-    impl<'a> Visitor<'a> for Find {
-        fn visit_stmt(&mut self, stmt: &'a Stmt) {
-            if !stmt.range().contains_range(self.range) {
-                return;
-            }
-            if let Stmt::If(block) = stmt
-                && program::is_type_checking(&block.test)
-                && block
-                    .body
-                    .iter()
-                    .any(|stmt| stmt.range().contains_range(self.range))
-            {
-                self.found = true;
-            } else {
-                visitor::walk_stmt(self, stmt);
-            }
-        }
-    }
-    let mut find = Find {
-        range,
-        found: false,
-    };
-    find.visit_body(body);
-    find.found
 }

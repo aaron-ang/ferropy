@@ -1,16 +1,36 @@
+use indoc::indoc;
+
 use super::*;
+use crate::testing;
 
 #[test]
-fn skips_type_checking_and_marks_imports_in_functions() {
-    let code = "class C:\n    def f(self):\n        import a\n\
-                    if typing.TYPE_CHECKING:\n    import b\nelse:\n    import c\n\
-                    if TYPE_CHECKING:\n    import d\n";
-    let parsed = ruff_python_parser::parse_module(code).unwrap();
-    let names: Vec<_> = runtime_imports(parsed.suite())
-        .into_iter()
-        .filter_map(|(stmt, deferred)| {
-            Some((stmt.as_import_stmt()?.names[0].name.to_string(), deferred))
-        })
-        .collect();
-    assert_eq!(names, [("a".to_owned(), true), ("c".to_owned(), false)]);
+fn skips_dead_code_and_marks_imports_in_functions() {
+    let code = indoc! {"
+        import typing
+
+        class C:
+            def f(self):
+                import a
+
+        if typing.TYPE_CHECKING:
+            import b
+        else:
+            import c
+        if other.TYPE_CHECKING:
+            import d
+    "};
+    let names = testing::with_model(&[("input.py", code)], |model, body| {
+        runtime_imports(body, &Dead::in_module(model, body))
+            .into_iter()
+            .map(|(stmt, deferred)| {
+                let import = stmt.as_import_stmt().unwrap();
+                (import.names[0].name.to_string(), deferred)
+            })
+            .collect::<Vec<_>>()
+    });
+    let expected = [("typing", false), ("a", true), ("c", false), ("d", false)];
+    assert_eq!(
+        names,
+        expected.map(|(name, deferred)| (name.to_owned(), deferred))
+    );
 }

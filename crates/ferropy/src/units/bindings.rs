@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use ruff_db::source;
 use ruff_python_ast::{
@@ -10,11 +10,11 @@ use ty_python_core::{
     FileScopeId, SemanticIndex, definition::DefinitionKind, place::ScopedPlaceId,
     static_dunder_all, symbol::Symbol,
 };
-use ty_python_semantic::{HasType, SemanticModel, types::Type};
+use ty_python_semantic::{HasType, types::Type};
 
 use super::{Layout, Piece};
-use crate::analysis;
-use crate::program::Program;
+use crate::analysis::{self, dead::Dead};
+use crate::program::{Module, Program};
 
 /// A unit that may bind a name, with the code through which it may, such as
 /// a `*` import from outside the program, if it is not known to.
@@ -135,12 +135,9 @@ pub(super) fn owners(program: &Program, layout: &Layout) -> (Owners, Vec<Binding
         stars: Vec::new(),
     };
     for (index, module) in program.modules.iter().enumerate() {
-        let mut tails = TerminalTails::default();
-        tails.visit_body(module.parsed.suite());
-        tails.0.sort_unstable_by_key(Ranged::start);
-        finder.definitions(index, &tails.0);
+        finder.definitions(index);
         for (unit, piece) in layout.pieces(index, module.parsed.suite()) {
-            finder.statement(index, unit, piece, &tails.0);
+            finder.statement(index, unit, piece);
         }
     }
     for binding in &finder.bindings {
@@ -166,7 +163,7 @@ struct Finder<'p, 'db> {
 
 impl Finder<'_, '_> {
     // Record the globals ty's definitions in a module bind.
-    fn definitions(&mut self, index: usize, tails: &[TextRange]) {
+    fn definitions(&mut self, index: usize) {
         let (program, layout) = (self.program, self.layout);
         let module = &program.modules[index];
         let parsed = &module.parsed;
@@ -188,7 +185,7 @@ impl Finder<'_, '_> {
                     continue;
                 }
                 let range = kind.target_range(parsed);
-                if unreachable_in_tail(&module.model, tails, range) {
+                if module.dead.contains(range) {
                     continue;
                 }
                 let unit = layout.unit(program, index, range);
@@ -229,17 +226,16 @@ impl Finder<'_, '_> {
 
     // Record the `*` imports in a piece of the top level at any depth, and the
     // bindings ty has no definition for: deletions, module attributes and `setattr`.
-    fn statement(&mut self, index: usize, unit: usize, piece: Piece, tails: &[TextRange]) {
+    fn statement(&mut self, index: usize, unit: usize, piece: Piece) {
         let program = self.program;
-        let model = &program.modules[index].model;
-        if unreachable_in_tail(model, tails, piece.stmt().range()) {
+        let Module { model, dead, .. } = &program.modules[index];
+        if dead.contains(piece.stmt().range()) {
             return;
         }
         let db: &dyn ty_python_core::Db = model.db();
         let semantic = ty_python_core::semantic_index(db, model.program_file());
         let mut stores = Stores {
-            model,
-            tails,
+            dead,
             stars: Vec::new(),
             deleted: Vec::new(),
             attributes: Vec::new(),
@@ -269,25 +265,26 @@ impl Finder<'_, '_> {
             }
         }
         for (expr, attribute) in stores.attributes {
-            if let Some(target) = program.module_of(index, &attribute.value) {
+            for target in modules_of(program, index, &attribute.value) {
                 let spelling = written(program, index, expr);
                 let binding = Binding::new(unit, target, &attribute.attr, &spelling, expr.range());
                 self.bindings.push(binding);
             }
         }
         for call in stores.calls {
-            match setattr(program, index, call) {
-                Some((target, Some(name))) => {
+            let Some((targets, name)) = setattr(program, index, call) else {
+                continue;
+            };
+            for target in targets {
+                if let Some(name) = name {
                     let object = written(program, index, &call.arguments.args[0]);
                     let spelling = attribute(&object, name);
                     let binding = Binding::new(unit, target, name, &spelling, call.range());
                     self.bindings.push(binding);
-                }
-                Some((target, None)) => {
+                } else {
                     let star = (unit, spelling(program, index, call));
                     self.owners.add_star(target, star);
                 }
-                None => {}
             }
         }
     }
@@ -318,37 +315,6 @@ impl Finder<'_, '_> {
     }
 }
 
-#[derive(Default)]
-struct TerminalTails(Vec<TextRange>);
-
-impl<'a> Visitor<'a> for TerminalTails {
-    fn visit_body(&mut self, body: &'a [Stmt]) {
-        for (index, stmt) in body.iter().enumerate() {
-            self.visit_stmt(stmt);
-            if matches!(
-                stmt,
-                Stmt::Return(_) | Stmt::Raise(_) | Stmt::Break(_) | Stmt::Continue(_)
-            ) {
-                if let Some((first, last)) = body.get(index + 1).zip(body.last()) {
-                    self.0.push(TextRange::new(first.start(), last.end()));
-                }
-                break;
-            }
-        }
-    }
-}
-
-// ty also marks type-only branches unreachable, even when fallback code runs them.
-fn unreachable_in_tail(model: &SemanticModel, tails: &[TextRange], range: TextRange) -> bool {
-    let Some(index) = tails
-        .partition_point(|tail| tail.start() <= range.start())
-        .checked_sub(1)
-    else {
-        return false;
-    };
-    tails[index].contains_range(range) && analysis::unreachable(model, range)
-}
-
 fn binds_global(semantic: &SemanticIndex, scope: FileScopeId, name: &str) -> bool {
     scope.is_global()
         || semantic
@@ -360,18 +326,17 @@ fn binds_global(semantic: &SemanticIndex, scope: FileScopeId, name: &str) -> boo
 // The `*` imports in a statement, the names it deletes, the attributes it
 // stores or deletes, and the calls that may be to `setattr` or `delattr`, at
 // any depth. Python allows `*` imports only at module level.
-struct Stores<'a, 'm, 'db> {
-    model: &'m SemanticModel<'db>,
-    tails: &'m [TextRange],
+struct Stores<'a, 'd> {
+    dead: &'d Dead,
     stars: Vec<&'a StmtImportFrom>,
     deleted: Vec<&'a ExprName>,
     attributes: Vec<(&'a Expr, &'a ExprAttribute)>,
     calls: Vec<&'a ExprCall>,
 }
 
-impl<'a> Visitor<'a> for Stores<'a, '_, '_> {
+impl<'a> Visitor<'a> for Stores<'a, '_> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        if unreachable_in_tail(self.model, self.tails, stmt.range()) {
+        if self.dead.contains(stmt.range()) {
             return;
         }
         if let Stmt::ImportFrom(import) = stmt
@@ -383,9 +348,6 @@ impl<'a> Visitor<'a> for Stores<'a, '_, '_> {
     }
 
     fn visit_expr(&mut self, expr: &'a Expr) {
-        if unreachable_in_tail(self.model, self.tails, expr.range()) {
-            return;
-        }
         match expr {
             Expr::Name(name) if name.ctx == ExprContext::Del => self.deleted.push(name),
             Expr::Attribute(attribute)
@@ -401,35 +363,83 @@ impl<'a> Visitor<'a> for Stores<'a, '_, '_> {
     }
 }
 
-/// The program module whose attribute a call to the builtin `setattr` or
-/// `delattr` binds, and the attribute's name when the call spells it as a
+// The program modules that `expr` may evaluate to. ty types an expression that
+// it proves unreachable as `Never`, but the interpreter may run it, so there
+// the modules come from the imports that bind the name.
+fn modules_of(program: &Program, module: usize, expr: &Expr) -> BTreeSet<usize> {
+    let Module { model, parsed, .. } = &program.modules[module];
+    if !analysis::unreachable(model, expr.range()) {
+        return program.module_of(module, expr).into_iter().collect();
+    }
+    let db = model.db();
+    let resolve = |name: &str| program.module_index(model.resolve_module(Some(name), 0)?.file(db)?);
+    match expr {
+        Expr::Name(name) => analysis::definitions_named(model, &name.id)
+            .into_iter()
+            .filter_map(|definition| match definition.kind(db) {
+                DefinitionKind::Import(import) => {
+                    let alias = import.alias(parsed);
+                    // `import a.b` binds `a`.
+                    resolve(alias.asname.as_ref().map_or(&name.id, |_| &alias.name.id))
+                }
+                DefinitionKind::ImportFrom(from) => {
+                    let import = from.import(parsed);
+                    let source = model.resolve_module(import.module.as_deref(), import.level)?;
+                    let name = &from.alias(parsed).name;
+                    resolve(&format!("{}.{name}", source.name(db)))
+                }
+                _ => None,
+            })
+            .collect(),
+        Expr::Attribute(attribute) => modules_of(program, module, &attribute.value)
+            .into_iter()
+            .filter_map(|package| {
+                let package = &program.modules[package].name;
+                resolve(&format!("{package}.{}", attribute.attr))
+            })
+            .collect(),
+        _ => BTreeSet::new(),
+    }
+}
+
+/// The program modules whose attribute a call to the builtin `setattr` or
+/// `delattr` may bind, and the attribute's name when the call spells it as a
 /// literal.
 pub(super) fn setattr<'a>(
     program: &Program,
     module: usize,
     call: &'a ExprCall,
-) -> Option<(usize, Option<&'a str>)> {
+) -> Option<(BTreeSet<usize>, Option<&'a str>)> {
     let [object, name, ..] = &*call.arguments.args else {
         return None;
     };
     let model = &program.modules[module].model;
     let db = model.db();
-    let ty @ Type::FunctionLiteral(_) = call.func.inferred_type(model)? else {
-        return None;
+    let builtin = if analysis::unreachable(model, call.range()) {
+        call.func.as_name_expr().is_some_and(|name| {
+            matches!(name.id.as_str(), "setattr" | "delattr")
+                && analysis::definitions_named(model, &name.id).is_empty()
+        })
+    } else {
+        let ty @ Type::FunctionLiteral(_) = call.func.inferred_type(model)? else {
+            return None;
+        };
+        let definition = ty
+            .definition(db, &model.program_environment())?
+            .definition()?;
+        let builtins = model.resolve_module(Some("builtins"), 0)?.file(db)?;
+        let function = definition.name(db);
+        definition.file(db) == builtins
+            && matches!(function.as_deref(), Some("setattr" | "delattr"))
     };
-    let definition = ty
-        .definition(db, &model.program_environment())?
-        .definition()?;
-    let builtins = model.resolve_module(Some("builtins"), 0)?.file(db)?;
-    let function = definition.name(db);
-    let builtin = definition.file(db) == builtins
-        && matches!(function.as_deref(), Some("setattr" | "delattr"));
-    let target = program.module_of(module, object).filter(|_| builtin)?;
+    if !builtin {
+        return None;
+    }
     let name = match name {
         Expr::StringLiteral(string) => Some(string.value.to_str()),
         _ => None,
     };
-    Some((target, name))
+    Some((modules_of(program, module, object), name))
 }
 
 /// How the code spells a name or attribute, on one line even when the

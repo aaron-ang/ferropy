@@ -1,14 +1,17 @@
 use indoc::indoc;
 
 use super::*;
+use crate::testing;
 
 fn names(code: &str) -> Vec<String> {
     names_on(code, PythonVersion::PY314)
 }
 
 fn names_on(code: &str, version: PythonVersion) -> Vec<String> {
-    let parsed = ruff_python_parser::parse_module(code).unwrap();
-    imports(parsed.suite(), version)
+    let found = testing::with_model(&[("input.py", code)], |model, body| {
+        imports(body, &Dead::in_module(model, body), version)
+    });
+    found
         .into_iter()
         .map(|(stmt, _)| match stmt {
             Stmt::Import(import) => import.names[0].name.to_string(),
@@ -88,6 +91,7 @@ fn finds_imports_in_module_class_and_function_docstrings() {
         >>> import a
         """
         import ignored
+        from typing import TYPE_CHECKING
 
 
         class C:
@@ -161,7 +165,11 @@ fn finds_imports_in_module_test_dictionaries() {
 
 #[test]
 fn finds_imports_of_doctest_that_run() {
-    let runs = |code| runs(ruff_python_parser::parse_module(code).unwrap().suite());
+    let runs = |code| {
+        testing::with_model(&[("input.py", code)], |model, body| {
+            runs(body, &Dead::in_module(model, body))
+        })
+    };
     assert!(runs("def main():\n    import doctest\n"));
     assert!(runs("from doctest import testmod\n"));
     assert!(runs("import os, doctest.x\n"));
@@ -182,6 +190,20 @@ fn skips_examples_that_do_not_parse() {
             >>> import (
             >>> import a
             """
+    "#};
+    assert_eq!(names(code), ["a"]);
+}
+
+#[test]
+fn keeps_imports_that_an_example_guards() {
+    // The module may rebind the name before the example runs.
+    let code = indoc! {r#"
+        """
+        >>> if TYPE_CHECKING:
+        ...     import a
+        >>> if False:
+        ...     import b
+        """
     "#};
     assert_eq!(names(code), ["a"]);
 }

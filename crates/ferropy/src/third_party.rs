@@ -34,11 +34,10 @@ use ruff_db::{
     system::{SystemPath, SystemPathBuf},
 };
 use ty_module_resolver::{Db, ImportingFile, Module, ModuleName, ResolverEnvironment, SearchPath};
+use ty_python_semantic::SemanticModel;
 
 pub(crate) use self::{native::Target, search::installed};
 pub(crate) use wheel::{check as check_wheel, resources as wheel_resources};
-
-use crate::db::TranspilerDb;
 
 const EMBEDDED: &str = "in a program that runs in the embedded interpreter";
 
@@ -52,16 +51,25 @@ pub(crate) struct StandardLibrary {
 
 /// Resolve a runtime import from the program's own directory.
 pub(crate) fn local<'db>(
-    db: &'db TranspilerDb,
+    db: &'db dyn ty_python_semantic::Db,
     root: &SystemPath,
     file: File,
     name: &ModuleName,
 ) -> Option<Module<'db>> {
-    resolve(db, db.program().resolver_environment(db), root, file, name).filter(|module| {
+    let resolver = db.program_file(file).program(db).resolver_environment(db);
+    resolve(db, resolver, root, file, name).filter(|module| {
         module
             .search_path(db)
             .is_some_and(SearchPath::is_first_party)
     })
+}
+
+/// Report whether a file of the program shadows the module `name` that an
+/// import in `model`'s file names, which ty reserves for its own stub.
+pub(crate) fn shadowed(model: &SemanticModel, name: &str) -> bool {
+    let (db, file) = (model.db(), model.file());
+    ModuleName::new(name)
+        .is_some_and(|name| local(db, db.project_root(file), file, &name).is_some())
 }
 
 // Resolve `name` as an import in `file` runs. ty's runtime mode keeps

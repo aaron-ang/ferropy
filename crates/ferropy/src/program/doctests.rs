@@ -9,13 +9,15 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange};
 
+use crate::analysis::dead::Dead;
+
 /// Whether `body` imports `doctest` where it runs, which a program needs to
 /// run its doctest examples.
-pub(crate) fn runs(body: &[Stmt]) -> bool {
+pub(crate) fn runs(body: &[Stmt], dead: &Dead) -> bool {
     let doctest = |name: &str| name.split('.').next() == Some("doctest");
-    super::import_statements(body, super::Reach::Runtime)
+    super::runtime_imports(body, dead)
         .into_iter()
-        .any(|stmt| match stmt {
+        .any(|(stmt, _)| match stmt {
             Stmt::Import(import) => import.names.iter().any(|alias| doctest(&alias.name)),
             Stmt::ImportFrom(import) => {
                 import.level == 0 && import.module.as_deref().is_some_and(doctest)
@@ -25,20 +27,25 @@ pub(crate) fn runs(body: &[Stmt]) -> bool {
 }
 
 /// Return the import statements of the doctest examples in the docstrings
-/// that `doctest` finds from `body` on Python `version`: the module's, those
-/// of the functions and classes in its namespace and, recursively, in theirs,
-/// and the strings in its `__test__` dictionary. Each comes with the range of
-/// its docstring. An example that does not parse is skipped, as `doctest`
-/// reports it only when it runs.
-pub(crate) fn imports(body: &[Stmt], version: PythonVersion) -> Vec<(Stmt, TextRange)> {
-    struct Docstrings<'a> {
+/// that `doctest` finds from `body`, outside its `dead` code, on Python
+/// `version`: the module's, those of the functions and classes in its
+/// namespace and, recursively, in theirs, and the strings in its `__test__`
+/// dictionary. Each comes with the range of its docstring. An example that
+/// does not parse is skipped, as `doctest` reports it only when it runs.
+pub(crate) fn imports(
+    body: &[Stmt],
+    dead: &Dead,
+    version: PythonVersion,
+) -> Vec<(Stmt, TextRange)> {
+    struct Docstrings<'a, 'd> {
+        dead: &'d Dead,
         version: PythonVersion,
         found: Vec<(Cow<'a, str>, TextRange)>,
         // The bindings of the module's `__test__`, any of which may run.
         tests: Vec<&'a Expr>,
         in_class: bool,
     }
-    impl<'a> Docstrings<'a> {
+    impl<'a> Docstrings<'a, '_> {
         fn docstring(&mut self, body: &'a [Stmt]) {
             if let Some(Stmt::Expr(stmt)) = body.first()
                 && let Expr::StringLiteral(literal) = &*stmt.value
@@ -62,8 +69,11 @@ pub(crate) fn imports(body: &[Stmt], version: PythonVersion) -> Vec<(Stmt, TextR
             }
         }
     }
-    impl<'a> Visitor<'a> for Docstrings<'a> {
+    impl<'a> Visitor<'a> for Docstrings<'a, '_> {
         fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            if self.dead.contains(stmt.range()) {
+                return;
+            }
             match stmt {
                 // A function's body defines nothing in a namespace.
                 Stmt::FunctionDef(function) => self.docstring(&function.body),
@@ -72,11 +82,6 @@ pub(crate) fn imports(body: &[Stmt], version: PythonVersion) -> Vec<(Stmt, TextR
                     let in_class = mem::replace(&mut self.in_class, true);
                     visitor::walk_stmt(self, stmt);
                     self.in_class = in_class;
-                }
-                Stmt::If(block) if super::is_type_checking(&block.test) => {
-                    for clause in &block.elif_else_clauses {
-                        self.visit_elif_else_clause(clause);
-                    }
                 }
                 Stmt::Assign(assign) => self.bind(&assign.targets, &assign.value),
                 Stmt::AnnAssign(assign) => {
@@ -92,6 +97,7 @@ pub(crate) fn imports(body: &[Stmt], version: PythonVersion) -> Vec<(Stmt, TextR
         fn visit_expr(&mut self, _: &'a Expr) {}
     }
     let mut docstrings = Docstrings {
+        dead,
         version,
         found: Vec::new(),
         tests: Vec::new(),
@@ -119,7 +125,7 @@ pub(crate) fn imports(body: &[Stmt], version: PythonVersion) -> Vec<(Stmt, TextR
                 continue;
             };
             found.extend(
-                super::runtime_imports(parsed.suite())
+                super::runtime_imports(parsed.suite(), &Dead::in_example(parsed.suite()))
                     .into_iter()
                     .map(|(stmt, _)| (stmt.clone(), range)),
             );

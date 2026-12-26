@@ -249,30 +249,32 @@ fn finally_override_does_not_prune_later_global_writes() {
 }
 
 #[test]
-fn conditional_global_bindings_without_runtime_proof_still_bind() {
-    let source = indoc! {"
-        total = 1
+fn global_bindings_in_dead_branches_bind_nothing() {
+    for condition in ["False", "TYPE_CHECKING"] {
+        let source = formatdoc! {"
+            from typing import TYPE_CHECKING
+            total = 1
 
 
-        def writer() -> None:
-            global total
-            print(1)
-            if False:
-                total = 2
-                del total
+            def writer() -> None:
+                global total
+                print(1)
+                if {condition}:
+                    total = 2
+                    del total
 
 
-        def reader() -> int:
-            return total
-    "};
-    assert_eq!(
-        single(source, &[("print(1)", 8)]),
-        [
-            "input.py:1:1: the top level of `__main__` needs the interpreter: it binds `total`, which code in the interpreter also binds",
-            "input.py:4:5: `writer` needs the interpreter: the emitter failed on a statement in it",
-            "input.py:12:5: `reader` needs the interpreter: it reads `total`, which code in the interpreter binds",
-        ]
-    );
+            def reader() -> int:
+                return total
+        "};
+        assert_eq!(
+            single(&source, &[("print(1)", 8)]),
+            [
+                "input.py:5:5: `writer` needs the interpreter: the emitter failed on a statement in it"
+            ],
+            "{condition}"
+        );
+    }
 }
 
 #[test]
@@ -1320,4 +1322,86 @@ fn rejects_unsupported_shadow_module_initializers() {
     unsupported-syntax] importing `typing_extensions` from outside the source root is not supported yet
     dynamic-type] `eval("1")` has type Any
     "#);
+}
+
+#[test]
+fn module_attributes_bound_where_only_the_interpreter_runs_still_bind() {
+    for write in [
+        "util.total = 2",
+        "setattr(util, 'total', 2)",
+        "del util.total",
+        "pkg.util.total = 2",
+        "alias.total = 2",
+    ] {
+        let source = formatdoc! {"
+            from typing import TYPE_CHECKING
+            import pkg.util
+            import pkg.util as alias
+            from pkg import util
+
+
+            def writer() -> None:
+                print(1)
+                if not TYPE_CHECKING:
+                    {write}
+
+
+            def reader() -> int:
+                return util.total
+        "};
+        let files = [
+            ("input.py", source.as_str()),
+            ("pkg/__init__.py", ""),
+            ("pkg/util.py", "total: int = 1\n"),
+        ];
+        let notes = notes(&files, &[("input.py", "print(1)", 8)]);
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.starts_with("input.py:13:5: `reader` needs the interpreter")),
+            "{write}: {notes:#?}"
+        );
+    }
+}
+
+#[test]
+fn writes_through_a_name_of_several_modules_bind_in_each() {
+    for write in ["m.total = 2", "setattr(m, 'total', 2)"] {
+        let source = formatdoc! {"
+            import a
+            import b
+            from typing import TYPE_CHECKING
+
+
+            def writer(first: bool) -> None:
+                print(1)
+                if not TYPE_CHECKING:
+                    if first:
+                        import a as m
+                    else:
+                        import b as m
+                    {write}
+
+
+            def reader_a() -> int:
+                return a.total
+
+
+            def reader_b() -> int:
+                return b.total
+        "};
+        let files = [
+            ("input.py", source.as_str()),
+            ("a.py", "total: int = 1\n"),
+            ("b.py", "total: int = 1\n"),
+        ];
+        let notes = notes(&files, &[("input.py", "print(1)", 8)]);
+        for reader in ["reader_a", "reader_b"] {
+            let needs = format!("`{reader}` needs the interpreter");
+            assert!(
+                notes.iter().any(|note| note.contains(&needs)),
+                "{write}: {notes:#?}"
+            );
+        }
+    }
 }

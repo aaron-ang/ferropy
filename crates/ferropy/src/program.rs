@@ -25,12 +25,14 @@ pub(crate) use imports::{
 };
 pub(crate) use resolution::{Source, stub, stubbed};
 
+use crate::analysis::{self, dead::Dead};
 use crate::db::TranspilerDb;
-use crate::{analysis, exports, third_party};
+use crate::{exports, third_party};
 
 pub(crate) struct Module<'db> {
     pub(crate) model: SemanticModel<'db>,
     pub(crate) parsed: ParsedModuleRef,
+    pub(crate) dead: Dead,
     /// The dotted module name, as `__name__` and error messages spell it.
     pub(crate) name: String,
     /// The path reports print.
@@ -109,11 +111,13 @@ impl<'db> Program<'db> {
     ) {
         let model = SemanticModel::new(db, db.program_file(file));
         let parsed = parsed::parsed_module(db, model.python_file()).load(db);
+        let dead = Dead::in_module(&model, parsed.suite());
         let index = self.modules.len();
         self.index.insert(file, index);
         self.modules.push(Module {
             model,
             parsed: parsed.clone(),
+            dead,
             name,
             path,
             cyclic: false,
@@ -124,8 +128,12 @@ impl<'db> Program<'db> {
             .map(Ranged::range)
             .collect::<HashSet<_>>();
         for stmt in import_statements(parsed.suite(), Reach::All) {
-            let model = &self.modules[index].model;
-            if analysis::unreachable(model, stmt.range()) {
+            let Module { model, dead, .. } = &self.modules[index];
+            // The interpreter may run what ty proves unreachable, and ty
+            // types the program with imports the interpreter never runs.
+            if analysis::unreachable(model, stmt.range())
+                && (runtime_root.is_none() || dead.contains(stmt.range()))
+            {
                 continue;
             }
             let named = resolution::named(model, stmt);

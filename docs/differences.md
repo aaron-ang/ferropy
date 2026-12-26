@@ -72,6 +72,15 @@ loads with `importlib.import_module`, `__import__` or entry points from
 another distribution are left out. Name such modules with `--include`, once
 per module, as in `ferropy build --include plugins.loaders app.py`.
 
+The build also leaves out imports that a constant test rules out. It relies on
+`typing.TYPE_CHECKING` being `False` at runtime, as Python documents, and on a
+module's own `TYPE_CHECKING = False`. In the program's modules, it also relies
+on `sys.platform` and `sys.version_info`, unless the module that tests them
+assigns them. The build does not see changes made in other ways, such as
+`typing.TYPE_CHECKING = True`, an assignment from another module or a write
+through `globals()`. After such a change, the binary may lack the modules that
+code under the test imports. Name those modules with `--include` too.
+
 ## Native code
 
 Free-threaded targets currently run every function from source. The internal
