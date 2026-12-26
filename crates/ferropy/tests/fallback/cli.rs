@@ -6,7 +6,9 @@ use indoc::indoc;
 
 use crate::support::{self, per_release};
 
-use super::common::{HELLO, assert_same, build, cpython, native, run, venv};
+#[cfg(target_os = "linux")]
+use super::common::cpython;
+use super::common::{HELLO, assert_same, build, native, run, venv};
 
 per_release!(free_threaded:
     rejects_invalid_local_syntax,
