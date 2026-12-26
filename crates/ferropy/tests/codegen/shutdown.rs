@@ -170,7 +170,14 @@ fn unbuffered_environment(python: &str) {
         let checked = differential::check(&dir, &program, python);
         assert!(checked.status.success(), "{checked:?}");
         let rust = support::generated_rust(&dir, program.entry());
-        for value in [None, Some(""), Some("0"), Some("1")] {
+        for value in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("\x0b0"),
+            Some("0\x0b"),
+            Some("1"),
+        ] {
             let mut expected = differential::cpython_command(python, dir.join(program.entry()));
             let mut actual = native::native(&dir, &rust, python);
             for command in [&mut expected, &mut actual] {

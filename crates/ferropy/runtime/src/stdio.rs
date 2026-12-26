@@ -75,7 +75,10 @@ fn unbuffered(value: &OsStr) -> bool {
         && value.to_str().is_none_or(|value| {
             // CPython accepts a signed decimal integer with leading C whitespace;
             // negative, invalid and overflowing values enable the flag too.
-            value.trim_ascii_start().parse::<i32>() != Ok(0)
+            value
+                .trim_start_matches(['\t', '\n', '\x0b', '\x0c', '\r', ' '])
+                .parse::<i32>()
+                != Ok(0)
         })
 }
 
