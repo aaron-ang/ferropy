@@ -9,7 +9,7 @@ use ruff_python_ast::PythonVersion;
 use ruff_text_size::{TextRange, TextSize};
 
 use super::Mode;
-use crate::analysis::{self, Purpose};
+use crate::analysis::{self, Purpose, classes::Classes};
 use crate::codegen::{self, Crate};
 use crate::diagnostics::{OutputFormat, Report};
 use crate::program::Program;
@@ -1013,7 +1013,7 @@ fn modes(source: &str, dynamic: &[(&str, usize)], blocked: &[(&str, usize, &str)
     let path = SystemPath::from_std_path(&path).unwrap();
     let (db, file) = analysis::open(path, Some(PythonVersion::PY312), Purpose::Inspect).unwrap();
     let program = Program::load(&db, file, path, "__main__", None);
-    let mut report = validation::validate(&program, Crate::Binary)
+    let mut report = validation::validate(&program, &Classes::collect(&program), Crate::Binary)
         .err()
         .unwrap_or_default();
     report.extend(Report::from_ty(&program.modules[0].model));

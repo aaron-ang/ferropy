@@ -132,6 +132,54 @@ fn rejected_library(dir: &Path, file: &str, source: &str, input: &str) -> String
 }
 
 #[test]
+fn library_functions_do_not_exchange_objects() {
+    let source = indoc! {"
+        from collections.abc import Callable, Iterable
+
+
+        class Node:
+            pass
+
+
+        def one() -> Node | None:
+            return None
+
+
+        def either() -> Node | int:
+            return 1
+
+
+        def nested(nodes: dict[str, tuple[int, list[Node]]]) -> int:
+            return len(nodes)
+
+
+        def iterate(nodes: Iterable[Node]) -> None:
+            pass
+
+
+        def call(function: Callable[[list[Node]], int]) -> int:
+            return function([])
+
+
+        def plain(values: list[int]) -> int | str:
+            return len(values)
+    "};
+    let error = rejected_library(&support::test_dir(), "nodes.py", source, "nodes.py");
+    insta::assert_snapshot!(error, @"
+    nodes.py:8:14: error[unsupported-type] an object in the signature of a library function is not supported yet
+    nodes.py:12:17: error[unsupported-type] an object in the signature of a library function is not supported yet
+    nodes.py:16:19: error[unsupported-type] an object in the signature of a library function is not supported yet
+    nodes.py:20:20: error[unsupported-type] an object in the signature of a library function is not supported yet
+    nodes.py:24:30: error[unsupported-type] an object in the signature of a library function is not supported yet
+    nodes.py:8:5: info[fallback] `one` needs the interpreter: it has an error
+    nodes.py:12:5: info[fallback] `either` needs the interpreter: it has an error
+    nodes.py:16:5: info[fallback] `nested` needs the interpreter: it has an error
+    nodes.py:20:5: info[fallback] `iterate` needs the interpreter: it has an error
+    nodes.py:24:5: info[fallback] `call` needs the interpreter: it has an error
+    ");
+}
+
+#[test]
 fn library_rejections() {
     let dir = support::test_dir();
     let check = |file: &str, source: &str, input: &str| rejected_library(&dir, file, source, input);

@@ -1,6 +1,8 @@
 //! Check syntax and types before emitting any statements.
 
+mod classes;
 mod named;
+mod narrowing;
 mod type_checking;
 
 use std::{collections::HashSet, mem, ptr, slice};
@@ -24,6 +26,7 @@ use ty_python_semantic::{
 use crate::{
     analysis::{
         self,
+        classes::{Classes, Role},
         closure::{self, Binding},
         exceptions::{self, Raised},
         literals::Uses,
@@ -35,13 +38,13 @@ use crate::{
     diagnostics::Report,
     exports,
     program::{self, Module, Program, Source},
-    rust_type::{self, RustType, UnsupportedType},
+    rust_type::{self, ClassScope, RustType, UnsupportedType},
     syntax::{self, Unsupported},
 };
 
 /// Check every module of a program and its import cycles, and collect the
 /// findings in one report.
-pub(crate) fn validate(program: &Program, kind: Crate) -> Result<(), Report> {
+pub(crate) fn validate(program: &Program, classes: &Classes, kind: Crate) -> Result<(), Report> {
     let mut tainted = vec![HashSet::new(); program.modules.len()];
     let rebound: Vec<_> = program
         .modules
@@ -52,7 +55,8 @@ pub(crate) fn validate(program: &Program, kind: Crate) -> Result<(), Report> {
         let mut changed = false;
         let mut report = Report::default();
         for module in (0..program.modules.len()).rev() {
-            let (findings, bindings) = validate_module(program, module, &tainted, &rebound);
+            let (findings, bindings) =
+                validate_module(program, classes, module, &tainted, &rebound);
             let before = tainted[module].len();
             tainted[module].extend(bindings);
             changed |= tainted[module].len() != before;
@@ -62,6 +66,7 @@ pub(crate) fn validate(program: &Program, kind: Crate) -> Result<(), Report> {
             break report;
         }
     };
+    narrowing::check(program, classes, &mut report);
     program.check_cycles(&mut report);
     if kind == Crate::Library {
         check_library(program, &mut report);
@@ -92,6 +97,7 @@ fn check_library(program: &Program, report: &mut Report) {
             );
         }
     }
+    check_exported_types(program, report);
     let suite = entry.parsed.suite();
     for def in analysis::scope_functions(&entry.model, suite) {
         let top_level = suite
@@ -138,8 +144,54 @@ fn check_library(program: &Program, report: &mut Report) {
     }
 }
 
+// The crate does not export the program's classes, so an exported function
+// cannot take or return their objects.
+fn check_exported_types(program: &Program, report: &mut Report) {
+    let entry = &program.modules[0];
+    let model = &entry.model;
+    let environment = model.program_environment();
+    for def in entry
+        .parsed
+        .suite()
+        .iter()
+        .filter_map(Stmt::as_function_def_stmt)
+    {
+        if !exports::selected(program, def) || analysis::unreachable(model, def.range()) {
+            continue;
+        }
+        let parameters = def.parameters.iter_non_variadic_params();
+        let annotations = parameters
+            .filter_map(|param| param.parameter.annotation.as_deref())
+            .chain(def.returns.as_deref());
+        for annotation in annotations {
+            let parts = match analysis::callable_annotation(model, annotation) {
+                Some(callable) => {
+                    let params = callable.params.unwrap_or_default().iter();
+                    params.chain([callable.returns]).collect()
+                }
+                None => vec![annotation],
+            };
+            for part in parts {
+                let classes = program.classes.scope(None);
+                if part.inferred_type(model).is_some_and(|ty| {
+                    rust_type::holds_object(model.db(), &environment, classes, ty)
+                }) {
+                    let construct = "an object in the signature of a library function";
+                    report.add(
+                        model.file(),
+                        part.range(),
+                        "unsupported-type",
+                        Unsupported::new(construct, true).message(),
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn validate_module(
     program: &Program,
+    classes: &Classes,
     module: usize,
     poisoned: &[HashSet<TextRange>],
     rebound: &[Rebound],
@@ -163,6 +215,8 @@ fn validate_module(
         typed: true,
         clauses: Vec::new(),
         class_body: false,
+        classes,
+        class: None,
         enclosing: Vec::new(),
         in_method: false,
         functions: HashSet::new(),
@@ -198,6 +252,9 @@ struct Validator<'a, 'db> {
     // Whether the code is in a class body, outside any function, where
     // every `def` defines a method.
     class_body: bool,
+    classes: &'a Classes<'a, 'db>,
+    // The class whose body holds the code.
+    class: Option<usize>,
     // The functions whose bodies the visitor is in, outermost first, each
     // with the names of the functions defined in its scope.
     enclosing: Vec<(&'a StmtFunctionDef, HashSet<&'a str>)>,
@@ -223,6 +280,15 @@ struct Validator<'a, 'db> {
 }
 
 impl<'a, 'db> Validator<'a, 'db> {
+    fn class_scope(&self) -> ClassScope<'a> {
+        self.program.classes.scope(self.class)
+    }
+
+    fn rust_type(&self, ty: Type<'db>) -> Result<RustType, UnsupportedType> {
+        let db = self.model.db();
+        rust_type::to_rust_type(db, &self.environment, self.class_scope(), ty)
+    }
+
     fn visit_caught_classes(&mut self, classes: &Expr) {
         for (class, unsupported) in exceptions::caught(self.model, classes).filter_map(Result::err)
         {
@@ -251,11 +317,14 @@ impl<'a, 'db> Validator<'a, 'db> {
             self.unsupported(value.range(), &unsupported);
         }
         for name in names {
-            if self.typed && analysis::builtin_class(self.model, name).is_none() {
+            if self.typed
+                && analysis::builtin_class(self.model, name).is_none()
+                && self.named_class(name).is_none()
+            {
                 self.add(
                     name,
                     "unsupported-class",
-                    "is not a builtin class that isinstance supports",
+                    "is not a class that isinstance supports",
                 );
             }
         }
@@ -275,7 +344,9 @@ impl<'a, 'db> Validator<'a, 'db> {
     }
 
     fn unproven(&mut self, parameters: Option<&Parameters>, body: &[Stmt]) {
-        for (range, unsupported) in unwinding::unproven(self.model, parameters, body) {
+        for (range, unsupported) in
+            unwinding::unproven(self.model, self.class_scope(), parameters, body)
+        {
             self.unsupported(range, &unsupported);
         }
     }
@@ -337,7 +408,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         // The exception keeps the argument's text, which must not change.
         let mutable = argument
             .inferred_type(self.model)
-            .and_then(|ty| rust_type::to_rust_type(self.model.db(), &self.environment, ty).ok())
+            .and_then(|ty| self.rust_type(ty).ok())
             .is_some_and(|ty| !scalar(ty));
         if mutable {
             let construct = "exception argument other than a `str`, a number or `None`";
@@ -435,6 +506,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                     self.visit_deletion(element);
                 }
             }
+            Expr::Attribute(attr) if self.object_attribute(attr, false) => {}
             Expr::Subscript(sub) => {
                 self.check_union(&sub.value);
                 self.visit_expr(&sub.value);
@@ -488,8 +560,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             return None;
         };
         let ty = attr.value.inferred_type(self.model)?;
-        let is_dict =
-            rust_type::to_rust_type(self.model.db(), &self.environment, ty) == Ok(RustType::Dict);
+        let is_dict = self.rust_type(ty) == Ok(RustType::Dict);
         (is_dict
             && call.arguments.is_empty()
             && matches!(attr.attr.as_str(), "keys" | "values" | "items"))
@@ -569,11 +640,11 @@ impl<'a, 'db> Validator<'a, 'db> {
         self.type_error_of(expr.inferred_type(self.model))
     }
 
-    fn type_error_of(&self, ty: Option<Type<'_>>) -> Option<(&'static str, String)> {
+    fn type_error_of(&self, ty: Option<Type<'db>>) -> Option<(&'static str, String)> {
         let db = self.model.db();
         Some(match ty {
             None => ("missing-type", "has no inferred type".to_owned()),
-            Some(ty) => match rust_type::to_rust_type(db, &self.environment, ty) {
+            Some(ty) => match self.rust_type(ty) {
                 Ok(_) => return None,
                 Err(UnsupportedType::Dynamic) => (
                     "dynamic-type",
@@ -638,6 +709,9 @@ impl<'a, 'db> Validator<'a, 'db> {
         let Some(unsupported) = syntax::expression(expr) else {
             return false;
         };
+        if self.compares_object(expr) {
+            return false;
+        }
         self.unsupported(expr.range(), &unsupported);
         true
     }
@@ -711,10 +785,10 @@ impl<'a, 'db> Validator<'a, 'db> {
                 | "symmetric_difference_update"
         );
         consumer
-            && attr.value.inferred_type(self.model).is_some_and(|ty| {
-                rust_type::to_rust_type(self.model.db(), &self.environment, ty)
-                    .is_ok_and(RustType::is_set)
-            })
+            && attr
+                .value
+                .inferred_type(self.model)
+                .is_some_and(|ty| self.rust_type(ty).is_ok_and(RustType::is_set))
     }
 
     // Check an attribute of a first-party module, a value of that module, and
@@ -889,6 +963,11 @@ impl<'a, 'db> Validator<'a, 'db> {
             {
                 continue;
             }
+            if let Some(ty) = read.inferred_type(self.model)
+                && self.check_self(read.range(), ty, &read.id)
+            {
+                continue;
+            }
             let exact = self.fits(read, &bindings);
             if exact.is_none_or(|exact| !exact && self.literals_decide()) {
                 let construct = format!(
@@ -915,6 +994,9 @@ impl<'a, 'db> Validator<'a, 'db> {
         let Some(bindings) = self.rebound[module].global(name) else {
             return;
         };
+        if self.check_self(range, ty, name) {
+            return;
+        }
         let Module { model, parsed, .. } = &self.program.modules[module];
         let bindings = closure::bindings_at(None, parsed.suite(), bindings);
         if self
@@ -927,6 +1009,30 @@ impl<'a, 'db> Validator<'a, 'db> {
             );
             self.unsupported(range, &Unsupported::new(construct, false));
         }
+    }
+
+    // Reject a read, at `range` and of type `ty`, of the variable `name` that
+    // a function can rebind, when `ty` is the `Self` of another method, and
+    // report whether it is. ty exposes the class it means only as text.
+    fn check_self(&mut self, range: TextRange, ty: Type<'db>, name: &str) -> bool {
+        let db = self.model.db();
+        let names_self = |ty: &Type<'db>| {
+            // The text of a literal value can hold anything.
+            !matches!(ty, Type::LiteralValue(_))
+                && ty
+                    .display(db, &self.environment)
+                    .to_string()
+                    .contains("Self@")
+        };
+        let found = match ty {
+            Type::Union(union) => union.elements(db).iter().any(names_self),
+            _ => names_self(&ty),
+        };
+        if found {
+            let construct = format!("reading `{name}` as the `Self` of the method that assigns it");
+            self.unsupported(range, &Unsupported::new(construct, false));
+        }
+        found
     }
 
     // Report whether ty decides any code of the program from a literal value
@@ -964,9 +1070,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         bindings: &[Binding],
     ) -> Option<bool> {
         let db = self.model.db();
-        let kind = rust_type::to_rust_type(db, &self.environment, ty)
-            .ok()
-            .filter(|&kind| scalar(kind));
+        let kind = self.rust_type(ty).ok().filter(|&kind| scalar(kind));
         let mut exact = true;
         for binding in bindings {
             let bound = match binding {
@@ -981,7 +1085,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                 if bound.is_assignable_to(db, &self.environment, ty) {
                     continue;
                 }
-                let other = rust_type::to_rust_type(db, &self.environment, bound).ok()?;
+                let other = self.rust_type(bound).ok()?;
                 if !kind.is_some_and(|kind| kind.join(other) == kind) {
                     return None;
                 }
@@ -1000,7 +1104,7 @@ impl<'a, 'db> Validator<'a, 'db> {
     ) -> Option<Vec<Type<'db>>> {
         let db = self.model.db();
         let class = |class: KnownClass| class.to_instance(db, &self.environment);
-        let represented = |ty| rust_type::to_rust_type(db, &self.environment, ty).ok();
+        let represented = |ty| self.rust_type(ty).ok();
         let target = assign.target.inferred_type(model)?;
         let value = assign.value.inferred_type(model)?;
         let bitwise = matches!(
@@ -1180,7 +1284,7 @@ impl<'a, 'db> Validator<'a, 'db> {
     // holders take.
     fn handle(&self, expr: &Expr) -> Option<RustType> {
         let ty = expr.inferred_type(self.model)?;
-        rust_type::to_rust_type(self.model.db(), &self.environment, ty)
+        self.rust_type(ty)
             .ok()
             .filter(|ty| matches!(ty, RustType::Generator | RustType::Iterable))
     }
@@ -1235,7 +1339,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             return;
         };
         if !matches!(
-            rust_type::to_rust_type(db, &self.environment, ty),
+            self.rust_type(ty),
             Ok(RustType::Optional(_) | RustType::Value)
         ) {
             return;
@@ -1295,9 +1399,8 @@ impl<'a, 'db> Validator<'a, 'db> {
             return;
         }
         let kind = |validator: &Self, expr: &Expr| {
-            expr.inferred_type(validator.model).and_then(|ty| {
-                rust_type::to_rust_type(validator.model.db(), &validator.environment, ty).ok()
-            })
+            expr.inferred_type(validator.model)
+                .and_then(|ty| validator.rust_type(ty).ok())
         };
         let is_set =
             |validator: &Self, expr: &Expr| kind(validator, expr).is_some_and(RustType::is_set);
@@ -1307,9 +1410,9 @@ impl<'a, 'db> Validator<'a, 'db> {
             }
             _ => false,
         };
-        let checks: Vec<(&Expr, Role)> = match expr {
-            Expr::Set(set) => set.elts.iter().map(|elt| (elt, Role::Element)).collect(),
-            Expr::SetComp(comprehension) => vec![(&*comprehension.elt, Role::Element)],
+        let checks: Vec<(&Expr, Member)> = match expr {
+            Expr::Set(set) => set.elts.iter().map(|elt| (elt, Member::Element)).collect(),
+            Expr::SetComp(comprehension) => vec![(&*comprehension.elt, Member::Element)],
             Expr::Compare(compare) => compare
                 .ops
                 .iter()
@@ -1317,10 +1420,10 @@ impl<'a, 'db> Validator<'a, 'db> {
                 .filter(|(op, pair)| {
                     matches!(op, CmpOp::In | CmpOp::NotIn) && is_set(self, &pair[1])
                 })
-                .map(|(_, pair)| (&pair[0], Role::Needle))
+                .map(|(_, pair)| (&pair[0], Member::Needle))
                 .collect(),
-            Expr::Call(call) if method(call, &["add"]) => args(call, Role::Element),
-            Expr::Call(call) if method(call, &["discard", "remove"]) => args(call, Role::Needle),
+            Expr::Call(call) if method(call, &["add"]) => args(call, Member::Element),
+            Expr::Call(call) if method(call, &["discard", "remove"]) => args(call, Member::Needle),
             _ => Vec::new(),
         };
         let db = self.model.db();
@@ -1332,15 +1435,15 @@ impl<'a, 'db> Validator<'a, 'db> {
                 continue;
             }
             let display = ty.display(db, &self.environment);
-            let hashable = rust_type::hashable(db, &self.environment, ty);
+            let hashable = rust_type::hashable(db, &self.environment, self.class_scope(), ty);
             match role {
                 // `CPython` looks up a set as the equal frozenset.
-                Role::Needle if kind(self, value) == Some(RustType::Set) => {}
-                Role::Element | Role::Needle if !hashable => {
+                Member::Needle if kind(self, value) == Some(RustType::Set) => {}
+                Member::Element | Member::Needle if !hashable => {
                     let reason = format!("has type {display}, which is not provably hashable");
                     self.add(value, "unhashable-type", &reason);
                 }
-                Role::Element | Role::Needle => {}
+                Member::Element | Member::Needle => {}
             }
         }
     }
@@ -1404,7 +1507,8 @@ impl<'a, 'db> Validator<'a, 'db> {
             ty,
             Type::ModuleLiteral(_) | Type::FunctionLiteral(_) | Type::Dynamic(_)
         ) || analysis::is_type_variable_object(self.model, ty)
-            || rust_type::to_rust_type(db, &self.environment, ty).is_ok()
+            || self.rust_type(ty).is_ok()
+            || matches!(self.classes.exact(self.model, ty, None), Some((_, true)))
         {
             return;
         }
@@ -1425,12 +1529,11 @@ impl<'a, 'db> Validator<'a, 'db> {
         if program::imports_type_checking(import, alias) {
             return;
         }
-        let db = self.model.db();
         let Some(ty) = alias.inferred_type(self.model) else {
             return;
         };
         if matches!(ty, Type::ModuleLiteral(_) | Type::FunctionLiteral(_))
-            || rust_type::to_rust_type(db, &self.environment, ty).is_err()
+            || self.rust_type(ty).is_err()
         {
             return;
         }
@@ -1495,7 +1598,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             let accepted = match &keyword.arg {
                 Some(name) if print => matches!(name.as_str(), "sep" | "end" | "flush"),
                 Some(name) if builtin.contains(&name.as_str()) => true,
-                Some(_) | None => own,
+                _ => own,
             };
             if accepted && builtin.contains(&"key") && keyword.arg.as_deref() == Some("key") {
                 self.visit_key(&keyword.value);
@@ -1736,15 +1839,54 @@ impl<'a, 'db> Validator<'a, 'db> {
             return false;
         };
         attr.attr.as_str() == "sort"
-            && attr.value.inferred_type(self.model).is_some_and(|ty| {
-                rust_type::to_rust_type(self.model.db(), &self.environment, ty)
-                    == Ok(RustType::List)
+            && attr
+                .value
+                .inferred_type(self.model)
+                .is_some_and(|ty| self.rust_type(ty) == Ok(RustType::List))
+    }
+
+    // Report whether each identity comparison in `expr` that lacks `None` has
+    // an object on a side.
+    fn compares_object(&self, expr: &Expr) -> bool {
+        let Expr::Compare(compare) = expr else {
+            return false;
+        };
+        let object = |operand: &Expr| {
+            let ty = operand.inferred_type(self.model);
+            let ty = ty.and_then(|ty| self.rust_type(ty).ok());
+            match ty {
+                Some(RustType::Optional(inner)) => matches!(inner, RustType::Object(_)),
+                ty => matches!(ty, Some(RustType::Object(_))),
+            }
+        };
+        compare
+            .ops
+            .iter()
+            .zip(compare.operands.windows(2))
+            .all(|(op, pair)| {
+                !matches!(op, CmpOp::Is | CmpOp::IsNot)
+                    || pair.iter().any(Expr::is_none_literal_expr)
+                    || pair.iter().any(object)
             })
+    }
+
+    // Report whether a callee is an attribute of an object or a class of the
+    // program.
+    fn own_method(&self, callee: &Expr) -> bool {
+        let Expr::Attribute(attr) = callee else {
+            return false;
+        };
+        attr.value
+            .inferred_type(self.model)
+            .is_some_and(|ty| self.classes.exact(self.model, ty, self.class).is_some())
     }
 
     // Report whether a callee names, directly or through its module, a
     // function the program defines.
     fn own_function(&self, callee: &Expr) -> bool {
+        if self.named_class(callee).is_some() || self.own_method(callee) {
+            return true;
+        }
         let named = match callee {
             Expr::Name(_) => true,
             Expr::Attribute(attr) => matches!(
@@ -1878,26 +2020,25 @@ impl<'a, 'db> Validator<'a, 'db> {
         self.clauses = clauses;
     }
 
-    // Check a function defined in a class body. The class report covers how
+    // Check a function defined in a class body. The class check covers how
     // the class binds it and its decorators.
-    fn method(&mut self, def: &'a StmtFunctionDef) {
+    fn method(&mut self, def: &'a StmtFunctionDef, role: Role) {
         if let Some(unsupported) = syntax::method(def) {
             self.unsupported(def.name.range(), &unsupported);
         }
         // Python passes the instance or the class as the first parameter of
-        // any method but a static one, and ty infers its type. Every `def` in
-        // a class body is such a method, even a helper the body calls.
-        let bound = !def
-            .decorator_list
-            .iter()
-            .any(|decorator| analysis::builtin(self.model, &decorator.expression, "staticmethod"));
+        // any method but a static one, and ty infers its type.
         let implicit = def
             .parameters
             .posonlyargs
             .iter()
             .chain(&def.parameters.args)
             .next()
-            .filter(|_| bound);
+            .filter(|_| role != Role::Static);
+        if let Some(default) = implicit.and_then(|param| param.default.as_deref()) {
+            let construct = "default value of an instance or class parameter";
+            self.unsupported(default.range(), &Unsupported::new(construct, false));
+        }
         self.signature(def, implicit.map(|param| param.parameter.name.range()));
         let in_method = mem::replace(&mut self.in_method, true);
         self.enclosing.push((def, HashSet::new()));
@@ -1906,8 +2047,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         self.in_method = in_method;
     }
 
-    // An implicit instance or class parameter needs no annotation. Its class
-    // report already covers type errors, so suppress duplicate reads.
+    // An implicit instance or class parameter needs no annotation.
     fn signature(&mut self, def: &'a StmtFunctionDef, implicit: Option<TextRange>) {
         if def.returns.is_none() {
             self.report.add(
@@ -1919,9 +2059,10 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
         for param in def.parameters.iter_non_variadic_params() {
             let annotation = param.parameter.annotation.as_deref();
-            if implicit == Some(param.parameter.name.range()) && annotation.is_none() {
-                self.tainted.insert(param.parameter.name.range());
-            } else if annotation.is_none() {
+            if implicit == Some(param.parameter.name.range()) {
+                continue;
+            }
+            if annotation.is_none() {
                 self.report.add(
                     self.model.file(),
                     param.parameter.name.range(),
@@ -2054,10 +2195,6 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
         for stmt in body {
             match stmt {
                 Stmt::FunctionDef(def) if !analysis::unreachable(self.model, stmt.range()) => {
-                    if self.class_body {
-                        self.method(def);
-                        continue;
-                    }
                     let top_level = ptr::eq(body, self.parsed.suite().as_slice());
                     self.function(stmt, def, top_level);
                 }
@@ -2142,12 +2279,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 }
             }
             Stmt::ImportFrom(import) => self.visit_import_from(import),
-            // The class report covers its decorators, bases and keywords.
-            Stmt::ClassDef(class) => {
-                let class_body = mem::replace(&mut self.class_body, true);
-                self.visit_body(&class.body);
-                self.class_body = class_body;
-            }
+            Stmt::ClassDef(class) => self.class_definition(class),
             Stmt::Raise(raise) => self.visit_raise(raise),
             Stmt::Assert(assert) => {
                 self.visit_expr(&assert.test);
@@ -2329,7 +2461,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
         {
             return;
         }
-        if self.generator(expr) || self.module_attribute(expr) {
+        if self.generator(expr) || self.module_attribute(expr) || self.own_attribute(expr) {
             return;
         }
         // A lambda's parameters have no types outside a call that provides
@@ -2381,6 +2513,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 // `__import__("m")`, is a module value and is checked.
                 match call.func.as_ref() {
                     Expr::Name(_) => {}
+                    Expr::Attribute(attr) if self.object_attribute(attr, true) => {}
                     Expr::Attribute(attr) => {
                         let qualifier =
                             matches!(attr.value.as_ref(), Expr::Name(_) | Expr::Attribute(_))
@@ -2412,13 +2545,13 @@ enum Clause<'a> {
 
 // What a set does with a value.
 #[derive(Clone, Copy)]
-enum Role {
+enum Member {
     // Stores it.
     Element,
     // Looks it up.
     Needle,
 }
 
-fn args(call: &ExprCall, role: Role) -> Vec<(&Expr, Role)> {
+fn args(call: &ExprCall, role: Member) -> Vec<(&Expr, Member)> {
     call.arguments.args.iter().map(|arg| (arg, role)).collect()
 }

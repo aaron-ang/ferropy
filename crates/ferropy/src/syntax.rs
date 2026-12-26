@@ -35,7 +35,6 @@ const UNPLANNED: bool = false;
 pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
     let unsupported = |construct: &str, planned| Some(Unsupported::new(construct, planned));
     match stmt {
-        Stmt::ClassDef(_) => unsupported("class definition", PLANNED),
         Stmt::Try(clauses) if clauses.is_star => unsupported("`except*` clause", PLANNED),
         Stmt::With(_) => unsupported("`with` statement", PLANNED),
         Stmt::TypeAlias(_) => unsupported("`type` alias", UNPLANNED),
@@ -56,8 +55,10 @@ pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
         Stmt::AugAssign(assign) if !translated(assign.op) => {
             unsupported(&format!("`{}=` operator", assign.op.as_str()), UNPLANNED)
         }
+        // An attribute's annotation declares it for ty only.
+        Stmt::AnnAssign(assign) if assign.target.is_attribute_expr() => None,
         Stmt::AnnAssign(assign) if !assign.target.is_name_expr() => {
-            unsupported("annotated assignment to an item or attribute", UNPLANNED)
+            unsupported("annotated assignment to an item", UNPLANNED)
         }
         Stmt::For(stmt) if stmt.is_async => unsupported("`async for` loop", UNPLANNED),
         Stmt::FunctionDef(def) if !def.is_async && !def.decorator_list.is_empty() => {

@@ -532,7 +532,46 @@ fn holds_generator<'db>(
         return false;
     }
     enclosing.push(ty);
-    let holds = [
+    let holds = items(db, environment, ty).into_iter().any(|item| {
+        GENERATORS
+            .into_iter()
+            .chain([KnownClass::Iterable])
+            .any(|class| item.known_specialization(db, environment, class).is_some())
+            || holds_generator(db, environment, item, enclosing)
+    });
+    enclosing.pop();
+    holds
+}
+
+/// Report whether a value of `ty` can be or hold an object of the program's
+/// classes.
+pub(crate) fn holds_object<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    classes: ClassScope,
+    ty: Type<'db>,
+) -> bool {
+    // A recursive alias repeats a type.
+    let mut seen = HashSet::new();
+    let mut pending = elements(db, ty);
+    while let Some(ty) = pending.pop() {
+        if classes.instance(db, environment, ty).is_some() {
+            return true;
+        }
+        if seen.insert(ty) {
+            pending.extend(items(db, environment, ty));
+        }
+    }
+    false
+}
+
+// The types of the items of a container, generator or iterable.
+fn items<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    ty: Type<'db>,
+) -> Vec<Type<'db>> {
+    [
         KnownClass::List,
         KnownClass::Dict,
         KnownClass::Set,
@@ -543,23 +582,16 @@ fn holds_generator<'db>(
     .chain(GENERATORS)
     .chain([KnownClass::Iterable])
     .filter_map(|class| ty.known_specialization(db, environment, class))
-    .any(|specialization| {
-        specialization.types(db).iter().any(|&item| {
-            let items = match item {
-                Type::Union(union) => union.elements(db).to_vec(),
-                _ => vec![item],
-            };
-            items.into_iter().any(|item| {
-                GENERATORS
-                    .into_iter()
-                    .chain([KnownClass::Iterable])
-                    .any(|class| item.known_specialization(db, environment, class).is_some())
-                    || holds_generator(db, environment, item, enclosing)
-            })
-        })
-    });
-    enclosing.pop();
-    holds
+    .flat_map(|specialization| specialization.types(db))
+    .flat_map(|&item| elements(db, item))
+    .collect()
+}
+
+fn elements<'db>(db: &'db dyn Db, ty: Type<'db>) -> Vec<Type<'db>> {
+    match ty {
+        Type::Union(union) => union.elements(db).to_vec(),
+        _ => vec![ty],
+    }
 }
 
 /// Report whether every value of `ty` is one the runtime can hash: `None`,
