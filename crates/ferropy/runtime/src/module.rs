@@ -10,7 +10,7 @@ use std::{
     thread::{self, LocalKey, ThreadId},
 };
 
-use crate::{Python, Result, RuntimeError, strings};
+use crate::{Result, RuntimeError};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum State {
@@ -72,78 +72,11 @@ impl Module {
     pub fn submodule(key: &'static LocalKey<Self>, package: &str, name: &str) -> Result<()> {
         if Self::running(key) {
             return Err(RuntimeError::owned(format!(
-                "AttributeError: cannot access submodule '{name}' of module '{package}' (most likely due to a circular import)"
+                "AttributeError: module '{package}' has no attribute '{name}'"
             )));
         }
         Ok(())
     }
-
-    /// Read a module attribute that can be reached by a circular import.
-    ///
-    /// # Errors
-    /// Raises `AttributeError` for a missing attribute, with the source path
-    /// and the shadowing hint used by the selected Python release.
-    pub fn attribute<T: Clone + 'static>(
-        key: &'static LocalKey<Self>,
-        global: &'static LocalKey<Global<T>>,
-        module: &str,
-        name: &str,
-        origin: &str,
-        python: Python,
-    ) -> Result<T> {
-        if !Self::running(key) {
-            return Global::attribute(global, module, name);
-        }
-        Global::load(global).ok_or_else(|| {
-            let missing = format!("has no attribute '{name}'");
-            if python >= Python::V3_13 && !module.contains('.') {
-                return shadowing(&format!("AttributeError: module '{module}' {missing}"), &format!("'{origin}'"));
-            }
-            let source = if python >= Python::V3_13 {
-                format!(" from '{origin}'")
-            } else {
-                String::new()
-            };
-            RuntimeError::owned(format!(
-                "AttributeError: partially initialized module '{module}'{source} {missing} (most likely due to a circular import)"
-            ))
-        })
-    }
-
-    /// Read a name for a potentially circular `from` import.
-    ///
-    /// # Errors
-    /// Raises `ImportError` if the requested binding does not exist yet.
-    pub fn import<T: Clone + 'static>(
-        key: &'static LocalKey<Self>,
-        global: &'static LocalKey<Global<T>>,
-        module: &str,
-        name: &str,
-        origin: &str,
-        python: Python,
-    ) -> Result<T> {
-        if !Self::running(key) {
-            return Global::import(global, module, name, origin);
-        }
-        Global::load(global).ok_or_else(|| {
-            let missing = format!("ImportError: cannot import name '{name}' from");
-            if python >= Python::V3_13 && !module.contains('.') {
-                // ImportError uses repr(origin), while AttributeError quotes the raw path.
-                return shadowing(&format!("{missing} '{module}'"), &strings::repr(origin));
-            }
-            RuntimeError::owned(format!(
-                "{missing} partially initialized module '{module}' (most likely due to a circular import) ({origin})"
-            ))
-        })
-    }
-}
-
-// From 3.13, CPython points out that a module in the script directory
-// can shadow an installed library. A nested submodule cannot do so.
-fn shadowing(message: &str, quoted_origin: &str) -> RuntimeError {
-    RuntimeError::owned(format!(
-        "{message} (consider renaming {quoted_origin} if it has the same name as a library you intended to import)"
-    ))
 }
 
 /// The thread that owns a library's module state.
@@ -249,21 +182,15 @@ impl<T: Clone + 'static> Global<T> {
         })
     }
 
-    /// Read the name for `from module import name`, where `origin` is the
-    /// path of the module's file.
+    /// Read the name for `from module import name`.
     ///
     /// # Errors
     ///
     /// Raises `ImportError` if the module has not assigned the name.
-    pub fn import(
-        key: &'static LocalKey<Self>,
-        module: &str,
-        name: &str,
-        origin: &str,
-    ) -> Result<T> {
+    pub fn import(key: &'static LocalKey<Self>, module: &str, name: &str) -> Result<T> {
         Self::load(key).ok_or_else(|| {
             RuntimeError::owned(format!(
-                "ImportError: cannot import name '{name}' from '{module}' ({origin})"
+                "ImportError: cannot import name '{name}' from '{module}'"
             ))
         })
     }

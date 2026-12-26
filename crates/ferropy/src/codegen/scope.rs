@@ -5,7 +5,7 @@ use std::mem;
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprName, PythonVersion};
+use ruff_python_ast::{Expr, ExprName};
 use ruff_python_stdlib::builtins;
 use ruff_text_size::{Ranged, TextRange};
 
@@ -491,31 +491,9 @@ impl Emitter<'_, '_> {
         let target = &self.program.modules[module];
         let owner = &target.name;
         let load = match access {
-            Access::Attribute | Access::Import if target.cyclic => {
-                let state = format_ident!("m{module}");
-                let db = self.model.db();
-                // An attribute error before 3.13 never includes the file name.
-                let origin = if matches!(access, Access::Attribute)
-                    && self.model.program_file().program(db).python_version(db)
-                        < PythonVersion::PY313
-                {
-                    ""
-                } else {
-                    target.path.as_str()
-                };
-                let method = if matches!(access, Access::Attribute) {
-                    quote!(attribute)
-                } else {
-                    quote!(import)
-                };
-                quote!(rt::Module::#method(&crate::#state::MODULE, &#path, #owner, #name, #origin, PYTHON)?)
-            }
             Access::Name => quote!(rt::Global::name(&#path, #name)?),
             Access::Attribute => quote!(rt::Global::attribute(&#path, #owner, #name)?),
-            Access::Import => {
-                let origin = target.path.as_str();
-                quote!(rt::Global::import(&#path, #owner, #name, #origin)?)
-            }
+            Access::Import => quote!(rt::Global::import(&#path, #owner, #name)?),
         };
         Ok(match storage {
             RustType::Optional(_) if narrowed == RustType::None => {
