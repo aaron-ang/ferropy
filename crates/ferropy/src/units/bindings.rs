@@ -10,9 +10,10 @@ use ty_python_core::{
     FileScopeId, SemanticIndex, definition::DefinitionKind, place::ScopedPlaceId,
     static_dunder_all, symbol::Symbol,
 };
-use ty_python_semantic::{HasType, types::Type};
+use ty_python_semantic::{HasType, SemanticModel, types::Type};
 
 use super::{Layout, Piece};
+use crate::analysis;
 use crate::program::Program;
 
 /// A unit that may bind a name, with the code through which it may, such as
@@ -134,9 +135,12 @@ pub(super) fn owners(program: &Program, layout: &Layout) -> (Owners, Vec<Binding
         stars: Vec::new(),
     };
     for (index, module) in program.modules.iter().enumerate() {
-        finder.definitions(index);
+        let mut tails = TerminalTails::default();
+        tails.visit_body(module.parsed.suite());
+        tails.0.sort_unstable_by_key(Ranged::start);
+        finder.definitions(index, &tails.0);
         for (unit, piece) in layout.pieces(index, module.parsed.suite()) {
-            finder.statement(index, unit, piece);
+            finder.statement(index, unit, piece, &tails.0);
         }
     }
     for binding in &finder.bindings {
@@ -162,7 +166,7 @@ struct Finder<'p, 'db> {
 
 impl Finder<'_, '_> {
     // Record the globals ty's definitions in a module bind.
-    fn definitions(&mut self, index: usize) {
+    fn definitions(&mut self, index: usize, tails: &[TextRange]) {
         let (program, layout) = (self.program, self.layout);
         let module = &program.modules[index];
         let parsed = &module.parsed;
@@ -184,6 +188,9 @@ impl Finder<'_, '_> {
                     continue;
                 }
                 let range = kind.target_range(parsed);
+                if unreachable_in_tail(&module.model, tails, range) {
+                    continue;
+                }
                 let unit = layout.unit(program, index, range);
                 match kind {
                     // A top-level function owns its name for its readers,
@@ -222,12 +229,22 @@ impl Finder<'_, '_> {
 
     // Record the `*` imports in a piece of the top level at any depth, and the
     // bindings ty has no definition for: deletions, module attributes and `setattr`.
-    fn statement(&mut self, index: usize, unit: usize, piece: Piece) {
+    fn statement(&mut self, index: usize, unit: usize, piece: Piece, tails: &[TextRange]) {
         let program = self.program;
         let model = &program.modules[index].model;
+        if unreachable_in_tail(model, tails, piece.stmt().range()) {
+            return;
+        }
         let db: &dyn ty_python_core::Db = model.db();
         let semantic = ty_python_core::semantic_index(db, model.program_file());
-        let mut stores = Stores::default();
+        let mut stores = Stores {
+            model,
+            tails,
+            stars: Vec::new(),
+            deleted: Vec::new(),
+            attributes: Vec::new(),
+            calls: Vec::new(),
+        };
         piece.visit(&mut stores);
         for import in stores.stars {
             if let Some(source) = program.source_index(index, import) {
@@ -301,6 +318,37 @@ impl Finder<'_, '_> {
     }
 }
 
+#[derive(Default)]
+struct TerminalTails(Vec<TextRange>);
+
+impl<'a> Visitor<'a> for TerminalTails {
+    fn visit_body(&mut self, body: &'a [Stmt]) {
+        for (index, stmt) in body.iter().enumerate() {
+            self.visit_stmt(stmt);
+            if matches!(
+                stmt,
+                Stmt::Return(_) | Stmt::Raise(_) | Stmt::Break(_) | Stmt::Continue(_)
+            ) {
+                if let Some((first, last)) = body.get(index + 1).zip(body.last()) {
+                    self.0.push(TextRange::new(first.start(), last.end()));
+                }
+                break;
+            }
+        }
+    }
+}
+
+// ty also marks type-only branches unreachable, even when fallback code runs them.
+fn unreachable_in_tail(model: &SemanticModel, tails: &[TextRange], range: TextRange) -> bool {
+    let Some(index) = tails
+        .partition_point(|tail| tail.start() <= range.start())
+        .checked_sub(1)
+    else {
+        return false;
+    };
+    tails[index].contains_range(range) && analysis::unreachable(model, range)
+}
+
 fn binds_global(semantic: &SemanticIndex, scope: FileScopeId, name: &str) -> bool {
     scope.is_global()
         || semantic
@@ -312,16 +360,20 @@ fn binds_global(semantic: &SemanticIndex, scope: FileScopeId, name: &str) -> boo
 // The `*` imports in a statement, the names it deletes, the attributes it
 // stores or deletes, and the calls that may be to `setattr` or `delattr`, at
 // any depth. Python allows `*` imports only at module level.
-#[derive(Default)]
-struct Stores<'a> {
+struct Stores<'a, 'm, 'db> {
+    model: &'m SemanticModel<'db>,
+    tails: &'m [TextRange],
     stars: Vec<&'a StmtImportFrom>,
     deleted: Vec<&'a ExprName>,
     attributes: Vec<(&'a Expr, &'a ExprAttribute)>,
     calls: Vec<&'a ExprCall>,
 }
 
-impl<'a> Visitor<'a> for Stores<'a> {
+impl<'a> Visitor<'a> for Stores<'a, '_, '_> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        if unreachable_in_tail(self.model, self.tails, stmt.range()) {
+            return;
+        }
         if let Stmt::ImportFrom(import) = stmt
             && import.names.iter().any(|alias| alias.name.as_str() == "*")
         {
@@ -331,6 +383,9 @@ impl<'a> Visitor<'a> for Stores<'a> {
     }
 
     fn visit_expr(&mut self, expr: &'a Expr) {
+        if unreachable_in_tail(self.model, self.tails, expr.range()) {
+            return;
+        }
         match expr {
             Expr::Name(name) if name.ctx == ExprContext::Del => self.deleted.push(name),
             Expr::Attribute(attribute)
