@@ -224,7 +224,6 @@ fn attributes() {
     input.py:15:7: error[unsupported-syntax] attribute `__dict__` is not supported yet
     input.py:15:19: error[unsupported-syntax] attribute `__class__` is not supported yet
     input.py:15:32: error[unsupported-syntax] attribute `__name__` is not supported yet
-    input.py:16:5: error[unsupported-type] `Base` has type <class 'Base'>
     input.py:17:5: error[unsupported-syntax] deleting the class attribute `x` is not supported
     input.py:18:1: error[invalid-assignment] Object of type `Literal[3]` is not assignable to attribute `m` of type `() -> int`
     input.py:18:1: error[unsupported-syntax] replacing the method `m` is not supported yet

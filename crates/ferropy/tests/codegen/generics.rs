@@ -262,7 +262,7 @@ fn rejects_type_variables_imported_over_values() {
             "second.py",
             "for T in range(0):\n    pass\nfrom first import T\n",
         ),
-    ])), @"second.py:3:19: error[unsupported-operation] importing the type variable `T` over a value is not supported");
+    ])), @"second.py:3:19: error[unsupported-operation] importing the type variable or alias `T` over a value is not supported");
 }
 
 #[test]
@@ -334,9 +334,9 @@ fn rejects_type_variables_without_one_representation() {
         def variadic[*Ts](x: int) -> int:
             return x
     "}), @"
-    input.py:6:9: error[unsupported-syntax] type variable declared in a block or a function is not supported
-    input.py:15:5: error[unsupported-syntax] type variable declared in a block or a function is not supported
-    input.py:19:5: error[unsupported-syntax] deleting the function, import or type variable `V` is not supported
+    input.py:6:9: error[unsupported-syntax] type variable or alias declared in a block, a class or a function is not supported
+    input.py:15:5: error[unsupported-syntax] type variable or alias declared in a block, a class or a function is not supported
+    input.py:19:5: error[unsupported-syntax] deleting the function, import, type variable or type alias `V` is not supported
     input.py:22:5: error[unsupported-syntax] `ParamSpec` or `TypeVarTuple` type parameter is not supported
     input.py:26:5: error[unsupported-syntax] `ParamSpec` or `TypeVarTuple` type parameter is not supported
     ");

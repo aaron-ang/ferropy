@@ -255,7 +255,7 @@ fn rejects_reads_of_deleted_names() {
     input.py:48:11: error[possibly-unbound] reading `u` before every path assigns it is not supported
     input.py:54:17: error[possibly-unbound] deleting `t` before every path assigns it is not supported
     input.py:58:15: error[possibly-unbound] reading `t` before every path assigns it is not supported
-    input.py:60:5: error[unsupported-syntax] deleting the function, import or type variable `f` is not supported
+    input.py:60:5: error[unsupported-syntax] deleting the function, import, type variable or type alias `f` is not supported
     ");
 }
 

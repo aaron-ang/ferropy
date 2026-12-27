@@ -368,6 +368,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             } else if self.typed
                 && analysis::builtin_class(self.model, name).is_none()
                 && self.named_class(name).is_none()
+                && !self.reads_alias(name)
             {
                 self.add(
                     name,
@@ -702,9 +703,19 @@ impl<'a, 'db> Validator<'a, 'db> {
         self.check_type_from(expr, &operands(expr));
     }
 
+    // Report whether `expr` reads a type alias, or an attribute of one. The
+    // alias check reports that read alone.
+    fn reads_alias(&self, expr: &Expr) -> bool {
+        let read = |expr: &Expr| self.program.reads_alias(self.module, expr);
+        match expr {
+            Expr::Attribute(attr) => read(expr) || read(&attr.value),
+            _ => read(expr),
+        }
+    }
+
     // Check the type of `expr`, which can inherit an error from `operands`.
     fn check_type_from(&mut self, expr: &Expr, operands: &[&Expr]) {
-        if !self.typed {
+        if !self.typed || self.reads_alias(expr) {
             return;
         }
         let Some((code, reason)) = self.type_error(expr) else {
@@ -2435,7 +2446,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
 
     fn visit_expr(&mut self, expr: &'a Expr) {
         // The emitter replaces an operand that never runs with `unreachable!()`.
-        if analysis::unreachable(self.model, expr.range()) {
+        if analysis::unreachable(self.model, expr.range()) || self.reads_alias(expr) {
             return;
         }
         // An unpacking target has no type of its own. Check each element instead.
