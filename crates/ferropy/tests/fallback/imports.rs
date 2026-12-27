@@ -352,7 +352,7 @@ fn bundles_local_typing_extensions(python: &str) {
 
 // An `--include` that names no module, even one the program imports where
 // it handles the failure, or a standard library package the archive leaves
-// out, fails the build. The report is checked for a fragment because its
+// out, fails the build, and `check` with the same error. The report is checked for a fragment because its
 // fallback warning names the release.
 fn rejects_unknown_includes(python: &str) {
     let dir = support::test_dir();
@@ -365,8 +365,21 @@ fn rejects_unknown_includes(python: &str) {
         def f(x):
             return x
     "};
-    let rejection =
-        |name| try_build(&dir, [("app.py", program)], python, &["--include", name]).unwrap_err();
+    let rejection = |name| {
+        let args = ["--include", name];
+        let error = try_build(&dir, [("app.py", program)], python, &args).unwrap_err();
+        let check = support::ferropy(&dir)
+            .env_remove("VIRTUAL_ENV")
+            .env_remove("CONDA_PREFIX")
+            .args(["check", "--python-version", python])
+            .args(args)
+            .arg("app.py")
+            .output()
+            .unwrap();
+        assert_eq!(check.status.code(), Some(1));
+        assert_eq!(String::from_utf8_lossy(&check.stderr), error);
+        error
+    };
     insta::assert_snapshot!(rejection("nosuch"), @"error[unresolved-import]: `--include nosuch` without such a module in the program, its Python environment or the standard library is not supported");
     insta::assert_snapshot!(rejection("nosuch.module"), @"error[unresolved-import]: `--include nosuch.module` without such a module in the program, its Python environment or the standard library is not supported");
     insta::assert_snapshot!(rejection("test"), @"error[unsupported-syntax]: `--include test` in a program that runs in the embedded interpreter is not supported");

@@ -141,19 +141,15 @@ pub(crate) fn emit(
     release: Release,
 ) -> Result<Option<Mixed>> {
     let (emitted, dynamic, blocked) = functions(program)?;
-    let mut placements = placements(program, report, &dynamic, &blocked, release, |module| {
-        files[module].is_empty()
-    });
-    for placement in &mut placements {
-        let model = &program.modules[placement.module].model;
-        let path = model.file().path(model.db()).as_system_path();
-        if placement.mode == Mode::Native && path.is_some_and(|path| uncompilable.contains(path)) {
-            placement.mode = Mode::Proven(
-                TextRange::default(),
-                "a module that CPython cannot compile".to_owned(),
-            );
-        }
-    }
+    let placements = placements(
+        program,
+        report,
+        &dynamic,
+        &blocked,
+        uncompilable,
+        release,
+        |module| files[module].is_empty(),
+    );
     let modes: Vec<(String, Mode)> = placements
         .iter()
         .map(|placement| (name(program, placement), placement.mode.clone()))
@@ -328,22 +324,37 @@ fn placements<'a>(
     report: &Report,
     dynamic: &[(usize, TextRange)],
     blocked: &[(usize, TextRange, String)],
+    uncompilable: &HashSet<SystemPathBuf>,
     release: Release,
     outside: impl Fn(usize) -> bool,
 ) -> Vec<Placement<'a>> {
     let mut placements = units::mixed(program, report, dynamic, blocked);
     for placement in &mut placements {
         placement.mode = mode(placement, outside(placement.module), release);
+        let model = &program.modules[placement.module].model;
+        let path = model.file().path(model.db()).as_system_path();
+        if placement.mode == Mode::Native && path.is_some_and(|path| uncompilable.contains(path)) {
+            placement.mode = Mode::Proven(
+                TextRange::default(),
+                "a module that CPython cannot compile".to_owned(),
+            );
+        }
     }
     placements
 }
 
-/// Add fallback notes using the same native emission and placement as a build.
+/// Add fallback notes using the same native emission and placement as a build
+/// that runs the modules whose files are in `uncompilable` from source.
 ///
 /// # Errors
 ///
 /// Returns internal native-emitter failures instead of hiding them in notes.
-pub(crate) fn report(program: &Program, report: &mut Report, release: Release) -> Result<()> {
+pub(crate) fn report(
+    program: &Program,
+    report: &mut Report,
+    uncompilable: &HashSet<SystemPathBuf>,
+    release: Release,
+) -> Result<()> {
     let (_, dynamic, blocked) = functions(program)?;
     let model = &program.modules[0].model;
     let root = model
@@ -352,9 +363,15 @@ pub(crate) fn report(program: &Program, report: &mut Report, release: Release) -
         .as_system_path()
         .and_then(|path| path.parent())
         .context("entry has no parent directory")?;
-    let placements = placements(program, report, &dynamic, &blocked, release, |module| {
-        program.relative_module_path(module, root).is_none()
-    });
+    let placements = placements(
+        program,
+        report,
+        &dynamic,
+        &blocked,
+        uncompilable,
+        release,
+        |module| program.relative_module_path(module, root).is_none(),
+    );
     units::report(program, report, &placements);
     effect_diagnostics::report(program, report, &placements);
     Ok(())

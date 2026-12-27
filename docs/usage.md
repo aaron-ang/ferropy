@@ -57,8 +57,9 @@ top-level code. It covers the program's own modules, including those that only
 [`--include`](differences.md#installed-packages) or a doctest example names,
 whose supported, typed functions run natively too. Installed and standard
 library modules do not count, nor do doctest modules that do not parse.
-`ferropy check app.py` follows only `import` statements, so check the other
-modules by their own files.
+Pass `check` the same `--include` flags as the build to see why each part runs
+from source, as the warning suggests. Like the build, it may then download
+CPython. Without the flag, `check` follows only `import` statements.
 
 Native boolean parameters and returns require a proven boolean value. A read
 from tagged container storage may lack that proof, even with a `bool` annotation.

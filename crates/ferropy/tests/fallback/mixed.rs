@@ -35,6 +35,7 @@ per_release!(mutable_projections_like_cpython);
 per_release!(["3.14t" python_3_14t]: runs_free_threaded_from_source);
 per_release!(emits_native_sources);
 per_release!(includes_like_cpython);
+per_release!(checks_includes_as_the_build);
 
 fn build(dir: &Path, program: &Program, python: &str) -> (PathBuf, String) {
     program.write(dir);
@@ -533,6 +534,45 @@ fn includes_like_cpython(python: &str) {
         "<module>"
     };
     assert_eq!(stdout.matches(caller).count(), 4, "{python}: {stdout}");
+}
+
+// `check` names each unit that a build with the same includes runs from
+// source, which the build's warning counts, and the warning suggests that
+// command.
+fn checks_includes_as_the_build(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::fixture("included", "app.py");
+    let args = ["--include", "plugins.first", "--include", "uncompilable"];
+    let (_, warning) = try_build_with(&dir, program.clone(), python, &[], &args)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let command = format!(
+        "`ferropy check --python-version {python} {} app.py`",
+        args.join(" ")
+    );
+    assert!(warning.contains(&command), "{warning}");
+    let output = support::ferropy(&dir)
+        .env_remove("VIRTUAL_ENV")
+        .env_remove("CONDA_PREFIX")
+        .args(["check", "--python-version", python])
+        .args(["--output-format", "concise"])
+        .args(args)
+        .arg(program.entry())
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{report}");
+    let source = report.matches(" needs the interpreter: ").count();
+    assert!(
+        warning.contains(&format!(" {source} of its ")),
+        "{warning}\n{report}"
+    );
+    // Only the build's interpreter knows that it cannot compile the module.
+    let reason = if python == "3.11" {
+        "`unused` needs the interpreter: a function on Python 3.11"
+    } else {
+        "`unused` needs the interpreter: a module that CPython cannot compile"
+    };
+    assert!(report.contains(reason), "{report}");
 }
 
 fn boolean_boundaries_like_cpython(python: &str) {
