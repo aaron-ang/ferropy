@@ -17,6 +17,7 @@ mod loops;
 mod module;
 mod operands;
 mod ordering;
+mod patterns;
 mod projection;
 mod recovery;
 mod scope;

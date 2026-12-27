@@ -10,7 +10,7 @@ use ruff_python_ast::{
     Alias, AnyParameterRef, CmpOp, Comprehension, ConversionFlag, Decorator, ExceptHandler, Expr,
     ExprCall, ExprContext, ExprGenerator, ExprLambda, ExprList, ExprName, ExprStarred, ExprTuple,
     Identifier, InterpolatedStringElement, Keyword, Operator, Parameter, ParameterWithDefault,
-    Parameters, Stmt, StmtAugAssign, StmtFor, StmtFunctionDef, StmtImportFrom, StmtRaise,
+    Parameters, Pattern, Stmt, StmtAugAssign, StmtFor, StmtFunctionDef, StmtImportFrom, StmtRaise,
     StmtReturn, StmtTry, UnaryOp,
     visitor::{self, Visitor},
 };
@@ -931,7 +931,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                 Binding::Parameter(parameter) => {
                     vec![parameter.as_parameter().inferred_type(model)?]
                 }
-                Binding::Other => return None,
+                Binding::Capture | Binding::Other => return None,
             };
             for bound in bound {
                 if bound.is_assignable_to(db, &self.environment, ty) {
@@ -1023,6 +1023,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             }
             Binding::Name(_)
             | Binding::Augmented(_)
+            | Binding::Capture
             | Binding::Parameter(AnyParameterRef::Variadic(_)) => false,
             Binding::Other => true,
         }
@@ -2141,6 +2142,14 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
         };
         for part in params.iter().chain([callable.returns]) {
             self.visit_annotation(part);
+        }
+    }
+
+    fn visit_pattern(&mut self, pattern: &'a Pattern) {
+        if pattern.is_match_class() {
+            self.unsupported(pattern.range(), &Unsupported::new("class pattern", true));
+        } else {
+            visitor::walk_pattern(self, pattern);
         }
     }
 

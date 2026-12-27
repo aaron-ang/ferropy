@@ -38,7 +38,6 @@ pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
         Stmt::ClassDef(_) => unsupported("class definition", PLANNED),
         Stmt::Try(clauses) if clauses.is_star => unsupported("`except*` clause", PLANNED),
         Stmt::With(_) => unsupported("`with` statement", PLANNED),
-        Stmt::Match(_) => unsupported("`match` statement", UNPLANNED),
         Stmt::TypeAlias(_) => unsupported("`type` alias", UNPLANNED),
         Stmt::ImportFrom(import) if import.names.iter().any(|alias| &alias.name == "*") => {
             unsupported("`import *`", UNPLANNED)

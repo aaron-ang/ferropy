@@ -4,7 +4,7 @@
 use std::iter;
 
 use ruff_python_ast::{
-    ExceptHandler, Expr, Stmt, StmtFor, StmtTry, StmtWhile, helpers::Truthiness,
+    ExceptHandler, Expr, Stmt, StmtFor, StmtMatch, StmtTry, StmtWhile, helpers::Truthiness,
 };
 use ruff_text_size::Ranged;
 use ty_python_semantic::SemanticModel;
@@ -57,6 +57,13 @@ fn terminates<'s>(
         Stmt::Try(clauses) => {
             terminates(model, &clauses.finalbody, loop_exits) || leaves(model, clauses, loop_exits)
         }
+        Stmt::Match(block) => {
+            exhaustive(block)
+                && block
+                    .cases
+                    .iter()
+                    .all(|case| terminates(model, &case.body, loop_exits))
+        }
         _ => false,
     })
 }
@@ -91,6 +98,15 @@ pub(crate) fn clauses_before_finally(statement: &StmtTry) -> impl Iterator<Item 
     [&statement.body[..], &statement.orelse[..]]
         .into_iter()
         .chain(handlers)
+}
+
+/// Report whether the last case of a `match` statement takes every subject
+/// that reaches it.
+pub(crate) fn exhaustive(block: &StmtMatch) -> bool {
+    block
+        .cases
+        .last()
+        .is_some_and(|case| case.guard.is_none() && case.pattern.is_irrefutable())
 }
 
 /// Report whether a loop's test is the literal `True`.

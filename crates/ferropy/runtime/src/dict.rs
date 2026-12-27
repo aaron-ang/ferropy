@@ -208,14 +208,18 @@ impl PyDict {
         Err(missing(&key))
     }
 
+    pub(crate) fn find(&self, key: Value) -> Result<Option<Value>> {
+        let key = key_of(key)?;
+        Ok(self.entries().get(&key).cloned())
+    }
+
     /// Look up `key`, returning `default` when it is missing, as `dict.get` does.
     ///
     /// # Errors
     /// Raises a type error for an unhashable key.
     #[inline]
     pub fn get_or(&self, key: Value, default: Value) -> Result<Value> {
-        let key = key_of(key)?;
-        Ok(self.entries().get(&key).cloned().unwrap_or(default))
+        Ok(self.find(key)?.unwrap_or(default))
     }
 
     /// Insert or replace an entry, keeping the original key and position.
