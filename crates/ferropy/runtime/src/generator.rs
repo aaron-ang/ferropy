@@ -3,8 +3,9 @@
 //! would still run if it went on. A generator the program stores, returns or
 //! passes is a [`Generator`], which ends at that error itself.
 //!
-//! The body of a function that yields is a future that [`Generator`] polls once
-//! per item, so rustc builds the state machine that keeps its variables.
+//! The body of a function that yields, or of a generator expression that is a
+//! [`Generator`], is a future that the generator polls once per item, so rustc
+//! builds the state machine that keeps its variables.
 
 mod suspended;
 
@@ -39,7 +40,7 @@ pub fn chained(items: impl Iterator<Item = Result<Value>> + 'static) -> Items {
 
 enum State {
     Items(Items),
-    Function(Suspended),
+    Body(Suspended),
     Finished,
 }
 
@@ -57,13 +58,13 @@ impl Generator {
         Self::from(State::Items(Box::new(items)))
     }
 
-    /// A generator that runs the body of a function that yields. The body
-    /// starts when a handle asks for the first item.
+    /// A generator that runs `body`, which starts when a handle asks for the
+    /// first item.
     pub fn suspended<F>(body: impl FnOnce(Yields) -> F) -> Self
     where
         F: Future<Output = Result<()>> + 'static,
     {
-        Self::from(State::Function(Suspended::new(body)))
+        Self::from(State::Body(Suspended::new(body)))
     }
 
     /// Finish the generator, running the `finally` clauses around the `yield`
@@ -76,9 +77,9 @@ impl Generator {
     fn close(&self) -> Result<()> {
         let mut state = self.0.try_borrow_mut().map_err(|_| executing())?;
         let result = match &mut *state {
-            State::Function(function) => {
-                let result = function.close();
-                if function.is_open() {
+            State::Body(body) => {
+                let result = body.close();
+                if body.is_open() {
                     return result;
                 }
                 result
@@ -108,7 +109,7 @@ impl Iterator for Generator {
         };
         let item = match &mut *state {
             State::Items(items) => items.next(),
-            State::Function(function) => function.next(),
+            State::Body(body) => body.next(),
             State::Finished => return None,
         };
         if !matches!(item, Some(Ok(_))) {

@@ -61,7 +61,7 @@ fn run() -> rt::Result<()> {
             PyNumber::from(p2),
         );
     }
-    for item in PyList::new(
+    let items = PyList::new(
             vec![
                 Value::from(PyInt::from(0i64)),
                 Value::from(PyInt::from(1i64)),
@@ -74,7 +74,8 @@ fn run() -> rt::Result<()> {
             ],
         )
         .iter_with(Value::to_number)
-    {
+        .into_iter();
+    for item in items {
         let item = item?;
         v0 = item;
         rt::println!("{}", PyNumber::from(f1(&v0)?));

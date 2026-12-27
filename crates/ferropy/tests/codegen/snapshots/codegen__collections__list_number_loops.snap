@@ -13,7 +13,8 @@ fn run() -> rt::Result<()> {
     v0 = PyList::new(
         vec![Value::from(PyInt::from(1i64)), Value::from(2.5f64), Value::from(true)],
     );
-    for item in v0.iter_with(Value::to_number) {
+    let items = v0.iter_with(Value::to_number).into_iter();
+    for item in items {
         let item = item?;
         v1 = item;
         rt::println!("{}", v1.to_str()?);
@@ -26,7 +27,8 @@ fn run() -> rt::Result<()> {
             Value::from(PyInt::from(4i64)),
         ],
     );
-    for item in v2.clone().iter_with(Value::to_number) {
+    let items = v2.clone().iter_with(Value::to_number).into_iter();
+    for item in items {
         let item = item?;
         v3 = item;
         {
@@ -35,19 +37,21 @@ fn run() -> rt::Result<()> {
         }
     }
     v4 = PyList::new(vec![]);
-    for item in v4.iter_with(Value::to_number) {
+    let items = v4.iter_with(Value::to_number).into_iter();
+    for item in items {
         let item = item?;
         v5 = item;
         rt::println!("{}", v5.to_str()?);
     }
-    for item in PyList::new(
+    let items = PyList::new(
             vec![
                 Value::from("100000000000000000000".parse::<PyInt>()?),
                 Value::from(PyInt::from(-1i64)),
             ],
         )
         .iter_with(Value::to_number)
-    {
+        .into_iter();
+    for item in items {
         let item = item?;
         v6 = item;
         rt::println!(

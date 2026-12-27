@@ -196,18 +196,25 @@ impl Emitter<'_, '_> {
 
     fn yield_item(&mut self, expr: &ExprYield) -> Result<()> {
         let item = if let Some(value) = &expr.value {
-            ungroup(self.boxed(value)?)
+            self.boxed(value)?
         } else {
             quote!(Value::None)
         };
-        self.push(quote!(yields.item(#item).await?;));
+        self.yield_value(&item);
         Ok(())
+    }
+
+    // Suspend the generator's body, once the temporary values of `item` are
+    // dropped.
+    pub(super) fn yield_value(&mut self, item: &TokenStream) {
+        let item = ungroup(item.clone());
+        self.push(quote!(let item = #item; yields.item(item).await?;));
     }
 
     fn yield_from(&mut self, expr: &ExprYieldFrom) -> Result<()> {
         let iterable = self.iterable(&expr.value)?;
         let iterable = self.converted(iterable, RustType::Iterable, expr.value.start())?;
-        self.push(quote!(yields.all(#iterable).await?;));
+        self.push(quote!(let items = #iterable; yields.all(items).await?;));
         Ok(())
     }
 

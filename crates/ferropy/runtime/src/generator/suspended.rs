@@ -1,4 +1,4 @@
-//! Bodies of functions that yield, suspended between two items.
+//! Bodies of generators, suspended between two items.
 
 use std::{
     cell::Cell,

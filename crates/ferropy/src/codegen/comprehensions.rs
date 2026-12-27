@@ -1,6 +1,7 @@
 //! Emit comprehensions as loops in a block, with their own scope, and a
 //! generator expression that a `for` loop consumes as loops around its body.
-//! Any other generator expression becomes a lazy iterator chain.
+//! One that the program stores, returns or passes becomes the suspended body
+//! of a generator, and any other a lazy iterator chain.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -10,10 +11,10 @@ use quote::{format_ident, quote};
 use ruff_python_ast::{
     Comprehension, Expr, ExprDictComp, ExprGenerator, ExprListComp, ExprSetComp, StmtFor,
 };
-use ruff_text_size::Ranged;
+use ruff_text_size::{Ranged, TextRange};
 use syn::Lifetime;
 
-use super::loops::Head;
+use super::loops::{self, Head};
 use super::stmt::{self, Source};
 use super::{Emitter, expr::Typed};
 use crate::analysis::closure;
@@ -189,11 +190,16 @@ impl Emitter<'_, '_> {
     // here, and each later step runs when the consumer asks for an item.
     // A `gen` block can replace the chain once Rust stabilizes them (#262).
     pub(super) fn generator_items(&mut self, generator: &ExprGenerator) -> Result<TokenStream> {
-        self.items(generator, false)
+        let (first, rest) = split(generator);
+        let head = self.head(&first.iter, &first.target)?;
+        self.comprehensions.push(Frame::new(&generator.generators));
+        let step = self.lazy_step(&head, first, rest, &generator.elt);
+        self.comprehensions.pop();
+        Ok(head.flat_map(&step?))
     }
 
     // A generator expression that the program stores, returns or passes.
-    // Its steps run after its scope goes on, so they read the variables that
+    // Its body runs after its scope goes on, so it reads the variables that
     // the scope may bind or delete later at their current value.
     pub(super) fn stored_generator(&mut self, generator: &ExprGenerator) -> Result<TokenStream> {
         let parsed = &self.program.modules[self.module].parsed;
@@ -210,28 +216,35 @@ impl Emitter<'_, '_> {
                 self.retry = true;
             }
         }
-        let items = self.items(generator, true)?;
-        Ok(quote!(rt::Generator::new(#items)))
-    }
-
-    fn items(&mut self, generator: &ExprGenerator, stored: bool) -> Result<TokenStream> {
-        let (first, rest) = generator
-            .generators
-            .split_first()
-            .expect("a generator expression has a generator");
+        let (first, rest) = split(generator);
         // A generator expression that this one iterates runs its steps later
         // too.
-        let nested = usize::from(stored && first.iter.is_generator_expr());
+        let nested = usize::from(first.iter.is_generator_expr());
         self.generating += nested;
         let head = self.head(&first.iter, &first.target);
         self.generating -= nested;
         let head = head?;
+        let items = head.evaluate();
+        let depth = self.comprehensions.len();
         self.comprehensions.push(Frame::new(&generator.generators));
-        self.generating += usize::from(stored);
-        let step = self.lazy_step(&head, first, rest, &generator.elt);
-        self.generating -= usize::from(stored);
+        self.generating += 1;
+        let body = self.capture(|scope| {
+            scope.generator(&head, None, first, rest, |scope| {
+                let element = scope.boxed(&generator.elt)?;
+                scope.yield_value(&element);
+                Ok(())
+            })
+        });
+        self.generating -= 1;
         self.comprehensions.pop();
-        Ok(head.flat_map(&step?))
+        let body = body?;
+        let outer = self.caught.iter().map(|(id, _)| id.to_string()).collect();
+        let clones = self.clones(&body, depth, &outer, generator.range())?;
+        Ok(quote!({
+            #items
+            #clones
+            rt::Generator::suspended(move |yields| async move { #body Ok(()) })
+        }))
     }
 
     // The closure that maps an item of `head` to the items it yields. It
@@ -272,11 +285,24 @@ impl Emitter<'_, '_> {
             scope.push(quote!(Ok(#items)));
             Ok(())
         })?;
+        let clones = self.clones(&body, depth, &outer, generator.range())?;
+        Ok(quote!({ #clones move |item| rt::generate(|| { #body }) }))
+    }
+
+    // Clone the variables that `body`, the code of the generator at `depth`,
+    // reads from outside it.
+    fn clones(
+        &mut self,
+        body: &TokenStream,
+        depth: usize,
+        outer: &HashSet<String>,
+        range: TextRange,
+    ) -> Result<TokenStream> {
         let mut captured = BTreeSet::new();
         captures(
             self.ownership.places(body.clone())?,
             depth,
-            &outer,
+            outer,
             &mut captured,
         );
         // A lambda's parameters take slots past the locals bound so far.
@@ -285,13 +311,13 @@ impl Emitter<'_, '_> {
         let clones = captured.iter().map(|name| {
             let id = Ident::new(name, Span::call_site());
             let value = if is_local(name) {
-                self.ownership.read(id.clone(), generator.range())
+                self.ownership.read(id.clone(), range)
             } else {
                 quote!(#id.clone())
             };
             quote!(let #id = #value;)
         });
-        Ok(quote!({ #(#clones)* move |item| rt::generate(|| { #body }) }))
+        Ok(quote!(#(#clones)*))
     }
 
     // Emit the loops of a comprehension, running `finish` for each item, with
@@ -308,7 +334,10 @@ impl Emitter<'_, '_> {
             .expect("a comprehension has a generator");
         let head = self.head(&first.iter, &first.target)?;
         self.comprehensions.push(Frame::new(generators));
-        let result = self.capture(|scope| scope.generator(&head, label, first, rest, finish));
+        let result = self.capture(|scope| {
+            scope.push(head.evaluate());
+            scope.generator(&head, label, first, rest, finish)
+        });
         self.comprehensions.pop();
         result
     }
@@ -348,6 +377,7 @@ impl Emitter<'_, '_> {
             None => finish(scope),
             Some((next, rest)) => {
                 let head = scope.head(&next.iter, &next.target)?;
+                scope.push(head.evaluate());
                 scope.generator(&head, label, next, rest, finish)
             }
         })?;
@@ -356,9 +386,16 @@ impl Emitter<'_, '_> {
         }
         body.extend(inner);
         let label = label.filter(|_| rest.is_empty());
-        self.push(head.wrap(label, &body));
+        self.push(loops::repeat(label, &body));
         Ok(())
     }
+}
+
+fn split(generator: &ExprGenerator) -> (&Comprehension, &[Comprehension]) {
+    generator
+        .generators
+        .split_first()
+        .expect("a generator expression has a generator")
 }
 
 pub(super) fn is_local(name: &str) -> bool {

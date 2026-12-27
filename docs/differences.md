@@ -82,7 +82,9 @@ In a program built without CPython, `except` and `finally` do not run when
 the stack overflows, when the allocator runs out of memory, when Ctrl-C
 interrupts the program, or when `print` cannot write its output. The program
 ends instead. A sequence repetition whose result does not fit in memory
-raises `MemoryError`, which they do handle.
+raises `MemoryError`, which they do handle. Generators that iterate over
+each other share the stack, so a chain of 20,000 can overflow it where
+CPython has no such limit.
 
 ## Functions as values in native code
 
