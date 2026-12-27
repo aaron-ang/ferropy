@@ -318,7 +318,7 @@ impl Emitter<'_, '_> {
             return Ok(quote!(unreachable!()));
         }
         if let Expr::BoolOp(boolean) = expr {
-            return self.boolean(boolean, BooleanContext::Condition);
+            return self.boolean(expr, boolean, BooleanContext::Condition);
         }
         let (code, ty) = self.borrowed(expr)?;
         Ok(if ty == Bool {
@@ -431,6 +431,7 @@ impl Emitter<'_, '_> {
             Expr::Name(name) => return self.read(name, true),
             Expr::Call(call) => return self.call(call, inferred, consumption),
             Expr::Attribute(attr) => return self.attribute(attr, inferred),
+            Expr::Named(named) => return self.named(named),
             Expr::Subscript(sub) if let Expr::Slice(slice) = sub.slice.as_ref() => {
                 self.sliced(sub, slice)?
             }
@@ -463,7 +464,7 @@ impl Emitter<'_, '_> {
             }
             // Python returns an operand, so only `bool` operands keep its value.
             Expr::BoolOp(boolean) if inferred == Bool => {
-                self.boolean(boolean, BooleanContext::Value)?
+                self.boolean(expr, boolean, BooleanContext::Value)?
             }
             Expr::BoolOp(boolean) => {
                 let op = match boolean.op {
@@ -482,9 +483,13 @@ impl Emitter<'_, '_> {
             }
             Expr::Compare(cmp) => self.comparison(cmp)?,
             Expr::If(choice) => {
+                let before = self.bound.clone();
                 let test = self.truth(&choice.test)?;
+                self.bind_named(&before, &choice.test, Some(true));
                 let body = self.expected(&choice.body, inferred)?;
+                self.bind_named(&before, &choice.test, Some(false));
                 let orelse = self.expected(&choice.orelse, inferred)?;
+                self.bind_named(&before, expr, None);
                 quote!((if #test { #body } else { #orelse }))
             }
             Expr::FString(fstring) => self.fstring(fstring)?,
@@ -493,23 +498,32 @@ impl Emitter<'_, '_> {
         Ok((code, inferred))
     }
 
-    fn boolean(&mut self, boolean: &ExprBoolOp, context: BooleanContext) -> Result<TokenStream> {
+    fn boolean(
+        &mut self,
+        expr: &Expr,
+        boolean: &ExprBoolOp,
+        context: BooleanContext,
+    ) -> Result<TokenStream> {
         let join = match boolean.op {
             BoolOp::And => quote!(&&),
             BoolOp::Or => quote!(||),
         };
+        let before = self.bound.clone();
         let mut tests = Vec::new();
         for (index, value) in boolean.values.iter().enumerate() {
+            let reached = self.bound.clone();
             let test = match context {
                 BooleanContext::Condition => self.truth(value)?,
                 BooleanContext::Value => self.expected(value, Bool)?,
             };
+            self.bind_named(&reached, value, Some(boolean.op == BoolOp::And));
             tests.push(if index == 0 {
                 test
             } else {
                 quote!(#join #test)
             });
         }
+        self.bind_named(&before, expr, None);
         Ok(quote!((#(#tests)*)))
     }
 

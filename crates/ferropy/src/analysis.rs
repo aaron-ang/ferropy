@@ -6,6 +6,7 @@ pub(crate) mod deletions;
 pub(crate) mod effects;
 pub(crate) mod exceptions;
 pub(crate) mod flow;
+pub(crate) mod named;
 pub(crate) mod ownership;
 pub(crate) mod unwinding;
 
@@ -226,8 +227,14 @@ pub(crate) fn stored_names(stmt: &Stmt) -> Vec<&str> {
         fn visit_expr(&mut self, expr: &'e Expr) {
             match expr {
                 Expr::Name(name) if name.ctx.is_store() => self.0.push(name.id.as_str()),
-                // A comprehension's targets bind its own scope.
-                Expr::ListComp(_) | Expr::SetComp(_) | Expr::DictComp(_) | Expr::Generator(_) => {}
+                // A comprehension's targets bind its own scope, unlike the
+                // assignment expressions in it.
+                Expr::ListComp(_) | Expr::SetComp(_) | Expr::DictComp(_) | Expr::Generator(_) => {
+                    let targets = named::targets(expr);
+                    self.0
+                        .extend(targets.into_iter().map(|name| name.id.as_str()));
+                }
+                Expr::Lambda(_) => {}
                 _ => visitor::walk_expr(self, expr),
             }
         }

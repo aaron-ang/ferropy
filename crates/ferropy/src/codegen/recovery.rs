@@ -11,7 +11,7 @@ use ty_python_core::definition::DefinitionKind;
 use ty_python_semantic::{HasType, SemanticModel, types::Type};
 
 use super::{Emitter, Shared, Unsupported, comprehensions::Frame, expr::Typed};
-use crate::analysis::{self, ownership::Operations};
+use crate::analysis::{self, named, ownership::Operations};
 
 struct PartialTypes<'a, 'b, 'db> {
     scope: &'a Emitter<'b, 'db>,
@@ -120,6 +120,7 @@ impl<'db> Emitter<'_, 'db> {
             loop_depth: self.loop_depth,
             caught: self.caught.clone(),
             tries: self.tries,
+            rebinding: self.rebinding.clone(),
             exits: self.exits.clone(),
             comprehensions: self.comprehensions.clone(),
             rejected: Vec::new(),
@@ -215,6 +216,13 @@ impl<'db> Emitter<'_, 'db> {
             let mut shared = self.shared.clone();
             let mut scope = self.diagnostic(&mut shared);
             scope.probe_bindings(expression);
+            // Emission stopped before it could decide which of these names
+            // the code around `expression` binds.
+            for name in named::header_targets(stmt) {
+                if !expression.range().contains_range(name.range()) {
+                    scope.poison(&name.id);
+                }
+            }
             let result = scope.expr(expression);
             match result {
                 Ok(_) => checked.push(expression.range()),

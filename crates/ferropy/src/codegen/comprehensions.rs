@@ -113,7 +113,7 @@ impl Emitter<'_, '_> {
         comprehension: &ExprListComp,
     ) -> Result<TokenStream> {
         let result = self.result();
-        let loops = self.comprehension(&comprehension.generators, None, |scope| {
+        let loops = self.building(&comprehension.generators, |scope| {
             let element = scope.boxed(&comprehension.elt)?;
             scope.push(quote!(#result.push(#element);));
             Ok(())
@@ -123,7 +123,7 @@ impl Emitter<'_, '_> {
 
     pub(super) fn set_comprehension(&mut self, comprehension: &ExprSetComp) -> Result<TokenStream> {
         let result = self.result();
-        let loops = self.comprehension(&comprehension.generators, None, |scope| {
+        let loops = self.building(&comprehension.generators, |scope| {
             let element = scope.boxed(&comprehension.elt)?;
             scope.push(quote!(#result.add(#element)?;));
             Ok(())
@@ -137,7 +137,7 @@ impl Emitter<'_, '_> {
         comprehension: &ExprDictComp,
     ) -> Result<TokenStream> {
         let result = self.result();
-        let loops = self.comprehension(&comprehension.generators, None, |scope| {
+        let loops = self.building(&comprehension.generators, |scope| {
             let Some(key) = &comprehension.key else {
                 bail!("{}: dict unpacking", scope.location(comprehension.start()));
             };
@@ -307,6 +307,19 @@ impl Emitter<'_, '_> {
         result
     }
 
+    // Emit the loops of a comprehension that builds a container. They may
+    // never run, so names they assign stay as they were.
+    fn building(
+        &mut self,
+        generators: &[Comprehension],
+        finish: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<TokenStream> {
+        let before = self.bound.clone();
+        let loops = self.comprehension(generators, None, finish)?;
+        self.bound = before;
+        Ok(loops)
+    }
+
     fn generator(
         &mut self,
         head: &Head,
@@ -319,7 +332,9 @@ impl Emitter<'_, '_> {
         let mut body = self.capture(|scope| {
             scope.bind_head(head)?;
             for condition in &generator.ifs {
+                let before = scope.bound.clone();
                 tests.push(scope.condition(condition)?);
+                scope.bind_named(&before, condition, Some(true));
             }
             Ok(())
         })?;

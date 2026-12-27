@@ -1,3 +1,5 @@
+use std::mem;
+
 use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
@@ -9,7 +11,7 @@ use ruff_python_ast::{
 use ruff_text_size::{Ranged, TextRange};
 
 use super::{Emitter, Unsupported, expr, projection::Consumption};
-use crate::analysis::{self, flow, ownership::Operations};
+use crate::analysis::{self, flow, named, ownership::Operations};
 use crate::rust_type::RustType;
 use crate::syntax;
 
@@ -113,8 +115,9 @@ impl Emitter<'_, '_> {
     }
 
     fn conditional(&mut self, branch: &StmtIf) -> Result<()> {
-        let before = self.bound.clone();
+        let mut before = self.bound.clone();
         let test = self.condition(&branch.test)?;
+        self.bind_named(&before, &branch.test, Some(true));
         if let Expr::BooleanLiteral(literal) = branch.test.as_ref()
             && literal.value
             && branch.elif_else_clauses.is_empty()
@@ -131,13 +134,19 @@ impl Emitter<'_, '_> {
         let mut after = (!flow::diverges(&self.model, &branch.body)).then(|| self.bound.clone());
         let mut poisoned_after = self.poisoned.clone();
         let mut exhaustive = false;
+        self.bind_named(&before, &branch.test, Some(false));
+        before.clone_from(&self.bound);
         for clause in &branch.elif_else_clauses {
             self.bound.clone_from(&before);
             self.poisoned.clone_from(&poisoned);
             if let Some(test) = &clause.test {
-                let test = self.condition(test)?;
+                let condition = self.condition(test)?;
+                let reached = before.clone();
+                self.bind_named(&reached, test, Some(false));
+                before.clone_from(&self.bound);
+                self.bind_named(&reached, test, Some(true));
                 let body = self.block(&clause.body)?;
-                code.extend(quote!(else if #test { #body }));
+                code.extend(quote!(else if #condition { #body }));
             } else {
                 exhaustive = true;
                 let body = self.block(&clause.body)?;
@@ -195,6 +204,15 @@ impl Emitter<'_, '_> {
     }
 
     pub(super) fn stmt(&mut self, stmt: &Stmt) -> Result<()> {
+        let targets = named::header_targets(stmt);
+        let rebinding = targets.into_iter().map(|name| name.id.to_string());
+        let outer = mem::replace(&mut self.rebinding, rebinding.collect());
+        let result = self.statement(stmt);
+        self.rebinding = outer;
+        result
+    }
+
+    fn statement(&mut self, stmt: &Stmt) -> Result<()> {
         match stmt {
             Stmt::Assign(assign) => self.assignment(assign)?,
             Stmt::Delete(delete) => {
@@ -274,6 +292,10 @@ impl Emitter<'_, '_> {
             Stmt::Try(clauses) => self.try_statement(clauses)?,
             Stmt::Expr(s) if let Expr::Call(call) = s.value.as_ref() => {
                 self.call_statement(&s.value, call)?;
+            }
+            Stmt::Expr(s) if let Expr::Named(named) = s.value.as_ref() => {
+                let (value, ty) = self.expr(&named.value)?;
+                self.assign_target(&named.target, value, Source::Typed(ty))?;
             }
             _ => bail!("{}: unsupported statement", self.location(stmt.start())),
         }

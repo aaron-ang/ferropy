@@ -46,7 +46,9 @@ pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
         Stmt::ImportFrom(import) if import.names.iter().any(|alias| &alias.name == "*") => {
             unsupported("`import *`", UNPLANNED)
         }
-        Stmt::Expr(s) if !s.value.is_call_expr() && !inert(&s.value) => {
+        Stmt::Expr(s)
+            if !matches!(*s.value, Expr::Call(_) | Expr::Named(_)) && !inert(&s.value) =>
+        {
             unsupported("expression statement other than a call", UNPLANNED)
         }
         Stmt::AugAssign(assign) if !translated(assign.op) => {
@@ -145,7 +147,6 @@ pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
         Expr::TString(_) => unsupported("t-string", UNPLANNED),
         Expr::BytesLiteral(_) => unsupported("bytes literal", UNPLANNED),
         Expr::EllipsisLiteral(_) => unsupported("`...` literal", UNPLANNED),
-        Expr::Named(_) => unsupported("assignment expression", UNPLANNED),
         Expr::Await(_) => unsupported("`await` expression", UNPLANNED),
         Expr::Yield(_) | Expr::YieldFrom(_) => unsupported("`yield` expression", UNPLANNED),
         Expr::Attribute(attr) if !matches!(attr.attr.as_str(), "real" | "imag") => {
