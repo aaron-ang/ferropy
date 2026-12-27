@@ -72,9 +72,9 @@ mod m0 {
         frame: &Frame<'py>,
         args: &[Bound<'py, PyAny>],
     ) -> PyResult<Bound<'py, PyAny>> {
-        let mut l_flag: Option<Bound<'py, PyAny>> = Some(args[2usize].clone());
-        let mut l_i: Option<Int<'py>> = Some(Int::from(args[1usize].clone()));
         let mut l_items: Option<Bound<'py, PyAny>> = Some(args[0usize].clone());
+        let mut l_i: Option<Int<'py>> = Some(Int::from(args[1usize].clone()));
+        let mut l_flag: Option<Bound<'py, PyAny>> = Some(args[2usize].clone());
         let result = (|| -> PyResult<Bound<'py, PyAny>> {
             let _ = {
                 let m = frame
@@ -298,8 +298,8 @@ mod m0 {
         frame: &Frame<'py>,
         args: &[Bound<'py, PyAny>],
     ) -> PyResult<Bound<'py, PyAny>> {
-        let mut l_key: Option<Bound<'py, PyAny>> = Some(args[1usize].clone());
         let mut l_table: Option<Bound<'py, PyAny>> = Some(args[0usize].clone());
+        let mut l_key: Option<Bound<'py, PyAny>> = Some(args[1usize].clone());
         let result = (|| -> PyResult<Bound<'py, PyAny>> {
             {
                 let v5 = {

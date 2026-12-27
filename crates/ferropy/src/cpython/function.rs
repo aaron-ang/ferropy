@@ -9,7 +9,8 @@ use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    ExceptHandler, Expr, ExprContext, Keyword, Parameter, Stmt, StmtClassDef, StmtFunctionDef,
+    ExceptHandler, Expr, ExprContext, Keyword, Parameter, PythonVersion, Stmt, StmtClassDef,
+    StmtFunctionDef,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
@@ -18,7 +19,7 @@ use ty_python_semantic::{HasType, SemanticModel};
 use super::numbers::{self, Pending};
 use super::sites::{Check, Site};
 use super::values::{self, Item, Repr, Shape, Value};
-use super::{Blocked, ident};
+use super::{Blocked, ident, order};
 use crate::program::Program;
 use crate::{analysis, exports};
 
@@ -106,7 +107,7 @@ pub(super) fn emit(
             break body;
         }
     };
-    let declarations = emitter.declarations(&params);
+    let declarations = emitter.declarations(def, &params);
     let slots = emitter.slot_declarations();
     let body = emitter.outlived(&quote! {
         #body
@@ -568,8 +569,24 @@ impl Emitter<'_, '_> {
     }
 
     // The declaration of each local, which binds the parameters `params`.
-    fn declarations(&self, params: &[(String, Repr)]) -> TokenStream {
-        let declarations = self.storage.iter().map(|(name, repr)| {
+    // Rust drops the locals from the last declared to the first. A frame
+    // that ends drops its variables from the first to the last, and from
+    // 3.14 from the last to the first.
+    fn declarations(&self, def: &StmtFunctionDef, params: &[(String, Repr)]) -> TokenStream {
+        let mut names = order::names(def);
+        // The rest are only annotated, and never hold a value.
+        let locals = self.storage.keys().map(String::as_str);
+        let rest: Vec<_> = locals.filter(|name| !names.contains(name)).collect();
+        names.extend(rest);
+        let db = self.model.db();
+        let version = self.model.program_file().program(db).python_version(db);
+        if version < PythonVersion::PY314 {
+            names.reverse();
+        }
+        let locals = names
+            .into_iter()
+            .filter_map(|name| self.storage.get_key_value(name));
+        let declarations = locals.map(|(name, repr)| {
             let local = local_ident(name);
             let ty = repr.rust();
             if let Some(index) = params.iter().position(|(param, _)| param == name) {
