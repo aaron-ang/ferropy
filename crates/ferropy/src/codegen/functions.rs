@@ -45,8 +45,9 @@ pub(super) fn boundary(ty: RustType) -> RustType {
 // gives. A def runs its decorators and defaults, and before Python 3.14 its
 // annotations and those of annotated assignments, while a subscript target
 // can call a function even with a literal value.
-fn call_free(stmt: &Stmt, marker: bool) -> bool {
+fn call_free(model: &SemanticModel, stmt: &Stmt, marker: bool) -> bool {
     match stmt {
+        _ if analysis::type_variable(model, stmt).is_some() => true,
         Stmt::FunctionDef(def) => {
             (def.decorator_list.is_empty() || marker)
                 && def
@@ -151,7 +152,7 @@ impl Emitter<'_, '_> {
         let mut last_effect = TextSize::default();
         for &stmt in suite {
             let marker = matches!(stmt, Stmt::FunctionDef(def) if exports::marked(self.program, self.module, def));
-            if !call_free(stmt, marker) {
+            if !call_free(&self.model, stmt, marker) {
                 last_effect = stmt.end();
             }
             let body = slice::from_ref(stmt);
@@ -290,7 +291,6 @@ impl Emitter<'_, '_> {
         let args = &def.parameters;
         if def.is_async
             || (!def.decorator_list.is_empty() && !exports::marked(self.program, self.module, def))
-            || def.type_params.is_some()
         {
             bail!(
                 "{}: unsupported function signature",
@@ -791,7 +791,7 @@ impl Emitter<'_, '_> {
         let (mut positional, mut keywords) = (Vec::new(), Vec::new());
         for &(index, arg) in &bound {
             if let Some((_, Kind::Variadic | Kind::Keywords)) = sig.names[index] {
-                let value = (self.boxed(arg)?, RustType::Value);
+                let value = (self.collected(arg)?, RustType::Value);
                 emitted.push((index, arg, TokenStream::new(), value));
                 continue;
             }
@@ -864,9 +864,32 @@ impl Emitter<'_, '_> {
                 (setup, (function, sig.params[index]))
             }
             RustType::Iterable => (TokenStream::new(), self.iterable(arg)?),
+            // Functions, classes, `range` objects and dict views have no
+            // representation, and ty passes one only to a type variable.
+            _ if matches!(self.ty(arg), Err(_) | Ok(RustType::Callable(_))) => {
+                return Err(unrepresented(arg));
+            }
             _ if sig.borrowed[index] => (TokenStream::new(), self.borrowed(arg)?),
             _ => (TokenStream::new(), self.expr(arg)?),
         })
+    }
+
+    // Evaluate an argument that the call collects or binds as a tagged value.
+    fn collected(&mut self, arg: &Expr) -> Result<TokenStream> {
+        if !analysis::unreachable(&self.model, arg.range())
+            && matches!(
+                self.ty(arg),
+                Err(_) | Ok(RustType::Callable(_) | RustType::Generator | RustType::Iterable)
+            )
+        {
+            return Err(Unsupported::error(
+                arg,
+                "unsupported-operation",
+                "passing a function, a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument",
+                true,
+            ));
+        }
+        self.boxed(arg)
     }
 
     // Evaluate a value for an `Iterable` parameter or return. A `range` and
@@ -911,8 +934,8 @@ impl Emitter<'_, '_> {
             let (index, arg) = match step {
                 Step::Pass(index, arg) => (index, arg),
                 Step::Push(arg) => {
+                    let value = self.collected(arg)?;
                     items.positional(self.ty(arg)?);
-                    let value = self.boxed(arg)?;
                     statements.push(quote!(rest.push(#value);));
                     continue;
                 }
@@ -925,8 +948,8 @@ impl Emitter<'_, '_> {
                     continue;
                 }
                 Step::Hold(arg) => {
+                    let value = self.collected(arg)?;
                     items.keyword(self.ty(arg)?);
-                    let value = self.boxed(arg)?;
                     let temporary = format_ident!("v{}", arg.start().to_u32());
                     statements.push(quote!(let #temporary = #value;));
                     continue;
@@ -1393,4 +1416,14 @@ fn default_key(key: &str, param: &str) -> String {
 
 pub(super) fn wide_id(sig: &Signature) -> Ident {
     format_ident!("f{}_wide", sig.index)
+}
+
+// Reject the value that `at` passes for a type variable.
+pub(super) fn unrepresented(at: &impl Ranged) -> anyhow::Error {
+    Unsupported::error(
+        at,
+        "unsupported-operation",
+        "type variable that stands for a function, a class, a generator, a `range` or a dict view",
+        false,
+    )
 }

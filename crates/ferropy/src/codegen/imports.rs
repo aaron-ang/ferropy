@@ -50,7 +50,7 @@ impl Emitter<'_, '_> {
         let prefix = suite
             .iter()
             .copied()
-            .take_while(|&stmt| finals::inert(stmt))
+            .take_while(|&stmt| finals::inert(&self.model, stmt))
             .collect::<Vec<_>>();
         self.early = bound_names(prefix.iter().copied());
         for stmt in &prefix {
@@ -138,7 +138,18 @@ impl Emitter<'_, '_> {
                     false,
                 ));
             }
-            let marker = matches!(ty, Some(Type::ModuleLiteral(_) | Type::FunctionLiteral(_)));
+            let type_variable =
+                ty.is_some_and(|ty| analysis::is_type_variable_object(&self.model, ty));
+            if type_variable && self.returns.is_none() && self.stores_value(name) {
+                return Err(Unsupported::error(
+                    alias,
+                    "unsupported-operation",
+                    format!("importing the type variable `{name}` over a value"),
+                    false,
+                ));
+            }
+            let marker = type_variable
+                || matches!(ty, Some(Type::ModuleLiteral(_) | Type::FunctionLiteral(_)));
             match source {
                 Some(source) if !marker => {
                     let narrowed = self.ty(alias)?;
@@ -147,9 +158,10 @@ impl Emitter<'_, '_> {
                     self.bind(name.as_str(), name.range(), value, ty)?;
                 }
                 Some(source)
-                    if (self.program.modules[source].cyclic
-                        || self.block_function(source, alias))
-                        && matches!(ty, Some(Type::FunctionLiteral(_))) =>
+                    if type_variable
+                        || (self.program.modules[source].cyclic
+                            || self.block_function(source, alias))
+                            && matches!(ty, Some(Type::FunctionLiteral(_))) =>
                 {
                     let (check, _) = self.read_global(
                         source,
@@ -167,6 +179,13 @@ impl Emitter<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    // Report whether the module's state holds values under `name`.
+    fn stores_value(&self, name: &str) -> bool {
+        let key = (self.module, name.to_owned());
+        let global = self.shared.globals.get(&key);
+        global.is_some_and(|(_, ty)| *ty != RustType::None)
     }
 
     // Report whether `module` binds the name that `alias` imports by a def

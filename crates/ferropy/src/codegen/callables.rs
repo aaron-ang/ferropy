@@ -8,7 +8,7 @@ use ruff_python_ast::{Expr, ExprCall, ExprLambda};
 use ruff_text_size::Ranged;
 
 use super::expr::{self, Typed};
-use super::functions::boundary;
+use super::functions::{self, boundary};
 use super::operands::Operand;
 use super::state::Kind;
 use super::{Emitter, Signature, Unsupported, projection::Consumption};
@@ -86,7 +86,7 @@ impl Emitter<'_, '_> {
     // Report whether the function being emitted takes a function, which
     // makes it generic over the function's type. Only parameters hold
     // functions.
-    fn generic(&self) -> bool {
+    fn takes_function(&self) -> bool {
         self.locals
             .values()
             .any(|local| matches!(local.ty, RustType::Callable(_)))
@@ -133,7 +133,7 @@ impl Emitter<'_, '_> {
         // A closure that a generic function creates is generic too, so a
         // call that recurses through it would need a new copy of the
         // function at every depth. A trait object stops that.
-        let function = if self.generic() {
+        let function = if self.takes_function() {
             let bound = callable.bound();
             quote!(&(#closure) as &dyn #bound)
         } else {
@@ -338,11 +338,7 @@ impl Emitter<'_, '_> {
         let mut args = args.into_iter();
         for (index, (code, ty)) in (first..sig.positions()).zip(args.by_ref()) {
             let target = sig.params[index];
-            let value = if ty == RustType::Value && target != RustType::Value {
-                expr::unbox(code, target)?
-            } else {
-                (code, ty)
-            };
+            let value = received((code, ty), target, function)?;
             arguments[index] = Some((at, value));
         }
         let rest = args.map(expr::boxed).collect::<Vec<_>>();
@@ -368,17 +364,23 @@ impl Emitter<'_, '_> {
     // representation it takes. As in a call, an argument outside the
     // annotation's exact representation, such as a `bool` for `int`, takes
     // the wider one that keeps its kind.
-    fn fit(&self, (code, ty): Typed, target: RustType, at: &impl Ranged) -> Result<Typed> {
-        let (code, ty) = if ty == RustType::Value && target != RustType::Value {
-            expr::unbox(code, target)?
-        } else {
-            (code, ty)
-        };
+    fn fit(&self, value: Typed, target: RustType, at: &impl Ranged) -> Result<Typed> {
+        let (code, ty) = received(value, target, at)?;
         let fitted = if target.join(ty) == target {
             target
         } else {
             boundary(target)
         };
         Ok((self.converted((code, ty), fitted, at.start())?, fitted))
+    }
+}
+
+// Give an argument that a generic function passes as a tagged value the
+// representation of the parameter that receives it.
+fn received((code, ty): Typed, target: RustType, at: &impl Ranged) -> Result<Typed> {
+    match target {
+        _ if ty != RustType::Value => Ok((code, ty)),
+        RustType::Callable(_) | RustType::Generator => Err(functions::unrepresented(at)),
+        _ => expr::unbox(code, target),
     }
 }

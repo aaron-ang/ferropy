@@ -1,6 +1,7 @@
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprName, Number, Stmt};
+use ty_python_semantic::SemanticModel;
 
 use super::{Emitter, Shared, expr::Typed, functions};
 use crate::rust_type::RustType;
@@ -47,8 +48,9 @@ fn literal(expr: &Expr) -> Option<(TokenStream, TokenStream, RustType)> {
 // rejects imports of the entry module and eager import cycles. The emitter
 // skips this analysis for every module that participates in a cycle
 // through a function.
-pub(super) fn inert(stmt: &Stmt) -> bool {
+pub(super) fn inert(model: &SemanticModel, stmt: &Stmt) -> bool {
     match stmt {
+        _ if analysis::type_variable(model, stmt).is_some() => true,
         Stmt::FunctionDef(def) => functions::literal_defaults(def),
         Stmt::Pass(_) | Stmt::Import(_) | Stmt::ImportFrom(_) => true,
         Stmt::Expr(s) => syntax::inert(&s.value),
@@ -64,7 +66,7 @@ impl Emitter<'_, '_> {
     pub(super) fn find_constants(&mut self, suite: &[&Stmt]) {
         let mut slot = 0;
         for &stmt in suite {
-            if !inert(stmt) {
+            if !inert(&self.model, stmt) {
                 break;
             }
             let Stmt::AnnAssign(assign) = stmt else {

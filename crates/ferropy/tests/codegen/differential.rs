@@ -181,19 +181,27 @@ impl Ending {
 // Run `program` natively and under CPython on every release, and require
 // both to succeed with the same stdout.
 pub fn compare(program: impl Into<Program>) {
-    compare_output(&program.into(), ordered);
+    compare_output(&program.into(), &RELEASES, ordered);
+}
+
+// As `compare`, on `release` and later ones, for a program whose syntax or
+// library earlier releases lack.
+pub fn compare_since(release: &str, program: impl Into<Program>) {
+    let first = RELEASES.iter().position(|&known| known == release);
+    let releases = &RELEASES[first.expect("a supported release")..];
+    compare_output(&program.into(), releases, ordered);
 }
 
 // As `compare`, but sort each set display in the stdout, since sets print
 // in no fixed order.
 pub fn compare_unordered(program: impl Into<Program>) {
-    compare_output(&program.into(), support::unordered);
+    compare_output(&program.into(), &RELEASES, support::unordered);
 }
 
 // As `compare`, and return the Rust for `SNAPSHOT_RELEASE`, without its
 // top-level imports, release constant, allocator and `main`.
 pub fn translation(program: impl Into<Program>) -> String {
-    let rust = compare_output(&program.into(), ordered);
+    let rust = compare_output(&program.into(), &RELEASES, ordered);
     let mut file = syn::parse_file(&rust).unwrap();
     let allocator = |item: &Item| matches!(item, Item::Static(item) if item.ident == "ALLOCATOR");
     // A program without it still prints the same, only slower.
@@ -220,10 +228,10 @@ fn ordered(stdout: &str) -> String {
     stdout.to_owned()
 }
 
-fn compare_output(program: &Program, canonical: fn(&str) -> String) -> String {
+fn compare_output(program: &Program, releases: &[&str], canonical: fn(&str) -> String) -> String {
     let mut rust = None;
     let dir = support::test_dir();
-    for version in RELEASES {
+    for &version in releases {
         let (code, python, native) = execute(&dir, program, version);
         let [python, native] = [python, native].map(|output| {
             assert!(

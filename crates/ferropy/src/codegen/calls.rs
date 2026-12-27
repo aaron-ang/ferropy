@@ -21,7 +21,9 @@ impl Emitter<'_, '_> {
         let args = call.arguments.args.as_ref();
         if let Expr::Attribute(attr) = call.func.as_ref() {
             if let Some((sig, guard)) = self.module_attribute_function(call, attr, "calling")? {
-                return Ok(imports::guarded(guard, self.invoke(call, sig, &attr.attr)?));
+                let called = self.invoke(call, sig, &attr.attr)?;
+                let called = specialized(called, inferred)?;
+                return Ok(imports::guarded(guard, called));
             }
             if attr.attr.as_str() == "sort" && self.ty(attr.value.as_ref())? == List {
                 return self.sort(call, attr);
@@ -48,12 +50,13 @@ impl Emitter<'_, '_> {
             return self.builtin(call, name.id.as_str(), &args);
         }
         if let Some(called) = self.call_function_local(call)? {
-            return Ok(called);
+            return specialized(called, inferred);
         }
         let Some((sig, guard)) = self.named_function(call, name, "calling")? else {
             return Ok((quote!(unreachable!()), inferred));
         };
-        Ok(imports::guarded(guard, self.invoke(call, sig, &name.id)?))
+        let called = specialized(self.invoke(call, sig, &name.id)?, inferred)?;
+        Ok(imports::guarded(guard, called))
     }
 
     // Find the first-party function that `attr` reads from a module, with
@@ -431,6 +434,17 @@ impl Emitter<'_, '_> {
             classes.push(quote!(rt::Class::#class));
         }
         Ok(classes)
+    }
+}
+
+// Give the result of a call the type that the arguments make of it. A generic
+// function returns a tagged value where its return annotation names a type
+// variable.
+fn specialized((code, ty): Typed, inferred: RustType) -> Result<Typed> {
+    if ty == RustType::Value {
+        expr::unbox(code, inferred)
+    } else {
+        Ok((code, ty))
     }
 }
 
