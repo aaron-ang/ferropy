@@ -2,13 +2,14 @@ use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    BoolOp, CmpOp, Expr, ExprAttribute, ExprBoolOp, ExprUnaryOp, Int, Number, Operator, UnaryOp,
+    BoolOp, CmpOp, Expr, ExprAttribute, ExprBoolOp, ExprIf, ExprUnaryOp, Int, Number, Operator,
+    UnaryOp,
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::{
-    Emitter, Unsupported, imports, operands::Operand, projection::Consumption, scope::Access, sets,
-    stmt,
+    Emitter, Unsupported, functions, imports, operands::Operand, projection::Consumption,
+    scope::Access, sets, stmt,
 };
 use crate::analysis::{self, ownership::Operations};
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, F64, List, Tuple};
@@ -147,6 +148,9 @@ pub(super) fn convert((code, ty): Typed, target: RustType) -> Option<TokenStream
         (RustType::None, RustType::Optional(_)) => discard(&code, quote!(None)),
         (RustType::Optional(inner), RustType::Optional(RustType::Number)) if inner.is_numeric() => {
             quote!(#code.map(PyNumber::from))
+        }
+        (RustType::Optional(RustType::Number), RustType::Optional(RustType::Int)) => {
+            quote!(#code.map(PyNumber::integer).transpose()?)
         }
         (RustType::Optional(_), _) => return None,
         (_, RustType::Optional(inner)) => {
@@ -313,15 +317,10 @@ pub(super) fn comparator(op: CmpOp) -> TokenStream {
 
 impl Emitter<'_, '_> {
     pub(super) fn expected(&mut self, expr: &Expr, target: RustType) -> Result<TokenStream> {
-        if analysis::unreachable(&self.model, expr.range()) {
-            return Ok(quote!(unreachable!()));
+        match self.operand(expr, target)? {
+            Some(value) => self.converted(value, target, expr.start()),
+            None => Ok(quote!(unreachable!())),
         }
-        let value = if target == RustType::Iterable {
-            self.iterable(expr)?
-        } else {
-            self.expr(expr)?
-        };
-        self.converted(value, target, expr.start())
     }
 
     // Convert a value that ty proves fits `target`, reporting a mismatch at
@@ -539,20 +538,51 @@ impl Emitter<'_, '_> {
                 ));
             }
             Expr::Compare(cmp) => self.comparison(cmp)?,
-            Expr::If(choice) => {
-                let before = self.bound.clone();
-                let test = self.truth(&choice.test)?;
-                self.bind_named(&before, &choice.test, Some(true));
-                let body = self.expected(&choice.body, inferred)?;
-                self.bind_named(&before, &choice.test, Some(false));
-                let orelse = self.expected(&choice.orelse, inferred)?;
-                self.bind_named(&before, expr, None);
-                quote!((if #test { #body } else { #orelse }))
-            }
+            Expr::If(choice) => return self.choice(expr, choice, inferred),
             Expr::FString(fstring) => self.fstring(fstring)?,
             _ => bail!("{}: unsupported expression", self.location(expr.start())),
         };
         Ok((code, inferred))
+    }
+
+    // Emit a conditional expression as `inferred`, or as the wider type that
+    // keeps the kind of a `bool` that an operand holds as an `int`.
+    fn choice(&mut self, expr: &Expr, choice: &ExprIf, inferred: RustType) -> Result<Typed> {
+        let before = self.bound.clone();
+        let test = self.truth(&choice.test)?;
+        self.bind_named(&before, &choice.test, Some(true));
+        let body = self.operand(&choice.body, inferred)?;
+        self.bind_named(&before, &choice.test, Some(false));
+        let orelse = self.operand(&choice.orelse, inferred)?;
+        self.bind_named(&before, expr, None);
+
+        let wide = functions::boundary(inferred);
+        let widens = [&body, &orelse]
+            .into_iter()
+            .flatten()
+            .any(|&(_, ty)| inferred.join(ty) != inferred && wide.join(ty) == wide);
+        let ty = if widens { wide } else { inferred };
+        let convert = |operand: Option<Typed>, at: &Expr| {
+            operand.map_or(Ok(quote!(unreachable!())), |value| {
+                self.converted(value, ty, at.start())
+            })
+        };
+        let body = convert(body, &choice.body)?;
+        let orelse = convert(orelse, &choice.orelse)?;
+        Ok((quote!((if #test { #body } else { #orelse })), ty))
+    }
+
+    // Emit an expression that `target` holds, unless it never runs.
+    fn operand(&mut self, expr: &Expr, target: RustType) -> Result<Option<Typed>> {
+        if analysis::unreachable(&self.model, expr.range()) {
+            return Ok(None);
+        }
+        let value = if target == RustType::Iterable {
+            self.iterable(expr)?
+        } else {
+            self.expr(expr)?
+        };
+        Ok(Some(value))
     }
 
     fn boolean(
