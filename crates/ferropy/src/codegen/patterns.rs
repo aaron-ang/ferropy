@@ -13,8 +13,10 @@ use ruff_python_ast::{
 };
 use ruff_text_size::Ranged;
 
-use super::Emitter;
-use super::expr::{self, Typed};
+use super::{
+    Emitter, exceptions,
+    expr::{self, Typed},
+};
 use crate::analysis::{self, class_patterns, flow, named};
 use crate::rust_type::RustType;
 
@@ -410,31 +412,33 @@ impl Emitter<'_, '_> {
                 .iter_positionals()
                 .try_for_each(|pattern| self.pattern(pattern, tested, test));
         }
-        let Some((index, true)) = self.class_of(&pattern.cls)? else {
-            bail!("{}: not a class", self.location(pattern.cls.start()));
+        let ignored = |pattern: &Pattern| pattern.is_wildcard() && pattern.capture_name().is_none();
+        let (subject, attributes) = if let Some((index, true)) = self.class_of(&pattern.cls)? {
+            let mut attributes = class_patterns::attributes(self.classes, index, pattern)
+                .map_err(|unsupported| anyhow!(unsupported.message()))?;
+            attributes.retain(|(name, pattern)| {
+                !ignored(pattern) || !class_patterns::plain(self.program, self.classes, index, name)
+            });
+            (self.program.classes.object(index), attributes)
+        } else {
+            let attributes = class_patterns::keywords(pattern);
+            let attributes = attributes.filter(|(_, pattern)| !ignored(pattern));
+            (RustType::Exception, attributes.collect())
         };
-        let attributes = class_patterns::attributes(self.classes, index, pattern)
-            .map_err(|unsupported| anyhow!(unsupported.message()))?;
-        let attributes: Vec<_> = attributes
-            .into_iter()
-            .filter(|(name, pattern)| {
-                let ignored = pattern.is_wildcard() && pattern.capture_name().is_none();
-                !ignored || !class_patterns::plain(self.program, self.classes, index, name)
-            })
-            .collect();
         if attributes.is_empty() {
             return Ok(());
         }
-        let RustType::Object(class) = self.program.classes.object(index) else {
-            unreachable!("a class has objects");
-        };
         let object = test.item();
-        let (value, _) = expr::unbox(quote!(#place.clone()), RustType::Object(class))?;
+        let (value, _) = expr::unbox(quote!(#place.clone()), subject)?;
         test.conditions
             .push(quote!(let Some(#object) = Some(#value)));
         let mut nested = Vec::new();
         for (name, pattern) in attributes {
-            let (value, ty) = self.pattern_attribute(pattern, &quote!(#object), class, &name)?;
+            let (value, ty) = if let RustType::Object(class) = subject {
+                self.pattern_attribute(pattern, &quote!(#object), class, &name)?
+            } else {
+                exceptions::inherited(&(quote!(#object), subject), &name)?
+            };
             let (value, ty) = if scalar(ty) && !structural(pattern) {
                 (value, ty)
             } else {

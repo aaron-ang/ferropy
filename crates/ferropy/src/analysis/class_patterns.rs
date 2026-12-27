@@ -43,19 +43,18 @@ pub(crate) fn attributes<'e>(
     if positional.peek().is_some() {
         found.extend(names(classes, class)?.into_iter().zip(positional));
     }
-    found.extend(
-        pattern
-            .arguments
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                PatternOrKeyword::Keyword(keyword) => {
-                    Some((keyword.attr.to_string(), &keyword.pattern))
-                }
-                PatternOrKeyword::Pattern(_) => None,
-            }),
-    );
+    found.extend(keywords(pattern));
     Ok(found)
+}
+
+/// The attributes that the keywords of `pattern` name, each with the pattern
+/// that tests it.
+pub(crate) fn keywords(pattern: &PatternMatchClass) -> impl Iterator<Item = (String, &Pattern)> {
+    let items = pattern.arguments.items.iter();
+    items.filter_map(|item| match item {
+        PatternOrKeyword::Keyword(keyword) => Some((keyword.attr.to_string(), &keyword.pattern)),
+        PatternOrKeyword::Pattern(_) => None,
+    })
 }
 
 // The names in the `__match_args__` of a class.

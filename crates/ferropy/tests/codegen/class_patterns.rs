@@ -607,6 +607,66 @@ fn classes_of_other_modules() {
 }
 
 #[test]
+fn classes_of_exceptions() {
+    differential::compare(include_str!("../fixtures/exception_patterns.py"));
+}
+
+#[test]
+fn rejects_what_patterns_cannot_read_from_exceptions() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        class Own(Exception):
+            def __init__(self, n: int) -> None:
+                self.n = n
+
+
+        class File(OSError):
+            pass
+
+
+        def f(e: BaseException) -> int:
+            match e:
+                case ValueError("x"):
+                    return 1
+                case ValueError(code=1):
+                    return 2
+                case OSError(errno=2):
+                    return 3
+                case File(errno=2):
+                    return 4
+                case Own(3):
+                    return 5
+                case Own(with_traceback=_):
+                    return 6
+                case Own(code=_):
+                    return 6
+                case ExceptionGroup():
+                    return 7
+                case KeyboardInterrupt():
+                    return 8
+                case Own(__cause__=None):
+                    return 9
+                case KeyError(__cause__=None):
+                    return 9
+            return 0
+
+
+        print(f(Own(1)))
+    "#}), @"
+    input.py:12:25: error[unsupported-syntax] positional pattern for a built-in exception is not supported
+    input.py:14:30: error[unsupported-syntax] attribute `code` of a built-in exception is not supported yet
+    input.py:16:28: error[unsupported-syntax] attribute `errno` of a built-in exception is not supported yet
+    input.py:18:25: error[unsupported-syntax] attribute `errno` of a built-in exception is not supported yet
+    input.py:20:18: error[invalid-match-pattern] Too many positional subpatterns for `<class 'Own'>`: expected 0, got 1
+    input.py:22:33: error[unsupported-syntax] attribute `with_traceback` of a built-in exception is not supported yet
+    input.py:24:23: error[unsupported-syntax] attribute `code`, which nothing sets, in a class pattern is not supported
+    input.py:26:14: error[unsupported-syntax] class pattern for `ExceptionGroup` is not supported yet
+    input.py:28:14: error[unsupported-syntax] class pattern for `KeyboardInterrupt` is not supported
+    input.py:30:28: error[unsupported-syntax] attribute `__cause__` in a class pattern is not supported
+    input.py:32:33: error[unsupported-syntax] attribute `__cause__` of a built-in exception is not supported yet
+    ");
+}
+
+#[test]
 fn rejects_unknown_classes_and_attributes() {
     insta::assert_snapshot!(differential::rejected(indoc! {r#"
         from collections.abc import Callable, Iterable

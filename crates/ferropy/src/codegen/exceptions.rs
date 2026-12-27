@@ -1,6 +1,6 @@
 use std::{collections::HashSet, mem};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
@@ -558,6 +558,12 @@ fn state((exception, ty): &Typed) -> TokenStream {
         RustType::Object(_) => quote!(#exception.raisable),
         _ => quote!(#exception.raisable()?),
     }
+}
+
+// Read the attribute `name` of `exception`, which a built-in class defines.
+pub(super) fn inherited(exception: &Typed, name: &str) -> Result<Typed> {
+    let attribute = Attribute::named(name).context("not an attribute of an exception")?;
+    Ok(read(&state(exception), attribute))
 }
 
 // Read an attribute that a built-in class defines.

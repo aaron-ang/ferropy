@@ -8,7 +8,11 @@ use ty_python_semantic::{HasType, types::Type};
 
 use super::{Validator, classes};
 use crate::{
-    analysis::{self, class_patterns, classes::Lookup},
+    analysis::{
+        self, class_patterns,
+        classes::Lookup,
+        exceptions::{self, Attribute},
+    },
     syntax::Unsupported,
 };
 
@@ -44,6 +48,25 @@ impl<'a> Validator<'a, '_> {
                 }
                 Err(unsupported) => self.unsupported(pattern.range(), &unsupported),
             }
+        } else if let Some(line) = exceptions::builtin_line(self.model, &pattern.cls) {
+            if let Some(planned) = exceptions::missing(line[0]) {
+                let construct = format!("class pattern for `{}`", line[0]);
+                self.unsupported(pattern.cls.range(), &Unsupported::new(construct, planned));
+            }
+            for pattern in pattern.arguments.iter_positionals() {
+                let construct = "positional pattern for a built-in exception";
+                self.unsupported(pattern.range(), &Unsupported::new(construct, false));
+            }
+            for (name, pattern) in class_patterns::keywords(pattern) {
+                let available = match Attribute::named(&name) {
+                    Some(Attribute::Args) => true,
+                    Some(Attribute::Code) => line.contains(&"SystemExit"),
+                    Some(Attribute::Cause) | None => false,
+                };
+                if !available {
+                    self.unsupported(pattern.range(), &classes::builtin_attribute(&name));
+                }
+            }
         } else if self.typed {
             self.add(
                 &*pattern.cls,
@@ -71,6 +94,12 @@ impl<'a> Validator<'a, '_> {
         if method {
             let construct = format!("method `{name}` in a class pattern");
             return Some(Unsupported::new(construct, true));
+        }
+        let builtin = |class| matches!(self.classes.lookup(class, name), Lookup::Exception(_));
+        if family().any(builtin) {
+            return Attribute::named(name)
+                .is_none()
+                .then(|| classes::builtin_attribute(name));
         }
         let known = |class| {
             class_patterns::attribute_type(self.program, self.classes, class, name).is_some()

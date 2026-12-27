@@ -829,6 +829,10 @@ impl Emitter<'_, '_> {
         class: &'static Class,
         name: &str,
     ) -> Result<Typed> {
+        let builtin = |class| matches!(self.classes.lookup(class, name), Lookup::Exception(_));
+        if self.program.classes.family(class.index).all(builtin) {
+            return exceptions::inherited(&(receiver.clone(), RustType::Object(class)), name);
+        }
         if !self.uniform(class, name) {
             return self.dispatch(node.start(), receiver, class, |scope, concrete, object| {
                 let RustType::Object(class) = scope.program.classes.exact(concrete) else {
