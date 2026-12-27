@@ -599,6 +599,49 @@ fn functions_cross_modules() {
     ]);
 }
 
+// Of the builtins that can be stored, only `str` takes no arguments.
+#[test]
+fn stored_builtins_check_the_number_of_arguments() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        def kept(f: Callable[[], str]) -> str:
+            fs = [f]
+            return fs[0]()
+
+
+        def borrowed(f: Callable[[], str]) -> str:
+            return f()
+
+
+        def text(f: Callable[..., str], count: int) -> None:
+            try:
+                if count == 0:
+                    print([f()])
+                else:
+                    print([f(count)])
+            except TypeError:
+                print("TypeError")
+
+
+        def number(f: Callable[..., int]) -> None:
+            try:
+                print(f())
+            except TypeError:
+                print("TypeError")
+
+
+        print([str(), kept(str), borrowed(str)], str() == "")
+        for count in range(2):
+            text(str, count)
+            text(repr, count)
+        number(abs)
+        number(hash)
+        number(len)
+    "#});
+}
+
 // The text of a function names it without the address that CPython shows.
 #[test]
 fn printing_a_function_names_it() {

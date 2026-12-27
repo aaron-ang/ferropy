@@ -380,6 +380,7 @@ impl Emitter<'_, '_> {
                 let value = self.tagged_operand(arg)?;
                 (quote!(#value.repr()?), RustType::String)
             }
+            ("str", []) => (quote!(String::new()), RustType::String),
             ("str", [arg]) => {
                 let value = self.tagged_operand(arg)?;
                 (quote!(#value.to_str()?), RustType::String)

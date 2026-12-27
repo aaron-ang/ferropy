@@ -19,7 +19,8 @@ use crate::analysis::{self, closure};
 use crate::program::FunctionRead;
 use crate::rust_type::RustType;
 
-// The builtins that take one argument of any type and can be stored.
+// The builtins that take one argument of any type and can be stored. Only
+// `str` can also be called without one.
 const BUILTINS: [&str; 5] = ["abs", "hash", "len", "repr", "str"];
 
 // A parameter of a stored function, which receives a tagged value.
@@ -290,8 +291,15 @@ impl Emitter<'_, '_> {
         };
         let argument = Operand::Value((quote!(arg0), RustType::Value), function.start());
         let result = expr::boxed(self.builtin(function, name, &[argument])?);
+        let empty = if name == "str" {
+            let empty = expr::boxed(self.builtin(function, name, &[])?);
+            quote!(if arguments.is_empty() { return Ok(#empty); })
+        } else {
+            TokenStream::new()
+        };
         let code = quote! {
             rt::Function::builtin(#name, |arguments| {
+                #empty
                 let [arg0] = rt::function::exact(#name, ["object"], arguments)?;
                 Ok(#result)
             })
