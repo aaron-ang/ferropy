@@ -138,6 +138,32 @@ fn type_variables_in_other_scopes_and_modules() {
 }
 
 #[test]
+fn modules_import_type_variables_that_ran_earlier() {
+    differential::compare([
+        (
+            "main.py",
+            indoc! {"
+                import first
+                import second
+                import third
+
+                print('done')
+            "},
+        ),
+        (
+            "first.py",
+            indoc! {"
+                from typing import TypeVar
+
+                T = TypeVar('T')
+            "},
+        ),
+        ("second.py", "from first import T\n"),
+        ("third.py", "from second import T\n"),
+    ]);
+}
+
+#[test]
 fn rejects_type_variables_without_one_representation() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         from typing import Any, ParamSpec, TypeVar

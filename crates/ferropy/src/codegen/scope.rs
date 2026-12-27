@@ -500,6 +500,9 @@ impl Emitter<'_, '_> {
             .globals
             .entry((module, name.to_owned()))
             .or_insert_with(|| {
+                // Its own module binds a name without a value only once a slot
+                // exists, so emit that module again.
+                shared.retry |= module != self.module && ty == RustType::None;
                 let slots = shared.slots.entry(module).or_default();
                 *slots += 1;
                 (*slots - 1, ty)
