@@ -7,10 +7,7 @@ pub(super) use collection::collect;
 
 use std::collections::HashMap;
 
-use ruff_python_ast::{
-    Expr, PythonVersion, Stmt, StmtFunctionDef,
-    visitor::{self, Visitor},
-};
+use ruff_python_ast::{Expr, PythonVersion, StmtFunctionDef, visitor};
 use ruff_text_size::Ranged;
 use ty_python_semantic::HasDefinition as _;
 
@@ -18,6 +15,7 @@ use super::{
     Cause, Effect, Invocation, Phase, Value, Values,
     graph::{Body, Engine},
 };
+use crate::analysis;
 
 struct Collector<'e, 'a, 'db> {
     engine: &'e mut Engine<'a, 'db>,
@@ -228,24 +226,7 @@ impl<'a> Collector<'_, 'a, '_> {
 }
 
 pub(super) fn function_phase(def: &StmtFunctionDef) -> Phase {
-    struct Yield(bool);
-    impl<'a> Visitor<'a> for Yield {
-        fn visit_stmt(&mut self, stmt: &'a Stmt) {
-            if !matches!(stmt, Stmt::FunctionDef(_) | Stmt::ClassDef(_)) {
-                visitor::walk_stmt(self, stmt);
-            }
-        }
-        fn visit_expr(&mut self, expr: &'a Expr) {
-            if matches!(expr, Expr::Yield(_) | Expr::YieldFrom(_)) {
-                self.0 = true;
-            } else if !matches!(expr, Expr::Lambda(_) | Expr::Generator(_)) {
-                visitor::walk_expr(self, expr);
-            }
-        }
-    }
-    let mut yielded = Yield(false);
-    yielded.visit_body(&def.body);
-    if yielded.0 {
+    if analysis::yields(def) {
         Phase::Iterated
     } else if def.is_async {
         Phase::Awaited

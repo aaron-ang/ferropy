@@ -365,3 +365,25 @@ pub(crate) fn callable_annotation<'a>(
     };
     Some(CallableAnnotation { params, returns })
 }
+
+/// Report whether `def` yields, so that a call of it makes a generator.
+pub(crate) fn yields(def: &StmtFunctionDef) -> bool {
+    struct Yield(bool);
+    impl<'a> Visitor<'a> for Yield {
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            if !matches!(stmt, Stmt::FunctionDef(_) | Stmt::ClassDef(_)) {
+                visitor::walk_stmt(self, stmt);
+            }
+        }
+        fn visit_expr(&mut self, expr: &'a Expr) {
+            if matches!(expr, Expr::Yield(_) | Expr::YieldFrom(_)) {
+                self.0 = true;
+            } else if !matches!(expr, Expr::Lambda(_) | Expr::Generator(_)) {
+                visitor::walk_expr(self, expr);
+            }
+        }
+    }
+    let mut yields = Yield(false);
+    yields.visit_body(&def.body);
+    yields.0
+}

@@ -819,6 +819,27 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
     }
 
+    // ty narrows the variables that a function reads from the scopes around it
+    // as if no code could bind them before the function ends, but the code
+    // that consumes a generator runs at each `yield`. Accept a variable that
+    // this code can bind only where each read allows for every value.
+    fn check_resumed(&mut self, def: &'a StmtFunctionDef) {
+        let enclosing: Vec<&StmtFunctionDef> = self.enclosing.iter().map(|(def, _)| *def).collect();
+        for variable in closure::rebound(self.model, self.parsed, &enclosing, def) {
+            let narrowed = variable.reads.iter().find(|read| {
+                read.inferred_type(self.model).is_some()
+                    && self.fits(read, &variable.bindings) != Some(true)
+            });
+            if let Some(read) = narrowed {
+                let construct = format!(
+                    "function that yields and reads `{}`, which may hold another value when the function resumes",
+                    read.id
+                );
+                self.unsupported(read.range(), &Unsupported::new(construct, true));
+            }
+        }
+    }
+
     fn reject_shared(&mut self, read: &ExprName) {
         let construct = format!(
             "generator expression that reads `{}`, which may hold another type when the generator runs",
@@ -1057,32 +1078,57 @@ impl<'a, 'db> Validator<'a, 'db> {
     // parameters it reads as arguments, so a generator that reads one
     // borrows them too.
     fn check_callables(&mut self, generator: &'a ExprGenerator) {
-        let callables: Vec<TextRange> = self
-            .enclosing
-            .iter()
-            .flat_map(|(def, _)| def.parameters.iter_non_variadic_params())
-            .filter(|parameter| self.callable_parameter(parameter))
-            .map(|parameter| parameter.name().range())
-            .collect();
+        let callables = self.callable_parameters();
         if callables.is_empty() {
             return;
         }
         let enclosing: Vec<&StmtFunctionDef> = self.enclosing.iter().map(|(def, _)| *def).collect();
         let reached = closure::reaches(self.model, self.parsed, generator, &enclosing, &callables);
-        if let Some((read, parameter)) = reached {
-            let construct = if read.range() == parameter.range() {
-                format!(
-                    "stored generator expression that reads `Callable` parameter `{}`",
-                    parameter.id
-                )
-            } else {
-                format!(
-                    "stored generator expression that reads `{}`, which reaches `Callable` parameter `{}`",
-                    read.id, parameter.id
-                )
-            };
-            self.unsupported(read.range(), &Unsupported::new(construct, true));
+        if let Some(reached) = reached {
+            self.reject_callable("stored generator expression that", reached);
         }
+    }
+
+    // A function that yields keeps the `Callable` parameters it reads too.
+    fn check_yielding(&mut self, def: &'a StmtFunctionDef) {
+        for parameter in def.parameters.iter_non_variadic_params() {
+            if self.callable_parameter(parameter) {
+                let construct = format!(
+                    "function that yields with `Callable` parameter `{}`",
+                    parameter.name()
+                );
+                self.unsupported(parameter.name().range(), &Unsupported::new(construct, true));
+            }
+        }
+        let callables = self.callable_parameters();
+        let enclosing: Vec<&StmtFunctionDef> = self.enclosing.iter().map(|(def, _)| *def).collect();
+        let reached =
+            closure::function_reaches(self.model, self.parsed, def, &enclosing, &callables);
+        if let Some(reached) = reached {
+            self.reject_callable("function that yields and", reached);
+        }
+    }
+
+    // The names of the `Callable` parameters of the enclosing functions.
+    fn callable_parameters(&self) -> Vec<TextRange> {
+        self.enclosing
+            .iter()
+            .flat_map(|(def, _)| def.parameters.iter_non_variadic_params())
+            .filter(|parameter| self.callable_parameter(parameter))
+            .map(|parameter| parameter.name().range())
+            .collect()
+    }
+
+    fn reject_callable(&mut self, kind: &str, (read, parameter): (&ExprName, &ExprName)) {
+        let construct = if read.range() == parameter.range() {
+            format!("{kind} reads `Callable` parameter `{}`", parameter.id)
+        } else {
+            format!(
+                "{kind} reads `{}`, which reaches `Callable` parameter `{}`",
+                read.id, parameter.id
+            )
+        };
+        self.unsupported(read.range(), &Unsupported::new(construct, true));
     }
 
     // Visit an assigned value. A generator may be assigned to a variable,
@@ -1525,9 +1571,39 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
     }
 
+    fn visit_expression_statement(&mut self, value: &'a Expr) {
+        match value {
+            Expr::Yield(item) => {
+                if let Some(item) = &item.value {
+                    self.visit_expr(item);
+                }
+            }
+            Expr::YieldFrom(delegation) => {
+                self.holders.insert(delegation.value.range());
+                if !self.visit_iterable_source(&delegation.value) {
+                    self.visit_expr(&delegation.value);
+                }
+            }
+            _ => {
+                // A generator that the program drops never starts.
+                if value.is_call_expr() {
+                    self.holders.insert(value.range());
+                }
+                self.visit_expr(value);
+            }
+        }
+    }
+
     // Check a returned value, which a function that returns an `Iterable`
     // may give as a `range` or a dict view.
     fn visit_returned(&mut self, value: &'a Expr) {
+        if !value.is_none_literal_expr()
+            && let Some((def, _)) = self.enclosing.last()
+            && analysis::yields(def)
+        {
+            let construct = "returning a value from a function that yields";
+            self.unsupported(value.range(), &Unsupported::new(construct, false));
+        }
         self.holders.insert(value.range());
         let returns = self
             .enclosing
@@ -1782,6 +1858,10 @@ impl<'a, 'db> Validator<'a, 'db> {
             self.visit_annotation(returns);
         }
         self.visit_body(&def.body);
+        if analysis::yields(def) {
+            self.check_yielding(def);
+            self.check_resumed(def);
+        }
         self.unproven(Some(&def.parameters), &def.body);
         self.class_body = class_body;
         self.clauses = clauses;
@@ -2084,6 +2164,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             Stmt::Return(StmtReturn {
                 value: Some(value), ..
             }) => self.visit_returned(value),
+            Stmt::Expr(s) => self.visit_expression_statement(&s.value),
             _ => visitor::walk_stmt(self, stmt),
         }
     }

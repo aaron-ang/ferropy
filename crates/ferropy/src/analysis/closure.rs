@@ -108,13 +108,36 @@ pub(crate) fn reaches<'a>(
     enclosing: &[&'a StmtFunctionDef],
     parameters: &[TextRange],
 ) -> Option<(&'a ExprName, &'a ExprName)> {
+    let free = generator_free_names(model, parsed, generator, false);
+    any_reaches(model, parsed, &free, enclosing, parameters)
+}
+
+/// The first read, in `def` or in a function it reads in turn, of a
+/// parameter whose name is at one of `parameters`, with the read in `def`
+/// that leads to it, as [`reaches`] finds in a generator expression.
+pub(crate) fn function_reaches<'a>(
+    model: &SemanticModel,
+    parsed: &ParsedModuleRef,
+    def: &'a StmtFunctionDef,
+    enclosing: &[&'a StmtFunctionDef],
+    parameters: &[TextRange],
+) -> Option<(&'a ExprName, &'a ExprName)> {
+    let free = free_names(model, parsed, def);
+    any_reaches(model, parsed, &free, enclosing, parameters)
+}
+
+fn any_reaches<'a>(
+    model: &SemanticModel,
+    parsed: &ParsedModuleRef,
+    free: &[Free<'a>],
+    enclosing: &[&'a StmtFunctionDef],
+    parameters: &[TextRange],
+) -> Option<(&'a ExprName, &'a ExprName)> {
     let mut visited = Vec::new();
-    generator_free_names(model, parsed, generator, false)
-        .iter()
-        .find_map(|free| {
-            reach(model, parsed, free, enclosing, parameters, &mut visited)
-                .map(|reached| (free.name, reached))
-        })
+    free.iter().find_map(|free| {
+        reach(model, parsed, free, enclosing, parameters, &mut visited)
+            .map(|reached| (free.name, reached))
+    })
 }
 
 fn reach<'a>(
@@ -149,10 +172,10 @@ fn reach<'a>(
         })
 }
 
-/// A variable that a stored generator expression reads from the function
-/// or module around it, which the scope can bind or delete after it creates
-/// the generator. The generator reads it at its value when it runs, so the
-/// scope shares it with the generator.
+/// A variable that a generator reads from the function or module around it,
+/// which the scope can bind or delete after it creates the generator. The
+/// generator reads it at its value when it runs, so the scope shares it with
+/// the generator.
 pub(crate) struct Shared<'a, 'ast> {
     /// The generator's reads of the variable, in source order.
     pub(crate) reads: Vec<&'a ExprName>,
@@ -238,6 +261,45 @@ pub(crate) fn bindings_at<'ast>(
     let mut targets = Targets::default();
     targets.visit_body(suite);
     bindings(function.map(|def| &*def.parameters), &targets, ranges)
+}
+
+/// The variables that `def` reads from the module or from a function in
+/// `enclosing`, and that this scope can bind more than once.
+pub(crate) fn rebound<'a, 'ast>(
+    model: &SemanticModel,
+    parsed: &'ast ParsedModuleRef,
+    enclosing: &[&'ast StmtFunctionDef],
+    def: &'a StmtFunctionDef,
+) -> Vec<Shared<'a, 'ast>> {
+    let mut loads = Loads(Vec::new());
+    loads.visit_body(&def.body);
+    reads(model, parsed, def.range(), loads.0.clone(), true)
+        .into_iter()
+        .filter_map(|free| {
+            let outer = enclosing
+                .iter()
+                .find(|outer| Some(outer.range()) == free.binder);
+            let parameters = outer.map(|outer| &*outer.parameters);
+            let body = outer.map_or(parsed.suite().as_slice(), |outer| &outer.body);
+            let once = !free.rebound
+                && !deletes(body, &free.name.id)
+                && matches!(free.bindings.as_slice(),
+                    [binding] if runs_before(parameters, body, body.last()?.end(), *binding));
+            if once {
+                return None;
+            }
+            let mut targets = Targets::default();
+            targets.visit_body(body);
+            let reads = loads
+                .0
+                .iter()
+                .copied()
+                .filter(|load| load.ctx.is_load() && load.id == free.name.id)
+                .collect();
+            let bindings = bindings(parameters, &targets, &free.bindings);
+            Some(Shared { reads, bindings })
+        })
+        .collect()
 }
 
 // The binding at each of `ranges`: a parameter in `parameters`, or a name

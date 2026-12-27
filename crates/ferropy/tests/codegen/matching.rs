@@ -344,7 +344,7 @@ fn rejects_class_patterns_and_unreadable_subjects() {
     input.py:5:14: error[unsupported-syntax] class pattern is not supported yet
     input.py:7:15: error[unsupported-syntax] class pattern is not supported yet
     input.py:12:11: error[unsupported-type] `h` has type (int, /) -> int
-    input.py:18:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
+    input.py:18:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
     input.py:31:7: error[unsupported-syntax] narrowing `last`, which a function can rebind, instead of a local variable is not supported
     ");
 }

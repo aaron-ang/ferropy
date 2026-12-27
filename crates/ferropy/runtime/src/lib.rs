@@ -48,7 +48,7 @@ pub use compare::Order;
 pub use dict::{DictIter, PyDict, View};
 use error::raise;
 pub use error::{Exception, ExceptionKind, Exit, Result};
-pub use generator::{Generator, Items, chained, generate, skipped, yielded};
+pub use generator::{Generator, Items, Yields, chained, generate, skipped, yielded};
 pub use identity::{Identity, fresh};
 pub use int::{IntRepr, PyInt};
 pub use iterable::Iterable;

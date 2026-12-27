@@ -6,6 +6,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    mem::ManuallyDrop,
     sync::OnceLock,
     thread::{self, LocalKey, ThreadId},
 };
@@ -115,8 +116,12 @@ impl Owner {
 }
 
 /// A module-level name, unbound until the module's code assigns it.
+///
+/// The value a name holds when its thread ends is never dropped, since code
+/// that this runs could read names that are already gone. Python does not
+/// promise to call `__del__` at exit either.
 #[derive(Debug)]
-pub struct Global<T>(RefCell<Option<T>>);
+pub struct Global<T>(RefCell<Option<ManuallyDrop<T>>>);
 
 impl<T> Default for Global<T> {
     fn default() -> Self {
@@ -134,7 +139,10 @@ impl<T> Global<T> {
     /// Unbind the name, as a module whose code runs again starts with an
     /// empty namespace.
     pub fn clear(key: &'static LocalKey<Self>) {
-        key.with(|global| *global.0.borrow_mut() = None);
+        // The old value drops outside the access, since dropping it can run
+        // code that reads the name again.
+        let old = key.with(|global| global.0.take());
+        drop(old.map(ManuallyDrop::into_inner));
     }
 }
 
@@ -153,11 +161,13 @@ impl<T: Clone + 'static> Global<T> {
     /// Bind the name to `value`. The caller evaluates `value` first, so
     /// reading the name while computing it is allowed.
     pub fn store(key: &'static LocalKey<Self>, value: T) {
-        key.with(|global| *global.0.borrow_mut() = Some(value));
+        // As in `clear`, the old value drops outside the access.
+        let old = key.with(|global| global.0.replace(Some(ManuallyDrop::new(value))));
+        drop(old.map(ManuallyDrop::into_inner));
     }
 
     fn load(key: &'static LocalKey<Self>) -> Option<T> {
-        key.with(|global| global.0.borrow().clone())
+        key.with(|global| global.0.borrow().as_deref().cloned())
     }
 
     /// Read a value that the module's code always stores before any code

@@ -365,6 +365,8 @@ impl Emitter<'_, '_> {
         if self.functions.contains_key(&key) {
             bail!("{}: duplicate function", self.location(def.start()));
         }
+        // A generator outlives the call that makes it.
+        let yields = analysis::yields(def);
         let signature = Signature {
             module: self.module,
             name: key.clone(),
@@ -375,7 +377,7 @@ impl Emitter<'_, '_> {
             borrowed: params
                 .iter()
                 .enumerate()
-                .map(|(index, ty)| index >= captures.len() && !ty.is_copy())
+                .map(|(index, ty)| index >= captures.len() && !ty.is_copy() && !yields)
                 .collect(),
             captures,
             params,
@@ -409,7 +411,11 @@ impl Emitter<'_, '_> {
             .returns
             .as_deref()
             .and_then(|annotation| self.return_type(annotation).ok());
-        self.returns = Some(returns.map_or(RustType::Value, boundary));
+        self.returns = Some(if analysis::yields(def) {
+            RustType::None
+        } else {
+            returns.map_or(RustType::Value, boundary)
+        });
         self.declared = rebinding::declared_globals(def);
         let body = self.block(&def.body);
         self.declared.clear();
@@ -511,23 +517,24 @@ impl Emitter<'_, '_> {
                 self.bind_parameter(name, ty);
             }
         }
-        self.returns = Some(returns);
+        let yields = analysis::yields(def);
+        self.returns = Some(if yields { RustType::None } else { returns });
         self.declared = rebinding::declared_globals(def);
         let cells = self.share_parameters(&names);
         let mut body = self.block(&def.body)?;
         body = quote!(#(#cells)* #body);
         if !flow::always_returns(&self.model, &def.body) {
             // Falling off the end returns `None`, when the annotation allows it.
-            body.extend(
-                if let Some(none) = expr::convert((quote!(()), RustType::None), returns)
-                    .filter(|_| self.returns_none(def))
-                {
-                    quote!(Ok(#none))
-                } else {
-                    // ty can prove more paths unreachable than rustc can.
-                    quote!(unreachable!("ty ruled out implicit return"))
-                },
-            );
+            body.extend(if yields {
+                quote!(Ok(()))
+            } else if let Some(none) = expr::convert((quote!(()), RustType::None), returns)
+                .filter(|_| self.returns_none(def))
+            {
+                quote!(Ok(#none))
+            } else {
+                // ty can prove more paths unreachable than rustc can.
+                quote!(unreachable!("ty ruled out implicit return"))
+            });
         }
         let borrowed = names
             .iter()
@@ -567,9 +574,12 @@ impl Emitter<'_, '_> {
             .zip(&borrowed)
             .filter_map(|(place, &borrowed)| borrowed.then_some(place.clone()))
             .collect::<Vec<_>>();
-        let body = self.finish_body(&places, &borrowed_places, &body)?;
+        let mut body = self.finish_body(&places, &borrowed_places, &body)?;
         self.declared.clear();
         self.returns = None;
+        if yields {
+            body = suspended(&body, returns);
+        }
         Ok(quote! {
             #visibility fn #id(#(#args),*) -> rt::Result<#returns> {
                 #body
@@ -1426,4 +1436,14 @@ pub(super) fn unrepresented(at: &impl Ranged) -> anyhow::Error {
         "type variable that stands for a function, a class, a generator, a `range` or a dict view",
         false,
     )
+}
+
+// Make the body of a function that yields the generator that a call returns.
+fn suspended(body: &TokenStream, returns: RustType) -> TokenStream {
+    let generator = quote!(rt::Generator::suspended(move |yields| async move { #body }));
+    if returns == RustType::Iterable {
+        quote!(Ok(rt::Iterable::from(#generator)))
+    } else {
+        quote!(Ok(#generator))
+    }
 }
