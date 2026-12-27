@@ -219,7 +219,7 @@ impl Source {
     // The elements in order. The operand stays with the caller, because
     // dropping it can run `__del__`, which must not change the set until the
     // method has finished.
-    fn iterate(&mut self) -> Box<dyn Iterator<Item = Result<Value>> + '_> {
+    pub(crate) fn iterate(&mut self) -> Box<dyn Iterator<Item = Result<Value>> + '_> {
         match self {
             Self::Set(set) => Box::new(set.0.borrow().keys().into_iter().map(Ok)),
             Self::FrozenSet(set) => Box::new(set.0.table.keys().into_iter().map(Ok)),

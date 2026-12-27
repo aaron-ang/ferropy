@@ -2,6 +2,7 @@
 [dependencies]
 foldhash = "^0.2"
 libm = "^0.2"
+memchr = "^2"
 num-bigint = "^0.4"
 num-complex = "^0.4"
 num-integer = "^0.1"

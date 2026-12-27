@@ -185,6 +185,25 @@ impl Neg for PyInt {
 }
 
 impl PyInt {
+    /// Convert to an index as `PyNumber_AsSsize_t` does.
+    pub(crate) fn index(&self) -> Result<isize> {
+        self.small()
+            .and_then(|n| isize::try_from(n).ok())
+            .ok_or_else(|| {
+                raise!(
+                    OverflowError,
+                    "cannot fit 'int' into an index-sized integer"
+                )
+            })
+    }
+
+    /// Convert to a C `int`, as `CPython` converts some arguments.
+    pub(crate) fn c_int(&self) -> Result<i32> {
+        self.small()
+            .and_then(|n| i32::try_from(n).ok())
+            .ok_or_else(|| raise!(OverflowError, "int too large to convert to C int"))
+    }
+
     pub(crate) fn into_big(self) -> BigInt {
         match self.0 {
             IntRepr::Small(n) => n.into(),

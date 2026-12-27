@@ -44,7 +44,7 @@ mod truth;
 mod tuple;
 mod value;
 
-pub use bytes::PyBytes;
+pub use bytes::{Encoding, Errors, PyBytes};
 pub use cell::Cell;
 pub use compare::Order;
 pub use dict::{DictIter, PyDict, View};

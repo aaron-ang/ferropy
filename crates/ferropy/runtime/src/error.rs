@@ -65,6 +65,8 @@ pub enum ExceptionKind {
     TimeoutError,
     TypeError,
     UnboundLocalError,
+    UnicodeDecodeError,
+    UnicodeEncodeError,
     UnicodeError,
     UnicodeWarning,
     UserWarning,
@@ -119,6 +121,7 @@ impl ExceptionKind {
             Self::IndentationError => Self::SyntaxError,
             Self::TabError => Self::IndentationError,
             Self::UnicodeError => Self::ValueError,
+            Self::UnicodeDecodeError | Self::UnicodeEncodeError => Self::UnicodeError,
             Self::BytesWarning
             | Self::DeprecationWarning
             | Self::EncodingWarning

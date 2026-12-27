@@ -1,21 +1,12 @@
 //! Sequence repetition, as `CPython`'s `list_repeat`, `tuple_repeat` and
 //! `unicode_repeat` compute it.
 
-use crate::{PyInt, Result, format::MEMORY, raise};
+use crate::{PyInt, Result, format::MEMORY};
 
 /// Convert a repeat count as `PyNumber_AsSsize_t` does. A negative count
 /// repeats zero times.
 pub(crate) fn count(count: &PyInt) -> Result<usize> {
-    let n = count
-        .small()
-        .and_then(|n| isize::try_from(n).ok())
-        .ok_or_else(|| {
-            raise!(
-                OverflowError,
-                "cannot fit 'int' into an index-sized integer"
-            )
-        })?;
-    Ok(usize::try_from(n).unwrap_or(0))
+    Ok(usize::try_from(count.index()?).unwrap_or(0))
 }
 
 /// Repeat `items` `count` times, raising `MemoryError` when the result does

@@ -1,6 +1,8 @@
 //! Python slices of sequences, as `CPython`'s `PySlice_Unpack` and
 //! `PySlice_AdjustIndices` compute them.
 
+use std::ops::Range;
+
 use num_traits::Signed;
 
 use crate::{PyInt, Result, raise};
@@ -49,6 +51,22 @@ impl Slice {
             upper: upper.map(|n| clamp(&n)),
             step,
         })
+    }
+
+    /// The part of a sequence that a method such as `find` searches, or
+    /// `None` where it starts after its end, which not even an empty
+    /// sequence matches. The step has no effect.
+    pub(crate) fn window(self, len: usize) -> Option<Range<usize>> {
+        let bound = |n: isize| {
+            if n < 0 {
+                len.saturating_sub(n.unsigned_abs())
+            } else {
+                n.unsigned_abs()
+            }
+        };
+        let start = self.lower.map_or(0, bound);
+        let end = self.upper.map_or(len, bound).min(len);
+        (start <= end).then_some(start..end)
     }
 
     pub(crate) fn indices(self, len: usize) -> Indices {

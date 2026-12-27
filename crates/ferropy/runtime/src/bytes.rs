@@ -2,19 +2,81 @@
 
 use std::{fmt::Write, rc::Rc};
 
+use memchr::memmem;
 use num_bigint::BigInt;
 
 use crate::{
-    Exception, ExceptionKind, PyInt, Result, Slice, Value, compare::Order, format::MEMORY, raise,
-    repeat, value::position,
+    Exception, ExceptionKind, PyInt, Result, Slice, Source, Value, compare::Order, format::MEMORY,
+    raise, repeat, value::position,
 };
+
+mod case;
+mod codec;
+mod hex;
+mod pad;
+mod search;
+mod split;
+mod translate;
+
+pub use codec::{Encoding, Errors};
 
 /// A Python `bytes`. Its contents never change, so cloning it is not
 /// observable.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PyBytes(Rc<[u8]>);
 
 impl PyBytes {
+    /// Make `count` zero bytes, as `bytes(count)` does.
+    ///
+    /// # Errors
+    /// Raises a value error for a negative count, an overflow error for one
+    /// outside the index range, and a memory error for a result that does
+    /// not fit in memory.
+    pub fn zeros(count: &PyInt) -> Result<Self> {
+        let count =
+            usize::try_from(count.index()?).map_err(|_| raise!(ValueError, "negative count"))?;
+        let mut out = Buffer::default();
+        out.fill(0, count)?;
+        Ok(out.into())
+    }
+
+    /// Convert `value`, as `bytes(value)` does for a value of any kind.
+    ///
+    /// # Errors
+    /// Raises a type error for text and for a value that is neither an
+    /// integer nor an iterable, and the errors that [`Self::zeros`] and
+    /// [`Self::from_source`] do.
+    pub fn from_value(value: Value) -> Result<Self> {
+        match value {
+            Value::Bytes(bytes) => Ok(bytes),
+            Value::Bool(flag) => Self::zeros(&i64::from(flag).into()),
+            Value::Int(count) => Self::zeros(&count),
+            Value::Str(_) => Err(raise!(TypeError, "string argument without an encoding")),
+            value => Self::from_source(Source::fallible(value.iterable()?.iter())),
+        }
+    }
+
+    /// Collect the integers that `source` gives, as `bytes(source)` does.
+    ///
+    /// # Errors
+    /// Raises a value error for an integer outside `range(256)`, a type
+    /// error for any other kind, and an error that the source raises.
+    pub fn from_source(mut source: Source) -> Result<Self> {
+        let mut out = Buffer::default();
+        for item in source.iterate() {
+            let item = item?;
+            let number = byte(&item).ok_or_else(|| {
+                raise!(
+                    TypeError,
+                    "'{}' object cannot be interpreted as an integer",
+                    item.type_name()
+                )
+            })?;
+            out.push(number?)?;
+        }
+        Ok(out.into())
+    }
+
     /// Copy a literal's contents.
     #[must_use]
     pub fn new(contents: &[u8]) -> Self {
@@ -92,27 +154,10 @@ impl PyBytes {
     /// Raises a value error for an integer outside `range(256)`, and a type
     /// error for any other kind.
     pub fn contains(&self, value: &Value) -> Result<bool> {
-        let number = match value {
-            Value::Bytes(needle) => {
-                let needle = &needle.0;
-                return Ok(needle.is_empty()
-                    || self
-                        .0
-                        .windows(needle.len())
-                        .any(|window| *window == **needle));
-            }
-            Value::Bool(value) => i64::from(*value),
-            Value::Int(value) => value.small().unwrap_or(-1),
-            other => {
-                return Err(raise!(
-                    TypeError,
-                    "a bytes-like object is required, not '{}'",
-                    other.type_name()
-                ));
-            }
-        };
-        let byte = u8::try_from(number)
-            .map_err(|_| raise!(ValueError, "byte must be in range(0, 256)"))?;
+        if let Value::Bytes(needle) = value {
+            return Ok(memmem::find(&self.0, &needle.0).is_some());
+        }
+        let byte = byte(value).ok_or_else(|| not_bytes(value))??;
         Ok(self.0.contains(&byte))
     }
 
@@ -169,6 +214,73 @@ impl PyBytes {
     }
 }
 
+impl AsRef<[u8]> for PyBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl From<Buffer> for PyBytes {
+    fn from(buffer: Buffer) -> Self {
+        Self(buffer.0.into())
+    }
+}
+
+/// Bytes under construction. They raise a memory error where a `Vec` ends the
+/// program.
+#[derive(Default)]
+struct Buffer(Vec<u8>);
+
+impl Buffer {
+    fn reserve(&mut self, count: usize) -> Result<()> {
+        self.0.try_reserve(count).map_err(|_| MEMORY)
+    }
+
+    fn push(&mut self, byte: u8) -> Result<()> {
+        self.fill(byte, 1)
+    }
+
+    fn fill(&mut self, byte: u8, count: usize) -> Result<()> {
+        self.reserve(count)?;
+        self.0.resize(self.0.len() + count, byte);
+        Ok(())
+    }
+
+    fn extend(&mut self, bytes: &[u8]) -> Result<()> {
+        self.reserve(bytes.len())?;
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+}
+
 fn integer(byte: u8) -> PyInt {
     PyInt::from(i64::from(byte))
 }
+
+// The byte that an integer stands for, or `None` for any other kind.
+fn byte(value: &Value) -> Option<Result<u8>> {
+    let number = match value {
+        Value::Bool(value) => i64::from(*value),
+        Value::Int(value) => value.small().unwrap_or(-1),
+        _ => return None,
+    };
+    let byte =
+        u8::try_from(number).map_err(|_| raise!(ValueError, "byte must be in range(0, 256)"));
+    Some(byte)
+}
+
+fn not_bytes(value: &Value) -> Exception {
+    raise!(
+        TypeError,
+        "a bytes-like object is required, not '{}'",
+        value.type_name()
+    )
+}
+
+// The whitespace that `bytes` methods strip and split on.
+fn is_space(byte: u8) -> bool {
+    byte.is_ascii_whitespace() || byte == b'\x0b'
+}
+
+#[cfg(test)]
+mod tests;
