@@ -33,11 +33,14 @@ fn orderable<'db>(db: &'db dyn Db, environment: &ProgramEnvironment<'db>, ty: Ty
             return false;
         }
         let scalar = |ty: Type<'db>| {
-            [KnownClass::Int, KnownClass::Float, KnownClass::Str]
-                .into_iter()
-                .any(|class| {
-                    ty.is_assignable_to(db, environment, class.to_instance(db, environment))
-                })
+            [
+                KnownClass::Int,
+                KnownClass::Float,
+                KnownClass::Str,
+                KnownClass::Bytes,
+            ]
+            .into_iter()
+            .any(|class| ty.is_assignable_to(db, environment, class.to_instance(db, environment)))
         };
         let members = match ty {
             Type::Union(union) => union.elements(db).to_vec(),
@@ -128,6 +131,7 @@ enum Source {
     Boxed,
     Range,
     Characters,
+    Bytes,
     Set,
     View(&'static str),
     Generator,
@@ -141,6 +145,7 @@ impl Source {
             Self::Boxed => quote!(#iterable.sequence_iter()?),
             Self::Range => quote!(#iterable.map(Value::from)),
             Self::Characters => quote!(rt::strings::characters(#iterable).map(Value::from)),
+            Self::Bytes => quote!(#iterable.integers().map(Value::from)),
             Self::Set => quote!(#iterable.into_iter().collect::<rt::Result<Vec<Value>>>()?),
             Self::View(view) => {
                 let view = format_ident!("{view}");
@@ -160,6 +165,7 @@ impl Source {
             Self::Characters => {
                 quote!(rt::strings::characters(#iterable).map(|value| Ok(Value::from(value))))
             }
+            Self::Bytes => quote!(#iterable.integers().map(|byte| Ok(Value::from(byte)))),
             Self::Set => quote!(#iterable.into_iter()),
             Self::View(view) => {
                 let view = format_ident!("{view}");
@@ -361,18 +367,19 @@ impl<'db> Emitter<'_, 'db> {
             RustType::Iterable => &[KnownClass::Iterable],
             _ => &[KnownClass::List, KnownClass::Tuple],
         };
-        let types = if ty == RustType::String {
-            Some(vec![KnownClass::Str.to_instance(db, &environment)])
-        } else {
-            iterable
+        let types = match ty {
+            RustType::String => Some(vec![KnownClass::Str.to_instance(db, &environment)]),
+            RustType::Bytes => Some(vec![KnownClass::Int.to_instance(db, &environment)]),
+            _ => iterable
                 .inferred_type(&self.model)
-                .and_then(|ty| arguments(db, &environment, ty, classes, 0))
+                .and_then(|ty| arguments(db, &environment, ty, classes, 0)),
         };
         // A union of lists and tuples is boxed; `types` is only present when
         // every member is one of them.
         let source = match ty {
             RustType::List | RustType::Tuple => Source::Values,
             RustType::String => Source::Characters,
+            RustType::Bytes => Source::Bytes,
             RustType::Set | RustType::FrozenSet => Source::Set,
             RustType::Generator => Source::Generator,
             RustType::Iterable => {
@@ -500,9 +507,11 @@ impl<'db> Emitter<'_, 'db> {
                     .all(|ty| ty.is_assignable_to(db, &environment, real))
             });
             return match returns {
-                RustType::Bool | RustType::Int | RustType::F64 | RustType::String => {
-                    Ok((setup, Some(closure)))
-                }
+                RustType::Bool
+                | RustType::Int
+                | RustType::F64
+                | RustType::String
+                | RustType::Bytes => Ok((setup, Some(closure))),
                 RustType::Number if reals => Ok((setup, Some(closure))),
                 _ => {
                     let function = match key {

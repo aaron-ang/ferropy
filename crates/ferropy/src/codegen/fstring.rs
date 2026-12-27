@@ -102,6 +102,7 @@ impl Emitter<'_, '_> {
             RustType::List
             | RustType::Dict
             | RustType::Tuple
+            | RustType::Bytes
             | RustType::Set
             | RustType::FrozenSet
                 if boxed =>
@@ -170,6 +171,7 @@ impl Emitter<'_, '_> {
             RustType::List
             | RustType::Dict
             | RustType::Tuple
+            | RustType::Bytes
             | RustType::Set
             | RustType::FrozenSet
             | RustType::None

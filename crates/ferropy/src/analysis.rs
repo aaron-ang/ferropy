@@ -80,12 +80,13 @@ pub(crate) fn implicit(model: &SemanticModel, name: &ExprName) -> bool {
     helpers::is_dunder(&name.id) && unbound(model, name)
 }
 
-const CLASSES: [(&str, &str); 10] = [
+const CLASSES: [(&str, &str); 11] = [
     ("bool", "Bool"),
     ("int", "Int"),
     ("float", "Float"),
     ("complex", "Complex"),
     ("str", "Str"),
+    ("bytes", "Bytes"),
     ("list", "List"),
     ("dict", "Dict"),
     ("tuple", "Tuple"),

@@ -9,6 +9,7 @@
 #![warn(missing_docs)]
 
 pub mod arguments;
+mod bytes;
 mod cell;
 mod compare;
 pub mod complex;
@@ -40,6 +41,7 @@ mod truth;
 mod tuple;
 mod value;
 
+pub use bytes::PyBytes;
 pub use cell::Cell;
 pub use compare::Order;
 pub use dict::{DictIter, PyDict, View};

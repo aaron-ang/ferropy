@@ -116,14 +116,14 @@ fn hash_real<H: Hasher>(f: f64, state: &mut H) {
     }
 }
 
-// Hash a string with SipHash under a key fixed for the thread, as CPython
+// Hash text or bytes with SipHash under a key fixed for the thread, as CPython
 // does, so input cannot be crafted to collide. foldhash then mixes the
 // result like any number.
-fn str_hash(s: &str) -> u64 {
+fn keyed_hash(value: &(impl Hash + ?Sized)) -> u64 {
     thread_local! {
         static SIP: hash::RandomState = hash::RandomState::new();
     }
-    SIP.with(|sip| sip.hash_one(s))
+    SIP.with(|sip| sip.hash_one(value))
 }
 
 // Hash a key's values in preorder. Each tuple adds its length, so
@@ -143,7 +143,11 @@ fn hash_one<H: Hasher>(value: &Value, state: &mut H) {
         Value::None => 0_u8.hash(state),
         Value::Str(s) => {
             1_u8.hash(state);
-            str_hash(s).hash(state);
+            keyed_hash(s).hash(state);
+        }
+        Value::Bytes(bytes) => {
+            5_u8.hash(state);
+            keyed_hash(bytes.contents()).hash(state);
         }
         Value::Tuple(tuple) => {
             2_u8.hash(state);

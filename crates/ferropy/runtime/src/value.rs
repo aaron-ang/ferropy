@@ -3,8 +3,9 @@
 use std::{array, mem};
 
 use crate::{
-    Complex64, Exception, Iterable, ListIter, PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet,
-    PyTuple, Python, Result, Truth, TupleIter, compare, format, hash, key, raise, repr, strings,
+    Complex64, Exception, Iterable, ListIter, PyBytes, PyDict, PyFrozenSet, PyInt, PyList,
+    PyNumber, PySet, PyTuple, Python, Result, Truth, TupleIter, compare, format, hash, key, raise,
+    repr, strings,
 };
 
 /// A builtin class that `isinstance` can test.
@@ -20,6 +21,8 @@ pub enum Class {
     Complex,
     /// `str`.
     Str,
+    /// `bytes`.
+    Bytes,
     /// `list`.
     List,
     /// `dict`.
@@ -47,6 +50,8 @@ pub enum Value {
     Complex(Complex64),
     /// `str`.
     Str(String),
+    /// An immutable `bytes`.
+    Bytes(PyBytes),
     /// A shared `list`.
     List(PyList),
     /// A shared `dict`.
@@ -73,6 +78,7 @@ conversion!(PyInt, Int);
 conversion!(f64, Float);
 conversion!(Complex64, Complex);
 conversion!(String, Str);
+conversion!(PyBytes, Bytes);
 conversion!(PyList, List);
 conversion!(PyDict, Dict);
 conversion!(PyTuple, Tuple);
@@ -147,6 +153,7 @@ impl Value {
             Self::Float(_) => "float",
             Self::Complex(_) => "complex",
             Self::Str(_) => "str",
+            Self::Bytes(_) => "bytes",
             Self::List(_) => "list",
             Self::Dict(_) => "dict",
             Self::Tuple(_) => "tuple",
@@ -169,6 +176,7 @@ impl Value {
             Self::Complex(z) => Some(PyNumber::Complex(*z)),
             Self::None
             | Self::Str(_)
+            | Self::Bytes(_)
             | Self::List(_)
             | Self::Dict(_)
             | Self::Tuple(_)
@@ -190,6 +198,7 @@ impl Value {
             Self::Complex(z) => Ok(PyNumber::Complex(z)),
             other @ (Self::None
             | Self::Str(_)
+            | Self::Bytes(_)
             | Self::List(_)
             | Self::Dict(_)
             | Self::Tuple(_)
@@ -220,6 +229,13 @@ impl Value {
         String,
         "str",
         Str
+    );
+    unbox!(
+        /// Unbox a `bytes`.
+        bytes,
+        PyBytes,
+        "bytes",
+        Bytes
     );
     unbox!(
         /// Unbox a `list` handle.
@@ -293,6 +309,7 @@ impl Value {
                     | (Class::Float, Self::Float(_))
                     | (Class::Complex, Self::Complex(_))
                     | (Class::Str, Self::Str(_))
+                    | (Class::Bytes, Self::Bytes(_))
                     | (Class::List, Self::List(_))
                     | (Class::Dict, Self::Dict(_))
                     | (Class::Tuple, Self::Tuple(_))
@@ -320,6 +337,7 @@ impl Value {
     pub fn iterable(self) -> Result<Iterable> {
         Ok(match self {
             Self::Str(value) => value.into(),
+            Self::Bytes(value) => value.into(),
             Self::List(list) => list.into(),
             Self::Dict(dict) => dict.into(),
             Self::Tuple(tuple) => tuple.into(),
@@ -348,6 +366,7 @@ impl Value {
     pub fn length(&self) -> Result<PyInt> {
         match self {
             Self::Str(value) => Ok(strings::length(value)),
+            Self::Bytes(value) => Ok(value.length()),
             Self::List(list) => Ok(list.length()),
             Self::Dict(dict) => Ok(dict.length()),
             Self::Tuple(tuple) => Ok(tuple.length()),
@@ -362,7 +381,7 @@ impl Value {
     }
 
     /// Unpack exactly `N` elements, as an assignment target does. A dict
-    /// yields its keys and a string its characters.
+    /// yields its keys, a string its characters and bytes their integers.
     ///
     /// # Errors
     /// Raises a value error when the length differs from `N`, and a type
@@ -375,13 +394,14 @@ impl Value {
             Self::Set(set) => unpack(&set.keys(), false),
             Self::FrozenSet(set) => unpack(&set.keys(), false),
             Self::Str(s) => unpack(&characters(&s), false),
+            Self::Bytes(bytes) => unpack(&bytes.elements(), false),
             other => Err(other.not_iterable()),
         }
     }
 
     /// The elements that iterating the value yields, read now, or `None`
-    /// for a value that is not iterable. A dict yields its keys and a
-    /// string its characters.
+    /// for a value that is not iterable. A dict yields its keys, a
+    /// string its characters and bytes their integers.
     pub(crate) fn elements(self) -> Option<Vec<Value>> {
         Some(match self {
             Self::List(list) => list.snapshot(),
@@ -390,6 +410,7 @@ impl Value {
             Self::Set(set) => set.keys(),
             Self::FrozenSet(set) => set.keys(),
             Self::Str(s) => characters(&s),
+            Self::Bytes(bytes) => bytes.elements(),
             _ => return None,
         })
     }
@@ -411,6 +432,7 @@ impl Value {
             Self::Set(set) => unpack_starred(set.keys()),
             Self::FrozenSet(set) => unpack_starred(set.keys()),
             Self::Str(s) => unpack_starred(characters(&s)),
+            Self::Bytes(bytes) => unpack_starred(bytes.elements()),
             other => Err(other.not_iterable()),
         }
     }
@@ -488,6 +510,7 @@ impl Value {
         match self {
             Self::Str(s) => format::string(s, spec, python),
             Self::None
+            | Self::Bytes(_)
             | Self::List(_)
             | Self::Dict(_)
             | Self::Tuple(_)

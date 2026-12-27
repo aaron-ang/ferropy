@@ -974,6 +974,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             _ if assign.op == Operator::MatMult => return None,
             _ if assign.op == Operator::Pow && exponent.is_none() => return None,
             (RustType::String, _) => vec![class(KnownClass::Str)],
+            (RustType::Bytes, _) => vec![class(KnownClass::Bytes)],
             // These change the target and store it again.
             (RustType::List | RustType::Set, _) => vec![target],
             (RustType::FrozenSet, _)
@@ -987,6 +988,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                 vec![target]
             }
             (left, RustType::String) if left.is_numeric() => vec![class(KnownClass::Str)],
+            (left, RustType::Bytes) if left.is_numeric() => vec![class(KnownClass::Bytes)],
             (left, RustType::List) if left.is_numeric() => vec![value],
             (RustType::Bool, RustType::Bool) if bitwise => vec![class(KnownClass::Bool)],
             (RustType::Bool | RustType::Int, RustType::Bool | RustType::Int) => {
@@ -1845,7 +1847,7 @@ fn simple_parameters(lambda: &ExprLambda) -> bool {
 fn scalar(ty: RustType) -> bool {
     match ty {
         RustType::Optional(inner) => scalar(*inner),
-        RustType::String | RustType::None => true,
+        RustType::String | RustType::Bytes | RustType::None => true,
         _ => ty.is_numeric(),
     }
 }

@@ -30,7 +30,7 @@ impl Emitter<'_, '_> {
         }
         let (container, ty) = self.borrowed(&sub.value)?;
         let key = match ty {
-            RustType::String | List | Tuple => self.index(&sub.slice)?,
+            RustType::String | RustType::Bytes | List | Tuple => self.index(&sub.slice)?,
             Dict => self.boxed(&sub.slice)?,
             _ => bail!(
                 "{}: unsupported subscript of {}",
@@ -60,7 +60,7 @@ impl Emitter<'_, '_> {
         let slice = self.slice(slice)?;
         Ok(match ty {
             RustType::String => quote!(rt::strings::slice(&#container, #slice)),
-            List | Tuple => quote!(#container.slice(#slice)),
+            RustType::Bytes | List | Tuple => quote!(#container.slice(#slice)),
             _ => bail!(
                 "{}: unsupported slice of {}",
                 self.location(sub.start()),
@@ -156,6 +156,7 @@ impl Emitter<'_, '_> {
         if !matches!(
             ty,
             RustType::String
+                | RustType::Bytes
                 | List
                 | Tuple
                 | Dict

@@ -718,6 +718,7 @@ impl Emitter<'_, '_> {
                     RustType::Tuple | RustType::Value => code,
                     RustType::List
                     | RustType::String
+                    | RustType::Bytes
                     | RustType::Dict
                     | RustType::Set
                     | RustType::FrozenSet => {
@@ -853,6 +854,7 @@ fn is_literal(expr: &Expr) -> bool {
         expr,
         Expr::NumberLiteral(_)
             | Expr::StringLiteral(_)
+            | Expr::BytesLiteral(_)
             | Expr::BooleanLiteral(_)
             | Expr::NoneLiteral(_)
     )

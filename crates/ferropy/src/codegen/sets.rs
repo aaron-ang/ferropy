@@ -184,6 +184,7 @@ pub(super) fn typed_source(
         RustType::String => Ok(quote!(Source::values(
             rt::strings::characters(#code).map(Value::from)
         ))),
+        RustType::Bytes => Ok(quote!(Source::values(#code.integers().map(Value::from)))),
         _ => Err(Unsupported::error(
             &node,
             "unsupported-operation",

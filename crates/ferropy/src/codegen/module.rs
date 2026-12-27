@@ -190,6 +190,7 @@ pub(super) fn runtime_imports(used: &HashSet<String>) -> TokenStream {
     let items = [
         "Complex64",
         "Op",
+        "PyBytes",
         "PyDict",
         "PyFrozenSet",
         "PyInt",

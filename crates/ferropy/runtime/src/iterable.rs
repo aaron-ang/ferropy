@@ -3,7 +3,8 @@
 use std::rc::Rc;
 
 use crate::{
-    Generator, PyDict, PyFrozenSet, PyList, PySet, PyTuple, Range, Result, Value, View, strings,
+    Generator, PyBytes, PyDict, PyFrozenSet, PyList, PySet, PyTuple, Range, Result, Value, View,
+    strings,
 };
 
 /// An iterable that a function receives. Each pass over a container starts
@@ -64,6 +65,12 @@ impl From<String> for Iterable {
                 strings::characters(string.clone()).map(|character| Ok(character.into())),
             )
         })
+    }
+}
+
+impl From<PyBytes> for Iterable {
+    fn from(bytes: PyBytes) -> Self {
+        Self::new(move || Generator::new(bytes.clone().integers().map(|byte| Ok(byte.into()))))
     }
 }
 

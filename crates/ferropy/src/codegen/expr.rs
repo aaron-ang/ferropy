@@ -60,6 +60,7 @@ pub(super) fn displayed((value, ty): Typed) -> Result<TokenStream> {
             let value = boxed((value, ty));
             quote!(#value.to_str()?)
         }
+        RustType::Bytes => quote!(#value.to_str()),
         RustType::String => value,
         RustType::Callable(_) => unreachable!("the gate rejects displaying a function"),
         RustType::Generator => bail!("a generator has no text"),
@@ -85,6 +86,7 @@ pub(super) fn unbox(code: TokenStream, ty: RustType) -> Result<Typed> {
         Ok(match ty {
             Bool | RustType::Int | F64 | Complex | RustType::Number => ("number", RustType::Number),
             RustType::String => ("string", ty),
+            RustType::Bytes => ("bytes", ty),
             List => ("list", ty),
             Dict => ("dict", ty),
             Tuple => ("tuple", ty),
@@ -132,6 +134,7 @@ pub(super) fn convert((code, ty): Typed, target: RustType) -> Option<TokenStream
             | Tuple
             | Dict
             | RustType::String
+            | RustType::Bytes
             | RustType::Set
             | RustType::FrozenSet
             | RustType::Generator,
@@ -155,9 +158,9 @@ pub(super) fn convert((code, ty): Typed, target: RustType) -> Option<TokenStream
 }
 
 // Report whether the emitter translates `left op right` for these operand
-// types. Strings only concatenate, and other operations need numbers.
+// types. Strings and bytes only concatenate, and other operations need numbers.
 fn supports_binary(left: RustType, op: Operator, right: RustType) -> bool {
-    if left == RustType::String && right == RustType::String {
+    if left == right && matches!(left, RustType::String | RustType::Bytes) {
         return op == Operator::Add;
     }
     syntax::arithmetic(op) && left.is_numeric() && right.is_numeric()
@@ -199,7 +202,7 @@ fn bitwise(
 }
 
 fn is_sequence(ty: RustType) -> bool {
-    matches!(ty, List | Tuple | RustType::String)
+    matches!(ty, List | Tuple | RustType::String | RustType::Bytes)
 }
 
 pub(super) fn is_count(ty: RustType) -> bool {
@@ -427,6 +430,7 @@ impl Emitter<'_, '_> {
             Expr::NumberLiteral(_)
                 | Expr::BooleanLiteral(_)
                 | Expr::StringLiteral(_)
+                | Expr::BytesLiteral(_)
                 | Expr::NoneLiteral(_)
         ) {
             value
@@ -449,6 +453,11 @@ impl Emitter<'_, '_> {
             Expr::StringLiteral(s) => {
                 let value = s.value.to_str();
                 quote!(String::from(#value))
+            }
+            Expr::BytesLiteral(b) => {
+                let value = b.value.bytes().collect::<Vec<_>>();
+                let value = Literal::byte_string(&value);
+                quote!(PyBytes::new(#value))
             }
             Expr::NoneLiteral(_) => quote!(()),
             Expr::List(list) => {
@@ -480,6 +489,8 @@ impl Emitter<'_, '_> {
                         quote!(rt::strings::index(&#container, #key)?),
                         RustType::String,
                     )
+                } else if ty == RustType::Bytes {
+                    (quote!(#container.get(#key)?), RustType::Int)
                 } else {
                     let code = quote!(#container.get(#key)?);
                     if matches!(ty, List | Dict) {
@@ -675,6 +686,9 @@ impl Emitter<'_, '_> {
         use Operator::{Add, Div, FloorDiv, Mod, Mult, Pow, Sub};
         if (l, r, op) == (RustType::String, RustType::String, Add) {
             return Ok((quote!((#a + &#b)), RustType::String));
+        }
+        if (l, r, op) == (RustType::Bytes, RustType::Bytes, Add) {
+            return Ok((quote!(#a.concat(&#b)?), RustType::Bytes));
         }
         if l.is_set()
             && r.is_set()

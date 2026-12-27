@@ -328,7 +328,7 @@ impl Emitter<'_, '_> {
                 let (value, ty) = self.borrowed_operand(arg)?;
                 let code = match ty {
                     RustType::String => quote!(rt::strings::length(&#value)),
-                    List | Dict | Tuple | RustType::Set | RustType::FrozenSet => {
+                    RustType::Bytes | List | Dict | Tuple | RustType::Set | RustType::FrozenSet => {
                         quote!(#value.length())
                     }
                     RustType::Value => quote!(#value.length()?),

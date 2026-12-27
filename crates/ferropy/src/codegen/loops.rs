@@ -22,8 +22,8 @@ enum Binding<'a> {
     Fallible,
     // A number copied out of a list.
     Number,
-    // A one-character `String` taken from a `str`.
-    Character,
+    // An item of a `str` or `bytes`, which has one type.
+    Typed(RustType),
     Boxed,
 }
 
@@ -288,7 +288,14 @@ impl Emitter<'_, '_> {
                 let iterable = stmt::ungroup(iterable);
                 return Ok(Head {
                     iterable: quote!(rt::strings::characters(#iterable)),
-                    binding: Binding::Character,
+                    binding: Binding::Typed(RustType::String),
+                    target,
+                });
+            }
+            RustType::Bytes => {
+                return Ok(Head {
+                    iterable: quote!(#iterable.integers()),
+                    binding: Binding::Typed(Int),
                     target,
                 });
             }
@@ -328,13 +335,11 @@ impl Emitter<'_, '_> {
                 self.push(quote!(let item = item?;));
                 self.assign_target(head.target, quote!(item), Source::Typed(RustType::Number))
             }
-            Binding::Character if matches!(head.target, Expr::Tuple(_) | Expr::List(_)) => {
+            Binding::Typed(_) if matches!(head.target, Expr::Tuple(_) | Expr::List(_)) => {
                 self.push(quote!(let item = Value::from(item);));
                 self.bind_item(head.target)
             }
-            Binding::Character => {
-                self.assign_target(head.target, quote!(item), Source::Typed(RustType::String))
-            }
+            Binding::Typed(ty) => self.assign_target(head.target, quote!(item), Source::Typed(ty)),
             Binding::Boxed => self.bind_item(head.target),
         }
     }
