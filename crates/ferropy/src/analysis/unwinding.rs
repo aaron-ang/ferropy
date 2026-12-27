@@ -271,6 +271,14 @@ impl<'db> Scope<'_, 'db> {
         let (db, environment) = (self.model.db(), self.model.program_environment());
         let value = assign.value.inferred_type(self.model);
         self.read(key.clone(), &assign.target, true);
+        // These objects change in place, so the variable keeps its type.
+        if let Some(RustType::List | RustType::Dict | RustType::Set) = assign
+            .target
+            .inferred_type(self.model)
+            .and_then(|ty| represented(self.model, ty))
+        {
+            return;
+        }
         let place = self.place(key);
         place.augmented = true;
         place.unknown |= value.is_none();

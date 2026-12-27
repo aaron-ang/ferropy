@@ -288,6 +288,29 @@ fn rejects_names_that_a_clause_may_not_bind() {
 }
 
 #[test]
+fn finally_reads_containers_that_change_in_place() {
+    differential::compare(indoc! {r#"
+        def g(k: int) -> None:
+            s: set[int] = {1}
+            d: dict[str, int] = {}
+            xs = [1]
+            try:
+                s |= {k}
+                d["a"] = k
+                xs *= 2
+                xs += [1 // k]
+            except ZeroDivisionError:
+                print("zero", len(xs))
+            finally:
+                print(sorted(s), d, len(xs))
+
+
+        g(1)
+        g(0)
+    "#});
+}
+
+#[test]
 fn rejects_reads_whose_type_ignores_an_early_exit() {
     insta::assert_snapshot!(differential::rejected(indoc! {r#"
         def returns(value: str | None) -> None:
