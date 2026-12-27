@@ -13,7 +13,7 @@ use ruff_python_ast::{
 use ruff_text_size::Ranged;
 use syn::Lifetime;
 
-use super::loops::Head;
+use super::loops::{self, Head};
 use super::stmt::{self, Source};
 use super::{Emitter, expr::Typed};
 use crate::analysis::closure;
@@ -308,7 +308,10 @@ impl Emitter<'_, '_> {
             .expect("a comprehension has a generator");
         let head = self.head(&first.iter, &first.target)?;
         self.comprehensions.push(Frame::new(generators));
-        let result = self.capture(|scope| scope.generator(&head, label, first, rest, finish));
+        let result = self.capture(|scope| {
+            scope.push(head.evaluate());
+            scope.generator(&head, label, first, rest, finish)
+        });
         self.comprehensions.pop();
         result
     }
@@ -348,6 +351,7 @@ impl Emitter<'_, '_> {
             None => finish(scope),
             Some((next, rest)) => {
                 let head = scope.head(&next.iter, &next.target)?;
+                scope.push(head.evaluate());
                 scope.generator(&head, label, next, rest, finish)
             }
         })?;
@@ -356,7 +360,7 @@ impl Emitter<'_, '_> {
         }
         body.extend(inner);
         let label = label.filter(|_| rest.is_empty());
-        self.push(head.wrap(label, &body));
+        self.push(loops::repeat(label, &body));
         Ok(())
     }
 }

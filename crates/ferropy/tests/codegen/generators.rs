@@ -224,6 +224,43 @@ fn a_delegate_that_ignores_closing_stays_open() {
 }
 
 #[test]
+fn temporary_values_are_dropped_before_other_code_runs() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterator
+
+
+        class Box:
+            def __init__(self, n: int) -> None:
+                self.n = n
+                self.items = [n, n + 1]
+
+            def __del__(self) -> None:
+                print('drop', self.n)
+
+
+        def numbers() -> Iterator[int]:
+            yield Box(1).n
+            print('resumed')
+            yield Box(2).n
+            yield from Box(5).items
+            for n in Box(6).items:
+                yield n
+
+
+        for n in numbers():
+            print(n)
+        stored = (Box(x + y).n for x in [3, 4] for y in (0, 10) if x + y != 13)
+        for n in stored:
+            print(n)
+        inner = (y for x in [7, 9] for y in Box(x).items)
+        for n in inner:
+            print(n)
+        for n in Box(11).items:
+            print(n)
+    "});
+}
+
+#[test]
 fn closing_reports_the_exceptions_that_no_code_can_handle() {
     let program = indoc! {"
         from collections.abc import Iterator

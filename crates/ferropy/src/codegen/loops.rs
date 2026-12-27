@@ -104,10 +104,12 @@ impl Exits {
 }
 
 impl Head<'_> {
-    pub(super) fn wrap(&self, label: Option<&Lifetime>, body: &TokenStream) -> TokenStream {
-        let iterable = Operations::iterator(self.iterable.clone());
-        let label = label.map(|label| quote!(#label:));
-        quote!(#label for item in #iterable { #body })
+    // Evaluate the iterable into `items`, in a statement of its own that drops
+    // its temporary values before the loop starts.
+    pub(super) fn evaluate(&self) -> TokenStream {
+        let iterable = &self.iterable;
+        let items = Operations::owned(quote!(#iterable.into_iter()));
+        quote!(let items = #items;)
     }
 
     // Map each item lazily to the items `closure` returns for it.
@@ -115,6 +117,13 @@ impl Head<'_> {
         let iterable = &self.iterable;
         quote!(#iterable.into_iter().flat_map(#closure))
     }
+}
+
+// Loop over the `items` that `Head::evaluate` binds.
+pub(super) fn repeat(label: Option<&Lifetime>, body: &TokenStream) -> TokenStream {
+    let items = Operations::iterator(quote!(items));
+    let label = label.map(|label| quote!(#label:));
+    quote!(#label for item in #items { #body })
 }
 
 impl Emitter<'_, '_> {
@@ -218,7 +227,8 @@ impl Emitter<'_, '_> {
         let mut exits = self.exits(&stmt.body, &stmt.orelse, 1);
         self.forget_deleted(&stmt.body);
         let body = self.loop_body(&stmt.body, &mut exits, |scope| scope.bind_head(&head))?;
-        let loops = head.wrap(exits.next.as_ref(), &body);
+        let mut loops = head.evaluate();
+        loops.extend(repeat(exits.next.as_ref(), &body));
         self.finish_loop(&loops, exits, Some(&stmt.orelse))
     }
 

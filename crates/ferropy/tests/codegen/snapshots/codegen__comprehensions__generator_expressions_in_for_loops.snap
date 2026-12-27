@@ -18,7 +18,8 @@ fn run() -> rt::Result<()> {
     let mut v8: String;
     let mut v9: PyInt;
     let mut v10: String;
-    for item in rt::range(PyInt::from(0), PyInt::from(4i64), 1) {
+    let items = rt::range(PyInt::from(0), PyInt::from(4i64), 1).into_iter();
+    for item in items {
         let c0_0: PyInt = item;
         if c0_0 != PyInt::from(1i64) {
             let item = f0(&String::from("yield"), c0_0.clone())?;
@@ -34,7 +35,7 @@ fn run() -> rt::Result<()> {
         }
     }
     v1 = PyNumber::from(PyInt::from(0i64));
-    for item in PyList::new(
+    let items = PyList::new(
             vec![
                 Value::from(PyInt::from(1i64)),
                 Value::from(PyInt::from(2i64)),
@@ -42,7 +43,8 @@ fn run() -> rt::Result<()> {
             ],
         )
         .iter_with(Value::to_number)
-    {
+        .into_iter();
+    for item in items {
         let item = item?;
         let c0_0: PyNumber = item;
         let item = Value::from(
@@ -56,7 +58,8 @@ fn run() -> rt::Result<()> {
         let [t0, t1] = item.unpack()?;
         v2 = t0.number()?;
         v3 = t1.number()?;
-        for item in rt::range(PyInt::from(0), v2.clone().integer()?, 1) {
+        let items = rt::range(PyInt::from(0), v2.clone().integer()?, 1).into_iter();
+        for item in items {
             let c0_0: PyInt = item;
             let item = v3.clone().binary(Op::Sub, PyNumber::from(c0_0.clone()), PYTHON)?;
             v4 = item;
@@ -65,7 +68,8 @@ fn run() -> rt::Result<()> {
     }
     rt::println!("{}", v1.to_str()?);
     v5 = PyInt::from(1i64);
-    for item in rt::range(PyInt::from(0), PyInt::from(3i64), 1) {
+    let items = rt::range(PyInt::from(0), PyInt::from(3i64), 1).into_iter();
+    for item in items {
         let c0_0: PyInt = item;
         let item = c0_0.clone() + v5.clone();
         v6 = item;
@@ -73,7 +77,8 @@ fn run() -> rt::Result<()> {
         rt::println!("{}", v6.to_str()?);
     }
     v7 = PyDict::new();
-    for item in v7.view(rt::View::Keys) {
+    let items = v7.view(rt::View::Keys).into_iter();
+    for item in items {
         let item = item?;
         let c0_0: String = item.string()?;
         let item = c0_0.clone();
@@ -81,9 +86,11 @@ fn run() -> rt::Result<()> {
         rt::println!("{}", v8);
     }
     'l0: {
-        for item in rt::range(PyInt::from(0), PyInt::from(3i64), 1) {
+        let items = rt::range(PyInt::from(0), PyInt::from(3i64), 1).into_iter();
+        for item in items {
             let c0_0: PyInt = item;
-            for item in rt::range(PyInt::from(0), PyInt::from(3i64), 1) {
+            let items = rt::range(PyInt::from(0), PyInt::from(3i64), 1).into_iter();
+            for item in items {
                 let c0_1: PyInt = item;
                 if Truth::truth(&c0_0) {
                     let item = c0_0.clone() * c0_1.clone();
@@ -96,7 +103,8 @@ fn run() -> rt::Result<()> {
             }
         }
     }
-    for item in rt::range(PyInt::from(0), PyInt::from(2i64), 1) {
+    let items = rt::range(PyInt::from(0), PyInt::from(2i64), 1).into_iter();
+    for item in items {
         let c0_0: PyInt = item;
         let item = c0_0.clone();
         v9 = item;
@@ -105,9 +113,11 @@ fn run() -> rt::Result<()> {
         }
         rt::println!("{}", v9.to_str()?);
     }
-    for item in PyList::new(
-        vec![Value::from(String::from("a")), Value::from(String::from("b"))],
-    ) {
+    let items = PyList::new(
+            vec![Value::from(String::from("a")), Value::from(String::from("b"))],
+        )
+        .into_iter();
+    for item in items {
         let c0_0: String = item.string()?;
         let item = c0_0.clone() + &String::from("!");
         v10 = item;

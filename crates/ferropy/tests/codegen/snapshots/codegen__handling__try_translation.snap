@@ -4,7 +4,8 @@ expression: translation
 ---
 fn f0(v0: PyList) -> rt::Result<PyNumber> {
     let mut v1: PyNumber;
-    'loop0: for item in v0.clone().iter_with(Value::to_number) {
+    let items = v0.clone().iter_with(Value::to_number).into_iter();
+    'loop0: for item in items {
         let item = item?;
         v1 = item;
         'next0: {
