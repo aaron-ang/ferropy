@@ -10,7 +10,7 @@
 use std::ptr;
 
 use pyo3::{
-    Bound, PyAny, PyErr, PyResult, PyTypeInfo as _, Python,
+    Bound, PyAny, PyErr, PyResult, PyTypeInfo, Python,
     exceptions::{PyBaseException, PyNameError, PyRuntimeError, PyTypeError, PyUnboundLocalError},
     ffi,
     types::{PyAnyMethods as _, PyString, PyTuple, PyTupleMethods as _},
@@ -233,12 +233,17 @@ fn set(py: Python<'_>, class: &Bound<'_, PyAny>, value: &Bound<'_, PyAny>) -> Py
     PyErr::fetch(py)
 }
 
-// `_PyErr_SetString`, which also sets `__context__`.
 fn type_error(py: Python<'_>, message: &str) -> PyErr {
+    new::<PyTypeError>(py, message)
+}
+
+/// The error that raising the exception class `E` with `message` gives, as
+/// `_PyErr_SetString`, which also sets `__context__`, raises it.
+pub(crate) fn new<E: PyTypeInfo>(py: Python<'_>, message: &str) -> PyErr {
     let message = PyString::new(py, message);
     // SAFETY: the GIL is held and both arguments are live references.
     unsafe {
-        ffi::PyErr_SetObject(PyTypeError::type_object_raw(py).cast(), message.as_ptr());
+        ffi::PyErr_SetObject(E::type_object_raw(py).cast(), message.as_ptr());
     }
     PyErr::fetch(py)
 }

@@ -20,10 +20,6 @@ fn emits_collections() {
             pair = (items[0], items[-1], items[1:3])
             return ", ".join(parts) + str(pair) + str({1, 2}) + str(0 < len(items) <= LIMIT)
 
-        def unpacks(items: list[str]) -> None:
-            for index, item in enumerate(items):
-                print(index, item)
-
 
         def untyped(x):
             return x
@@ -32,7 +28,6 @@ fn emits_collections() {
     insta::assert_snapshot!(mixed.code);
     insta::assert_snapshot!(modes(&mixed), @"
     __main__.objects: native
-    __main__.unpacks: proven, a loop target other than a name
     __main__.untyped: unproven, ty cannot prove its types
     the top level of `__main__`: proven, a module's top level
     ");

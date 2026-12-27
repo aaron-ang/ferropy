@@ -1,0 +1,589 @@
+---
+source: crates/ferropy/src/cpython/tests/unpacking.rs
+expression: mixed.code
+---
+use ferropy_cpython::{
+    Float, Flow, Global, Int, Site, classes, dict, entry::{self, Frame},
+    errors, eval, iter, list, object, supers, unpack,
+};
+use pyo3::{
+    Bound, PyAny, PyResult, Python, ffi, intern,
+    types::{
+        PyAnyMethods as _, PyBool, PyBytes, PyDict, PyDictMethods as _, PyList, PySet,
+        PyString, PyTuple,
+    },
+};
+fn main() -> std::process::ExitCode {
+    ferropy_host::main(&FUNCTIONS)
+}
+static FUNCTIONS: [ferropy_host::Function; 8usize] = [
+    ferropy_host::Function {
+        file: "__main__.py",
+        qualname: "swap",
+        line: 1u32,
+        args: 2u32,
+        reference: include_bytes!("references/0"),
+        entry: m0::e_swap,
+    },
+    ferropy_host::Function {
+        file: "input.py",
+        qualname: "swap",
+        line: 1u32,
+        args: 2u32,
+        reference: include_bytes!("references/0"),
+        entry: m0::e_swap,
+    },
+    ferropy_host::Function {
+        file: "__main__.py",
+        qualname: "unpack",
+        line: 5u32,
+        args: 2u32,
+        reference: include_bytes!("references/1"),
+        entry: m0::e_unpack,
+    },
+    ferropy_host::Function {
+        file: "input.py",
+        qualname: "unpack",
+        line: 5u32,
+        args: 2u32,
+        reference: include_bytes!("references/1"),
+        entry: m0::e_unpack,
+    },
+    ferropy_host::Function {
+        file: "__main__.py",
+        qualname: "store",
+        line: 10u32,
+        args: 2u32,
+        reference: include_bytes!("references/2"),
+        entry: m0::e_store,
+    },
+    ferropy_host::Function {
+        file: "input.py",
+        qualname: "store",
+        line: 10u32,
+        args: 2u32,
+        reference: include_bytes!("references/2"),
+        entry: m0::e_store,
+    },
+    ferropy_host::Function {
+        file: "__main__.py",
+        qualname: "constants",
+        line: 13u32,
+        args: 0u32,
+        reference: include_bytes!("references/3"),
+        entry: m0::e_constants,
+    },
+    ferropy_host::Function {
+        file: "input.py",
+        qualname: "constants",
+        line: 13u32,
+        args: 0u32,
+        reference: include_bytes!("references/3"),
+        entry: m0::e_constants,
+    },
+];
+mod m0 {
+    use super::*;
+    static G_len: Global = Global::new("len");
+    pub(super) unsafe extern "C" fn e_swap(
+        func: *mut ffi::PyObject,
+        args: *const *mut ffi::PyObject,
+        nargsf: usize,
+        kwnames: *mut ffi::PyObject,
+    ) -> *mut ffi::PyObject {
+        const SIGNATURE: entry::Signature = entry::Signature {
+            positional: 2usize,
+            posonly: 0usize,
+            names: &["a", "b"],
+        };
+        unsafe { entry::call(func, args, nargsf, kwnames, &SIGNATURE, &s_swap, f_swap) }
+    }
+    fn f_swap<'py>(
+        py: Python<'py>,
+        frame: &Frame<'py>,
+        args: &[Bound<'py, PyAny>],
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let mut l_a: Option<Int<'py>> = Some(Int::from(args[0usize].clone()));
+        let mut l_b: Option<Int<'py>> = Some(Int::from(args[1usize].clone()));
+        let result = (|| -> PyResult<Bound<'py, PyAny>> {
+            {
+                let _ = frame
+                    .at(
+                        l_b.as_ref().ok_or_else(|| errors::unbound_local(py, "b")),
+                        1usize,
+                    )?;
+                let v4 = {
+                    match frame.constant(5usize)? {
+                        Some(value) => Int::from(value),
+                        None => {
+                            let a2 = frame
+                                .at(
+                                    l_a.clone().ok_or_else(|| errors::unbound_local(py, "a")),
+                                    2usize,
+                                )?;
+                            let b3 = frame
+                                .at(
+                                    l_b.clone().ok_or_else(|| errors::unbound_local(py, "b")),
+                                    3usize,
+                                )?;
+                            {
+                                let mut left_operand = a2;
+                                let mut right_operand = b3;
+                                match (left_operand).fast_add(&right_operand) {
+                                    Some(value) => value,
+                                    None => {
+                                        left_operand = list::share_held(
+                                            py,
+                                            l_a.clone(),
+                                            left_operand,
+                                            None,
+                                            usize::MAX,
+                                        );
+                                        l_a = Some(left_operand.clone());
+                                        right_operand = list::share_held(
+                                            py,
+                                            l_b.clone(),
+                                            right_operand,
+                                            None,
+                                            usize::MAX,
+                                        );
+                                        l_b = Some(right_operand.clone());
+                                        frame.at((left_operand).add(py, &right_operand), 4usize)?
+                                    }
+                                }
+                            }
+                        }
+                    }
+                };
+                let Some(v1) = l_b.take() else { unreachable!() };
+                l_b = Some(v4);
+                l_a = Some(v1);
+            }
+            return Ok(
+                frame
+                    .at(
+                        l_a
+                            .as_mut()
+                            .map(|value| value.share(py))
+                            .ok_or_else(|| errors::unbound_local(py, "a")),
+                        6usize,
+                    )?,
+            );
+            #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+        })();
+        if frame.traced() {
+            frame
+                .save([
+                    (pyo3::intern!(py, "a"), l_a.as_mut().map(|value| value.share(py))),
+                    (pyo3::intern!(py, "b"), l_b.as_mut().map(|value| value.share(py))),
+                ]);
+        }
+        result
+    }
+    static s_swap: [Site; 7usize] = include!("sites/0");
+    pub(super) unsafe extern "C" fn e_unpack(
+        func: *mut ffi::PyObject,
+        args: *const *mut ffi::PyObject,
+        nargsf: usize,
+        kwnames: *mut ffi::PyObject,
+    ) -> *mut ffi::PyObject {
+        const SIGNATURE: entry::Signature = entry::Signature {
+            positional: 2usize,
+            posonly: 0usize,
+            names: &["value", "items"],
+        };
+        unsafe {
+            entry::call(func, args, nargsf, kwnames, &SIGNATURE, &s_unpack, f_unpack)
+        }
+    }
+    fn f_unpack<'py>(
+        py: Python<'py>,
+        frame: &Frame<'py>,
+        args: &[Bound<'py, PyAny>],
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let mut l_first: Option<Int<'py>> = None;
+        let mut l_items: Option<Bound<'py, PyAny>> = Some(args[1usize].clone());
+        let mut l_rest: Option<Bound<'py, PyAny>> = None;
+        let mut l_value: Option<Bound<'py, PyAny>> = Some(args[0usize].clone());
+        let result = (|| -> PyResult<Bound<'py, PyAny>> {
+            {
+                let v1 = frame
+                    .at(
+                        l_value
+                            .clone()
+                            .ok_or_else(|| errors::unbound_local(py, "value")),
+                        0usize,
+                    )?;
+                {
+                    let [v4, v3] = {
+                        let v2 = v1;
+                        frame.at(unpack::sequence(&v2), 1usize)?
+                    };
+                    {
+                        let o = frame
+                            .at(
+                                l_items
+                                    .clone()
+                                    .ok_or_else(|| errors::unbound_local(py, "items")),
+                                2usize,
+                            )?;
+                        let k = {
+                            match frame.constant(3usize)? {
+                                Some(value) => value,
+                                None => PyString::new(py, "a").into_any(),
+                            }
+                        };
+                        frame.at(dict::set_item(&o, k, v3), 4usize)?;
+                    }
+                    l_first = Some(Int::from(v4));
+                }
+            }
+            {
+                let v5 = frame
+                    .at(
+                        l_value
+                            .clone()
+                            .ok_or_else(|| errors::unbound_local(py, "value")),
+                        5usize,
+                    )?;
+                {
+                    let [v8, v7] = {
+                        let v6 = v5;
+                        frame.at(unpack::starred(&v6, 1usize), 6usize)?
+                    };
+                    l_first = Some(Int::from(v7));
+                    l_rest = Some(v8);
+                }
+            }
+            return Ok(
+                ({
+                    match frame.constant(12usize)? {
+                        Some(value) => Int::from(value),
+                        None => {
+                            let a9 = frame
+                                .at(
+                                    l_first
+                                        .clone()
+                                        .ok_or_else(|| errors::unbound_local(py, "first")),
+                                    7usize,
+                                )?;
+                            let b10 = {
+                                let f = frame
+                                    .at(G_len.load(&frame.globals, &frame.builtins), 8usize)?;
+                                let x = frame
+                                    .at(
+                                        l_rest
+                                            .clone()
+                                            .ok_or_else(|| errors::unbound_local(py, "rest")),
+                                        9usize,
+                                    )?;
+                                frame.at(list::len(&f, x), 10usize)?
+                            };
+                            {
+                                let mut left_operand = a9;
+                                let right_operand = b10;
+                                match (left_operand).fast_add(&right_operand) {
+                                    Some(value) => value,
+                                    None => {
+                                        left_operand = list::share_held(
+                                            py,
+                                            l_first.clone(),
+                                            left_operand,
+                                            None,
+                                            usize::MAX,
+                                        );
+                                        l_first = Some(left_operand.clone());
+                                        frame.at((left_operand).add(py, &right_operand), 11usize)?
+                                    }
+                                }
+                            }
+                        }
+                    }
+                })
+                    .into_object(py),
+            );
+            #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+        })();
+        if frame.traced() {
+            frame
+                .save([
+                    (
+                        pyo3::intern!(py, "first"),
+                        l_first.as_mut().map(|value| value.share(py)),
+                    ),
+                    (pyo3::intern!(py, "items"), l_items.clone()),
+                    (pyo3::intern!(py, "rest"), l_rest.clone()),
+                    (pyo3::intern!(py, "value"), l_value.clone()),
+                ]);
+        }
+        result
+    }
+    static s_unpack: [Site; 13usize] = include!("sites/1");
+    pub(super) unsafe extern "C" fn e_store(
+        func: *mut ffi::PyObject,
+        args: *const *mut ffi::PyObject,
+        nargsf: usize,
+        kwnames: *mut ffi::PyObject,
+    ) -> *mut ffi::PyObject {
+        const SIGNATURE: entry::Signature = entry::Signature {
+            positional: 2usize,
+            posonly: 0usize,
+            names: &["xs", "i"],
+        };
+        unsafe {
+            entry::call(func, args, nargsf, kwnames, &SIGNATURE, &s_store, f_store)
+        }
+    }
+    fn f_store<'py>(
+        py: Python<'py>,
+        frame: &Frame<'py>,
+        args: &[Bound<'py, PyAny>],
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let mut l_i: Option<Int<'py>> = Some(Int::from(args[1usize].clone()));
+        let mut l_xs: Option<Bound<'py, PyAny>> = Some(args[0usize].clone());
+        let result = (|| -> PyResult<Bound<'py, PyAny>> {
+            {
+                let v3 = {
+                    match frame.constant(6usize)? {
+                        Some(value) => value,
+                        None => {
+                            let o = frame
+                                .at(
+                                    l_xs.clone().ok_or_else(|| errors::unbound_local(py, "xs")),
+                                    0usize,
+                                )?;
+                            let k = {
+                                match frame.constant(4usize)? {
+                                    Some(value) => Int::from(value),
+                                    None => {
+                                        let a1 = frame
+                                            .at(
+                                                l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
+                                                1usize,
+                                            )?;
+                                        let b2 = {
+                                            match frame.constant(2usize)? {
+                                                Some(value) => Int::from(value),
+                                                None => Int::from(1i64),
+                                            }
+                                        };
+                                        {
+                                            let mut left_operand = a1;
+                                            let right_operand = b2;
+                                            match (left_operand).fast_add(&right_operand) {
+                                                Some(value) => value,
+                                                None => {
+                                                    left_operand = list::share_held(
+                                                        py,
+                                                        l_i.clone(),
+                                                        left_operand,
+                                                        None,
+                                                        usize::MAX,
+                                                    );
+                                                    l_i = Some(left_operand.clone());
+                                                    frame.at((left_operand).add(py, &right_operand), 3usize)?
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            };
+                            frame.at(list::get_item(&o, &k), 5usize)?
+                        }
+                    }
+                };
+                let v4 = {
+                    match frame.constant(10usize)? {
+                        Some(value) => value,
+                        None => {
+                            let o = frame
+                                .at(
+                                    l_xs.clone().ok_or_else(|| errors::unbound_local(py, "xs")),
+                                    7usize,
+                                )?;
+                            let k = frame
+                                .at(
+                                    l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
+                                    8usize,
+                                )?;
+                            frame.at(list::get_item(&o, &k), 9usize)?
+                        }
+                    }
+                };
+                let (v4, v3) = (v4, v3);
+                {
+                    let o = frame
+                        .at(
+                            l_xs.clone().ok_or_else(|| errors::unbound_local(py, "xs")),
+                            11usize,
+                        )?;
+                    let k = frame
+                        .at(
+                            l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
+                            12usize,
+                        )?;
+                    frame.at(o.set_item(k.into_object(py), v3), 13usize)?;
+                }
+                {
+                    let o = frame
+                        .at(
+                            l_xs.clone().ok_or_else(|| errors::unbound_local(py, "xs")),
+                            14usize,
+                        )?;
+                    let k = {
+                        match frame.constant(18usize)? {
+                            Some(value) => Int::from(value),
+                            None => {
+                                let a5 = frame
+                                    .at(
+                                        l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
+                                        15usize,
+                                    )?;
+                                let b6 = {
+                                    match frame.constant(16usize)? {
+                                        Some(value) => Int::from(value),
+                                        None => Int::from(1i64),
+                                    }
+                                };
+                                {
+                                    let mut left_operand = a5;
+                                    let right_operand = b6;
+                                    match (left_operand).fast_add(&right_operand) {
+                                        Some(value) => value,
+                                        None => {
+                                            left_operand = list::share_held(
+                                                py,
+                                                l_i.clone(),
+                                                left_operand,
+                                                None,
+                                                usize::MAX,
+                                            );
+                                            l_i = Some(left_operand.clone());
+                                            frame.at((left_operand).add(py, &right_operand), 17usize)?
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    };
+                    frame.at(o.set_item(k.into_object(py), v4), 19usize)?;
+                }
+            }
+            #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+        })();
+        if frame.traced() {
+            frame
+                .save([
+                    (pyo3::intern!(py, "i"), l_i.as_mut().map(|value| value.share(py))),
+                    (pyo3::intern!(py, "xs"), l_xs.clone()),
+                ]);
+        }
+        result
+    }
+    static s_store: [Site; 20usize] = include!("sites/2");
+    pub(super) unsafe extern "C" fn e_constants(
+        func: *mut ffi::PyObject,
+        args: *const *mut ffi::PyObject,
+        nargsf: usize,
+        kwnames: *mut ffi::PyObject,
+    ) -> *mut ffi::PyObject {
+        const SIGNATURE: entry::Signature = entry::Signature {
+            positional: 0usize,
+            posonly: 0usize,
+            names: &[],
+        };
+        unsafe {
+            entry::call(
+                func,
+                args,
+                nargsf,
+                kwnames,
+                &SIGNATURE,
+                &s_constants,
+                f_constants,
+            )
+        }
+    }
+    fn f_constants<'py>(
+        py: Python<'py>,
+        frame: &Frame<'py>,
+        args: &[Bound<'py, PyAny>],
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let mut l_a: Option<Int<'py>> = None;
+        let mut l_b: Option<Int<'py>> = None;
+        let result = (|| -> PyResult<Bound<'py, PyAny>> {
+            {
+                let v1 = {
+                    match frame.constant(0usize)? {
+                        Some(value) => Int::from(value),
+                        None => Int::from(1i64),
+                    }
+                };
+                let v2 = {
+                    match frame.constant(1usize)? {
+                        Some(value) => Int::from(value),
+                        None => Int::from(2i64),
+                    }
+                };
+                l_b = Some(v2);
+                l_a = Some(v1);
+            }
+            return Ok(
+                ({
+                    match frame.constant(5usize)? {
+                        Some(value) => Int::from(value),
+                        None => {
+                            let a3 = frame
+                                .at(
+                                    l_a.clone().ok_or_else(|| errors::unbound_local(py, "a")),
+                                    2usize,
+                                )?;
+                            let b4 = frame
+                                .at(
+                                    l_b.clone().ok_or_else(|| errors::unbound_local(py, "b")),
+                                    3usize,
+                                )?;
+                            {
+                                let mut left_operand = a3;
+                                let mut right_operand = b4;
+                                match (left_operand).fast_add(&right_operand) {
+                                    Some(value) => value,
+                                    None => {
+                                        left_operand = list::share_held(
+                                            py,
+                                            l_a.clone(),
+                                            left_operand,
+                                            None,
+                                            usize::MAX,
+                                        );
+                                        l_a = Some(left_operand.clone());
+                                        right_operand = list::share_held(
+                                            py,
+                                            l_b.clone(),
+                                            right_operand,
+                                            None,
+                                            usize::MAX,
+                                        );
+                                        l_b = Some(right_operand.clone());
+                                        frame.at((left_operand).add(py, &right_operand), 4usize)?
+                                    }
+                                }
+                            }
+                        }
+                    }
+                })
+                    .into_object(py),
+            );
+            #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+        })();
+        if frame.traced() {
+            frame
+                .save([
+                    (pyo3::intern!(py, "a"), l_a.as_mut().map(|value| value.share(py))),
+                    (pyo3::intern!(py, "b"), l_b.as_mut().map(|value| value.share(py))),
+                ]);
+        }
+        result
+    }
+    static s_constants: [Site; 6usize] = include!("sites/3");
+}

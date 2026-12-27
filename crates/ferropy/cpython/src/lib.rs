@@ -28,6 +28,7 @@ mod number;
 pub mod object;
 pub mod supers;
 mod traceback;
+pub mod unpack;
 
 pub use boxing::int as box_int;
 pub use define::define;

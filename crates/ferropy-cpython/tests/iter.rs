@@ -6,13 +6,14 @@ use std::ffi::CString;
 
 use pyo3::{
     Bound, PyAny, Python,
-    exceptions::PyTypeError,
+    exceptions::{PyTypeError, PyValueError},
     types::{PyAnyMethods as _, PyList, PyListMethods as _, PyTuple},
 };
 
 use ferropy_cpython::{
     Int,
     iter::{Items, Range},
+    unpack,
 };
 
 fn eval<'py>(py: Python<'py>, source: &str) -> Bound<'py, PyAny> {
@@ -145,6 +146,51 @@ fn iterates_other_iterables() {
         let Err(error) = Items::new(eval(py, "1")) else {
             panic!("an `int` is not iterable");
         };
+        assert!(error.is_instance_of::<PyTypeError>(py));
+    });
+}
+
+#[test]
+fn unpacks_iterables() {
+    support::python(|py| {
+        for source in [
+            "(1, 2, 3)",
+            "[1, 2, 3]",
+            "{1: 0, 2: 0, 3: 0}",
+            "iter([1, 2, 3])",
+        ] {
+            let items: [_; 3] = unpack::sequence(&eval(py, source)).unwrap();
+            assert_eq!(
+                items.map(|item| item.to_string()),
+                ["3", "2", "1"],
+                "{source}"
+            );
+            let items: [_; 3] = unpack::starred(&eval(py, source), 0).unwrap();
+            assert_eq!(
+                items.map(|item| item.to_string()),
+                ["3", "2", "[1]"],
+                "{source}"
+            );
+            let items: [_; 4] = unpack::starred(&eval(py, source), 3).unwrap();
+            assert_eq!(
+                items.map(|item| item.to_string()),
+                ["[]", "3", "2", "1"],
+                "{source}"
+            );
+            assert!(
+                unpack::sequence::<2>(&eval(py, source))
+                    .unwrap_err()
+                    .is_instance_of::<PyValueError>(py),
+                "{source}"
+            );
+            assert!(
+                unpack::starred::<5>(&eval(py, source), 1)
+                    .unwrap_err()
+                    .is_instance_of::<PyValueError>(py),
+                "{source}"
+            );
+        }
+        let error = unpack::sequence::<1>(&eval(py, "1")).unwrap_err();
         assert!(error.is_instance_of::<PyTypeError>(py));
     });
 }

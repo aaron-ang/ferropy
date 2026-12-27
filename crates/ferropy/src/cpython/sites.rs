@@ -64,6 +64,8 @@ pub(super) const FORMAT: &[&str] = &["FORMAT_SIMPLE", "FORMAT_WITH_SPEC", "FORMA
 pub(super) const JOIN: &[&str] = &["BUILD_STRING"];
 pub(super) const ITER: &[&str] = &["GET_ITER"];
 pub(super) const NEXT: &[&str] = &["FOR_ITER"];
+/// An assignment to several targets.
+pub(super) const UNPACK: &[&str] = &["UNPACK_SEQUENCE", "UNPACK_EX"];
 pub(super) const RAISE: &[&str] = &["RAISE_VARARGS"];
 pub(super) const MATCH: &[&str] = &["CHECK_EXC_MATCH"];
 pub(super) const JUMP_BACK: &[&str] = &["JUMP_BACKWARD"];

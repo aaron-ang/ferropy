@@ -293,7 +293,7 @@ impl Emitter<'_, '_> {
     pub(super) fn native_steps(
         &mut self,
         iterable: &Expr,
-        target: &str,
+        target: &Expr,
         body: &[Stmt],
     ) -> Option<(TokenStream, TokenStream, Repr, Option<TokenStream>)> {
         let Expr::Name(name) = iterable else {
@@ -307,9 +307,10 @@ impl Emitter<'_, '_> {
         // A target that holds its item natively, never escapes and only
         // takes items of this list copies it, and records its slot to share
         // it later. Any other shares the list's item, as in `CPython`.
-        let copies = self.copied_from(target) == Some(name);
-        let shared = !copies;
-        let slot = copies.then(|| {
+        let target = target.as_name_expr().map(|target| target.id.as_str());
+        let copy = target.filter(|target| self.copied_from(target) == Some(name));
+        let shared = copy.is_none();
+        let slot = copy.map(|target| {
             let slot = slot_ident(target);
             quote!(#slot = iterator - 1;)
         });

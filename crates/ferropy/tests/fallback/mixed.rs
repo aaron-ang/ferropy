@@ -24,6 +24,7 @@ per_release!(frames_like_cpython);
 per_release!(classes_like_cpython);
 per_release!(loops_like_cpython);
 per_release!(collections_like_cpython);
+per_release!(unpacking_like_cpython);
 per_release!(identity_like_cpython);
 per_release!(global_lifetime_like_cpython);
 per_release!(native_lists_like_cpython);
@@ -248,6 +249,24 @@ fn collections_like_cpython(python: &str) {
         "so all 29 of its 29 units run from source in the embedded CPython interpreter"
     } else {
         "so 8 of its 29 units run from source in the embedded CPython interpreter"
+    };
+    assert!(warning.contains(expected), "{warning}");
+    same_output(&dir, &binary, &program, python);
+}
+
+// Native bodies assign to several targets: swaps, tuples, lists, iterators
+// with side effects, starred and nested targets, and loop targets. The
+// program prints the order of evaluation, stores and drops, the identity of
+// the stored objects and caught tracebacks, and ends with an uncaught error,
+// so this compares the whole stdout and stderr. 3.11 runs nothing natively.
+fn unpacking_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::from(include_str!("../fixtures/unpacking.py"));
+    let (binary, warning) = build(&dir, &program, python);
+    let expected = if python == "3.11" {
+        "so all 69 of its 69 units run from source in the embedded CPython interpreter"
+    } else {
+        "so 7 of its 69 units run from source in the embedded CPython interpreter"
     };
     assert!(warning.contains(expected), "{warning}");
     same_output(&dir, &binary, &program, python);

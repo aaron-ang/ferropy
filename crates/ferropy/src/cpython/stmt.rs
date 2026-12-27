@@ -156,8 +156,9 @@ impl Emitter<'_, '_> {
                 // key, as `STORE_SUBSCR` expects.
                 quote!({ let o = #object; let k = #key; #store; })
             }
-            // Tuples, lists and starred targets unpack.
-            _ => return Err(Self::block(target.range(), "an assignment that unpacks")),
+            Expr::Tuple(tuple) => self.unpack(tuple.range, &tuple.elts, value)?,
+            Expr::List(list) => self.unpack(list.range, &list.elts, value)?,
+            _ => return Err(Self::block(target.range(), "this assignment target")),
         })
     }
 
@@ -180,19 +181,28 @@ impl Emitter<'_, '_> {
     }
 
     fn assign(&mut self, assign: &StmtAssign) -> Result<TokenStream> {
+        if let [target] = &*assign.targets
+            && let Some(code) = self.assign_items(target, &assign.value)?
+        {
+            return Ok(code);
+        }
         let value = self.assigned(&assign.targets, &assign.value)?;
         let temporary = self.fresh("v");
         let repr = value.repr;
-        let (code, read) = if assign.targets.len() > 1 {
-            (value.into_shared(), quote!(#temporary.clone()))
+        let code = if assign.targets.len() > 1 {
+            value.into_shared()
         } else {
-            (value.into_binding(repr), quote!(#temporary))
+            value.into_binding(repr)
         };
         let mut stores = TokenStream::new();
-        for target in &assign.targets {
-            let value = Value::new(read.clone(), repr);
+        let (last, targets) = assign.targets.split_last().expect("a target");
+        for target in targets {
+            let value = Value::new(quote!(#temporary.clone()), repr);
             stores.extend(self.store(target, value)?);
         }
+        // The last target takes the value, so unpacking it lets go of it
+        // before the targets are stored.
+        stores.extend(self.store(last, Value::new(quote!(#temporary), repr))?);
         Ok(quote!({ let #temporary = #code; #stores }))
     }
 

@@ -39,15 +39,9 @@ impl Emitter<'_, '_> {
         if stmt.is_async {
             return Err(Self::block(stmt.range, "an `async for` loop"));
         }
-        let Expr::Name(target) = &*stmt.target else {
-            return Err(Self::block(
-                stmt.target.range(),
-                "a loop target other than a name",
-            ));
-        };
         let (exit, repeat) = self.enter_loop(stmt.range, &stmt.body);
         let back = self.labels.last().expect("the loop was entered").back;
-        let iterable = self.iterable(&stmt.iter, &target.id, &stmt.body)?;
+        let iterable = self.iterable(&stmt.iter, &stmt.target, &stmt.body)?;
         // `GET_ITER` and `FOR_ITER` have the iterable's positions from 3.13,
         // and the statement's before.
         let (iter, whole) = (self.span(stmt.iter.range()), self.span(stmt.range));
@@ -159,7 +153,7 @@ impl Emitter<'_, '_> {
 
     /// Emit the iterable of a loop over `body` that binds `target`, which
     /// is evaluated once before the loop.
-    fn iterable(&mut self, iterable: &Expr, target: &str, body: &[Stmt]) -> Result<Iterable> {
+    fn iterable(&mut self, iterable: &Expr, target: &Expr, body: &[Stmt]) -> Result<Iterable> {
         if let Some((start, step, repr, slot)) = self.native_steps(iterable, target, body) {
             return Ok(Iterable::Native {
                 start,

@@ -1,0 +1,73 @@
+---
+source: crates/ferropy/src/cpython/tests/unpacking.rs
+expression: modes(&mixed)
+---
+__main__.Noisy.__init__: native
+__main__.Noisy.__repr__: native
+__main__.Noisy.__del__: native
+__main__.Steps.__init__: native
+__main__.Steps.__iter__: native
+__main__.Steps.__next__: native
+__main__.Steps.__length_hint__: native
+__main__.Steps.__del__: native
+__main__.Slots.__init__: proven, a callable that may read the calling frame
+__main__.Slots.__setattr__: proven, a callable that may read the calling frame
+__main__.Slots.__setitem__: native
+__main__.Keeper.__add__: native
+__main__.Items.__getitem__: native
+__main__.Doubled.__iter__: native
+__main__.Point.__init__: native
+__main__.Point.swap: native
+__main__.say: native
+__main__.at: native
+__main__.fibonacci: native
+__main__.gcd: native
+__main__.rotate: native
+__main__.swap_numbers: native
+__main__.repeats: native
+__main__.keeps: native
+__main__.widens: native
+__main__.constants: native
+__main__.sort: native
+__main__.native_sort: native
+__main__.index_after_store: native
+__main__.pair: native
+__main__.two: native
+__main__.none: native
+__main__.one: native
+__main__.numbers: native
+__main__.middle: native
+__main__.head: native
+__main__.tail: native
+__main__.everything: native
+__main__.display_star: native
+__main__.nested: native
+__main__.noisy_nested: native
+__main__.chain: native
+__main__.chain_steps: native
+__main__.store_order: native
+__main__.refuse: native
+__main__.refuse_item: native
+__main__.refuse_swap: native
+__main__.refuse_nested: native
+__main__.caught_store: native
+__main__.fail_evaluating: native
+__main__.unbound: native
+__main__.drop_two: native
+__main__.drop_three: native
+__main__.drop_lines: native
+__main__.drop_list: native
+__main__.drop_four: native
+__main__.drop_constants: native
+__main__.drop_unpacked: native
+__main__.loops: native
+__main__.loop_targets: native
+__main__.loop_errors: native
+__main__.loop_steps: native
+__main__.context: native
+__main__.multiline: native
+__main__.identities: proven, a nested scope
+__main__.attempt: proven, a function with `*args` or `**kwargs`
+__main__.attempt_type: proven, a function with `*args` or `**kwargs`
+__main__.generate: proven, a generator or coroutine
+the top level of `__main__`: proven, a module's top level
