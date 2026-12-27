@@ -146,8 +146,14 @@ impl<'db> Program<'db> {
         let reaching = self.modules[module].model.reaching_definitions(name);
         reaching.is_some_and(|reaching| {
             let mut definitions = reaching.definitions().iter();
-            definitions.any(|&definition| self.defines_alias(definition, &mut HashSet::new()))
+            definitions.any(|&definition| self.binds_alias(definition))
         })
+    }
+
+    /// Report whether `definition` is the statement of a type alias or an
+    /// import of one.
+    pub(crate) fn binds_alias(&self, definition: Definition<'db>) -> bool {
+        self.defines_alias(definition, &mut HashSet::new())
     }
 
     /// Report whether the statement of a type alias, or an import of one, can

@@ -504,3 +504,23 @@ fn rejects_a_value_that_replaces_an_alias_on_some_paths() {
         print(X)
     "}), @"input.py:4:7: error[possibly-unbound] reading `X` before every path assigns it is not supported");
 }
+
+#[test]
+fn aliases_that_replace_aliases() {
+    differential::compare([
+        (
+            "input.py",
+            indoc! {"
+                from lib import A
+                from lib import A
+
+                X = int
+                X = str
+                Y = list[X]
+                B = list[A]
+                print('done')
+            "},
+        ),
+        ("lib.py", "A = int\n"),
+    ]);
+}

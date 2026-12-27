@@ -286,10 +286,13 @@ impl Emitter<'_, '_> {
     pub(super) fn bind_type(&mut self, name: &str) {
         self.bind_import(name);
         let db: &dyn ty_python_core::Db = self.model.db();
-        let global = analysis::definitions_named(&self.model, name)
-            .into_iter()
-            .filter(|definition| definition.file_scope(db).is_global());
-        if self.returns.is_none() && global.count() > 1 {
+        let mut definitions = analysis::definitions_named(&self.model, name);
+        definitions.retain(|definition| definition.file_scope(db).is_global());
+        let valued = definitions.len() > 1
+            && definitions
+                .iter()
+                .any(|&definition| !self.program.binds_alias(definition));
+        if self.returns.is_none() && valued {
             self.bound.remove(name);
         }
     }
