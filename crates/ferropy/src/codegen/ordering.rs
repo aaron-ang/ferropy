@@ -81,7 +81,7 @@ fn arguments<'db>(
     let argument = |ty: Type<'db>| {
         classes
             .iter()
-            .find_map(|&class| ty.known_specialization(db, environment, class))
+            .find_map(|&class| rust_type::specialization(db, environment, ty, class))
             .and_then(|specialization| specialization.types(db).get(index).copied())
     };
     match ty {

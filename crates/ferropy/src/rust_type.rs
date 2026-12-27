@@ -9,7 +9,9 @@ use quote::{ToTokens, format_ident, quote};
 use ruff_db::files::File;
 use ruff_text_size::{Ranged, TextSize};
 use ty_python_semantic::Db;
-use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type, TypeVarKind, UnionType};
+use ty_python_semantic::types::{
+    KnownClass, ProgramEnvironment, Specialization, Type, TypeVarKind, UnionType,
+};
 
 // TODO(https://github.com/aaron-ang/ferropy/issues/10): ty releases after 0.0.25
 // expose tuple element types (https://github.com/astral-sh/ruff/pull/31972).
@@ -770,10 +772,27 @@ fn items<'db>(
     .into_iter()
     .chain(GENERATORS)
     .chain([KnownClass::Iterable])
-    .filter_map(|class| ty.known_specialization(db, environment, class))
+    .filter_map(|class| specialization(db, environment, ty, class))
     .flat_map(|specialization| specialization.types(db))
     .flat_map(|&item| elements(db, item))
     .collect()
+}
+
+/// The specialization of `class` that `ty` is an instance of. A check such as
+/// `if items:` narrows `list[int]` to an intersection, whose values are still
+/// instances of every positive part.
+pub(crate) fn specialization<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    ty: Type<'db>,
+    class: KnownClass,
+) -> Option<Specialization<'db>> {
+    match ty {
+        Type::Intersection(intersection) => intersection
+            .iter_positive(db)
+            .find_map(|part| specialization(db, environment, part, class)),
+        _ => ty.known_specialization(db, environment, class),
+    }
 }
 
 fn elements<'db>(db: &'db dyn Db, ty: Type<'db>) -> Vec<Type<'db>> {

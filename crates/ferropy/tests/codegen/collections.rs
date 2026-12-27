@@ -816,6 +816,23 @@ fn deep_tuple_keys() {
     "});
 }
 
+// `if items:` narrows the container, but says nothing about its items.
+#[test]
+fn containers_that_a_truth_test_narrows() {
+    differential::compare(include_str!("../fixtures/truthy_containers.py"));
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def first(xs: list[int | None], ys: list[int | None]) -> int:
+            if xs and xs[0] is not None:
+                ys[0] = None
+                return xs[0]
+            return 3
+
+
+        numbers: list[int | None] = [1]
+        print(first(numbers, numbers))
+    "}), @"input.py:4:16: error[unsupported-operation] narrowing a mutable container item without proving its current kind is not supported");
+}
+
 #[test]
 fn rejects_stale_mutable_item_projections() {
     insta::assert_snapshot!(

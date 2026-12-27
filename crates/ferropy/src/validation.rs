@@ -1112,7 +1112,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         let element = |ty: Type<'db>| {
             [KnownClass::Set, KnownClass::FrozenSet]
                 .into_iter()
-                .find_map(|class| ty.known_specialization(db, &self.environment, class))
+                .find_map(|class| rust_type::specialization(db, &self.environment, ty, class))
                 .and_then(|specialization| specialization.types(db).first().copied())
         };
         Some(match (represented(target)?, represented(value)?) {

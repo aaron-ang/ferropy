@@ -29,6 +29,7 @@ use crate::{
     },
     diagnostics::Report,
     program::{Module, Program},
+    rust_type,
     syntax::Unsupported,
 };
 
@@ -171,7 +172,7 @@ impl Tests<'_, '_, '_> {
         let held = [(KnownClass::List, 0), (KnownClass::Dict, 1)]
             .into_iter()
             .find_map(|(class, position)| {
-                let specialization = container.known_specialization(db, &environment, class)?;
+                let specialization = rust_type::specialization(db, &environment, container, class)?;
                 specialization.types(db).get(position).copied()
             });
         held.is_some_and(|held| {
