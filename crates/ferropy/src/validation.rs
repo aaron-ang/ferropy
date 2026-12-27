@@ -9,9 +9,9 @@ use std::{collections::HashSet, mem, ptr, slice};
 
 use ruff_db::{parsed::ParsedModuleRef, source};
 use ruff_python_ast::{
-    Alias, CmpOp, Comprehension, ConversionFlag, Decorator, ExceptHandler, Expr, ExprCall,
-    ExprContext, ExprGenerator, ExprLambda, ExprList, ExprName, ExprStarred, ExprTuple, Identifier,
-    InterpolatedStringElement, Keyword, Operator, Parameter, Parameters, Pattern, Stmt,
+    Alias, CmpOp, Comprehension, ConversionFlag, Decorator, ExceptHandler, Expr, ExprAttribute,
+    ExprCall, ExprContext, ExprGenerator, ExprLambda, ExprList, ExprName, ExprStarred, ExprTuple,
+    Identifier, InterpolatedStringElement, Keyword, Operator, Parameter, Parameters, Pattern, Stmt,
     StmtAugAssign, StmtFor, StmtFunctionDef, StmtImportFrom, StmtRaise, StmtReturn, StmtTry,
     UnaryOp,
     visitor::{self, Visitor},
@@ -34,7 +34,7 @@ use crate::{
         rebinding::{self, Rebound},
         unwinding,
     },
-    codegen::{self, Crate},
+    codegen::{self, Crate, bytes},
     diagnostics::Report,
     exports,
     program::{self, FunctionRead, Module, Program, Source},
@@ -766,7 +766,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         if !call.arguments.keywords.is_empty() {
             return false;
         }
-        if ["set", "frozenset"]
+        if ["set", "frozenset", "bytes"]
             .iter()
             .any(|name| analysis::builtin(self.model, &call.func, name))
         {
@@ -775,6 +775,10 @@ impl<'a, 'db> Validator<'a, 'db> {
         let Expr::Attribute(attr) = call.func.as_ref() else {
             return false;
         };
+        let receiver = self.receiver(attr);
+        if attr.attr.as_str() == "join" {
+            return receiver == Some(RustType::Bytes);
+        }
         let consumer = matches!(
             attr.attr.as_str(),
             "union"
@@ -789,11 +793,13 @@ impl<'a, 'db> Validator<'a, 'db> {
                 | "difference_update"
                 | "symmetric_difference_update"
         );
-        consumer
-            && attr
-                .value
-                .inferred_type(self.model)
-                .is_some_and(|ty| self.rust_type(ty).is_ok_and(RustType::is_set))
+        consumer && receiver.is_some_and(RustType::is_set)
+    }
+
+    // The Rust type of the value whose attribute `attr` reads.
+    fn receiver(&self, attr: &ExprAttribute) -> Option<RustType> {
+        let ty = attr.value.inferred_type(self.model)?;
+        self.rust_type(ty).ok()
     }
 
     // Check an attribute of a first-party module, a value of that module, and
@@ -1570,6 +1576,10 @@ impl<'a, 'db> Validator<'a, 'db> {
             &["default", "key"]
         } else if builtin("sorted") || self.list_sort(callee) {
             &["reverse", "key"]
+        } else if builtin("bytes") {
+            bytes::parameters(None, "bytes").unwrap_or_default()
+        } else if let Expr::Attribute(attr) = callee {
+            bytes::parameters(self.receiver(attr), &attr.attr).unwrap_or_default()
         } else {
             &[]
         }
@@ -2498,7 +2508,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                                     attr.value.inferred_type(self.model),
                                     Some(Type::ModuleLiteral(_))
                                 );
-                        if !qualifier {
+                        if !qualifier && !bytes::class_method(self.model, &call.func) {
                             self.visit_expr(&attr.value);
                         }
                     }

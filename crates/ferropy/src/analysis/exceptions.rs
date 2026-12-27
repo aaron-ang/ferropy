@@ -33,7 +33,9 @@ impl<'e> Raised<'e> {
         let class = builtin_exception(model, class).ok_or_else(|| {
             Unsupported::new("raising a value other than a built-in exception", true)
         })?;
-        if let Some(planned) = missing(class) {
+        // The runtime raises these, but their constructors take five arguments.
+        let detailed = matches!(class, "UnicodeDecodeError" | "UnicodeEncodeError");
+        if let Some(planned) = missing(class).or(detailed.then_some(true)) {
             return Err(Unsupported::new(format!("raising `{class}`"), planned));
         }
         let argument = match arguments.map(|arguments| arguments.args.as_ref()) {
@@ -57,8 +59,7 @@ fn missing(class: &str) -> Option<bool> {
         // Generators and iterators give it a meaning of its own.
         "StopIteration"
         // They have attributes that their constructors require.
-        | "BaseExceptionGroup" | "ExceptionGroup" | "UnicodeDecodeError"
-        | "UnicodeEncodeError" | "UnicodeTranslateError" => Some(true),
+        | "BaseExceptionGroup" | "ExceptionGroup" | "UnicodeTranslateError" => Some(true),
         // CPython raises it for a signal, which ends a native program.
         "KeyboardInterrupt" => Some(false),
         _ => None,

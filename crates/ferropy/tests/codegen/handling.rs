@@ -168,7 +168,7 @@ fn rejects_what_try_cannot_translate() {
                 pass
             except KeyboardInterrupt:
                 pass
-            except (UnicodeDecodeError, KeyError, ExceptionGroup):
+            except (UnicodeTranslateError, KeyError, ExceptionGroup):
                 pass
             except classes:
                 pass
@@ -191,8 +191,8 @@ fn rejects_what_try_cannot_translate() {
     input.py:1:30: error[unsupported-type] `type[ValueError]` has type type[ValueError]
     input.py:4:12: error[unsupported-syntax] matching an exception with `StopIteration` is not supported yet
     input.py:6:12: error[unsupported-syntax] matching an exception with `KeyboardInterrupt` is not supported
-    input.py:8:13: error[unsupported-syntax] matching an exception with `UnicodeDecodeError` is not supported yet
-    input.py:8:43: error[unsupported-syntax] matching an exception with `ExceptionGroup` is not supported yet
+    input.py:8:13: error[unsupported-syntax] matching an exception with `UnicodeTranslateError` is not supported yet
+    input.py:8:46: error[unsupported-syntax] matching an exception with `ExceptionGroup` is not supported yet
     input.py:10:12: error[unsupported-syntax] matching an exception with a value other than a built-in exception class is not supported yet
     input.py:13:20: error[unsupported-type] `error` has type ValueError
     input.py:13:28: error[unsupported-type] `error` has type ValueError
