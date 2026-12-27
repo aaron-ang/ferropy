@@ -938,9 +938,11 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
         if attr.ctx.is_load() {
             // The module reports a value's error where it binds the value,
-            // but a function's only where the function is used. A module that
-            // always raises leaves its names without a type.
-            if let Some(Type::FunctionLiteral(_) | Type::Never) = expr.inferred_type(self.model) {
+            // but that of a function or a class only where code uses it. A
+            // module that always raises leaves its names without a type.
+            if let Some(Type::FunctionLiteral(_) | Type::ClassLiteral(_) | Type::Never) =
+                expr.inferred_type(self.model)
+            {
                 self.check_type_from(expr, &[]);
             } else {
                 self.check_type(expr);

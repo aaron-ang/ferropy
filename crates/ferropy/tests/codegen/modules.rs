@@ -619,3 +619,11 @@ fn getattr_names_that_are_not_module_attributes_stay_accepted() {
         print(g(), h(1), comp)
     "});
 }
+
+#[test]
+fn rejects_a_class_of_another_module_as_a_value() {
+    insta::assert_snapshot!(differential::rejected([
+        ("input.py", "import lib\nprint(lib.AppError)\n"),
+        ("lib.py", "class AppError(Exception): pass\n"),
+    ]), @"input.py:2:7: error[unsupported-type] `lib.AppError` has type <class 'AppError'>");
+}
