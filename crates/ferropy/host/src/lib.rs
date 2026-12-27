@@ -6,7 +6,7 @@
 //! the other modules and installed distributions. The host unpacks both
 //! archives into the cache and starts `CPython` there. It runs the entry
 //! file as `python <file>` runs a script, or runs a
-//! `multiprocessing` worker as `python -c` does.
+//! worker of `multiprocessing` or IDLE as `python -c` does.
 //!
 //! A program without native code is a copy of this crate's binary. A mixed
 //! program's binary calls [`main`] with the functions whose bodies run
@@ -98,6 +98,7 @@ pub fn main(functions: &[Function]) -> ExitCode {
         Ok(dir) => dir,
         Err(error) => return fatal(&error),
     };
+    let worker = worker || worker::is_idle_shell(&args, &dir.home);
     let program = match layout::program(&dir.run) {
         Ok(program) => program,
         Err(error) => return fatal(&format!("cannot locate the program: {error}")),

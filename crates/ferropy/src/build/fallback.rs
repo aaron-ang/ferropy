@@ -21,6 +21,7 @@ mod distribution;
 mod libraries;
 pub(super) mod references;
 mod section;
+mod tk;
 
 pub(super) use self::{bundle::MISSING, libraries::copy_all};
 
@@ -94,7 +95,7 @@ pub(super) fn build(
     let libraries = libraries::list(&python.dir, &metadata, &sources.files)?;
     libraries::place(&libraries, output.parent().unwrap_or(Path::new("")))?;
     let archive = bundle::archive(sources, resources)?;
-    let stdlib = bundle::stdlib(&python, &metadata)?;
+    let stdlib = bundle::stdlib(&python, &metadata, sources)?;
     super::replace::file(output, |temporary| {
         section::write(&host, &stdlib, &archive, temporary).map_err(io::Error::other)?;
         #[cfg(unix)]

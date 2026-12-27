@@ -120,6 +120,7 @@ fn distribution_files_preserve_search_path_precedence() {
         extensions: Vec::new(),
         imported: 0,
         namespaces: BTreeSet::new(),
+        standard_library: BTreeSet::new(),
         rejected: Vec::new(),
         unknown: Vec::new(),
     };

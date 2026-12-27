@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     fs,
     io::{Cursor, Read as _},
     path::{Path, PathBuf},
@@ -80,11 +81,12 @@ fn archives_the_standard_library_separately() {
         modules: vec![root.join("main.py")],
         root,
         files: Vec::new(),
+        standard_library: BTreeSet::new(),
         embedded: Vec::new(),
         native: None,
         units: 1,
     };
-    let build = || super::stdlib(&python, &metadata).unwrap();
+    let build = || super::stdlib(&python, &metadata, &sources).unwrap();
 
     let written = build();
     let cached: Vec<_> = fs::read_dir(dir.path().join("build"))
@@ -134,7 +136,6 @@ fn standard_library_packages_keep_regular_resources() {
         "site-packages/installed/data.txt",
         "test/data.txt",
         "test/__init__.py",
-        "tkinter/data.txt",
         "turtle.py",
         "package/__pycache__/cached.py",
         "package/__pycache__/cached.pyc",
@@ -151,7 +152,9 @@ fn standard_library_packages_keep_regular_resources() {
         fs::write(path, b"resource\0\xff").unwrap();
     }
     let mut archive = super::Archive::new();
-    archive.stdlib(dir.path(), "stdlib/", true).unwrap();
+    archive
+        .stdlib(dir.path(), "stdlib/", Some(&["test", "turtle"]))
+        .unwrap();
     let contents = archive.finish().unwrap();
     assert_eq!(names(&contents), kept.map(|name| format!("stdlib/{name}")));
     let mut archive = ZipArchive::new(Cursor::new(contents)).unwrap();
@@ -180,7 +183,9 @@ fn standard_library_resources_do_not_follow_symbolic_links() {
     unix_fs::symlink(&resource, package.join("linked.txt")).unwrap();
     unix_fs::symlink(outside.path(), package.join("linked-directory")).unwrap();
     let mut archive = super::Archive::new();
-    archive.stdlib(dir.path(), "stdlib/", true).unwrap();
+    archive
+        .stdlib(dir.path(), "stdlib/", Some(&["test", "turtle"]))
+        .unwrap();
     assert_eq!(names(&archive.finish().unwrap()), Vec::<String>::new());
 }
 
@@ -201,6 +206,7 @@ fn embedded_modules_replace_duplicate_installed_files() {
             (installed.clone(), "ferropy/helper.py".to_owned()),
             (installed, "ferropy-licenses/NOTICE.txt".to_owned()),
         ],
+        standard_library: BTreeSet::new(),
         embedded: vec![
             ("ferropy/__init__.py", "embedded\n"),
             ("ferropy-licenses/NOTICE.txt", "embedded license\n"),

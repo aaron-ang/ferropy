@@ -80,7 +80,8 @@ The binary runs like `python app.py` from the unpacked directory, except:
   `sys.path[0]` the `program/` directory, and `sys.prefix` the shared
   standard library directory.
 - `sys.argv[0]` and `sys.executable` are the binary. Running it with `-c` or
-  `-m` starts the program again, except for `multiprocessing` workers.
+  `-m` starts the program again, except for the processes that
+  `multiprocessing` and IDLE start.
 - The binary uses its own home, standard library and bundled packages.
   It ignores `PYTHONHOME`, `PYTHONPLATLIBDIR`, `PYTHONPATH` and user
   site-packages. With `PYTHONSAFEPATH=1`, the bundled `program/` directory
@@ -92,8 +93,13 @@ Other interpreter settings, including `PYTHONOPTIMIZE`, `PYTHONWARNINGS`,
 
 ## Standard library
 
-The standard library leaves out `tkinter`, `_tkinter`, `turtle`, `turtledemo`,
-`idlelib` and `test`, and a build that imports one fails.
+The standard library leaves out `test`, and a build that imports it fails.
+
+Tcl and Tk, with `tkinter`, `turtle`, `turtledemo` and `idlelib`, come only with
+a program that imports one of them, itself or through an installed package. The
+build does not see a load through `importlib` or from a compiled extension
+module, so name the module with `--include`, as in `--include tkinter`. On
+Linux, Tk windows need an X server, as under CPython.
 
 ## Installed packages
 

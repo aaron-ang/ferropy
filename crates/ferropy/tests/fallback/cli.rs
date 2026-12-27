@@ -181,7 +181,7 @@ fn reports_only_why_a_build_falls_back(python: &str) {
     let (succeeded, error) = build(indoc! {"
         def f(x):
             return x
-        import tkinter
+        import test
     "});
     assert!(!succeeded, "{error}");
     assert_eq!(error.matches("error[").count(), 1, "{error}");
