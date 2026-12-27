@@ -752,8 +752,14 @@ impl Emitter<'_, '_> {
     // return its new storage. Return `None` if its boundary type cannot.
     pub(super) fn widen_parameter(&mut self, index: usize, ty: RustType) -> Option<RustType> {
         let name = self.function.clone()?;
-        let declared = self.functions[&name].params[index];
-        let wide = boundary(declared);
+        let sig = &self.functions[&name];
+        let declared = sig.params[index];
+        let wide = match sig.captures.get(index) {
+            // A def passes the cell of a captured variable, which every
+            // function that shares it widens.
+            Some(capture) if capture.cell => declared.join(ty),
+            _ => boundary(declared),
+        };
         if wide == declared || wide.join(ty) != wide {
             return None;
         }

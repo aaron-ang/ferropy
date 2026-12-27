@@ -83,3 +83,21 @@ try:
     show()
 except NameError:
     print("name error")
+
+
+def rebind() -> None:
+    held: Connection | None = None
+
+    def change(k: int) -> None:
+        nonlocal held
+        if k == 0:
+            held = None
+        else:
+            held = Connection("rebound" + str(k))
+
+    for k in range(3):
+        change(k)
+        print(held is None)
+
+
+rebind()
