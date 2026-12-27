@@ -229,6 +229,25 @@ impl PyDict {
         Ok(())
     }
 
+    /// Insert or replace entries in order.
+    ///
+    /// # Errors
+    /// Raises a type error for an unhashable key.
+    pub fn extend(&self, pairs: Vec<(Value, Value)>) -> Result<()> {
+        for (key, value) in pairs {
+            self.set(key, value)?;
+        }
+        Ok(())
+    }
+
+    /// Insert or replace the entries of another dict, in its order.
+    ///
+    /// # Errors
+    /// Raises a type error for an unhashable key.
+    pub fn update(&self, other: &Self) -> Result<()> {
+        self.extend(other.pairs())
+    }
+
     /// Remove an entry, as `del d[key]` does. The other entries keep their order.
     ///
     /// # Errors

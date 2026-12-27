@@ -74,19 +74,53 @@ impl Emitter<'_, '_> {
         if dict.items.is_empty() {
             return Ok(quote!(PyDict::new()));
         }
-        let mut pairs = Vec::new();
-        for item in &dict.items {
-            let Some(key) = &item.key else {
-                bail!(
-                    "{}: dict unpacking is unsupported",
-                    self.location(dict.start())
-                )
-            };
-            let key = self.boxed(key)?;
-            let value = self.boxed(&item.value)?;
-            pairs.push(quote!((#key, #value)));
+        // CPython adds each run of items between mappings once it has
+        // evaluated the run.
+        let mut runs = Vec::new();
+        for run in dict.items.split_inclusive(|item| item.key.is_none()) {
+            let mut pairs = Vec::new();
+            let mut unpacked = None;
+            for item in run {
+                if let Some(key) = &item.key {
+                    let key = self.boxed(key)?;
+                    let value = self.boxed(&item.value)?;
+                    pairs.push(quote!((#key, #value)));
+                } else {
+                    unpacked = Some(self.unpacked_dict(&item.value)?);
+                }
+            }
+            runs.push((pairs, unpacked));
         }
-        Ok(quote!(PyDict::from_pairs(vec![#(#pairs),*])?))
+        if let [(pairs, None)] = runs.as_slice() {
+            return Ok(quote!(PyDict::from_pairs(vec![#(#pairs),*])?));
+        }
+        let steps = runs.into_iter().map(|(pairs, unpacked)| {
+            let pairs = (!pairs.is_empty()).then(|| quote!(dict.extend(vec![#(#pairs),*])?;));
+            let unpacked = unpacked.map(|unpacked| quote!(dict.update(&#unpacked)?;));
+            quote!(#pairs #unpacked)
+        });
+        Ok(quote!({
+            let dict = PyDict::new();
+            #(#steps)*
+            dict
+        }))
+    }
+
+    // Borrow the mapping that a dict display unpacks.
+    fn unpacked_dict(&mut self, mapping: &Expr) -> Result<TokenStream> {
+        let (code, ty) = self.borrowed(mapping)?;
+        if ty == Dict {
+            return Ok(code);
+        }
+        Err(Unsupported::error(
+            mapping,
+            "unsupported-operation",
+            format!(
+                "`**` unpacking a value of type `{}`",
+                self.python_type(mapping)
+            ),
+            false,
+        ))
     }
 
     // Python extends the display with a starred element's items before it

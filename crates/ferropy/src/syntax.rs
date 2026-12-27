@@ -72,8 +72,6 @@ pub(crate) fn method(def: &StmtFunctionDef) -> Option<Unsupported> {
         unsupported("`async` function", UNPLANNED)
     } else if def.type_params.is_some() {
         unsupported("type parameter list", UNPLANNED)
-    } else if def.parameters.vararg.is_some() || def.parameters.kwarg.is_some() {
-        unsupported("`*args` or `**kwargs` parameter", UNPLANNED)
     } else {
         None
     }
@@ -137,9 +135,6 @@ pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
             if ctx.is_store() =>
         {
             star_unpacking(elts)
-        }
-        Expr::Dict(dict) if dict.items.iter().any(|item| item.key.is_none()) => {
-            unsupported("dict unpacking", UNPLANNED)
         }
         Expr::TString(_) => unsupported("t-string", UNPLANNED),
         Expr::BytesLiteral(_) => unsupported("bytes literal", UNPLANNED),

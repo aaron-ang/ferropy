@@ -63,3 +63,5 @@ mod slicing;
 #[path = "codegen/strings.rs"]
 mod strings;
 mod support;
+#[path = "codegen/unpacking_calls.rs"]
+mod unpacking_calls;

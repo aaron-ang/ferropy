@@ -6,11 +6,15 @@ use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Ident, Literal, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    AnyParameterRef, Expr, ExprCall, Operator, Stmt, StmtFunctionDef,
+    AnyParameterRef, Expr, ExprCall, ExprStarred, Operator, Parameter, Parameters, Stmt,
+    StmtFunctionDef,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
-use ty_python_semantic::{HasType, SemanticModel, types::Type};
+use ty_python_semantic::{
+    HasType, SemanticModel,
+    types::{KnownClass, Type},
+};
 
 use super::{
     Crate, Emitter, Signature, Unsupported,
@@ -287,8 +291,6 @@ impl Emitter<'_, '_> {
         if def.is_async
             || (!def.decorator_list.is_empty() && !exports::marked(self.program, self.module, def))
             || def.type_params.is_some()
-            || args.vararg.is_some()
-            || args.kwarg.is_some()
         {
             bail!(
                 "{}: unsupported function signature",
@@ -337,15 +339,18 @@ impl Emitter<'_, '_> {
                 None => None,
             };
             params.push(ty);
-            let kind = if index < args.posonlyargs.len() {
-                Kind::PositionalOnly
-            } else if index < args.posonlyargs.len() + args.args.len() {
-                Kind::Positional
-            } else {
-                Kind::KeywordOnly
-            };
-            names.push(Some((param.name().to_string(), kind)));
+            names.push(Some((param.name().to_string(), kind(args, index))));
             defaults.push(default);
+        }
+        for (param, kind, ty) in [
+            (&args.vararg, Kind::Variadic, RustType::Tuple),
+            (&args.kwarg, Kind::Keywords, RustType::Dict),
+        ] {
+            if let Some(param) = param {
+                params.push(ty);
+                names.push(Some((param.name.to_string(), kind)));
+                defaults.push(None);
+            }
         }
         let count = captures.len();
         let (captures, types): (Vec<Capture>, Vec<RustType>) = captures.into_iter().unzip();
@@ -484,11 +489,7 @@ impl Emitter<'_, '_> {
                     inherited_key(&capture.id)
                 }
             })
-            .chain(
-                def.parameters
-                    .iter_non_variadic_params()
-                    .map(|p| p.name().to_string()),
-            )
+            .chain(parameters(def).map(|param| param.name.to_string()))
             .collect::<Vec<_>>();
         // The function keeps in cells the variables that nested functions
         // capture and that may change or be unbound when they read them.
@@ -669,7 +670,8 @@ impl Emitter<'_, '_> {
     }
 
     // The parameter each argument binds, in the order Python evaluates the
-    // arguments, and which parameters the call gives.
+    // arguments, and which parameters the call gives. The positional
+    // arguments from the first starred one on have no known parameter.
     fn bind_arguments<'c>(
         &self,
         call: &'c ExprCall,
@@ -678,35 +680,45 @@ impl Emitter<'_, '_> {
     ) -> Result<(Bound<'c>, Vec<bool>)> {
         let invalid = || anyhow!("{}: invalid call to {name}", self.location(call.start()));
         let captured = sig.captures.len();
+        let positions = sig.positions();
+        let variadic = sig.variadic(Kind::Variadic);
+        let keywords = sig.variadic(Kind::Keywords);
         let mut bound = Vec::with_capacity(call.arguments.len());
-        bound.extend(
-            call.arguments
-                .args
-                .iter()
-                .enumerate()
-                .map(|(index, arg)| (captured + index, arg)),
-        );
+        let leading = call.arguments.args.iter();
+        for (index, arg) in (captured..).zip(leading.take_while(|arg| !arg.is_starred_expr())) {
+            let index = if index < positions {
+                index
+            } else {
+                variadic.ok_or_else(invalid)?
+            };
+            bound.push((index, arg));
+        }
         for keyword in &call.arguments.keywords {
             let Some(arg) = &keyword.arg else {
                 continue;
             };
-            let index = sig.keyword(arg).ok_or_else(invalid)?;
+            let index = sig.keyword(arg).or(keywords).ok_or_else(invalid)?;
             bound.push((index, &keyword.value));
         }
         let mut given = vec![false; sig.params.len()];
         given[..captured].fill(true);
         for &(index, _) in &bound {
-            if index >= given.len() || mem::replace(&mut given[index], true) {
+            let again = mem::replace(&mut given[index], true);
+            if again && Some(index) != variadic && Some(index) != keywords {
                 return Err(invalid());
             }
         }
-        // A `**` mapping can pass any parameter, which binding checks when
-        // the call runs.
+        // An unpacked argument can pass any parameter, which binding checks
+        // when the call runs.
         if !unpacks(call)
             && given
                 .iter()
                 .zip(&sig.defaults)
-                .any(|(given, default)| !given && default.is_none())
+                .zip(&sig.names)
+                .any(|((given, default), name)| {
+                    let collects = matches!(name, Some((_, Kind::Variadic | Kind::Keywords)));
+                    !given && default.is_none() && !collects
+                })
         {
             return Err(invalid());
         }
@@ -776,7 +788,13 @@ impl Emitter<'_, '_> {
         let mut reachable = vec![true; sig.params.len()];
         let mut sources = vec![None; sig.params.len()];
         let mut emitted = Vec::new();
+        let (mut positional, mut keywords) = (Vec::new(), Vec::new());
         for &(index, arg) in &bound {
+            if let Some((_, Kind::Variadic | Kind::Keywords)) = sig.names[index] {
+                let value = (self.boxed(arg)?, RustType::Value);
+                emitted.push((index, arg, TokenStream::new(), value));
+                continue;
+            }
             sources[index] = Some(arg);
             if analysis::unreachable(&self.model, arg.range()) {
                 reachable[index] = false;
@@ -789,15 +807,34 @@ impl Emitter<'_, '_> {
         // A function's setup runs where the code passes it, so the arguments
         // around it go to temporaries in order too.
         let staged = !ordered || emitted.iter().any(|(_, _, setup, _)| !setup.is_empty());
-        for (index, arg, setup, mut value) in emitted {
+        for (position, (index, arg, setup, mut value)) in emitted.into_iter().enumerate() {
             temporaries.push(setup);
+            let kind = sig.names[index].as_ref().map(|&(_, kind)| kind);
             if staged && !self.stable(arg) {
-                let temporary = format_ident!("a{index}");
+                let temporary = match kind {
+                    Some(Kind::Variadic | Kind::Keywords) => format_ident!("v{position}"),
+                    _ => format_ident!("a{index}"),
+                };
                 let code = stmt::ungroup(value.0);
                 temporaries.push(quote!(let #temporary = #code;));
                 value.0 = quote!(#temporary);
             }
-            arguments[index] = Some((arg.start(), value));
+            match kind {
+                Some(Kind::Variadic) => positional.push(value.0),
+                Some(Kind::Keywords) => {
+                    let (name, value) = (keyword_name(call, arg), value.0);
+                    keywords.push(quote!((Value::Str(#name.to_owned()), #value)));
+                }
+                _ => arguments[index] = Some((arg.start(), value)),
+            }
+        }
+        if let Some(index) = sig.variadic(Kind::Variadic) {
+            let tuple = quote!(PyTuple::new(vec![#(#positional),*]));
+            arguments[index] = Some((call.start(), (tuple, RustType::Tuple)));
+        }
+        if let Some(index) = sig.variadic(Kind::Keywords) {
+            let dict = quote!(PyDict::from_pairs(vec![#(#keywords),*])?);
+            arguments[index] = Some((call.start(), (dict, RustType::Dict)));
         }
         for (index, given) in given.iter().enumerate() {
             if !given && sig.defaults[index].is_some() {
@@ -852,10 +889,10 @@ impl Emitter<'_, '_> {
         self.expr(arg)
     }
 
-    // Call a first-party function with `**` unpacking. The arguments run in
-    // order, and the keywords merge as they run, as `CPython` merges them.
-    // The parameters the call does not pass bind from the mappings when the
-    // call runs.
+    // Call a first-party function with starred arguments or `**` unpacking.
+    // The arguments run in order, and the ones the source does not match to
+    // a parameter merge as they run, as `CPython` merges them. They bind
+    // when the call runs.
     fn invoke_unpacking(
         &mut self,
         call: &ExprCall,
@@ -868,36 +905,47 @@ impl Emitter<'_, '_> {
         let mut reachable = vec![true; sig.params.len()];
         let mut sources = vec![None; sig.params.len()];
         let function = format!("{}.{}()", self.program.modules[sig.module].name, sig.name);
-        statements.push(quote!(let mut keywords = rt::arguments::Keywords::new(#function);));
-        let mut item = None;
-        for step in steps(call, bound) {
+        statements.push(quote!(let mut rest = rt::arguments::Arguments::new(#function);));
+        let mut items = Items::default();
+        for step in steps(call, &sig, bound) {
             let (index, arg) = match step {
                 Step::Pass(index, arg) => (index, arg),
-                Step::Named(named) if named.is_empty() => continue,
+                Step::Push(arg) => {
+                    items.positional(self.ty(arg)?);
+                    let value = self.boxed(arg)?;
+                    statements.push(quote!(rest.push(#value);));
+                    continue;
+                }
+                Step::Extend(starred) => {
+                    if let Some(item) = self.starred_item(&starred.value)? {
+                        items.positional(item);
+                    }
+                    let iterable = self.starred(starred)?;
+                    statements.push(quote!(rest.extend(#iterable)?;));
+                    continue;
+                }
+                Step::Hold(arg) => {
+                    items.keyword(self.ty(arg)?);
+                    let value = self.boxed(arg)?;
+                    let temporary = format_ident!("v{}", arg.start().to_u32());
+                    statements.push(quote!(let #temporary = #value;));
+                    continue;
+                }
                 Step::Named(named) => {
-                    statements.push(quote!(keywords.named(&[#(#named),*])?;));
+                    for (name, held) in named {
+                        statements.push(if let Some(arg) = held {
+                            let temporary = format_ident!("v{}", arg.start().to_u32());
+                            quote!(rest.keyword(#name, #temporary)?;)
+                        } else {
+                            quote!(rest.named(&[#name])?;)
+                        });
+                    }
                     continue;
                 }
                 Step::Unpack(mapping) => {
-                    let (code, ty) = self.borrowed(mapping)?;
-                    if ty != RustType::Dict {
-                        bail!(
-                            "{}: `**` mapping is not a dict",
-                            self.location(mapping.start())
-                        );
-                    }
-                    // CPython checks the keys only once the call runs.
-                    if !matches!(self.dict_key_type(mapping), Ok(RustType::String)) {
-                        return Err(Unsupported::error(
-                            mapping,
-                            "unsupported-operation",
-                            "`**` unpacking a mapping whose keys are not proven to be `str`",
-                            false,
-                        ));
-                    }
-                    let found = self.mutable_item_type(mapping, RustType::Dict)?;
-                    item = Some(item.map_or(found, |item: RustType| item.join(found)));
-                    statements.push(quote!(keywords.unpack(&#code)?;));
+                    let code = self.string_mapping(mapping)?;
+                    items.keyword(self.mutable_item_type(mapping, RustType::Dict)?);
+                    statements.push(quote!(rest.unpack(&#code)?;));
                     continue;
                 }
             };
@@ -918,36 +966,23 @@ impl Emitter<'_, '_> {
             }
             arguments[index] = Some((arg.start(), value));
         }
-        let item = item.expect("the call unpacks a mapping");
         let captured = sig.captures.len();
-        let parameters = sig.names[captured..]
-            .iter()
-            .zip(&sig.defaults[captured..])
-            .map(|(name, default)| {
-                let (name, kind) = name.as_ref().expect("only captures are unnamed");
-                let kind = match kind {
-                    Kind::PositionalOnly => quote!(PositionalOnly),
-                    Kind::Positional => quote!(Positional),
-                    Kind::KeywordOnly => quote!(KeywordOnly),
-                };
-                let required = default.is_none();
-                quote!(rt::arguments::Parameter::new(#name, rt::arguments::Kind::#kind, #required))
-            });
-        let passed = &given[captured..];
-        let qualname = &sig.name;
-        statements.push(quote! {
-            let mut bound = keywords.bind(#qualname, &[#(#parameters),*], &[#(#passed),*])?;
-        });
+        statements.push(bind_unpacked(call, &sig, bound, &given[captured..]));
         for index in captured..sig.params.len() {
-            if given[index] {
+            if arguments[index].is_some() {
                 continue;
             }
             let slot = Literal::usize_unsuffixed(index - captured);
+            let item = match &sig.names[index] {
+                Some((_, Kind::PositionalOnly)) => items.positional,
+                Some((_, Kind::KeywordOnly)) => items.keyword,
+                Some((_, Kind::Positional)) => join(items.positional, items.keyword),
+                _ => None,
+            };
             let value = if sig.defaults[index].is_some() {
                 self.unpacked_or_default(call, &sig, index, &slot, item)?
             } else {
-                let value = quote!(bound.required(#slot));
-                Consumption::Typed.project(call, value, sig.params[index], item)?
+                unpacked(call, quote!(bound.required(#slot)), sig.params[index], item)?
             };
             arguments[index] = Some((call.start(), value));
         }
@@ -955,18 +990,54 @@ impl Emitter<'_, '_> {
         Ok((quote!(({ #(#statements)* #code })), ty))
     }
 
-    // The value a `**` mapping gives parameter `index`, which the mapping
-    // binds in `slot`, or else its default.
+    // Borrow the dict that `**` unpacks. CPython checks its keys only once the
+    // call runs.
+    fn string_mapping(&mut self, mapping: &Expr) -> Result<TokenStream> {
+        let (code, ty) = self.borrowed(mapping)?;
+        if ty != RustType::Dict {
+            bail!(
+                "{}: `**` mapping is not a dict",
+                self.location(mapping.start())
+            );
+        }
+        if !matches!(self.dict_key_type(mapping), Ok(RustType::String)) {
+            return Err(Unsupported::error(
+                mapping,
+                "unsupported-operation",
+                "`**` unpacking a mapping whose keys are not proven to be `str`",
+                false,
+            ));
+        }
+        Ok(code)
+    }
+
+    // The type of the items that a starred argument passes, or `None` for a
+    // tuple, whose items ty checks one by one.
+    fn starred_item(&self, iterable: &Expr) -> Result<Option<RustType>> {
+        let class = match self.ty(iterable)? {
+            RustType::Tuple => return Ok(None),
+            RustType::String => return Ok(Some(RustType::String)),
+            RustType::List => KnownClass::List,
+            RustType::Dict => KnownClass::Dict,
+            RustType::Set => KnownClass::Set,
+            RustType::FrozenSet => KnownClass::FrozenSet,
+            _ => return Ok(Some(RustType::Value)),
+        };
+        self.type_argument(iterable, class, 0).map(Some)
+    }
+
+    // The value that binding gives parameter `index` in `slot`, or else its
+    // default.
     fn unpacked_or_default(
         &mut self,
         call: &ExprCall,
         sig: &Signature,
         index: usize,
         slot: &Literal,
-        item: RustType,
+        item: Option<RustType>,
     ) -> Result<Typed> {
         let default = self.fallback(sig, index, call.start())?;
-        let unpacked = Consumption::Typed.project(call, quote!(value), sig.params[index], item)?;
+        let unpacked = unpacked(call, quote!(value), sig.params[index], item)?;
         // An iterable takes every default, but joins no other type.
         let ty = match unpacked.1 {
             RustType::Iterable => RustType::Iterable,
@@ -1104,38 +1175,164 @@ impl Emitter<'_, '_> {
     }
 }
 
-// Report whether a call passes a `**` mapping.
+// Report whether a call unpacks an iterable or a mapping.
 fn unpacks(call: &ExprCall) -> bool {
+    call.arguments.args.iter().any(Expr::is_starred_expr)
+        || call
+            .arguments
+            .keywords
+            .iter()
+            .any(|keyword| keyword.arg.is_none())
+}
+
+/// The kind of the parameter at `index` among those that are not variadic.
+fn kind(parameters: &Parameters, index: usize) -> Kind {
+    if index < parameters.posonlyargs.len() {
+        Kind::PositionalOnly
+    } else if index < parameters.posonlyargs.len() + parameters.args.len() {
+        Kind::Positional
+    } else {
+        Kind::KeywordOnly
+    }
+}
+
+/// Bind the arguments that the source does not match to a parameter. `given`
+/// tells which parameters the source passes.
+fn bind_unpacked(call: &ExprCall, sig: &Signature, bound: &Bound, given: &[bool]) -> TokenStream {
+    let captured = sig.captures.len();
+    let parameters = sig.names[captured..]
+        .iter()
+        .zip(&sig.defaults[captured..])
+        .map(|(name, default)| {
+            let (name, kind) = name.as_ref().expect("only captures are unnamed");
+            let (kind, collects) = match kind {
+                Kind::PositionalOnly => (quote!(PositionalOnly), false),
+                Kind::Positional => (quote!(Positional), false),
+                Kind::KeywordOnly => (quote!(KeywordOnly), false),
+                Kind::Variadic => (quote!(Variadic), true),
+                Kind::Keywords => (quote!(Keywords), true),
+            };
+            let required = default.is_none() && !collects;
+            quote!(rt::arguments::Parameter::new(#name, rt::arguments::Kind::#kind, #required))
+        });
+    let passed = sig.names[captured..]
+        .iter()
+        .zip(given)
+        .map(|(name, &given)| given && !matches!(name, Some((_, Kind::Variadic | Kind::Keywords))));
+    let leading = bound
+        .iter()
+        .take(leading(call))
+        .filter(|&&(index, _)| index < sig.positions())
+        .count();
+    let leading = Literal::usize_unsuffixed(leading);
+    let qualname = &sig.name;
+    quote! {
+        let mut bound =
+            rest.bind(#qualname, &[#(#parameters),*], &[#(#passed),*], #leading)?;
+    }
+}
+
+// The number of positional arguments before the first starred one.
+fn leading(call: &ExprCall) -> usize {
+    let args = &call.arguments.args;
+    args.iter()
+        .position(Expr::is_starred_expr)
+        .unwrap_or(args.len())
+}
+
+// The name of the keyword argument with the value `arg`.
+fn keyword_name<'c>(call: &'c ExprCall, arg: &Expr) -> &'c str {
     call.arguments
         .keywords
         .iter()
-        .any(|keyword| keyword.arg.is_none())
+        .find(|keyword| keyword.value.range() == arg.range())
+        .and_then(|keyword| keyword.arg.as_deref())
+        .expect("a named keyword passes the argument")
 }
 
-// A step of a call with `**` unpacking: passing an argument, or merging the
-// names of a run of keyword arguments or the entries of a mapping.
+// The types of the unpacked values that a call passes by position and by
+// name, or `None` where ty proves the type of each value.
+#[derive(Default)]
+struct Items {
+    positional: Option<RustType>,
+    keyword: Option<RustType>,
+}
+
+impl Items {
+    fn positional(&mut self, ty: RustType) {
+        self.positional = join(self.positional, Some(ty));
+    }
+
+    fn keyword(&mut self, ty: RustType) {
+        self.keyword = join(self.keyword, Some(ty));
+    }
+}
+
+fn join(a: Option<RustType>, b: Option<RustType>) -> Option<RustType> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.join(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+// Read `value`, one of the unpacked values with the type `item`, as `target`.
+fn unpacked(
+    call: &ExprCall,
+    value: TokenStream,
+    target: RustType,
+    item: Option<RustType>,
+) -> Result<Typed> {
+    match item {
+        Some(item) => Consumption::Typed.project(call, value, target, item),
+        None => expr::unbox(value, target),
+    }
+}
+
+// A step of a call that unpacks arguments.
 enum Step<'c> {
+    // Pass an argument to the parameter at an index.
     Pass(usize, &'c Expr),
-    Named(Vec<&'c str>),
+    // Add a positional argument with no known parameter.
+    Push(&'c Expr),
+    // Add the items of a starred argument.
+    Extend(&'c ExprStarred),
+    // Evaluate a keyword argument for `**kwargs`.
+    Hold(&'c Expr),
+    // Merge the names of a run of keyword arguments, with the values that
+    // `**kwargs` receives.
+    Named(Vec<(&'c str, Option<&'c Expr>)>),
+    // Merge the entries of a mapping.
     Unpack(&'c Expr),
 }
 
-// The steps of a call with `**` unpacking, in the order `CPython` takes
+// The steps of a call that unpacks arguments, in the order `CPython` takes
 // them: the positional arguments, then the keywords, merging each run of
 // named keywords when a mapping or the end follows it.
-fn steps<'c>(call: &'c ExprCall, bound: &Bound<'c>) -> Vec<Step<'c>> {
-    let positional = call.arguments.args.len();
-    let mut steps: Vec<Step> = bound[..positional]
+fn steps<'c>(call: &'c ExprCall, sig: &Signature, bound: &Bound<'c>) -> Vec<Step<'c>> {
+    let leading = leading(call);
+    let mut steps: Vec<Step> = bound[..leading]
         .iter()
-        .map(|&(index, arg)| Step::Pass(index, arg))
+        .map(|&(index, arg)| match sig.names[index] {
+            Some((_, Kind::Variadic)) => Step::Push(arg),
+            _ => Step::Pass(index, arg),
+        })
+        .chain(call.arguments.args[leading..].iter().map(|arg| match arg {
+            Expr::Starred(starred) => Step::Extend(starred),
+            _ => Step::Push(arg),
+        }))
         .collect();
     let mut named = Vec::new();
-    let mut keywords = bound[positional..].iter();
+    let mut keywords = bound[leading..].iter();
     for keyword in &call.arguments.keywords {
         if let Some(name) = &keyword.arg {
             let &(index, arg) = keywords.next().expect("each named keyword is bound");
-            steps.push(Step::Pass(index, arg));
-            named.push(name.as_str());
+            let held = matches!(sig.names[index], Some((_, Kind::Keywords)));
+            steps.push(if held {
+                Step::Hold(arg)
+            } else {
+                Step::Pass(index, arg)
+            });
+            named.push((name.as_str(), held.then_some(arg)));
         } else {
             steps.push(Step::Named(mem::take(&mut named)));
             steps.push(Step::Unpack(&keyword.value));
@@ -1143,6 +1340,17 @@ fn steps<'c>(call: &'c ExprCall, bound: &Bound<'c>) -> Vec<Step<'c>> {
     }
     steps.push(Step::Named(named));
     steps
+}
+
+// The parameters of `def` in the order of its signature: those that take
+// one argument each, then `*args` and `**kwargs`.
+pub(super) fn parameters(def: &StmtFunctionDef) -> impl Iterator<Item = &Parameter> {
+    let parameters = &def.parameters;
+    parameters
+        .iter_non_variadic_params()
+        .map(|param| &param.parameter)
+        .chain(parameters.vararg.as_deref())
+        .chain(parameters.kwarg.as_deref())
 }
 
 // Arguments with the index of the parameter each binds.

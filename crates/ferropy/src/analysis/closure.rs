@@ -3,8 +3,8 @@
 
 use ruff_db::parsed::ParsedModuleRef;
 use ruff_python_ast::{
-    Expr, ExprContext, ExprGenerator, ExprName, ParameterWithDefault, Parameters, Stmt,
-    StmtAugAssign, StmtFunctionDef,
+    AnyParameterRef, Expr, ExprContext, ExprGenerator, ExprName, Parameters, Stmt, StmtAugAssign,
+    StmtFunctionDef,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
@@ -167,7 +167,7 @@ pub(crate) enum Binding<'ast> {
     Name(&'ast ExprName),
     /// An augmented assignment, whose result ty does not record.
     Augmented(&'ast StmtAugAssign),
-    Parameter(&'ast ParameterWithDefault),
+    Parameter(AnyParameterRef<'ast>),
     /// Another binding, such as an import.
     Other,
 }
@@ -250,7 +250,7 @@ fn bindings<'ast>(
         .map(|&range| {
             let parameter = parameters.and_then(|parameters| {
                 parameters
-                    .iter_non_variadic_params()
+                    .iter()
                     .find(|parameter| parameter.name().range() == range)
             });
             if let Some(parameter) = parameter {

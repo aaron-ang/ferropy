@@ -50,6 +50,13 @@ pub(super) fn check<'a>(program: &'a Program, report: &mut Report) -> Vec<Functi
                 "a C ABI export name that is not a portable C identifier".into(),
             );
         }
+        if definition.parameters.vararg.is_some() || definition.parameters.kwarg.is_some() {
+            reject(
+                report,
+                definition.name.range(),
+                "a C ABI export with a `*args` or `**kwargs` parameter".into(),
+            );
+        }
         let mut scalar = |annotation: &Expr| {
             let result = scalar(&module.model, annotation);
             if result.is_none() {
