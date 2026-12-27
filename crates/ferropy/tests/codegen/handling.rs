@@ -212,6 +212,33 @@ fn rejects_what_try_cannot_translate() {
 }
 
 #[test]
+fn a_rejected_handler_keeps_earlier_rejections() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        import json
+
+        def clause() -> None:
+            lines = [json.dumps(1)]
+            try:
+                print("a")
+            except json.JSONDecodeError:
+                lines.append("b")
+            lines.append("c")
+
+        def named() -> None:
+            error = json.dumps(1)
+            try:
+                print("a")
+            except json.JSONDecodeError as error:
+                print("b")
+            print(error)
+    "#}), @"
+    input.py:1:8: error[unsupported-syntax] importing `json` from outside the source root is not supported yet
+    input.py:7:12: error[unsupported-syntax] matching an exception with a value other than a built-in exception class is not supported yet
+    input.py:15:12: error[unsupported-syntax] matching an exception with a value other than a built-in exception class is not supported yet
+    ");
+}
+
+#[test]
 fn rejects_raising_again_outside_a_handler() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         def fail() -> None:

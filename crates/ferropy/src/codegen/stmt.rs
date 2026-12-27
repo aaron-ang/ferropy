@@ -48,6 +48,7 @@ impl Emitter<'_, '_> {
     pub(super) fn checked(&mut self, stmt: &Stmt) -> Result<()> {
         let loop_depth = self.loop_depth;
         let bound = self.bound.clone();
+        let poisoned = self.poisoned.clone();
         let result = self.stmt(stmt);
         // A statement that ty or the strict gate rejected is already
         // reported, and the names it assigns may hold the wrong types.
@@ -66,7 +67,7 @@ impl Emitter<'_, '_> {
                     Err(_) if !gated => self.silenced.push(stmt.range()),
                     _ => {}
                 }
-                (self.loop_depth, self.bound) = (loop_depth, bound);
+                (self.loop_depth, self.bound, self.poisoned) = (loop_depth, bound, poisoned);
             }
         }
         self.independent_rejections(stmt);
