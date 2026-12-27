@@ -206,6 +206,9 @@ impl<'a, 'db> Validator<'a, 'db> {
             }
             return false;
         }
+        // A group class matches the whole group, whose members ty then takes
+        // for groups too.
+        self.check_no_groups(argument, &format!("`{}` with", attr.attr));
         self.visit_caught_classes(argument, Some(&attr.attr));
         true
     }

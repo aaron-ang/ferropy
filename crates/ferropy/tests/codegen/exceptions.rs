@@ -798,8 +798,9 @@ fn split_takes_classes_of_the_program_and_nested_groups() {
             n = ExceptionGroup("n", [ValueError("a"), ExceptionGroup("m", [TypeError("b"), KeyError("k")])])
             m, r = n.split(TypeError)
             print(m, r)
-            m2, r2 = n.split(ExceptionGroup)
-            print(m2 is n, r2)
+            for error in n.exceptions:
+                if isinstance(error, ExceptionGroup):
+                    print(error.message, len(error.exceptions))
             c = Code("c")
             g = ExceptionGroup("g", [c, ValueError("v")])
             x, y = g.split(Code)
@@ -809,6 +810,22 @@ fn split_takes_classes_of_the_program_and_nested_groups() {
 
         main()
     "#});
+}
+
+// A group class matches the whole group, although ty takes the members of what
+// it matches for groups.
+#[test]
+fn rejects_splitting_a_group_by_group_classes() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        def main(group: ExceptionGroup[Exception]) -> None:
+            print(group.split(ExceptionGroup))
+            print(group.subgroup((ValueError, ExceptionGroup)))
+
+        main(ExceptionGroup("g", [ValueError("a")]))
+    "#}), @"
+    input.py:2:23: error[unsupported-syntax] `split` with `ExceptionGroup` is not supported
+    input.py:3:39: error[unsupported-syntax] `subgroup` with `ExceptionGroup` is not supported
+    ");
 }
 
 #[test]

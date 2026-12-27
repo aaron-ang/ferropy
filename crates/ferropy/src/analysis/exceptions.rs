@@ -115,6 +115,10 @@ pub(crate) fn instance_of(model: &SemanticModel, ty: Type, class: &str) -> bool 
         let mut parts = union.elements(model.db()).iter();
         return parts.all(|&part| instance_of(model, part, class));
     }
+    if let Type::Intersection(intersection) = ty {
+        let mut parts = intersection.iter_positive(model.db());
+        return parts.any(|part| instance_of(model, part, class));
+    }
     let mut known = HashMap::new();
     let found = hierarchy(model, ty, &mut known);
     iter::successors(found, |name| known[name].base).any(|name| name == class)
