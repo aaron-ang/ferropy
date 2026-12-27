@@ -288,6 +288,180 @@ fn rejects_names_that_a_clause_may_not_bind() {
 }
 
 #[test]
+fn finally_reads_what_the_try_statement_cannot_change() {
+    differential::compare(indoc! {r#"
+        def after(n: int | None) -> int:
+            if n is None:
+                return 0
+            try:
+                return n
+            finally:
+                print(n + 1)
+
+
+        print(after(1), after(None))
+
+
+        def tested(n: int | str | None, k: int) -> int:
+            if n is None:
+                return 0
+            try:
+                if isinstance(n, int):
+                    return n // k
+                return len(n)
+            except ZeroDivisionError:
+                return -1
+            finally:
+                print(n)
+
+
+        print(tested(1, 1), tested(1, 0), tested("ab", 1), tested(None, 1))
+
+
+        def caught(n: int | None) -> int:
+            if n is None:
+                return 0
+            try:
+                half = n // 0
+                return half
+            except ZeroDivisionError:
+                return n + 2
+            finally:
+                print(n + 1)
+
+
+        print(caught(3))
+    "#});
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        def narrowed(n: int | str) -> None:
+            if n == "":
+                return
+            try:
+                if not isinstance(n, int):
+                    raise ValueError
+                print(n)
+            finally:
+                print(n + 1)
+
+
+        narrowed(1)
+    "#}), @"input.py:9:15: error[unsupported-syntax] reading `n` where a `try` statement that ends early can leave another type is not supported yet");
+}
+
+#[test]
+fn finally_reads_what_a_called_function_rebinds() {
+    differential::compare(indoc! {r#"
+        def outer(n: int, label: str | None) -> int:
+            def change() -> None:
+                nonlocal n, label
+                n += 1
+                label = None
+
+            try:
+                change()
+                return n
+            finally:
+                print(n + 1, label)
+
+
+        print(outer(1, "a"))
+        count = 1
+        name: str | None = "a"
+
+
+        def change() -> None:
+            global count, name
+            count += 1
+            name = None
+
+
+        def uses() -> int:
+            try:
+                change()
+                return count
+            finally:
+                print(count + 1, name)
+
+
+        print(uses())
+        try:
+            change()
+        finally:
+            print(count, name)
+    "#});
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def outer(n: int | None) -> int:
+            if n is None:
+                return 0
+
+            def reset() -> None:
+                nonlocal n
+                n = None
+
+            try:
+                reset()
+                return 1
+            finally:
+                print(n)
+                print(n + 1)
+
+
+        count: int | None = 1
+
+
+        def reset() -> None:
+            global count
+            count = None
+
+
+        def uses() -> int:
+            if count is None:
+                return 0
+            try:
+                reset()
+                return 1
+            finally:
+                print(count + 1)
+
+
+        print(outer(1), uses())
+        if count is not None:
+            try:
+                reset()
+            finally:
+                print(count + 1)
+    "}), @"
+    input.py:14:15: error[unsupported-union] `n` has union type int | None where it needs one type
+    input.py:14:15: error[unsupported-operator] Operator `+` is not supported between objects of type `int | None` and `Literal[1]`
+    input.py:32:15: error[unsupported-syntax] narrowing `count`, which a function can rebind, instead of a local variable is not supported
+    input.py:40:15: error[unsupported-syntax] narrowing `count`, which a function can rebind, instead of a local variable is not supported
+    ");
+}
+
+#[test]
+fn finally_reads_containers_that_change_in_place() {
+    differential::compare(indoc! {r#"
+        def changes(k: int) -> None:
+            s: set[int] = {1}
+            d: dict[str, int] = {}
+            xs = [1]
+            try:
+                s |= {k}
+                d["a"] = k
+                xs *= 2
+                xs += [1 // k]
+            except ZeroDivisionError:
+                print("zero", len(xs))
+            finally:
+                print(sorted(s), d, len(xs))
+
+
+        changes(1)
+        changes(0)
+    "#});
+}
+
+#[test]
 fn rejects_reads_whose_type_ignores_an_early_exit() {
     insta::assert_snapshot!(differential::rejected(indoc! {r#"
         def returns(value: str | None) -> None:

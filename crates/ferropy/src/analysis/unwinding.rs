@@ -4,12 +4,15 @@
 //! ty checks a `finally` clause once, with the types at the end of the clauses
 //! before it, and does not see that formatting or hashing a value can raise.
 //! From where such a path enters, a read is safe only if its type covers every
-//! type that ty records for the variable in the scope. The types come from ty,
-//! so a read is accepted once ty follows the path.
+//! type that ty records for the variable in the scope, or only in the clauses
+//! that the paths come from if nothing there stores the variable. The types come
+//! from ty, so a read is accepted once ty follows the path.
 //!
 //! TODO: ty releases after 0.0.25 follow exceptions and jumps into `finally`
-//! (<https://github.com/astral-sh/ruff/pull/24886>). The tests in
-//! `unwinding/tests.rs` fail after that upgrade and name what to delete.
+//! (<https://github.com/astral-sh/ruff/pull/24886>), but still ignore
+//! exceptions from formatting and hashing. After the upgrade, handle `finally`
+//! only in statements where `Raises` finds one. The tests in
+//! `unwinding/tests.rs` that fail name what to change.
 
 use std::collections::{HashMap, HashSet};
 
@@ -51,6 +54,7 @@ pub(crate) fn unproven(
         rejected: Vec::new(),
         outer_loop: None,
         nested: 0,
+        aliases: false,
     };
     for parameter in parameters.into_iter().flat_map(Parameters::iter) {
         let parameter = parameter.as_parameter();
@@ -85,17 +89,27 @@ struct Read<'db> {
     harmless: bool,
     // Whether a scope nested in this one reads it.
     nested: bool,
+    // Whether code assigns the result of a test or a call that contains it. ty
+    // narrows the variable where code later tests the name of that result.
+    aliased: bool,
 }
 
 // Code that a path ty ignores can reach.
 struct Region {
     range: TextRange,
-    // The clauses where all of those paths enter. A read there that covers
-    // every type shows that ty enters with every type too.
-    entry: Option<TextRange>,
+    // Where all of those paths enter.
+    entry: Option<Entry>,
     // A `finally` clause that the paths leave. Unless it jumps, ty ignores
     // only what the clause stores.
     left: Option<TextRange>,
+}
+
+// The clauses that paths enter. A read there that covers every type that a
+// path can bring shows that ty enters with every type too.
+struct Entry {
+    clauses: TextRange,
+    // The clauses that the paths come from.
+    before: TextRange,
 }
 
 struct Scope<'a, 'db> {
@@ -110,6 +124,8 @@ struct Scope<'a, 'db> {
     rejected: Vec<(TextRange, Unsupported)>,
     outer_loop: Option<TextSize>,
     nested: usize,
+    // Whether the code assigns a result that ty narrows by.
+    aliases: bool,
 }
 
 impl<'db> Scope<'_, 'db> {
@@ -162,18 +178,37 @@ impl<'db> Scope<'_, 'db> {
         let within = |range: TextRange, positions: &[TextSize]| {
             positions.iter().any(|position| range.contains(*position))
         };
-        let enters = |entry: TextRange| {
+        let aliased = place.reads.iter().any(|read| read.aliased);
+        let enters = |entry: &Entry| {
             place.reads.iter().any(|read| {
                 !read.nested
-                    && entry.contains_range(read.range)
-                    && self.covers(place, read.ty, false)
+                    && entry.clauses.contains_range(read.range)
+                    && if aliased || within(entry.before, stores) {
+                        self.covers(place, read.ty, false)
+                    } else {
+                        self.covers_reads(place, read.ty, entry.before)
+                    }
             })
         };
         place.used
             && region
                 .left
                 .is_none_or(|left| within(left, stores) || within(left, &self.jumps))
-            && (within(region.range, stores) || !region.entry.is_some_and(enters))
+            && (within(region.range, stores) || !region.entry.as_ref().is_some_and(enters))
+    }
+
+    // Report whether `ty` covers what `place` holds anywhere in `range`, which
+    // does not store it. Without an alias, only a test that reads the place can
+    // narrow it there, and that read has the type from before the test. A test
+    // of a base can also narrow an item or an attribute, but reading either
+    // reads the base, which has its own check.
+    fn covers_reads(&self, place: &Place<'db>, ty: Type<'db>, range: TextRange) -> bool {
+        let (db, environment) = (self.model.db(), self.model.program_environment());
+        place
+            .reads
+            .iter()
+            .filter(|read| range.contains_range(read.range))
+            .all(|read| read.ty.is_assignable_to(db, &environment, ty))
     }
 
     // Report whether `ty` covers every value that `place` can hold.
@@ -252,6 +287,7 @@ impl<'db> Scope<'_, 'db> {
     fn read(&mut self, key: Key, expr: &Expr, harmless: bool) {
         if let Some(ty) = expr.inferred_type(self.model) {
             let nested = self.nested > 0;
+            let aliased = self.aliases;
             let place = self.place(key);
             place.types.push(ty);
             place.reads.push(Read {
@@ -259,11 +295,13 @@ impl<'db> Scope<'_, 'db> {
                 ty,
                 harmless,
                 nested,
+                aliased,
             });
         }
     }
 
-    // ty records only the type that an augmented assignment reads.
+    // TODO: ty records only the type that an augmented assignment reads. Delete
+    // this method once ty records the type that it stores.
     fn augment(&mut self, assign: &StmtAugAssign) {
         let Some(key) = self.key(&assign.target) else {
             return;
@@ -271,6 +309,14 @@ impl<'db> Scope<'_, 'db> {
         let (db, environment) = (self.model.db(), self.model.program_environment());
         let value = assign.value.inferred_type(self.model);
         self.read(key.clone(), &assign.target, true);
+        // These objects change in place, so the variable keeps its type.
+        if let Some(RustType::List | RustType::Dict | RustType::Set) = assign
+            .target
+            .inferred_type(self.model)
+            .and_then(|ty| represented(self.model, ty))
+        {
+            return;
+        }
         let place = self.place(key);
         place.augmented = true;
         place.unknown |= value.is_none();
@@ -303,7 +349,10 @@ impl<'db> Scope<'_, 'db> {
             if ignored {
                 self.regions.push(Region {
                     range: TextRange::new(start.unwrap_or(first.start()), self.end),
-                    entry: Some(TextRange::new(first.start(), last.end())),
+                    entry: Some(Entry {
+                        clauses: TextRange::new(first.start(), last.end()),
+                        before: TextRange::new(statement.start(), first.start()),
+                    }),
                     left: None,
                 });
             }
@@ -318,7 +367,10 @@ impl<'db> Scope<'_, 'db> {
             let clause = TextRange::new(first.start(), last.end());
             self.regions.push(Region {
                 range: clause,
-                entry: Some(clause),
+                entry: Some(Entry {
+                    clauses: clause,
+                    before: TextRange::new(statement.start(), clause.start()),
+                }),
                 left: None,
             });
             if let Some(start) = start {
@@ -354,6 +406,17 @@ impl<'a> Visitor<'a> for Scope<'_, '_> {
             return;
         }
         let outer_loop = self.outer_loop;
+        let assigned = match stmt {
+            Stmt::Assign(assign) => Some(&*assign.value),
+            Stmt::AnnAssign(assign) => assign.value.as_deref(),
+            _ => None,
+        };
+        self.aliases = matches!(
+            assigned,
+            Some(
+                Expr::Compare(_) | Expr::Call(_) | Expr::BoolOp(_) | Expr::UnaryOp(_) | Expr::If(_)
+            )
+        );
         match stmt {
             Stmt::Break(_) | Stmt::Continue(_) => self.jumps.push(stmt.start()),
             Stmt::For(_) | Stmt::While(_) => {
@@ -376,6 +439,7 @@ impl<'a> Visitor<'a> for Scope<'_, '_> {
         }
         visitor::walk_stmt(self, stmt);
         self.outer_loop = outer_loop;
+        self.aliases = false;
     }
 
     fn visit_expr(&mut self, expr: &'a Expr) {
@@ -465,6 +529,7 @@ impl<'a> Visitor<'a> for Scope<'_, '_> {
 }
 
 // The exceptions that ty ignores, such as those from formatting and hashing.
+// TODO: Delete each case once ty sees its exception.
 struct Raises<'a, 'db> {
     model: &'a SemanticModel<'db>,
     any: bool,
