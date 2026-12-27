@@ -6,14 +6,14 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprAttribute, ExprCall};
 use ruff_text_size::Ranged;
-use ty_python_core::definition::DefinitionKind;
+use ty_python_core::definition::{Definition, DefinitionKind};
 use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type, UnionType, ide_support};
 use ty_python_semantic::{Db, HasType, ImportAliasResolution, SemanticModel};
 
 use super::expr::{self, Typed};
 use super::{Emitter, Unsupported};
 use crate::analysis;
-use crate::program::FunctionRead;
+use crate::program::{Module, Program};
 use crate::rust_type::{self, RustType};
 
 // Report whether the runtime orders the values of a type as `<` does:
@@ -541,7 +541,7 @@ impl<'db> Emitter<'_, 'db> {
             Unsupported::error(
                 key,
                 "unsupported-operation",
-                "a function that a variable or a container holds as a `key`",
+                "a `key` function whose return type is not known",
                 true,
             )
         })?;
@@ -562,36 +562,81 @@ impl<'db> Emitter<'_, 'db> {
         Ok((setup, Some(closure)))
     }
 
-    // The type that the return annotation of a first-party function or a
-    // `Callable` parameter names.
-    fn returned_type(&self, function: &Expr) -> Option<Type<'_>> {
-        let db = self.model.db();
-        let environment = self.model.program_environment();
-        if let Expr::Name(name) = function
-            && self.program.function_read(self.module, function) == FunctionRead::Stored
-        {
-            let definition = ide_support::definition_for_name(
-                &self.model,
-                name,
-                ImportAliasResolution::ResolveAliases,
-            )?;
-            let DefinitionKind::Parameter(parameter) = definition.kind(db) else {
-                return None;
-            };
-            let module = &self.program.modules[self.program.module_index(definition.file(db))?];
-            let annotation = parameter.annotation(&module.parsed)?;
-            let callable = analysis::callable_annotation(&module.model, annotation)?;
-            return callable.returns.inferred_type(&module.model);
-        }
-        let definition = function
-            .inferred_type(&self.model)?
-            .definition(db, &environment)?
-            .definition()?;
+    // The type that the annotations of `function` say it returns.
+    fn returned_type(&self, function: &Expr) -> Option<Type<'db>> {
+        returned_type(self.program, self.module, function, &mut Vec::new())
+    }
+}
+
+// The type that calling `function`, in the module at `module`, returns: what
+// the annotations of its `def` say, or those of the variable or attribute that
+// holds it. `seen` are the definitions that lead to it, which can form a
+// cycle.
+fn returned_type<'db>(
+    program: &Program<'db>,
+    module: usize,
+    function: &Expr,
+    seen: &mut Vec<Definition<'db>>,
+) -> Option<Type<'db>> {
+    let model = &program.modules[module].model;
+    let db = model.db();
+    let ty = function.inferred_type(model)?;
+    if matches!(ty, Type::FunctionLiteral(_)) {
+        let definition = ty.definition(db, &model.program_environment())?;
+        let definition = definition.definition()?;
         let DefinitionKind::Function(def) = definition.kind(db) else {
             return None;
         };
-        let module = &self.program.modules[self.program.module_index(definition.file(db))?];
+        let module = &program.modules[program.module_index(definition.file(db))?];
         let returns = def.node(&module.parsed).returns.as_deref()?;
-        returns.inferred_type(&module.model)
+        return returns.inferred_type(&module.model);
     }
+    let definitions = match function {
+        Expr::Name(name) => ide_support::definitions_for_name(
+            model,
+            &name.id,
+            name.into(),
+            ImportAliasResolution::ResolveAliases,
+        ),
+        Expr::Attribute(attr) => ide_support::definitions_for_attribute(model, attr),
+        _ => return None,
+    };
+    let mut returned = definitions
+        .iter()
+        .map(|definition| held_returns(program, definition.definition()?, seen));
+    let first = returned.next()??;
+    returned.all(|other| other == Some(first)).then_some(first)
+}
+
+// The type that calling what `definition` binds returns.
+fn held_returns<'db>(
+    program: &Program<'db>,
+    definition: Definition<'db>,
+    seen: &mut Vec<Definition<'db>>,
+) -> Option<Type<'db>> {
+    if seen.contains(&definition) {
+        return None;
+    }
+    seen.push(definition);
+    let db = program.modules[0].model.db();
+    let index = program.module_index(definition.file(db))?;
+    let Module { model, parsed, .. } = &program.modules[index];
+    let annotation = match definition.kind(db) {
+        DefinitionKind::Parameter(parameter) => parameter.annotation(parsed)?,
+        DefinitionKind::AnnotatedAssignment(assignment) => assignment.annotation(parsed),
+        // A property, as code reads a function by the name of its `def` above.
+        DefinitionKind::Function(getter) => getter.node(parsed).returns.as_deref()?,
+        DefinitionKind::Assignment(assignment) if assignment.unpack().is_none() => {
+            return returned_type(program, index, assignment.value(parsed), seen);
+        }
+        _ => return None,
+    };
+    let callable = match annotation {
+        // Code passes an optional function as a key once it is not `None`.
+        Expr::BinOp(union) if union.right.is_none_literal_expr() => &union.left,
+        Expr::BinOp(union) if union.left.is_none_literal_expr() => &union.right,
+        _ => annotation,
+    };
+    let callable = analysis::callable_annotation(model, callable)?;
+    callable.returns.inferred_type(model)
 }

@@ -27,7 +27,11 @@ impl Emitter<'_, '_> {
         }
         let variable = match call.func.as_ref() {
             Expr::Name(name) => !analysis::builtin(&self.model, &call.func, &name.id),
-            Expr::Attribute(attr) => self.program.module_of(self.module, &attr.value).is_some(),
+            Expr::Attribute(attr) => {
+                self.program.module_of(self.module, &attr.value).is_some()
+                    || analysis::is_super(&self.model, &attr.value)
+                    || self.class_of(&attr.value)?.is_some()
+            }
             _ => true,
         };
         if variable {

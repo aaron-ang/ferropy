@@ -491,6 +491,8 @@ impl<'a, 'db> Validator<'a, 'db> {
     // class, and report whether `expr` is such code. `called` tells whether
     // a call calls the attribute.
     pub(super) fn object_attribute(&mut self, attr: &'a ExprAttribute, called: bool) -> bool {
+        // A call of a function that an attribute holds reads it first.
+        let called = called && !self.holds_function(attr);
         if let Expr::Call(call) = attr.value.as_ref()
             && analysis::is_super(self.model, &attr.value)
         {
@@ -531,6 +533,30 @@ impl<'a, 'db> Validator<'a, 'db> {
             self.check_attribute(attr);
         }
         true
+    }
+
+    // Report whether `attr` reads a function that an attribute of an object or
+    // a class holds, rather than one of the class's methods.
+    pub(super) fn holds_function(&self, attr: &ExprAttribute) -> bool {
+        if special(&attr.attr) {
+            return false;
+        }
+        let lookup = if analysis::is_super(self.model, &attr.value) {
+            self.class.map(|class| {
+                let name = self.classes.mangled(self.class, &attr.attr);
+                self.classes.lookup_after(class, class, &name)
+            })
+        } else {
+            attr.value.inferred_type(self.model).and_then(|ty| {
+                let (class, _) = self.classes.exact(self.model, ty, self.class)?;
+                let name = self.classes.mangled(self.class, &attr.attr);
+                Some(self.classes.lookup(class, &name))
+            })
+        };
+        lookup.is_some_and(|lookup| !matches!(lookup, Lookup::Function { .. }))
+            && attr
+                .inferred_type(self.model)
+                .is_some_and(|ty| rust_type::is_function(self.model.db(), ty))
     }
 
     // Check an expression that is an attribute of an object or a class of the

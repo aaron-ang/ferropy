@@ -436,7 +436,7 @@ impl Emitter<'_, '_> {
         if let Expr::Attribute(attr) = call.func.as_ref()
             && analysis::is_super(&self.model, &attr.value)
         {
-            return self.super_call(call, attr, inferred).map(Some);
+            return self.super_call(call, attr, inferred);
         }
         if let Some((class, true)) = self.class_of(&call.func)? {
             let ClassGuard::Declared(guard) = self.class_guard(&call.func, "calling")? else {
@@ -452,12 +452,19 @@ impl Emitter<'_, '_> {
             return Ok(None);
         };
         let name = self.classes.mangled(self.defining, &attr.attr);
+        let role = match self.classes.lookup(class, &name) {
+            Lookup::Function { role, .. } => Some(role),
+            // `object.__init__`.
+            Lookup::Instance if name == "__init__" => None,
+            _ if self.held_function(call) => return Ok(None),
+            _ => None,
+        };
         if on_class {
             return self
                 .unbound_call(call, attr, class, &name, inferred)
                 .map(Some);
         }
-        let Lookup::Function { role, .. } = self.classes.lookup(class, &name) else {
+        let Some(role) = role else {
             return self.undeclared_class(call, inferred).map(Some);
         };
         let (value, class) = self.object(&attr.value)?;
@@ -583,15 +590,15 @@ impl Emitter<'_, '_> {
         call: &ExprCall,
         attr: &ExprAttribute,
         inferred: RustType,
-    ) -> Result<Typed> {
+    ) -> Result<Option<Typed>> {
         let (Some(class), Some(defining)) = (self.class, self.defining) else {
             bail!("{}: super() outside a class", self.location(call.start()));
         };
         let name = self.classes.mangled(self.defining, &attr.attr);
-        match self.classes.lookup_after(class, defining, &name) {
+        let called = match self.classes.lookup_after(class, defining, &name) {
             Lookup::Function { owner, role, .. } => {
                 let Some(sig) = self.method_signature(owner, class, &name, role) else {
-                    return self.undeclared_class(call, inferred);
+                    return self.undeclared_class(call, inferred).map(Some);
                 };
                 let receiver = if role == Role::Method {
                     let owned = !sig.borrowed[0];
@@ -603,8 +610,15 @@ impl Emitter<'_, '_> {
                 self.invoke_on(call, sig, &label, &receiver)
             }
             Lookup::Instance if name == "__init__" => self.initialize_object(call, 0, inferred),
+            _ if self.held_function(call) => return Ok(None),
             _ => self.undeclared_class(call, inferred),
-        }
+        };
+        called.map(Some)
+    }
+
+    // Report whether a call calls a value that is a function.
+    fn held_function(&self, call: &ExprCall) -> bool {
+        matches!(self.ty(call.func.as_ref()), Ok(RustType::Function))
     }
 
     // An override can return a narrower type than the method it replaces, and

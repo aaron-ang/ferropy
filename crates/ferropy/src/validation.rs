@@ -1845,12 +1845,15 @@ impl<'a, 'db> Validator<'a, 'db> {
             })
     }
 
-    // Report whether a callee is an attribute of an object or a class of the
+    // Report whether a callee is a method of an object or a class of the
     // program.
     fn own_method(&self, callee: &Expr) -> bool {
         let Expr::Attribute(attr) = callee else {
             return false;
         };
+        if self.holds_function(attr) {
+            return false;
+        }
         analysis::is_super(self.model, &attr.value)
             || attr
                 .value
