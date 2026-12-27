@@ -442,6 +442,9 @@ impl Emitter<'_, '_> {
         if !call.arguments.keywords.is_empty() {
             bail!("{}: expected no keywords", self.location(call.start()));
         }
+        if matches!(inferred, RustType::Generator) {
+            return Err(suspends(call));
+        }
         let (callee, _) = self.borrowed(function)?;
         let mut arguments = Vec::new();
         for arg in &call.arguments.args {
