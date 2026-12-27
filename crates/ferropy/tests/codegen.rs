@@ -24,6 +24,8 @@ mod comprehensions;
 mod control_flow;
 #[path = "codegen/cycles.rs"]
 mod cycles;
+#[path = "codegen/decorators.rs"]
+mod decorators;
 #[path = "codegen/deletion.rs"]
 mod deletion;
 #[path = "codegen/differential.rs"]

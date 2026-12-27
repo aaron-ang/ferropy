@@ -15,7 +15,7 @@ use super::functions::{self, boundary};
 use super::operands::Operand;
 use super::state::{Capture, Fallback, Kind};
 use super::{Emitter, Signature, Unsupported, comprehensions, imports};
-use crate::analysis::{self, aliases::InferredType, closure};
+use crate::analysis::{self, aliases::InferredType, closure, decorators};
 use crate::program::FunctionRead;
 use crate::rust_type::RustType;
 
@@ -155,7 +155,11 @@ impl Emitter<'_, '_> {
     // Make a function that takes tagged arguments and calls `sig` with them.
     // It holds the values that the function captures and those of its
     // defaults.
-    fn stored_function(&mut self, mut sig: Signature, at: &impl Ranged) -> Result<TokenStream> {
+    pub(super) fn stored_function(
+        &mut self,
+        mut sig: Signature,
+        at: &impl Ranged,
+    ) -> Result<TokenStream> {
         for index in 0..sig.params.len() {
             if matches!(sig.params[index], RustType::Callable(_)) {
                 self.update_signature(sig.module, &sig.name, |sig| {

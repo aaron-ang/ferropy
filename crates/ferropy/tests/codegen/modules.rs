@@ -106,7 +106,6 @@ fn rejects_call_before_definition() {
     input.py:2:12: error[possibly-unbound] calling `g` where its definition may not have run is not supported
     input.py:5:5: error[missing-annotation] unannotated return for `deco`
     input.py:5:10: error[missing-annotation] unannotated parameter `fn`
-    input.py:11:5: error[unsupported-syntax] decorator is not supported yet
     ");
     insta::assert_snapshot!(differential::rejected(indoc! {"
         def f() -> int:

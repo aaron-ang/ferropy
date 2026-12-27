@@ -59,9 +59,6 @@ pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
             unsupported("annotated assignment to an item", UNPLANNED)
         }
         Stmt::For(stmt) if stmt.is_async => unsupported("`async for` loop", UNPLANNED),
-        Stmt::FunctionDef(def) if !def.is_async && !def.decorator_list.is_empty() => {
-            unsupported("decorator", PLANNED)
-        }
         Stmt::FunctionDef(def) => function(def),
         _ => None,
     }

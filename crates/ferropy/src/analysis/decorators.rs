@@ -4,6 +4,8 @@ use ruff_python_ast::{Decorator, StmtFunctionDef};
 use ty_python_semantic::SemanticModel;
 
 use crate::analysis;
+use crate::exports;
+use crate::program::Program;
 
 /// The `typing` functions that return the function or class they decorate
 /// unchanged. Their only effect is a marker attribute, which no program reads.
@@ -15,4 +17,12 @@ pub(crate) fn running<'a>(model: &SemanticModel, def: &'a StmtFunctionDef) -> Ve
         .iter()
         .filter(|decorator| !analysis::typing_function(model, &decorator.expression, MARKERS))
         .collect()
+}
+
+/// Report whether a top-level `def` of the module at `module` runs a decorator
+/// that changes the function it defines. A lone `@ferropy.export` marks the
+/// function instead, which keeps its own path.
+pub(crate) fn decorated(program: &Program, module: usize, def: &StmtFunctionDef) -> bool {
+    !exports::marked(program, module, def)
+        && !running(&program.modules[module].model, def).is_empty()
 }

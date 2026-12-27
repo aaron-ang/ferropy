@@ -28,7 +28,7 @@ use crate::analysis::{
     self,
     aliases::{self, InferredType},
     classes::{HOOKS, Role},
-    closure, flow, rebinding,
+    closure, decorators, flow, rebinding,
 };
 use crate::exports;
 use crate::rust_type::{Class, RustType};
@@ -64,7 +64,7 @@ fn call_free(model: &SemanticModel, stmt: &Stmt, marker: bool, reads: Reads) -> 
     match stmt {
         _ if aliases::type_name(model, stmt).is_some() => true,
         Stmt::FunctionDef(def) => {
-            (def.decorator_list.is_empty() || marker)
+            (marker || decorators::running(model, def).is_empty())
                 && def
                     .parameters
                     .iter_non_variadic_params()
@@ -376,13 +376,12 @@ impl Emitter<'_, '_> {
         Ok(captures)
     }
 
-    // Report whether the emitter supports the kind of function `def` is.
-    fn translates(&self, def: &StmtFunctionDef, role: Option<Role>) -> bool {
+    // Report whether the emitter supports the kind of function `def` is. A
+    // decorated function must be `top`, which the gate ensures.
+    fn translates(&self, def: &StmtFunctionDef, role: Option<Role>, top: bool) -> bool {
         let args = &def.parameters;
         let plain = match role {
-            None => {
-                def.decorator_list.is_empty() || exports::marked(self.program, self.module, def)
-            }
+            None => top || !decorators::decorated(self.program, self.module, def),
             Some(Role::Decorated) => false,
             Some(Role::Static) => true,
             Some(_) => !args.posonlyargs.is_empty() || !args.args.is_empty(),
@@ -405,7 +404,8 @@ impl Emitter<'_, '_> {
     ) -> Result<()> {
         let args = &def.parameters;
         let implicit = role.is_some_and(|role| role != Role::Static);
-        if !self.translates(def, role) {
+        let top = captures.is_none() && !block;
+        if !self.translates(def, role, top) {
             bail!(
                 "{}: unsupported function signature",
                 self.location(def.start())
@@ -501,7 +501,7 @@ impl Emitter<'_, '_> {
                 && !nested
                 && !block
                 && exports::selected(self.program, def),
-            stored: false,
+            stored: decorators::decorated(self.program, self.module, def),
         };
         self.functions.insert(key, signature);
         Ok(())
@@ -897,6 +897,42 @@ impl Emitter<'_, '_> {
         }
         self.bind_import(name);
         Ok(())
+    }
+
+    // Run a def that has decorators, as Python does: evaluate the decorator
+    // expressions top to bottom, then the defaults, then make the function,
+    // then call the decorators bottom to top. The last call returns the value
+    // that the def's name holds.
+    pub(super) fn decorated_definition(&mut self, def: &StmtFunctionDef, key: &str) -> Result<()> {
+        // Only a rejected nested def is undeclared, and its rejection is reported.
+        let Some(sig) = self.functions.get(key).cloned() else {
+            return Ok(());
+        };
+        let mut callees = Vec::new();
+        for decorator in decorators::running(&self.model, def) {
+            let (code, ty) = self.expr(&decorator.expression)?;
+            if ty != RustType::Function {
+                return Err(Unsupported::error(
+                    &decorator.expression,
+                    "unsupported-operation",
+                    "a decorator that is not a function",
+                    false,
+                ));
+            }
+            let callee = format_ident!("d{}", decorator.range().start().to_u32());
+            let code = stmt::ungroup(code);
+            self.push(quote!(let #callee = #code;));
+            callees.push(callee);
+        }
+        self.store_defaults(def, key)?;
+        let function = self.stored_function(sig, &def.name)?;
+        let mut value = expr::boxed((function, RustType::Function));
+        for callee in callees.iter().rev() {
+            value = quote!(#callee.call(&mut [#value])?);
+        }
+        let ty = self.ty(def)?;
+        let value = expr::checked(value, ty)?;
+        self.bind(def.name.as_str(), def.name.range(), value.0, value.1)
     }
 
     // The parameter each argument binds, in the order Python evaluates the

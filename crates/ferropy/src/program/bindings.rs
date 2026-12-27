@@ -11,6 +11,7 @@ use super::{Module, Program};
 use crate::analysis::{
     self,
     aliases::{self, InferredType},
+    decorators,
 };
 
 /// What a module's namespace binds a name to once the module has run.
@@ -117,7 +118,9 @@ impl<'db> Program<'db> {
         };
         let Module { model, parsed, .. } = &self.modules[module];
         match definition.kind(db) {
-            DefinitionKind::Function(_) => true,
+            DefinitionKind::Function(function) => {
+                !decorators::decorated(self, module, function.node(parsed))
+            }
             DefinitionKind::ImportFrom(import) => {
                 let alias = import.alias(parsed);
                 match self.source_index(module, import.import(parsed)) {
@@ -269,7 +272,11 @@ impl<'db> Program<'db> {
             }
             match definition.kind(db) {
                 DefinitionKind::Function(function) => {
-                    return Binding::Function(module, function.node(&current.parsed));
+                    let def = function.node(&current.parsed);
+                    if decorators::decorated(self, module, def) {
+                        return Binding::Other;
+                    }
+                    return Binding::Function(module, def);
                 }
                 DefinitionKind::Class(class) => {
                     return Binding::Class(module, class.node(&current.parsed));

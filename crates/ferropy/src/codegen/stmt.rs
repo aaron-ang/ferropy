@@ -14,7 +14,7 @@ use super::{Emitter, Unsupported, classes, expr, projection::Consumption};
 use crate::analysis::{
     self,
     aliases::{self, TypeName},
-    flow, named,
+    decorators, flow, named,
     ownership::Operations,
 };
 use crate::rust_type::RustType;
@@ -85,8 +85,10 @@ impl Emitter<'_, '_> {
             self.bound.insert(class.name.to_string());
             return Ok(());
         }
+        // A rejected decorated def also has no function, and its name is
+        // read through storage that the rejected statement never created.
         if let Stmt::FunctionDef(def) = stmt {
-            if self.returns.is_some() {
+            if self.returns.is_some() || decorators::decorated(self.program, self.module, def) {
                 self.poison(&def.name);
             } else {
                 self.bound.insert(def.name.to_string());
@@ -231,6 +233,9 @@ impl Emitter<'_, '_> {
             key.ok_or_else(|| anyhow!("{}: undeclared function", self.location(def.start())))?
                 .clone()
         };
+        if decorators::decorated(self.program, self.module, def) {
+            return self.decorated_definition(def, &key);
+        }
         self.store_defaults(def, &key)?;
         self.define(def, &key)
     }

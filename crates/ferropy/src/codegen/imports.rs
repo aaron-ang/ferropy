@@ -56,7 +56,7 @@ impl Emitter<'_, '_> {
         let prefix = suite
             .iter()
             .copied()
-            .take_while(|&stmt| finals::inert(&self.model, stmt))
+            .take_while(|&stmt| finals::inert(self.program, self.module, stmt))
             .collect::<Vec<_>>();
         self.early = bound_names(prefix.iter().copied());
         for stmt in &prefix {

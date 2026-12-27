@@ -42,7 +42,7 @@ fn rejects_type_only_marker(python: &str) {
         ],
     );
     insta::allow_duplicates! {
-        insta::assert_snapshot!(support::errors(&report), @"input.py:5:5: error[unsupported-syntax] decorator is not supported yet");
+        insta::assert_snapshot!(support::errors(&report), @"input.py:5:5: error[unsupported-syntax] decorator on a function that a library build exports is not supported");
     }
 }
 
@@ -217,7 +217,7 @@ fn library_rejections() {
         "decorated.py",
     );
     insta::assert_snapshot!(error, @"
-    decorated.py:4:5: error[unsupported-syntax] decorator is not supported yet
+    decorated.py:4:5: error[unsupported-syntax] decorator on a function that a library build exports is not supported
     decorated.py:4:5: info[fallback] `value` needs the interpreter: it has an error
     ");
 

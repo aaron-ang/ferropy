@@ -28,7 +28,7 @@ pub(crate) fn embedded(db: &TranspilerDb, programs: &[Program]) -> Embedded {
     }
 }
 
-fn marker(program: &Program, model: &SemanticModel, expr: &Expr) -> bool {
+pub(crate) fn marker(program: &Program, model: &SemanticModel, expr: &Expr) -> bool {
     let db = model.db();
     expr.inferred_type(model)
         .and_then(|ty| ty.definition(db, &model.program_environment()))
