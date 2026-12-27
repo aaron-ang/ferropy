@@ -76,7 +76,7 @@ fn class_statements() {
 fn class_bodies() {
     let errors = report(indoc! {r#"
         class Dunder:
-            def __eq__(self, other: object) -> bool:
+            def __lt__(self, other: int) -> bool:
                 return True
 
             def __len__(self) -> int:
@@ -127,7 +127,7 @@ fn class_bodies() {
             return value.v
     "#});
     insta::assert_snapshot!(errors, @"
-    input.py:2:9: error[unsupported-syntax] method `__eq__` is not supported yet
+    input.py:2:9: error[unsupported-syntax] method `__lt__` is not supported yet
     input.py:5:9: error[unsupported-syntax] method `__len__` is not supported yet
     input.py:8:5: error[unsupported-syntax] binding `__hash__` in a class body is not supported yet
     input.py:13:5: error[unsupported-syntax] binding `a` twice in a class body is not supported
@@ -1274,5 +1274,96 @@ fn text_methods() {
     input.py:52:9: error[unsupported-syntax] `__str__` with parameters other than the 1 that Python passes by position is not supported
     input.py:53:16: error[unsupported-type] `object` has type <class 'object'>
     input.py:56:10: error[unsupported-syntax] attribute `__str__` is not supported yet
+    ");
+}
+
+#[test]
+fn equality_methods() {
+    let errors = report(indoc! {r#"
+        class A:
+            def __eq__(self, other: "A") -> bool:
+                return True
+
+
+        class B:
+            def __eq__(self, other: object) -> int:
+                return 1
+
+
+        class C:
+            def __eq__(self, other: object, more: int = 1) -> bool:
+                return NotImplemented
+
+
+        class D:
+            @staticmethod
+            def __eq__(a: object, b: object) -> bool:
+                return True
+
+
+        class E(C):
+            def __eq__(self, other: object) -> bool:
+                if super().__eq__(other):
+                    return True
+                x = NotImplemented
+                return super().__eq__(other)
+
+            def same(self, other: object) -> bool:
+                return super().__eq__(other)
+
+            def tell(self) -> bool:
+                return NotImplemented
+
+
+        class F(A):
+            def __eq__(self, other: object) -> bool:
+                return True if other == 1 else NotImplemented
+
+            def __hash__(self, x: int) -> int:
+                return super().__hash__()
+
+            def __ne__(self, other: object) -> bool:
+                return True
+
+
+        print(C().__eq__(1), C.__eq__(C(), 1), hash(C().__hash__()))
+        f = C().__eq__
+
+
+        class Loose:
+            def __eq__(self, other: "Loose") -> bool:  # type: ignore
+                return True
+
+
+        class Union:
+            def __eq__(self, other: int | str) -> bool:  # type: ignore
+                return True
+    "#});
+    insta::assert_snapshot!(errors, @"
+    input.py:2:9: error[incompatible-method-override] Invalid override of method `__eq__`: Definition is incompatible with `object.__eq__`
+    input.py:2:29: error[unsupported-syntax] `__eq__` with a parameter of a type other than `object` is not supported
+    input.py:7:9: error[incompatible-method-override] Invalid override of method `__eq__`: Definition is incompatible with `object.__eq__`
+    input.py:7:40: error[unsupported-syntax] `__eq__` that returns a type other than `bool` is not supported
+    input.py:12:9: error[unsupported-syntax] `__eq__` with parameters other than the 2 that Python passes by position is not supported
+    input.py:18:9: error[unsupported-syntax] decorator on `__eq__` is not supported
+    input.py:18:9: error[incompatible-method-override] Invalid override of method `__eq__`: Definition is incompatible with `object.__eq__`
+    input.py:23:9: error[incompatible-method-override] Invalid override of method `__eq__`: Definition is incompatible with `C.__eq__`
+    input.py:24:12: error[unsupported-syntax] using the result of an `__eq__` that can return `NotImplemented` is not supported
+    input.py:26:13: error[unsupported-type] `NotImplemented` has type NotImplementedType
+    input.py:30:16: error[unsupported-syntax] using the result of an `__eq__` that can return `NotImplemented` is not supported
+    input.py:33:16: error[unsupported-type] `NotImplemented` has type NotImplementedType
+    input.py:38:40: error[unsupported-type] `NotImplemented` has type NotImplementedType
+    input.py:40:9: error[incompatible-method-override] Invalid `__hash__` definition: Expected `(() -> int) | None`
+    input.py:40:9: error[unsupported-syntax] `__hash__` with parameters other than the 1 that Python passes by position is not supported
+    input.py:41:16: error[unsupported-syntax] calling the value of attribute `__hash__` is not supported yet
+    input.py:41:16: error[not-callable] Object of type `None` is not callable
+    input.py:43:9: error[unsupported-syntax] method `__ne__` is not supported yet
+    input.py:47:7: error[unsupported-syntax] attribute `__eq__` is not supported yet
+    input.py:47:22: error[unsupported-syntax] attribute `__eq__` is not supported yet
+    input.py:47:45: error[unsupported-syntax] attribute `__hash__` is not supported yet
+    input.py:47:45: error[not-callable] Object of type `None` is not callable
+    input.py:48:5: error[unsupported-syntax] attribute `__eq__` is not supported yet
+    input.py:52:29: error[unsupported-syntax] `__eq__` with a parameter of a type other than `object` is not supported
+    input.py:57:29: error[unsupported-syntax] `__eq__` with a parameter of a type other than `object` is not supported
     ");
 }

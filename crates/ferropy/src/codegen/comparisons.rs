@@ -103,7 +103,10 @@ impl Emitter<'_, '_> {
             )
         };
         let (l, r) = (self.operand_type(left)?, self.operand_type(right)?);
-        if !ordering && (union(l) || union(r)) && !same_object(l, left, r, right) {
+        if !ordering
+            && (union(l) || union(r))
+            && (self.compares(l) || !same_object(l, left, r, right))
+        {
             let a = self.tagged_operand(left)?;
             let b = self.tagged_operand(right)?;
             let test = quote!(#a.equals(&#b)?);
@@ -155,6 +158,11 @@ impl Emitter<'_, '_> {
         let a = number((owned(left, a, l), l));
         let b = number((owned(right, b, r), r));
         Ok(quote!((#a #op #b)))
+    }
+
+    // Report whether `ty` is a class with an `__eq__`.
+    fn compares(&self, ty: RustType) -> bool {
+        matches!(ty, RustType::Object(class) if self.classes.defined(class.index, "__eq__").is_some())
     }
 
     pub(super) fn is_none(

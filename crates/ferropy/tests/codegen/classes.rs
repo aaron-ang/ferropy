@@ -1212,6 +1212,82 @@ fn text_methods_run_where_the_text_is_needed() {
     differential::compare(include_str!("../fixtures/text_effects.py"));
 }
 
+#[test]
+fn objects_compare_and_hash_with_their_methods() {
+    differential::compare(include_str!("../fixtures/object_equality.py"));
+}
+
+#[test]
+fn comparisons_call_the_methods_that_python_calls() {
+    differential::compare(include_str!("../fixtures/equality_calls.py"));
+}
+
+#[test]
+fn set_operations_compare_elements_with_one_hash() {
+    differential::compare(include_str!("../fixtures/equality_sets.py"));
+}
+
+#[test]
+fn exceptions_compare_and_hash_with_their_methods() {
+    differential::compare(include_str!("../fixtures/exception_equality.py"));
+}
+
+#[test]
+fn patterns_functions_and_generators_compare_with_methods() {
+    differential::compare(include_str!("../fixtures/equality_patterns.py"));
+}
+
+#[test]
+fn comparisons_can_change_the_container() {
+    differential::compare(include_str!("../fixtures/equality_mutation.py"));
+}
+
+#[test]
+fn comparisons_can_change_what_an_operation_reads() {
+    differential::compare(include_str!("../fixtures/equality_sources.py"));
+}
+
+#[test]
+fn comparisons_can_end_a_recursion() {
+    differential::compare(include_str!("../fixtures/equality_recursion.py"));
+}
+
+#[test]
+fn comparisons_can_never_return() {
+    differential::compare(indoc! {"
+        from typing import NoReturn
+
+
+        class A:
+            def __eq__(self, other: object) -> NoReturn:
+                raise ValueError('no')
+
+
+        for value in ([A()], [1]):
+            try:
+                print(A() in value)
+            except ValueError as error:
+                print(error)
+    "});
+}
+
+#[test]
+fn comparisons_can_assign_the_operands() {
+    differential::compare(include_str!("../fixtures/equality_effects.py"));
+}
+
+#[test]
+fn hash_of_another_type_raises() {
+    differential::compare_error(indoc! {"
+        class Text:
+            def __hash__(self) -> str:  # type: ignore
+                return 'a'
+
+
+        print({Text()})
+    "});
+}
+
 // `print` has written the first argument when the second one raises.
 #[test]
 fn text_of_another_type_raises() {

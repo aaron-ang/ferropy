@@ -696,7 +696,11 @@ pub(crate) fn holds_function<'db>(
 }
 
 // Report whether `ty` is `object`, whose values can be of any type.
-fn anything<'db>(db: &'db dyn Db, environment: &ProgramEnvironment<'db>, ty: Type<'db>) -> bool {
+pub(crate) fn anything<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    ty: Type<'db>,
+) -> bool {
     let object = KnownClass::Object.to_instance(db, environment);
     match ty {
         Type::Intersection(intersection) => {

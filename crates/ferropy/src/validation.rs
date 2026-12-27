@@ -220,6 +220,7 @@ fn validate_module(
         class: None,
         enclosing: Vec::new(),
         supers: HashSet::new(),
+        deferred: HashSet::new(),
         in_method: false,
         functions: HashSet::new(),
         imported: imported(model, parsed.suite()),
@@ -262,6 +263,8 @@ struct Validator<'a, 'db> {
     enclosing: Vec<(&'a StmtFunctionDef, HashSet<&'a str>)>,
     // The calls of `super` that stand directly in the body of a method.
     supers: HashSet<TextRange>,
+    // The calls of an overridden `__eq__` whose result an `__eq__` returns.
+    deferred: HashSet<TextRange>,
     // Whether the outermost enclosing function is a method, whose nested
     // functions the emitter does not lift.
     in_method: bool,
@@ -1671,6 +1674,14 @@ impl<'a, 'db> Validator<'a, 'db> {
             .and_then(|(def, _)| def.returns.as_deref());
         let iterable =
             returns.is_some_and(|returns| self.handle(returns) == Some(RustType::Iterable));
+        if self.compares() {
+            if analysis::builtin(self.model, value, "NotImplemented") {
+                return;
+            }
+            if let Some(function) = analysis::classes::overridden(self.model, value) {
+                self.deferred.insert(function.range());
+            }
+        }
         if !(iterable && self.visit_iterable_source(value)) {
             self.visit_expr(value);
         }

@@ -10,6 +10,8 @@ use ruff_db::files::File;
 use ruff_python_ast::{
     Alias, Decorator, ExceptHandler, Expr, ExprAttribute, ExprContext, Identifier, Pattern, Stmt,
     StmtClassDef, StmtFunctionDef,
+    helpers::ReturnStatementVisitor,
+    statement_visitor::StatementVisitor,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
@@ -31,7 +33,27 @@ use crate::{
 pub(crate) const TEXT: [&str; 2] = ["__repr__", "__str__"];
 
 /// The methods that the runtime calls.
-pub(crate) const HOOKS: [&str; 3] = ["__del__", TEXT[0], TEXT[1]];
+pub(crate) const HOOKS: [&str; 5] = ["__del__", TEXT[0], TEXT[1], "__eq__", "__hash__"];
+
+/// Report whether `def`, an `__eq__`, can return `NotImplemented`, itself or
+/// from the method it overrides.
+pub(crate) fn defers(model: &SemanticModel, def: &StmtFunctionDef) -> bool {
+    let mut returns = ReturnStatementVisitor::default();
+    returns.visit_body(&def.body);
+    let mut values = returns
+        .returns
+        .iter()
+        .filter_map(|ret| ret.value.as_deref());
+    values.any(|value| {
+        analysis::builtin(model, value, "NotImplemented") || overridden(model, value).is_some()
+    })
+}
+
+/// The function of a call `super().__eq__(other)`.
+pub(crate) fn overridden<'a>(model: &SemanticModel, expr: &'a Expr) -> Option<&'a ExprAttribute> {
+    let function = expr.as_call_expr()?.func.as_attribute_expr()?;
+    (&function.attr == "__eq__" && analysis::is_super(model, &function.value)).then_some(function)
+}
 
 /// Every class statement in the program that can run.
 pub(crate) struct Classes<'a, 'db> {
@@ -511,6 +533,30 @@ impl<'a, 'db> Classes<'a, 'db> {
     pub(crate) fn formats(&self) -> bool {
         (0..self.entries.len())
             .any(|class| TEXT.iter().any(|name| self.defined(class, name).is_some()))
+    }
+
+    /// Report whether any class defines `__eq__` or `__hash__`, so that
+    /// comparing or hashing a value can run the program's code.
+    pub(crate) fn compares(&self) -> bool {
+        (0..self.entries.len()).any(|class| {
+            ["__eq__", "__hash__"]
+                .iter()
+                .any(|name| self.defined(class, name).is_some())
+        })
+    }
+
+    /// Report whether objects of the class at `class` have no hash, since the
+    /// first class with an `__eq__` in its method resolution order comes
+    /// before any `__hash__`.
+    pub(crate) fn unhashable(&self, class: usize) -> bool {
+        let binds = |class: usize, name: &str| {
+            let mut members = self.entries[class].members.iter();
+            members.any(|member| member.name == name)
+        };
+        self.line(class)
+            .into_iter()
+            .find(|&class| binds(class, "__eq__") || binds(class, "__hash__"))
+            .is_some_and(|class| !binds(class, "__hash__"))
     }
 
     /// The `__del__` method of the class at `class`, with the class whose

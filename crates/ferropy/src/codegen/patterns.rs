@@ -281,7 +281,7 @@ impl Emitter<'_, '_> {
             let text = literal.value.to_str();
             return Ok(match ty {
                 RustType::String => quote!((#place == #text)),
-                RustType::Value => quote!(rt::patterns::is_str(&#place, #text)),
+                RustType::Value => quote!(rt::patterns::is_str(&#place, #text)?),
                 _ => quote!(false),
             });
         }

@@ -163,10 +163,10 @@ impl Emitter<'_, '_> {
         let (b, _) = self.value_operand(right)?;
         let b = stmt::ungroup(b);
         Ok(match op {
-            CmpOp::Eq => quote!(#a.equals(&Source::from(#b))),
-            CmpOp::NotEq => quote!((!#a.equals(&Source::from(#b)))),
-            CmpOp::Lt => quote!(#a.less(&Source::from(#b))),
-            CmpOp::Gt => quote!(#a.greater(&Source::from(#b))),
+            CmpOp::Eq => quote!(#a.equals(&Source::from(#b))?),
+            CmpOp::NotEq => quote!((!#a.equals(&Source::from(#b))?)),
+            CmpOp::Lt => quote!(#a.less(&Source::from(#b))?),
+            CmpOp::Gt => quote!(#a.greater(&Source::from(#b))?),
             CmpOp::LtE => quote!(#a.is_subset(Source::from(#b))?),
             CmpOp::GtE => quote!(#a.is_superset(Source::from(#b))?),
             _ => unreachable!("only equality and ordering compare sets"),
