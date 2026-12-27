@@ -650,6 +650,7 @@ fn rejects_reads_that_ty_cannot_show_to_be_safe() {
     input.py:16:15: error[unsupported-syntax] reading `counts` where a `try` statement that ends early can leave another type is not supported yet
     input.py:28:15: error[unsupported-syntax] reading `state` where a `try` statement that ends early can leave another type is not supported yet
     input.py:38:30: error[unsupported-syntax] reading `number` where a `try` statement that ends early can leave another type is not supported yet
+    input.py:38:30: error[unsupported-type] `number` has type Never
     ");
 }
 
