@@ -3,7 +3,7 @@
 //! An alias has no native value, so only annotations can name it.
 
 use ruff_python_ast::{
-    Expr, Stmt, TypeParams,
+    Expr, Operator, Stmt, TypeParams,
     visitor::{self, Visitor},
 };
 use ruff_text_size::Ranged;
@@ -12,7 +12,7 @@ use ty_python_semantic::SemanticModel;
 use crate::{
     analysis::{
         self,
-        aliases::{self, TypeName},
+        aliases::{self, InferredType, TypeName},
     },
     diagnostics::Report,
     program::Program,
@@ -58,7 +58,7 @@ impl<'a> Visitor<'a> for Reads<'_, '_> {
                 name,
                 value: Some(value),
             }) => {
-                if !names_types(value) {
+                if !names_types(self.program, self.module, value) {
                     let construct = format!("type alias `{}` whose value runs code", name.id);
                     self.unsupported(value, construct);
                 }
@@ -84,7 +84,8 @@ impl<'a> Visitor<'a> for Reads<'_, '_> {
 
 // Report whether evaluating `value` only reads names, attributes and
 // literals and combines them into types.
-fn names_types(value: &Expr) -> bool {
+fn names_types(program: &Program, module: usize, value: &Expr) -> bool {
+    let names = |value: &Expr| names_types(program, module, value);
     match value {
         Expr::Name(_)
         | Expr::StringLiteral(_)
@@ -93,14 +94,51 @@ fn names_types(value: &Expr) -> bool {
         | Expr::BooleanLiteral(_)
         | Expr::NoneLiteral(_)
         | Expr::EllipsisLiteral(_) => true,
-        Expr::Attribute(attr) => names_types(&attr.value),
+        Expr::Attribute(attr) => names(&attr.value),
         Expr::Subscript(subscript) => {
-            names_types(&subscript.value) && names_types(&subscript.slice)
+            let annotated = aliases::is_annotated(&program.modules[module].model, &subscript.value);
+            matches!(*subscript.value, Expr::Name(_) | Expr::Attribute(_))
+                && names(&subscript.value)
+                && match subscript.slice.as_ref() {
+                    Expr::Tuple(tuple) if annotated => {
+                        let mut arguments = tuple.iter();
+                        arguments.next().is_none_or(names)
+                            && arguments.all(|value| reads_metadata(program, module, value))
+                    }
+                    slice => names(slice),
+                }
         }
-        Expr::BinOp(union) => names_types(&union.left) && names_types(&union.right),
+        Expr::BinOp(union) => {
+            union.op == Operator::BitOr && names(&union.left) && names(&union.right)
+        }
         Expr::UnaryOp(unary) => unary.operand.is_number_literal_expr(),
-        Expr::Tuple(tuple) => tuple.iter().all(names_types),
-        Expr::List(list) => list.iter().all(names_types),
+        Expr::Tuple(tuple) => tuple.iter().all(names),
+        Expr::List(list) => list.iter().all(names),
         _ => false,
+    }
+}
+
+// Report whether evaluating `value`, which `Annotated` attaches to a type, only
+// reads names and literals or combines them into types. ty does not check that
+// metadata is a type, so any other item or operator, or an attribute of an
+// object, runs code there.
+fn reads_metadata(program: &Program, module: usize, value: &Expr) -> bool {
+    match value {
+        Expr::Tuple(tuple) => {
+            let mut items = tuple.iter();
+            items.all(|item| reads_metadata(program, module, item))
+        }
+        Expr::List(list) => {
+            let mut items = list.iter();
+            items.all(|item| reads_metadata(program, module, item))
+        }
+        Expr::Attribute(attr) => program.module_of(module, &attr.value).is_some(),
+        Expr::Subscript(_) | Expr::BinOp(_) => {
+            let model = &program.modules[module].model;
+            let ty = value.inferred_type(model);
+            ty.is_some_and(|ty| aliases::is_type_object(model, ty))
+                && names_types(program, module, value)
+        }
+        value => names_types(program, module, value),
     }
 }

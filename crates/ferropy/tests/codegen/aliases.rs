@@ -612,6 +612,54 @@ fn rejects_alias_as_exception_class() {
 }
 
 #[test]
+fn annotated_metadata_that_only_names_values() {
+    differential::compare_since(
+        "3.12",
+        indoc! {r#"
+        from typing import Annotated, Literal, TypeAlias
+        import typing
+        meta = [1]
+        Z = int
+        A = Annotated[int, 1, "a", -2, meta, None, dict[str, list[Z]], int | None, Literal[1]]
+        B: TypeAlias = typing.Annotated[list[int], ("a", 1)]
+        D = dict[str, Annotated[int, "deep"]]
+        type L = Annotated[int, meta[1]]
+        M = Literal[1, "a"]
+        U = int | None
+        def f(a: A, b: B, d: D, l: L, m: M, u: U) -> None:
+            print(a, b, d, l, m, u)
+        f(1, [2], {"a": 1}, 3, "a", None)
+    "#},
+    );
+}
+
+#[test]
+fn rejects_annotated_metadata_that_runs_code() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import Annotated
+
+
+        class Limit:
+            top: int = 1
+
+
+        meta = [1]
+        limit = Limit()
+        A = Annotated[int, meta[1]]
+        B = Annotated[int, 1 / 0]
+        C = list[Annotated[int, (1, limit.top)]]
+        D = Annotated[int, (list[int],)[limit.top]]
+        E = (list[int],)[limit.top]
+    "}), @"
+    input.py:10:5: error[unsupported-syntax] type alias `A` whose value runs code is not supported
+    input.py:11:5: error[unsupported-syntax] type alias `B` whose value runs code is not supported
+    input.py:12:5: error[unsupported-syntax] type alias `C` whose value runs code is not supported
+    input.py:13:5: error[unsupported-syntax] type alias `D` whose value runs code is not supported
+    input.py:14:5: error[unsupported-syntax] type alias `E` whose value runs code is not supported
+    ");
+}
+
+#[test]
 fn aliases_that_replace_aliases() {
     differential::compare([
         (

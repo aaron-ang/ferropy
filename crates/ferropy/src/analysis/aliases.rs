@@ -78,6 +78,14 @@ pub(crate) fn declares_alias(model: &SemanticModel, annotation: &Expr) -> bool {
     )
 }
 
+/// Report whether `expr` names `typing.Annotated`.
+pub(crate) fn is_annotated(model: &SemanticModel, expr: &Expr) -> bool {
+    matches!(
+        InferredType::inferred_type(expr, model),
+        Some(Type::SpecialForm(SpecialFormType::Annotated))
+    )
+}
+
 /// Report whether assigning `value` to a name makes the name a type alias.
 pub(crate) fn is_alias(model: &SemanticModel, value: &Expr) -> bool {
     matches!(
