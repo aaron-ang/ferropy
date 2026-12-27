@@ -306,7 +306,7 @@ impl<'a, 'db> Objects<'_, 'a, 'db> {
         list_members::all_members(model.db(), &model.program_environment(), class)
             .into_iter()
             .find(|member| member.name == name)
-            .map(|member| member.ty)
+            .map(|member| analysis::aliases::expand(model.db(), member.ty))
     }
 
     fn have(self, class: usize, name: &str) -> bool {

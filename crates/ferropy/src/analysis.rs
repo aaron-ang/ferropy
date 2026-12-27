@@ -128,13 +128,13 @@ pub(crate) fn attribute_type<'db>(
 ) -> Option<Type<'db>> {
     let ty = ide_support::static_member_type_for_attribute(model, attribute)?;
     if !matches!(ty, Type::SlotDescriptor(_)) {
-        return Some(ty);
+        return Some(aliases::expand(model.db(), ty));
     }
     let object = attribute.value.inferred_type(model)?;
     list_members::all_members(model.db(), &model.program_environment(), object)
         .into_iter()
         .find(|member| member.name == attribute.attr.id)
-        .map(|member| member.ty)
+        .map(|member| aliases::expand(model.db(), member.ty))
 }
 
 // Report whether ty types `expr` as `Never`, as it does a `NoReturn`

@@ -518,7 +518,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         list_members::all_members(self.model.db(), &self.environment, members)
             .into_iter()
             .find(|member| self.classes.mangled(Some(class), &member.name) == name)
-            .map(|member| member.ty)
+            .map(|member| analysis::aliases::expand(self.model.db(), member.ty))
     }
 
     // An accessor that a property of `base` has and its override in `class`

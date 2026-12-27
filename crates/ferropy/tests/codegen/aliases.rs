@@ -506,6 +506,54 @@ fn rejects_a_value_that_replaces_an_alias_on_some_paths() {
 }
 
 #[test]
+fn aliases_name_container_items_and_attributes() {
+    differential::compare_since(
+        "3.12",
+        indoc! {r#"
+        from collections.abc import Callable
+        type A = int | str
+        type I = int
+        type P = tuple[int, str]
+        type LI = list[I]
+        type F = Callable[[I], I]
+        class C:
+            v: A
+            w: LI
+            def __init__(self, v: A, w: LI) -> None:
+                self.v = v
+                self.w = w
+        def srt(xs: list[A], ys: list[P], zs: dict[I, LI]) -> None:
+            print(sorted(ys), sorted(zs), max(ys))
+            for k, v in zs.items():
+                print(k + 1, sorted(v), v[0] + 1)
+            for a, b in ys:
+                print(a + 1, b + "x")
+            print([x + 1 for y in zs.values() for x in y])
+        def one(xs: list[A]) -> None:
+            print(sorted(xs))
+        def fs(f: F, gs: list[F]) -> None:
+            print(f(1) + 1, gs[0](2) + 1)
+        def opt(xs: list[I | None], m: dict[str, A | None]) -> None:
+            for x in xs:
+                if x is not None:
+                    print(x + 1)
+            v = m["a"]
+            if isinstance(v, int):
+                print(v + 1)
+        srt([1], [(2, "b"), (1, "a")], {2: [3, 1]})
+        one([2, 1])
+        fs(lambda x: x + 1, [lambda x: -x])
+        opt([1, None], {"a": 4})
+        c = C(1, [3, 1])
+        if isinstance(c.v, int):
+            print(c.v + 1)
+        c.w.append(5)
+        print(sorted(c.w), c.w[0] + 1)
+    "#},
+    );
+}
+
+#[test]
 fn aliases_name_exception_classes() {
     differential::compare_since(
         "3.12",
