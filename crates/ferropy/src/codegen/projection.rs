@@ -8,7 +8,7 @@ use super::{
     Emitter, Unsupported,
     expr::{self, Typed},
 };
-use crate::rust_type::RustType;
+use crate::rust_type::{self, RustType};
 
 #[derive(Clone, Copy)]
 pub(super) enum Consumption {
@@ -79,7 +79,7 @@ impl Emitter<'_, '_> {
         let ty = receiver
             .inferred_type(&self.model)
             .ok_or_else(|| anyhow!("{}: missing type", self.location(receiver.start())))?;
-        let Some(specialization) = ty.known_specialization(db, &env, class) else {
+        let Some(specialization) = rust_type::specialization(db, &env, ty, class) else {
             return Ok(RustType::Value);
         };
         let item = specialization.types(db)[position];
