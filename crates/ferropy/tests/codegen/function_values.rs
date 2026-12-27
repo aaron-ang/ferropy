@@ -823,6 +823,54 @@ fn callable_parameters_take_functions_from_attributes() {
 }
 
 #[test]
+fn callable_parameters_take_unpacked_functions() {
+    differential::compare(indoc! {"
+        from collections.abc import Callable
+
+
+        def add(x: int) -> int:
+            return x + 1
+
+
+        def triple(x: int) -> int:
+            return x * 3
+
+
+        def call(f: Callable[[int], int]) -> int:
+            return f(1)
+
+
+        def apply(f: Callable[[int], int], x: int, *rest: int, y: int = 0) -> int:
+            return f(x) + len(rest) + y
+
+
+        def both(f: Callable[[int], int], g: Callable[[int], int]) -> int:
+            return f(g(2))
+
+
+        def forward(*fs: Callable[[int], int]) -> int:
+            return call(*fs)
+
+
+        class Holder:
+            def __init__(self, f: Callable[[int], int]) -> None:
+                self.f = f
+
+            def apply(self, f: Callable[[int], int], x: int) -> int:
+                return f(x)
+
+
+        holder = Holder(triple)
+        pair: tuple[Callable[[int], int], int] = (add, 5)
+        print(call(*(add,)), call(*(holder.f,)))
+        print(apply(*(holder.f, 3)), apply(*(add, 3, 4, 5), y=6), apply(*pair))
+        print(both(*(add, triple)), both(add, *(triple,)))
+        print(forward(add), forward(holder.f))
+        print(holder.apply(*pair), Holder(*(add,)).apply(*(triple, 4)))
+    "});
+}
+
+#[test]
 fn methods_take_and_return_functions() {
     differential::compare(indoc! {r#"
         from collections.abc import Callable

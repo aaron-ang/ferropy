@@ -1862,6 +1862,7 @@ fn unpacked(
     target: RustType,
     item: Option<RustType>,
 ) -> Result<Typed> {
+    let target = held(target);
     match item {
         Some(item) => Consumption::Typed.project(call, value, target, item),
         None => expr::unbox(value, target),
