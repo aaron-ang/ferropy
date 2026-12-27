@@ -105,7 +105,7 @@ fn uv(checkout: &Path, command: &mut Command) -> Result<()> {
     Ok(())
 }
 
-/// How the compiler divided a program, including the local modules it bundles.
+/// How the compiler divided a program, including the bundled local modules that parse.
 #[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub(super) struct Units {
     pub(super) native: usize,
