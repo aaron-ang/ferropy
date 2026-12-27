@@ -133,3 +133,8 @@ fn in_place_operators_raise_when_no_method_handles_them() {
 fn in_place_methods_raise_their_exceptions() {
     differential::compare_error(include_str!("../fixtures/arithmetic_inplace_raises.py"));
 }
+
+#[test]
+fn unary_operators_call_the_methods_of_objects() {
+    differential::compare(include_str!("../fixtures/arithmetic_unary.py"));
+}

@@ -1371,6 +1371,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             }
             Expr::UnaryOp(unary) if unary.op != UnaryOp::Not => {
                 self.check_union(&unary.operand);
+                self.check_unary(expr, unary);
             }
             Expr::Compare(compare) => {
                 for (index, operand) in compare.operands.iter().enumerate() {
@@ -1394,6 +1395,9 @@ impl<'a, 'db> Validator<'a, 'db> {
             {
                 for arg in &call.arguments.args {
                     self.check_union(arg);
+                }
+                if analysis::builtin(self.model, &call.func, "abs") {
+                    self.check_abs(expr, call);
                 }
             }
             _ => {}

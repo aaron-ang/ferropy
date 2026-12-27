@@ -10,7 +10,7 @@ use super::{
     Emitter, Signature, Unsupported, bytes, classes, imports, projection::Consumption,
     scope::Access,
 };
-use crate::analysis::{self, exceptions};
+use crate::analysis::{self, dunder::Dunder, exceptions};
 use crate::program::Binding;
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, List, Tuple};
 
@@ -72,6 +72,13 @@ impl Emitter<'_, '_> {
             }
             if name.id.as_str() == "sorted" {
                 return self.sorted(call);
+            }
+            if name.id.as_str() == "abs"
+                && let [arg] = args
+                && let RustType::Object(_) = self.ty(arg)?
+            {
+                let value = self.expr(arg)?;
+                return self.object_unary(call.range(), Dunder::Abs, "abs()", value, inferred);
             }
             if name.id.as_str() == "print" {
                 let print = self.print(call)?;

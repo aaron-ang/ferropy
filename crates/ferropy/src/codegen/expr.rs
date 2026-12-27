@@ -584,7 +584,7 @@ impl Emitter<'_, '_> {
                 let test = self.truth(&unary.operand)?;
                 quote!((!#test))
             }
-            Expr::UnaryOp(unary) => return self.unary(expr, unary),
+            Expr::UnaryOp(unary) => return self.unary(expr, unary, inferred),
             Expr::BinOp(binary) => return self.binary_expr(expr, binary, inferred),
             // Python returns an operand, so only `bool` operands keep its value.
             Expr::BoolOp(boolean) if inferred == Bool => {
@@ -682,11 +682,17 @@ impl Emitter<'_, '_> {
         Ok(quote!((#(#tests)*)))
     }
 
-    fn unary(&mut self, expr: &Expr, unary: &ExprUnaryOp) -> Result<Typed> {
+    fn unary(&mut self, expr: &Expr, unary: &ExprUnaryOp, inferred: RustType) -> Result<Typed> {
         if let Some(value) = signed_literal(expr) {
             return Ok((quote!(PyInt::from(#value)), RustType::Int));
         }
         let (value, ty) = self.expr(&unary.operand)?;
+        if let RustType::Object(_) = ty
+            && let Some(dunder) = analysis::operators::unary_method(unary.op)
+        {
+            let label = format!("unary {}", unary.op);
+            return self.object_unary(expr.range(), dunder, &label, (value, ty), inferred);
+        }
         Ok(match (unary.op, ty) {
             (UnaryOp::UAdd, RustType::Int | F64 | Complex) => (value, ty),
             (UnaryOp::USub, RustType::Int) => (quote!((-#value)), ty),

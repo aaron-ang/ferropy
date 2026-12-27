@@ -3,7 +3,7 @@
 
 use std::ptr;
 
-use ruff_python_ast::{Operator, StmtFunctionDef};
+use ruff_python_ast::{Operator, StmtFunctionDef, UnaryOp};
 
 use crate::{
     analysis::{
@@ -142,6 +142,40 @@ pub(crate) fn augmented_attempts<'a, 'db>(
     }
     list.extend(attempts(program, classes, op, left, right));
     list
+}
+
+/// The method that the unary operator `op` calls on its operand, or `None`
+/// for `not`, which tests the truth of the operand instead.
+pub(crate) fn unary_method(op: UnaryOp) -> Option<Dunder> {
+    match op {
+        UnaryOp::USub => Some(Dunder::Neg),
+        UnaryOp::UAdd => Some(Dunder::Pos),
+        UnaryOp::Invert => Some(Dunder::Invert),
+        UnaryOp::Not => None,
+    }
+}
+
+/// The method that `dunder` calls on an object of the class `concrete`, which
+/// is the only attempt of a unary operator or of `abs`. The method cannot
+/// return `NotImplemented` to another operand, so the attempt never defers.
+pub(crate) fn unary_attempt<'a, 'db>(
+    program: &Program<'db>,
+    classes: &Classes<'a, 'db>,
+    dunder: Dunder,
+    concrete: usize,
+) -> Option<Attempt<'a>> {
+    let (owner, def) = classes.defined(concrete, dunder)?;
+    let module = classes.entries[owner].module;
+    let defers = classes::defers(&program.modules[module].model, def);
+    Some(Attempt {
+        side: Side::Left,
+        dunder,
+        owner,
+        def,
+        concrete,
+        other: None,
+        defers,
+    })
 }
 
 // Report whether the class `right` is a proper subclass of `left` whose

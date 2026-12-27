@@ -10,7 +10,10 @@ use ruff_python_ast::{Expr, Operator};
 use ruff_text_size::TextRange;
 
 use super::{Emitter, expr::Typed, functions};
-use crate::{analysis::classes::Role, analysis::operators, rust_type::RustType};
+use crate::{
+    analysis::{classes::Role, dunder::Dunder, operators},
+    rust_type::RustType,
+};
 
 // An operand of a binary operator and the name of its type in messages.
 #[derive(Clone)]
@@ -68,6 +71,41 @@ impl Emitter<'_, '_> {
         };
         let body = self.left_operand(operation, &left, &right, result)?;
         Ok((quote!({ let (left, right) = (#a, #b); #body }), result))
+    }
+
+    // Emit a unary operator or `abs` on an object: the method of its class,
+    // which takes no other operand and returns a value. `label` names the
+    // operator in the `TypeError` for a class that lacks the method.
+    pub(super) fn object_unary(
+        &mut self,
+        range: TextRange,
+        dunder: Dunder,
+        label: &str,
+        (code, ty): Typed,
+        result: RustType,
+    ) -> Result<Typed> {
+        let result = functions::boundary(result);
+        let RustType::Object(class) = ty else {
+            unreachable!("only an object has a method to call")
+        };
+        self.dispatch(range.start(), &code, class, |scope, concrete, handle| {
+            let Some(attempt) =
+                operators::unary_attempt(scope.program, scope.classes, dunder, concrete)
+            else {
+                let name = scope.classes.entries[concrete].statement.name.as_str();
+                return Ok((
+                    quote!(rt::object::bad_operand::<#result>(#label, #name)?),
+                    result,
+                ));
+            };
+            let name: &str = dunder.into();
+            let Some(sig) = scope.method_signature(attempt.owner, concrete, name, Role::Method)
+            else {
+                return scope.undeclared_class(&range, result);
+            };
+            let called = scope.accessor(range.start(), sig, &handle, concrete, None)?;
+            Ok((scope.converted(called, result, range.start())?, result))
+        })
     }
 
     // Dispatch on the left operand, then on the right one.

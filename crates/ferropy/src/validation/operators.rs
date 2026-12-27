@@ -1,13 +1,15 @@
-//! Check the binary operators whose operands include an object of a class the
-//! program defines, for every pair of classes that the operands can be.
+//! Check the operators that call methods of an object of a class the program
+//! defines: binary and augmented operators for every pair of classes that the
+//! operands can be, and unary operators and `abs` for every class.
 
-use ruff_python_ast::{Expr, ExprBinOp, Operator, StmtAugAssign};
+use ruff_python_ast::{Expr, ExprBinOp, ExprCall, ExprUnaryOp, Operator, StmtAugAssign};
 use ruff_text_size::{Ranged, TextRange};
 
 use super::Validator;
 use crate::{
     analysis::{
         aliases::InferredType,
+        dunder::Dunder,
         operators::{self, Attempt, Side},
     },
     rust_type::RustType,
@@ -55,6 +57,54 @@ impl Validator<'_, '_> {
         self.check_pairs(assign.range(), assign.op, operands, target, true);
     }
 
+    // Check the method that a unary operator calls for each class of its
+    // operand, against the type of the expression.
+    pub(super) fn check_unary(&mut self, expr: &Expr, unary: &ExprUnaryOp) {
+        let Some(dunder) = operators::unary_method(unary.op) else {
+            return;
+        };
+        let subject = format!("a `{unary}`", unary = unary.op);
+        self.check_method(expr, &unary.operand, dunder, &subject);
+    }
+
+    // Check the method that `abs` calls on its argument.
+    pub(super) fn check_abs(&mut self, expr: &Expr, call: &ExprCall) {
+        if let [argument] = call.arguments.args.as_ref() {
+            self.check_method(expr, argument, Dunder::Abs, "the `abs()` call");
+        }
+    }
+
+    // Check the method that a unary operator or `abs` calls on an object of
+    // each class that `operand` can be. The method takes no other operand, so
+    // only its result can fail to fit the expression.
+    fn check_method(&mut self, expr: &Expr, operand: &Expr, dunder: Dunder, subject: &str) {
+        let Some(ty @ RustType::Object(_)) = self.operand_type(operand) else {
+            return;
+        };
+        let Some(result) = expr
+            .inferred_type(self.model)
+            .and_then(|ty| self.rust_type(ty).ok())
+        else {
+            return;
+        };
+        for concrete in self.concrete(ty).into_iter().flatten() {
+            let Some(attempt) =
+                operators::unary_attempt(self.program, self.classes, dunder, concrete)
+            else {
+                continue;
+            };
+            let pair = Pair {
+                subject: subject.to_owned(),
+                types: (ty, ty),
+                result,
+            };
+            if let Some(construct) = self.attempt_error(&pair, &attempt) {
+                self.unsupported(expr.range(), &Unsupported::new(construct, false));
+                return;
+            }
+        }
+    }
+
     // Report the first attempt, for each pair of classes that the operands can
     // be, that the emitter could not pass an operand to or use the result of.
     fn check_pairs(
@@ -76,10 +126,10 @@ impl Validator<'_, '_> {
             return;
         }
         let classes = self.classes;
-        let symbol = if augmented {
-            format!("{}=", op.as_str())
+        let subject = if augmented {
+            format!("a `{}=`", op.as_str())
         } else {
-            op.as_str().to_owned()
+            format!("a `{}`", op.as_str())
         };
         for a in self.concrete(left) {
             for b in self.concrete(right) {
@@ -89,7 +139,7 @@ impl Validator<'_, '_> {
                     operators::attempts(self.program, classes, op, a, b)
                 };
                 let pair = Pair {
-                    symbol: symbol.clone(),
+                    subject: subject.clone(),
                     types: (left, right),
                     result,
                 };
@@ -129,8 +179,8 @@ impl Validator<'_, '_> {
         };
         let owner = &self.program.modules[self.classes.entries[attempt.owner].module].model;
         let caller = format!(
-            "a `{}` that can call `{}.{}`",
-            pair.symbol, self.classes.entries[attempt.concrete].statement.name, attempt.dunder,
+            "{} that can call `{}.{}`",
+            pair.subject, self.classes.entries[attempt.concrete].statement.name, attempt.dunder,
         );
         let other = attempt
             .other
@@ -175,7 +225,8 @@ impl Validator<'_, '_> {
 
 // A pair of operands and the result that the operator gives.
 struct Pair {
-    symbol: String,
+    // The operation as a message names it, such as "a `+`".
+    subject: String,
     types: (RustType, RustType),
     result: RustType,
 }

@@ -1445,3 +1445,40 @@ fn text_formatting_of_objects() {
     input.py:14:1: error[unsupported-operation] `%` between `Literal["%s"]` and `Formats` is not supported
     "#);
 }
+
+#[test]
+fn unary_methods() {
+    let errors = report(indoc! {"
+        class Base:
+            def __neg__(self) -> 'Base':
+                return self
+
+            def __abs__(self) -> int:
+                return 1
+
+
+        class Child(Base):
+            def __neg__(self) -> int:
+                return 1
+
+            def __abs__(self) -> str:
+                return 'child'
+
+
+        def negate(b: Base) -> Base:
+            return -b
+
+
+        def size(b: Base) -> int:
+            return abs(b)
+
+
+        print(negate(Child()), size(Child()))
+    "});
+    insta::assert_snapshot!(errors, @r#"
+    input.py:10:9: error[incompatible-method-override] Invalid override of method `__neg__`: Definition is incompatible with `Base.__neg__`
+    input.py:13:9: error[incompatible-method-override] Invalid override of method `__abs__`: Definition is incompatible with `Base.__abs__`
+    input.py:18:12: error[unsupported-syntax] a `-` that can call `Child.__neg__` and get a type that the expression does not have is not supported
+    input.py:22:12: error[unsupported-syntax] the `abs()` call that can call `Child.__abs__` and get a type that the expression does not have is not supported
+    "#);
+}

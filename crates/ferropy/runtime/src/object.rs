@@ -463,6 +463,19 @@ pub fn unsupported_operands<T>(operator: &str, left: &str, right: &str) -> Resul
     ))
 }
 
+/// The `TypeError` for a unary operator or `abs` that the operand's class does
+/// not define.
+///
+/// # Errors
+///
+/// Always returns the `TypeError`, for the caller to propagate.
+pub fn bad_operand<T>(operator: &str, operand: &str) -> Result<T> {
+    Err(raise!(
+        TypeError,
+        "bad operand type for {operator}: '{operand}'"
+    ))
+}
+
 /// An attribute of an object, unset until code assigns it.
 ///
 /// No access keeps the attribute borrowed, so code that a dropped value runs
