@@ -245,10 +245,10 @@ fn runs_with_unpaired_surrogate_paths(python: &str) {
     runs_from_paths(python, &name("cache-", ""), &name("app-", ".exe"));
 }
 
-// Run a program with the cache in `cache` and then as the binary renamed to
-// `binary`, both in the test directory, as CPython runs it. A spawn worker
-// starts from the binary and, with `FERROPY_CACHE_DIR` gone, shares the
-// parent's `sys.prefix` only if it inherits the cache path. It uses an
+// Run a program with the cache in `cache` and then as a copy of the binary
+// named `binary`, both in the test directory, as CPython runs it. A spawn
+// worker starts from the binary and, with `FERROPY_CACHE_DIR` gone, shares
+// the parent's `sys.prefix` only if it inherits the cache path. It uses an
 // executor rather than a pool, as `processes.py` explains.
 #[cfg(any(target_os = "linux", windows))]
 fn runs_from_paths(python: &str, cache: &OsStr, binary: &OsStr) {
@@ -280,16 +280,17 @@ fn runs_from_paths(python: &str, cache: &OsStr, binary: &OsStr) {
     assert_same(python, &output, &expected);
     assert!(cache.join("run").is_dir());
 
-    let renamed = dir.join(binary);
-    fs::rename(built, &renamed).unwrap();
-    let output = run(native(&renamed).env("FERROPY_CACHE_DIR", &cache));
+    // Windows can refuse to rename a binary that has just run.
+    let copied = dir.join(binary);
+    fs::copy(built, &copied).unwrap();
+    let output = run(native(&copied).env("FERROPY_CACHE_DIR", &cache));
     assert_same(python, &output, &expected);
 
     // Under `PYTHONSAFEPATH`, the binary still puts its bundled `program/`
     // directory first on `sys.path`, which holds the cache path. `python
     // paths.py` cannot import `helper` under the variable, so there is no
     // CPython run to compare with.
-    let output = run(native(&renamed)
+    let output = run(native(&copied)
         .env("FERROPY_CACHE_DIR", &cache)
         .env("PYTHONSAFEPATH", "1"));
     let stdout = |output: &Output| String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
