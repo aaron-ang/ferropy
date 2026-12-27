@@ -311,6 +311,10 @@ impl<'a> Validator<'a, '_> {
             self.unsupported(argument.range(), &syntax::starred_argument());
             return;
         }
+        self.visit_message(argument);
+    }
+
+    fn visit_message(&mut self, argument: &'a Expr) {
         self.visit_expr(argument);
         // The exception keeps the argument's text, which must not change.
         let mutable = argument
@@ -1820,6 +1824,14 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 self.class_body = class_body;
             }
             Stmt::Raise(raise) => self.visit_raise(raise),
+            Stmt::Assert(assert) => {
+                self.visit_expr(&assert.test);
+                if let Some(message) = &assert.msg
+                    && !analysis::passes(self.model, assert)
+                {
+                    self.visit_message(message);
+                }
+            }
             Stmt::Try(clauses) => self.visit_try(clauses),
             Stmt::With(s) => {
                 for item in &s.items {

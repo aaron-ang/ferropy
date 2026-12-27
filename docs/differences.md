@@ -44,6 +44,11 @@ interrupts the program, or when `print` cannot write its output. The program
 ends instead. A sequence repetition whose result does not fit in memory
 raises `MemoryError`, which they do handle.
 
+## Assertions in native code
+
+Native code always checks `assert` statements. It ignores `PYTHONOPTIMIZE`,
+which makes CPython skip them.
+
 ## Running the program
 
 The binary runs like `python app.py` from the unpacked directory, except:
