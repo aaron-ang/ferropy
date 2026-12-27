@@ -368,4 +368,15 @@ fn operands_can_change_the_receiver_while_they_iterate() {
     let s = set([1, 2, 3]);
     s.intersection_update(vec![growing(&s)]).unwrap();
     assert_eq!(sorted(s), ["1", "2", "3"]);
+    let s = set([1, 2]);
+    let replaced = s.clone();
+    let operand = Source::fallible([1, 2].into_iter().map(move |n| {
+        if n == 2 {
+            replaced.remove(&int(1))?;
+            replaced.add(int(3))?;
+        }
+        Ok(int(n))
+    }));
+    s.intersection_update(vec![operand]).unwrap();
+    assert_eq!(sorted(s), ["1", "2"]);
 }

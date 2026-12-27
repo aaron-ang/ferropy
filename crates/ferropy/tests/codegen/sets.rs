@@ -145,6 +145,31 @@ fn none_strings_and_tuples_in_sets() {
 // after any change to the elements, so only changes of size compare with
 // CPython.
 #[test]
+fn in_place_methods_take_iterables_that_change_the_set() {
+    differential::compare(indoc! {"
+        def change(s: set[int], n: int) -> int:
+            if n == 2:
+                s.remove(1)
+                s.add(9)
+            return n
+
+
+        s = {1, 2}
+        s.intersection_update(change(s, n) for n in [1, 2])
+        print(sorted(s))
+        s = {1, 2}
+        s.difference_update(change(s, n) for n in [3, 2])
+        print(sorted(s))
+        s = {1, 2}
+        s.symmetric_difference_update(change(s, n) for n in [3, 2])
+        print(sorted(s))
+        s = {1, 2}
+        s.update(change(s, n) for n in [3, 2])
+        print(sorted(s))
+    "});
+}
+
+#[test]
 fn changes_while_iterating() {
     differential::compare(indoc! {"
         s: set[int] = {0, 1, 2}

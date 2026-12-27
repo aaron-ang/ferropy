@@ -91,12 +91,14 @@ impl Table {
         mem::replace(self, empty)
     }
 
-    // Keep only the elements of `subset`, which holds no others, as the
-    // objects `subset` holds. With every element kept, each object is
-    // replaced in place, so the table does not change. Return the elements it
-    // no longer holds, for a caller to drop once it no longer borrows the set.
-    fn keep(&mut self, mut subset: Table) -> Table {
-        if subset.len() != self.len() {
+    // Keep only the elements of `subset`, as the objects `subset` holds. It
+    // was taken from this table when `changes` was `since`. If the table
+    // changed later, it can lack some of them. With every element kept, each
+    // object is replaced in place, so the table does not change. Return the
+    // elements it no longer holds, for a caller to drop once it no longer
+    // borrows the set.
+    fn keep(&mut self, mut subset: Table, since: u64) -> Table {
+        if self.changes != since || subset.len() != self.len() {
             let changes = self.changes + 1;
             return mem::replace(self, Self { changes, ..subset });
         }
@@ -746,8 +748,9 @@ impl PySet {
     /// Raises the errors of iterating an operand, and a type error for an
     /// unhashable element.
     pub fn intersection_update(&self, others: Vec<Source>) -> Result<()> {
+        let since = self.table().changes;
         let result = intersection_multi(self, others)?;
-        let _removed = self.0.borrow_mut().keep(result);
+        let _removed = self.0.borrow_mut().keep(result, since);
         Ok(())
     }
 
