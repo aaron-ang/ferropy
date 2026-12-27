@@ -78,6 +78,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         self.check_bases(index, class);
         self.check_members(index);
         self.check_overrides(index);
+        self.check_siblings(index, class);
         self.check_values(index);
         self.check_slots(index);
         let mut private = PrivateNames {
@@ -88,17 +89,12 @@ impl<'a, 'db> Validator<'a, 'db> {
     }
 
     fn check_bases(&mut self, index: usize, class: &'a StmtClassDef) {
-        let mut inherits = false;
         for (base, expr) in self.classes.entries[index].bases.iter().zip(class.bases()) {
             let construct = match base {
-                Base::Class(_) if inherits => "class with more than one base class",
                 Base::Class(_) if self.named_class(expr).is_none() => {
                     "base class other than the name of a class"
                 }
-                Base::Class(_) => {
-                    inherits = true;
-                    continue;
-                }
+                Base::Class(_) => continue,
                 Base::External(_) if analysis::builtin(self.model, expr, "object") => continue,
                 Base::External(_) => "base class from outside the program",
                 Base::Unknown => "base class that ty cannot determine",
@@ -214,6 +210,86 @@ impl<'a, 'db> Validator<'a, 'db> {
                 self.unsupported(range, &Unsupported::new(construct, false));
             }
         }
+    }
+
+    // A class that inherits from two unrelated classes makes the first one's
+    // attributes override the second one's.
+    fn check_siblings(&mut self, index: usize, class: &StmtClassDef) {
+        let classes = self.classes;
+        let line = classes.line(index);
+        let related = |a: usize, b: usize| classes.line(a).contains(&b);
+        let mut reported = HashSet::new();
+        for (position, &first) in line.iter().enumerate().skip(1) {
+            for &second in &line[position + 1..] {
+                // A base class that inherits from both has the same conflict.
+                if line[1..]
+                    .iter()
+                    .any(|&base| related(base, first) && related(base, second))
+                {
+                    continue;
+                }
+                let entry = &classes.entries[second];
+                let bound = entry.members.iter().map(|member| &member.name);
+                let assigned = entry.assignments.iter().map(|assignment| &assignment.name);
+                for name in bound.chain(assigned) {
+                    if special(name)
+                        || reported.contains(name)
+                        || !self.conflict(index, first, second, name)
+                    {
+                        continue;
+                    }
+                    reported.insert(name);
+                    let construct = format!(
+                        "inheriting `{name}` from `{}` and `{}`, which define it differently,",
+                        classes.entries[first].statement.name, entry.statement.name,
+                    );
+                    self.unsupported(class.name.range(), &Unsupported::new(construct, false));
+                }
+            }
+        }
+    }
+
+    // Report whether code that expects the attribute `name` of `second`
+    // cannot use that of `first`, which hides it in objects of `class`.
+    fn conflict(&self, class: usize, first: usize, second: usize, name: &str) -> bool {
+        let classes = self.classes;
+        let (a, b) = (
+            Bound::of(classes, first, name),
+            Bound::of(classes, second, name),
+        );
+        let (Some(a), Some(b)) = (a, b) else {
+            return false;
+        };
+        let of = |class| self.stored_type(class, name);
+        let covers = |from: usize, to: usize| matches!((of(from), of(to)), (Some(from), Some(to)) if self.assignable(from, to));
+        // The other class gives a declared attribute its value.
+        let stored = |bound: &Bound| {
+            matches!(
+                bound,
+                Bound::Slot | Bound::Instance | Bound::Body(Kind::Value)
+            )
+        };
+        match (&a, &b) {
+            (Bound::Declared, b) => return stored(b) && !covers(second, first),
+            (a, Bound::Declared) => return stored(a) && !covers(first, second),
+            _ => {}
+        }
+        let same = match (&a, &b) {
+            (Bound::Body(a), Bound::Body(b)) => a == b,
+            (Bound::Slot, Bound::Body(_)) | (Bound::Body(_), Bound::Slot) => false,
+            (a, b) => stored(a) && stored(b),
+        };
+        if !same || self.missing_accessor(first, second, name).is_some() {
+            return true;
+        }
+        // ty compares functions and properties, and `check_values` compares an
+        // attribute of the class itself with both.
+        if matches!(a, Bound::Body(Kind::Function(_) | Kind::Property))
+            || Bound::of(classes, class, name).is_some()
+        {
+            return false;
+        }
+        !(covers(first, second) && covers(second, first))
     }
 
     fn assignable(&self, from: Type<'db>, to: Type<'db>) -> bool {
@@ -602,6 +678,41 @@ impl Kind {
             MemberKind::Value(_) => Self::Value,
             MemberKind::Declaration | MemberKind::Other => Self::Other,
         })
+    }
+}
+
+// How a class gives its instances an attribute.
+enum Bound {
+    Body(Kind),
+    Slot,
+    Instance,
+    Declared,
+}
+
+impl Bound {
+    fn of(classes: &Classes, class: usize, name: &str) -> Option<Self> {
+        if let Some(kind) = Kind::of(classes, class, name) {
+            return Some(Self::Body(kind));
+        }
+        if classes
+            .slots(class)
+            .is_some_and(|slots| slots.iter().any(|slot| slot == name))
+        {
+            return Some(Self::Slot);
+        }
+        let mut assignments = classes.entries[class].assignments.iter();
+        // Assigning a property of a base class runs its setter.
+        let instance = matches!(
+            classes.lookup(class, name),
+            Lookup::Instance | Lookup::Value { .. }
+        );
+        if instance && assignments.any(|set| set.name == name && !set.on_class) {
+            return Some(Self::Instance);
+        }
+        let mut members = classes.entries[class].members.iter();
+        members
+            .any(|member| member.name == name)
+            .then_some(Self::Declared)
     }
 }
 

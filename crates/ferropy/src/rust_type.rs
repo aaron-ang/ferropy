@@ -352,11 +352,17 @@ impl RustType {
                 inner.join(other).optional()
             }
             _ if self.is_numeric() && other.is_numeric() => RustType::Number,
-            // The nearest class that both inherit from.
-            (RustType::Object(a), RustType::Object(b)) => iter::once(a)
-                .chain(a.bases.iter().copied())
-                .find(|base| base.holds(b))
-                .map_or(RustType::Value, RustType::Object),
+            // The class that both inherit from, unless several unrelated
+            // ones hold both.
+            (RustType::Object(a), RustType::Object(b)) => {
+                let shared: Vec<_> = iter::once(a)
+                    .chain(a.bases.iter().copied())
+                    .filter(|base| base.holds(b))
+                    .collect();
+                let nearest = |base: &&'static Class| shared.iter().all(|other| other.holds(base));
+                let nearest = shared.iter().copied().find(nearest);
+                nearest.map_or(RustType::Value, RustType::Object)
+            }
             (RustType::Generator, RustType::Iterable)
             | (RustType::Iterable, RustType::Generator) => RustType::Iterable,
             _ => RustType::Value,
