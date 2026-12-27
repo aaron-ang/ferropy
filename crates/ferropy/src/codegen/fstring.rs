@@ -193,7 +193,7 @@ impl Emitter<'_, '_> {
 // the text is a `String` rather than any value that displays as one.
 fn converted((value, ty): Typed, conversion: ConversionFlag, owned: bool) -> Result<TokenStream> {
     let quoted = matches!(conversion, ConversionFlag::Repr | ConversionFlag::Ascii);
-    // Only text differs between `str` and `repr`, and only text and
+    // Only text and objects differ between `str` and `repr`, and only they and
     // containers can hold code points outside ASCII.
     let repr = match ty {
         RustType::String if quoted => quote!(rt::strings::repr(&#value)),

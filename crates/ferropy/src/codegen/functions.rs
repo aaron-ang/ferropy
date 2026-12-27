@@ -24,7 +24,11 @@ use super::{
     state::{Capture, Fallback, Kind},
     stmt,
 };
-use crate::analysis::{self, classes::Role, closure, flow, rebinding};
+use crate::analysis::{
+    self,
+    classes::{HOOKS, Role},
+    closure, flow, rebinding,
+};
 use crate::exports;
 use crate::rust_type::{Class, RustType};
 use crate::syntax;
@@ -239,13 +243,15 @@ impl Emitter<'_, '_> {
             })?;
         }
         // The runtime calls these copies, which no code names.
-        if let Some((owner, _)) = self.classes.finalizer(index)
-            && owner != index
-        {
-            let owner_class = &self.classes.entries[owner];
-            let key = classes::method_key(&owner_class.statement.name, "__del__", Role::Method);
-            let key = classes::copy_key(key, owner, index);
-            self.shared.inherited.insert((owner_class.module, key));
+        for name in HOOKS {
+            if let Some((owner, _)) = self.classes.defined(index, name)
+                && owner != index
+            {
+                let owner_class = &self.classes.entries[owner];
+                let key = classes::method_key(&owner_class.statement.name, name, Role::Method);
+                let key = classes::copy_key(key, owner, index);
+                self.shared.inherited.insert((owner_class.module, key));
+            }
         }
         Ok(())
     }

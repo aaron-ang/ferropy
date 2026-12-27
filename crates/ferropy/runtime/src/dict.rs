@@ -347,24 +347,20 @@ impl PyDict {
         Some(f(&entry.value, other.entries().get(&entry.key)))
     }
 
-    // Visit alternating keys and values in insertion order, borrowing only
-    // until the formatting step has copied a handle or written a scalar. A
-    // key moves `position` to its entry, and its value moves past it.
-    pub(crate) fn with_item<R>(
+    // The position of the first entry at or after `position`.
+    pub(crate) fn entry_from(&self, position: usize) -> Option<usize> {
+        self.entries().next(position)
+    }
+
+    // Read the entry at `position`, borrowing the dict only for `f`.
+    pub(crate) fn with_entry_at<R>(
         &self,
-        index: usize,
-        position: &mut usize,
-        f: impl FnOnce(&Value) -> R,
+        position: usize,
+        f: impl FnOnce(&Value, &Value) -> R,
     ) -> R {
         let entries = self.entries();
-        if index.is_multiple_of(2) {
-            *position = entries.next(*position).expect("index within dict");
-            f(&entries.entry(*position).key.0)
-        } else {
-            let value = &entries.entry(*position).value;
-            *position += 1;
-            f(value)
-        }
+        let entry = entries.entry(position);
+        f(&entry.key.0, &entry.value)
     }
 
     pub(crate) fn pairs(&self) -> Vec<(Value, Value)> {

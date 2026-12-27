@@ -1,23 +1,37 @@
 //! Container formatting on an explicit stack, so nesting depth is not
 //! limited. Only containers on the current path are recursive. A shared
 //! sibling must print in full each time.
+//!
+//! The `__repr__` of an object can format a container again and change it, so
+//! the containers being formatted are known to every walk of the thread, and
+//! no walk keeps a borrow while it formats an object.
 
-use std::{collections::HashSet, fmt::Write as _};
+use std::{cell::RefCell, collections::HashSet, fmt::Write as _, result};
 
 use crate::{AnyObject, PyDict, PyList, PyTuple, Result, Value, raise, strings};
 
 // A shared handle and the position of its next child. A dict alternates
-// between keys and values, so a tuple key can itself suspend the walk. It
-// also keeps the position of its current entry among its slots. A set
-// formats the list of its elements, as `set_repr` does, and is never on its
-// own path because its elements are hashable. An exception with one argument
-// writes it without the comma that a tuple of one element has.
+// between keys and values, so a tuple key can itself suspend the walk. A set
+// formats the list of its elements, as `set_repr` does, and also keeps its
+// identity. An exception with one argument writes it without the comma that a
+// tuple of one element has.
 enum Frame {
     List(PyList, usize),
     Tuple(PyTuple, usize),
-    Dict(PyDict, usize, usize),
-    Set(Vec<Value>, usize, Kind),
     Exception(AnyObject, Value, usize),
+    Dict(PyDict, Entries),
+    Set(Vec<Value>, usize, Kind, *const ()),
+}
+
+// The place of a walk among the entries of a dict.
+#[derive(Default)]
+struct Entries {
+    position: usize,
+    started: bool,
+    // The walk formats the value next.
+    keyed: bool,
+    // That value, when formatting the key could change the dict.
+    value: Option<Value>,
 }
 
 #[derive(Clone, Copy)]
@@ -26,14 +40,23 @@ enum Kind {
     FrozenSet,
 }
 
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Set => "set",
+            Self::FrozenSet => "frozenset",
+        }
+    }
+}
+
 impl Frame {
     fn id(&self) -> *const () {
         match self {
             Self::List(list, _) => list.id(),
             Self::Tuple(tuple, _) => tuple.id(),
-            Self::Dict(dict, ..) => dict.id(),
-            Self::Set(keys, ..) => keys.as_ptr().cast(),
             Self::Exception(object, ..) => object.id(),
+            Self::Dict(dict, _) => dict.id(),
+            Self::Set(.., id) => *id,
         }
     }
 
@@ -41,124 +64,217 @@ impl Frame {
         match self {
             Self::List(..) => ("[", "]"),
             Self::Tuple(..) | Self::Exception(..) => ("(", ")"),
-            Self::Dict(..) | Self::Set(.., Kind::Set) => ("{", "}"),
-            Self::Set(.., Kind::FrozenSet) => ("frozenset({", "})"),
+            Self::Dict(..) | Self::Set(_, _, Kind::Set, _) => ("{", "}"),
+            Self::Set(_, _, Kind::FrozenSet, _) => ("frozenset({", "})"),
         }
     }
 
-    fn next(&mut self, out: &mut String) -> Result<Step> {
+    // What stands for a container inside itself, as in CPython.
+    fn placeholder(&self) -> String {
+        if let Self::Set(_, _, kind, _) = self {
+            return format!("{}(...)", kind.name());
+        }
+        let (open, close) = self.brackets();
+        format!("{open}...{close}")
+    }
+
+    fn next(&mut self, out: &mut String) -> Step {
         let (index, len) = match self {
+            Self::Dict(dict, entries) => {
+                let step = entries.next(dict, out);
+                if matches!(step, Step::Done) {
+                    out.push('}');
+                }
+                return step;
+            }
             Self::List(list, index) => (index, list.len()),
             Self::Tuple(tuple, index) => (index, tuple.values().len()),
-            Self::Dict(dict, index, _) => (index, dict.len() * 2),
-            Self::Set(keys, index, _) => (index, keys.len()),
             Self::Exception(.., index) => (index, 1),
+            Self::Set(keys, index, ..) => (index, keys.len()),
         };
         let i = *index;
-        if i == len {
+        if i >= len {
             if i == 1 && matches!(self, Self::Tuple(..)) {
                 out.push(',');
             }
             out.push_str(self.brackets().1);
-            return Ok(Step::Done);
+            return Step::Done;
         }
         *index += 1;
-        if matches!(self, Self::Dict(..)) && i % 2 == 1 {
-            out.push_str(": ");
-        } else if i > 0 {
+        if i > 0 {
             out.push_str(", ");
         }
         match self {
             Self::List(list, _) => write(&list.items()[i], out),
             Self::Tuple(tuple, _) => write(&tuple.values()[i], out),
-            Self::Dict(dict, _, position) => dict.with_item(i, position, |value| write(value, out)),
             Self::Set(keys, ..) => write(&keys[i], out),
             Self::Exception(_, argument, _) => write(argument, out),
+            Self::Dict(..) => unreachable!("dicts step through their entries"),
         }
+    }
+}
+
+impl Entries {
+    fn next(&mut self, dict: &PyDict, out: &mut String) -> Step {
+        if self.keyed {
+            self.keyed = false;
+            out.push_str(": ");
+            return match self.value.take() {
+                Some(value) => write(&value, out),
+                None => dict.with_entry_at(self.position - 1, |_, value| write(value, out)),
+            };
+        }
+        let Some(position) = dict.entry_from(self.position) else {
+            return Step::Done;
+        };
+        if self.started {
+            out.push_str(", ");
+        }
+        (self.started, self.keyed, self.position) = (true, true, position + 1);
+        dict.with_entry_at(position, |key, value| {
+            let step = write(key, out);
+            if !matches!(step, Step::Scalar(_)) {
+                self.value = Some(value.clone());
+            }
+            step
+        })
     }
 }
 
 enum Step {
     Enter(Frame),
-    Scalar,
+    Object(AnyObject),
+    Scalar(Result<()>),
     Done,
 }
 
-fn write(value: &Value, out: &mut String) -> Result<Step> {
+fn write(value: &Value, out: &mut String) -> Step {
     match value {
         Value::None => out.push_str("None"),
         Value::Str(s) => out.push_str(&strings::repr(s)),
         Value::Bytes(bytes) => out.push_str(&bytes.to_str()),
-        Value::List(list) => return Ok(Step::Enter(Frame::List(list.clone(), 0))),
-        Value::Dict(dict) => return Ok(Step::Enter(Frame::Dict(dict.clone(), 0, 0))),
-        Value::Tuple(tuple) => return Ok(Step::Enter(Frame::Tuple(tuple.clone(), 0))),
+        Value::List(list) => return Step::Enter(Frame::List(list.clone(), 0)),
+        Value::Dict(dict) => return Step::Enter(Frame::Dict(dict.clone(), Entries::default())),
+        Value::Tuple(tuple) => return Step::Enter(Frame::Tuple(tuple.clone(), 0)),
         Value::Set(set) if set.len() == 0 => out.push_str("set()"),
         Value::FrozenSet(set) if set.len() == 0 => out.push_str("frozenset()"),
-        Value::Set(set) => return Ok(Step::Enter(Frame::Set(set.keys(), 0, Kind::Set))),
+        Value::Set(set) => return Step::Enter(Frame::Set(set.keys(), 0, Kind::Set, set.id())),
         Value::FrozenSet(set) => {
-            return Ok(Step::Enter(Frame::Set(set.keys(), 0, Kind::FrozenSet)));
+            return Step::Enter(Frame::Set(set.keys(), 0, Kind::FrozenSet, set.id()));
         }
-        Value::Object(object) if let Some(raisable) = object.raisable() => {
-            out.push_str(object.class().name);
-            let args = raisable.args();
-            return Ok(Step::Enter(match args.values() {
-                [only] => Frame::Exception(object.clone(), only.clone(), 0),
-                _ => Frame::Tuple(args, 0),
-            }));
-        }
-        Value::Object(object) => {
-            let class = object.class();
-            let id = object.id().addr();
-            write!(out, "<{}.{} object at {id:#x}>", class.module, class.name)
-                .expect("writing to a string succeeds");
-        }
+        Value::Object(object) => return Step::Object(object.clone()),
         Value::Function(function) => out.push_str(&function.repr()),
         number => {
             let number = number.as_number().expect("remaining kinds are numeric");
-            out.push_str(&number.to_str()?);
+            return Step::Scalar(number.to_str().map(|text| out.push_str(&text)));
         }
     }
-    Ok(Step::Scalar)
+    Step::Scalar(Ok(()))
+}
+
+thread_local! {
+    // The containers that the thread is formatting.
+    static ACTIVE: RefCell<HashSet<*const ()>> = RefCell::default();
+}
+
+// A container that is being formatted until this drops. Only a container has a
+// placeholder, so an exception is not registered.
+struct Active(Frame);
+
+impl Active {
+    // Start to format a container, unless the thread is formatting it.
+    fn enter(frame: Frame) -> result::Result<Self, Frame> {
+        if matches!(frame, Frame::Exception(..))
+            || ACTIVE.with_borrow_mut(|active| active.insert(frame.id()))
+        {
+            Ok(Self(frame))
+        } else {
+            Err(frame)
+        }
+    }
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        if !matches!(self.0, Frame::Exception(..)) {
+            ACTIVE.with_borrow_mut(|active| active.remove(&self.0.id()));
+        }
+    }
 }
 
 pub(crate) fn render(value: &Value) -> Result<String> {
     let mut out = String::new();
-    // `active` holds the containers being formatted, outermost first.
-    let mut active = Vec::<Frame>::new();
-    let mut ids = HashSet::new();
-    let mut step = write(value, &mut out)?;
+    let step = write(value, &mut out);
+    walk(step, out)
+}
+
+/// Format an object as the `__repr__` that its class inherits from a built-in
+/// class does.
+pub(crate) fn inherited(object: &AnyObject) -> Result<String> {
+    let mut out = String::new();
+    let step = describe(object, &mut out);
+    walk(step, out)
+}
+
+// Format an object whose class has no `__repr__` of its own.
+fn describe(object: &AnyObject, out: &mut String) -> Step {
+    let class = object.class();
+    let Some(raisable) = object.raisable() else {
+        let id = object.id().addr();
+        write!(out, "<{}.{} object at {id:#x}>", class.module, class.name)
+            .expect("writing to a string succeeds");
+        return Step::Scalar(Ok(()));
+    };
+    out.push_str(class.name);
+    let args = raisable.args();
+    Step::Enter(match args.values() {
+        [only] => Frame::Exception(object.clone(), only.clone(), 0),
+        _ => Frame::Tuple(args, 0),
+    })
+}
+
+// Go on from `step` until everything it entered is written to `out`.
+fn walk(mut step: Step, mut out: String) -> Result<String> {
+    // The containers being formatted, outermost first.
+    let mut stack = Vec::<Active>::new();
+    let mut exceptions = HashSet::new();
     loop {
         match step {
             Step::Enter(frame) => {
-                let (open, close) = frame.brackets();
-                out.push_str(open);
-                // Write `placeholder` for a container already being formatted, as CPython
-                // does for a list or dict that contains itself.
-                if ids.insert(frame.id()) {
-                    active.push(frame);
-                } else if let Frame::Exception(..) = frame {
-                    // Only a container ends the cycle that the exception is in.
-                    let inner = active.iter().rev();
+                // Only a container ends the cycle that an exception is in.
+                if matches!(frame, Frame::Exception(..)) && !exceptions.insert(frame.id()) {
+                    let inner = stack.iter().rev().map(|Active(other)| other);
                     let mut cycle = inner.take_while(|other| other.id() != frame.id());
                     if cycle.all(|other| matches!(other, Frame::Exception(..))) {
                         return Err(raise!(RecursionError, "maximum recursion depth exceeded"));
                     }
-                    active.push(frame);
-                } else {
-                    let placeholder = "...";
-                    out.push_str(placeholder);
-                    out.push_str(close);
+                }
+                match Active::enter(frame) {
+                    Ok(entered) => {
+                        out.push_str(entered.0.brackets().0);
+                        stack.push(entered);
+                    }
+                    Err(frame) => out.push_str(&frame.placeholder()),
                 }
             }
-            Step::Scalar => {}
+            Step::Object(object) => {
+                if let Some(text) = object.own_repr()? {
+                    out.push_str(&text);
+                } else {
+                    step = describe(&object, &mut out);
+                    continue;
+                }
+            }
+            Step::Scalar(written) => written?,
             Step::Done => {
-                let frame = active.pop().expect("finished an open container");
-                ids.remove(&frame.id());
+                if let Some(Active(frame @ Frame::Exception(..))) = stack.pop().as_ref() {
+                    exceptions.remove(&frame.id());
+                }
             }
         }
-        let Some(frame) = active.last_mut() else {
+        let Some(Active(frame)) = stack.last_mut() else {
             return Ok(out);
         };
-        step = frame.next(&mut out)?;
+        step = frame.next(&mut out);
     }
 }

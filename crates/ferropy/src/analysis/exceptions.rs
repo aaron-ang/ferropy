@@ -57,6 +57,22 @@ fn initializes(class: &str) -> bool {
     )
 }
 
+// The methods that convert the built-in exception `class` to text, as far as
+// it defines them itself, which the stubs leave out.
+fn texts(class: &str) -> &'static [&'static str] {
+    match class {
+        "BaseException" => &classes::TEXT,
+        "ImportError"
+        | "KeyError"
+        | "OSError"
+        | "SyntaxError"
+        | "UnicodeDecodeError"
+        | "UnicodeEncodeError"
+        | "UnicodeTranslateError" => &["__str__"],
+        _ => &[],
+    }
+}
+
 /// The name of the built-in exception class that `ty` is or is an instance
 /// of. Add it and the classes it derives from to `known`.
 pub(crate) fn hierarchy<'db>(
@@ -84,6 +100,7 @@ pub(crate) fn hierarchy<'db>(
         if initializes(name) {
             members.insert("__init__".to_owned());
         }
+        members.extend(texts(name).iter().map(|&name| name.to_owned()));
         known.insert(name, Builtin { base, members });
     }
     Some(name)

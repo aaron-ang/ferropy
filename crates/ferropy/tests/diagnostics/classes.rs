@@ -1197,3 +1197,83 @@ fn method_call_with_the_object_by_keyword() {
     "});
     insta::assert_snapshot!(errors, @"input.py:6:1: error[unsupported-operation] calling a method of a class without the object as the first positional argument is not supported");
 }
+
+#[test]
+fn text_methods() {
+    let errors = report(indoc! {r#"
+        from collections.abc import Iterator
+
+
+        class Alias:
+            def __str__(self) -> str:
+                return "s"
+
+            __repr__ = __str__
+
+
+        class Items:
+            def __str__(self):
+                yield "a"
+
+
+        class Untyped:
+            def __repr__(self):
+                return "u"
+
+
+        class Later:
+            async def __str__(self) -> str:
+                return ""
+
+
+        class Attribute:
+            @property
+            def __str__(self) -> str:
+                return ""
+
+
+        class Static:
+            @staticmethod
+            def __str__() -> str:
+                return ""
+
+            @classmethod
+            def __repr__(cls) -> str:
+                return ""
+
+            @classmethod
+            def __del__(cls) -> None:
+                pass
+
+
+        class Lines:
+            def __str__(self) -> Iterator[str]:
+                yield "a"
+
+
+        class Extra:
+            def __str__(self, x: int = 1) -> str:
+                return object.__repr__(self)
+
+
+        method = Extra().__str__
+    "#});
+    insta::assert_snapshot!(errors, @"
+    input.py:8:5: error[unsupported-syntax] binding `__repr__` in a class body is not supported yet
+    input.py:12:9: error[missing-annotation] unannotated return for `__str__`
+    input.py:17:9: error[missing-annotation] unannotated return for `__repr__`
+    input.py:22:15: error[unsupported-syntax] `async` function is not supported
+    input.py:22:15: error[incompatible-method-override] Invalid override of method `__str__`: Definition is incompatible with `object.__str__`
+    input.py:28:9: error[incompatible-property-override] Invalid override of attribute `__str__`: Read type `str` is not assignable to inherited read type `() -> str`
+    input.py:28:9: error[unsupported-syntax] decorator on `__str__` is not supported
+    input.py:34:9: error[unsupported-syntax] `__str__` with parameters other than the 1 that Python passes by position is not supported
+    input.py:34:9: error[unsupported-syntax] decorator on `__str__` is not supported
+    input.py:38:9: error[unsupported-syntax] decorator on `__repr__` is not supported
+    input.py:42:9: error[unsupported-syntax] decorator on `__del__` is not supported
+    input.py:47:9: error[incompatible-method-override] Invalid override of method `__str__`: Definition is incompatible with `object.__str__`
+    input.py:47:26: error[unsupported-syntax] `__str__` that returns an iterator is not supported
+    input.py:52:9: error[unsupported-syntax] `__str__` with parameters other than the 1 that Python passes by position is not supported
+    input.py:53:16: error[unsupported-type] `object` has type <class 'object'>
+    input.py:56:10: error[unsupported-syntax] attribute `__str__` is not supported yet
+    ");
+}

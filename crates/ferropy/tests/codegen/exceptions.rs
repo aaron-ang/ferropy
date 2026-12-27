@@ -646,8 +646,32 @@ fn rejects_exit_codes_that_ty_does_not_expect() {
 }
 
 #[test]
+fn exceptions_convert_to_text_with_their_own_methods() {
+    differential::compare(include_str!("../fixtures/exception_text.py"));
+}
+
+#[test]
+fn an_uncaught_exception_prints_its_own_text() {
+    differential::compare_error(indoc! {r#"
+        class Shown(Exception):
+            def __str__(self) -> str:
+                print("asked")
+                return "shown"
+
+        raise Shown("kept")
+    "#});
+    differential::compare_error(indoc! {r#"
+        class Broken(Exception):
+            def __str__(self) -> str:
+                raise ValueError("inside")
+
+        raise Broken("kept")
+    "#});
+}
+
+#[test]
 fn rejects_exception_classes_it_cannot_translate() {
-    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+    insta::assert_snapshot!(differential::rejected(indoc! {r"
         class Stop(StopIteration):
             pass
 
@@ -660,13 +684,6 @@ fn rejects_exception_classes_it_cannot_translate() {
         class Decode(UnicodeDecodeError):
             pass
 
-        class Text(Exception):
-            def __str__(self) -> str:
-                return "text"
-
-            def __repr__(self) -> str:
-                return "text"
-
         class Bound(Exception):
             args = (1,)
 
@@ -675,16 +692,14 @@ fn rejects_exception_classes_it_cannot_translate() {
 
         class Conflict(OSError, SystemExit):
             pass
-    "#}), @"
+    "}), @"
     input.py:1:12: error[unsupported-syntax] class that inherits from `StopIteration` is not supported yet
     input.py:4:13: error[unsupported-syntax] class that inherits from `ExceptionGroup` is not supported yet
     input.py:7:17: error[unsupported-syntax] class that inherits from `KeyboardInterrupt` is not supported
     input.py:10:14: error[unsupported-syntax] class that inherits from `UnicodeDecodeError` is not supported yet
-    input.py:14:9: error[unsupported-syntax] method `__str__` is not supported yet
-    input.py:17:9: error[unsupported-syntax] method `__repr__` is not supported yet
-    input.py:21:5: error[unsupported-syntax] binding `args`, which a built-in exception defines, in a class body is not supported yet
-    input.py:24:5: error[unsupported-syntax] binding `code`, which a built-in exception defines, in a class body is not supported yet
-    input.py:26:7: error[instance-layout-conflict] Class will raise `TypeError` at runtime due to incompatible bases: Bases `OSError` and `SystemExit` cannot be combined in multiple inheritance
+    input.py:14:5: error[unsupported-syntax] binding `args`, which a built-in exception defines, in a class body is not supported yet
+    input.py:17:5: error[unsupported-syntax] binding `code`, which a built-in exception defines, in a class body is not supported yet
+    input.py:19:7: error[instance-layout-conflict] Class will raise `TypeError` at runtime due to incompatible bases: Bases `OSError` and `SystemExit` cannot be combined in multiple inheritance
     ");
 }
 

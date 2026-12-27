@@ -1191,3 +1191,57 @@ fn overrides_that_narrow_a_type() {
             a.run()
     "});
 }
+
+#[test]
+fn objects_convert_to_text_with_their_methods() {
+    differential::compare(include_str!("../fixtures/object_text.py"));
+}
+
+#[test]
+fn text_methods_are_inherited() {
+    differential::compare(include_str!("../fixtures/inherited_text.py"));
+}
+
+#[test]
+fn containers_format_objects_that_change_them() {
+    differential::compare(include_str!("../fixtures/container_text.py"));
+}
+
+#[test]
+fn text_methods_run_where_the_text_is_needed() {
+    differential::compare(include_str!("../fixtures/text_effects.py"));
+}
+
+// `print` has written the first argument when the second one raises.
+#[test]
+fn text_of_another_type_raises() {
+    differential::compare_error(indoc! {r#"
+        class Number:
+            def __str__(self) -> int:  # type: ignore
+                return 3
+
+
+        class Maybe:
+            def __repr__(self) -> str | None:  # type: ignore
+                return None if len("a") else "x"
+
+
+        class Nothing:
+            def __repr__(self) -> None:  # type: ignore
+                print("ran")
+
+
+        for i in range(3):
+            try:
+                if i == 0:
+                    print("one", Number(), "two")
+                elif i == 1:
+                    print("one", [Maybe()], "two")
+                else:
+                    print(f"{Nothing()}")
+            except TypeError:
+                print("TypeError")
+        print(Number().__str__() + 1, Maybe().__repr__())
+        print("last", Number())
+    "#});
+}

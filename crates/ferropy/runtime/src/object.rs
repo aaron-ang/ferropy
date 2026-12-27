@@ -18,7 +18,9 @@ use std::{
     thread::LocalKey,
 };
 
-use crate::{Exception, Global, Raisable, Result, Value, eprintln, function, raise, value};
+use crate::{
+    Exception, Global, Raisable, Result, Value, eprintln, error, function, raise, repr, value,
+};
 
 /// What the runtime knows about a class of the program.
 #[derive(PartialEq, Eq)]
@@ -79,6 +81,30 @@ pub trait Instance: Sized + 'static {
     fn finalize(object: &Object<Self>) -> Result<()> {
         let _ = object;
         Ok(())
+    }
+
+    /// The text that the class's `__repr__` gives, or `None` for a class
+    /// that inherits the one of a built-in class.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__repr__` raises, and `TypeError` if it returns anything
+    /// but a string.
+    fn repr(object: &Object<Self>) -> Result<Option<String>> {
+        let _ = object;
+        Ok(None)
+    }
+
+    /// The text that the class's `__str__` gives, or `None` for a class that
+    /// inherits the one of a built-in class.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__str__` raises, and `TypeError` if it returns anything
+    /// but a string.
+    fn to_str(object: &Object<Self>) -> Result<Option<String>> {
+        let _ = object;
+        Ok(None)
     }
 }
 
@@ -160,6 +186,27 @@ impl<T: Instance> Object<T> {
     pub fn is(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }
+
+    /// Format the object as the `__repr__` of `object` or, for an exception,
+    /// of `BaseException` does.
+    ///
+    /// # Errors
+    ///
+    /// Raises what formatting the arguments of an exception raises.
+    pub fn default_repr(&self) -> Result<String> {
+        repr::inherited(&self.clone().into())
+    }
+
+    /// Format the object as the `__str__` of the built-in class that its
+    /// class derives from does.
+    ///
+    /// # Errors
+    ///
+    /// Raises what the object's `__repr__` or formatting the arguments of an
+    /// exception raises.
+    pub fn default_str(&self) -> Result<String> {
+        error::inherited(&self.clone().into())
+    }
 }
 
 impl<T: Instance> Clone for Object<T> {
@@ -198,6 +245,8 @@ trait Erased: Any {
     fn finalizes(&self) -> bool;
     fn finalize(self: Rc<Self>);
     fn release(&self, values: &mut Vec<Value>);
+    fn repr(self: Rc<Self>) -> Result<Option<String>>;
+    fn to_str(self: Rc<Self>) -> Result<Option<String>>;
 }
 
 impl<T: Instance> Erased for Body<T> {
@@ -220,6 +269,14 @@ impl<T: Instance> Erased for Body<T> {
     fn release(&self, values: &mut Vec<Value>) {
         self.0.release(values);
     }
+
+    fn repr(self: Rc<Self>) -> Result<Option<String>> {
+        T::repr(&Object(self))
+    }
+
+    fn to_str(self: Rc<Self>) -> Result<Option<String>> {
+        T::to_str(&Object(self))
+    }
 }
 
 impl AnyObject {
@@ -237,6 +294,14 @@ impl AnyObject {
 
     pub(crate) fn id(&self) -> *const () {
         Rc::as_ptr(&self.0).cast()
+    }
+
+    pub(crate) fn own_repr(&self) -> Result<Option<String>> {
+        Rc::clone(&self.0).repr()
+    }
+
+    pub(crate) fn own_str(&self) -> Result<Option<String>> {
+        Rc::clone(&self.0).to_str()
     }
 
     // If this is the last handle, finalize the object, and unless `__del__`
@@ -284,6 +349,22 @@ impl<T: Instance> From<Object<T>> for AnyObject {
 impl<T: Instance> From<Object<T>> for Value {
     fn from(object: Object<T>) -> Self {
         Self::Object(object.into())
+    }
+}
+
+/// Read the text that `method`, a `__repr__` or `__str__`, returned.
+///
+/// # Errors
+///
+/// Raises `TypeError` for anything but a string.
+pub fn text(value: Value, method: &str) -> Result<String> {
+    match value {
+        Value::Str(text) => Ok(text),
+        other => Err(raise!(
+            TypeError,
+            "{method} returned non-string (type {})",
+            other.type_name()
+        )),
     }
 }
 

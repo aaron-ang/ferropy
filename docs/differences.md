@@ -24,6 +24,9 @@ of an existing key is allowed, as is an operation that leaves a set's
 elements as they were, such as adding one it already holds. A loop that ends
 before its next step raises nothing.
 
+When the `__repr__` of an object in a dict removes keys while the dict is
+converted to text, that text can leave out keys that the dict still holds.
+
 ## When `__del__` runs
 
 Native code runs `__del__` when the last reference to an object goes away. It

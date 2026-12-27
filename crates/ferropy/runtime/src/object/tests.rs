@@ -250,3 +250,33 @@ fn an_object_is_an_instance_of_the_bases_of_its_class() {
     // A handle holds objects of its own class only.
     assert!(leaf.object::<Object<Node>>().is_err());
 }
+
+static WORD: Description = Description {
+    name: "Word",
+    module: "chain",
+    bases: &[],
+};
+
+struct Word {
+    text: Value,
+}
+
+impl Instance for Word {
+    const CLASS: &'static Description = &WORD;
+
+    fn repr(object: &Object<Self>) -> Result<Option<String>> {
+        super::text(object.text.clone(), "__repr__").map(Some)
+    }
+}
+
+#[test]
+fn a_value_formats_an_object_with_the_methods_of_its_class() {
+    let word = |text| Value::from(Object::new(Word { text }));
+    let one = word(Value::Str("one".into()));
+    assert_eq!(one.repr().unwrap(), "one");
+    assert_eq!(one.to_str().unwrap(), "one");
+    let list = Value::from(PyList::new(vec![one]));
+    assert_eq!(list.to_str().unwrap(), "[one]");
+    let error = word(Value::None).to_str();
+    assert_eq!(error.unwrap_err().kind(), ExceptionKind::TypeError);
+}
