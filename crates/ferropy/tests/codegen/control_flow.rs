@@ -91,6 +91,27 @@ fn conditional_expressions() {
 }
 
 #[test]
+fn conditional_expressions_keep_booleans() {
+    differential::compare(indoc! {r#"
+        def get(d: dict[str, int], k: str) -> int | None:
+            return d.get(k)
+
+        def show(d: dict[str, int], c: bool, n: int = 1) -> None:
+            v = get(d, "b") if c else None
+            print(v, d["b"] if c else 3, (d["b"] if c else None) if n else 7)
+            m: int = 2 if not c else d["b"]
+            print(m, m + 1, {(d["b"] if c else 0): [d["b"] if c else 4]})
+            xs = [1, 2, 3]
+            print(xs[:(d["b"] if c else None)], xs[(d["b"] if c else None):])
+            print(xs[::(d["b"] if c else None)], xs[:v])
+
+        show({"b": 1}, True)
+        show({"b": True}, True)
+        show({"b": True}, False)
+    "#});
+}
+
+#[test]
 fn while_countdown() {
     differential::compare(indoc! {"
         n = 3
