@@ -871,6 +871,147 @@ fn callable_parameters_take_unpacked_functions() {
 }
 
 #[test]
+fn calls_reach_functions_through_attributes() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        def inc(x: int) -> int:
+            return x + 1
+
+
+        def neg(x: int) -> int:
+            return -x
+
+
+        class Button:
+            def __init__(self, on: Callable[[int], int]) -> None:
+                self.on = on
+                self.maybe: Callable[[int], int] | None = None
+                self.any: Callable[..., int] = inc
+                self.make: Callable[[str], Callable[[str], str]] = lambda a: lambda b: a + b
+
+            def click(self, x: int) -> int:
+                return self.on(x) + self.on(self.on(x))
+
+            def swap(self, x: int) -> int:
+                self.on = neg
+                return x
+
+            def run(self) -> int:
+                if self.maybe is not None:
+                    return self.maybe(5)
+                return 0
+
+            def ignore(self) -> None:
+                self.on(1)
+
+            @property
+            def handler(self) -> Callable[[int], int]:
+                print("get")
+                return self.on
+
+
+        class Sub(Button):
+            def twice(self, x: int) -> int:
+                return super().handler(x) + super().click(x)
+
+
+        class Table:
+            op: Callable[[int], int] = neg
+
+
+        class Node:
+            def __init__(self, n: int, visit: "Callable[[Node], int]") -> None:
+                self.n = n
+                self.visit = visit
+
+            def go(self) -> int:
+                return self.visit(self)
+
+
+        b = Button(inc)
+        print(b.click(1), b.on(3), b.any(4), b.make("x")("y"))
+        print(b.on(b.swap(3)), b.on(3))
+        print(b.run())
+        b.maybe = inc
+        b.ignore()
+        print(b.run(), b.maybe(8), b.handler(2))
+        s = Sub(inc)
+        print(s.twice(1), [b, s][1].on(2), Table.op(4))
+        print(Node(4, lambda node: node.n * 2).go())
+        try:
+            b.any()
+        except TypeError:
+            print("arity")
+        try:
+            Button(lambda x: 1 // x).on(0)
+        except ZeroDivisionError:
+            print("zero")
+    "#});
+}
+
+#[test]
+fn ordering_calls_functions_in_variables_and_attributes() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        def neg(x: int) -> int:
+            return -x
+
+
+        class Order:
+            def __init__(self, key: Callable[[int], int]) -> None:
+                self.key = key
+                self.pair: Callable[[str], tuple[int, str]] = lambda text: (len(text), text)
+                self.plain = neg
+
+            def sorted(self, xs: list[int]) -> list[int]:
+                return sorted(xs, key=self.key)
+
+            @property
+            def chosen(self) -> Callable[[int], int]:
+                return self.key
+
+
+        class Again(Order):
+            def __init__(self, order: Order) -> None:
+                super().__init__(neg)
+                self.other = order.key
+
+
+        order = Order(lambda x: x % 3)
+        xs = [5, 1, 3, 4]
+        print(order.sorted(xs), max(xs, key=order.plain), min(xs, key=order.chosen))
+        print(sorted(["bb", "a", "ab"], key=order.pair), sorted(xs, key=Again(order).other))
+        key = order.key
+        held: Callable[[int], int] = lambda x: x % 2
+        xs.sort(key=held)
+        print(xs, sorted(xs, key=key, reverse=True))
+
+
+        class Maybe:
+            def __init__(self, key: Callable[[int], int] | None = None) -> None:
+                self.key = key
+
+            def sorted(self, xs: list[int]) -> list[int]:
+                if self.key is None:
+                    return sorted(xs)
+                return sorted(xs, key=self.key)
+
+
+        def largest(xs: list[int], key: None | Callable[[int], int] = None) -> int:
+            if key is not None:
+                return max(xs, key=key)
+            return max(xs)
+
+
+        print(Maybe().sorted(xs), Maybe(neg).sorted(xs), largest(xs), largest(xs, neg))
+    "#});
+}
+
+#[test]
 fn methods_take_and_return_functions() {
     differential::compare(indoc! {r#"
         from collections.abc import Callable
@@ -1392,9 +1533,8 @@ fn rejects_functions_that_would_bind_to_an_object() {
 
 
         print(many(Base.static), Base(Base.static), sorted([1], key=Base.static))
-        print(sorted([1], key=base.on))
+        print(base.g(1), base.on(1))
     "}), @"
-    input.py:17:16: error[unsupported-syntax] calling the value of attribute `on` is not supported yet
     input.py:28:13: error[unsupported-syntax] reading `g`, which a class sets to a function, through an object is not supported yet
     input.py:34:7: error[unsupported-syntax] reading `f`, which a class sets to a function, through an object is not supported yet
     input.py:34:23: error[unsupported-syntax] reading `h`, which a class sets to a function, through an object is not supported yet
@@ -1405,7 +1545,7 @@ fn rejects_functions_that_would_bind_to_an_object() {
     input.py:50:12: error[unsupported-syntax] method `static` as a value is not supported yet
     input.py:50:31: error[unsupported-syntax] method `static` as a value is not supported yet
     input.py:50:61: error[unsupported-syntax] method `static` as a value is not supported yet
-    input.py:51:23: error[unsupported-operation] a function that a variable or a container holds as a `key` is not supported yet
+    input.py:51:7: error[unsupported-syntax] reading `g`, which a class sets to a function, through an object is not supported yet
     ");
 }
 
@@ -1474,7 +1614,7 @@ fn rejects_functions_that_cannot_be_values() {
     input.py:16:27: error[unsupported-operation] a lambda that a variable or a container holds and that reads `i`, which may change before the lambda runs is not supported yet
     input.py:18:23: error[unsupported-operation] a lambda that a variable or a container holds and that reads `n`, which may change before the lambda runs is not supported yet
     input.py:24:27: error[unsupported-operation] a `key` that may be `None` is not supported yet
-    input.py:28:27: error[unsupported-operation] a function that a variable or a container holds as a `key` is not supported yet
+    input.py:28:27: error[unsupported-operation] a `key` function whose return type is not known is not supported yet
     input.py:31:9: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
     input.py:32:42: error[unsupported-operation] this builtin as a value that a variable or a container holds is not supported yet
     input.py:38:7: error[unsupported-operation] a name that a `def` binds on some paths and an assignment on others is not supported

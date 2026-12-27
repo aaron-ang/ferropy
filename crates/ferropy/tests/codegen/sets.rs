@@ -390,3 +390,54 @@ fn methods_start_each_operand_when_they_reach_it() {
         print(sorted(s))
     "});
 }
+
+#[test]
+fn methods_know_the_set_that_an_iterable_parameter_receives() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterable
+
+
+        def update(s: set[int], xs: Iterable[int]) -> None:
+            s.update(xs, xs)
+
+
+        def intersect(s: set[int], xs: Iterable[int]) -> None:
+            s.intersection_update(xs)
+
+
+        def subtract(s: set[int], xs: Iterable[int], ys: Iterable[int] = ()) -> None:
+            s.difference_update(xs, ys)
+
+
+        def toggle(s: set[int], xs: Iterable[int]) -> None:
+            s.symmetric_difference_update(xs)
+
+
+        def compare(s: set[int], xs: Iterable[int]) -> None:
+            print(sorted(s.union(xs)), sorted(s.intersection(xs)), sorted(s.difference(xs)))
+            print(sorted(s.symmetric_difference(xs)), s.issubset(xs), s.issuperset(xs), s.isdisjoint(xs))
+
+
+        s = {1, 2, 3}
+        compare(s, s)
+        compare(s, frozenset(s))
+        compare(s, {1: 0, 5: 0})
+        compare(set(), set())
+        update(s, s)
+        intersect(s, s)
+        print(sorted(s))
+        toggle(s, s)
+        print(s)
+        s = {1, 2, 3}
+        subtract(s, s)
+        print(s)
+        s = {1, 2, 3}
+        subtract(s, [3], s)
+        print(s)
+        s = {1, 2, 3}
+        try:
+            subtract(s, (x for x in s))
+        except RuntimeError:
+            print('changed', len(s))
+    "});
+}

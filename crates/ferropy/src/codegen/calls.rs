@@ -27,7 +27,11 @@ impl Emitter<'_, '_> {
         }
         let variable = match call.func.as_ref() {
             Expr::Name(name) => !analysis::builtin(&self.model, &call.func, &name.id),
-            Expr::Attribute(attr) => self.program.module_of(self.module, &attr.value).is_some(),
+            Expr::Attribute(attr) => {
+                self.program.module_of(self.module, &attr.value).is_some()
+                    || analysis::is_super(&self.model, &attr.value)
+                    || self.class_of(&attr.value)?.is_some()
+            }
             _ => true,
         };
         if variable {
@@ -456,9 +460,12 @@ impl Emitter<'_, '_> {
         Ok(result)
     }
 
-    // The classes an `isinstance` call names, with any check that the
+    // The classes an `isinstance` call or a class pattern names, with any check that the
     // program has defined them.
-    fn classes(&mut self, expr: &Expr) -> Result<(Vec<TokenStream>, Option<TokenStream>)> {
+    pub(super) fn classes(
+        &mut self,
+        expr: &Expr,
+    ) -> Result<(Vec<TokenStream>, Option<TokenStream>)> {
         let names = match expr {
             Expr::Tuple(tuple) => tuple.elts.iter().collect(),
             _ => vec![expr],

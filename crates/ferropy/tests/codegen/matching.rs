@@ -307,24 +307,15 @@ fn captures_read_elsewhere() {
 }
 
 #[test]
-fn rejects_class_patterns_and_unreadable_subjects() {
+fn rejects_unreadable_subjects() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         from collections.abc import Callable
-
-        def f(value: int | str | list[str]) -> str:
-            match value:
-                case int():
-                    return 'int'
-                case [str() as name, _]:
-                    return name
-            return ''
 
         def g(h: Callable[[int], int]) -> None:
             match h:
                 case _:
                     print(1)
 
-        print(f(1))
         g(abs)
         match (i for i in [1]):
             case _:
@@ -341,10 +332,8 @@ fn rejects_class_patterns_and_unreadable_subjects() {
         bind(['x'])
         print(last)
     "}), @"
-    input.py:5:14: error[unsupported-syntax] class pattern is not supported yet
-    input.py:7:15: error[unsupported-syntax] class pattern is not supported yet
-    input.py:18:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
-    input.py:31:7: error[unsupported-syntax] narrowing `last`, which a function can rebind, instead of a local variable is not supported
+    input.py:9:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
+    input.py:22:7: error[unsupported-syntax] narrowing `last`, which a function can rebind, instead of a local variable is not supported
     ");
 }
 

@@ -407,7 +407,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                         self.unsupported(member.range, &Unsupported::new(construct, false));
                     }
                 }
-                _ if special && member.name != "__slots__" => {
+                _ if special && !matches!(member.name.as_str(), "__slots__" | "__match_args__") => {
                     let construct = format!("binding `{}` in a class body", member.name);
                     self.unsupported(member.range, &Unsupported::new(construct, true));
                 }
@@ -491,6 +491,8 @@ impl<'a, 'db> Validator<'a, 'db> {
     // class, and report whether `expr` is such code. `called` tells whether
     // a call calls the attribute.
     pub(super) fn object_attribute(&mut self, attr: &'a ExprAttribute, called: bool) -> bool {
+        // A call of a function that an attribute holds reads it first.
+        let called = called && !self.holds_function(attr);
         if let Expr::Call(call) = attr.value.as_ref()
             && analysis::is_super(self.model, &attr.value)
         {
@@ -531,6 +533,30 @@ impl<'a, 'db> Validator<'a, 'db> {
             self.check_attribute(attr);
         }
         true
+    }
+
+    // Report whether `attr` reads a function that an attribute of an object or
+    // a class holds, rather than one of the class's methods.
+    pub(super) fn holds_function(&self, attr: &ExprAttribute) -> bool {
+        if special(&attr.attr) {
+            return false;
+        }
+        let lookup = if analysis::is_super(self.model, &attr.value) {
+            self.class.map(|class| {
+                let name = self.classes.mangled(self.class, &attr.attr);
+                self.classes.lookup_after(class, class, &name)
+            })
+        } else {
+            attr.value.inferred_type(self.model).and_then(|ty| {
+                let (class, _) = self.classes.exact(self.model, ty, self.class)?;
+                let name = self.classes.mangled(self.class, &attr.attr);
+                Some(self.classes.lookup(class, &name))
+            })
+        };
+        lookup.is_some_and(|lookup| !matches!(lookup, Lookup::Function { .. }))
+            && attr
+                .inferred_type(self.model)
+                .is_some_and(|ty| rust_type::is_function(self.model.db(), ty))
     }
 
     // Check an expression that is an attribute of an object or a class of the
@@ -613,7 +639,7 @@ impl<'a, 'db> Validator<'a, 'db> {
     // Report whether a class can hold a function as the attribute `name` of
     // its instances. Reading that through an instance gives a bound method,
     // as reading a function that a `def` in the class body binds does.
-    fn binds_function(&self, class: usize, name: &str) -> bool {
+    pub(super) fn binds_function(&self, class: usize, name: &str) -> bool {
         let classes = self.classes;
         classes.sharing(class, name).any(|owner| {
             let entry = &classes.entries[owner];
@@ -813,6 +839,6 @@ impl<'a> Visitor<'a> for PrivateNames<'_, 'a, '_> {
 }
 
 // Report whether Python gives `name` a meaning of its own.
-fn special(name: &str) -> bool {
+pub(super) fn special(name: &str) -> bool {
     name.len() > 4 && name.starts_with("__") && name.ends_with("__")
 }

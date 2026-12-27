@@ -32,12 +32,12 @@ use super::{
     stmt::{self, Source},
 };
 use crate::analysis::{
-    self,
+    self, class_patterns,
     classes::{Classes, Lookup, MemberKind, Role},
     ownership::Operations,
 };
 use crate::program::Program;
-use crate::rust_type::{Class, RustType};
+use crate::rust_type::{self, Class, RustType};
 use crate::syntax;
 
 // The path of the struct that holds the attributes of a class's instances.
@@ -436,7 +436,7 @@ impl Emitter<'_, '_> {
         if let Expr::Attribute(attr) = call.func.as_ref()
             && analysis::is_super(&self.model, &attr.value)
         {
-            return self.super_call(call, attr, inferred).map(Some);
+            return self.super_call(call, attr, inferred);
         }
         if let Some((class, true)) = self.class_of(&call.func)? {
             let ClassGuard::Declared(guard) = self.class_guard(&call.func, "calling")? else {
@@ -452,12 +452,19 @@ impl Emitter<'_, '_> {
             return Ok(None);
         };
         let name = self.classes.mangled(self.defining, &attr.attr);
+        let role = match self.classes.lookup(class, &name) {
+            Lookup::Function { role, .. } => Some(role),
+            // `object.__init__`.
+            Lookup::Instance if name == "__init__" => None,
+            _ if self.held_function(call) => return Ok(None),
+            _ => None,
+        };
         if on_class {
             return self
                 .unbound_call(call, attr, class, &name, inferred)
                 .map(Some);
         }
-        let Lookup::Function { role, .. } = self.classes.lookup(class, &name) else {
+        let Some(role) = role else {
             return self.undeclared_class(call, inferred).map(Some);
         };
         let (value, class) = self.object(&attr.value)?;
@@ -583,15 +590,15 @@ impl Emitter<'_, '_> {
         call: &ExprCall,
         attr: &ExprAttribute,
         inferred: RustType,
-    ) -> Result<Typed> {
+    ) -> Result<Option<Typed>> {
         let (Some(class), Some(defining)) = (self.class, self.defining) else {
             bail!("{}: super() outside a class", self.location(call.start()));
         };
         let name = self.classes.mangled(self.defining, &attr.attr);
-        match self.classes.lookup_after(class, defining, &name) {
+        let called = match self.classes.lookup_after(class, defining, &name) {
             Lookup::Function { owner, role, .. } => {
                 let Some(sig) = self.method_signature(owner, class, &name, role) else {
-                    return self.undeclared_class(call, inferred);
+                    return self.undeclared_class(call, inferred).map(Some);
                 };
                 let receiver = if role == Role::Method {
                     let owned = !sig.borrowed[0];
@@ -603,8 +610,15 @@ impl Emitter<'_, '_> {
                 self.invoke_on(call, sig, &label, &receiver)
             }
             Lookup::Instance if name == "__init__" => self.initialize_object(call, 0, inferred),
+            _ if self.held_function(call) => return Ok(None),
             _ => self.undeclared_class(call, inferred),
-        }
+        };
+        called.map(Some)
+    }
+
+    // Report whether a call calls a value that is a function.
+    fn held_function(&self, call: &ExprCall) -> bool {
+        matches!(self.ty(call.func.as_ref()), Ok(RustType::Function))
     }
 
     // An override can return a narrower type than the method it replaces, and
@@ -733,12 +747,44 @@ impl Emitter<'_, '_> {
     // Report whether the instances of every subclass of `class` alone hold
     // the attribute `name`, which one field then stores.
     fn uniform(&self, class: &'static Class, name: &str) -> bool {
+        let home = self.classes.home(class.index, name);
         !class.extended
-            || self
-                .program
-                .classes
-                .family(class.index)
-                .all(|class| matches!(self.classes.lookup(class, name), Lookup::Instance))
+            || self.program.classes.family(class.index).all(|class| {
+                matches!(self.classes.lookup(class, name), Lookup::Instance)
+                    && self.classes.home(class, name) == home
+            })
+    }
+
+    // Read the attribute `name` that a class pattern tests from an instance of
+    // `class` at `receiver`. Only some of the subclasses may have it.
+    pub(super) fn pattern_attribute(
+        &mut self,
+        node: &impl Ranged,
+        receiver: &TokenStream,
+        class: &'static Class,
+        name: &str,
+    ) -> Result<Typed> {
+        if !self.uniform(class, name) {
+            return self.dispatch(node.start(), receiver, class, |scope, concrete, object| {
+                let RustType::Object(class) = scope.program.classes.exact(concrete) else {
+                    unreachable!("a class has objects");
+                };
+                scope.pattern_attribute(node, &object, class, name)
+            });
+        }
+        let ty = class_patterns::attribute_type(self.program, self.classes, class.index, name);
+        let Some(ty) = ty else {
+            // Only other subclasses of the pattern's class set the attribute.
+            let missing = quote!(rt::Exception::raised(
+                rt::ExceptionKind::AttributeError,
+                None
+            ));
+            return Ok((quote!(return Err(#missing)), RustType::Value));
+        };
+        let scope = self.program.classes.scope(Some(class.index));
+        let environment = self.model.program_environment();
+        let ty = rust_type::to_rust_type(self.model.db(), &environment, scope, ty)?;
+        self.read_member(node, (receiver, class), name, ty, Consumption::Tagged)
     }
 
     // Read the attribute `name` of an instance of `class` at `receiver`.

@@ -259,12 +259,6 @@ impl From<PyDict> for Source {
     }
 }
 
-impl From<Iterable> for Source {
-    fn from(iterable: Iterable) -> Self {
-        Self::Iterable(iterable)
-    }
-}
-
 enum TableRef<'a> {
     Cell(Ref<'a, Table>),
     Plain(&'a Table),
