@@ -514,14 +514,14 @@ impl<'a> Visitor<'a> for Loads<'a> {
     }
 }
 
-/// The value of each binding in the scope that `target` binds the name of
-/// `target` in, or `None` for a binding other than an assignment to the
+/// The value of each binding of a name in the scope that binds it at
+/// `target`, or `None` for a binding other than an assignment to the
 /// name alone. Parameters are left out, since ty holds every binding to
 /// their declared types.
 pub(crate) fn binding_values<'ast>(
     model: &SemanticModel,
     parsed: &'ast ParsedModuleRef,
-    target: &ExprName,
+    target: TextRange,
 ) -> Vec<Option<&'ast Expr>> {
     let db: &dyn ty_python_core::Db = model.db();
     let index = semantic_index(db, model.program_file());
@@ -534,7 +534,7 @@ pub(crate) fn binding_values<'ast>(
             .collect();
         let Some(place) = definitions
             .iter()
-            .find(|definition| definition.kind(db).target_range(parsed) == target.range())
+            .find(|definition| definition.kind(db).target_range(parsed) == target)
             .map(|definition| definition.place(db))
         else {
             continue;

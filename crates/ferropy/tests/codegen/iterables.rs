@@ -344,3 +344,34 @@ fn rejects_misplaced_iterables() {
     input.py:25:13: error[unsupported-operation] builtin function value that takes a generator or an `Iterable` is not supported
     ");
 }
+
+#[test]
+fn variables_that_hold_generators_and_iterables() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Iterable
+
+        def passes(ys: Iterable[int], c: bool) -> None:
+            n = ys
+            if c:
+                n = (x for x in [7, 8])
+            for x in n:
+                print(x)
+            for x in n:
+                print("again", x)
+
+        def keep(ys: Iterable[int]) -> None:
+            global kept
+            kept = ys
+
+        passes([1, 5], True)
+        passes([1, 5], False)
+        kept: Iterable[int] = (x for x in [1, 2])
+        for x in kept:
+            print(x)
+        keep([3, 4])
+        for x in kept:
+            print(x)
+        for x in kept:
+            print("again", x)
+    "#});
+}
