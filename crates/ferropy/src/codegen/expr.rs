@@ -152,6 +152,12 @@ pub(super) fn checked(code: TokenStream, ty: RustType) -> Result<Typed> {
     })
 }
 
+// Leave code that ty proves unreachable. A value that does not match its
+// annotation can lead there, since `Callable[..., R]` lets a call pass one.
+pub(super) fn mismatch() -> TokenStream {
+    quote!({ return Err(rt::Exception::MISMATCH) })
+}
+
 // Convert a value to a representation that holds it, or return `None` when
 // the emitter has no conversion.
 pub(super) fn convert((code, ty): Typed, target: RustType) -> Option<TokenStream> {
@@ -376,7 +382,7 @@ impl Emitter<'_, '_> {
     pub(super) fn expected(&mut self, expr: &Expr, target: RustType) -> Result<TokenStream> {
         match self.operand(expr, target)? {
             Some(value) => self.converted(value, target, expr.start()),
-            None => Ok(quote!(unreachable!())),
+            None => Ok(mismatch()),
         }
     }
 
@@ -423,7 +429,7 @@ impl Emitter<'_, '_> {
 
     pub(super) fn truth(&mut self, expr: &Expr) -> Result<TokenStream> {
         if analysis::unreachable(&self.model, expr.range()) {
-            return Ok(quote!(unreachable!()));
+            return Ok(mismatch());
         }
         if let Expr::BoolOp(boolean) = expr {
             return self.boolean(expr, boolean, BooleanContext::Condition);
@@ -629,7 +635,7 @@ impl Emitter<'_, '_> {
             .any(|&(_, ty)| inferred.join(ty) != inferred && wide.join(ty) == wide);
         let ty = if widens { wide } else { inferred };
         let convert = |operand: Option<Typed>, at: &Expr| {
-            operand.map_or(Ok(quote!(unreachable!())), |value| {
+            operand.map_or(Ok(mismatch()), |value| {
                 self.converted(value, ty, at.start())
             })
         };

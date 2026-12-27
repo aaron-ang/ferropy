@@ -766,7 +766,7 @@ impl Emitter<'_, '_> {
                 quote!(Ok(#none))
             } else {
                 // ty can prove more paths unreachable than rustc can.
-                quote!(unreachable!("ty ruled out implicit return"))
+                expr::mismatch()
             });
         }
         let borrowed = self.borrowed_parameters(&names, sig);
@@ -818,7 +818,7 @@ impl Emitter<'_, '_> {
     // Keep the runtime kind of a bool even when ty accepts it as an int.
     pub(super) fn return_value(&mut self, expr: &Expr, target: RustType) -> Result<TokenStream> {
         if analysis::unreachable(&self.model, expr.range()) {
-            return Ok(quote!(unreachable!()));
+            return Ok(expr::mismatch());
         }
         // The runtime reads `None` as `NotImplemented`.
         if analysis::builtin(&self.model, expr, "NotImplemented") {

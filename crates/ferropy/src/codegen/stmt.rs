@@ -35,14 +35,17 @@ impl Emitter<'_, '_> {
             let reachable = analysis::reachable(&scope.model, body);
             // Statements that ty proves never run still count as diverging when
             // deciding returns and bound names, so the block must diverge in
-            // Rust without them.
-            let diverges = flow::diverges(&scope.model, body)
-                && !flow::diverges(&scope.model, reachable.iter().copied());
+            // Rust without them. A block of nothing else must not pass for one
+            // that ran.
+            let skipped = reachable.is_empty() && !body.is_empty()
+                || flow::diverges(&scope.model, body)
+                    && !flow::diverges(&scope.model, reachable.iter().copied());
             for stmt in reachable {
                 scope.checked(stmt)?;
             }
-            if diverges {
-                scope.push(quote!(unreachable!();));
+            if skipped {
+                let mismatch = expr::mismatch();
+                scope.push(quote!(#mismatch;));
             }
             Ok(())
         })
