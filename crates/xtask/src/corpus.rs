@@ -1,5 +1,4 @@
-//! Exclude package markers and pytest files from corpus programs; retain
-//! package markers when vendoring directories.
+//! Exclude package markers and pytest files from corpus programs.
 
 mod check;
 mod compare;
@@ -45,17 +44,13 @@ pub(crate) struct Args {
     /// Check programs for this Python release
     #[arg(long, value_name = "X.Y", default_value = DEFAULT_PYTHON_RELEASE)]
     python_version: String,
-    /// Vendor the programs accepted for every supported release, with the
-    /// modules beside them that they import, for the differential test
-    #[arg(long)]
-    sync: bool,
     /// Check every Nth program from the Ith, counting from 1, and write
     /// their results to programs.json instead of the report
-    #[arg(long, value_name = "I/N", conflicts_with = "sync")]
+    #[arg(long, value_name = "I/N")]
     shard: Option<Shard>,
     /// Write the report from the programs.json that `--shard` wrote to each
     /// of these directories, instead of checking programs
-    #[arg(long, value_name = "DIR", num_args = 1.., conflicts_with_all = ["sync", "shard"])]
+    #[arg(long, value_name = "DIR", num_args = 1.., conflicts_with = "shard")]
     merge: Vec<PathBuf>,
     /// Run this ferropy binary instead of building one
     #[arg(long, value_name = "PATH")]
@@ -102,8 +97,7 @@ impl FromStr for Shard {
 struct Program {
     path: String,
     verdict: Verdict,
-    /// Whether every supported release accepts the program, as the
-    /// differential test needs.
+    /// Whether every supported release accepts the program.
     everywhere: bool,
     build: Build,
     /// The data sources the manifest lists that the corpus lacks.
@@ -141,7 +135,7 @@ pub(crate) fn run(args: &Args) -> Result<()> {
     fs::create_dir_all(&out).with_context(|| format!("cannot create {}", out.display()))?;
     if !args.merge.is_empty() {
         let results = merge(&args.merge)?;
-        return report(&manifest, &results, &out, None);
+        return report(&manifest, &results, &out);
     }
 
     let minor = args
@@ -218,12 +212,7 @@ pub(crate) fn run(args: &Args) -> Result<()> {
         println!("Wrote {}", path.display());
         return Ok(());
     }
-    report(
-        &manifest,
-        &results,
-        &out,
-        args.sync.then_some(checkout.as_path()),
-    )
+    report(&manifest, &results, &out)
 }
 
 fn accepted_everywhere(ferropy: &Path, checkout: &Path, path: &str, python: &str) -> Result<bool> {
@@ -232,7 +221,7 @@ fn accepted_everywhere(ferropy: &Path, checkout: &Path, path: &str, python: &str
             check::check(ferropy, checkout, path, release)?,
             Verdict::Accepted
         ) {
-            eprintln!("Not vendoring {path}: rejected for Python {release}");
+            eprintln!("{path}: accepted for Python {python}, not for {release}");
             return Ok(false);
         }
     }
@@ -304,33 +293,13 @@ fn merge(dirs: &[PathBuf]) -> Result<Results> {
     })
 }
 
-fn report(
-    manifest: &Manifest,
-    results: &Results,
-    out: &Path,
-    checkout: Option<&Path>,
-) -> Result<()> {
-    let everywhere: Vec<_> = results
-        .programs
-        .iter()
-        .filter(|program| program.everywhere)
-        .collect();
-    let vendorable = manifest.vendorable(
-        everywhere
-            .iter()
-            .map(|program| (program.path.as_str(), program.profile.siblings.as_slice())),
-    );
-    if let Some(checkout) = checkout {
-        manifest.vendor(checkout, &vendorable)?;
-    }
+fn report(manifest: &Manifest, results: &Results, out: &Path) -> Result<()> {
     let report = Report::new(
         manifest,
         &results.commit,
         &results.python_version,
         &results.programs,
-        everywhere.len(),
-        &vendorable,
-    )?;
+    );
     let markdown = out.join("report.md");
     let mut contents = report.markdown();
     report::units(&mut contents, results);

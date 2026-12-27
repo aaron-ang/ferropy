@@ -10,8 +10,6 @@ mod collections;
 mod comprehensions;
 #[path = "codegen/control_flow.rs"]
 mod control_flow;
-#[path = "codegen/corpus.rs"]
-mod corpus;
 #[path = "codegen/cycles.rs"]
 mod cycles;
 #[path = "codegen/deletion.rs"]

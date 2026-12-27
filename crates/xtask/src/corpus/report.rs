@@ -7,8 +7,6 @@ use std::{
     hash::Hash,
 };
 
-use anyhow::Result;
-
 use super::{
     Program, RELEASES, Results,
     check::Verdict,
@@ -30,8 +28,6 @@ pub(super) struct Report {
     everywhere: usize,
     rejections: Vec<((String, String), usize)>,
     imports: Vec<(Module, usize)>,
-    missing: Vec<String>,
-    stale: Vec<String>,
     failures: BTreeMap<String, String>,
     built: usize,
     build_rejections: Vec<((String, String), usize)>,
@@ -52,21 +48,13 @@ pub(super) struct Report {
 }
 
 impl Report {
-    /// Aggregate `programs`, checked for `python`, of which `everywhere` are
-    /// accepted for every supported release, and compare the vendored
-    /// programs with `vendorable`, the ones `--sync` vendors.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the vendored programs cannot be listed.
+    /// Aggregate `programs`, checked for `python`.
     pub(super) fn new(
         manifest: &Manifest,
         commit: &str,
         python: &str,
         programs: &[Program],
-        everywhere: usize,
-        vendorable: &BTreeSet<String>,
-    ) -> Result<Self> {
+    ) -> Self {
         let mut rejections = HashMap::<(String, String), usize>::new();
         let mut imports = HashMap::<Module, usize>::new();
         let mut accepted = 0;
@@ -119,18 +107,15 @@ impl Report {
                 }
             }
         }
-        let vendored: BTreeSet<_> = manifest.vendored()?.into_iter().collect();
-        Ok(Self {
+        Self {
             repository: manifest.repository.clone(),
             commit: commit.to_owned(),
             python: python.to_owned(),
             programs: programs.len(),
             accepted,
-            everywhere,
+            everywhere: programs.iter().filter(|program| program.everywhere).count(),
             rejections: ranked(rejections),
             imports: ranked(imports),
-            missing: vendorable.difference(&vendored).cloned().collect(),
-            stale: vendored.difference(vendorable).cloned().collect(),
             failures,
             built,
             build_rejections: ranked(build_rejections),
@@ -141,7 +126,7 @@ impl Report {
             mismatches: ranked(mismatches),
             differing,
             outdated: outdated(manifest, programs),
-        })
+        }
     }
 
     /// Each entry of the manifest that no longer applies.
@@ -216,13 +201,6 @@ impl Report {
                     programs.to_string(),
                 ]
             }),
-        );
-        let code = |path: &String| format!("`{path}`");
-        list(&mut md, "Programs to vendor", self.missing.iter().map(code));
-        list(
-            &mut md,
-            "Vendored programs to remove",
-            self.stale.iter().map(code),
         );
         list(
             &mut md,

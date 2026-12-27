@@ -1,5 +1,4 @@
 use std::{
-    collections::BTreeSet,
     fs,
     path::{self, Path},
 };
@@ -166,7 +165,7 @@ fn warns_about_entries_that_no_longer_apply() {
         missing_data: vec!["words.txt".to_owned()],
         ..program("kept.py")
     }];
-    let report = Report::new(&manifest, "", "3.14", &programs, 0, &BTreeSet::new()).unwrap();
+    let report = Report::new(&manifest, "", "3.14", &programs);
     assert_eq!(
         report.outdated(),
         [

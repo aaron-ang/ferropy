@@ -1,11 +1,6 @@
-//! Find the modules a program imports, and the files beside it that it
-//! imports, from the syntax alone.
+//! Find the modules a program imports, from the syntax alone.
 
-use std::{
-    collections::{BTreeSet, HashSet},
-    fs,
-    path::Path,
-};
+use std::{collections::HashSet, fs, path::Path};
 
 use anyhow::{Context, Result};
 use ruff_python_ast::{
@@ -46,11 +41,6 @@ pub(super) struct Module {
 #[derive(Default, Deserialize, Serialize)]
 pub(super) struct Profile {
     pub(super) imports: Vec<Module>,
-    /// The files in `root` of the first-party modules the program imports
-    /// from its own directory, by path with `/` separators, sorted. Python
-    /// resolves them when it runs the program, so they must come along with
-    /// it.
-    pub(super) siblings: Vec<String>,
 }
 
 /// Profile the program at `path` in `root` for Python 3.`minor`. A program
@@ -80,41 +70,7 @@ pub(super) fn profile(root: &Path, path: &str, minor: u8) -> Result<Profile> {
         })
         .collect();
     imports.sort();
-    let siblings = collector
-        .imported
-        .iter()
-        .chain(&collector.submodules)
-        .filter_map(|module| sibling(root, dir, module))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    Ok(Profile { imports, siblings })
-}
-
-/// The path in `root` of the file that defines `module`, imported by a
-/// program in `dir`, if Python finds it beside the program. Package markers
-/// do not count, as vendoring keeps those of every vendored program's
-/// directories.
-fn sibling(root: &Path, dir: &Path, module: &str) -> Option<String> {
-    let dotted = module.trim_start_matches('.');
-    // A relative module climbs one directory for each dot after the first.
-    let mut path = dir.to_owned();
-    for _ in 1..module.len() - dotted.len() {
-        path = path.parent()?.to_owned();
-    }
-    for part in dotted.split('.').filter(|part| !part.is_empty()) {
-        let file = path.join(format!("{part}.py"));
-        if file.is_file() {
-            // Any further parts name attributes of the module.
-            let relative = file.strip_prefix(root).ok()?.to_str()?;
-            return Some(relative.replace('\\', "/"));
-        }
-        path.push(part);
-        if !path.is_dir() {
-            return None;
-        }
-    }
-    None
+    Ok(Profile { imports })
 }
 
 /// Where `module`, imported by a program in `dir`, comes from. A module
@@ -139,8 +95,6 @@ fn origin(root: &Path, dir: &Path, module: &str, minor: u8) -> Origin {
 struct Collector {
     /// The modules imported, relative ones with their leading dots.
     imported: HashSet<String>,
-    /// The modules `from a import b` may import: the submodule `a.b`.
-    submodules: HashSet<String>,
 }
 
 impl<'a> Visitor<'a> for Collector {
@@ -157,13 +111,6 @@ impl<'a> Visitor<'a> for Collector {
                     "{dots}{}",
                     import.module.as_ref().map_or("", |module| module.as_str())
                 );
-                let separator = if module.ends_with('.') { "" } else { "." };
-                for alias in &import.names {
-                    if &alias.name != "*" {
-                        self.submodules
-                            .insert(format!("{module}{separator}{}", alias.name));
-                    }
-                }
                 self.imported.insert(module);
             }
             _ => {}

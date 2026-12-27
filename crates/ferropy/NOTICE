@@ -27,9 +27,6 @@ The platform library lists in crates/ferropy/src/third_party/native come from
 auditwheel and delvewheel. Their upstream licenses remain in auditwheel-LICENSE
 and delvewheel-LICENSE beside the lists.
 
-The test corpus under crates/ferropy/tests/corpus retains its MIT license and
-TheAlgorithms contributors' copyright notice in that directory's LICENSE.md.
-
 Dependencies and bundled packages
 ---------------------------------
 Rust dependencies, downloaded CPython distributions and bundled Python packages
