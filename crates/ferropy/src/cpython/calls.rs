@@ -3,7 +3,7 @@ use quote::quote;
 use ruff_python_ast::{Expr, ExprAttribute, ExprCall};
 use ruff_text_size::Ranged as _;
 
-use super::expr::FRAME_BUILTINS;
+use super::callees;
 use super::function::Emitter;
 use super::sites;
 use super::values::Value;
@@ -64,25 +64,16 @@ impl Emitter<'_, '_> {
     }
 
     pub(super) fn call(&mut self, call: &ExprCall) -> Result<Value> {
-        // `super` reads the frame only without arguments.
-        if let Expr::Name(name) = &*call.func
-            && !self.storage.contains_key(name.id.as_str())
-            && FRAME_BUILTINS.contains(&name.id.as_str())
-            && (name.id != "super" || call.arguments.args.is_empty())
-        {
-            return Err(Self::block(
-                call.range(),
-                "a builtin that reads the calling frame",
-            ));
-        }
         if let Some(value) = self.collection_method(call)? {
             return Ok(value);
         }
         if let Some(value) = self.collection_len(call)? {
             return Ok(value);
         }
-        // Of the builtins that read the frame, only `super` reaches here,
-        // called with arguments, which keep it from reading the frame.
+        // `super` reads the calling frame only without arguments.
+        if call.arguments.args.is_empty() || !analysis::builtin(self.model, &call.func, "super") {
+            callees::check(self.model, call)?;
+        }
         let callee = match &*call.func {
             Expr::Name(name) => self.name(name.id.as_str(), name.range),
             func => self.expr(func)?,

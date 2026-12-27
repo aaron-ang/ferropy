@@ -20,6 +20,7 @@ per_release!(runs_like_cpython);
 per_release!(recursive_errors_like_cpython);
 per_release!(warns_like_cpython);
 per_release!(tracebacks_like_cpython);
+per_release!(frames_like_cpython);
 per_release!(classes_like_cpython);
 per_release!(loops_like_cpython);
 per_release!(collections_like_cpython);
@@ -54,9 +55,9 @@ fn runs_like_cpython(python: &str) {
     // The count proves that the other units run natively. Update it when
     // the fixture's functions change.
     let expected = if python == "3.11" {
-        "so all 70 of its 70 units run from source in the embedded CPython interpreter"
+        "so all 71 of its 71 units run from source in the embedded CPython interpreter"
     } else {
-        "so 12 of its 70 units run from source in the embedded CPython interpreter"
+        "so 13 of its 71 units run from source in the embedded CPython interpreter"
     };
     assert!(warning.contains(expected), "{warning}");
     for optimize in ["0", "1", "2"] {
@@ -173,6 +174,22 @@ fn tracebacks_like_cpython(python: &str) {
         "so all 30 of its 30 units run from source in the embedded CPython interpreter"
     } else {
         "so 2 of its 30 units run from source in the embedded CPython interpreter"
+    };
+    assert!(warning.contains(expected), "{warning}");
+    same_output(&dir, &binary, &program, python);
+}
+
+// Functions that read their caller's frame read that of the function that
+// calls them, whatever kind of callable hides them. 3.11 runs nothing
+// natively.
+fn frames_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::from(include_str!("../fixtures/frames.py"));
+    let (binary, warning) = build(&dir, &program, python);
+    let expected = if python == "3.11" {
+        "so all 37 of its 37 units run from source in the embedded CPython interpreter"
+    } else {
+        "so 26 of its 37 units run from source in the embedded CPython interpreter"
     };
     assert!(warning.contains(expected), "{warning}");
     same_output(&dir, &binary, &program, python);

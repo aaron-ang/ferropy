@@ -214,6 +214,23 @@ fn reports_unsupported_extensions() {
         &["--python", "--output-format", "concise"],
     );
     insta::assert_snapshot!(error, @"input.py:3:5: error[unsupported-syntax] a function with `*args` or `**kwargs` is not supported");
+    let error = support::rejection(
+        indoc! {"
+        from collections.abc import Callable
+        from ferropy import export
+        @export
+        def scope(callback: Callable[[], object]) -> object:
+            return callback()
+        @export
+        def ordered(items: list[int], key: Callable[[int], int]) -> list[int]:
+            return sorted(items, key=key)
+    "},
+        &["--python", "--output-format", "concise"],
+    );
+    insta::assert_snapshot!(error, @"
+    input.py:5:12: error[unsupported-syntax] a callable that may read the calling frame is not supported
+    input.py:8:30: error[unsupported-syntax] a callable that may read the calling frame is not supported
+    ");
 }
 
 #[test]

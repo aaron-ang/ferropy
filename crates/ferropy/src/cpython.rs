@@ -10,6 +10,7 @@
 //! result and error are `CPython`'s own. Code that this emitter cannot emit
 //! runs from source.
 
+mod callees;
 mod calls;
 mod collections;
 mod comparisons;
