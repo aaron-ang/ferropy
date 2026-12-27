@@ -1,0 +1,483 @@
+//! Type aliases, which name types in annotations and have no value.
+
+use indoc::indoc;
+
+use crate::{differential, support};
+
+#[test]
+fn imported_aliases_name_annotations() {
+    differential::compare([
+        (
+            "input.py",
+            indoc! {"
+                from typing import TYPE_CHECKING
+
+                from mod_b import X
+                from mod_b import Y as YY
+                from mod_a import C
+
+                if TYPE_CHECKING:
+                    from mod_a import K
+
+
+                def take(c: X) -> int:
+                    return c.get()
+
+
+                def lengths(ys: YY) -> int:
+                    return len(ys)
+
+
+                def widen(k: 'K') -> int:
+                    if k is None:
+                        return 0
+                    return k
+
+
+                def through_module(v: int) -> int:
+                    import mod_a
+
+                    c: mod_a.X = mod_a.C(v)
+                    return take(c)
+
+
+                print(take(C(4)), lengths([]), widen(None), widen(5), through_module(7))
+            "},
+        ),
+        (
+            "mod_a.py",
+            indoc! {"
+                from typing import TypeAlias
+
+
+                class C:
+                    def __init__(self, v: int) -> None:
+                        self.v = v
+
+                    def get(self) -> int:
+                        return self.v
+
+
+                X = C
+                Y: TypeAlias = 'list[C]'
+                K = int | None
+            "},
+        ),
+        ("mod_b.py", "from mod_a import X, Y\n"),
+    ]);
+}
+
+#[test]
+fn aliases_name_types_in_modules_that_import_each_other() {
+    differential::compare([
+        (
+            "input.py",
+            indoc! {"
+                import mod_c
+                import mod_d
+                from mod_c import A
+
+                print(mod_c.count([A(), A()]), mod_d.total([1, 2]))
+            "},
+        ),
+        (
+            "mod_c.py",
+            indoc! {"
+                from typing import TypeAlias
+
+
+                class A:
+                    def name(self) -> str:
+                        return 'A'
+
+
+                AA: TypeAlias = 'list[A]'
+
+
+                def count(xs: AA) -> int:
+                    from mod_d import BB
+
+                    return len(xs) + BB
+            "},
+        ),
+        (
+            "mod_d.py",
+            indoc! {"
+                from typing import TypeAlias
+
+                BB = 2
+                BA: TypeAlias = 'list[int]'
+
+
+                def total(xs: BA) -> int:
+                    from mod_c import AA
+
+                    def inner(a: AA) -> int:
+                        return len(a)
+
+                    return len(xs) + inner([])
+            "},
+        ),
+    ]);
+}
+
+#[test]
+fn aliases_name_container_parameters_and_defaults() {
+    differential::compare(indoc! {"
+        from typing import TypeAlias
+
+
+        Key = str
+        Table = dict[Key, int]
+        Pair = tuple[int, int]
+        Opt = int | None
+        Rows = list[Table]
+
+
+        class Holder:
+            key: Key
+
+            def __init__(self) -> None:
+                self.key = 'a'
+
+            def lookup(self, table: Table, k: Key = 'a') -> int:
+                return table[k]
+
+
+        def shift(p: Pair, o: Opt = None) -> Pair:
+            if o is None:
+                return p
+            return (p[0] + o, p[1])
+
+
+        def keys(items: list[Key]) -> str:
+            out = ''
+            for s in items:
+                out += s
+            return out
+
+
+        def has(s: set[Key], d: dict[Key, int]) -> bool:
+            return 'a' in s and d['a'] == 1
+
+
+        def count(rows: Rows) -> int:
+            return len(rows)
+
+
+        t: Table = {}
+        t['a'] = 1
+        k1: Key = 'b'
+        k2: Key = 'a'
+        print(Holder().lookup(t), Holder().key, shift((1, 2)), shift((1, 2), 3))
+        print(keys(['x', 'y']), has({'a'}, {'a': 1}), count([t]), k1 == k2, sorted([k1, k2]))
+    "});
+}
+
+#[test]
+fn aliases_name_callables_and_literals() {
+    differential::compare(indoc! {"
+        from collections.abc import Callable
+        from typing import Literal, TypeAlias
+
+        Fn: TypeAlias = Callable[[int], int]
+        Mode = Literal['a', 'b']
+
+
+        def square(v: int) -> int:
+            return v * v
+
+
+        def apply(f: Fn, v: int, m: Mode) -> int:
+            return f(v) + len(m)
+
+
+        print(apply(square, 3, 'a'))
+    "});
+}
+
+#[test]
+fn aliases_shadowed_by_parameters_and_loops() {
+    differential::compare(indoc! {"
+        X = int
+
+
+        def g(X: int) -> int:
+            return X + 1
+
+
+        for X in [1, 2]:
+            print(X)
+        print(g(1))
+    "});
+}
+
+#[test]
+fn aliases_name_recursive_and_generic_types() {
+    differential::compare_since(
+        "3.12",
+        indoc! {"
+            from collections.abc import Iterator
+            from typing import TypeVar
+
+            T = TypeVar('T')
+            type G = Iterator[int]
+            type Pair[S] = tuple[S, S]
+            type Tree = int | list[Tree]
+            type Pending = list[Done]
+            type Done = int
+            type Box[U] = list[U]
+            Legacy = list[T]
+
+
+            def gen(n: int) -> G:
+                i = 0
+                while i < n:
+                    yield i
+                    i += 1
+
+
+            def pair(x: int) -> Pair[int]:
+                return (x, x)
+
+
+            def depth(t: Tree) -> int:
+                if isinstance(t, int):
+                    return 0
+                return 1 + max((depth(c) for c in t), default=0)
+
+
+            def kind(t: Tree) -> str:
+                match t:
+                    case int():
+                        return 'leaf'
+                    case list():
+                        return 'node'
+
+
+            def first(xs: Box[int], ys: Legacy[str], p: Pending) -> int:
+                return xs[0] + len(ys) + len(p)
+
+
+            print([v for v in gen(3)], pair(2), depth([1, [2, 3]]), kind(1), kind([]))
+            print(first([4], ['a'], [1]))
+        "},
+    );
+}
+
+#[test]
+fn rejects_alias_reads_once_each() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import TypeAlias
+
+        class C: pass
+        X = int
+        Y: TypeAlias = 'C'
+        type Z = int
+        print(X('3'))
+        print(Y)
+        print(X(1), isinstance(3, X), Z.__name__)
+    "}), @"
+    input.py:7:7: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:8:7: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:9:7: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:9:27: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:9:31: error[unsupported-syntax] a type alias used as a value is not supported
+    ");
+}
+
+#[test]
+fn rejects_alias_read_through_module_or_import() {
+    insta::assert_snapshot!(differential::rejected([
+        ("input.py", "import mod_a\nfrom mod_a import Y\nprint(mod_a.X, Y)\n"),
+        ("mod_a.py", "from typing import TypeAlias\nclass C: pass\nX = C\nY: TypeAlias = 'C'\n"),
+    ]), @"
+    input.py:3:7: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:3:16: error[unsupported-syntax] a type alias used as a value is not supported
+    ");
+}
+
+#[test]
+fn rejects_alias_as_base_callee_pattern_or_isinstance_class() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import TypeAlias
+
+        class C:
+            pass
+        X = C
+        Z: TypeAlias = int | str
+
+
+        class D(X):
+            pass
+
+
+        def f(v: int) -> int:
+            match v:
+                case X():
+                    return 1
+                case _:
+                    return 0
+
+
+        print(X(), isinstance(3, Z), f(3))
+    "}), @"
+    input.py:9:9: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:15:14: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:21:7: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:21:26: error[unsupported-syntax] a type alias used as a value is not supported
+    ");
+}
+
+#[test]
+fn rejects_alias_in_a_block_a_class_or_a_function() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        if len('a') > 0:
+            Q = int
+
+
+        def f() -> int:
+            type T = int
+            return 1
+
+
+        print(f())
+    "}), @"
+    input.py:2:5: error[unsupported-syntax] type variable or alias declared in a block, a class or a function is not supported
+    input.py:6:10: error[unsupported-syntax] type variable or alias declared in a block, a class or a function is not supported
+    ");
+}
+
+#[test]
+fn rejects_alias_whose_value_runs_code_or_deleting_it() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import Annotated
+
+
+        def k() -> int:
+            return 1
+
+
+        E = Annotated[int, k()]
+        X = int
+        del X
+    "}), @"
+    input.py:8:5: error[unsupported-syntax] type alias `E` whose value runs code is not supported
+    input.py:10:5: error[unsupported-syntax] deleting the function, import, type variable or type alias `X` is not supported
+    ");
+}
+
+// From 3.14 annotations are evaluated lazily, so the read after the `def`
+// succeeds like it does in CPython.
+#[test]
+fn aliases_read_after_their_def_on_later_releases() {
+    differential::compare_since(
+        "3.14",
+        indoc! {"
+            def f(x: Later) -> int:
+                return x
+
+
+            Later = int
+            print(f(1))
+        "},
+    );
+}
+
+// Before 3.14 the annotation raises NameError at the `def`, which the strict
+// gate rejects.
+#[test]
+fn rejects_alias_read_before_it_is_bound_on_eager_annotations() {
+    insta::assert_snapshot!(support::errors(&support::rejection(
+        indoc! {"
+            def f(x: Later) -> int:
+                return x
+
+
+            Later = int
+            print(f(1))
+        "},
+        &["--output-format", "concise", "--python-version", "3.11"],
+    )), @"
+    input.py:1:10: error[dynamic-type] `Later` has type Unknown
+    input.py:1:10: error[unresolved-reference] Name `Later` used when not defined
+    ");
+}
+
+#[test]
+fn rejects_alias_read_before_it_is_bound() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        X = Y
+        Y = int
+
+
+        def f(x: X) -> int:
+            return 1
+
+
+        print(f(1))
+    "}), @"
+    input.py:1:5: error[unresolved-reference] Name `Y` used when not defined
+    input.py:5:10: error[dynamic-type] `X` has type Unknown
+    ");
+}
+
+#[test]
+fn rebound_names_print_their_value() {
+    differential::compare(indoc! {"
+        X = int
+        X = 3
+        print(X)
+    "});
+}
+
+#[test]
+fn rejects_alias_bound_after_a_value_before_annotations_read_it() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        X = 3
+        X = int
+
+
+        def f(x: X) -> X:
+            return x
+
+
+        print(f(1))
+    "}), @"
+    input.py:5:10: error[dynamic-type] `X` has type Unknown | int
+    input.py:5:10: error[invalid-type-form] Variable of type `Literal[3]` is not allowed in a parameter annotation
+    input.py:5:16: error[dynamic-type] `X` has type Unknown | int
+    input.py:5:16: error[invalid-type-form] Variable of type `Literal[3]` is not allowed in a return type annotation
+    input.py:9:7: error[dynamic-type] `f(1)` has type Unknown | int
+    ");
+}
+
+#[test]
+fn rejects_alias_rebound_to_a_value_before_annotations_read_it() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        X = int
+
+
+        def f(x: X) -> X:
+            return x
+
+
+        X = 3
+        print(f(1))
+    "}), @"
+    input.py:4:10: error[dynamic-type] `X` has type int | Unknown
+    input.py:4:10: error[invalid-type-form] Variable of type `Literal[3]` is not allowed in a parameter annotation
+    input.py:4:16: error[dynamic-type] `X` has type int | Unknown
+    input.py:4:16: error[invalid-type-form] Variable of type `Literal[3]` is not allowed in a return type annotation
+    input.py:9:7: error[dynamic-type] `f(1)` has type int | Unknown
+    ");
+}
+
+#[test]
+fn rejects_alias_read_after_rebinding_it_to_a_type() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        X = 3
+        X = int
+        print(X)
+    "}), @"input.py:3:7: error[unsupported-syntax] a type alias used as a value is not supported");
+}
