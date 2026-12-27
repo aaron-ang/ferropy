@@ -747,67 +747,6 @@ fn rejects_misused_stored_generators() {
 }
 
 #[test]
-fn rejects_stored_generators_that_reach_callable_parameters() {
-    insta::assert_snapshot!(differential::rejected(indoc! {"
-        from collections.abc import Callable
-
-
-        def sibling(fn: Callable[[int], int], xs: list[int]) -> list[int]:
-            def helper(x: int) -> int:
-                return fn(x)
-
-            def wrap(x: int) -> int:
-                return helper(x) + 1
-
-            g = (wrap(x) for x in xs)
-            return sorted(g)
-
-
-        def deeper(fn: Callable[[int], int], xs: list[int]) -> list[int]:
-            def inner(ys: list[int]) -> list[int]:
-                g = (y + 1 for y in ys)
-                h = (fn(y) for y in ys)
-                print(sorted(g))
-                return sorted(h)
-
-            return inner(xs)
-
-
-        def keyed(fn: Callable[[int], int], xs: list[int]) -> list[int]:
-            g = (max([x, -x], key=lambda y: fn(y)) for x in xs)
-            return sorted(g)
-
-
-        def later(fn: Callable[[int], int], xs: list[int]) -> list[int]:
-            g = (y for y in xs for z in [fn(y)])
-            return sorted(g)
-
-
-        def through(fn: Callable[[int], int], xs: list[int]) -> list[int]:
-            g = (y for y in (fn(x) for x in xs))
-            return sorted(g)
-
-
-        def within(fn: Callable[[int], int], xs: list[int]) -> list[int]:
-            def wrap(x: int) -> int:
-                def call() -> int:
-                    return fn(x)
-
-                return call()
-
-            g = (wrap(x) for x in xs)
-            return sorted(g)
-    "}), @"
-    input.py:11:10: error[unsupported-syntax] stored generator expression that reads `wrap`, which reaches `Callable` parameter `fn` is not supported yet
-    input.py:18:14: error[unsupported-syntax] stored generator expression that reads `Callable` parameter `fn` is not supported yet
-    input.py:26:37: error[unsupported-syntax] stored generator expression that reads `Callable` parameter `fn` is not supported yet
-    input.py:31:34: error[unsupported-syntax] stored generator expression that reads `Callable` parameter `fn` is not supported yet
-    input.py:36:22: error[unsupported-syntax] stored generator expression that reads `Callable` parameter `fn` is not supported yet
-    input.py:47:10: error[unsupported-syntax] stored generator expression that reads `wrap`, which reaches `Callable` parameter `fn` is not supported yet
-    ");
-}
-
-#[test]
 fn rejects_generators_beside_unsupported_values() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         from collections.abc import Iterator
@@ -821,18 +760,7 @@ fn rejects_generators_beside_unsupported_values() {
     input.py:5:12: error[unsupported-type] `(x for x in range(3)) if flag else None` has type GeneratorType[int, None, None] | None
     ");
     insta::assert_snapshot!(differential::rejected(indoc! {"
-        from collections.abc import Callable, Iterator
-
-
-        def mapped(fn: Callable[[int], int], xs: list[int]) -> Iterator[int]:
-            return (fn(x) for x in xs)
-
-
-        def wrapped(fn: Callable[[int], int], xs: list[int]) -> list[int]:
-            def wrap(x: int) -> int:
-                return fn(x)
-            g = (wrap(x) for x in xs)
-            return sorted(g)
+        from collections.abc import Iterator
 
 
         def nested(gs: list[Iterator[int]]) -> None:
@@ -851,11 +779,9 @@ fn rejects_generators_beside_unsupported_values() {
         print(sorted(h))
         h = 1
     "}), @"
-    input.py:5:13: error[unsupported-syntax] stored generator expression that reads `Callable` parameter `fn` is not supported yet
-    input.py:11:10: error[unsupported-syntax] stored generator expression that reads `wrap`, which reaches `Callable` parameter `fn` is not supported yet
-    input.py:15:16: error[unsupported-type] `list[Iterator[int]]` has type list[Iterator[int]]
-    input.py:23:5: error[unsupported-syntax] variable `g` that holds a generator and another value is not supported
-    input.py:27:1: error[unsupported-syntax] variable `h` that holds a generator and another value is not supported
+    input.py:4:16: error[unsupported-type] `list[Iterator[int]]` has type list[Iterator[int]]
+    input.py:12:5: error[unsupported-syntax] variable `g` that holds a generator and another value is not supported
+    input.py:16:1: error[unsupported-syntax] variable `h` that holds a generator and another value is not supported
     ");
     insta::assert_snapshot!(differential::rejected(Program::from([
         ("input.py", "import numbers_\nprint(numbers_.g)\n"),

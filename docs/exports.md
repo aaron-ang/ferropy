@@ -47,9 +47,12 @@ Rust callers can use `greetings::greet("Ada")?`; `prefix` stays internal.
 Parameters annotated `str` in Python accept `impl Into<String>`, so callers can pass string
 slices or move owned strings. Converting a slice allocates a string; moving a
 `String` does not copy its contents. This improves call syntax without changing
-the implementation's ownership requirements. Python defaults remain explicit
-arguments in Rust and C. Python function docstrings appear in generated API
-documentation.
+the implementation's ownership requirements. A `Callable` parameter accepts a
+reference to a Rust closure. The parameter is the runtime's `Function` instead if
+the function keeps it beyond the call, such as in a container or a returned
+function, if it has a Python default, or if its type is `Callable[..., R]`.
+Python defaults remain explicit arguments in Rust and C. Python function
+docstrings appear in generated API documentation.
 
 ## Python extensions
 

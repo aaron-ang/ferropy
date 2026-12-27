@@ -25,6 +25,7 @@ mod scope;
 mod sets;
 mod state;
 mod stmt;
+mod stored;
 mod unwind;
 
 use std::{

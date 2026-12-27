@@ -3,8 +3,8 @@
 use std::{array, mem};
 
 use crate::{
-    AnyObject, Complex64, Description, Exception, Handle, Iterable, ListIter, PyBytes, PyDict,
-    PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python, Result, Truth, TupleIter,
+    AnyObject, Complex64, Description, Exception, Function, Handle, Iterable, ListIter, PyBytes,
+    PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python, Result, Truth, TupleIter,
     compare, format, hash, key, raise, repr, strings,
 };
 
@@ -38,9 +38,10 @@ pub enum Class {
 }
 
 /// A Python value whose kind is checked when it leaves a container.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub enum Value {
     /// `None`.
+    #[default]
     None,
     /// `bool`.
     Bool(bool),
@@ -66,6 +67,8 @@ pub enum Value {
     FrozenSet(PyFrozenSet),
     /// An instance of one of the program's classes.
     Object(AnyObject),
+    /// A function.
+    Function(Function),
 }
 
 macro_rules! conversion {
@@ -86,6 +89,7 @@ conversion!(PyBytes, Bytes);
 conversion!(PyList, List);
 conversion!(PyDict, Dict);
 conversion!(PyTuple, Tuple);
+conversion!(Function, Function);
 
 impl From<()> for Value {
     fn from((): ()) -> Self {
@@ -164,6 +168,7 @@ impl Value {
             Self::Set(_) => "set",
             Self::FrozenSet(_) => "frozenset",
             Self::Object(object) => object.class().name,
+            Self::Function(_) => "function",
         }
     }
 
@@ -187,7 +192,8 @@ impl Value {
             | Self::Tuple(_)
             | Self::Set(_)
             | Self::FrozenSet(_)
-            | Self::Object(_) => None,
+            | Self::Object(_)
+            | Self::Function(_) => None,
         }
     }
 
@@ -210,7 +216,8 @@ impl Value {
             | Self::Tuple(_)
             | Self::Set(_)
             | Self::FrozenSet(_)
-            | Self::Object(_)) => Err(other.mismatch("a number")),
+            | Self::Object(_)
+            | Self::Function(_)) => Err(other.mismatch("a number")),
         }
     }
 
@@ -278,6 +285,13 @@ impl Value {
         PyFrozenSet,
         "frozenset",
         FrozenSet
+    );
+    unbox!(
+        /// Unbox a function.
+        function,
+        Function,
+        "a function",
+        Function
     );
 
     /// Unbox an instance of the class whose handle `T` is.
@@ -550,7 +564,8 @@ impl Value {
             | Self::Tuple(_)
             | Self::Set(_)
             | Self::FrozenSet(_)
-            | Self::Object(_) => {
+            | Self::Object(_)
+            | Self::Function(_) => {
                 format::object(self.type_name(), spec)?;
                 self.repr()
             }

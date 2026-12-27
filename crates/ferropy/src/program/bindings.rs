@@ -1,10 +1,14 @@
 use std::{collections::HashSet, ptr};
 
-use ruff_python_ast::{StmtClassDef, StmtFunctionDef};
-use ty_python_core::{BindingKind, definition::DefinitionKind};
-use ty_python_semantic::DefinitionResolution;
+use ruff_python_ast::{Expr, StmtClassDef, StmtFunctionDef};
+use ty_python_core::{
+    BindingKind,
+    definition::{Definition, DefinitionKind},
+};
+use ty_python_semantic::{DefinitionResolution, HasType, types::Type};
 
-use super::Program;
+use super::{Module, Program};
+use crate::analysis;
 
 /// What a module's namespace binds a name to once the module has run.
 pub(crate) enum Binding<'a> {
@@ -20,7 +24,108 @@ pub(crate) enum Binding<'a> {
     Other,
 }
 
+/// How code finds the function that an expression reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FunctionRead {
+    /// By the name that its `def` or an import of it binds.
+    Direct,
+    /// In a variable, a container, an attribute of an object or a class, or the
+    /// result of another expression.
+    Stored,
+    /// By a name that a `def` binds on some paths and an assignment on others.
+    Mixed,
+}
+
 impl<'db> Program<'db> {
+    /// Return how `expr`, in the module at `module`, finds the function that it
+    /// reads.
+    pub(crate) fn function_read(&self, module: usize, expr: &Expr) -> FunctionRead {
+        match expr {
+            Expr::Attribute(attr) => match self.module_of(module, &attr.value) {
+                Some(owner) if self.names_function(owner, &attr.attr) => FunctionRead::Direct,
+                Some(_) => FunctionRead::Stored,
+                None => {
+                    let model = &self.modules[module].model;
+                    let module = matches!(
+                        attr.value.inferred_type(model),
+                        Some(Type::ModuleLiteral(_))
+                    );
+                    if module || analysis::builtin_class(model, &attr.value).is_some() {
+                        FunctionRead::Direct
+                    } else {
+                        FunctionRead::Stored
+                    }
+                }
+            },
+            Expr::Name(name) => {
+                let Some(reaching) = self.modules[module].model.reaching_definitions(name) else {
+                    return FunctionRead::Direct;
+                };
+                let mut direct = reaching
+                    .definitions()
+                    .iter()
+                    .map(|&definition| self.defines_function(definition, &mut HashSet::new()));
+                let Some(first) = direct.next() else {
+                    return FunctionRead::Direct;
+                };
+                match (first, direct.all(|direct| direct == first)) {
+                    (_, false) => FunctionRead::Mixed,
+                    (true, true) => FunctionRead::Direct,
+                    (false, true) => FunctionRead::Stored,
+                }
+            }
+            _ => FunctionRead::Stored,
+        }
+    }
+
+    /// Report whether a `def`, or an import of one, can bind `name` in
+    /// `module`.
+    pub(crate) fn names_function(&self, module: usize, name: &str) -> bool {
+        self.reaches_def(module, name, &mut HashSet::new())
+    }
+
+    // Report the same after the imports in `seen`, which can form a cycle.
+    fn reaches_def<'a>(
+        &'a self,
+        module: usize,
+        name: &'a str,
+        seen: &mut HashSet<(usize, &'a str)>,
+    ) -> bool {
+        if !seen.insert((module, name)) {
+            return false;
+        }
+        let Some(resolution) = self.module_definitions(module, name) else {
+            return false;
+        };
+        let mut definitions = resolution.definitions().iter();
+        definitions.any(|&definition| self.defines_function(definition, seen))
+    }
+
+    // Report whether `definition` is a `def` or an import of one. A
+    // definition outside the program counts: a builtin that no code shadows.
+    fn defines_function<'a>(
+        &'a self,
+        definition: Definition<'db>,
+        seen: &mut HashSet<(usize, &'a str)>,
+    ) -> bool {
+        let db = self.modules[0].model.db();
+        let Some(module) = self.module_index(definition.file(db)) else {
+            return true;
+        };
+        let Module { model, parsed, .. } = &self.modules[module];
+        match definition.kind(db) {
+            DefinitionKind::Function(_) => true,
+            DefinitionKind::ImportFrom(import) => {
+                let alias = import.alias(parsed);
+                match self.source_index(module, import.import(parsed)) {
+                    Some(source) => self.reaches_def(source, &alias.name, seen),
+                    None => matches!(alias.inferred_type(model), Some(Type::FunctionLiteral(_))),
+                }
+            }
+            _ => false,
+        }
+    }
+
     /// Return the definitions ty resolves for a module global after initialization.
     pub(crate) fn module_definitions(
         &self,

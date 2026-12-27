@@ -1457,7 +1457,6 @@ fn rejects_closures_over_deleted_names() {
     "}), @"
     input.py:9:16: error[unsupported-syntax] closure over `g`, which `sometimes` deletes is not supported
     input.py:22:12: error[possibly-unbound] calling `g` where its definition may not have run is not supported
-    input.py:27:16: error[unsupported-syntax] closure over `f`, which `called` deletes is not supported
     ");
 }
 
@@ -1800,29 +1799,6 @@ fn rejects_function_arguments() {
         from collections.abc import Callable
 
 
-        def loose(g: Callable[..., int]) -> int:
-            return g(1)
-
-
-        def keep(g: Callable[[int], int]) -> int:
-            h = g
-            print(g)
-            return h(1)
-
-
-        def give(g: Callable[[int], int]) -> Callable[[int], int]:
-            return g
-    "}), @"
-    input.py:4:14: error[unsupported-syntax] `Callable` without parameter types is not supported yet
-    input.py:9:9: error[unsupported-type] `g` has type (int, /) -> int
-    input.py:10:11: error[unsupported-type] `g` has type (int, /) -> int
-    input.py:14:38: error[unsupported-type] `Callable[[int], int]` has type (int, /) -> int
-    input.py:15:12: error[unsupported-type] `g` has type (int, /) -> int
-    ");
-    insta::assert_snapshot!(differential::rejected(indoc! {"
-        from collections.abc import Callable
-
-
         def apply(g: Callable[[int], int], x: int) -> int:
             return g(x)
 
@@ -1836,9 +1812,9 @@ fn rejects_function_arguments() {
     input.py:8:13: error[unsupported-operation] builtin `int` is not supported yet
     input.py:9:20: error[dynamic-type] `*vs` has type tuple[Unknown, ...]
     input.py:10:23: error[dynamic-type] `n` has type Unknown | Literal[1]
-    input.py:11:10: error[unsupported-syntax] lambda is not supported yet
-    input.py:12:7: error[unsupported-syntax] call of an expression other than a name or method is not supported
-    input.py:12:8: error[unsupported-syntax] lambda is not supported yet
+    input.py:11:17: error[dynamic-type] `v` has type Unknown
+    input.py:12:7: error[dynamic-type] `(lambda v: v)(1)` has type Unknown
+    input.py:12:15: error[dynamic-type] `v` has type Unknown
     ");
     insta::assert_snapshot!(differential::rejected(indoc! {"
         from collections.abc import Callable
@@ -1882,46 +1858,6 @@ fn rejects_function_values() {
             return x
 
 
-        def outer() -> None:
-            def g() -> int:
-                return 1
-
-            print(g)
-            h = g
-
-
-        print(f)
-        print(repr(f))
         print(f.__name__)
-        alias = f
-    "}), @"
-    input.py:9:11: error[unsupported-type] `g` has type def g() -> int
-    input.py:10:9: error[unsupported-type] `g` has type def g() -> int
-    input.py:13:7: error[unsupported-type] `f` has type def f(x: int) -> int
-    input.py:14:12: error[unsupported-type] `f` has type def f(x: int) -> int
-    input.py:15:7: error[unsupported-type] `f` has type def f(x: int) -> int
-    input.py:15:7: error[unsupported-syntax] attribute access is not supported yet
-    input.py:16:9: error[unsupported-type] `f` has type def f(x: int) -> int
-    ");
-    insta::assert_snapshot!(differential::rejected([
-        (
-            "input.py",
-            indoc! {"
-                import shapes
-
-                print(shapes.area)
-                alias = shapes.area
-            "},
-        ),
-        (
-            "shapes.py",
-            indoc! {"
-                def area() -> int:
-                    return 1
-            "},
-        ),
-    ]), @"
-    input.py:3:7: error[unsupported-type] `shapes.area` has type def area() -> int
-    input.py:4:9: error[unsupported-type] `shapes.area` has type def area() -> int
-    ");
+    "}), @"input.py:5:7: error[unsupported-syntax] attribute access is not supported yet");
 }

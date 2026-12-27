@@ -40,6 +40,15 @@ pub(super) fn boundary(ty: RustType) -> RustType {
     }
 }
 
+// The type of a parameter that keeps the function it receives, instead of
+// borrowing it for the call.
+fn held(ty: RustType) -> RustType {
+    match ty {
+        RustType::Callable(_) => RustType::Function,
+        other => other,
+    }
+}
+
 // Report whether running a top-level statement cannot call any function.
 // An imported module cannot reach this one, for the reasons `finals::inert`
 // gives. A def runs its decorators and defaults, and before Python 3.14 its
@@ -214,6 +223,7 @@ impl Emitter<'_, '_> {
             defaults: Vec::new(),
             returns: self.program.classes.object(index),
             needs_wide: false,
+            stored: false,
         };
         self.functions.insert(class.name.to_string(), signature);
         // Each class that inherits a method has its own copy, whose `self` has
@@ -292,6 +302,7 @@ impl Emitter<'_, '_> {
         nested: &StmtFunctionDef,
     ) -> Result<Vec<(Capture, RustType)>> {
         let parsed = &self.program.modules[self.module].parsed;
+        let yields = analysis::yields(nested);
         let mut captures: Vec<(Capture, RustType)> = Vec::new();
         for free in closure::free_names(&self.model, parsed, nested) {
             let name = free.name.id.as_str();
@@ -338,6 +349,8 @@ impl Emitter<'_, '_> {
                 vec![(capture, ty)]
             };
             for (capture, ty) in found {
+                // A cell and a generator outlive the call.
+                let ty = if yields || capture.cell { held(ty) } else { ty };
                 if let Some((known, _)) = captures
                     .iter_mut()
                     .find(|(known, _)| known.id == capture.id)
@@ -386,6 +399,7 @@ impl Emitter<'_, '_> {
                 self.location(def.start())
             );
         }
+        let yields = analysis::yields(def);
         let nested = captures.is_some();
         let mut captures = captures.unwrap_or_default();
         let mut params = Vec::new();
@@ -413,6 +427,10 @@ impl Emitter<'_, '_> {
             // Start with the annotation's representation. Only an `int`
             // (possibly optional) can widen when a caller supplies a `bool`.
             let mut ty = self.annotation(annotation)?;
+            // A default and a generator outlive the call.
+            if yields || param.default.is_some() {
+                ty = held(ty);
+            }
             let default = match param.default.as_deref() {
                 Some(default) => {
                     let captures = nested.then_some(&mut captures);
@@ -448,8 +466,6 @@ impl Emitter<'_, '_> {
         if self.functions.contains_key(&key) {
             bail!("{}: duplicate function", self.location(def.start()));
         }
-        // A generator outlives the call that makes it.
-        let yields = analysis::yields(def);
         let signature = Signature {
             module: self.module,
             name: key.clone(),
@@ -473,6 +489,7 @@ impl Emitter<'_, '_> {
                 && !nested
                 && !block
                 && exports::selected(self.program, def),
+            stored: false,
         };
         self.functions.insert(key, signature);
         Ok(())
@@ -613,6 +630,32 @@ impl Emitter<'_, '_> {
         item
     }
 
+    // Report which parameters the emitted body only borrows, and record them
+    // for the callers.
+    fn borrowed_parameters(&mut self, names: &[String], sig: &Signature) -> Vec<bool> {
+        let borrowed = names
+            .iter()
+            .zip(&sig.borrowed)
+            .map(|(name, &passing)| {
+                let local = &self.locals[name.as_str()];
+                passing
+                    && local.borrowable()
+                    && !self.ownership.consumes(&local.id())
+                    && !self.shared.rejected()
+                    && self.rejected.is_empty()
+            })
+            .collect::<Vec<_>>();
+        if borrowed != sig.borrowed {
+            let name = self.function.clone().expect("declared function");
+            self.update_signature(self.module, &name, |sig| {
+                for (passing, &borrowed) in sig.borrowed.iter_mut().zip(&borrowed) {
+                    *passing &= borrowed;
+                }
+            });
+        }
+        borrowed
+    }
+
     fn emit_function(
         &mut self,
         def: &StmtFunctionDef,
@@ -653,6 +696,14 @@ impl Emitter<'_, '_> {
             .collect();
         self.cells.extend(shared);
         for (index, (name, &ty)) in names.iter().zip(params).enumerate() {
+            let ty = if self.cells.contains(name) && held(ty) != ty {
+                self.update_signature(self.module, &sig.name, |sig| {
+                    sig.params[index] = RustType::Function;
+                });
+                RustType::Function
+            } else {
+                ty
+            };
             if sig.captures.get(index).is_some_and(|capture| capture.cell) {
                 self.bind_cell(name, ty);
             } else {
@@ -678,26 +729,7 @@ impl Emitter<'_, '_> {
                 quote!(unreachable!("ty ruled out implicit return"))
             });
         }
-        let borrowed = names
-            .iter()
-            .zip(&sig.borrowed)
-            .map(|(name, &passing)| {
-                let local = &self.locals[name.as_str()];
-                passing
-                    && local.borrowable()
-                    && !self.ownership.consumes(&local.id())
-                    && !self.shared.rejected()
-                    && self.rejected.is_empty()
-            })
-            .collect::<Vec<_>>();
-        if borrowed != sig.borrowed {
-            let name = self.function.clone().expect("declared function");
-            self.update_signature(self.module, &name, |sig| {
-                for (passing, &borrowed) in sig.borrowed.iter_mut().zip(&borrowed) {
-                    *passing &= borrowed;
-                }
-            });
-        }
+        let borrowed = self.borrowed_parameters(&names, sig);
         let args = names
             .iter()
             .zip(&borrowed)
@@ -775,8 +807,8 @@ impl Emitter<'_, '_> {
         let wide = match sig.captures.get(index) {
             // A def passes the cell of a captured variable, which every
             // function that shares it widens.
-            Some(capture) if capture.cell => declared.join(ty),
-            _ => boundary(declared),
+            Some(capture) if capture.cell => held(declared.join(ty)),
+            _ => held(boundary(declared)),
         };
         if wide == declared || wide.join(ty) != wide {
             return None;
@@ -819,16 +851,20 @@ impl Emitter<'_, '_> {
     // Bind the name that a def defines, once it has evaluated its defaults.
     // Calling by Rust path must not expose a function before Python's def,
     // so module state records a def that may not run, or one in a cycle.
-    pub(super) fn define(&mut self, def: &StmtFunctionDef, key: &str) {
+    pub(super) fn define(&mut self, def: &StmtFunctionDef, key: &str) -> Result<()> {
         let name = def.name.as_str();
+        if let Some(sig) = self.functions.get(key).cloned() {
+            self.define_value(def, sig)?;
+        }
         if self.returns.is_some() {
             self.bound.insert(name.to_owned());
-            return;
+            return Ok(());
         }
         if self.functions.get(key).is_some_and(|sig| sig.block) {
             self.global(self.module, name, RustType::None);
         }
         self.bind_import(name);
+        Ok(())
     }
 
     // The parameter each argument binds, in the order Python evaluates the
@@ -904,12 +940,7 @@ impl Emitter<'_, '_> {
         ty: RustType,
         at: TextSize,
     ) -> Result<Option<Typed>> {
-        let inherited = inherited_key(&capture.id);
-        let key = if self.locals.contains_key(&inherited) {
-            inherited
-        } else {
-            capture.local.clone()
-        };
+        let key = self.capture_key(capture);
         if !self.locals.contains_key(&key) {
             self.add_local(&key, ty);
         }
@@ -927,9 +958,19 @@ impl Emitter<'_, '_> {
         Ok(Some((quote!(#cell.clone()), ty)))
     }
 
+    // The local that holds the value of a capture.
+    fn capture_key(&self, capture: &Capture) -> String {
+        let inherited = inherited_key(&capture.id);
+        if self.locals.contains_key(&inherited) {
+            inherited
+        } else {
+            capture.local.clone()
+        }
+    }
+
     // Read a value a nested function captures, preferring one this function
     // only passes through.
-    fn captured_value(&self, id: &str, local: &str) -> Option<Typed> {
+    pub(super) fn captured_value(&self, id: &str, local: &str) -> Option<Typed> {
         self.captured(&inherited_key(id))
             .or_else(|| self.captured(local))
     }
@@ -1187,24 +1228,13 @@ impl Emitter<'_, '_> {
                 let (setup, function) = self.function_argument(arg, callable)?;
                 (setup, (function, sig.params[index]))
             }
-            ty if ty != RustType::Value
-                && (arg.is_lambda_expr()
-                    || matches!(
-                        arg.inferred_type(&self.model),
-                        Some(Type::FunctionLiteral(_))
-                    )) =>
-            {
-                return Err(Mismatch::error(format!(
-                    "{}: expected {ty}, got a function",
-                    self.location(arg.start())
-                )));
-            }
             RustType::Iterable => (TokenStream::new(), self.iterable(arg)?),
-            // Functions, classes, `range` objects and dict views have no
-            // representation, and ty passes one only to a type variable.
-            _ if matches!(self.ty(arg), Err(_) | Ok(RustType::Callable(_))) => {
-                return Err(unrepresented(arg));
+            RustType::Function if self.builtin_function(arg) => {
+                (TokenStream::new(), self.expr(arg)?)
             }
+            // Classes, `range` objects and dict views have no representation,
+            // and ty passes one only to a type variable.
+            _ if self.ty(arg).is_err() => return Err(unrepresented(arg)),
             _ if sig.borrowed[index] => (TokenStream::new(), self.borrowed(arg)?),
             _ => (TokenStream::new(), self.expr(arg)?),
         })
@@ -1215,13 +1245,13 @@ impl Emitter<'_, '_> {
         if !analysis::unreachable(&self.model, arg.range())
             && matches!(
                 self.ty(arg),
-                Err(_) | Ok(RustType::Callable(_) | RustType::Generator | RustType::Iterable)
+                Err(_) | Ok(RustType::Generator | RustType::Iterable)
             )
         {
             return Err(Unsupported::error(
                 arg,
                 "unsupported-operation",
-                "passing a function, a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument",
+                "passing a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument",
                 true,
             ));
         }
@@ -1484,12 +1514,17 @@ impl Emitter<'_, '_> {
     ) -> Result<Vec<Option<(TextSize, Typed)>>> {
         let mut arguments = vec![None; sig.params.len()];
         for (index, capture) in sig.captures.iter().enumerate() {
-            let value = if capture.cell {
+            let mut value = if capture.cell {
                 self.capture_cell(capture, sig.params[index], at)?
             } else {
                 self.captured_value(&capture.id, &capture.local)
             }
             .ok_or_else(|| anyhow!("{}: unbound capture {}", self.location(at), capture.id))?;
+            let outlives = self.generating > 0 || sig.params[index] == RustType::Function;
+            if outlives && held(value.1) != value.1 {
+                let key = self.capture_key(capture);
+                value.1 = self.widen(&key, TextRange::empty(at), RustType::Function)?;
+            }
             // ty types a capture as narrowed where the def runs, so a later
             // call can pass a wider value. A wide value from a wide body goes
             // to the callee's wide copy instead.
@@ -1522,6 +1557,11 @@ impl Emitter<'_, '_> {
                 continue;
             };
             let ty = sig.params[index];
+            if *found == RustType::Function && held(ty) != ty {
+                self.update_signature(sig.module, &sig.name, |sig| sig.params[index] = *found);
+                sig.params[index] = *found;
+                continue;
+            }
             let target = boundary(ty);
             if target != ty && ty.join(*found) != ty {
                 if self.wide_body {
@@ -1592,7 +1632,12 @@ impl Emitter<'_, '_> {
     }
 
     // Keep local calls and calls from other modules on the same signature.
-    fn update_signature(&mut self, module: usize, name: &str, update: impl Fn(&mut Signature)) {
+    pub(super) fn update_signature(
+        &mut self,
+        module: usize,
+        name: &str,
+        update: impl Fn(&mut Signature),
+    ) {
         if module == self.module {
             update(self.functions.get_mut(name).expect("declared function"));
         }
@@ -1708,17 +1753,7 @@ fn bind_unpacked(
         .map(|class| (class, None))
         .into_iter()
         .chain(named.clone().zip(defaults))
-        .map(|((name, kind), default)| {
-            let (kind, collects) = match kind {
-                Kind::PositionalOnly => (quote!(PositionalOnly), false),
-                Kind::Positional => (quote!(Positional), false),
-                Kind::KeywordOnly => (quote!(KeywordOnly), false),
-                Kind::Variadic => (quote!(Variadic), true),
-                Kind::Keywords => (quote!(Keywords), true),
-            };
-            let required = default.is_none() && !collects;
-            quote!(rt::arguments::Parameter::new(#name, rt::arguments::Kind::#kind, #required))
-        });
+        .map(|((name, kind), default)| bound_parameter(name, *kind, default.is_some()));
     let passed = class.map(|_| true).into_iter().chain(
         named
             .zip(&given[first..])
@@ -1737,6 +1772,19 @@ fn bind_unpacked(
         let mut bound =
             rest.bind(#qualname, &[#(#parameters),*], &[#(#passed),*], #leading)?;
     }
+}
+
+// Describe a parameter to the runtime, which binds arguments to it.
+pub(super) fn bound_parameter(name: &str, kind: Kind, default: bool) -> TokenStream {
+    let (kind, collects) = match kind {
+        Kind::PositionalOnly => (quote!(PositionalOnly), false),
+        Kind::Positional => (quote!(Positional), false),
+        Kind::KeywordOnly => (quote!(KeywordOnly), false),
+        Kind::Variadic => (quote!(Variadic), true),
+        Kind::Keywords => (quote!(Keywords), true),
+    };
+    let required = !default && !collects;
+    quote!(rt::arguments::Parameter::new(#name, rt::arguments::Kind::#kind, #required))
 }
 
 // The number of positional arguments before the first starred one.
@@ -1814,6 +1862,7 @@ fn unpacked(
     target: RustType,
     item: Option<RustType>,
 ) -> Result<Typed> {
+    let target = held(target);
     match item {
         Some(item) => Consumption::Typed.project(call, value, target, item),
         None => expr::unbox(value, target),
@@ -1931,7 +1980,7 @@ pub(super) fn unrepresented(at: &impl Ranged) -> anyhow::Error {
     Unsupported::error(
         at,
         "unsupported-operation",
-        "type variable that stands for a function, a class, a generator, a `range` or a dict view",
+        "type variable that stands for a class, a generator, a `range` or a dict view",
         false,
     )
 }

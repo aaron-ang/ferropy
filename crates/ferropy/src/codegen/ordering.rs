@@ -1,7 +1,7 @@
 //! The builtins and methods that order values, which the runtime's `order`
 //! module runs.
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprAttribute, ExprCall};
@@ -13,6 +13,7 @@ use ty_python_semantic::{Db, HasType, ImportAliasResolution, SemanticModel};
 use super::expr::{self, Typed};
 use super::{Emitter, Unsupported};
 use crate::analysis;
+use crate::program::FunctionRead;
 use crate::rust_type::{self, RustType};
 
 // Report whether the runtime orders the values of a type as `<` does:
@@ -536,7 +537,14 @@ impl<'db> Emitter<'_, 'db> {
             Expr::Lambda(lambda) => key_types(&self.model, &lambda.body),
             _ => self.returned_type(key).map(|ty| vec![ty]),
         }
-        .ok_or_else(|| anyhow!("{}: missing type", self.location(key.start())))?;
+        .ok_or_else(|| {
+            Unsupported::error(
+                key,
+                "unsupported-operation",
+                "a function that a variable or a container holds as a `key`",
+                true,
+            )
+        })?;
         if let Some(ty) = types
             .into_iter()
             .find(|&ty| !orderable(db, &environment, ty))
@@ -560,7 +568,7 @@ impl<'db> Emitter<'_, 'db> {
         let db = self.model.db();
         let environment = self.model.program_environment();
         if let Expr::Name(name) = function
-            && self.function_local(function).is_some()
+            && self.program.function_read(self.module, function) == FunctionRead::Stored
         {
             let definition = ide_support::definition_for_name(
                 &self.model,

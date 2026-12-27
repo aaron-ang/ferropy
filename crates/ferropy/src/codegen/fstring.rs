@@ -106,6 +106,7 @@ impl Emitter<'_, '_> {
             | RustType::Set
             | RustType::FrozenSet
             | RustType::Object(_)
+            | RustType::Function
                 if boxed =>
             {
                 self.expr(value)
@@ -166,7 +167,7 @@ impl Emitter<'_, '_> {
             RustType::F64 => quote!(rt::format::float(#value, #spec, PYTHON)?),
             RustType::Number | RustType::Value => quote!(#value.format(#spec, PYTHON)?),
             RustType::Complex => quote!(rt::format::complex(#value, #spec, PYTHON)?),
-            RustType::Callable(_) => unreachable!("the gate rejects formatting a function"),
+            RustType::Callable(_) => bail!("a borrowed function has no text"),
             RustType::Generator => bail!("a generator has no text"),
             RustType::Iterable => bail!("an iterable has no text"),
             RustType::List
@@ -176,6 +177,7 @@ impl Emitter<'_, '_> {
             | RustType::Set
             | RustType::FrozenSet
             | RustType::Object(_)
+            | RustType::Function
             | RustType::None
             | RustType::Optional(_) => {
                 let value = expr::boxed((value, ty));

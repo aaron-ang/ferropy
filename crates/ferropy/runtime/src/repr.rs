@@ -99,6 +99,7 @@ fn write(value: &Value, out: &mut String) -> Result<Step> {
             write!(out, "<{}.{} object at {id:#x}>", class.module, class.name)
                 .expect("writing to a string succeeds");
         }
+        Value::Function(function) => out.push_str(&function.repr()),
         number => {
             let number = number.as_number().expect("remaining kinds are numeric");
             out.push_str(&number.to_str()?);

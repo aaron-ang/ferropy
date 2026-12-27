@@ -1,0 +1,47 @@
+---
+source: crates/ferropy/tests/codegen/function_values.rs
+expression: translation
+---
+thread_local! {
+    /// the function `shout`
+    static G0: rt::Global<rt::Function> = const { rt::Global::new() };
+}
+fn f0(v0: PyInt, v1: PyInt) -> rt::Result<PyInt> {
+    return Ok((v0 + v1));
+}
+fn f1(v0: String) -> rt::Result<String> {
+    return Ok((v0 + &String::from("!")));
+}
+fn f1_value() -> rt::Function {
+    rt::Global::cached(
+        &G0,
+        || {
+            rt::Function::new(
+                "shout",
+                move |arguments| {
+                    let [arg0] = rt::function::exact("shout", ["text"], arguments)?;
+                    Ok(Value::from(f1(arg0.string()?)?))
+                },
+            )
+        },
+    )
+}
+fn run() -> rt::Result<()> {
+    let v0: PyList;
+    {
+        let p0 = f0(PyInt::from(1i64), PyInt::from(2i64))?;
+        let p1 = f1(String::from("a"))?;
+        rt::println!("{} {}", p0.to_str()?, p1);
+    }
+    v0 = PyList::new(vec![Value::from(f1_value())]);
+    {
+        let p0 = v0
+            .get(&PyInt::from(0i64))?
+            .function()?
+            .call(&mut [Value::from(String::from("b"))])?
+            .string()?;
+        let p1 = f1(String::from("c"))?;
+        rt::println!("{} {}", p0, p1);
+    }
+    Ok(())
+}

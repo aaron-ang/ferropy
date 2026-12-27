@@ -530,7 +530,7 @@ fn rejects_unordered_values() {
     input.py:33:32: error[dynamic-type] `*p` has type tuple[Unknown, ...]
     input.py:34:7: error[no-matching-overload] No overload of function `sorted` matches arguments
     input.py:34:35: error[dynamic-type] `p` has type Unknown
-    input.py:35:5: error[unsupported-syntax] lambda is not supported yet
+    input.py:35:12: error[dynamic-type] `v` has type Unknown
     input.py:37:7: error[unsupported-type] `max(sized, key=len)` has type Sized
     ");
 }

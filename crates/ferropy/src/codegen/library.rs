@@ -212,6 +212,7 @@ fn qualified(ty: &RustType) -> TokenStream {
             let returns = qualified(&callable.returns);
             quote!(&(impl Fn(#(#params),*) -> rt::Result<#returns> + ?Sized))
         }
+        RustType::Function => quote!(rt::Function),
         RustType::Generator => quote!(rt::Generator),
         RustType::Iterable => quote!(rt::Iterable),
         other => quote!(rt::#other),

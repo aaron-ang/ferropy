@@ -182,6 +182,15 @@ impl<T: Clone + 'static> Global<T> {
         Self::load(key).expect("the module stores the value before any code reads it")
     }
 
+    /// Read the value, which the first read makes with `make`.
+    pub fn cached(key: &'static LocalKey<Self>, make: impl FnOnce() -> T) -> T {
+        Self::load(key).unwrap_or_else(|| {
+            let value = make();
+            Self::store(key, value.clone());
+            value
+        })
+    }
+
     /// Read the name from code in its own module.
     ///
     /// # Errors

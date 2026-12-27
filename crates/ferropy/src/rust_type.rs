@@ -49,6 +49,9 @@ pub enum RustType {
     Value,
     /// A function that a parameter receives, borrowed for the call.
     Callable(&'static Callable),
+    /// A function that a variable, a container or a tagged value holds, which
+    /// takes and returns tagged values.
+    Function,
     /// A generator expression's iterator, shared by every name that holds it.
     Generator,
     /// An iterable that a parameter receives. Each pass over a container
@@ -326,9 +329,10 @@ impl RustType {
             RustType::Set => &RustType::Set,
             RustType::FrozenSet => &RustType::FrozenSet,
             RustType::Object(_) => intern(&OBJECTS, self),
+            RustType::Function => &RustType::Function,
             // These already hold `None`.
             RustType::None | RustType::Optional(_) | RustType::Value => return self,
-            // A function, a generator or an iterable joins nothing else.
+            // A borrowed function, a generator or an iterable joins nothing else.
             // Code that converts one to this tagged value fails, since no
             // conversion exists.
             RustType::Callable(_) | RustType::Generator | RustType::Iterable => {
@@ -339,7 +343,8 @@ impl RustType {
 
     /// Return the narrowest representation that holds values of both types.
     ///
-    /// An iterable holds a generator, which passes over the same items.
+    /// An iterable holds a generator, which passes over the same items, and a
+    /// stored function holds one that a parameter borrows.
     ///
     /// Numbers of different kinds join to a tagged number, so a `bool` stored
     /// with an `int` keeps printing as `True`.
@@ -365,6 +370,10 @@ impl RustType {
             }
             (RustType::Generator, RustType::Iterable)
             | (RustType::Iterable, RustType::Generator) => RustType::Iterable,
+            (RustType::Function, RustType::Callable(_))
+            | (RustType::Callable(_), RustType::Function | RustType::Callable(_)) => {
+                RustType::Function
+            }
             _ => RustType::Value,
         }
     }
@@ -397,6 +406,7 @@ impl fmt::Display for RustType {
                     callable.returns
                 )
             }
+            RustType::Function => f.write_str("Function"),
             RustType::Generator => f.write_str("Generator"),
             RustType::Iterable => f.write_str("Iterable"),
             RustType::Object(class) => f.write_str(&class.name),
@@ -428,6 +438,7 @@ impl ToTokens for RustType {
                 let bound = callable.bound();
                 quote!(&(impl #bound + ?Sized))
             }
+            RustType::Function => quote!(rt::Function),
             RustType::Generator => quote!(rt::Generator),
             RustType::Iterable => quote!(rt::Iterable),
             RustType::Object(class) => {
@@ -528,6 +539,9 @@ pub fn to_rust_type<'db>(
     if let Some(class) = classes.instance(db, environment, ty) {
         return Ok(RustType::Object(class));
     }
+    if is_function(db, ty) {
+        return Ok(RustType::Function);
+    }
 
     // A generator expression's type, and the annotations that name it or
     // an iterable. Containers box their items as tagged values, which hold
@@ -606,6 +620,30 @@ pub fn to_rust_type<'db>(
     }
 
     Err(not_mapped())
+}
+
+/// Report whether `ty` is that of a function or a `Callable`, which can be
+/// narrowed. A class is not one.
+pub(crate) fn is_function<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
+    match ty {
+        Type::FunctionLiteral(_) | Type::Callable(_) => true,
+        Type::Intersection(intersection) => intersection
+            .iter_positive(db)
+            .any(|item| is_function(db, item)),
+        _ => false,
+    }
+}
+
+/// Report whether a value of type `ty` can be a function, as [`is_function`]
+/// tells for the parts of a union.
+pub(crate) fn holds_function<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
+    match ty {
+        Type::Union(union) => union
+            .elements(db)
+            .iter()
+            .any(|&element| is_function(db, element)),
+        _ => is_function(db, ty),
+    }
 }
 
 /// Report whether `ty` is a type variable of a function, which can be narrowed.
@@ -704,8 +742,8 @@ fn elements<'db>(db: &'db dyn Db, ty: Type<'db>) -> Vec<Type<'db>> {
 }
 
 /// Report whether every value of `ty` is one the runtime can hash: `None`,
-/// a number, a string, bytes, a frozenset, an object of the program's classes,
-/// or a tuple of such values.
+/// a number, a string, bytes, a function, a frozenset, an object of the program's
+/// classes, or a tuple of such values.
 pub(crate) fn hashable<'db>(
     db: &'db dyn Db,
     environment: &ProgramEnvironment<'db>,
@@ -715,7 +753,7 @@ pub(crate) fn hashable<'db>(
     if contains_dynamic(db, ty) || matches!(ty, Type::Never) {
         return false;
     }
-    if classes.instance(db, environment, ty).is_some() {
+    if is_function(db, ty) || classes.instance(db, environment, ty).is_some() {
         return true;
     }
     match ty {

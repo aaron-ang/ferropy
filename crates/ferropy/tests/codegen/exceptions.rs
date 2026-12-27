@@ -479,7 +479,7 @@ fn rejects_unsupported_assertion_messages() {
             return name
     "}), @"
     input.py:2:19: error[unsupported-syntax] exception argument other than a `str`, a number or `None` is not supported yet
-    input.py:3:28: error[unsupported-syntax] lambda is not supported yet
+    input.py:3:28: error[unsupported-syntax] exception argument other than a `str`, a number or `None` is not supported yet
     input.py:7:13: error[possibly-unbound] deleting `name` before every path assigns it is not supported
     input.py:9:12: error[possibly-unbound] reading `name` before every path assigns it is not supported
     ");

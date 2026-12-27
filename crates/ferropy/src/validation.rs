@@ -9,11 +9,11 @@ use std::{collections::HashSet, mem, ptr, slice};
 
 use ruff_db::{parsed::ParsedModuleRef, source};
 use ruff_python_ast::{
-    Alias, AnyParameterRef, CmpOp, Comprehension, ConversionFlag, Decorator, ExceptHandler, Expr,
-    ExprCall, ExprContext, ExprGenerator, ExprLambda, ExprList, ExprName, ExprStarred, ExprTuple,
-    Identifier, InterpolatedStringElement, Keyword, Operator, Parameter, ParameterWithDefault,
-    Parameters, Pattern, Stmt, StmtAugAssign, StmtFor, StmtFunctionDef, StmtImportFrom, StmtRaise,
-    StmtReturn, StmtTry, UnaryOp,
+    Alias, CmpOp, Comprehension, ConversionFlag, Decorator, ExceptHandler, Expr, ExprCall,
+    ExprContext, ExprGenerator, ExprLambda, ExprList, ExprName, ExprStarred, ExprTuple, Identifier,
+    InterpolatedStringElement, Keyword, Operator, Parameter, Parameters, Pattern, Stmt,
+    StmtAugAssign, StmtFor, StmtFunctionDef, StmtImportFrom, StmtRaise, StmtReturn, StmtTry,
+    UnaryOp,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextLen, TextRange};
@@ -25,7 +25,7 @@ use ty_python_semantic::{
 
 use crate::{
     analysis::{
-        self,
+        self, CallableAnnotation,
         classes::{Classes, Role},
         closure::{self, Binding},
         exceptions::{self, Raised},
@@ -37,7 +37,7 @@ use crate::{
     codegen::{self, Crate},
     diagnostics::Report,
     exports,
-    program::{self, Module, Program, Source},
+    program::{self, FunctionRead, Module, Program, Source},
     rust_type::{self, ClassScope, RustType, UnsupportedType},
     syntax::{self, Unsupported},
 };
@@ -664,13 +664,14 @@ impl<'a, 'db> Validator<'a, 'db> {
     // part of a `Callable` annotation needs one.
     fn annotation_error(&self, annotation: &Expr) -> bool {
         match analysis::callable_annotation(self.model, annotation) {
-            Some(callable) => callable.params.is_none_or(|params| {
-                params
-                    .iter()
-                    .chain([callable.returns])
-                    .any(|part| self.type_error(part).is_some())
-            }),
-            None => self.type_error(annotation).is_some(),
+            Some(CallableAnnotation {
+                params: Some(params),
+                returns,
+            }) => params
+                .iter()
+                .chain([returns])
+                .any(|part| self.type_error(part).is_some()),
+            _ => self.type_error(annotation).is_some(),
         }
     }
 
@@ -862,7 +863,6 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
         if let Expr::Generator(generator) = expr {
             if !self.check_syntax(expr) {
-                self.check_callables(generator);
                 self.check_shared(generator);
             }
             // The generator can run after the clause ends, which unbinds the
@@ -944,7 +944,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             let bindings = closure::bindings_at(holder, suite, bindings);
             if bindings
                 .iter()
-                .any(|binding| self.function_binding(binding))
+                .any(|binding| Self::function_binding(binding))
             {
                 let construct =
                     format!("rebinding `{name}`, which a function, class or import binds,");
@@ -963,7 +963,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             let bindings = closure::bindings_at(self.function_scope(holder), suite, bindings);
             if bindings
                 .iter()
-                .any(|binding| self.function_binding(binding))
+                .any(|binding| Self::function_binding(binding))
             {
                 continue;
             }
@@ -1167,82 +1167,9 @@ impl<'a, 'db> Validator<'a, 'db> {
 
     // Report whether `binding` binds a function, a class or another value
     // that no cell holds: anything but an assignment to a name or a
-    // parameter not annotated `Callable`.
-    fn function_binding(&self, binding: &Binding) -> bool {
-        match binding {
-            Binding::Parameter(AnyParameterRef::NonVariadic(parameter)) => {
-                self.callable_parameter(parameter)
-            }
-            Binding::Name(_)
-            | Binding::Augmented(_)
-            | Binding::Capture
-            | Binding::Parameter(AnyParameterRef::Variadic(_)) => false,
-            Binding::Other => true,
-        }
-    }
-
-    fn callable_parameter(&self, parameter: &ParameterWithDefault) -> bool {
-        parameter.annotation().is_some_and(|annotation| {
-            analysis::callable_annotation(self.model, annotation).is_some()
-        })
-    }
-
-    // A `Callable` parameter borrows the function it receives, which a
-    // stored generator cannot outlive. A lifted nested function receives the
-    // parameters it reads as arguments, so a generator that reads one
-    // borrows them too.
-    fn check_callables(&mut self, generator: &'a ExprGenerator) {
-        let callables = self.callable_parameters();
-        if callables.is_empty() {
-            return;
-        }
-        let enclosing: Vec<&StmtFunctionDef> = self.enclosing.iter().map(|(def, _)| *def).collect();
-        let reached = closure::reaches(self.model, self.parsed, generator, &enclosing, &callables);
-        if let Some(reached) = reached {
-            self.reject_callable("stored generator expression that", reached);
-        }
-    }
-
-    // A function that yields keeps the `Callable` parameters it reads too.
-    fn check_yielding(&mut self, def: &'a StmtFunctionDef) {
-        for parameter in def.parameters.iter_non_variadic_params() {
-            if self.callable_parameter(parameter) {
-                let construct = format!(
-                    "function that yields with `Callable` parameter `{}`",
-                    parameter.name()
-                );
-                self.unsupported(parameter.name().range(), &Unsupported::new(construct, true));
-            }
-        }
-        let callables = self.callable_parameters();
-        let enclosing: Vec<&StmtFunctionDef> = self.enclosing.iter().map(|(def, _)| *def).collect();
-        let reached =
-            closure::function_reaches(self.model, self.parsed, def, &enclosing, &callables);
-        if let Some(reached) = reached {
-            self.reject_callable("function that yields and", reached);
-        }
-    }
-
-    // The names of the `Callable` parameters of the enclosing functions.
-    fn callable_parameters(&self) -> Vec<TextRange> {
-        self.enclosing
-            .iter()
-            .flat_map(|(def, _)| def.parameters.iter_non_variadic_params())
-            .filter(|parameter| self.callable_parameter(parameter))
-            .map(|parameter| parameter.name().range())
-            .collect()
-    }
-
-    fn reject_callable(&mut self, kind: &str, (read, parameter): (&ExprName, &ExprName)) {
-        let construct = if read.range() == parameter.range() {
-            format!("{kind} reads `Callable` parameter `{}`", parameter.id)
-        } else {
-            format!(
-                "{kind} reads `{}`, which reaches `Callable` parameter `{}`",
-                read.id, parameter.id
-            )
-        };
-        self.unsupported(read.range(), &Unsupported::new(construct, true));
+    // parameter.
+    fn function_binding(binding: &Binding) -> bool {
+        matches!(binding, Binding::Other)
     }
 
     // Visit an assigned value. A generator may be assigned to a variable,
@@ -1588,10 +1515,14 @@ impl<'a, 'db> Validator<'a, 'db> {
         let displays = ["print", "str"]
             .iter()
             .any(|name| analysis::builtin(self.model, &call.func, name));
-        // A `Callable` parameter receives the arguments an own function does.
+        // A function that a parameter, a variable or a container holds
+        // receives the arguments that an own function does.
         let passed = own
-            || matches!(call.func.as_ref(), Expr::Name(_))
-                && matches!(call.func.inferred_type(self.model), Some(Type::Callable(_)));
+            || self.program.function_read(self.module, &call.func) == FunctionRead::Stored
+                && call
+                    .func
+                    .inferred_type(self.model)
+                    .is_some_and(|ty| rust_type::is_function(self.model.db(), ty));
         match call.arguments.args.as_ref() {
             [iterable] if ordering => self.visit_ordered_iterable(iterable),
             args => {
@@ -1670,10 +1601,9 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
     }
 
-    // Report whether an expression is a function that a call passes as a
-    // value: a lambda, a function the program defines, a `Callable`
-    // parameter, or a builtin function, class or method, which the emitter
-    // calls as a call of it does.
+    // Report whether an expression defines or names a function that a call can
+    // pass as a value: a lambda, a function the program defines, or a builtin
+    // function, class or method, which the emitter calls as a call of it does.
     fn function_value(&self, expr: &Expr) -> bool {
         match expr {
             Expr::Lambda(_) => true,
@@ -1684,12 +1614,13 @@ impl<'a, 'db> Validator<'a, 'db> {
             Expr::Attribute(attr) if analysis::builtin_class(self.model, &attr.value).is_some() => {
                 true
             }
-            Expr::Name(_) | Expr::Attribute(_) => match expr.inferred_type(self.model) {
-                Some(Type::FunctionLiteral(_)) => self.own_function(expr),
-                Some(Type::Callable(_)) => matches!(expr, Expr::Name(_)),
-                _ => false,
-            },
-            _ => false,
+            _ => {
+                matches!(
+                    expr.inferred_type(self.model),
+                    Some(Type::FunctionLiteral(_))
+                ) && !self.own_method(expr)
+                    && self.own_function(expr)
+            }
         }
     }
 
@@ -1770,19 +1701,35 @@ impl<'a, 'db> Validator<'a, 'db> {
         true
     }
 
-    // Check a function that a call passes as a value. A lambda's parameters
-    // take the types ty infers from the parameter it is passed to.
+    // Check a function that a call passes as a value.
     fn visit_function_value(&mut self, expr: &'a Expr) {
-        if self.function_value(expr) {
-            if let Expr::Lambda(lambda) = expr {
-                self.visit_lambda(lambda);
-            }
-        } else if let Some(Type::FunctionLiteral(_)) = expr.inferred_type(self.model) {
-            let construct = "a function the program does not define as a value";
-            self.unsupported(expr.range(), &Unsupported::new(construct, true));
-        } else {
+        if expr.is_lambda_expr() || !self.function_value(expr) {
             self.visit_expr(expr);
         }
+    }
+
+    // Check a name or an attribute that reads a function by the name its
+    // `def` binds, and report whether `expr` is one.
+    fn named_function(&mut self, expr: &Expr) -> bool {
+        let named = match expr {
+            Expr::Name(name) => name.ctx.is_load(),
+            Expr::Attribute(attr) => attr.ctx.is_load(),
+            _ => false,
+        };
+        if !named
+            || !matches!(
+                expr.inferred_type(self.model),
+                Some(Type::FunctionLiteral(_))
+            )
+            || self.program.function_read(self.module, expr) == FunctionRead::Stored
+        {
+            return false;
+        }
+        if !self.function_value(expr) {
+            let construct = "a function the program does not define as a value";
+            self.unsupported(expr.range(), &Unsupported::new(construct, true));
+        }
+        true
     }
 
     // Check a lambda whose parameters take the types ty infers from where
@@ -1919,6 +1866,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             return false;
         };
         named
+            && self.program.function_read(self.module, callee) != FunctionRead::Stored
             && ty
                 .definition(db, &self.environment)
                 .and_then(|definition| definition.definition())
@@ -1998,7 +1946,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             } else if bindings.is_empty()
                 || bindings
                     .iter()
-                    .any(|binding| self.function_binding(binding))
+                    .any(|binding| Self::function_binding(binding))
             {
                 let construct = if closure::deletes(&outer.body, name) {
                     format!("closure over `{name}`, which `{}` deletes", outer.name)
@@ -2031,7 +1979,6 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
         self.visit_body(&def.body);
         if analysis::yields(def) {
-            self.check_yielding(def);
             self.check_resumed(def);
         }
         self.unproven(Some(&def.parameters), &def.body);
@@ -2424,9 +2371,9 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             self.visit_annotation(annotation);
             return;
         };
+        // Without parameter types, the function takes and returns tagged
+        // values, and each call checks what it passes and receives.
         let Some(params) = callable.params else {
-            let construct = "`Callable` without parameter types";
-            self.unsupported(annotation.range(), &Unsupported::new(construct, true));
             return;
         };
         for part in params.iter().chain([callable.returns]) {
@@ -2493,11 +2440,11 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
         if self.generator(expr) || self.module_attribute(expr) || self.own_attribute(expr) {
             return;
         }
-        // A lambda's parameters have no types outside a call that provides
-        // them, as an ordering call's `key` does.
+        if self.named_function(expr) {
+            return;
+        }
         if let Expr::Lambda(lambda) = expr {
-            self.unsupported(expr.range(), &Unsupported::new("lambda", true));
-            self.untyped(|validator| validator.visit_expr(&lambda.body));
+            self.visit_lambda(lambda);
             return;
         }
         // An unsupported construct is reported instead of its type.

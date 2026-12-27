@@ -24,6 +24,19 @@ impl Emitter<'_, '_> {
         if let Some(called) = self.class_call(call, inferred)? {
             return self.widened(specialized(called, inferred)?, inferred, call.start());
         }
+        let variable = match call.func.as_ref() {
+            Expr::Name(name) => !analysis::builtin(&self.model, &call.func, &name.id),
+            Expr::Attribute(attr) => self.program.module_of(self.module, &attr.value).is_some(),
+            _ => true,
+        };
+        if variable {
+            if let Some(called) = self.call_function_local(call)? {
+                return specialized(called, inferred);
+            }
+            if let Some(called) = self.call_stored(call, inferred)? {
+                return Ok(called);
+            }
+        }
         if let Expr::Attribute(attr) = call.func.as_ref() {
             if let Some((sig, guard)) = self.module_attribute_function(call, attr, "calling")? {
                 let called = self.invoke(call, sig, &attr.attr)?;
@@ -53,9 +66,6 @@ impl Emitter<'_, '_> {
             self.check_no_keywords(call)?;
             let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
             return self.builtin(call, name.id.as_str(), &args);
-        }
-        if let Some(called) = self.call_function_local(call)? {
-            return specialized(called, inferred);
         }
         let Some((sig, guard)) = self.named_function(call, name, "calling")? else {
             return Ok((quote!(unreachable!()), inferred));
@@ -370,6 +380,7 @@ impl Emitter<'_, '_> {
                 let value = self.tagged_operand(arg)?;
                 (quote!(#value.repr()?), RustType::String)
             }
+            ("str", []) => (quote!(String::new()), RustType::String),
             ("str", [arg]) => {
                 let value = self.tagged_operand(arg)?;
                 (quote!(#value.to_str()?), RustType::String)

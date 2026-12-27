@@ -220,8 +220,7 @@ impl Emitter<'_, '_> {
                 .clone()
         };
         self.store_defaults(def, &key)?;
-        self.define(def, &key);
-        Ok(())
+        self.define(def, &key)
     }
 
     pub(super) fn stmt(&mut self, stmt: &Stmt) -> Result<()> {

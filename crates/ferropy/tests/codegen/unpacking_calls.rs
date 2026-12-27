@@ -241,12 +241,9 @@ fn rejects_dynamic_and_unknown_collections() {
     input.py:4:12: error[missing-annotation] unannotated parameter `*args`
     input.py:4:20: error[missing-annotation] unannotated parameter `**named`
     input.py:7:20: error[dynamic-type] `Any` has type tuple[Any, ...]
-    input.py:11:11: error[unsupported-type] `args[0]` has type (int, /) -> int
-    input.py:11:11: error[unsupported-syntax] call of an expression other than a name or method is not supported
     input.py:14:13: error[unsupported-syntax] starred argument is not supported yet
     input.py:16:11: error[unsupported-syntax] starred argument is not supported yet
     input.py:17:10: error[invalid-argument-type] Argument expression after ** must be a mapping type: Found `list[tuple[int, int]]`
-    input.py:21:11: error[unsupported-operation] passing a function, a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
     ");
 }
 

@@ -145,7 +145,7 @@ fn unsupported_constructs_in_source_order() {
         n = 2 @ 3
     "#});
     insta::assert_snapshot!(errors, @"
-    input.py:2:5: error[unsupported-syntax] lambda is not supported yet
+    input.py:2:12: error[dynamic-type] `v` has type Unknown
     input.py:3:18: error[unsupported-syntax] keyword argument is not supported yet
     input.py:4:5: error[unsupported-syntax] `...` literal is not supported
     input.py:7:5: error[unsupported-operator] Operator `@` is not supported between objects of type `Literal[2]` and `Literal[3]`

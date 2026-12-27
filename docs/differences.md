@@ -67,6 +67,22 @@ interrupts the program, or when `print` cannot write its output. The program
 ends instead. A sequence repetition whose result does not fit in memory
 raises `MemoryError`, which they do handle.
 
+## Functions as values in native code
+
+Native code prints a function without the address that CPython shows, such as
+`<function name>` or `<function outer.<locals>.name>`. It prints a builtin the
+same way, and every lambda as `<function <lambda>>`.
+
+A call of a function that a variable or a container holds converts the arguments
+to the types that the function's native code takes. A type checker already proves
+them, except through `Callable[..., R]`: there an argument that does not convert
+raises `TypeError` at the call, where CPython runs the body until an operation
+fails. The conversion does not check the whole annotation: an `int` parameter
+accepts a `float`, and a container's items are checked when the body reads them.
+
+Native code has no cycle collector. It never frees a nested function or a
+lambda that a variable or a container it reads also holds.
+
 ## Assertions in native code
 
 Native code always checks `assert` statements. It ignores `PYTHONOPTIMIZE`,

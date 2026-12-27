@@ -18,7 +18,7 @@ use std::{
     thread::LocalKey,
 };
 
-use crate::{Exception, Global, Result, Value, eprintln, raise, value};
+use crate::{Exception, Global, Result, Value, eprintln, function, raise, value};
 
 /// What the runtime knows about a class of the program.
 #[derive(Debug, PartialEq, Eq)]
@@ -115,7 +115,7 @@ impl<T: Instance> Drop for Body<T> {
 fn finalize<T: Instance>(object: &Object<T>) {
     if let Some(finalizer) = object.finalizer()
         && !finalizer.0.replace(true)
-        && let Err(error) = T::finalize(object)
+        && let Err(error) = function::undeferred(|| T::finalize(object))
     {
         eprintln!("Exception ignored in {}.__del__: {error}", T::CLASS.name);
     }

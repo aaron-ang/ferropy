@@ -314,43 +314,6 @@ fn rejects_what_generators_cannot_hand_back() {
 }
 
 #[test]
-fn rejects_callable_parameters_that_a_generator_would_outlive() {
-    insta::assert_snapshot!(differential::rejected(indoc! {"
-        from collections.abc import Callable, Iterator
-
-
-        def mapped(f: Callable[[int], int], xs: list[int]) -> Iterator[int]:
-            for x in xs:
-                yield f(x)
-
-
-        def captured(f: Callable[[int], int]) -> None:
-            def inner() -> Iterator[int]:
-                yield f(1)
-
-            def called() -> int:
-                return f(2)
-
-            def reached() -> Iterator[int]:
-                yield called()
-
-            for x in inner():
-                print(x)
-            for x in reached():
-                print(x)
-
-
-        for x in mapped(lambda n: n + 1, [1]):
-            print(x)
-        captured(lambda n: n)
-    "}), @"
-    input.py:4:12: error[unsupported-syntax] function that yields with `Callable` parameter `f` is not supported yet
-    input.py:11:15: error[unsupported-syntax] function that yields and reads `Callable` parameter `f` is not supported yet
-    input.py:17:15: error[unsupported-syntax] function that yields and reads `called`, which reaches `Callable` parameter `f` is not supported yet
-    ");
-}
-
-#[test]
 fn rejects_narrowing_that_a_consumer_can_undo() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         from collections.abc import Iterator

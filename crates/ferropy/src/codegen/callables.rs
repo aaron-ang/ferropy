@@ -1,7 +1,7 @@
-//! Function values: the `Callable` parameters that receive them, and the
-//! lambdas and functions that calls pass to those parameters.
+//! Functions that `Callable` parameters borrow, and the lambdas and functions
+//! that calls pass to those parameters.
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprCall, ExprLambda};
@@ -27,17 +27,15 @@ struct Body {
 
 impl Emitter<'_, '_> {
     // The representation of a parameter annotation. A `Callable` parameter
-    // borrows the function it receives.
+    // borrows the function it receives, unless the annotation leaves out its
+    // parameters.
     pub(super) fn annotation(&self, annotation: &Expr) -> Result<RustType> {
         let Some(callable) = analysis::callable_annotation(&self.model, annotation) else {
             return self.ty(annotation);
         };
-        let params = callable.params.ok_or_else(|| {
-            anyhow!(
-                "{}: `Callable` without parameter types",
-                self.location(annotation.start())
-            )
-        })?;
+        let Some(params) = callable.params else {
+            return Ok(RustType::Function);
+        };
         // A function can receive and return any value its annotations
         // admit, such as a `bool` for `int`, and keeps its kind.
         let params = params
@@ -48,25 +46,30 @@ impl Emitter<'_, '_> {
         Ok(RustType::Callable(Callable::intern(params, returns)))
     }
 
-    // Read a local that holds a function, which is a `Callable` parameter.
-    pub(super) fn function_local(&self, expr: &Expr) -> Option<(TokenStream, &'static Callable)> {
+    // Read a parameter that borrows a function. One that a generator or a
+    // stored lambda reads holds the function instead, to outlive the call.
+    fn function_local(&mut self, expr: &Expr) -> Result<Option<(TokenStream, &'static Callable)>> {
         let Expr::Name(name) = expr else {
-            return None;
+            return Ok(None);
         };
-        let local = self
-            .locals
-            .get(name.id.as_str())
-            .filter(|local| !local.cell())?;
+        let key = name.id.as_str();
+        let Some(local) = self.locals.get(key) else {
+            return Ok(None);
+        };
         let RustType::Callable(callable) = local.ty else {
-            return None;
+            return Ok(None);
         };
+        if self.generating > 0 {
+            self.widen(key, name.range(), RustType::Function)?;
+            return Ok(None);
+        }
         let id = local.id();
-        Some((quote!(#id), callable))
+        Ok(Some((quote!(#id), callable)))
     }
 
     // Call the function that a `Callable` parameter holds, as `call` does.
     pub(super) fn call_function_local(&mut self, call: &ExprCall) -> Result<Option<Typed>> {
-        let Some((function, callable)) = self.function_local(&call.func) else {
+        let Some((function, callable)) = self.function_local(&call.func)? else {
             return Ok(None);
         };
         let args = call.arguments.args.as_ref();
@@ -84,8 +87,7 @@ impl Emitter<'_, '_> {
     }
 
     // Report whether the function being emitted takes a function, which
-    // makes it generic over the function's type. Only parameters hold
-    // functions.
+    // makes it generic over the function's type.
     fn takes_function(&self) -> bool {
         self.locals
             .values()
@@ -101,7 +103,7 @@ impl Emitter<'_, '_> {
         expr: &Expr,
         callable: &'static Callable,
     ) -> Result<(TokenStream, TokenStream)> {
-        if let Some((code, found)) = self.function_local(expr)
+        if let Some((code, found)) = self.function_local(expr)?
             && found == callable
         {
             return Ok((TokenStream::new(), code));
@@ -253,7 +255,7 @@ impl Emitter<'_, '_> {
         if let Expr::Lambda(lambda) = function {
             return self.lambda_body(lambda, args);
         }
-        if let Some((code, callable)) = self.function_local(function) {
+        if let Some((code, callable)) = self.function_local(function)? {
             let mut values = Vec::new();
             for (arg, &ty) in args.into_iter().zip(&callable.params) {
                 values.push(self.converted(arg, ty, function.start())?);
@@ -269,6 +271,14 @@ impl Emitter<'_, '_> {
                 setup: TokenStream::new(),
                 bindings: TokenStream::new(),
                 value: self.builtin_value(function, args, returns)?,
+            });
+        }
+        if !self.direct(function)? {
+            let (setup, value) = self.borrowed_value(function, args, returns)?;
+            return Ok(Body {
+                setup,
+                bindings: TokenStream::new(),
+                value,
             });
         }
         let found = match function {
@@ -389,7 +399,8 @@ impl Emitter<'_, '_> {
 fn received((code, ty): Typed, target: RustType, at: &impl Ranged) -> Result<Typed> {
     match target {
         _ if ty != RustType::Value => Ok((code, ty)),
-        RustType::Callable(_) | RustType::Generator => Err(functions::unrepresented(at)),
+        RustType::Callable(_) => expr::unbox(code, RustType::Function),
+        RustType::Generator => Err(functions::unrepresented(at)),
         _ => expr::unbox(code, target),
     }
 }

@@ -63,8 +63,9 @@ pub(super) fn displayed((value, ty): Typed) -> Result<TokenStream> {
             quote!(#value.to_str()?)
         }
         RustType::Bytes => quote!(#value.to_str()),
+        RustType::Function => quote!(#value.repr()),
         RustType::String => value,
-        RustType::Callable(_) => unreachable!("the gate rejects displaying a function"),
+        RustType::Callable(_) => bail!("a borrowed function has no text"),
         RustType::Generator => bail!("a generator has no text"),
         RustType::Iterable => bail!("an iterable has no text"),
     })
@@ -94,6 +95,7 @@ pub(super) fn unbox(code: TokenStream, ty: RustType) -> Result<Typed> {
             Tuple => ("tuple", ty),
             RustType::Set => ("set", ty),
             RustType::FrozenSet => ("frozenset", ty),
+            RustType::Function => ("function", ty),
             RustType::None => ("unit", ty),
             RustType::Optional(_) | RustType::Value => unreachable!("unions have no accessor"),
             RustType::Callable(_) => unreachable!("no value holds a function"),
@@ -134,6 +136,16 @@ pub(super) fn cast(value: Typed, narrowed: RustType) -> Result<Typed> {
     } else {
         Ok(value)
     }
+}
+
+// Unbox a value that crosses the boundary of a stored function, where no
+// earlier code proves that a `bool` is one.
+pub(super) fn checked(code: TokenStream, ty: RustType) -> Result<Typed> {
+    Ok(match ty {
+        Bool => (quote!(#code.boolean()?), ty),
+        RustType::Optional(Bool) => (quote!(#code.optional(Value::boolean)?), ty),
+        _ => unbox(code, ty)?,
+    })
 }
 
 // Convert a value to a representation that holds it, or return `None` when
@@ -433,7 +445,10 @@ impl Emitter<'_, '_> {
     // be used directly even for non-Copy values.
     pub(super) fn borrowed(&mut self, expr: &Expr) -> Result<Typed> {
         if let Expr::Name(name) = expr {
-            self.read(name, false)
+            match self.function_value(expr)? {
+                Some(function) => Ok(function),
+                None => self.read(name, false),
+            }
         } else {
             self.expr(expr)
         }
@@ -466,7 +481,10 @@ impl Emitter<'_, '_> {
     }
 
     fn expression(&mut self, expr: &Expr, consumption: Consumption) -> Result<Typed> {
-        let (value, ty) = self.emit_expr(expr, consumption)?;
+        let (value, ty) = match self.function_value(expr)? {
+            Some(function) => function,
+            None => self.emit_expr(expr, consumption)?,
+        };
         let value = if matches!(
             expr,
             Expr::NumberLiteral(_)

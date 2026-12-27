@@ -1,10 +1,10 @@
-//! Names a nested function or a generator expression reads from the scopes
-//! that enclose it.
+//! Names a nested function, a generator expression or a lambda reads from the
+//! scopes that enclose it.
 
 use ruff_db::parsed::ParsedModuleRef;
 use ruff_python_ast::{
-    AnyParameterRef, Expr, ExprContext, ExprGenerator, ExprName, Parameters, Pattern, Stmt,
-    StmtAugAssign, StmtFunctionDef,
+    AnyParameterRef, Expr, ExprContext, ExprGenerator, ExprLambda, ExprName, Parameters, Pattern,
+    Stmt, StmtAugAssign, StmtFunctionDef,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
@@ -97,79 +97,39 @@ impl<'a> Visitor<'a> for Nested<'_, 'a> {
     }
 }
 
-/// The first read in a stored generator expression, after it evaluates its
-/// first iterable, of a parameter whose name is at one of `parameters`, or
-/// of a function in `enclosing` whose code, or a function it reads in turn,
-/// reads one, with that read of the parameter.
-pub(crate) fn reaches<'a>(
+/// The first read in the body of `lambda` of a variable around it that does
+/// not surely hold, whenever the body runs, the value that it holds where the
+/// lambda is. A lambda in a function reads module variables as the function
+/// does, so those count only for a lambda in module code.
+pub(crate) fn unfixed<'a>(
     model: &SemanticModel,
     parsed: &ParsedModuleRef,
-    generator: &'a ExprGenerator,
-    enclosing: &[&'a StmtFunctionDef],
-    parameters: &[TextRange],
-) -> Option<(&'a ExprName, &'a ExprName)> {
-    let free = generator_free_names(model, parsed, generator, false);
-    any_reaches(model, parsed, &free, enclosing, parameters)
-}
-
-/// The first read, in `def` or in a function it reads in turn, of a
-/// parameter whose name is at one of `parameters`, with the read in `def`
-/// that leads to it, as [`reaches`] finds in a generator expression.
-pub(crate) fn function_reaches<'a>(
-    model: &SemanticModel,
-    parsed: &ParsedModuleRef,
-    def: &'a StmtFunctionDef,
-    enclosing: &[&'a StmtFunctionDef],
-    parameters: &[TextRange],
-) -> Option<(&'a ExprName, &'a ExprName)> {
-    let free = free_names(model, parsed, def);
-    any_reaches(model, parsed, &free, enclosing, parameters)
-}
-
-fn any_reaches<'a>(
-    model: &SemanticModel,
-    parsed: &ParsedModuleRef,
-    free: &[Free<'a>],
-    enclosing: &[&'a StmtFunctionDef],
-    parameters: &[TextRange],
-) -> Option<(&'a ExprName, &'a ExprName)> {
-    let mut visited = Vec::new();
-    free.iter().find_map(|free| {
-        reach(model, parsed, free, enclosing, parameters, &mut visited)
-            .map(|reached| (free.name, reached))
-    })
-}
-
-fn reach<'a>(
-    model: &SemanticModel,
-    parsed: &ParsedModuleRef,
-    free: &Free<'a>,
-    enclosing: &[&'a StmtFunctionDef],
-    parameters: &[TextRange],
-    visited: &mut Vec<TextRange>,
+    lambda: &'a ExprLambda,
 ) -> Option<&'a ExprName> {
-    if free
-        .bindings
-        .iter()
-        .any(|binding| parameters.contains(binding))
-    {
-        return Some(free.name);
-    }
-    let binder = enclosing
-        .iter()
-        .find(|def| Some(def.range()) == free.binder)?;
-    super::scope_functions(model, &binder.body)
+    let db: &dyn ty_python_core::Db = model.db();
+    let index = semantic_index(db, model.program_file());
+    let scope = index.try_node_scope(NodeWithScopeRef::Lambda(lambda))?;
+    let functions: Vec<&StmtFunctionDef> = index
+        .ancestor_scopes(scope)
+        .filter_map(|(_, outer)| outer.node().as_function())
+        .map(|def| def.node(parsed))
+        .collect();
+    let mut loads = Loads(Vec::new());
+    loads.visit_expr(&lambda.body);
+    reads(model, parsed, lambda.range(), loads.0, functions.is_empty())
         .into_iter()
-        .filter(|def| def.name.id == free.name.id && free.bindings.contains(&def.name.range()))
-        .find_map(|def| {
-            if visited.contains(&def.range()) {
-                return None;
-            }
-            visited.push(def.range());
-            free_names(model, parsed, def)
+        .find(|free| {
+            let outer = functions
                 .iter()
-                .find_map(|inner| reach(model, parsed, inner, enclosing, parameters, visited))
+                .find(|outer| Some(outer.range()) == free.binder);
+            let parameters = outer.map(|outer| &*outer.parameters);
+            let body = outer.map_or(parsed.suite().as_slice(), |outer| &outer.body);
+            free.rebound
+                || deletes(body, &free.name.id)
+                || !matches!(free.bindings.as_slice(),
+                [binding] if runs_before(parameters, body, lambda.start(), *binding))
         })
+        .map(|free| free.name)
 }
 
 /// A variable that a generator reads from the function or module around it,

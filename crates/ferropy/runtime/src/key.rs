@@ -161,6 +161,10 @@ fn hash_one<H: Hasher>(value: &Value, state: &mut H) {
             5_u8.hash(state);
             object.id().hash(state);
         }
+        Value::Function(function) => {
+            6_u8.hash(state);
+            function.hash(state);
+        }
         number => {
             NUMBER_TAG.hash(state);
             match number {
