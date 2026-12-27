@@ -38,3 +38,12 @@ fn emits_unpacking() {
     the top level of `__main__`: proven, a module's top level
     ");
 }
+
+// The functions that the fixture leaves to source show no difference from
+// `CPython`, so this pins which run natively.
+#[test]
+fn places_unpacking() {
+    let source = include_str!("../../../tests/fixtures/unpacking.py");
+    let mixed = mixed(source, PythonVersion::PY314).unwrap();
+    insta::assert_snapshot!(modes(&mixed));
+}
