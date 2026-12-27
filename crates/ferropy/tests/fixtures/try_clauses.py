@@ -65,7 +65,7 @@ def loops(limit: int) -> list[str]:
             if number == 13:
                 break
             if number % 3 == 0:
-                raise ValueError(str(number))
+                raise ValueError(f"{number}")
             steps.append(f"run {number}")
         except ValueError as error:
             if number == 6:

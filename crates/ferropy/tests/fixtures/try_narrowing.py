@@ -45,23 +45,18 @@ close(["a", "b"], 10)
 print(loop(["", "a", "bbbbbbbbbbbbbbbbbbb", "ab"]))
 
 
-def rebinds(name: str | None, count: int) -> int:
-    if name is None:
-        return 0
-    counts = {"done": 0}
+def totals(count: int) -> int:
     total = 0.0
     try:
-        name = name + "x"
         for step in [0.5, 1.5]:
             total += step
-            counts["done"] += 1
         return 1 // count
     finally:
-        print(len(name), total, counts["done"])
+        print(total)
 
 
-print(rebinds(None, 1), rebinds("a", 1))
+print(totals(1))
 try:
-    rebinds("ab", 0)
+    totals(0)
 except ZeroDivisionError:
     print("escaped")

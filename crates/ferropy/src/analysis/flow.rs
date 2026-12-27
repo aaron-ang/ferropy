@@ -2,9 +2,10 @@
 //! `while True` loop without a `break` becomes a `loop` that never ends.
 
 use ruff_python_ast::{ExceptHandler, Expr, Stmt, StmtTry};
+use ruff_text_size::Ranged;
 use ty_python_semantic::SemanticModel;
 
-use crate::analysis::{self, unwinding};
+use crate::analysis;
 
 /// Report whether every path through `body` returns from the function, raises
 /// an exception or calls a function that never returns.
@@ -61,8 +62,26 @@ fn leaves(model: &SemanticModel, clauses: &StmtTry, loop_exits: bool) -> bool {
     (terminates(model, &clauses.body, loop_exits) || terminates(model, &clauses.orelse, loop_exits))
         && clauses.handlers.iter().all(|handler| {
             let ExceptHandler::ExceptHandler(handler) = handler;
-            terminates(model, &handler.body, loop_exits) || !unwinding::runs(model, &handler.body)
+            terminates(model, &handler.body, loop_exits) || !runs(model, &handler.body)
         })
+}
+
+/// Report whether a clause can run, unless ty proves that nothing reaches it.
+pub(crate) fn runs(model: &SemanticModel, clause: &[Stmt]) -> bool {
+    clause
+        .first()
+        .is_some_and(|stmt| !analysis::unreachable(model, stmt.range()))
+}
+
+/// The bodies of the clauses that run before a `finally` clause.
+pub(crate) fn clauses_before_finally(statement: &StmtTry) -> impl Iterator<Item = &[Stmt]> {
+    let handlers = statement.handlers.iter().map(|handler| {
+        let ExceptHandler::ExceptHandler(handler) = handler;
+        &handler.body[..]
+    });
+    [&statement.body[..], &statement.orelse[..]]
+        .into_iter()
+        .chain(handlers)
 }
 
 fn is_true(test: &Expr) -> bool {
