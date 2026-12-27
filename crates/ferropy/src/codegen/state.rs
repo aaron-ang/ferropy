@@ -83,6 +83,8 @@ pub(super) struct Signature {
     // A library wrapper or another wide body can call this function with
     // an argument outside the narrow signature.
     pub(super) needs_wide: bool,
+    // Whether code reads the function as a value.
+    pub(super) stored: bool,
 }
 
 // How a call can pass a parameter.
@@ -164,15 +166,23 @@ impl Signature {
     }
 
     pub(super) fn path(&self, shared: &Shared, from: usize, wide: bool) -> TokenStream {
-        let id = if wide {
-            functions::wide_id(self)
-        } else {
-            self.id()
-        };
+        self.item(
+            shared,
+            from,
+            &if wide {
+                functions::wide_id(self)
+            } else {
+                self.id()
+            },
+        )
+    }
+
+    // The path of the function's item `id` from another module.
+    pub(super) fn item(&self, shared: &Shared, from: usize, id: &Ident) -> TokenStream {
         if from == self.module {
             quote!(#id)
         } else {
-            shared.path(self.module, &id)
+            shared.path(self.module, id)
         }
     }
 }

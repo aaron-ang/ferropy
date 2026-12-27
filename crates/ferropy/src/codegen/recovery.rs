@@ -215,27 +215,48 @@ impl<'db> Emitter<'_, 'db> {
     }
 
     pub(super) fn independent_rejections(&mut self, stmt: &Stmt) {
-        struct Expressions<'a>(Vec<&'a Expr>);
-        impl<'a> Visitor<'a> for Expressions<'a> {
+        struct Expressions<'a, 'b> {
+            found: Vec<&'a Expr>,
+            gated: &'b [TextRange],
+        }
+        impl<'a> Visitor<'a> for Expressions<'a, '_> {
             fn visit_stmt(&mut self, _: &'a Stmt) {}
 
             fn visit_annotation(&mut self, _: &'a Expr) {}
 
             fn visit_expr(&mut self, expr: &'a Expr) {
-                self.0.push(expr);
+                // The body of a lambda reads the parameters that the gate
+                // reported.
+                if let Expr::Lambda(lambda) = expr
+                    && let Some(parameters) = &lambda.parameters
+                    && self
+                        .gated
+                        .iter()
+                        .any(|range| range.intersect(parameters.range()).is_some())
+                {
+                    return;
+                }
+                self.found.push(expr);
                 visitor::walk_expr(self, expr);
             }
         }
-        let mut expressions = Expressions(Vec::new());
+        let mut expressions = Expressions {
+            found: Vec::new(),
+            gated: &self.shared.gated[self.module],
+        };
         visitor::walk_stmt(&mut expressions, stmt);
         // Each probe owns its transient state: collecting diagnostics cannot
         // widen signatures or change ownership decisions in normal emission.
         let mut checked: Vec<TextRange> = Vec::new();
-        for expression in expressions.0 {
+        for expression in expressions.found {
             if checked
                 .iter()
                 .any(|range| range.contains_range(expression.range()))
                 || expression.is_name_expr()
+                || matches!(
+                    expression.inferred_type(&self.model),
+                    Some(Type::FunctionLiteral(_))
+                )
                 || matches!((stmt, expression), (Stmt::Expr(statement), Expr::Call(call))
                     if statement.value.range() == expression.range()
                         && analysis::builtin(&self.model, &call.func, "print"))

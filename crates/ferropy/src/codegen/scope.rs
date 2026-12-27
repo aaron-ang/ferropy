@@ -67,7 +67,7 @@ impl Local {
 
     // Whether dropping the value can close a generator, which runs its
     // `finally` clauses.
-    fn closes(&self) -> bool {
+    pub(super) fn closes(&self) -> bool {
         matches!(self.ty, RustType::Generator | RustType::Iterable)
     }
 
@@ -260,12 +260,7 @@ impl Emitter<'_, '_> {
         params: &[(&str, RustType)],
         emit: impl FnOnce(&mut Self, Vec<Ident>) -> Result<T>,
     ) -> Result<T> {
-        let first = self
-            .locals
-            .values()
-            .map(|local| local.slot + 1)
-            .max()
-            .unwrap_or(0);
+        let first = self.next_slot();
         let mut ids = Vec::new();
         let mut saved = Vec::new();
         let depth = self.comprehensions.len();
@@ -299,6 +294,11 @@ impl Emitter<'_, '_> {
             }
         }
         emitted
+    }
+
+    fn next_slot(&self) -> usize {
+        let slots = self.locals.values().map(|local| local.slot + 1);
+        slots.max().unwrap_or(0)
     }
 
     // Report whether `name` is the parameter of a lambda that is nearer than
@@ -718,7 +718,7 @@ impl Emitter<'_, '_> {
             ty
         };
         let local = Local {
-            slot: self.locals.len(),
+            slot: self.next_slot(),
             ty,
             mutable: false,
             parameter: false,

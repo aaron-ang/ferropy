@@ -18,7 +18,7 @@ use ruff_python_ast::Stmt;
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::{Db as _, SemanticModel};
 
-pub(crate) use bindings::Binding;
+pub(crate) use bindings::{Binding, FunctionRead};
 pub(crate) use imports::{
     Reach, bound_name, import_statements, imports_type_checking, imports_with_doctests,
     is_type_checking, runtime_imports,

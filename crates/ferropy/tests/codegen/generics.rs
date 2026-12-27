@@ -154,15 +154,13 @@ fn variadic_parameters_of_type_variables() {
         each(*(1,), range(3))
         count(*range(3))
     "}), @"
-    input.py:27:7: error[unsupported-operation] passing a function, a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
-    input.py:28:7: error[unsupported-operation] passing a function, a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
-    input.py:29:7: error[unsupported-operation] passing a function, a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
-    input.py:30:13: error[unsupported-operation] passing a function, a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
-    input.py:31:9: error[unsupported-operation] passing a function, a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
-    input.py:32:15: error[unsupported-operation] passing a function, a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
-    input.py:33:15: error[unsupported-operation] passing a function, a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
-    input.py:34:11: error[unsupported-operation] passing a function, a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
-    input.py:35:13: error[unsupported-operation] passing a function, a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
+    input.py:27:7: error[unsupported-operation] passing a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
+    input.py:29:7: error[unsupported-operation] passing a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
+    input.py:30:13: error[unsupported-operation] passing a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
+    input.py:31:9: error[unsupported-operation] passing a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
+    input.py:32:15: error[unsupported-operation] passing a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
+    input.py:33:15: error[unsupported-operation] passing a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
+    input.py:35:13: error[unsupported-operation] passing a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
     input.py:36:7: error[unsupported-type] `*range(3)` has type range
     input.py:36:8: error[unsupported-type] `range(3)` has type range
     ");
@@ -304,7 +302,6 @@ fn rejects_type_variables_without_one_representation() {
     input.py:19:12: error[unsupported-union] `a` has type variable type C@add where it needs one type
     input.py:19:16: error[unsupported-union] `b` has type variable type C@add where it needs one type
     input.py:23:13: error[unhashable-type] `x` has type T@distinct, which is not provably hashable
-    input.py:26:7: error[unsupported-type] `identity(identity)` has type def identity(x: Never) -> Never
     input.py:26:16: error[invalid-argument-type] Argument to function `identity` is incorrect: Expected `def identity(x: Never) -> Never`, found `def identity(x: def identity(x: Never) -> Never) -> def identity(x: Never) -> Never`
     input.py:26:27: error[unsupported-type] `identity(int)` has type <class 'int'>
     ");
@@ -459,20 +456,14 @@ fn rejects_type_variables_that_stand_for_values_without_a_representation() {
         print(two(total, (n for n in [1])))
         print(two(lambda xs: total(xs), (n for n in [1])))
     "}), @r#"
-    input.py:22:21: error[unsupported-operation] type variable that stands for a function, a class, a generator, a `range` or a dict view is not supported
     input.py:25:18: error[unsupported-type] `I` has type I@iterable
-    input.py:46:10: error[unsupported-operation] type variable that stands for a function, a class, a generator, a `range` or a dict view is not supported
-    input.py:47:10: error[unsupported-operation] type variable that stands for a function, a class, a generator, a `range` or a dict view is not supported
-    input.py:48:10: error[unsupported-operation] type variable that stands for a function, a class, a generator, a `range` or a dict view is not supported
-    input.py:49:10: error[unsupported-operation] type variable that stands for a function, a class, a generator, a `range` or a dict view is not supported
-    input.py:50:12: error[unsupported-operation] type variable that stands for a function, a class, a generator, a `range` or a dict view is not supported
-    input.py:51:10: error[unsupported-operation] type variable that stands for a function, a class, a generator, a `range` or a dict view is not supported
-    input.py:52:8: error[unsupported-operation] type variable that stands for a function, a class, a generator, a `range` or a dict view is not supported
+    input.py:49:10: error[unsupported-operation] type variable that stands for a class, a generator, a `range` or a dict view is not supported
+    input.py:50:12: error[unsupported-operation] type variable that stands for a class, a generator, a `range` or a dict view is not supported
+    input.py:51:10: error[unsupported-operation] type variable that stands for a class, a generator, a `range` or a dict view is not supported
     input.py:54:10: error[unsupported-type] `identity(range(3))` has type range
     input.py:56:11: error[unsupported-type] `identity(x={'a': 1}.keys())` has type dict_keys[Literal["a"], Literal[1]]
-    input.py:57:11: error[unsupported-operation] type variable that stands for a function, a class, a generator, a `range` or a dict view is not supported
-    input.py:58:11: error[unsupported-operation] type variable that stands for a function, a class, a generator, a `range` or a dict view is not supported
-    input.py:59:11: error[unsupported-operation] type variable that stands for a function, a class, a generator, a `range` or a dict view is not supported
+    input.py:58:11: error[unsupported-operation] type variable that stands for a class, a generator, a `range` or a dict view is not supported
+    input.py:59:11: error[unsupported-operation] type variable that stands for a class, a generator, a `range` or a dict view is not supported
     "#);
 }
 
@@ -502,5 +493,6 @@ fn rejects_tests_that_type_checking_wrongly_proves_false() {
     "}), @"
     input.py:9:19: error[unsupported-syntax] `isinstance` test of a type variable after a test that excludes `bool` or a literal is not supported
     input.py:17:28: error[unsupported-syntax] `isinstance` test of a type variable after a test that excludes `bool` or a literal is not supported
+    input.py:17:32: error[unsupported-operation] this builtin as a value that a variable or a container holds is not supported yet
     ");
 }

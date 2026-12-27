@@ -219,7 +219,13 @@ impl Emitter<'_, '_> {
             .generators
             .split_first()
             .expect("a generator expression has a generator");
-        let head = self.head(&first.iter, &first.target)?;
+        // A generator expression that this one iterates runs its steps later
+        // too.
+        let nested = usize::from(stored && first.iter.is_generator_expr());
+        self.generating += nested;
+        let head = self.head(&first.iter, &first.target);
+        self.generating -= nested;
+        let head = head?;
         self.comprehensions.push(Frame::new(&generator.generators));
         self.generating += usize::from(stored);
         let step = self.lazy_step(&head, first, rest, &generator.elt);
@@ -355,15 +361,21 @@ impl Emitter<'_, '_> {
     }
 }
 
-fn is_local(name: &str) -> bool {
+pub(super) fn is_local(name: &str) -> bool {
     name.strip_prefix('v')
         .is_some_and(|slot| !slot.is_empty() && slot.bytes().all(|b| b.is_ascii_digit()))
 }
 
-// Collect the variables that code inside the generator at `depth` reads
-// from outside its current step: locals, the variables of enclosing
-// comprehensions and the targets in `outer` that earlier steps bound.
-fn captures(code: TokenStream, depth: usize, outer: &HashSet<String>, out: &mut BTreeSet<String>) {
+// Collect the variables that code in the comprehension at `depth` reads from
+// outside its current step, or a lambda there from outside its body: locals,
+// the variables of enclosing comprehensions and the targets in `outer` that
+// earlier steps bound.
+pub(super) fn captures(
+    code: TokenStream,
+    depth: usize,
+    outer: &HashSet<String>,
+    out: &mut BTreeSet<String>,
+) {
     for tree in code {
         match tree {
             TokenTree::Group(group) => captures(group.stream(), depth, outer, out),

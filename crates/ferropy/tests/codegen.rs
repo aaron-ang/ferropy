@@ -30,6 +30,8 @@ mod effects;
 mod examples;
 #[path = "codegen/exceptions.rs"]
 mod exceptions;
+#[path = "codegen/function_values.rs"]
+mod function_values;
 #[path = "codegen/functions.rs"]
 mod functions;
 #[path = "codegen/generators.rs"]

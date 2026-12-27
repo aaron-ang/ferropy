@@ -127,11 +127,17 @@ impl Emitter<'_, '_> {
         for alias in &import.names {
             let name = alias.asname.as_ref().unwrap_or(&alias.name);
             let ty = alias.inferred_type(&self.model);
+            let binding = source.map(|source| self.program.binding(source, &alias.name));
+            // A variable can hold a function too.
+            let function = source.map_or_else(
+                || matches!(ty, Some(Type::FunctionLiteral(_))),
+                |source| self.program.names_function(source, &alias.name),
+            );
+            let class = matches!(ty, Some(Type::ClassLiteral(_)));
             // Calls reach a function by path, so the function a module binds
             // must not depend on the path the module took.
-            if let Some(source) = source
-                && matches!(ty, Some(Type::FunctionLiteral(_) | Type::ClassLiteral(_)))
-                && let Binding::Block(module) = self.program.binding(source, &alias.name)
+            if (function || class)
+                && let Some(Binding::Block(module)) = binding
             {
                 let module = &self.program.modules[module].name;
                 return Err(Unsupported::error(
@@ -154,11 +160,8 @@ impl Emitter<'_, '_> {
                     false,
                 ));
             }
-            let marker = type_variable
-                || matches!(
-                    ty,
-                    Some(Type::ModuleLiteral(_) | Type::FunctionLiteral(_) | Type::ClassLiteral(_))
-                );
+            let marker =
+                type_variable || function || class || matches!(ty, Some(Type::ModuleLiteral(_)));
             match source {
                 Some(source) if !marker => {
                     let narrowed = self.ty(alias)?;
@@ -170,10 +173,7 @@ impl Emitter<'_, '_> {
                     if type_variable
                         || (self.program.modules[source].cyclic
                             || self.block_function(source, alias))
-                            && matches!(
-                                ty,
-                                Some(Type::FunctionLiteral(_) | Type::ClassLiteral(_))
-                            ) =>
+                            && (function || class) =>
                 {
                     let (check, _) = self.read_global(
                         source,

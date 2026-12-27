@@ -151,12 +151,6 @@ pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
         Expr::Attribute(attr) if !matches!(attr.attr.as_str(), "real" | "imag") => {
             unsupported("attribute access", PLANNED)
         }
-        Expr::Call(call) if !matches!(*call.func, Expr::Name(_) | Expr::Attribute(_)) => {
-            unsupported(
-                "call of an expression other than a name or method",
-                UNPLANNED,
-            )
-        }
         Expr::BinOp(binary) if !translated(binary.op) => {
             unsupported(&format!("`{}` operator", binary.op.as_str()), UNPLANNED)
         }

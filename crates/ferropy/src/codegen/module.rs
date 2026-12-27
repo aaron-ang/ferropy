@@ -164,6 +164,11 @@ fn emit_function(emitter: &mut Emitter, def: &StmtFunctionDef, key: &str) -> Res
     if emitter.functions[key].needs_wide {
         items.extend(emitter.scope(|scope| scope.wide_function(def, key))?);
     }
+    let sig = &emitter.functions[key];
+    if sig.stored && key == def.name.as_str() {
+        let sig = sig.clone();
+        items.extend(emitter.scope(|scope| scope.value_item(sig.clone(), &def.name))?);
+    }
     Ok(items)
 }
 

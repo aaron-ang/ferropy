@@ -437,7 +437,7 @@ fn rejects_names_whose_target_depends_on_the_path() {
                 return n
         "}),
     ]), @"
-    input.py:2:20: error[unsupported-type] `double` has type (def double(n: int) -> int) | (def double(n: int) -> int)
+    input.py:2:20: error[unsupported-operation] importing `double`, which `rebind` binds in a block is not supported
     input.py:4:7: error[unsupported-operation] calling `double`, which `rebind` binds in a block is not supported
     ");
     // An import of `pkg.core` sets the attribute on the package, not on the
