@@ -201,10 +201,10 @@ mod m0 {
         frame: &Frame<'py>,
         args: &[Bound<'py, PyAny>],
     ) -> PyResult<Bound<'py, PyAny>> {
-        let mut l_first: Option<Int<'py>> = None;
-        let mut l_items: Option<Bound<'py, PyAny>> = Some(args[1usize].clone());
-        let mut l_rest: Option<Bound<'py, PyAny>> = None;
         let mut l_value: Option<Bound<'py, PyAny>> = Some(args[0usize].clone());
+        let mut l_items: Option<Bound<'py, PyAny>> = Some(args[1usize].clone());
+        let mut l_first: Option<Int<'py>> = None;
+        let mut l_rest: Option<Bound<'py, PyAny>> = None;
         let result = (|| -> PyResult<Bound<'py, PyAny>> {
             {
                 let v1 = frame
@@ -339,8 +339,8 @@ mod m0 {
         frame: &Frame<'py>,
         args: &[Bound<'py, PyAny>],
     ) -> PyResult<Bound<'py, PyAny>> {
-        let mut l_i: Option<Int<'py>> = Some(Int::from(args[1usize].clone()));
         let mut l_xs: Option<Bound<'py, PyAny>> = Some(args[0usize].clone());
+        let mut l_i: Option<Int<'py>> = Some(Int::from(args[1usize].clone()));
         let result = (|| -> PyResult<Bound<'py, PyAny>> {
             {
                 let v3 = {

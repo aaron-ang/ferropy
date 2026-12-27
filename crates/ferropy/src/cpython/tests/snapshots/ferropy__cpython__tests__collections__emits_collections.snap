@@ -59,12 +59,12 @@ mod m0 {
         frame: &Frame<'py>,
         args: &[Bound<'py, PyAny>],
     ) -> PyResult<Bound<'py, PyAny>> {
+        let mut l_items: Option<Bound<'py, PyAny>> = Some(args[0usize].clone());
+        let mut l_table: Option<Bound<'py, PyAny>> = Some(args[1usize].clone());
+        let mut l_parts: Option<Bound<'py, PyAny>> = None;
         let mut l_index: Option<Int<'py>> = None;
         let mut l_item: Option<Bound<'py, PyAny>> = None;
-        let mut l_items: Option<Bound<'py, PyAny>> = Some(args[0usize].clone());
         let mut l_pair: Option<Bound<'py, PyAny>> = None;
-        let mut l_parts: Option<Bound<'py, PyAny>> = None;
-        let mut l_table: Option<Bound<'py, PyAny>> = Some(args[1usize].clone());
         let result = (|| -> PyResult<Bound<'py, PyAny>> {
             {
                 let v1 = {

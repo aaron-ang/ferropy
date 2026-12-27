@@ -1,4 +1,4 @@
-use std::ptr;
+use std::{cell::Cell, ptr};
 
 #[cfg(not(Py_GIL_DISABLED))]
 use pyo3::types::{PyTuple, PyTupleMethods};
@@ -9,7 +9,10 @@ use pyo3::{
 
 #[cfg(not(Py_GIL_DISABLED))]
 use crate::layout;
-use crate::{entry::Frame, errors};
+use crate::{
+    entry::{Frame, Object},
+    errors,
+};
 
 /// Where an operation of a native body is in the function's code: the
 /// instruction that runs it in `CPython` and its line, as a traceback
@@ -52,7 +55,7 @@ pub(crate) fn add<'py>(
         };
         frame.object.get_or_init(|| created);
     }
-    let Some(object) = frame.object.get() else {
+    let Some(Object { frame: object, .. }) = frame.object.get() else {
         unreachable!("the frame object was just made")
     };
     move_to(object, site);
@@ -80,7 +83,7 @@ pub(crate) fn add<'py>(
 // A new frame object for the function that `frame` runs for, holding its
 // arguments and closure, or `None`, with no exception set, if Python cannot
 // make one.
-fn object<'py>(py: Python<'py>, frame: &Frame<'py>) -> Option<Bound<'py, PyAny>> {
+fn object<'py>(py: Python<'py>, frame: &Frame<'py>) -> Option<Object<'py>> {
     // SAFETY: the GIL is held, the code is a code object and the globals a
     // dict. The call returns a new reference, or null with an exception
     // set.
@@ -102,12 +105,14 @@ fn object<'py>(py: Python<'py>, frame: &Frame<'py>) -> Option<Bound<'py, PyAny>>
         return None;
     };
     #[cfg(not(Py_GIL_DISABLED))]
+    let names = variables(frame);
+    #[cfg(not(Py_GIL_DISABLED))]
     {
         // The parameters are the code's first variables.
         for (index, argument) in frame.arguments.iter().enumerate() {
             layout::bind_local(&created, index, Some(argument.clone()));
         }
-        if let Some(names) = variables(frame) {
+        if let Some(names) = &names {
             bind_closure(&created, frame, names.len());
         }
         // SAFETY: the GIL is held. The call returns a borrowed reference to
@@ -117,7 +122,12 @@ fn object<'py>(py: Python<'py>, frame: &Frame<'py>) -> Option<Bound<'py, PyAny>>
             layout::set_back(&created, &caller);
         }
     }
-    Some(created)
+    Some(Object {
+        frame: created,
+        bound: Cell::new(true),
+        #[cfg(not(Py_GIL_DISABLED))]
+        names,
+    })
 }
 
 // The names of the variables of the function that `frame` runs for, but
@@ -143,9 +153,13 @@ pub(crate) fn save<'py, const N: usize>(
     locals: [(&Bound<'py, PyString>, Option<Bound<'py, PyAny>>); N],
 ) {
     #[cfg(not(Py_GIL_DISABLED))]
-    if let Some(object) = frame.object.get()
-        && let Some(names) = variables(frame)
+    if let Some(Object {
+        frame: object,
+        bound,
+        names: Some(names),
+    }) = frame.object.get()
     {
+        bound.set(true);
         // `CPython` refuses to clear the frame of a running function. This
         // one looks as though it had returned, so `frame.clear()` empties it.
         let closure = frame.closure.as_ref().map_or(0, PyTupleMethods::len);
@@ -153,7 +167,8 @@ pub(crate) fn save<'py, const N: usize>(
             bind_closure(object, frame, names.len());
         }
         for (name, value) in locals {
-            if let Ok(index) = names.index(name) {
+            // Both names are interned.
+            if let Some(index) = names.iter_borrowed().position(|other| other.is(name)) {
                 layout::bind_local(object, index, value);
             }
         }
@@ -167,9 +182,13 @@ pub(crate) fn save<'py, const N: usize>(
 #[cold]
 pub(crate) fn release(frame: &Frame<'_>) {
     #[cfg(not(Py_GIL_DISABLED))]
-    if let Some(object) = frame.object.get()
-        && let Some(names) = variables(frame)
+    if let Some(Object {
+        frame: object,
+        bound,
+        names: Some(names),
+    }) = frame.object.get()
     {
+        bound.set(false);
         for index in 0..names.len() {
             layout::bind_local(object, index, None);
         }

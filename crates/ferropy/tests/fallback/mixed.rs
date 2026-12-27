@@ -25,6 +25,8 @@ per_release!(classes_like_cpython);
 per_release!(loops_like_cpython);
 per_release!(collections_like_cpython);
 per_release!(unpacking_like_cpython);
+per_release!(drop_order_like_cpython);
+per_release!(drops_in_handlers_like_cpython);
 per_release!(identity_like_cpython);
 per_release!(global_lifetime_like_cpython);
 per_release!(native_lists_like_cpython);
@@ -267,6 +269,36 @@ fn unpacking_like_cpython(python: &str) {
         "so all 69 of its 69 units run from source in the embedded CPython interpreter"
     } else {
         "so 7 of its 69 units run from source in the embedded CPython interpreter"
+    };
+    assert!(warning.contains(expected), "{warning}");
+    same_output(&dir, &binary, &program, python);
+}
+
+// Native functions drop their variables in the order that `CPython` does as
+// they return, which differs between releases.
+fn drop_order_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::from(include_str!("../fixtures/drop_order.py"));
+    let (binary, warning) = build(&dir, &program, python);
+    let expected = if python == "3.11" {
+        "so all 14 of its 14 units run from source in the embedded CPython interpreter"
+    } else {
+        "so 1 of its 14 units run from source in the embedded CPython interpreter"
+    };
+    assert!(warning.contains(expected), "{warning}");
+    same_output(&dir, &binary, &program, python);
+}
+
+// A variable that a handler rebinds drops its old value at once, though the
+// traceback held that too.
+fn drops_in_handlers_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::from(include_str!("../fixtures/drop_in_handlers.py"));
+    let (binary, warning) = build(&dir, &program, python);
+    let expected = if python == "3.11" {
+        "so all 15 of its 15 units run from source in the embedded CPython interpreter"
+    } else {
+        "so 2 of its 15 units run from source in the embedded CPython interpreter"
     };
     assert!(warning.contains(expected), "{warning}");
     same_output(&dir, &binary, &program, python);

@@ -1,6 +1,9 @@
 //! Run a native body for a vectorcall of the function it belongs to.
 
-use std::{cell::OnceCell, ptr};
+use std::{
+    cell::{Cell, OnceCell},
+    ptr,
+};
 
 use pyo3::{
     Borrowed, Bound, PyAny, PyErr, PyResult, Python, ffi,
@@ -31,8 +34,19 @@ pub struct Frame<'py> {
     // variable names.
     pub(crate) arguments: Vec<Bound<'py, PyAny>>,
     sites: &'static [Site],
-    pub(crate) object: OnceCell<Bound<'py, PyAny>>,
+    pub(crate) object: OnceCell<Object<'py>>,
     constants: OnceCell<Bound<'py, PyTuple>>,
+}
+
+/// The frame object that tracebacks hold.
+pub(crate) struct Object<'py> {
+    pub(crate) frame: Bound<'py, PyAny>,
+    /// Whether it holds the function's variables, as a new one does.
+    pub(crate) bound: Cell<bool>,
+    /// The names of the function's variables, but for its free variables,
+    /// in the order of the frame's slots.
+    #[cfg(not(Py_GIL_DISABLED))]
+    pub(crate) names: Option<Bound<'py, PyTuple>>,
 }
 
 impl<'py> Frame<'py> {
@@ -136,7 +150,7 @@ impl<'py> Frame<'py> {
         self.object
             .get()
             // SAFETY: the GIL is held and `object` is a live reference.
-            .is_some_and(|object| unsafe { ffi::Py_REFCNT(object.as_ptr()) } > 1)
+            .is_some_and(|object| unsafe { ffi::Py_REFCNT(object.frame.as_ptr()) } > 1)
     }
 
     /// Store the values of the function's variables in the frame that
@@ -151,11 +165,19 @@ impl<'py> Frame<'py> {
         traceback::save(self, locals);
     }
 
+    /// Whether the frame that tracebacks hold keeps the values of the
+    /// function's variables alive.
+    #[inline]
+    #[must_use]
+    pub fn bound(&self) -> bool {
+        self.object.get().is_some_and(|object| object.bound.get())
+    }
+
     /// Unbind the variables in the frame that tracebacks hold, so that it
     /// does not keep their values alive as the function goes on.
     #[inline]
     pub fn release(&self) {
-        if self.object.get().is_some() {
+        if self.bound() {
             traceback::release(self);
         }
     }

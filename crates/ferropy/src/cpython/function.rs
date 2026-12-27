@@ -9,7 +9,8 @@ use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    ExceptHandler, Expr, ExprContext, Keyword, Parameter, Stmt, StmtClassDef, StmtFunctionDef,
+    ExceptHandler, Expr, ExprContext, Keyword, Parameter, PythonVersion, Stmt, StmtClassDef,
+    StmtFunctionDef,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
@@ -18,7 +19,7 @@ use ty_python_semantic::{HasType, SemanticModel};
 use super::numbers::{self, Pending};
 use super::sites::{Check, Site};
 use super::values::{self, Item, Repr, Shape, Value};
-use super::{Blocked, ident};
+use super::{Blocked, ident, order};
 use crate::program::Program;
 use crate::{analysis, exports};
 
@@ -106,7 +107,7 @@ pub(super) fn emit(
             break body;
         }
     };
-    let declarations = emitter.declarations(&params);
+    let declarations = emitter.declarations(def, &params);
     let slots = emitter.slot_declarations();
     let body = emitter.outlived(&quote! {
         #body
@@ -494,6 +495,8 @@ pub(super) struct Emitter<'a, 'db> {
     /// How many closures enclose the code being emitted: one for each block
     /// of a `try` statement it is in.
     pub(super) depth: usize,
+    /// How many `except` and `finally` blocks the code being emitted is in.
+    pub(super) handling: usize,
     pub(super) next: usize,
     /// Where each operation emitted so far is in the function's code.
     pub(super) sites: Vec<Site>,
@@ -542,6 +545,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             globals: BTreeSet::new(),
             labels: Vec::new(),
             depth: 0,
+            handling: 0,
             next: 0,
             sites: Vec::new(),
             method,
@@ -568,8 +572,24 @@ impl Emitter<'_, '_> {
     }
 
     // The declaration of each local, which binds the parameters `params`.
-    fn declarations(&self, params: &[(String, Repr)]) -> TokenStream {
-        let declarations = self.storage.iter().map(|(name, repr)| {
+    // Rust drops the locals from the last declared to the first. A frame
+    // that ends drops its variables from the first to the last, and from
+    // 3.14 from the last to the first.
+    fn declarations(&self, def: &StmtFunctionDef, params: &[(String, Repr)]) -> TokenStream {
+        let mut names = order::names(def);
+        // The rest are only annotated, and never hold a value.
+        let locals = self.storage.keys().map(String::as_str);
+        let rest: Vec<_> = locals.filter(|name| !names.contains(name)).collect();
+        names.extend(rest);
+        let db = self.model.db();
+        let version = self.model.program_file().program(db).python_version(db);
+        if version < PythonVersion::PY314 {
+            names.reverse();
+        }
+        let locals = names
+            .into_iter()
+            .filter_map(|name| self.storage.get_key_value(name));
+        let declarations = locals.map(|(name, repr)| {
             let local = local_ident(name);
             let ty = repr.rust();
             if let Some(index) = params.iter().position(|(param, _)| param == name) {
@@ -607,22 +627,42 @@ impl Emitter<'_, '_> {
             .storage
             .iter()
             .partition(|(_, repr)| matches!(repr, Repr::List(_)));
-        let values = lists.into_iter().chain(others).map(|(name, repr)| {
-            let local = local_ident(name);
-            let value = match repr {
-                Repr::Obj => quote!(#local.clone()),
-                Repr::Bool => {
-                    quote!(#local.map(|value| PyBool::new(py, value).to_owned().into_any()))
-                }
-                Repr::Int | Repr::Float => quote!(#local.as_mut().map(|value| value.share(py))),
-                Repr::List(_) => {
-                    let copies = self.share_copies(name);
-                    quote!({ #copies #local.as_mut().map(|value| value.share(py)) })
-                }
-            };
-            quote!((pyo3::intern!(py, #name), #value))
-        });
+        let values = lists
+            .into_iter()
+            .chain(others)
+            .map(|(name, &repr)| self.saved(name, repr));
         quote!(if frame.traced() { frame.save([#(#values),*]); })
+    }
+
+    /// A statement that stores the new value of the variable `name` in the
+    /// frame if that holds the old one, which this drops. Only the blocks
+    /// that handle an exception run while the frame holds variables. Only
+    /// a subclass of `int` or `float` can tell when a number drops, so the
+    /// stores of numbers stay native.
+    pub(super) fn resave(&self, name: &str) -> TokenStream {
+        let repr = self.storage[name];
+        if self.handling == 0 || self.sites.is_empty() || repr != Repr::Obj {
+            return TokenStream::new();
+        }
+        let value = self.saved(name, repr);
+        quote!(if frame.bound() { frame.save([#value]); })
+    }
+
+    // The name and the value of the variable `name`, as the frame saves it.
+    fn saved(&self, name: &str, repr: Repr) -> TokenStream {
+        let local = local_ident(name);
+        let value = match repr {
+            Repr::Obj => quote!(#local.clone()),
+            Repr::Bool => {
+                quote!(#local.map(|value| PyBool::new(py, value).to_owned().into_any()))
+            }
+            Repr::Int | Repr::Float => quote!(#local.as_mut().map(|value| value.share(py))),
+            Repr::List(_) => {
+                let copies = self.share_copies(name);
+                quote!({ #copies #local.as_mut().map(|value| value.share(py)) })
+            }
+        };
+        quote!((pyo3::intern!(py, #name), #value))
     }
 
     /// The shape ty proves for a node's value.

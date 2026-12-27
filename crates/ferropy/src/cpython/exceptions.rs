@@ -58,7 +58,7 @@ impl Emitter<'_, '_> {
         let flow = if stmt.finalbody.is_empty() {
             quote!((#pending)?)
         } else {
-            let finally = self.function(&stmt.finalbody)?;
+            let finally = self.handler(&stmt.finalbody)?;
             let mut save = self.save();
             let mut release = TokenStream::new();
             if !save.is_empty() {
@@ -112,7 +112,7 @@ impl Emitter<'_, '_> {
         } else {
             quote!(true)
         };
-        let body = self.closure(&handler.body)?;
+        let body = self.handler(&handler.body)?;
         // `except E as name` binds the exception and unbinds the name when
         // the clause ends, however it ends.
         let (bind, unbind) = match &handler.name {
@@ -136,7 +136,7 @@ impl Emitter<'_, '_> {
             if #matched {
                 #bind
                 #save
-                let result = #body;
+                let result = (#body)();
                 #unbind
                 #release
                 return result;
@@ -147,6 +147,14 @@ impl Emitter<'_, '_> {
     fn closure(&mut self, suite: &[Stmt]) -> Result<TokenStream> {
         let function = self.function(suite)?;
         Ok(quote!((#function)()))
+    }
+
+    // The closure of a block that handles an exception.
+    fn handler(&mut self, suite: &[Stmt]) -> Result<TokenStream> {
+        self.handling += 1;
+        let function = self.function(suite);
+        self.handling -= 1;
+        function
     }
 
     fn function(&mut self, suite: &[Stmt]) -> Result<TokenStream> {

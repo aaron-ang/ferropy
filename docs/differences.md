@@ -149,10 +149,17 @@ parameter. These differences remain:
   iterator that calls `locals` or `eval` only once something consumes it, such
   as `map(eval, names)` that another function made, reads the frame of the
   native function's caller.
-- The traceback of an exception that a native function catches holds the
-  function's variables as they were when its `except` or `finally` block
-  began. Changes in the block show only once the function returns, and the
-  variables are missing between the end of the block and the return.
+- The traceback of an exception that a native function catches holds variables
+  that native code keeps as numbers, booleans or lists of numbers as they were
+  when the `except` or `finally` block began. A new value that the block
+  assigns to one may show only once the function returns, and an old value
+  whose `int` or `float` subclass defines `__del__` drops only as the block
+  ends. All variables are missing between the end of the block and the
+  return.
+- A native function's arguments stay alive until it returns, even if it assigns
+  to the parameter earlier.
+- If an `except E as name` block in a native function assigns to `name`, the new
+  value drops before the exception is released instead of after it.
 - `f_lasti` and `f_lineno` of a native function's frame name the last
   operation that raised. They do not follow the function through its `except`
   and `finally` blocks, a bare `raise` or its return.
@@ -163,7 +170,7 @@ parameter. These differences remain:
   call of a Python function, 3.12 names the end of the instruction's inline
   cache instead.
 - `clear` on the frame of a native function that is still running empties it
-  until the function returns, instead of raising `RuntimeError`.
+  instead of raising `RuntimeError`.
 - `tb_lasti` can name another copy of an operation where CPython compiles it
   twice: the condition of a `while` loop on 3.12 and 3.13, and a comparison
   used as a condition on 3.12.
