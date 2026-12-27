@@ -124,7 +124,7 @@ pub(super) fn validate(program: &Program, report: &mut Report) {
         for (name, level) in names {
             if matches!(
                 program.source(0, name, level),
-                Source::FirstParty | Source::Entry | Source::Stub(_)
+                Source::FirstParty | Source::Entry | Source::Stub(_) | Source::Skipped(_)
             ) {
                 let construct = format!(
                     "a first-party import in a native extension: `{}`",

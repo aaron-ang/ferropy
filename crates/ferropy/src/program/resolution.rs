@@ -16,6 +16,8 @@ pub(crate) enum Source {
     Entry,
     /// A first-party stub file, which describes a module without its code.
     Stub(String),
+    /// A first-party module that does not parse, which the program leaves out.
+    Skipped(String),
     /// A module outside the source root, such as the standard library.
     External(String),
     /// ty reports the unresolved import.
@@ -85,10 +87,23 @@ impl<'db> Program<'db> {
         {
             return Source::Stub(module.name(db).to_string());
         }
+        if let Some(module) = chain(model, resolved.name(db))
+            .into_iter()
+            .find(|&module| self.skips(db, module))
+        {
+            return Source::Skipped(module.name(db).to_string());
+        }
         match resolved.file(db).and_then(|file| self.index.get(&file)) {
             Some(0) => Source::Entry,
             _ => Source::FirstParty,
         }
+    }
+
+    /// Report whether the program leaves out a module that does not parse.
+    pub(crate) fn skips(&self, db: &dyn ty_module_resolver::Db, module: ResolvedModule) -> bool {
+        module
+            .file(db)
+            .is_some_and(|file| self.skipped.contains(&file))
     }
 
     /// Return the program module of `file`, if any.

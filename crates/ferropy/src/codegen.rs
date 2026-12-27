@@ -32,6 +32,7 @@ use std::{
     error::Error,
     fmt,
     path::PathBuf,
+    slice,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -52,7 +53,7 @@ use self::state::{Emitter, Shared, Signature};
 use crate::analysis::{classes::Classes, ownership::Operations};
 use crate::db::TranspilerDb;
 use crate::diagnostics::{OutputFormat, Report};
-use crate::program::{self, Module, Program};
+use crate::program::{self, Module, Program, Root};
 use crate::python_version::Environment;
 use crate::{Release, analysis, cpython, exports, syntax, third_party, units, validation};
 
@@ -331,12 +332,11 @@ pub(crate) fn sources(
     let mut modules = vec![entry];
     let mut own = Vec::new();
     let mut loaded = HashSet::new();
-    let all = programs.iter().enumerate().flat_map(|(index, program)| {
-        program
-            .modules
-            .iter()
-            .map(move |module| (module, index >= outright))
-    });
+    let all = programs
+        .iter()
+        .flat_map(|program| &program.modules)
+        .enumerate()
+        .map(|(index, module)| (module, index >= outright));
     for (module, doctest) in all {
         let Some(module_path) = module.model.file().path(&db).as_system_path() else {
             continue;
@@ -486,9 +486,11 @@ pub(crate) fn mixed(
     cpython::emit(program, &report, &files, &uncompilable, release)
 }
 
-// The programs the build runs: the entry's, each include's, then, after as
-// many as the build runs outright, those of the program's own modules that
-// only doctest examples import.
+// The program the build compiles: the entry file, the modules `include` names
+// and, after as many modules as the build runs outright, those that only
+// doctest examples import. Such a module may have invalid syntax, which fails
+// its example and not the build, so the program skips it. The programs after
+// the first hold every module that only doctest examples import.
 fn programs<'db>(
     db: &'db TranspilerDb,
     file: File,
@@ -496,7 +498,11 @@ fn programs<'db>(
     root: &SystemPath,
     include: &[ModuleName],
 ) -> Result<(Vec<Program<'db>>, usize)> {
-    let mut programs = vec![Program::load(db, file, path, "__main__", Some(root))];
+    let mut roots = vec![Root {
+        file,
+        path: path.to_path_buf(),
+        name: "__main__".to_owned(),
+    }];
     for name in include {
         let mut names: Vec<ModuleName> = name.ancestors().collect();
         names.reverse();
@@ -504,31 +510,21 @@ fn programs<'db>(
             if let Some(included) =
                 third_party::local(db, root, file, &name).and_then(|module| module.file(db))
             {
-                let included_path = included
-                    .path(db)
-                    .as_system_path()
-                    .context("an included module is not on disk")?
-                    .to_path_buf();
-                programs.push(Program::load(
-                    db,
-                    included,
-                    &included_path,
-                    name.as_str(),
-                    Some(root),
-                ));
+                roots.push(local_root(db, included, &name)?);
             }
         }
     }
-    let outright = programs.len();
+    let mut programs = vec![Program::load_roots(db, &roots, HashSet::new(), Some(root))];
+    let outright = programs[0].modules.len();
     if !runs_doctests(&programs) {
         return Ok((programs, outright));
     }
     let version = db.program().python_version(db);
     // The program's own modules that only doctest examples import, which
     // the program runs as it runs included ones.
-    let mut loaded: HashSet<File> = programs
+    let mut loaded: HashSet<File> = programs[0]
+        .modules
         .iter()
-        .flat_map(|program| &program.modules)
         .map(|module| module.model.file())
         .collect();
     let mut next = 0;
@@ -544,24 +540,51 @@ fn programs<'db>(
                         .and_then(|module| module.file(db))
                         && loaded.insert(local)
                     {
-                        found.push((local, name));
+                        found.push(local_root(db, local, &name)?);
                     }
                 }
             }
         }
-        for (local, name) in found {
-            let local_path = local
-                .path(db)
-                .as_system_path()
-                .context("a doctest's module is not on disk")?
-                .to_path_buf();
-            let program = Program::load(db, local, &local_path, name.as_str(), Some(root));
+        for example in found {
+            let program =
+                Program::load_roots(db, slice::from_ref(&example), HashSet::new(), Some(root));
             loaded.extend(program.modules.iter().map(|module| module.model.file()));
             programs.push(program);
         }
         next += 1;
     }
+    let mut skipped = HashSet::new();
+    for module in programs[1..].iter().flat_map(|program| &program.modules) {
+        let file = module.model.file();
+        if programs[0].module_index(file).is_some() {
+            continue;
+        }
+        if module.parsed.has_valid_syntax() {
+            // A skipped module may be all that imports this one.
+            roots.push(Root {
+                file,
+                path: module.path.clone(),
+                name: module.name.clone(),
+            });
+        } else {
+            skipped.insert(file);
+        }
+    }
+    programs[0] = Program::load_roots(db, &roots, skipped, Some(root));
     Ok((programs, outright))
+}
+
+fn local_root(db: &TranspilerDb, file: File, name: &ModuleName) -> Result<Root> {
+    let path = file
+        .path(db)
+        .as_system_path()
+        .with_context(|| format!("the module `{name}` is not on disk"))?
+        .to_path_buf();
+    Ok(Root {
+        file,
+        path,
+        name: name.to_string(),
+    })
 }
 
 // Whether a module of `programs` imports `doctest`, which runs the examples

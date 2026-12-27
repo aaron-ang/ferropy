@@ -1465,6 +1465,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             Source::Stub(name) => {
                 Unsupported::new(format!("importing `{name}` from a stub file"), false)
             }
+            Source::Skipped(name) => unparsable(&name),
             Source::External(name) => Unsupported::new(
                 format!("importing `{name}` from outside the source root"),
                 true,
@@ -1501,6 +1502,15 @@ impl<'a, 'db> Validator<'a, 'db> {
         let Some(ty) = alias.inferred_type(self.model) else {
             return;
         };
+        if let Type::ModuleLiteral(literal) = ty
+            && self.program.skips(db, literal.module(db))
+        {
+            let name = alias.asname.as_ref().unwrap_or(&alias.name);
+            self.tainted.insert(name.range());
+            self.tainted.insert(alias.range());
+            self.unsupported(alias.range(), &unparsable(literal.module(db).name(db)));
+            return;
+        }
         if let Type::ModuleLiteral(literal) = ty
             && program::stub(db, literal.module(db))
             && literal.module(db).file(db) != Some(self.program.export_stub)
@@ -2132,6 +2142,11 @@ fn imports(outer: &StmtFunctionDef, binding: TextRange) -> bool {
         matches!(stmt, Stmt::Import(_) | Stmt::ImportFrom(_))
             && stmt.range().contains_range(binding)
     })
+}
+
+fn unparsable(name: &str) -> Unsupported {
+    let construct = format!("importing `{name}`, which does not parse,");
+    Unsupported::new(construct, false)
 }
 
 // The names that the imports in `body` bind in its scope, including those in
