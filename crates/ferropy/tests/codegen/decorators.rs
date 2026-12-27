@@ -430,3 +430,13 @@ fn rejects_overloaded_function_as_value() {
         print(f(1))
     "}), @"input.py:12:5: error[unsupported-operation] an overloaded function as a value is not supported");
 }
+
+#[test]
+fn decorated_functions_take_objects_with_text_and_equality() {
+    differential::compare(include_str!("../fixtures/decorated_objects.py"));
+}
+
+#[test]
+fn overloads_take_objects_with_text_and_equality() {
+    differential::compare(include_str!("../fixtures/overloaded_objects.py"));
+}
