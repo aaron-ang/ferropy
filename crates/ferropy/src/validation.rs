@@ -386,6 +386,10 @@ impl<'a, 'db> Validator<'a, 'db> {
                 self.visit_expr(target);
                 return;
             }
+            // Nothing checks the type of the `range`, which has no
+            // representation, so the target reports its own type.
+            self.visit_target(target, None);
+            return;
         } else if let Some(dict) = self.dict_view(iter) {
             // Nothing checks the view, so the target is checked against the
             // dict and reports its own type.

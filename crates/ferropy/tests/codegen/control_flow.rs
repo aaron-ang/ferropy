@@ -406,6 +406,17 @@ fn unreachable_code() {
 // A docstring or any other string literal statement emits nothing, and a
 // module docstring before `Final` literals keeps them constants.
 #[test]
+fn rejects_loop_variables_without_a_possible_value() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        for a in range(3):
+            if a == 1:
+                print(a)
+            elif a == 1:
+                print(a)
+    "}), @"input.py:5:15: error[unsupported-type] `a` has type Never");
+}
+
+#[test]
 fn docstrings() {
     assert_translation!(indoc! {r#"
         """Count things.
