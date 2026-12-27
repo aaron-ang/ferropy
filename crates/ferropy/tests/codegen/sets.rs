@@ -351,3 +351,42 @@ fn sets_in_comprehensions_and_conditional_expressions() {
 fn operands_that_change_the_set_while_a_method_reads_them() {
     differential::compare(include_str!("../fixtures/set_changing_operands.py"));
 }
+
+#[test]
+fn methods_start_each_operand_when_they_reach_it() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterable
+
+
+        def identity(d: dict[int, int]) -> dict[int, int]:
+            return d
+
+
+        def grow(d: dict[int, int]) -> list[int]:
+            d[len(d) + 1] = 0
+            return [100]
+
+
+        def through(d: dict[int, int], items: Iterable[int]) -> set[int]:
+            s = {0}
+            s.update(items, grow(d))
+            return s
+
+
+        d = {1: 10}
+        s = {0}
+        s.update(identity(d), grow(d))
+        print(sorted(s))
+        s.update(d.keys(), grow(d))
+        print(sorted(s))
+        s.update(d.values(), grow(d))
+        print(sorted(s))
+        print(sorted(s.union(d.keys(), grow(d))), sorted(s.difference(d.keys(), grow(d))))
+        print(sorted(s.intersection(d.keys(), d.keys())), len({(1, 10)}.union(d.items(), [(grow(d)[0], 0)])))
+        print(sorted(through(d, d.keys())), sorted(through(d, d)), sorted(through(d, range(3))))
+        print(sorted({-1}.difference(identity(d))), sorted({1, 50}.difference(identity(d), range(60))))
+        s.difference_update(d.keys(), grow(d))
+        s.intersection_update(d, d.keys(), grow(d))
+        print(sorted(s))
+    "});
+}

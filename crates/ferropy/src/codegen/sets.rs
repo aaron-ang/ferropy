@@ -68,7 +68,13 @@ impl Emitter<'_, '_> {
             let items = self.generator_items(generator)?;
             return Ok(quote!(Source::fallible(#items)));
         }
-        let value = self.iterable(expr)?;
+        // A `range` and a dict view have no type of their own. A dict that a
+        // call returns has one, and set methods look its keys up.
+        let value = if self.ty(expr).is_ok() {
+            self.expr(expr)?
+        } else {
+            self.iterable(expr)?
+        };
         typed_source(value, expr.range(), Some(self.python_type(expr)))
     }
 
@@ -177,12 +183,13 @@ pub(super) fn typed_source(
 ) -> Result<TokenStream> {
     let code = stmt::ungroup(code);
     match ty {
-        RustType::Set | RustType::FrozenSet | RustType::Dict | RustType::List => {
-            Ok(quote!(Source::from(#code)))
-        }
+        RustType::Set
+        | RustType::FrozenSet
+        | RustType::Dict
+        | RustType::List
+        | RustType::Iterable => Ok(quote!(Source::from(#code))),
         RustType::Tuple => Ok(quote!(Source::values(#code))),
         RustType::Generator => Ok(quote!(Source::fallible(#code))),
-        RustType::Iterable => Ok(quote!(Source::fallible(#code.iter()))),
         RustType::String => Ok(quote!(Source::values(
             rt::strings::characters(#code).map(Value::from)
         ))),
