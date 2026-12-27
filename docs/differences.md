@@ -36,7 +36,21 @@ So on a 3.11 target, `{1}.issubset([1, []])` returns `True` where CPython
 Native code reports an uncaught exception with only the last line of
 CPython's traceback, such as `ValueError: text`. It prints no source lines
 and no exceptions that the reported one was raised from. The exit status is
-the same.
+the same. It reports an exception that leaves a generator in the same way
+when the program drops the generator before its last item, which runs its
+`finally` clauses.
+
+Native code closes a generator when the last variable that holds it goes
+away: at a `del`, or when the function returns. A `del` of a parameter has
+no such effect, so that generator stays open at least until the call or the
+generator that has the parameter ends. Native code may close several
+generators in another order, and a function that raises closes its
+generators before the caller handles the exception. Generators that module
+variables hold when the program ends may not run their `finally` clauses.
+When a generator finishes and so closes one that it holds, a `finally`
+clause there that iterates over the finishing generator raises `ValueError`,
+which skips the rest of the clause. In CPython the finishing generator has
+no more items.
 
 In a program built without CPython, `except` and `finally` do not run when
 the stack overflows, when the allocator runs out of memory, when Ctrl-C

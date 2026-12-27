@@ -327,6 +327,7 @@ impl Lower<'_> {
             Expr::Paren(expr) => self.expr(&expr.expr)?,
             Expr::Group(expr) => self.expr(&expr.expr)?,
             Expr::Try(expr) => self.expr(&expr.expr)?,
+            Expr::Await(expr) => self.expr(&expr.base)?,
             Expr::Unary(expr) => self.expr(&expr.expr)?,
             Expr::Field(expr) => self.expr(&expr.base)?,
             Expr::Index(expr) => {

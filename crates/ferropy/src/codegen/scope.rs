@@ -65,6 +65,12 @@ impl Local {
         self.storage != Storage::Plain
     }
 
+    // Whether dropping the value can close a generator, which runs its
+    // `finally` clauses.
+    fn closes(&self) -> bool {
+        matches!(self.ty, RustType::Generator | RustType::Iterable)
+    }
+
     pub(super) fn borrowable(&self) -> bool {
         !self.cell() && !self.mutable && !self.ty.is_copy()
     }
@@ -428,8 +434,13 @@ impl Emitter<'_, '_> {
             return load(&place, storage, narrowed, owned, |_| place.clone());
         }
         let range = name.range();
+        // Moving a generator out of its variable would run its `finally`
+        // clauses while Python still keeps it.
+        let kept = local.closes();
         load(&quote!(#id), storage, narrowed, owned, |owned| {
-            if owned {
+            if owned && kept {
+                quote!(#id.clone())
+            } else if owned {
                 self.ownership.read(id.clone(), range)
             } else {
                 self.ownership.borrow(id.clone(), range)
@@ -717,9 +728,13 @@ impl Emitter<'_, '_> {
                 self.push(quote!(rt::Global::name(&#path, #key)?;));
             }
             self.push(quote!(rt::Global::clear(&#path);));
-        } else if let Some(local) = self.locals.get(key).filter(|local| local.cell()) {
+        } else if let Some(local) = self.locals.get(key) {
             let id = local.id();
-            self.push(quote!(#id.clear();));
+            if local.cell() {
+                self.push(quote!(#id.clear();));
+            } else if local.closes() && !local.parameter {
+                self.push(quote!(drop(#id);));
+            }
         }
         self.bound.remove(key);
         Ok(())

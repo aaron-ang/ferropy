@@ -205,7 +205,7 @@ fn rejects_what_try_cannot_translate() {
     input.py:15:22: error[unsupported-type] `error` has type ValueError
     input.py:17:19: error[unsupported-syntax] closure over `error`, which `fail` binds in a block or after the `def` is not supported
     input.py:17:19: error[unsupported-type] `error` has type ValueError
-    input.py:19:20: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
+    input.py:19:20: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
     input.py:19:46: error[unsupported-syntax] matching an exception with a value other than a built-in exception class is not supported yet
     input.py:20:5: error[unsupported-syntax] `except*` clause is not supported yet
     ");

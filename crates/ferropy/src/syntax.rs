@@ -43,9 +43,15 @@ pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
             unsupported("`import *`", UNPLANNED)
         }
         Stmt::Expr(s)
-            if !matches!(*s.value, Expr::Call(_) | Expr::Named(_)) && !inert(&s.value) =>
+            if !matches!(
+                *s.value,
+                Expr::Call(_) | Expr::Named(_) | Expr::Yield(_) | Expr::YieldFrom(_)
+            ) && !inert(&s.value) =>
         {
-            unsupported("expression statement other than a call", UNPLANNED)
+            unsupported(
+                "expression statement other than a call or a `yield`",
+                UNPLANNED,
+            )
         }
         Stmt::AugAssign(assign) if !translated(assign.op) => {
             unsupported(&format!("`{}=` operator", assign.op.as_str()), UNPLANNED)
@@ -119,8 +125,8 @@ fn misplaced(kind: &str) -> Unsupported {
     Unsupported::new(
         format!(
             "{kind} outside a `for` statement, a comprehension, an assignment to a name, a \
-             `return`, an argument of the program's own function, `set()`, `frozenset()`, a set \
-             method or the iterable of `min()`, `max()` or `sorted()`"
+             `return`, a `yield from`, an argument of the program's own function, `set()`, \
+             `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()`"
         ),
         PLANNED,
     )
@@ -151,7 +157,9 @@ pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
         Expr::TString(_) => unsupported("t-string", UNPLANNED),
         Expr::EllipsisLiteral(_) => unsupported("`...` literal", UNPLANNED),
         Expr::Await(_) => unsupported("`await` expression", UNPLANNED),
-        Expr::Yield(_) | Expr::YieldFrom(_) => unsupported("`yield` expression", UNPLANNED),
+        Expr::Yield(_) | Expr::YieldFrom(_) => {
+            unsupported("value of a `yield` expression", UNPLANNED)
+        }
         Expr::Attribute(attr) if !matches!(attr.attr.as_str(), "real" | "imag") => {
             unsupported("attribute access", PLANNED)
         }

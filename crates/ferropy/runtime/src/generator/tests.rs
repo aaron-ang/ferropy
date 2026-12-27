@@ -1,9 +1,9 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::{Exception, Result, Value, raise};
+use crate::{Exception, ExceptionKind, Iterable, Result, Value, raise};
 
-use super::{Generator, chained, generate, skipped, yielded};
+use super::{Generator, Yields, chained, generate, skipped, yielded};
 
 fn int(n: i64) -> Value {
     Value::Int(n.into())
@@ -77,4 +77,97 @@ fn a_generator_that_advances_itself_raises() {
     assert_eq!(error, raise!(ValueError, "generator already executing"));
     assert!(generator.clone().next().is_none());
     slot.borrow_mut().take();
+}
+
+// Yield 1 and 2, and log the exception that leaves a `yield`.
+async fn logged(yields: &Yields, log: &RefCell<Vec<ExceptionKind>>) -> Result<()> {
+    for n in 1..3 {
+        yields
+            .item(int(n))
+            .await
+            .inspect_err(|error| log.borrow_mut().push(error.kind()))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_body_runs_between_items() {
+    let steps = Rc::new(Cell::new(0));
+    let seen = steps.clone();
+    let mut generator = Generator::suspended(|yields| async move {
+        for n in 0..2 {
+            seen.set(seen.get() + 1);
+            yields.item(int(n)).await?;
+        }
+        Ok(())
+    });
+    assert_eq!(steps.get(), 0);
+    assert!(generator.next().is_some());
+    assert_eq!(steps.get(), 1);
+    assert_eq!(generator.clone().count(), 1);
+    assert!(generator.next().is_none());
+}
+
+#[test]
+fn closing_raises_at_the_yield_that_suspends_the_body() {
+    let log = Rc::<RefCell<Vec<_>>>::default();
+    let seen = log.clone();
+    let mut generator = Generator::suspended(|yields| async move { logged(&yields, &seen).await });
+    assert!(generator.next().is_some());
+    generator.close().expect("the body lets the exception out");
+    assert_eq!(*log.borrow(), [ExceptionKind::GeneratorExit]);
+    assert!(generator.next().is_none());
+}
+
+#[test]
+fn dropping_the_last_handle_closes_the_generator() {
+    let log = Rc::<RefCell<Vec<_>>>::default();
+    let seen = log.clone();
+    let mut generator = Generator::suspended(|yields| async move { logged(&yields, &seen).await });
+    assert!(generator.next().is_some());
+    let last = generator.clone();
+    drop(generator);
+    assert!(log.borrow().is_empty());
+    drop(last);
+    assert_eq!(*log.borrow(), [ExceptionKind::GeneratorExit]);
+}
+
+#[test]
+fn closing_a_generator_that_has_not_started_runs_nothing() {
+    let log = Rc::<RefCell<Vec<_>>>::default();
+    let seen = log.clone();
+    let generator = Generator::suspended(|yields| async move {
+        seen.borrow_mut().push(ExceptionKind::Exception);
+        logged(&yields, &seen).await
+    });
+    generator.close().expect("nothing runs");
+    assert!(log.borrow().is_empty());
+}
+
+#[test]
+fn closing_a_generator_that_yields_again_raises() {
+    let mut generator = Generator::suspended(|yields| async move {
+        let _ = yields.item(int(1)).await;
+        yields.item(int(2)).await
+    });
+    assert!(generator.next().is_some());
+    let error = generator.close().unwrap_err();
+    assert_eq!(
+        error,
+        raise!(RuntimeError, "generator ignored GeneratorExit")
+    );
+}
+
+#[test]
+fn closing_closes_the_generator_that_the_body_delegates_to() {
+    let log = Rc::<RefCell<Vec<_>>>::default();
+    let seen = log.clone();
+    let inner = Generator::suspended(|yields| async move { logged(&yields, &seen).await });
+    let mut kept = inner.clone();
+    let mut outer =
+        Generator::suspended(|yields| async move { yields.all(Iterable::from(inner)).await });
+    assert!(outer.next().is_some());
+    outer.close().expect("both bodies let the exception out");
+    assert_eq!(*log.borrow(), [ExceptionKind::GeneratorExit]);
+    assert!(kept.next().is_none());
 }

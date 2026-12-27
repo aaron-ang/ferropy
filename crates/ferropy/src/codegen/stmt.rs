@@ -4,8 +4,8 @@ use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    Expr, ExprCall, ExprList, ExprSubscript, ExprTuple, Identifier, Operator, Stmt, StmtAssign,
-    StmtAugAssign, StmtFunctionDef, StmtIf,
+    Expr, ExprCall, ExprList, ExprSubscript, ExprTuple, ExprYield, ExprYieldFrom, Identifier,
+    Operator, Stmt, StmtAssign, StmtAugAssign, StmtFunctionDef, StmtIf,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
@@ -190,6 +190,23 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
+    fn yield_item(&mut self, expr: &ExprYield) -> Result<()> {
+        let item = if let Some(value) = &expr.value {
+            ungroup(self.boxed(value)?)
+        } else {
+            quote!(Value::None)
+        };
+        self.push(quote!(yields.item(#item).await?;));
+        Ok(())
+    }
+
+    fn yield_from(&mut self, expr: &ExprYieldFrom) -> Result<()> {
+        let iterable = self.iterable(&expr.value)?;
+        let iterable = self.converted(iterable, RustType::Iterable, expr.value.start())?;
+        self.push(quote!(yields.all(#iterable).await?;));
+        Ok(())
+    }
+
     fn function_definition(&mut self, def: &StmtFunctionDef) -> Result<()> {
         let key = if self.returns.is_none() {
             def.name.to_string()
@@ -304,6 +321,10 @@ impl Emitter<'_, '_> {
             Stmt::Expr(s) if let Expr::Named(named) = s.value.as_ref() => {
                 let (value, ty) = self.expr(&named.value)?;
                 self.assign_target(&named.target, value, Source::Typed(ty))?;
+            }
+            Stmt::Expr(s) if let Expr::Yield(item) = s.value.as_ref() => self.yield_item(item)?,
+            Stmt::Expr(s) if let Expr::YieldFrom(delegation) = s.value.as_ref() => {
+                self.yield_from(delegation)?;
             }
             // The emitter resolves the names where it reads and binds them.
             _ => bail!("{}: unsupported statement", self.location(stmt.start())),
