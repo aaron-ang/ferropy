@@ -177,8 +177,10 @@ pub(super) fn typed_source(
 ) -> Result<TokenStream> {
     let code = stmt::ungroup(code);
     match ty {
-        RustType::Set | RustType::FrozenSet | RustType::Dict => Ok(quote!(Source::from(#code))),
-        RustType::List | RustType::Tuple => Ok(quote!(Source::values(#code))),
+        RustType::Set | RustType::FrozenSet | RustType::Dict | RustType::List => {
+            Ok(quote!(Source::from(#code)))
+        }
+        RustType::Tuple => Ok(quote!(Source::values(#code))),
         RustType::Generator => Ok(quote!(Source::fallible(#code))),
         RustType::Iterable => Ok(quote!(Source::fallible(#code.iter()))),
         RustType::String => Ok(quote!(Source::values(

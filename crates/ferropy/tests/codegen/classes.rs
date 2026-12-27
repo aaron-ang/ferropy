@@ -843,3 +843,40 @@ fn generic_methods_and_functions_of_objects() {
 fn global_and_nonlocal_objects() {
     differential::compare(include_str!("../fixtures/object_rebinding.py"));
 }
+
+#[test]
+fn set_methods_keep_their_operands_until_they_finish() {
+    differential::compare(indoc! {"
+        class Add:
+            def __del__(self) -> None:
+                s.add(9)
+
+
+        class Discard:
+            def __del__(self) -> None:
+                s.discard(1)
+
+
+        s = {1, 2}
+        s.intersection_update({1: Add()})
+        print(sorted(s))
+        s = {1, 2}
+        s.intersection_update([Add()])
+        print(sorted(s))
+        s = {1, 2}
+        s.symmetric_difference_update({9: Add()})
+        print(sorted(s))
+        s = {1, 2}
+        s.update({1: Discard()}, [1])
+        print(sorted(s))
+        s = {1, 2, 9}
+        s.difference_update({2: Add()}, [9])
+        print(sorted(s))
+        s = {1, 2}
+        found = s.intersection({1: Discard(), 2: Discard()})
+        print(sorted(found), sorted(s))
+        s = {1, 2}
+        found = s.symmetric_difference({5: Discard()})
+        print(sorted(found), sorted(s))
+    "});
+}

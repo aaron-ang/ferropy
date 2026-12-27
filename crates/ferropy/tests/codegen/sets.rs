@@ -334,3 +334,8 @@ fn sets_in_comprehensions_and_conditional_expressions() {
         print(total)
     "});
 }
+
+#[test]
+fn operands_that_change_the_set_while_a_method_reads_them() {
+    differential::compare(include_str!("../fixtures/set_changing_operands.py"));
+}
