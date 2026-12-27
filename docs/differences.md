@@ -40,6 +40,12 @@ argument stop once they have found every element, as CPython does from 3.12.
 So on a 3.11 target, `{1}.issubset([1, []])` returns `True` where CPython
 3.11 raises `TypeError`.
 
+## Group sizes in `bytes.hex` before Python 3.15
+
+On every release, native code accepts any `bytes_per_sep` in the range of an
+index, as CPython does from 3.15. Earlier releases raise `OverflowError` for
+one outside the range of a C `int`.
+
 ## Uncaught exceptions in native code
 
 Native code reports an uncaught exception with only the last line of

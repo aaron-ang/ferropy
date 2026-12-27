@@ -47,6 +47,18 @@ fn set_displays_and_methods() {
 }
 
 #[test]
+fn sets_of_ranges_and_dict_views() {
+    differential::compare_unordered(indoc! {"
+        ages = {'ann': 3, 'bob': 5}
+        print(set(range(4)), frozenset(range(5, 0, -2)), set(ages.keys()), set(ages.values()))
+        print({1}.union(range(3), ages.values()), {('ann', 3)}.issubset(ages.items()))
+        names = {'ann', 'cid'}
+        names.update(ages.keys())
+        print(names, names.difference(ages.keys()), len(set(ages.items())))
+    "});
+}
+
+#[test]
 fn set_operators() {
     differential::compare_unordered(indoc! {"
         def show(label: str, s: set[int] | frozenset[int]) -> None:
@@ -338,4 +350,43 @@ fn sets_in_comprehensions_and_conditional_expressions() {
 #[test]
 fn operands_that_change_the_set_while_a_method_reads_them() {
     differential::compare(include_str!("../fixtures/set_changing_operands.py"));
+}
+
+#[test]
+fn methods_start_each_operand_when_they_reach_it() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterable
+
+
+        def identity(d: dict[int, int]) -> dict[int, int]:
+            return d
+
+
+        def grow(d: dict[int, int]) -> list[int]:
+            d[len(d) + 1] = 0
+            return [100]
+
+
+        def through(d: dict[int, int], items: Iterable[int]) -> set[int]:
+            s = {0}
+            s.update(items, grow(d))
+            return s
+
+
+        d = {1: 10}
+        s = {0}
+        s.update(identity(d), grow(d))
+        print(sorted(s))
+        s.update(d.keys(), grow(d))
+        print(sorted(s))
+        s.update(d.values(), grow(d))
+        print(sorted(s))
+        print(sorted(s.union(d.keys(), grow(d))), sorted(s.difference(d.keys(), grow(d))))
+        print(sorted(s.intersection(d.keys(), d.keys())), len({(1, 10)}.union(d.items(), [(grow(d)[0], 0)])))
+        print(sorted(through(d, d.keys())), sorted(through(d, d)), sorted(through(d, range(3))))
+        print(sorted({-1}.difference(identity(d))), sorted({1, 50}.difference(identity(d), range(60))))
+        s.difference_update(d.keys(), grow(d))
+        s.intersection_update(d, d.keys(), grow(d))
+        print(sorted(s))
+    "});
 }

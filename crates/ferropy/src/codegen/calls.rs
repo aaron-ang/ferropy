@@ -7,7 +7,8 @@ use ruff_text_size::Ranged;
 use super::expr::{self, Typed};
 use super::operands::Operand;
 use super::{
-    Emitter, Signature, Unsupported, classes, imports, projection::Consumption, scope::Access,
+    Emitter, Signature, Unsupported, bytes, classes, imports, projection::Consumption,
+    scope::Access,
 };
 use crate::analysis;
 use crate::program::Binding;
@@ -46,6 +47,12 @@ impl Emitter<'_, '_> {
             if attr.attr.as_str() == "sort" && self.ty(attr.value.as_ref())? == List {
                 return self.sort(call, attr);
             }
+            if bytes::class_method(&self.model, &call.func) {
+                return self.bytes_class_method(attr, args);
+            }
+            if bytes::method(self.ty(attr.value.as_ref())?, &attr.attr) {
+                return self.bytes_method(call, attr);
+            }
             self.check_no_keywords(call)?;
             return self.method(attr, args, inferred, consumption);
         }
@@ -62,6 +69,10 @@ impl Emitter<'_, '_> {
             if name.id.as_str() == "print" {
                 let print = self.print(call)?;
                 return Ok((quote!({ #print }), RustType::None));
+            }
+            if name.id.as_str() == "bytes" {
+                let args = args.iter().map(Operand::Expr).collect();
+                return self.bytes_constructor(call, args, &call.arguments.keywords);
             }
             self.check_no_keywords(call)?;
             let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();

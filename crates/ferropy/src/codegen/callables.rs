@@ -11,7 +11,7 @@ use super::expr::{self, Typed};
 use super::functions::{self, boundary};
 use super::operands::Operand;
 use super::state::Kind;
-use super::{Emitter, Mismatch, Signature, Unsupported, projection::Consumption};
+use super::{Emitter, Mismatch, Signature, Unsupported, bytes, projection::Consumption};
 use crate::analysis;
 use crate::rust_type::{Callable, RustType};
 
@@ -201,6 +201,9 @@ impl Emitter<'_, '_> {
         }
         let mut operands = args.into_iter().map(|arg| Operand::Value(arg, at));
         match function {
+            Expr::Name(name) if name.id.as_str() == "bytes" => {
+                self.bytes_constructor(function, operands.collect(), &[])
+            }
             Expr::Name(name) => self.builtin(function, &name.id, &operands.collect::<Vec<_>>()),
             Expr::Attribute(attr) => {
                 let Some(Operand::Value((code, ty), _)) = operands.next() else {
@@ -228,6 +231,17 @@ impl Emitter<'_, '_> {
                     Expr::Name(class) => class.id.to_string(),
                     _ => bail!("{}: expected a builtin class", self.location(at)),
                 };
+                if bytes::method(receiver.1, &attr.attr) {
+                    let args = operands.collect();
+                    return self.bytes_method_of(
+                        function,
+                        receiver,
+                        &python,
+                        &attr.attr,
+                        args,
+                        &[],
+                    );
+                }
                 let args = operands.collect::<Vec<_>>();
                 let receiver = Operand::Value(receiver, at);
                 // The caller converts the result to `returns`, checking an

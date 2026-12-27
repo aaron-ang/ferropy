@@ -13,7 +13,7 @@ use hashbrown::HashTable;
 use num_bigint::BigInt;
 
 use crate::{
-    Exception, PyDict, PyInt, PyList, PyTuple, Result, Value, compare,
+    Exception, Iterable, PyDict, PyInt, PyList, PyTuple, Result, Value, compare,
     key::{self, Key},
     raise, value,
 };
@@ -132,7 +132,9 @@ impl Table {
                     self.add(Key(key));
                 }
             }
-            Source::List(_) | Source::Iter(_) => self.update_iter(other.iterate())?,
+            Source::List(_) | Source::Iterable(_) | Source::Iter(_) => {
+                self.update_iter(other.iterate())?;
+            }
         }
         Ok(())
     }
@@ -185,6 +187,8 @@ pub enum Source {
     Dict(PyDict),
     /// A `list`, whose items are its elements.
     List(PyList),
+    /// An iterable whose pass starts once a method reaches it.
+    Iterable(Iterable),
     /// Any other iterable, consumed in order.
     Iter(Box<dyn Iterator<Item = Result<Value>>>),
 }
@@ -204,7 +208,7 @@ impl Source {
         match self {
             Self::Set(set) => Some(TableRef::Cell(set.0.borrow())),
             Self::FrozenSet(set) => Some(TableRef::Plain(&set.0.table)),
-            Self::Dict(_) | Self::List(_) | Self::Iter(_) => None,
+            Self::Dict(_) | Self::List(_) | Self::Iterable(_) | Self::Iter(_) => None,
         }
     }
 
@@ -212,19 +216,20 @@ impl Source {
         match self {
             Self::Set(set) => Some(set.id()),
             Self::FrozenSet(set) => Some(set.id()),
-            Self::Dict(_) | Self::List(_) | Self::Iter(_) => None,
+            Self::Dict(_) | Self::List(_) | Self::Iterable(_) | Self::Iter(_) => None,
         }
     }
 
     // The elements in order. The operand stays with the caller, because
     // dropping it can run `__del__`, which must not change the set until the
     // method has finished.
-    fn iterate(&mut self) -> Box<dyn Iterator<Item = Result<Value>> + '_> {
+    pub(crate) fn iterate(&mut self) -> Box<dyn Iterator<Item = Result<Value>> + '_> {
         match self {
             Self::Set(set) => Box::new(set.0.borrow().keys().into_iter().map(Ok)),
             Self::FrozenSet(set) => Box::new(set.0.table.keys().into_iter().map(Ok)),
             Self::Dict(dict) => Box::new(dict.keys().into_iter().map(Ok)),
             Self::List(list) => Box::new(list.clone().into_iter().map(Ok)),
+            Self::Iterable(iterable) => Box::new(iterable.iter()),
             Self::Iter(values) => Box::new(values),
         }
     }
@@ -251,6 +256,12 @@ impl From<PyList> for Source {
 impl From<PyDict> for Source {
     fn from(dict: PyDict) -> Self {
         Self::Dict(dict)
+    }
+}
+
+impl From<Iterable> for Source {
+    fn from(iterable: Iterable) -> Self {
+        Self::Iterable(iterable)
     }
 }
 
@@ -398,7 +409,7 @@ fn difference(so: &impl Receiver, other: &mut Source) -> Result<Table> {
                 }
             }
         }
-        Source::List(_) | Source::Iter(_) => {
+        Source::List(_) | Source::Iterable(_) | Source::Iter(_) => {
             result = so.elements().clone();
             difference_update(&mut result, other)?;
         }
@@ -729,7 +740,7 @@ impl PySet {
             match other {
                 // The iterable may iterate the receiver, so each element
                 // borrows it only to add.
-                Source::List(_) | Source::Iter(_) => {
+                Source::List(_) | Source::Iterable(_) | Source::Iter(_) => {
                     for value in other.iterate() {
                         let key = element(value?)?;
                         self.0.borrow_mut().add(key);
