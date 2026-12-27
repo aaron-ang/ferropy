@@ -120,7 +120,7 @@ impl<'db> Emitter<'_, 'db> {
             loop_depth: self.loop_depth,
             caught: self.caught.clone(),
             tries: self.tries,
-            label: self.label.clone(),
+            exits: self.exits.clone(),
             comprehensions: self.comprehensions.clone(),
             rejected: Vec::new(),
             silenced: Vec::new(),

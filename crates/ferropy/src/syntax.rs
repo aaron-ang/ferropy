@@ -56,12 +56,6 @@ pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
             unsupported("annotated assignment to an item or attribute", UNPLANNED)
         }
         Stmt::For(stmt) if stmt.is_async => unsupported("`async for` loop", UNPLANNED),
-        Stmt::For(stmt) if !stmt.orelse.is_empty() => {
-            unsupported("`else` clause on a loop", UNPLANNED)
-        }
-        Stmt::While(stmt) if !stmt.orelse.is_empty() => {
-            unsupported("`else` clause on a loop", UNPLANNED)
-        }
         Stmt::FunctionDef(def) if def.is_async => unsupported("`async` function", UNPLANNED),
         Stmt::FunctionDef(def) if !def.decorator_list.is_empty() => {
             unsupported("decorator", PLANNED)

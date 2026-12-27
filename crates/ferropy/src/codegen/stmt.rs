@@ -1,5 +1,5 @@
 use anyhow::{Result, anyhow, bail};
-use proc_macro2::{Literal, TokenStream, TokenTree};
+use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
     Expr, ExprCall, ExprList, ExprSubscript, ExprTuple, Identifier, Operator, Stmt, StmtAssign,
@@ -219,13 +219,10 @@ impl Emitter<'_, '_> {
                     self.location(stmt.start())
                 ),
             },
-            Stmt::Break(_) | Stmt::Continue(_) if self.loop_depth > 0 => {
-                let label = &self.label;
-                self.push(if stmt.is_break_stmt() {
-                    quote!(break #label;)
-                } else {
-                    quote!(continue;)
-                });
+            Stmt::Break(_) if self.loop_depth > 0 => self.break_loop(),
+            Stmt::Continue(_) if self.loop_depth > 0 => {
+                let label = &self.exits.next;
+                self.push(quote!(continue #label;));
             }
             Stmt::Pass(_) => {}
             Stmt::FunctionDef(def) => self.function_definition(def)?,
@@ -236,20 +233,7 @@ impl Emitter<'_, '_> {
             Stmt::AnnAssign(assign) if assign.value.is_none() && assign.target.is_name_expr() => {}
             Stmt::Import(_) | Stmt::ImportFrom(_) => self.import(stmt)?,
             Stmt::For(stmt) => self.for_loop(stmt)?,
-            Stmt::While(stmt) => {
-                if !stmt.orelse.is_empty() {
-                    bail!("{}: loop else is unsupported", self.location(stmt.start()));
-                }
-                // The test runs again after each iteration of the body.
-                self.forget_deleted(&stmt.body);
-                let test = self.condition(&stmt.test)?;
-                let body = self.loop_body(&stmt.body, None, |_| Ok(()))?;
-                self.push(if is_true_literal(&test) {
-                    quote!(loop { #body })
-                } else {
-                    quote!(while #test { #body })
-                });
-            }
+            Stmt::While(stmt) => self.while_loop(stmt)?,
             Stmt::If(branch) => self.conditional(branch)?,
             Stmt::AnnAssign(assign) => {
                 let (Expr::Name(name), Some(value)) =
@@ -854,12 +838,4 @@ fn is_literal(expr: &Expr) -> bool {
 // pair, which a statement or argument does not need.
 pub(super) fn ungroup(value: TokenStream) -> TokenStream {
     Operations::ungroup(value)
-}
-
-fn is_true_literal(test: &TokenStream) -> bool {
-    let mut trees = test.clone().into_iter();
-    matches!(
-        (trees.next(), trees.next()),
-        (Some(TokenTree::Ident(ident)), None) if ident == "true"
-    )
 }

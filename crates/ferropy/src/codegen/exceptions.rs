@@ -8,7 +8,7 @@ use ruff_python_ast::{
 };
 use ruff_text_size::Ranged;
 
-use super::{Emitter, unwind};
+use super::{Emitter, loops::Exits, unwind};
 use crate::analysis::{
     deletions,
     exceptions::{self, Raised},
@@ -233,6 +233,7 @@ impl Emitter<'_, '_> {
         let number = self.tries;
         self.tries += 1;
         let before = self.bound.clone();
+        let outside = self.exits.enter_finally(&before);
         let mut region = self.capture(|scope| {
             if clauses.handlers.is_empty() {
                 let body = scope.block(&clauses.body)?;
@@ -242,6 +243,7 @@ impl Emitter<'_, '_> {
                 scope.handled(clauses)
             }
         })?;
+        let inside = self.exits.leave_finally(outside);
         let completes = !flow::clauses_diverge(&self.model, clauses);
         let after = mem::replace(&mut self.bound, before);
         let poisoned = self.poisoned.clone();
@@ -256,6 +258,7 @@ impl Emitter<'_, '_> {
             }
         }
         let early = self.block(&clauses.finalbody)?;
+        self.exits.join(inside, &self.bound);
 
         let leave = unwind::finally_label(number);
         let next = unwind::label("next", number);
@@ -264,10 +267,16 @@ impl Emitter<'_, '_> {
         let returned = self
             .returns
             .map(|_| quote!(rt::Exit::Return(value) => return Ok(value),));
-        let label = &self.label;
+        let Exits {
+            next: again,
+            after: end,
+            ..
+        } = &self.exits;
         let broken = (self.loop_depth > 0 && clauses_before_finally(clauses).any(flow::breaks))
-            .then(|| quote!(rt::Exit::Break => break #label,));
-        let continued = (self.loop_depth > 0).then(|| quote!(rt::Exit::Continue => continue,));
+            .then(|| quote!(rt::Exit::Break => break #end,));
+        let continued = (self.loop_depth > 0
+            && clauses_before_finally(clauses).any(flow::continues))
+        .then(|| quote!(rt::Exit::Continue => continue #again,));
         let other = (returned.is_none() || broken.is_none() || continued.is_none())
             .then(|| quote!(_ => unreachable!(),));
         if completes {

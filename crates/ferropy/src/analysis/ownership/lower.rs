@@ -6,8 +6,8 @@ use std::{
 use proc_macro2::Ident;
 use ruff_text_size::TextRange;
 use syn::{
-    BinOp, Block, Expr, ExprBinary, ExprIf, Macro, Pat, Stmt, Token, parse::Parser,
-    punctuated::Punctuated,
+    BinOp, Block, Expr, ExprBinary, ExprBlock, ExprIf, Label, Lifetime, Macro, Pat, Stmt, Token,
+    parse::Parser, punctuated::Punctuated,
 };
 
 use super::{Access, Action, Body, Event, Operations, UNKNOWN_OBJECT, operations};
@@ -19,9 +19,10 @@ enum Source {
     Unknown,
 }
 
-#[derive(Default)]
+// A loop, or a labeled block, which has no header.
 struct Loop {
-    header: usize,
+    label: Option<Lifetime>,
+    header: Option<usize>,
     breaks: Vec<usize>,
 }
 
@@ -314,7 +315,7 @@ impl Lower<'_> {
                 let binding = self.path(&assign.left)?;
                 self.define(binding, source);
             }
-            Expr::Block(block) if block.label.is_none() => self.block(&block.block)?,
+            Expr::Block(block) => self.labeled_block(block)?,
             Expr::Call(call) => self.call(&call.func, &call.args)?,
             Expr::MethodCall(call) => self.call(&call.receiver, &call.args)?,
             Expr::Reference(expr) => self.expr(&expr.expr)?,
@@ -327,23 +328,15 @@ impl Lower<'_> {
                 self.expr(&expr.expr)?;
                 self.expr(&expr.index)?;
             }
-            Expr::Array(array) => {
-                for expr in &array.elems {
-                    self.expr(expr)?;
-                }
-            }
-            Expr::Tuple(tuple) => {
-                for expr in &tuple.elems {
-                    self.expr(expr)?;
-                }
-            }
+            Expr::Array(array) => array.elems.iter().try_for_each(|expr| self.expr(expr))?,
+            Expr::Tuple(tuple) => tuple.elems.iter().try_for_each(|expr| self.expr(expr))?,
             Expr::Binary(binary) => self.binary(binary)?,
             Expr::If(branch) => self.branch(branch)?,
             Expr::While(loop_) => {
                 let header = self.nop();
                 self.expr(&loop_.cond)?;
                 let exits = self.cursor.clone();
-                self.repeat(header, &loop_.body, None, exits)?;
+                self.repeat(header, loop_.label.as_ref(), &loop_.body, None, exits)?;
             }
             Expr::ForLoop(loop_) => {
                 if !matches!(&*loop_.expr, Expr::Macro(mac) if mac.mac.path.is_ident(operations::ITERATOR))
@@ -352,17 +345,25 @@ impl Lower<'_> {
                 }
                 self.expr(&loop_.expr)?;
                 let header = self.nop();
-                self.repeat(header, &loop_.body, Some(&loop_.pat), vec![header])?;
+                self.repeat(
+                    header,
+                    loop_.label.as_ref(),
+                    &loop_.body,
+                    Some(&loop_.pat),
+                    vec![header],
+                )?;
             }
             Expr::Loop(loop_) => {
                 let header = self.nop();
-                self.repeat(header, &loop_.body, None, Vec::new())?;
+                self.repeat(header, loop_.label.as_ref(), &loop_.body, None, Vec::new())?;
             }
-            Expr::Break(expr) if expr.expr.is_none() && expr.label.is_none() => {
-                self.loops.last_mut()?.breaks.append(&mut self.cursor);
+            Expr::Break(expr) if expr.expr.is_none() => {
+                let target = self.target(expr.label.as_ref())?;
+                self.loops[target].breaks.append(&mut self.cursor);
             }
-            Expr::Continue(expr) if expr.label.is_none() => {
-                let header = self.loops.last()?.header;
+            Expr::Continue(expr) => {
+                let target = self.target(expr.label.as_ref())?;
+                let header = self.loops[target].header?;
                 self.body
                     .edges
                     .extend(self.cursor.drain(..).map(|from| (from, header)));
@@ -376,6 +377,30 @@ impl Lower<'_> {
             _ => return None,
         }
         Some(())
+    }
+
+    fn labeled_block(&mut self, block: &ExprBlock) -> Option<()> {
+        let Some(label) = &block.label else {
+            return self.block(&block.block);
+        };
+        self.loops.push(Loop {
+            label: Some(label.name.clone()),
+            header: None,
+            breaks: Vec::new(),
+        });
+        self.block(&block.block)?;
+        self.cursor.extend(self.loops.pop()?.breaks);
+        self.nop();
+        Some(())
+    }
+
+    // Find the loop or block that a `break` or `continue` names, or the
+    // innermost loop.
+    fn target(&self, label: Option<&Lifetime>) -> Option<usize> {
+        self.loops.iter().rposition(|target| match label {
+            Some(label) => target.label.as_ref() == Some(label),
+            None => target.header.is_some(),
+        })
     }
 
     fn call(&mut self, receiver: &Expr, args: &Punctuated<Expr, Token![,]>) -> Option<()> {
@@ -430,12 +455,14 @@ impl Lower<'_> {
     fn repeat(
         &mut self,
         header: usize,
+        label: Option<&Label>,
         block: &Block,
         pat: Option<&Pat>,
         mut exits: Vec<usize>,
     ) -> Option<()> {
         self.loops.push(Loop {
-            header,
+            label: label.map(|label| label.name.clone()),
+            header: Some(header),
             breaks: Vec::new(),
         });
         self.scopes.push(HashMap::new());

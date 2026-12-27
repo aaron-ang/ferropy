@@ -694,7 +694,10 @@ impl Emitter<'_, '_> {
             parameters,
             borrowed,
             quote!(#locals #body),
-            !self.shared.rejected()
+            // The analysis does not follow an exception to the code that
+            // handles it.
+            self.tries == 0
+                && !self.shared.rejected()
                 && self.rejected.is_empty()
                 && !self.retry
                 && !self.shared.retry,

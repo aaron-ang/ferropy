@@ -1,7 +1,9 @@
 //! Decide where control can go after a block, as Rust's checks see it: a
 //! `while True` loop without a `break` becomes a `loop` that never ends.
 
-use ruff_python_ast::{ExceptHandler, Expr, Stmt, StmtTry};
+use std::iter;
+
+use ruff_python_ast::{ExceptHandler, Expr, Stmt, StmtFor, StmtTry, StmtWhile};
 use ruff_text_size::Ranged;
 use ty_python_semantic::SemanticModel;
 
@@ -30,7 +32,11 @@ fn terminates<'s>(
         Stmt::Return(_) | Stmt::Raise(_) => true,
         Stmt::Break(_) | Stmt::Continue(_) => loop_exits,
         Stmt::Expr(s) => s.value.is_call_expr() && analysis::never(model, &s.value),
-        Stmt::While(w) => is_true(&w.test) && !breaks(&w.body),
+        Stmt::While(w) if is_true(&w.test) => !breaks(&w.body),
+        // A loop that no `break` leaves runs its `else` clause.
+        Stmt::For(StmtFor { body, orelse, .. }) | Stmt::While(StmtWhile { body, orelse, .. }) => {
+            !breaks(body) && terminates(model, orelse, loop_exits)
+        }
         Stmt::If(branch) => {
             if branch.elif_else_clauses.is_empty() && is_true(&branch.test) {
                 return terminates(model, &branch.body, loop_exits);
@@ -84,32 +90,73 @@ pub(crate) fn clauses_before_finally(statement: &StmtTry) -> impl Iterator<Item 
         .chain(handlers)
 }
 
-fn is_true(test: &Expr) -> bool {
+/// Report whether a loop's test is the literal `True`.
+pub(crate) fn is_true(test: &Expr) -> bool {
     matches!(test, Expr::BooleanLiteral(b) if b.value)
 }
 
 /// Report whether `body` breaks out of the loop around it, not a nested one.
 pub(crate) fn breaks(body: &[Stmt]) -> bool {
+    exits(body, &Stmt::is_break_stmt)
+}
+
+/// Report whether `body` continues the loop around it, not a nested one.
+pub(crate) fn continues(body: &[Stmt]) -> bool {
+    exits(body, &Stmt::is_continue_stmt)
+}
+
+/// Report whether the `else` clause of a loop in `body` breaks or continues
+/// the loop that `body` runs in.
+pub(crate) fn exits_from_else(body: &[Stmt]) -> bool {
     body.iter().any(|stmt| match stmt {
-        Stmt::Break(_) => true,
-        Stmt::If(branch) => {
-            breaks(&branch.body)
-                || branch
-                    .elif_else_clauses
-                    .iter()
-                    .any(|clause| breaks(&clause.body))
+        Stmt::For(StmtFor { orelse, .. }) | Stmt::While(StmtWhile { orelse, .. }) => {
+            exits(orelse, &|stmt| {
+                stmt.is_break_stmt() || stmt.is_continue_stmt()
+            })
         }
-        Stmt::With(with) => breaks(&with.body),
-        Stmt::Try(block) => {
-            breaks(&block.body)
-                || breaks(&block.orelse)
-                || breaks(&block.finalbody)
-                || block.handlers.iter().any(|handler| {
-                    let ExceptHandler::ExceptHandler(handler) = handler;
-                    breaks(&handler.body)
-                })
-        }
-        Stmt::Match(block) => block.cases.iter().any(|case| breaks(&case.body)),
-        _ => false,
+        _ => blocks(stmt).into_iter().any(exits_from_else),
     })
+}
+
+// Report whether `body` holds an exit from its own loop, outside the loops
+// nested in it. The `else` clause of a nested loop runs outside that loop.
+fn exits(body: &[Stmt], exit: &dyn Fn(&Stmt) -> bool) -> bool {
+    body.iter().any(|stmt| {
+        exit(stmt)
+            || match stmt {
+                Stmt::For(StmtFor { orelse, .. }) | Stmt::While(StmtWhile { orelse, .. }) => {
+                    exits(orelse, exit)
+                }
+                _ => blocks(stmt).into_iter().any(|body| exits(body, exit)),
+            }
+    })
+}
+
+// The blocks of a compound statement that is not a loop, which run in the
+// loop around it.
+fn blocks(stmt: &Stmt) -> Vec<&[Stmt]> {
+    match stmt {
+        Stmt::If(branch) => iter::once(&branch.body)
+            .chain(branch.elif_else_clauses.iter().map(|clause| &clause.body))
+            .map(|body| &body[..])
+            .collect(),
+        Stmt::With(with) => vec![&with.body],
+        Stmt::Try(block) => {
+            let handlers = block.handlers.iter().map(|handler| {
+                let ExceptHandler::ExceptHandler(handler) = handler;
+                handler.body.as_slice()
+            });
+            [&block.body, &block.orelse, &block.finalbody]
+                .into_iter()
+                .map(|body| &body[..])
+                .chain(handlers)
+                .collect()
+        }
+        Stmt::Match(block) => block
+            .cases
+            .iter()
+            .map(|case| case.body.as_slice())
+            .collect(),
+        _ => Vec::new(),
+    }
 }

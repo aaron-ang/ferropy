@@ -8,12 +8,12 @@ use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, PythonVersion};
 use ruff_text_size::{Ranged, TextRange, TextSize};
-use syn::Lifetime;
 use ty_python_semantic::{HasType, SemanticModel};
 
 use super::comprehensions::Frame;
 use super::exceptions::Caught;
 use super::expr::Typed;
+use super::loops::Exits;
 use super::scope::Local;
 use super::{Crate, Unsupported, finals, functions};
 use crate::analysis::exceptions;
@@ -175,9 +175,8 @@ pub(super) struct Emitter<'a, 'db> {
     // The number of `try` statements in the scope so far, which numbers
     // their labels.
     pub(super) tries: usize,
-    // The label that `break` exits, when the innermost loop of the Python
-    // body is not the Rust loop it breaks.
-    pub(super) label: Option<Lifetime>,
+    // Where the exits of the innermost loop go.
+    pub(super) exits: Exits,
     // The comprehensions being emitted, innermost last.
     pub(super) comprehensions: Vec<Frame>,
     pub(super) rejected: Vec<Unsupported>,
@@ -224,7 +223,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             loop_depth: 0,
             caught: Vec::new(),
             tries: 0,
-            label: None,
+            exits: Exits::default(),
             comprehensions: Vec::new(),
             rejected: Vec::new(),
             silenced: Vec::new(),

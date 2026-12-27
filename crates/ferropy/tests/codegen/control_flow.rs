@@ -206,12 +206,6 @@ fn rejects_unsupported_code_before_writing_output() {
             print(i)
         print(i)
     "}), @"input.py:3:7: error[unresolved-reference] Name `i` used when not defined");
-    insta::assert_snapshot!(differential::rejected(indoc! {"
-        while False:
-            print(1)
-        else:
-            print(2)
-    "}), @"input.py:1:1: error[unsupported-syntax] `else` clause on a loop is not supported");
     // A module value is rejected even where it only receives a method call.
     insta::assert_snapshot!(differential::rejected("__import__('math').floor(1.5)\n"), @"input.py:1:1: error[unsupported-type] `__import__('math')` has type <module 'math'>");
 }
@@ -558,4 +552,291 @@ fn union_boundaries() {
         ys = 'ab'
         print('a' in ys)
     "});
+}
+
+#[test]
+fn loop_else() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Iterator
+
+        def find(xs: list[int], wanted: int) -> str:
+            index = 0
+            for x in xs:
+                if x == wanted:
+                    result = f"at {index}"
+                    break
+                index += 1
+            else:
+                result = "missing"
+            return result
+
+        print(find([1, 2, 3], 2), find([1, 2, 3], 5), find([], 1))
+
+        def prime(n: int) -> bool:
+            for d in range(2, n):
+                if n % d == 0:
+                    break
+            else:
+                return True
+            return False
+
+        print([n for n in range(2, 20) if prime(n)])
+
+        def countdown(n: int, stop: int) -> int:
+            while n > 0:
+                if n == stop:
+                    break
+                n -= 1
+            else:
+                print("reached zero")
+                n = -1
+            return n
+
+        print(countdown(3, 5), countdown(3, 1), countdown(0, 0))
+
+        # A `break` or `continue` in an `else` belongs to the enclosing loop.
+        for i in range(5):
+            for j in range(3):
+                if i == j:
+                    print("inner break", i)
+                    break
+            else:
+                if i == 3:
+                    print("continue", i)
+                    continue
+                print("outer break", i)
+                break
+            print("after", i)
+        else:
+            print("not reached")
+
+        def drain(rows: list[list[int]]) -> None:
+            while len(rows) > 0:
+                row = rows.pop()
+                while len(row) > 0:
+                    if row.pop() == 3:
+                        break
+                else:
+                    continue
+                print("left", rows)
+                break
+
+        drain([[1, 2], [3], [4, 5]])
+
+        def endless(xs: list[int]) -> int:
+            while True:
+                x = xs.pop()
+                if x > 1:
+                    found = x
+                    break
+            else:
+                print("not reached")
+            return found
+
+        print(endless([5, 1, 0]))
+
+        def loops_forever(xs: list[int]) -> int:
+            while True:
+                for x in xs:
+                    if x > 2:
+                        break
+                    if x == 2:
+                        continue
+                else:
+                    return len(xs)
+                xs.pop()
+
+        print(loops_forever([1, 2, 5, 7]))
+
+        for x, y in (((a, b) for a in range(3) for b in range(3) if a != b)):
+            if x + y == 3:
+                print("pair", x, y)
+                break
+            if x == 1:
+                continue
+        else:
+            print("no pair")
+        for x in (a * 2 for a in range(3) if a):
+            if x == 7:
+                break
+        else:
+            print("no seven")
+
+        def lines(n: int) -> Iterator[int]:
+            return (i for i in range(n))
+
+        for line in lines(3):
+            if line == 3:
+                break
+        else:
+            print("lines")
+    "#});
+}
+
+#[test]
+fn loop_else_around_try() {
+    differential::compare(indoc! {r#"
+        def scan(xs: list[int], stop: int, skip: int) -> str:
+            log = ""
+            for x in xs:
+                try:
+                    if x == stop:
+                        found = f"found {x}"
+                        break
+                    if x == skip:
+                        continue
+                    log += f"{10 // x} "
+                except ZeroDivisionError:
+                    log += "zero "
+                    if stop == 0:
+                        found = "divided"
+                        break
+                else:
+                    log += "ok "
+                finally:
+                    log += f"done {x} "
+            else:
+                found = "none"
+            return f"{found}: {log}"
+
+        print(scan([1, 2, 3], 2, 9))
+        print(scan([1, 2, 3], 9, 2))
+        print(scan([4, 0, 5], 9, 9))
+        print(scan([4, 0, 5], 0, 9))
+
+        # The `else` clause of an inner loop leaves or continues the outer
+        # loop through the `finally` clause around both.
+        def nested(limit: int, last: int) -> list[str]:
+            out: list[str] = []
+            for i in range(limit):
+                try:
+                    try:
+                        for j in range(3):
+                            if i == j:
+                                out.append(f"inner {i}")
+                                break
+                        else:
+                            if i == last:
+                                out.append("leave")
+                                break
+                            out.append("again")
+                            continue
+                        out.append(f"after {i}")
+                    finally:
+                        out.append("first")
+                finally:
+                    out.append("second")
+            else:
+                out.append("completed")
+            return out
+
+        print(nested(2, 3))
+        print(nested(5, 3))
+        print(nested(6, 4))
+
+        def finish(xs: list[int]) -> int:
+            total = 0
+            while len(xs) > 0:
+                try:
+                    total += xs.pop()
+                finally:
+                    for x in xs:
+                        if x < 0:
+                            break
+                    else:
+                        if total > 5:
+                            break
+                        continue
+                    total += 100
+            else:
+                total = -total
+            return total
+
+        print(finish([1, 2, 3]), finish([-1, 2, 3]), finish([9, 1, 6]))
+
+        def pairs(stop: int) -> str:
+            for x in (a * b for a in range(3) for b in range(3)):
+                try:
+                    if x == stop:
+                        break
+                    if x == 1:
+                        continue
+                finally:
+                    print("pair", x)
+            else:
+                return "all"
+            return "some"
+
+        print(pairs(2), pairs(7))
+    "#});
+}
+
+#[test]
+fn try_in_loop_else_and_loop_else_in_try() {
+    differential::compare(indoc! {r#"
+        # Nothing in the inner clause leaves the outer loop.
+        for i in range(3):
+            for j in range(2):
+                if i == j:
+                    break
+            else:
+                try:
+                    print("else", i)
+                finally:
+                    print("finally", i)
+
+        def raises(xs: list[int]) -> str:
+            try:
+                for x in xs:
+                    if 1 // x > 1:
+                        break
+                else:
+                    print("else", 1 // len(xs))
+                    return "end"
+                return "break"
+            except ZeroDivisionError:
+                return "zero"
+
+        print(raises([1]), raises([0]), raises([]))
+    "#});
+}
+
+#[test]
+fn names_bound_around_try_in_loop_else() {
+    differential::compare(indoc! {r#"
+        def bound(xs: list[int], stop: int) -> str:
+            for x in xs:
+                try:
+                    try:
+                        if x == stop:
+                            a = "a"
+                            break
+                        if x == 0:
+                            a = "zero"
+                            break
+                    finally:
+                        b = f"b{x}"
+                finally:
+                    c = f"c{x}"
+            else:
+                a = b = c = "-"
+            return a + b + c
+
+        print(bound([1, 2], 2), bound([1, 0], 2), bound([1], 2))
+
+        def deleted(xs: list[int]) -> int:
+            for x in xs:
+                y = x
+                try:
+                    if x > 1:
+                        break
+                finally:
+                    del y
+                    y = -x
+            else:
+                y = 0
+            return y
+
+        print(deleted([1, 2]), deleted([1]))
+    "#});
 }
