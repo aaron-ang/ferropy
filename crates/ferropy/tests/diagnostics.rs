@@ -141,14 +141,15 @@ fn unsupported_constructs_in_source_order() {
         s = b"ab"
         class P:
             pass
-        n = 2 ** 3
+        n = 2 @ 3
     "#});
     insta::assert_snapshot!(errors, @"
     input.py:2:5: error[unsupported-syntax] lambda is not supported yet
     input.py:3:18: error[unsupported-syntax] keyword argument is not supported yet
     input.py:4:5: error[unsupported-syntax] bytes literal is not supported
     input.py:5:7: error[unsupported-syntax] class definition is not supported yet
-    input.py:7:5: error[unsupported-syntax] `**` operator is not supported
+    input.py:7:5: error[unsupported-operator] Operator `@` is not supported between objects of type `Literal[2]` and `Literal[3]`
+    input.py:7:5: error[unsupported-syntax] `@` operator is not supported
     ");
 }
 
@@ -318,11 +319,11 @@ fn subscript_unpacking_without_inferred_types() {
     "#}), @"input.py:2:6: error[unsupported-syntax] subscript assignment target without an inferred container type is not supported");
     insta::assert_snapshot!(report(indoc! {r#"
         ys = ["", ""]
-        for ys[1 ** 2], b in ["xy"]:
+        for ys[1 @ 2], b in ["xy"]:
             print(ys)
     "#}), @"
     input.py:2:5: error[unsupported-syntax] subscript assignment target without an inferred container type is not supported
-    input.py:2:8: error[unsupported-syntax] `**` operator is not supported
+    input.py:2:8: error[unsupported-syntax] `@` operator is not supported
     ");
 }
 
@@ -1238,9 +1239,12 @@ fn rejected_operand_keeps_independent_emitter_rejections() {
 fn recovery_does_not_emit_type_annotations_as_values() {
     insta::assert_snapshot!(report(indoc! {"
         def values() -> list[int]:
-            xs: list[int] = [2**70]
+            xs: list[int] = [2 @ 70]
             return xs
-    "}), @"input.py:2:22: error[unsupported-syntax] `**` operator is not supported");
+    "}), @"
+    input.py:2:22: error[unsupported-operator] Operator `@` is not supported between objects of type `Literal[2]` and `Literal[70]`
+    input.py:2:22: error[unsupported-syntax] `@` operator is not supported
+    ");
 }
 
 #[test]

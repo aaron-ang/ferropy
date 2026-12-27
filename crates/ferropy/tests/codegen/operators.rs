@@ -1,0 +1,105 @@
+use indoc::{formatdoc, indoc};
+
+use crate::differential;
+
+#[test]
+fn powers_shifts_and_bitwise_operators() {
+    differential::compare(indoc! {"
+
+        def show(x: int, y: int) -> None:
+            print(x & y, x | y, x ^ y, ~x, ~y)
+            print(x ** 0, x ** 1, x ** 2, x ** 3, x ** 25)
+
+        for x in [0, 1, -1, 5, -7, 2**62, -(2**63), 2**100, -(3**80)]:
+            for y in [0, 3, -4, 2**64, -(2**70)]:
+                show(x, y)
+            for count in [0, 1, 31, 63, 64, 65, 200]:
+                print(x << count, x >> count)
+        def flags_of(x: int, y: int) -> int:
+            print(x & y, x | y, x ^ y)
+            x ^= y
+            return x
+        print(flags_of(True, False), flags_of(True, 2), flags_of(6, True))
+        mixed: list[int] = [True, 6, False]
+        print([a & b for a in mixed for b in mixed])
+        print(True & False, True | False, True ^ True, True & 3, 6 | True, True << 3, True >> 1)
+        print(2 ** -1, 10 ** -3, (-2) ** -3, True ** 2, 2.5 ** 2, 1e308 ** 1)
+        print(0 ** 0, 0.0 ** 0, (-8) ** 3, 2 ** 3 ** 2, -2 ** 2)
+        flags = 0
+        flags |= 1 << 4
+        flags ^= 0b11
+        flags &= ~2
+        flags <<= 2
+        flags >>= 1
+        flags **= 2
+        print(flags)
+        b = True
+        b &= False
+        b |= True
+        b ^= True
+        print(b)
+        xs = [1, 2, 3]
+        xs[1] <<= 3
+        xs[0] **= 2
+        xs[2] |= 8
+        print(xs)
+        f = 1.5
+        f **= 2
+        print(f)
+        z = 1 + 2j
+        print(z ** 2, z ** -1, z ** 0, (0j) ** 0)
+        def side(name: str, n: int) -> int:
+            print(name)
+            return n
+        print(side('a', 3) << side('b', 2) | side('c', 1))
+        print([1 << i for i in range(5)])
+        big = 2 ** 64
+        print(big >> 60, big & (big - 1))
+    "});
+}
+
+#[test]
+fn operator_errors() {
+    for source in [
+        "1 << n",
+        "1 >> n",
+        "0 << n",
+        "z ** -1",
+        "0.0 ** -1",
+        "0j ** -1",
+        "f ** 2",
+        "1 << 2 ** 70",
+    ] {
+        differential::compare_error(&formatdoc! {"
+            n = -1
+            z = 0
+            f = 1e200
+            big = 2 ** 70
+            print(0 << big, 5 >> big, -5 >> big)
+            print({source})
+        "});
+    }
+}
+
+#[test]
+fn rejects_unproven_operators() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def f(x: int, n: int) -> None:
+            print(x ** n)
+        print(2.0 ** 0.5)
+        print(~True)
+        print([1] @ [2])
+        f(1, 2)
+        def g(y: float) -> None:
+            print(~y)
+        g(1)
+    "}), @"
+    input.py:2:11: error[dynamic-type] `x ** n` has type Any
+    input.py:3:7: error[dynamic-type] `2.0 ** 0.5` has type Any
+    input.py:4:7: warning[deprecated] The function `__invert__` is deprecated: Will throw an error in Python 3.16. Use `not` for logical negation of bools instead.
+    input.py:4:7: error[unsupported-operation] `~` on `Literal[True]` is not supported
+    input.py:5:7: error[unsupported-operator] Operator `@` is not supported between two objects of type `list[int]`
+    input.py:5:7: error[unsupported-syntax] `@` operator is not supported
+    input.py:8:11: error[unsupported-operator] Unary operator `~` is not supported for object of type `float`
+    ");
+}

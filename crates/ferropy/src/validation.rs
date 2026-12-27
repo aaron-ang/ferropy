@@ -988,7 +988,7 @@ impl<'a> Validator<'a, '_> {
                 self.check_union(&binary.left);
                 self.check_union(&binary.right);
             }
-            Expr::UnaryOp(unary) if matches!(unary.op, UnaryOp::UAdd | UnaryOp::USub) => {
+            Expr::UnaryOp(unary) if unary.op != UnaryOp::Not => {
                 self.check_union(&unary.operand);
             }
             Expr::Compare(compare) => {

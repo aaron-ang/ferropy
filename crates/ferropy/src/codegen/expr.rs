@@ -163,6 +163,41 @@ fn supports_binary(left: RustType, op: Operator, right: RustType) -> bool {
     syntax::arithmetic(op) && left.is_numeric() && right.is_numeric()
 }
 
+// Emit a bitwise operation or a shift between two integers. Two booleans
+// give a boolean, except from a shift, so an operand that may be one keeps the
+// result tagged.
+fn bitwise(
+    (a, l): (&TokenStream, RustType),
+    op: Operator,
+    (b, r): (&TokenStream, RustType),
+) -> Option<Typed> {
+    use Operator::{BitAnd, BitOr, BitXor, LShift, RShift};
+    let logical = matches!(op, BitAnd | BitOr | BitXor);
+    if !logical && !matches!(op, LShift | RShift) {
+        return None;
+    }
+    if logical && l == Bool && r == Bool {
+        let op = operator(op);
+        return Some((quote!((#a #op #b)), Bool));
+    }
+    if logical && l != RustType::Int && r != RustType::Int {
+        let (a, b) = (number((a.clone(), l)), number((b.clone(), r)));
+        let op = operator(op);
+        return Some((quote!((#a #op #b)?), RustType::Number));
+    }
+    let a = convert((a.clone(), l), RustType::Int)?;
+    let b = convert((b.clone(), r), RustType::Int)?;
+    let code = match op {
+        LShift => quote!(#a.shift_left(&#b)?),
+        RShift => quote!(#a.shift_right(&#b)?),
+        _ => {
+            let op = operator(op);
+            quote!((#a #op #b))
+        }
+    };
+    Some((code, RustType::Int))
+}
+
 fn is_sequence(ty: RustType) -> bool {
     matches!(ty, List | Tuple | RustType::String)
 }
@@ -254,7 +289,10 @@ fn operator(op: Operator) -> TokenStream {
         Operator::Add => quote!(+),
         Operator::Sub => quote!(-),
         Operator::Mult => quote!(*),
-        _ => unreachable!("only `+`, `-` and `*` map to Rust operators"),
+        Operator::BitAnd => quote!(&),
+        Operator::BitOr => quote!(|),
+        Operator::BitXor => quote!(^),
+        _ => unreachable!("no other Python operator maps to a Rust one"),
     }
 }
 
@@ -549,6 +587,18 @@ impl Emitter<'_, '_> {
                 };
                 (code, RustType::Number)
             }
+            (UnaryOp::Invert, RustType::Int | RustType::Number) => {
+                let value = convert((value, ty), RustType::Int).expect("a count converts to int");
+                (quote!((!#value)), RustType::Int)
+            }
+            (UnaryOp::Invert, _) => {
+                return Err(Unsupported::error(
+                    expr,
+                    "unsupported-operation",
+                    format!("`~` on `{}`", self.python_type(&unary.operand)),
+                    false,
+                ));
+            }
             _ => bail!(
                 "{}: unsupported unary {}",
                 self.location(expr.start()),
@@ -622,7 +672,7 @@ impl Emitter<'_, '_> {
         op: Operator,
         (b, r): Typed,
     ) -> Result<Typed> {
-        use Operator::{Add, Div, FloorDiv, Mod, Mult, Sub};
+        use Operator::{Add, Div, FloorDiv, Mod, Mult, Pow, Sub};
         if (l, r, op) == (RustType::String, RustType::String, Add) {
             return Ok((quote!((#a + &#b)), RustType::String));
         }
@@ -637,6 +687,12 @@ impl Emitter<'_, '_> {
         }
         if op == Mult && is_count(l) && is_sequence(r) {
             return Ok((repeat((b, r), (a, l), true), r));
+        }
+        if is_count(l)
+            && is_count(r)
+            && let Some(result) = bitwise((&a, l), op, (&b, r))
+        {
+            return Ok(result);
         }
         if !supports_binary(l, op, r) {
             let range = operands[0].range().cover(operands[1].range());
@@ -664,7 +720,7 @@ impl Emitter<'_, '_> {
                 (Self::fresh(&code), l)
             });
         }
-        if l == RustType::Int && r == l {
+        if l == RustType::Int && r == l && op != Pow {
             return Ok(match op {
                 Div => (quote!(#a.true_div(#b)?), F64),
                 FloorDiv => (quote!(#a.divmod(#b)?.0), l),
@@ -679,13 +735,20 @@ impl Emitter<'_, '_> {
             Div => quote!(Div),
             FloorDiv => quote!(FloorDiv),
             Mod => quote!(Mod),
+            Pow => quote!(Pow),
             _ => unreachable!(),
         };
         let (a, b) = (number((a, l)), number((b, r)));
-        Ok((
-            quote!(#a.binary(Op::#operation, #b, PYTHON)?),
-            RustType::Number,
-        ))
+        let result = quote!(#a.binary(Op::#operation, #b, PYTHON)?);
+        // An integer raised to a power that is not negative is an integer.
+        if op == Pow
+            && matches!(l, Bool | RustType::Int)
+            && matches!(r, Bool | RustType::Int)
+            && signed_literal(operands[1]).is_some_and(|exponent| exponent >= 0)
+        {
+            return Ok((quote!(#result.integer()?), RustType::Int));
+        }
+        Ok((result, RustType::Number))
     }
 }
 

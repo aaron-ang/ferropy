@@ -1,6 +1,12 @@
-use std::{cmp::Ordering, fmt};
+use std::{
+    cmp::Ordering,
+    fmt,
+    ops::{BitAnd, BitOr, BitXor},
+};
 
-use crate::{Complex64, Exception, PyInt, Python, Result, Truth, complex, float, format, identity};
+use crate::{
+    Complex64, Exception, PyInt, Python, Result, Truth, complex, float, format, identity, power,
+};
 
 /// A numeric value whose Python kind is only known at runtime.
 #[derive(Debug, Clone)]
@@ -44,6 +50,8 @@ pub enum Op {
     FloorDiv,
     /// Remainder.
     Mod,
+    /// Exponentiation.
+    Pow,
 }
 
 impl fmt::Display for PyNumber {
@@ -235,7 +243,7 @@ impl PyNumber {
         match (self, other) {
             // Keep the integer path inline in generated loops. Two integers
             // cannot produce a NaN, so the result needs no identity tag.
-            (Self::Int(a), Self::Int(b)) => Self::integers(a, op, b),
+            (Self::Int(a), Self::Int(b)) => Self::integers(a, op, b, python),
             (a, b) => a.combine(op, b, python).map(identity::fresh),
         }
     }
@@ -256,6 +264,7 @@ impl PyNumber {
         if matches!(self, Self::Float(_)) || matches!(other, Self::Float(_)) {
             let (a, b) = (self.float()?, other.float()?);
             return Ok(match op {
+                Op::Pow => return power::float(a, b, python),
                 Op::Add => a + b,
                 Op::Sub => a - b,
                 Op::Mul => a * b,
@@ -268,11 +277,11 @@ impl PyNumber {
             }
             .into());
         }
-        Self::integers(self.integer()?, op, other.integer()?)
+        Self::integers(self.integer()?, op, other.integer()?, python)
     }
 
     #[inline]
-    fn integers(a: PyInt, op: Op, b: PyInt) -> Result<Self> {
+    fn integers(a: PyInt, op: Op, b: PyInt, python: Python) -> Result<Self> {
         Ok(match op {
             Op::Add => a + b,
             Op::Sub => a - b,
@@ -280,10 +289,29 @@ impl PyNumber {
             Op::Div => return Ok(a.true_div(b)?.into()),
             Op::FloorDiv => a.divmod(b)?.0,
             Op::Mod => a.modulo(b)?,
+            Op::Pow => return power::int(a, b, python),
         }
         .into())
     }
 }
+
+macro_rules! bitwise {
+    ($trait:ident, $method:ident) => {
+        impl $trait for PyNumber {
+            type Output = Result<Self>;
+
+            fn $method(self, other: Self) -> Result<Self> {
+                Ok(match (self, other) {
+                    (Self::Bool(a), Self::Bool(b)) => a.$method(b).into(),
+                    (a, b) => a.integer()?.$method(b.integer()?).into(),
+                })
+            }
+        }
+    };
+}
+bitwise!(BitAnd, bitand);
+bitwise!(BitOr, bitor);
+bitwise!(BitXor, bitxor);
 
 impl PartialEq for PyNumber {
     fn eq(&self, other: &Self) -> bool {

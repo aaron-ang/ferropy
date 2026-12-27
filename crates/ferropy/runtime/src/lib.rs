@@ -26,6 +26,7 @@ mod list;
 mod module;
 mod number;
 pub mod order;
+mod power;
 mod python;
 mod range;
 mod repeat;
