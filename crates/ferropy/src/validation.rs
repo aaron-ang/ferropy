@@ -27,6 +27,7 @@ use crate::{
         closure::{self, Binding},
         exceptions::{self, Raised},
         literals::Uses,
+        narrowing,
         rebinding::{self, Rebound},
         unwinding,
     },
@@ -241,11 +242,14 @@ impl<'a, 'db> Validator<'a, 'db> {
             return;
         }
         self.visit_expr(value);
-        let names = match classes {
+        let names: Vec<_> = match classes {
             Expr::Tuple(tuple) => tuple.elts.iter().collect(),
             Expr::Starred(_) => Vec::new(),
             _ => vec![classes],
         };
+        if let Some(unsupported) = narrowing::unproven(self.model, value, &names) {
+            self.unsupported(value.range(), &unsupported);
+        }
         for name in names {
             if self.typed && analysis::builtin_class(self.model, name).is_none() {
                 self.add(
@@ -401,15 +405,20 @@ impl<'a, 'db> Validator<'a, 'db> {
 
     // A deleted name has no type to check, but the container and key of a
     // deleted item do. Calls bind the module's functions and imports
-    // directly, so deleting their names cannot unbind them.
+    // directly, and a type variable has no value, so deleting their names
+    // cannot unbind them.
     fn visit_deletion(&mut self, target: &'a Expr) {
         match target {
             Expr::Name(name)
                 if self.enclosing.is_empty()
                     && (self.functions.contains(name.id.as_str())
-                        || self.imported.contains(name.id.as_str())) =>
+                        || self.imported.contains(name.id.as_str())
+                        || self.type_variable(&name.id)) =>
             {
-                let construct = format!("deleting the function or import `{}`", name.id);
+                let construct = format!(
+                    "deleting the function, import or type variable `{}`",
+                    name.id
+                );
                 self.unsupported(name.range(), &Unsupported::new(construct, false));
             }
             Expr::Name(name) if rebinding::is_nonlocal(self.model, name) => {
@@ -439,6 +448,13 @@ impl<'a, 'db> Validator<'a, 'db> {
             }
             _ => self.visit_expr(target),
         }
+    }
+
+    fn type_variable(&self, name: &str) -> bool {
+        let suite = self.parsed.suite().iter();
+        suite
+            .filter_map(|stmt| analysis::type_variable(self.model, stmt))
+            .any(|declared| declared.id == name)
     }
 
     // Visit the iterable that `min`, `max` or `sorted` orders. The emitter
@@ -600,6 +616,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                 || self.tainted_read(expr)
                 || operands.iter().any(|operand| {
                     !self.function_value(operand)
+                        && !self.iterable_source(operand)
                         && self
                             .type_error(operand)
                             .is_some_and(|(found, _)| found == code)
@@ -1166,8 +1183,13 @@ impl<'a, 'db> Validator<'a, 'db> {
         ) {
             return;
         }
+        let kind = if rust_type::is_type_variable(db, ty) {
+            "type variable"
+        } else {
+            "union"
+        };
         let reason = format!(
-            "has union type {} where it needs one type",
+            "has {kind} type {} where it needs one type",
             ty.display(db, &self.environment)
         );
         self.add(expr, "unsupported-union", &reason);
@@ -1324,7 +1346,8 @@ impl<'a, 'db> Validator<'a, 'db> {
         if matches!(
             ty,
             Type::ModuleLiteral(_) | Type::FunctionLiteral(_) | Type::Dynamic(_)
-        ) || rust_type::to_rust_type(db, &self.environment, ty).is_ok()
+        ) || analysis::is_type_variable_object(self.model, ty)
+            || rust_type::to_rust_type(db, &self.environment, ty).is_ok()
         {
             return;
         }
@@ -1494,8 +1517,8 @@ impl<'a, 'db> Validator<'a, 'db> {
     }
 
     // Check an argument of the program's own function. ty passes a `range`
-    // or a dict view only to an `Iterable` parameter, since no other
-    // supported annotation accepts one.
+    // or a dict view only to an `Iterable` parameter or a type variable, and
+    // the emitter reports the latter.
     fn visit_own_argument(&mut self, arg: &'a Expr) {
         if !self.visit_iterable_source(arg) {
             self.visit_function_value(arg);
@@ -1515,6 +1538,13 @@ impl<'a, 'db> Validator<'a, 'db> {
         if !(iterable && self.visit_iterable_source(value)) {
             self.visit_expr(value);
         }
+    }
+
+    fn iterable_source(&self, value: &Expr) -> bool {
+        self.dict_view(value).is_some()
+            || value
+                .as_call_expr()
+                .is_some_and(|call| analysis::builtin(self.model, &call.func, "range"))
     }
 
     // Check a `range` or a dict view, which becomes an `Iterable` where the
@@ -1743,9 +1773,6 @@ impl<'a, 'db> Validator<'a, 'db> {
 
     fn body(&mut self, def: &'a StmtFunctionDef) {
         let class_body = mem::replace(&mut self.class_body, false);
-        if let Some(parameters) = &def.type_params {
-            self.visit_type_params(parameters);
-        }
         self.visit_parameters(&def.parameters);
         // The clause unbinds its exception before the body may run.
         let clauses = mem::take(&mut self.clauses);
@@ -1978,6 +2005,15 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 self.visit_iteration(&s.iter, &s.target);
                 self.visit_body(&s.body);
                 self.visit_body(&s.orelse);
+            }
+            // ty checks the declaration, which has no value to represent. In a
+            // block or a function, it may not have run before a `def` reads
+            // the name.
+            _ if let Some(name) = analysis::type_variable(self.model, stmt) => {
+                if !self.parsed.suite().contains(stmt) {
+                    let construct = "type variable declared in a block or a function";
+                    self.unsupported(name.range(), &Unsupported::new(construct, false));
+                }
             }
             Stmt::Assign(s) => {
                 self.visit_assigned(&s.targets, &s.value);

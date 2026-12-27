@@ -333,6 +333,14 @@ impl Emitter<'_, '_> {
         at: TextSize,
     ) -> Result<TokenStream> {
         let found = value.1;
+        if target == RustType::Value && matches!(found, RustType::Generator | RustType::Iterable) {
+            return Err(Unsupported::error(
+                &TextRange::empty(at),
+                "unsupported-operation",
+                "type variable that stands for a generator or an `Iterable`",
+                false,
+            ));
+        }
         convert(value, target).ok_or_else(|| {
             if target == Bool || target == Bool.optional() {
                 let target = if target == Bool {

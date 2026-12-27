@@ -30,6 +30,8 @@ mod examples;
 mod exceptions;
 #[path = "codegen/functions.rs"]
 mod functions;
+#[path = "codegen/generics.rs"]
+mod generics;
 #[path = "codegen/handling.rs"]
 mod handling;
 #[path = "codegen/imports.rs"]

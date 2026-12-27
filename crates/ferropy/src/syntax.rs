@@ -54,25 +54,38 @@ pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
             unsupported("annotated assignment to an item or attribute", UNPLANNED)
         }
         Stmt::For(stmt) if stmt.is_async => unsupported("`async for` loop", UNPLANNED),
-        Stmt::FunctionDef(def) if def.is_async => unsupported("`async` function", UNPLANNED),
-        Stmt::FunctionDef(def) if !def.decorator_list.is_empty() => {
+        Stmt::FunctionDef(def) if !def.is_async && !def.decorator_list.is_empty() => {
             unsupported("decorator", PLANNED)
         }
-        Stmt::FunctionDef(def) => method(def),
+        Stmt::FunctionDef(def) => function(def),
         _ => None,
+    }
+}
+
+// Name the construct a function's definition uses that the emitter never
+// translates.
+fn function(def: &StmtFunctionDef) -> Option<Unsupported> {
+    let unsupported = |construct: &str| Some(Unsupported::new(construct, UNPLANNED));
+    let mut variables = def.type_params.iter().flat_map(|list| list.iter());
+    if def.is_async {
+        unsupported("`async` function")
+    } else if variables.any(|variable| !variable.is_type_var()) {
+        unsupported("`ParamSpec` or `TypeVarTuple` type parameter")
+    } else {
+        None
     }
 }
 
 /// Name the construct a method's definition uses that the emitter never
 /// translates. The class report covers its decorators.
 pub(crate) fn method(def: &StmtFunctionDef) -> Option<Unsupported> {
-    let unsupported = |construct: &str, planned| Some(Unsupported::new(construct, planned));
-    if def.is_async {
-        unsupported("`async` function", UNPLANNED)
-    } else if def.type_params.is_some() {
-        unsupported("type parameter list", UNPLANNED)
+    if def.type_params.is_some() {
+        Some(Unsupported::new(
+            "type parameter list of a method",
+            UNPLANNED,
+        ))
     } else {
-        None
+        function(def)
     }
 }
 

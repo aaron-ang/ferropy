@@ -7,7 +7,7 @@ use std::{error::Error, fmt};
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote};
 use ty_python_semantic::Db;
-use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type, UnionType};
+use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type, TypeVarKind, UnionType};
 
 // TODO(https://github.com/aaron-ang/ferropy/issues/10): ty releases after 0.0.25
 // expose tuple element types (https://github.com/astral-sh/ruff/pull/31972).
@@ -318,6 +318,16 @@ pub fn to_rust_type<'db>(
     if holds_generator(db, environment, ty, &mut Vec::new()) {
         return Err(not_mapped());
     }
+    // Such a variable can stand for a container too, whose type a call
+    // returns or passes on.
+    if is_type_variable(db, ty)
+        && GENERATORS
+            .into_iter()
+            .chain([KnownClass::Iterable])
+            .any(|class| ty.known_specialization(db, environment, class).is_some())
+    {
+        return Err(not_mapped());
+    }
     if GENERATORS
         .into_iter()
         .any(|class| ty.known_specialization(db, environment, class).is_some())
@@ -332,6 +342,14 @@ pub fn to_rust_type<'db>(
     }
 
     let instance = |known_class: KnownClass| known_class.to_instance(db, environment);
+    // A type variable bounded by `Any` is assignable to every type.
+    if is_type_variable(db, ty)
+        && [KnownClass::Bool, KnownClass::Str]
+            .into_iter()
+            .all(|class| ty.is_assignable_to(db, environment, instance(class)))
+    {
+        return Err(UnsupportedType::Dynamic);
+    }
     // Checked in order, because `bool` subclasses `int`.
     let targets = [
         (instance(KnownClass::Bool), RustType::Bool),
@@ -355,9 +373,35 @@ pub fn to_rust_type<'db>(
         }
     }
 
-    Err(UnsupportedType::NotMapped(
-        ty.display(db, environment).to_string(),
-    ))
+    if is_type_variable(db, ty) {
+        let bounded = |classes: &[KnownClass]| {
+            let classes = classes.iter().map(|&class| instance(class));
+            let bound = UnionType::from_elements(db, environment, classes);
+            ty.is_assignable_to(db, environment, bound)
+        };
+        let numbers = [KnownClass::Int, KnownClass::Float, KnownClass::Complex];
+        return Ok(if bounded(&numbers) {
+            RustType::Number
+        } else {
+            RustType::Value
+        });
+    }
+
+    Err(not_mapped())
+}
+
+/// Report whether `ty` is a type variable of a function, which can be narrowed.
+pub(crate) fn is_type_variable<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
+    match ty {
+        Type::TypeVar(variable) => matches!(
+            variable.typevar(db).kind(db),
+            TypeVarKind::LegacyTypeVar | TypeVarKind::Pep695TypeVar
+        ),
+        Type::Intersection(intersection) => intersection
+            .iter_positive(db)
+            .any(|item| is_type_variable(db, item)),
+        _ => false,
+    }
 }
 
 const GENERATORS: [KnownClass; 3] = [

@@ -45,8 +45,9 @@ pub(super) fn boundary(ty: RustType) -> RustType {
 // gives. A def runs its decorators and defaults, and before Python 3.14 its
 // annotations and those of annotated assignments, while a subscript target
 // can call a function even with a literal value.
-fn call_free(stmt: &Stmt, marker: bool) -> bool {
+fn call_free(model: &SemanticModel, stmt: &Stmt, marker: bool) -> bool {
     match stmt {
+        _ if analysis::type_variable(model, stmt).is_some() => true,
         Stmt::FunctionDef(def) => {
             (def.decorator_list.is_empty() || marker)
                 && def
@@ -151,7 +152,7 @@ impl Emitter<'_, '_> {
         let mut last_effect = TextSize::default();
         for &stmt in suite {
             let marker = matches!(stmt, Stmt::FunctionDef(def) if exports::marked(self.program, self.module, def));
-            if !call_free(stmt, marker) {
+            if !call_free(&self.model, stmt, marker) {
                 last_effect = stmt.end();
             }
             let body = slice::from_ref(stmt);
@@ -290,7 +291,6 @@ impl Emitter<'_, '_> {
         let args = &def.parameters;
         if def.is_async
             || (!def.decorator_list.is_empty() && !exports::marked(self.program, self.module, def))
-            || def.type_params.is_some()
         {
             bail!(
                 "{}: unsupported function signature",
@@ -864,6 +864,11 @@ impl Emitter<'_, '_> {
                 (setup, (function, sig.params[index]))
             }
             RustType::Iterable => (TokenStream::new(), self.iterable(arg)?),
+            // Functions, classes, `range` objects and dict views have no
+            // representation, and ty passes one only to a type variable.
+            _ if matches!(self.ty(arg), Err(_) | Ok(RustType::Callable(_))) => {
+                return Err(unrepresented(arg));
+            }
             _ if sig.borrowed[index] => (TokenStream::new(), self.borrowed(arg)?),
             _ => (TokenStream::new(), self.expr(arg)?),
         })
@@ -1393,4 +1398,14 @@ fn default_key(key: &str, param: &str) -> String {
 
 pub(super) fn wide_id(sig: &Signature) -> Ident {
     format_ident!("f{}_wide", sig.index)
+}
+
+// Reject the value that `at` passes for a type variable.
+pub(super) fn unrepresented(at: &impl Ranged) -> anyhow::Error {
+    Unsupported::error(
+        at,
+        "unsupported-operation",
+        "type variable that stands for a function, a class, a generator, a `range` or a dict view",
+        false,
+    )
 }

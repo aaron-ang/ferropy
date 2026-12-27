@@ -50,7 +50,7 @@ impl Emitter<'_, '_> {
         let prefix = suite
             .iter()
             .copied()
-            .take_while(|&stmt| finals::inert(stmt))
+            .take_while(|&stmt| finals::inert(&self.model, stmt))
             .collect::<Vec<_>>();
         self.early = bound_names(prefix.iter().copied());
         for stmt in &prefix {
@@ -138,7 +138,10 @@ impl Emitter<'_, '_> {
                     false,
                 ));
             }
-            let marker = matches!(ty, Some(Type::ModuleLiteral(_) | Type::FunctionLiteral(_)));
+            let type_variable =
+                ty.is_some_and(|ty| analysis::is_type_variable_object(&self.model, ty));
+            let marker = type_variable
+                || matches!(ty, Some(Type::ModuleLiteral(_) | Type::FunctionLiteral(_)));
             match source {
                 Some(source) if !marker => {
                     let narrowed = self.ty(alias)?;
@@ -147,9 +150,10 @@ impl Emitter<'_, '_> {
                     self.bind(name.as_str(), name.range(), value, ty)?;
                 }
                 Some(source)
-                    if (self.program.modules[source].cyclic
-                        || self.block_function(source, alias))
-                        && matches!(ty, Some(Type::FunctionLiteral(_))) =>
+                    if type_variable
+                        || (self.program.modules[source].cyclic
+                            || self.block_function(source, alias))
+                            && matches!(ty, Some(Type::FunctionLiteral(_))) =>
                 {
                     let (check, _) = self.read_global(
                         source,

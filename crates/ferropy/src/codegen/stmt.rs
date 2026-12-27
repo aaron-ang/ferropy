@@ -213,6 +213,12 @@ impl Emitter<'_, '_> {
     }
 
     fn statement(&mut self, stmt: &Stmt) -> Result<()> {
+        // A type variable has no runtime value, so its name only records that
+        // the declaration ran.
+        if let Some(name) = analysis::type_variable(&self.model, stmt) {
+            self.bind_import(name.id.as_str());
+            return Ok(());
+        }
         match stmt {
             Stmt::Assign(assign) => self.assignment(assign)?,
             Stmt::Delete(delete) => {
