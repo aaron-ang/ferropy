@@ -56,8 +56,8 @@ pub(super) fn root(
         /// # Errors
         ///
         /// Returns the exception the module's code raised.
-        pub fn __import__() -> rt::Result<()> {
-            m0::enter()
+        pub fn __import__() -> Result<(), rt::Error> {
+            Ok(m0::enter()?)
         }
     }
 }
@@ -162,10 +162,10 @@ fn wrapper(def: &StmtFunctionDef, id: &Ident, signature: &Signature, header: &st
         ///
         /// Returns the exception the function, or the module's code on the
         /// first call, raised.
-        pub fn #id(#(#params: #types),*) -> rt::Result<#returns> {
+        pub fn #id(#(#params: #types),*) -> Result<#returns, rt::Error> {
             m0::enter()?;
             #(#conversions)*
-            #call
+            Ok(#call?)
         }
     }
 }

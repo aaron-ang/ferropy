@@ -33,10 +33,10 @@ pub use ferropy_runtime as rt;
 /// first call, raised.
 pub fn tally(
     word: impl ::std::convert::Into<::std::string::String>,
-) -> rt::Result<rt::PyNumber> {
+) -> Result<rt::PyNumber, rt::Error> {
     m0::enter()?;
     let word = word.into();
-    m0::f0(word)
+    Ok(m0::f0(word)?)
 }
 /// `def type(x: int, step: int = 1) -> int`
 ///
@@ -47,14 +47,16 @@ pub fn tally(
 ///
 /// Returns the exception the function, or the module's code on the
 /// first call, raised.
-pub fn r#type(x: rt::PyNumber, step: rt::PyNumber) -> rt::Result<rt::PyNumber> {
+pub fn r#type(x: rt::PyNumber, step: rt::PyNumber) -> Result<rt::PyNumber, rt::Error> {
     m0::enter()?;
-    match (x, step) {
-        (rt::PyNumber::Int(x), rt::PyNumber::Int(step)) => {
-            m0::f1(x, step).map(rt::PyNumber::from)
-        }
-        (x, step) => m0::f1_wide(x, step),
-    }
+    Ok(
+        match (x, step) {
+            (rt::PyNumber::Int(x), rt::PyNumber::Int(step)) => {
+                m0::f1(x, step).map(rt::PyNumber::from)
+            }
+            (x, step) => m0::f1_wide(x, step),
+        }?,
+    )
 }
 /// `def gen(_: int, __: int) -> int`
 ///
@@ -65,14 +67,16 @@ pub fn r#type(x: rt::PyNumber, step: rt::PyNumber) -> rt::Result<rt::PyNumber> {
 ///
 /// Returns the exception the function, or the module's code on the
 /// first call, raised.
-pub fn r#gen(__: rt::PyNumber, ___: rt::PyNumber) -> rt::Result<rt::PyNumber> {
+pub fn r#gen(__: rt::PyNumber, ___: rt::PyNumber) -> Result<rt::PyNumber, rt::Error> {
     m0::enter()?;
-    match (__, ___) {
-        (rt::PyNumber::Int(__), rt::PyNumber::Int(___)) => {
-            m0::f2(__, ___).map(rt::PyNumber::from)
-        }
-        (__, ___) => m0::f2_wide(__, ___),
-    }
+    Ok(
+        match (__, ___) {
+            (rt::PyNumber::Int(__), rt::PyNumber::Int(___)) => {
+                m0::f2(__, ___).map(rt::PyNumber::from)
+            }
+            (__, ___) => m0::f2_wide(__, ___),
+        }?,
+    )
 }
 /// `def describe(x: int) -> str`
 ///
@@ -83,12 +87,14 @@ pub fn r#gen(__: rt::PyNumber, ___: rt::PyNumber) -> rt::Result<rt::PyNumber> {
 ///
 /// Returns the exception the function, or the module's code on the
 /// first call, raised.
-pub fn describe(x: rt::PyNumber) -> rt::Result<::std::string::String> {
+pub fn describe(x: rt::PyNumber) -> Result<::std::string::String, rt::Error> {
     m0::enter()?;
-    match (x,) {
-        (rt::PyNumber::Int(x),) => m0::f3(x),
-        (x,) => m0::f3_wide(x),
-    }
+    Ok(
+        match (x,) {
+            (rt::PyNumber::Int(x),) => m0::f3(x),
+            (x,) => m0::f3_wide(x),
+        }?,
+    )
 }
 /// `def describe_pair(x: int, y: int | None) -> str`
 ///
@@ -102,18 +108,20 @@ pub fn describe(x: rt::PyNumber) -> rt::Result<::std::string::String> {
 pub fn describe_pair(
     x: rt::PyNumber,
     y: ::std::option::Option<rt::PyNumber>,
-) -> rt::Result<::std::string::String> {
+) -> Result<::std::string::String, rt::Error> {
     m0::enter()?;
-    match (x, y) {
-        (
-            rt::PyNumber::Int(x),
-            y @ (None | ::std::option::Option::Some(rt::PyNumber::Int(_))),
-        ) => {
-            let y = y.map(rt::PyNumber::integer).transpose()?;
-            m0::f5(&x, y)
-        }
-        (x, y) => m0::f5_wide(&x, y),
-    }
+    Ok(
+        match (x, y) {
+            (
+                rt::PyNumber::Int(x),
+                y @ (None | ::std::option::Option::Some(rt::PyNumber::Int(_))),
+            ) => {
+                let y = y.map(rt::PyNumber::integer).transpose()?;
+                m0::f5(&x, y)
+            }
+            (x, y) => m0::f5_wide(&x, y),
+        }?,
+    )
 }
 /// `def descend(n: int) -> int`
 ///
@@ -124,12 +132,14 @@ pub fn describe_pair(
 ///
 /// Returns the exception the function, or the module's code on the
 /// first call, raised.
-pub fn descend(n: rt::PyNumber) -> rt::Result<rt::PyNumber> {
+pub fn descend(n: rt::PyNumber) -> Result<rt::PyNumber, rt::Error> {
     m0::enter()?;
-    match (n,) {
-        (rt::PyNumber::Int(n),) => m0::f7(n).map(rt::PyNumber::from),
-        (n,) => m0::f7_wide(n),
-    }
+    Ok(
+        match (n,) {
+            (rt::PyNumber::Int(n),) => m0::f7(n).map(rt::PyNumber::from),
+            (n,) => m0::f7_wide(n),
+        }?,
+    )
 }
 /// `def optional(n: int | None) -> int | None`
 ///
@@ -142,15 +152,17 @@ pub fn descend(n: rt::PyNumber) -> rt::Result<rt::PyNumber> {
 /// first call, raised.
 pub fn optional(
     n: ::std::option::Option<rt::PyNumber>,
-) -> rt::Result<::std::option::Option<rt::PyNumber>> {
+) -> Result<::std::option::Option<rt::PyNumber>, rt::Error> {
     m0::enter()?;
-    match (n,) {
-        (n @ (None | ::std::option::Option::Some(rt::PyNumber::Int(_))),) => {
-            let n = n.map(rt::PyNumber::integer).transpose()?;
-            m0::f8(n).map(|v| v.map(rt::PyNumber::from))
-        }
-        (n,) => m0::f8_wide(n),
-    }
+    Ok(
+        match (n,) {
+            (n @ (None | ::std::option::Option::Some(rt::PyNumber::Int(_))),) => {
+                let n = n.map(rt::PyNumber::integer).transpose()?;
+                m0::f8(n).map(|v| v.map(rt::PyNumber::from))
+            }
+            (n,) => m0::f8_wide(n),
+        }?,
+    )
 }
 /// `def scaled(x: int) -> str`
 ///
@@ -161,12 +173,14 @@ pub fn optional(
 ///
 /// Returns the exception the function, or the module's code on the
 /// first call, raised.
-pub fn scaled(x: rt::PyNumber) -> rt::Result<::std::string::String> {
+pub fn scaled(x: rt::PyNumber) -> Result<::std::string::String, rt::Error> {
     m0::enter()?;
-    match (x,) {
-        (rt::PyNumber::Int(x),) => m0::f9(&x),
-        (x,) => m0::f9_wide(&x),
-    }
+    Ok(
+        match (x,) {
+            (rt::PyNumber::Int(x),) => m0::f9(&x),
+            (x,) => m0::f9_wide(&x),
+        }?,
+    )
 }
 /// `def apply(f: Callable[[int], int], x: int) -> int`
 ///
@@ -180,12 +194,14 @@ pub fn scaled(x: rt::PyNumber) -> rt::Result<::std::string::String> {
 pub fn apply(
     f: &(impl Fn(rt::PyNumber) -> rt::Result<rt::PyNumber> + ?Sized),
     x: rt::PyNumber,
-) -> rt::Result<rt::PyNumber> {
+) -> Result<rt::PyNumber, rt::Error> {
     m0::enter()?;
-    match (x,) {
-        (rt::PyNumber::Int(x),) => m0::f11(f, x),
-        (x,) => m0::f11_wide(f, x),
-    }
+    Ok(
+        match (x,) {
+            (rt::PyNumber::Int(x),) => m0::f11(f, x),
+            (x,) => m0::f11_wide(f, x),
+        }?,
+    )
 }
 /// `def relay(g: Callable[[int], int], n: int) -> int`
 ///
@@ -199,12 +215,14 @@ pub fn apply(
 pub fn relay(
     g: &(impl Fn(rt::PyNumber) -> rt::Result<rt::PyNumber> + ?Sized),
     n: rt::PyNumber,
-) -> rt::Result<rt::PyNumber> {
+) -> Result<rt::PyNumber, rt::Error> {
     m0::enter()?;
-    match (n,) {
-        (rt::PyNumber::Int(n),) => m0::f12(g, n),
-        (n,) => m0::f12_wide(g, n),
-    }
+    Ok(
+        match (n,) {
+            (rt::PyNumber::Int(n),) => m0::f12(g, n),
+            (n,) => m0::f12_wide(g, n),
+        }?,
+    )
 }
 /// `def doubled(x: int) -> int`
 ///
@@ -215,20 +233,22 @@ pub fn relay(
 ///
 /// Returns the exception the function, or the module's code on the
 /// first call, raised.
-pub fn doubled(x: rt::PyNumber) -> rt::Result<rt::PyNumber> {
+pub fn doubled(x: rt::PyNumber) -> Result<rt::PyNumber, rt::Error> {
     m0::enter()?;
-    match (x,) {
-        (rt::PyNumber::Int(x),) => m0::f14(x),
-        (x,) => m0::f14_wide(x),
-    }
+    Ok(
+        match (x,) {
+            (rt::PyNumber::Int(x),) => m0::f14(x),
+            (x,) => m0::f14_wide(x),
+        }?,
+    )
 }
 /// Run the module's code, as `import libt` does the first time. Each function runs it first if it has not run.
 ///
 /// # Errors
 ///
 /// Returns the exception the module's code raised.
-pub fn __import__() -> rt::Result<()> {
-    m0::enter()
+pub fn __import__() -> Result<(), rt::Error> {
+    Ok(m0::enter()?)
 }
 /// `libt`
 mod m0 {
