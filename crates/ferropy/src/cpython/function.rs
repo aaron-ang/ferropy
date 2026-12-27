@@ -20,6 +20,7 @@ use super::numbers::{self, Pending};
 use super::sites::{Check, Site};
 use super::values::{self, Item, Repr, Shape, Value};
 use super::{Blocked, ident, order};
+use crate::analysis::dunder::Dunder;
 use crate::program::Program;
 use crate::{
     analysis::{self, aliases::InferredType},
@@ -171,7 +172,7 @@ pub(super) fn emit(
 // its own, so that calls of the class reach the entry, before any call runs
 // the source.
 fn reach_init(def: &StmtFunctionDef, class: Option<&StmtClassDef>) -> Option<TokenStream> {
-    (class.is_some() && def.name.as_str() == "__init__")
+    (class.is_some() && def.name.as_str().parse::<Dunder>() == Ok(Dunder::Init))
         .then(|| quote!(classes::reach_init(args, nargsf);))
 }
 

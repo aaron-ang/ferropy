@@ -35,7 +35,8 @@ use crate::analysis::{
     self,
     aliases::InferredType,
     class_patterns,
-    classes::{Base, Classes, Lookup, MemberKind, Role, TEXT},
+    classes::{Base, Classes, Lookup, MemberKind, Role},
+    dunder::Dunder,
     exceptions::Attribute,
     ownership::Operations,
 };
@@ -115,7 +116,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> T
                 }
             }
         });
-        let finalizer = hook(classes, shared, index, "__del__");
+        let finalizer = hook(classes, shared, index, Dunder::Del);
         let texts = texts(classes, shared, index);
         let equality = equality(classes, shared, index);
         let finalize = finalizer.map(|sig| {
@@ -193,11 +194,11 @@ fn hook<'a>(
     classes: &Classes,
     shared: &'a Shared,
     index: usize,
-    name: &str,
+    name: Dunder,
 ) -> Option<&'a Signature> {
     let (defining, _) = classes.defined(index, name)?;
     let owner = &classes.entries[defining];
-    let key = method_key(&owner.statement.name, name, Role::Method);
+    let key = method_key(&owner.statement.name, name.into(), Role::Method);
     shared.signatures[owner.module].get(&copy_key(key, defining, index))
 }
 
@@ -219,13 +220,14 @@ fn run(sig: &Signature, shared: &Shared, other: Option<&Ident>) -> TokenStream {
 
 // Emit the conversions to text that the class at `index` defines or inherits.
 fn texts(classes: &Classes, shared: &Shared, index: usize) -> TokenStream {
-    let methods = [("__repr__", quote!(repr)), ("__str__", quote!(to_str))];
+    let methods = [(Dunder::Repr, quote!(repr)), (Dunder::Str, quote!(to_str))];
     let methods = methods.into_iter().filter_map(|(name, id)| {
         let sig = hook(classes, shared, index, name)?;
         let mut text = run(sig, shared, None);
         if sig.returns != RustType::String {
             let value = expr::boxed((quote!(#text?), sig.returns));
-            text = quote!(rt::object::text(#value, #name));
+            let label: &str = name.into();
+            text = quote!(rt::object::text(#value, #label));
         }
         Some(quote! {
             fn #id(object: &rt::Object<Self>) -> rt::Result<Option<String>> {
@@ -239,7 +241,7 @@ fn texts(classes: &Classes, shared: &Shared, index: usize) -> TokenStream {
 // Emit the comparison and the hash that the class at `index` defines or
 // inherits.
 fn equality(classes: &Classes, shared: &Shared, index: usize) -> TokenStream {
-    let equals = hook(classes, shared, index, "__eq__").map(|sig| {
+    let equals = hook(classes, shared, index, Dunder::Eq).map(|sig| {
         let mut equal = run(sig, shared, Some(&format_ident!("other")));
         match sig.returns {
             RustType::Bool => equal = quote!(#equal.map(Some)),
@@ -261,7 +263,7 @@ fn equality(classes: &Classes, shared: &Shared, index: usize) -> TokenStream {
             }
         })
     } else {
-        hook(classes, shared, index, "__hash__").map(|sig| {
+        hook(classes, shared, index, Dunder::Hash).map(|sig| {
             let mut hash = run(sig, shared, None);
             if sig.returns == RustType::Int {
                 hash = quote!(#hash.map(Some));
@@ -590,11 +592,13 @@ impl Emitter<'_, '_> {
             return Ok(None);
         };
         let name = self.classes.mangled(self.defining, &attr.attr);
+        let dunder = name.parse::<Dunder>().ok();
+        let text = dunder.filter(|dunder| dunder.converts_to_text());
         let role = match self.classes.lookup(class, &name) {
             Lookup::Function { role, .. } => Some(role),
             // What `object` or a built-in exception defines.
-            Lookup::Instance if name == "__init__" => None,
-            Lookup::Instance | Lookup::Exception(_) if TEXT.contains(&name.as_str()) => None,
+            Lookup::Instance if dunder == Some(Dunder::Init) => None,
+            Lookup::Instance | Lookup::Exception(_) if text.is_some() => None,
             _ if self.held_function(call) => return Ok(None),
             _ => None,
         };
@@ -603,9 +607,9 @@ impl Emitter<'_, '_> {
                 .unbound_call(call, attr, class, &name, inferred)
                 .map(Some);
         }
-        if TEXT.contains(&name.as_str()) {
+        if let Some(text) = text {
             let (value, class) = self.object(&attr.value)?;
-            return self.text_call(call, &value, class, &name).map(Some);
+            return self.text_call(call, &value, class, text).map(Some);
         }
         let Some(role) = role else {
             return self.undeclared_class(call, inferred).map(Some);
@@ -648,6 +652,7 @@ impl Emitter<'_, '_> {
         let ClassGuard::Declared(guard) = self.class_guard(&attr.value, "reading")? else {
             return self.undeclared_class(call, inferred);
         };
+        let dunder = name.parse::<Dunder>().ok();
         let called = match self.classes.lookup(class, name) {
             Lookup::Function {
                 role: Role::Method, ..
@@ -679,10 +684,10 @@ impl Emitter<'_, '_> {
                 let label = original(&sig.name).to_owned();
                 self.invoke(call, sig, &label)?
             }
-            Lookup::Exception(builtin) if name == "__init__" => {
+            Lookup::Exception(builtin) if dunder == Some(Dunder::Init) => {
                 self.initialize_first(call, builtin)?
             }
-            Lookup::Instance if name == "__init__" => match call.arguments.args.first() {
+            Lookup::Instance if dunder == Some(Dunder::Init) => match call.arguments.args.first() {
                 Some(object) if !object.is_starred_expr() => {
                     let held = self.hold(object)?;
                     let called = self.initialize_object(call, 1, inferred)?;
@@ -690,7 +695,9 @@ impl Emitter<'_, '_> {
                 }
                 _ => return Err(without_object(call)),
             },
-            Lookup::Instance | Lookup::Exception(_) if TEXT.contains(&name) => {
+            Lookup::Instance | Lookup::Exception(_)
+                if let Some(text) = dunder.filter(|dunder| dunder.converts_to_text()) =>
+            {
                 match call.arguments.args.as_ref() {
                     [object]
                         if !object.is_starred_expr()
@@ -698,7 +705,7 @@ impl Emitter<'_, '_> {
                     {
                         let (value, own) = self.object(object)?;
                         self.dispatch(call.start(), &value, own, |_, _, object| {
-                            Ok(default_text(&object, name))
+                            Ok(default_text(&object, text))
                         })?
                     }
                     _ => return Err(without_object(call)),
@@ -715,13 +722,13 @@ impl Emitter<'_, '_> {
         call: &ExprCall,
         receiver: &TokenStream,
         class: &'static Class,
-        name: &str,
+        name: Dunder,
     ) -> Result<Typed> {
         self.dispatch(call.start(), receiver, class, |scope, concrete, object| {
-            let Lookup::Function { owner, .. } = scope.classes.lookup(concrete, name) else {
+            let Lookup::Function { owner, .. } = scope.classes.lookup(concrete, name.into()) else {
                 return Ok(default_text(&object, name));
             };
-            let sig = scope.method_signature(owner, concrete, name, Role::Method);
+            let sig = scope.method_signature(owner, concrete, name.into(), Role::Method);
             let Some(sig) = sig else {
                 return scope.undeclared_class(call, RustType::String);
             };
@@ -775,6 +782,7 @@ impl Emitter<'_, '_> {
             bail!("{}: super() outside a class", self.location(call.start()));
         };
         let name = self.classes.mangled(self.defining, &attr.attr);
+        let dunder = name.parse::<Dunder>().ok();
         let called = match self.classes.lookup_after(class, defining, &name) {
             Lookup::Function { owner, role, .. } => {
                 let Some(sig) = self.method_signature(owner, class, &name, role) else {
@@ -789,14 +797,18 @@ impl Emitter<'_, '_> {
                 let label = original(&sig.name).to_owned();
                 self.invoke_on(call, sig, &label, &receiver)
             }
-            Lookup::Exception(builtin) if name == "__init__" => {
+            Lookup::Exception(builtin) if dunder == Some(Dunder::Init) => {
                 let object = self.this(attr, false)?;
                 self.initialize(&object, builtin, &call.arguments.args)
             }
-            Lookup::Instance if name == "__init__" => self.initialize_object(call, 0, inferred),
-            Lookup::Instance | Lookup::Exception(_) if TEXT.contains(&name.as_str()) => {
+            Lookup::Instance if dunder == Some(Dunder::Init) => {
+                self.initialize_object(call, 0, inferred)
+            }
+            Lookup::Instance | Lookup::Exception(_)
+                if let Some(text) = dunder.filter(|dunder| dunder.converts_to_text()) =>
+            {
                 let (object, _) = self.this(attr, false)?;
-                Ok(default_text(&object, &name))
+                Ok(default_text(&object, text))
             }
             _ if self.held_function(call) => return Ok(None),
             _ => self.undeclared_class(call, inferred),
@@ -869,7 +881,7 @@ impl Emitter<'_, '_> {
         class: usize,
         inferred: RustType,
     ) -> Result<Typed> {
-        let (owner, role) = match self.classes.lookup(class, "__init__") {
+        let (owner, role) = match self.classes.lookup(class, Dunder::Init.into()) {
             Lookup::Function { owner, role, .. } => (owner, role),
             Lookup::Instance if call.arguments.is_empty() => {
                 return Ok((new(class), self.program.classes.exact(class)));
@@ -887,7 +899,7 @@ impl Emitter<'_, '_> {
             }
             _ => return self.undeclared_class(call, inferred),
         };
-        let Some(sig) = self.method_signature(owner, class, "__init__", role) else {
+        let Some(sig) = self.method_signature(owner, class, Dunder::Init.into(), role) else {
             return self.undeclared_class(call, inferred);
         };
         let label = self.classes.entries[class].statement.name.to_string();
@@ -1602,8 +1614,8 @@ fn mentions(code: &TokenStream, name: &str) -> bool {
 
 // Call the `__str__` or `__repr__` that a class without its own inherits from
 // a built-in class.
-fn default_text(object: &TokenStream, name: &str) -> Typed {
-    let text = if name == "__repr__" {
+fn default_text(object: &TokenStream, dunder: Dunder) -> Typed {
+    let text = if dunder == Dunder::Repr {
         quote!(#object.default_repr()?)
     } else {
         quote!(#object.default_str()?)

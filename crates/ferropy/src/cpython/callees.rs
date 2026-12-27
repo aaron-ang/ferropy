@@ -16,7 +16,7 @@ use ty_python_semantic::{
 };
 
 use super::Blocked;
-use crate::analysis::aliases::InferredType as _;
+use crate::analysis::{aliases::InferredType as _, dunder::Dunder};
 use crate::rust_type;
 
 /// The functions of the standard library that read or change the calling
@@ -219,7 +219,7 @@ fn calls_argument(model: &SemanticModel, ty: Type) -> bool {
         }
         Type::ClassLiteral(_) => list_members::all_members(db, &model.program_environment(), ty)
             .into_iter()
-            .filter(|member| member.name == "__init__" || member.name == "__new__")
+            .filter(|member| member.name == <&str>::from(Dunder::Init) || member.name == "__new__")
             .any(|member| calls_argument(model, member.ty)),
         Type::Union(union) => union
             .elements(db)

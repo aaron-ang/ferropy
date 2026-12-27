@@ -17,7 +17,7 @@ use ty_python_semantic::{
 };
 
 use crate::{
-    analysis::{self, aliases::InferredType, classes},
+    analysis::{self, aliases::InferredType, classes, dunder::Dunder},
     syntax::Unsupported,
 };
 
@@ -61,16 +61,16 @@ fn initializes(class: &str) -> bool {
 
 // The methods that convert the built-in exception `class` to text, as far as
 // it defines them itself, which the stubs leave out.
-fn texts(class: &str) -> &'static [&'static str] {
+fn texts(class: &str) -> &'static [Dunder] {
     match class {
-        "BaseException" => &classes::TEXT,
+        "BaseException" => &[Dunder::Repr, Dunder::Str],
         "ImportError"
         | "KeyError"
         | "OSError"
         | "SyntaxError"
         | "UnicodeDecodeError"
         | "UnicodeEncodeError"
-        | "UnicodeTranslateError" => &["__str__"],
+        | "UnicodeTranslateError" => &[Dunder::Str],
         _ => &[],
     }
 }
@@ -102,7 +102,7 @@ pub(crate) fn hierarchy<'db>(
         if initializes(name) {
             members.insert("__init__".to_owned());
         }
-        members.extend(texts(name).iter().map(|&name| name.to_owned()));
+        members.extend(texts(name).iter().map(Dunder::to_string));
         known.insert(name, Builtin { base, members });
     }
     Some(name)

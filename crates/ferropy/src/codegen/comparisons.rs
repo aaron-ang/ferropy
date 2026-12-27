@@ -7,6 +7,7 @@ use ruff_text_size::Ranged;
 
 use super::expr::{comparator, number};
 use super::{Emitter, Unsupported, operands::Operand, stmt};
+use crate::analysis::dunder::Dunder;
 use crate::rust_type::RustType::{self, Dict, List, Tuple};
 
 impl Emitter<'_, '_> {
@@ -162,7 +163,7 @@ impl Emitter<'_, '_> {
 
     // Report whether `ty` is a class with an `__eq__`.
     fn compares(&self, ty: RustType) -> bool {
-        matches!(ty, RustType::Object(class) if self.classes.defined(class.index, "__eq__").is_some())
+        matches!(ty, RustType::Object(class) if self.classes.defined(class.index, Dunder::Eq).is_some())
     }
 
     pub(super) fn is_none(
