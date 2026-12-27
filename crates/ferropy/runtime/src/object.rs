@@ -123,6 +123,16 @@ pub trait Instance: Sized + 'static {
         Ok(None)
     }
 
+    /// Call the class's `__ne__`. A class without one inverts `equals`, as
+    /// `object.__ne__` does, and `None` answers for `NotImplemented`.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__ne__` or `__eq__` raises.
+    fn not_equals(object: &Object<Self>, other: &Value) -> Result<Option<bool>> {
+        Ok(Self::equals(object, other)?.map(|equal| !equal))
+    }
+
     /// Call the class's `__hash__`. A class without one answers `None`, and its
     /// objects hash by identity.
     ///
@@ -277,6 +287,7 @@ trait Erased: Any {
     fn to_str(self: Rc<Self>) -> Result<Option<String>>;
     fn compares(&self) -> bool;
     fn equals(self: Rc<Self>, other: &Value) -> Result<Option<bool>>;
+    fn not_equals(self: Rc<Self>, other: &Value) -> Result<Option<bool>>;
     fn hash(self: Rc<Self>) -> Result<Option<PyInt>>;
 }
 
@@ -317,6 +328,10 @@ impl<T: Instance> Erased for Body<T> {
         T::equals(&Object(self), other)
     }
 
+    fn not_equals(self: Rc<Self>, other: &Value) -> Result<Option<bool>> {
+        T::not_equals(&Object(self), other)
+    }
+
     fn hash(self: Rc<Self>) -> Result<Option<PyInt>> {
         T::hash(&Object(self))
     }
@@ -354,6 +369,10 @@ impl AnyObject {
 
     pub(crate) fn equals(&self, other: &Value) -> Result<Option<bool>> {
         Rc::clone(&self.0).equals(other)
+    }
+
+    pub(crate) fn not_equals(&self, other: &Value) -> Result<Option<bool>> {
+        Rc::clone(&self.0).not_equals(other)
     }
 
     pub(crate) fn hash(&self) -> result::Result<i64, Refusal> {
@@ -460,6 +479,19 @@ pub fn unsupported_operands<T>(operator: &str, left: &str, right: &str) -> Resul
     Err(raise!(
         TypeError,
         "unsupported operand type(s) for {operator}: '{left}' and '{right}'"
+    ))
+}
+
+/// The `TypeError` for an ordering comparison that no method of its operands
+/// handles.
+///
+/// # Errors
+///
+/// Always returns the `TypeError`, for the caller to propagate.
+pub fn unordered<T>(operator: &str, left: &str, right: &str) -> Result<T> {
+    Err(raise!(
+        TypeError,
+        "'{operator}' not supported between instances of '{left}' and '{right}'"
     ))
 }
 

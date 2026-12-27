@@ -547,23 +547,26 @@ impl<'a, 'db> Validator<'a, 'db> {
         })
     }
 
-    // Any value can be compared with an object, and the result is a `bool`.
-    fn check_equality(&mut self, def: &StmtFunctionDef) {
+    // The parameter of `__eq__` and `__ne__` is any value, since any value can
+    // be compared with an object. The result of a comparison is a `bool`.
+    fn check_comparison_method(&mut self, def: &StmtFunctionDef, dunder: Dunder) {
+        let name: &str = dunder.into();
         let mut parameters = def.parameters.iter_non_variadic_params().skip(1);
         let mut found = Vec::new();
-        if let Some(other) = parameters.next().and_then(|other| other.annotation())
+        if matches!(dunder, Dunder::Eq | Dunder::Ne)
+            && let Some(other) = parameters.next().and_then(|other| other.annotation())
             && let Some(ty) = other.inferred_type(self.model)
             && self.rust_type(ty).is_ok()
             && !rust_type::anything(self.model.db(), &self.environment, ty)
         {
-            let construct = "`__eq__` with a parameter of a type other than `object`";
+            let construct = format!("`{name}` with a parameter of a type other than `object`");
             found.push((other.range(), construct));
         }
         if let Some(returns) = def.returns.as_deref()
             && let Some(ty) = returns.inferred_type(self.model)
             && self.rust_type(ty).is_ok_and(|ty| ty != RustType::Bool)
         {
-            let construct = "`__eq__` that returns a type other than `bool`";
+            let construct = format!("`{name}` that returns a type other than `bool`");
             found.push((returns.range(), construct));
         }
         for (range, construct) in found {
@@ -637,8 +640,16 @@ impl<'a, 'db> Validator<'a, 'db> {
                         );
                         self.unsupported(member.range, &Unsupported::new(construct, false));
                     }
-                    if member.dunder == Some(Dunder::Eq) {
-                        self.check_equality(def);
+                    if let Some(
+                        dunder @ (Dunder::Eq
+                        | Dunder::Ne
+                        | Dunder::Lt
+                        | Dunder::Le
+                        | Dunder::Gt
+                        | Dunder::Ge),
+                    ) = member.dunder
+                    {
+                        self.check_comparison_method(def, dunder);
                     } else if role == Role::Method
                         && member.dunder != Some(Dunder::Del)
                         && let Some(returns) = def.returns.as_deref()

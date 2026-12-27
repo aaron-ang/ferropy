@@ -605,7 +605,14 @@ impl<'a> Visitor<'a> for Scope<'_, '_> {
                 self.harmless
                     .extend([operation.left.range(), operation.right.range()]);
             }
-            Expr::Compare(comparison) if self.computed(expr) => {
+            // An object operand runs `__eq__` or an ordering method of its class.
+            Expr::Compare(comparison)
+                if self.computed(expr)
+                    && !comparison
+                        .operands
+                        .iter()
+                        .any(|operand| self.object(operand)) =>
+            {
                 // ty narrows an operand of these kinds, or the argument of a
                 // call, by the literal type of the other operand. An ordering
                 // narrows only the argument of `len`.

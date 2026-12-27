@@ -138,3 +138,18 @@ fn in_place_methods_raise_their_exceptions() {
 fn unary_operators_call_the_methods_of_objects() {
     differential::compare(include_str!("../fixtures/arithmetic_unary.py"));
 }
+
+#[test]
+fn ordering_methods_call_the_methods_of_objects() {
+    differential::compare(include_str!("../fixtures/ordering_methods.py"));
+}
+
+#[test]
+fn ordering_methods_raise_when_no_method_handles_them() {
+    differential::compare_error(include_str!("../fixtures/ordering_errors.py"));
+}
+
+#[test]
+fn ordering_methods_raise_their_exceptions() {
+    differential::compare_error(include_str!("../fixtures/ordering_raises.py"));
+}

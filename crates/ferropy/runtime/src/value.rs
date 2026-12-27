@@ -540,6 +540,16 @@ impl Value {
         compare::equal(self, other)
     }
 
+    /// Compare with another value, as Python's `!=` does. An object on either
+    /// side asks its `__ne__`, and other values are unequal when `==` says so.
+    ///
+    /// # Errors
+    /// Raises what a `__ne__` or `__eq__` raises, and `RecursionError` as
+    /// [`Self::equals`] does.
+    pub fn not_equals(&self, other: &Self) -> Result<bool> {
+        compare::not_equal(self, other)
+    }
+
     /// Hash the value as Python's `hash` does.
     ///
     /// # Errors

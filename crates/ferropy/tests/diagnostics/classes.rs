@@ -127,7 +127,6 @@ fn class_bodies() {
             return value.v
     "#});
     insta::assert_snapshot!(errors, @"
-    input.py:2:9: error[unsupported-syntax] method `__lt__` is not supported yet
     input.py:5:9: error[unsupported-syntax] method `__len__` is not supported yet
     input.py:8:5: error[unsupported-syntax] binding `__hash__` in a class body is not supported yet
     input.py:13:5: error[unsupported-syntax] binding `a` twice in a class body is not supported
@@ -1356,7 +1355,6 @@ fn equality_methods() {
     input.py:40:9: error[unsupported-syntax] `__hash__` with parameters other than the 1 that Python passes by position is not supported
     input.py:41:16: error[unsupported-syntax] calling the value of attribute `__hash__` is not supported yet
     input.py:41:16: error[not-callable] Object of type `None` is not callable
-    input.py:43:9: error[unsupported-syntax] method `__ne__` is not supported yet
     input.py:47:7: error[unsupported-syntax] attribute `__eq__` is not supported yet
     input.py:47:22: error[unsupported-syntax] attribute `__eq__` is not supported yet
     input.py:47:45: error[unsupported-syntax] attribute `__hash__` is not supported yet
@@ -1364,6 +1362,79 @@ fn equality_methods() {
     input.py:48:5: error[unsupported-syntax] attribute `__eq__` is not supported yet
     input.py:52:29: error[unsupported-syntax] `__eq__` with a parameter of a type other than `object` is not supported
     input.py:57:29: error[unsupported-syntax] `__eq__` with a parameter of a type other than `object` is not supported
+    ");
+}
+
+#[test]
+fn ordering_methods() {
+    let errors = report(indoc! {r#"
+        class Result:
+            def __lt__(self, other: "Result") -> int:
+                return 1
+
+
+        class Named:
+            def __ne__(self, other: "Named") -> bool:
+                return True
+
+
+        class Calls:
+            def __lt__(self, other: "Calls") -> bool:
+                return True
+
+
+        print(Calls().__lt__(Calls()), Calls.__lt__(Calls(), Calls()))
+        f = Calls().__lt__
+
+
+        class Narrow:
+            def __lt__(self, other: int) -> bool:
+                return True
+
+
+        class Pair:
+            def __gt__(self, other: "Pair") -> None:
+                return NotImplemented
+
+
+        print(Narrow() < Narrow(), Pair() > Pair())
+        print(Narrow() < 1, 1 < Narrow())
+
+
+        class Count:
+            def __lt__(self) -> bool:
+                return True
+
+
+        class Static:
+            @staticmethod
+            def __le__(a: object, b: object) -> bool:
+                return True
+
+
+        class Super(Calls):
+            def __lt__(self, other: "Calls") -> bool:
+                return super().__lt__(other)
+
+
+        print(Count() < Count(), Static() <= Static(), Super() < Super())
+    "#});
+    insta::assert_snapshot!(errors, @"
+    input.py:2:42: error[unsupported-syntax] `__lt__` that returns a type other than `bool` is not supported
+    input.py:7:9: error[incompatible-method-override] Invalid override of method `__ne__`: Definition is incompatible with `object.__ne__`
+    input.py:7:29: error[unsupported-syntax] `__ne__` with a parameter of a type other than `object` is not supported
+    input.py:16:7: error[unsupported-syntax] attribute `__lt__` is not supported yet
+    input.py:16:32: error[unsupported-syntax] attribute `__lt__` is not supported yet
+    input.py:17:5: error[unsupported-syntax] attribute `__lt__` is not supported yet
+    input.py:26:40: error[unsupported-syntax] `__gt__` that returns a type other than `bool` is not supported
+    input.py:30:7: error[unsupported-operator] Operator `<` is not supported between two objects of type `Narrow`
+    input.py:30:7: error[unsupported-syntax] a `<` that can call `Narrow.__lt__` with a type that it does not accept is not supported
+    input.py:30:28: error[unsupported-syntax] `__gt__` that returns `NotImplemented` and also `None` or an optional value is not supported
+    input.py:31:21: error[unsupported-operator] Operator `<` is not supported between objects of type `Literal[1]` and `Narrow`
+    input.py:35:9: error[unsupported-syntax] `__lt__` with parameters other than the 2 that Python passes by position is not supported
+    input.py:41:9: error[unsupported-syntax] decorator on `__le__` is not supported
+    input.py:50:7: error[unsupported-operator] Operator `<` is not supported between two objects of type `Count`
+    input.py:50:26: error[unsupported-operator] Operator `<=` is not supported between two objects of type `Static`
     ");
 }
 

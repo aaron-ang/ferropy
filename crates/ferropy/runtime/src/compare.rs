@@ -13,7 +13,7 @@
 use std::{cmp::Ordering, ptr};
 
 use crate::{
-    Exception, ExceptionKind, PyDict, PyList, PyTuple, Result, Value, identity,
+    AnyObject, Exception, ExceptionKind, PyDict, PyList, PyTuple, Result, Value, identity,
     key::Key,
     raise,
     set::{self, Found, Search},
@@ -55,6 +55,18 @@ pub(crate) fn custom(a: &Value, b: &Value) -> bool {
 // Compare with the `__eq__` of the operands, where the right one goes first if
 // its class inherits from that of the left one.
 fn call(a: &Value, b: &Value) -> Result<bool> {
+    call_with(a, b, AnyObject::equals, same)
+}
+
+// Compare with the method `hook` of the operands, with `fallback` when neither
+// answers. The right operand goes first if its class inherits from that of the
+// left one.
+fn call_with(
+    a: &Value,
+    b: &Value,
+    hook: fn(&AnyObject, &Value) -> Result<Option<bool>>,
+    fallback: fn(&Value, &Value) -> bool,
+) -> Result<bool> {
     let inherits = match (a, b) {
         (Value::Object(x), Value::Object(y)) => {
             !ptr::eq(x.class(), y.class()) && y.class().inherits(x.class())
@@ -64,12 +76,12 @@ fn call(a: &Value, b: &Value) -> Result<bool> {
     let (first, second) = if inherits { (b, a) } else { (a, b) };
     for (value, other) in [(first, second), (second, first)] {
         if let Value::Object(object) = value
-            && let Some(equal) = object.equals(other)?
+            && let Some(answer) = hook(object, other)?
         {
-            return Ok(equal);
+            return Ok(answer);
         }
     }
-    Ok(same(a, b))
+    Ok(fallback(a, b))
 }
 
 pub(crate) fn scalar_equal(a: &Value, b: &Value) -> bool {
@@ -261,6 +273,20 @@ impl Frame {
 /// themselves.
 pub(crate) fn equal(a: &Value, b: &Value) -> Result<bool> {
     run(outer(a, b))
+}
+
+/// Compare two values as `!=` does. An object on either side asks its
+/// `__ne__`, and otherwise the values are unequal when `==` says so.
+///
+/// # Errors
+/// Raises what a `__ne__` or `__eq__` raises, and `RecursionError` as [`equal`]
+/// does.
+pub(crate) fn not_equal(a: &Value, b: &Value) -> Result<bool> {
+    if matches!(a, Value::Object(_)) || matches!(b, Value::Object(_)) {
+        call_with(a, b, AnyObject::not_equals, |a, b| !same(a, b))
+    } else {
+        Ok(!equal(a, b)?)
+    }
 }
 
 /// Compare an element with a value, matching the same object before trying

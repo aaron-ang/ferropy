@@ -241,20 +241,28 @@ fn texts(classes: &Classes, shared: &Shared, index: usize) -> TokenStream {
 // Emit the comparison and the hash that the class at `index` defines or
 // inherits.
 fn equality(classes: &Classes, shared: &Shared, index: usize) -> TokenStream {
-    let equals = hook(classes, shared, index, Dunder::Eq).map(|sig| {
-        let mut equal = run(sig, shared, Some(&format_ident!("other")));
-        match sig.returns {
-            RustType::Bool => equal = quote!(#equal.map(Some)),
-            // The method never returns.
-            RustType::None => equal = quote!(#equal.map(|()| None)),
-            _ => {}
-        }
-        quote! {
-            const COMPARES: bool = true;
-            fn equals(object: &rt::Object<Self>, other: &Value) -> rt::Result<Option<bool>> {
-                #equal
+    let comparison = |name: Dunder, id: Ident| {
+        hook(classes, shared, index, name).map(|sig| {
+            let mut equal = run(sig, shared, Some(&format_ident!("other")));
+            match sig.returns {
+                RustType::Bool => equal = quote!(#equal.map(Some)),
+                // The method never returns.
+                RustType::None => equal = quote!(#equal.map(|()| None)),
+                _ => {}
             }
-        }
+            quote! {
+                fn #id(object: &rt::Object<Self>, other: &Value) -> rt::Result<Option<bool>> {
+                    #equal
+                }
+            }
+        })
+    };
+    let equals = comparison(Dunder::Eq, format_ident!("equals"));
+    let not_equals = comparison(Dunder::Ne, format_ident!("not_equals"));
+    let compares = (equals.is_some() || not_equals.is_some()).then(|| {
+        quote!(
+            const COMPARES: bool = true;
+        )
     });
     let hash = if classes.unhashable(index) {
         Some(quote! {
@@ -278,7 +286,7 @@ fn equality(classes: &Classes, shared: &Shared, index: usize) -> TokenStream {
             }
         })
     };
-    quote!(#equals #hash)
+    quote!(#compares #equals #not_equals #hash)
 }
 
 // The handle to an object of `class` or one of its subclasses. Attributes

@@ -790,8 +790,7 @@ impl Emitter<'_, '_> {
             {
                 let operation = Operation {
                     range: operands[0].range().cover(operands[1].range()),
-                    op,
-                    augmented: true,
+                    kind: analysis::operators::Operation::Augmented(op),
                 };
                 let left = self.operator_operand(operands[0], (a, l));
                 let right = self.operator_operand(operands[1], (b, r));
@@ -829,8 +828,7 @@ impl Emitter<'_, '_> {
         if object && !analysis::operators::formats_text(binary.op, left.1) {
             let operation = Operation {
                 range: expr.range(),
-                op: binary.op,
-                augmented: false,
+                kind: analysis::operators::Operation::Binary(binary.op),
             };
             let left = self.operator_operand(&binary.left, left);
             let right = self.operator_operand(&binary.right, right);

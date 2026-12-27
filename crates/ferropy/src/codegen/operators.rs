@@ -6,7 +6,7 @@
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{Expr, Operator};
+use ruff_python_ast::{CmpOp, Expr};
 use ruff_text_size::TextRange;
 
 use super::{Emitter, expr::Typed, functions};
@@ -23,21 +23,20 @@ pub(super) struct Operand {
     pub(super) name: String,
 }
 
-// The operator of an expression or of an augmented assignment.
+// The operation of an expression or of an augmented assignment.
 #[derive(Clone, Copy)]
 pub(super) struct Operation {
     pub(super) range: TextRange,
-    pub(super) op: Operator,
-    pub(super) augmented: bool,
+    pub(super) kind: operators::Operation,
 }
 
 impl Operation {
     // The operator as Python writes it in a message.
     fn symbol(self) -> String {
-        if self.augmented {
-            format!("{}=", self.op.as_str())
-        } else {
-            self.op.as_str().to_owned()
+        match self.kind {
+            operators::Operation::Binary(op) => op.as_str().to_owned(),
+            operators::Operation::Augmented(op) => format!("{}=", op.as_str()),
+            operators::Operation::Ordering(op) => op.as_str().to_owned(),
         }
     }
 }
@@ -71,6 +70,22 @@ impl Emitter<'_, '_> {
         };
         let body = self.left_operand(operation, &left, &right, result)?;
         Ok((quote!({ let (left, right) = (#a, #b); #body }), result))
+    }
+
+    // Emit an ordering comparison, `left < right` and the like, where an
+    // operand is an object. Its result is a `bool`.
+    pub(super) fn object_ordering(
+        &mut self,
+        range: TextRange,
+        op: CmpOp,
+        left: Operand,
+        right: Operand,
+    ) -> Result<Typed> {
+        let operation = Operation {
+            range,
+            kind: operators::Operation::Ordering(op),
+        };
+        self.object_binary(operation, left, right, RustType::Bool)
     }
 
     // Emit a unary operator or `abs` on an object: the method of its class,
@@ -185,23 +200,9 @@ impl Emitter<'_, '_> {
             _ => None,
         };
         let (left_class, right_class) = (class(left), class(right));
-        let attempts = if operation.augmented {
-            operators::augmented_attempts(
-                self.program,
-                self.classes,
-                operation.op,
-                left_class,
-                right_class,
-            )
-        } else {
-            operators::attempts(
-                self.program,
-                self.classes,
-                operation.op,
-                left_class,
-                right_class,
-            )
-        };
+        let attempts = operation
+            .kind
+            .attempts(self.program, self.classes, left_class, right_class);
         let range = operation.range;
         let mut calls = Vec::new();
         for attempt in &attempts {
@@ -247,7 +248,11 @@ impl Emitter<'_, '_> {
     ) -> TokenStream {
         let symbol = operation.symbol();
         let (left, right) = (left.name.as_str(), right.name.as_str());
-        quote!(rt::object::unsupported_operands::<#result>(#symbol, #left, #right)?)
+        if matches!(operation.kind, operators::Operation::Ordering(_)) {
+            quote!(rt::object::unordered::<#result>(#symbol, #left, #right)?)
+        } else {
+            quote!(rt::object::unsupported_operands::<#result>(#symbol, #left, #right)?)
+        }
     }
 }
 

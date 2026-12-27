@@ -1385,6 +1385,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                         self.check_union(operand);
                     }
                 }
+                self.check_comparison(compare);
             }
             Expr::Subscript(subscript) => self.check_union(&subscript.value),
             Expr::Attribute(attribute) => self.check_union(&attribute.value),

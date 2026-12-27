@@ -2,7 +2,9 @@
 //! defines: binary and augmented operators for every pair of classes that the
 //! operands can be, and unary operators and `abs` for every class.
 
-use ruff_python_ast::{Expr, ExprBinOp, ExprCall, ExprUnaryOp, Operator, StmtAugAssign};
+use ruff_python_ast::{
+    CmpOp, Expr, ExprBinOp, ExprCall, ExprCompare, ExprUnaryOp, Operator, StmtAugAssign,
+};
 use ruff_text_size::{Ranged, TextRange};
 
 use super::Validator;
@@ -10,7 +12,7 @@ use crate::{
     analysis::{
         aliases::InferredType,
         dunder::Dunder,
-        operators::{self, Attempt, Side},
+        operators::{self, Attempt, Operation, Side},
     },
     rust_type::RustType,
     syntax::Unsupported,
@@ -39,7 +41,21 @@ impl Validator<'_, '_> {
             return;
         };
         let operands = (binary.left.as_ref(), binary.right.as_ref());
-        self.check_pairs(binary.range(), binary.op, operands, result, false);
+        let operation = Operation::Binary(binary.op);
+        self.check_pairs(binary.range(), operation, operands, result);
+    }
+
+    // Check the methods that each ordering comparison of `compare` calls, whose
+    // result is a `bool`.
+    pub(super) fn check_comparison(&mut self, compare: &ExprCompare) {
+        for (index, &op) in compare.ops.iter().enumerate() {
+            if !matches!(op, CmpOp::Lt | CmpOp::LtE | CmpOp::Gt | CmpOp::GtE) {
+                continue;
+            }
+            let operands = (&compare.operands[index], &compare.operands[index + 1]);
+            let range = operands.0.range().cover(operands.1.range());
+            self.check_pairs(range, Operation::Ordering(op), operands, RustType::Bool);
+        }
     }
 
     // Check the methods that an augmented assignment calls, whose result is
@@ -54,7 +70,8 @@ impl Validator<'_, '_> {
             return;
         }
         let operands = (assign.target.as_ref(), assign.value.as_ref());
-        self.check_pairs(assign.range(), assign.op, operands, target, true);
+        let operation = Operation::Augmented(assign.op);
+        self.check_pairs(assign.range(), operation, operands, target);
     }
 
     // Check the method that a unary operator calls for each class of its
@@ -110,34 +127,30 @@ impl Validator<'_, '_> {
     fn check_pairs(
         &mut self,
         range: TextRange,
-        op: Operator,
+        operation: Operation,
         (left_expr, right_expr): (&Expr, &Expr),
         result: RustType,
-        augmented: bool,
     ) {
         let (Some(left), Some(right)) =
             (self.operand_type(left_expr), self.operand_type(right_expr))
         else {
             return;
         };
-        if !matches!(left, RustType::Object(_)) && !matches!(right, RustType::Object(_))
-            || operators::formats_text(op, left)
+        let formats =
+            matches!(operation, Operation::Binary(op) if operators::formats_text(op, left));
+        if !matches!(left, RustType::Object(_)) && !matches!(right, RustType::Object(_)) || formats
         {
             return;
         }
         let classes = self.classes;
-        let subject = if augmented {
-            format!("a `{}=`", op.as_str())
-        } else {
-            format!("a `{}`", op.as_str())
+        let subject = match operation {
+            Operation::Binary(op) => format!("a `{}`", op.as_str()),
+            Operation::Augmented(op) => format!("a `{}=`", op.as_str()),
+            Operation::Ordering(op) => format!("a `{}`", op.as_str()),
         };
         for a in self.concrete(left) {
             for b in self.concrete(right) {
-                let attempts = if augmented {
-                    operators::augmented_attempts(self.program, classes, op, a, b)
-                } else {
-                    operators::attempts(self.program, classes, op, a, b)
-                };
+                let attempts = operation.attempts(self.program, classes, a, b);
                 let pair = Pair {
                     subject: subject.clone(),
                     types: (left, right),

@@ -3,7 +3,7 @@
 
 use std::ptr;
 
-use ruff_python_ast::{Operator, StmtFunctionDef, UnaryOp};
+use ruff_python_ast::{CmpOp, Operator, StmtFunctionDef, UnaryOp};
 
 use crate::{
     analysis::{
@@ -56,13 +56,40 @@ pub(crate) fn method(op: Operator, reflected: bool) -> Option<Dunder> {
     name.parse().ok()
 }
 
-/// The attempts of `op` between operands whose classes are `left` and
-/// `right`, where `None` is an operand of a type that the program does not
-/// define. An operand of another type never handles a value of the program,
-/// so it contributes no attempt.
-///
-/// The list ends at the first method that cannot return `NotImplemented`.
-pub(crate) fn attempts<'a, 'db>(
+/// An operation that calls methods of its operands, which the emitter and the
+/// validation check the same way.
+#[derive(Clone, Copy)]
+pub(crate) enum Operation {
+    Binary(Operator),
+    Augmented(Operator),
+    Ordering(CmpOp),
+}
+
+impl Operation {
+    /// The attempts of the operation between operands whose classes are `left`
+    /// and `right`, where `None` is an operand of a type that the program does
+    /// not define.
+    ///
+    /// The list ends at the first method that cannot return `NotImplemented`.
+    pub(crate) fn attempts<'a, 'db>(
+        self,
+        program: &Program<'db>,
+        classes: &Classes<'a, 'db>,
+        left: Option<usize>,
+        right: Option<usize>,
+    ) -> Vec<Attempt<'a>> {
+        match self {
+            Self::Binary(op) => binary_attempts(program, classes, op, left, right),
+            Self::Augmented(op) => augmented_attempts(program, classes, op, left, right),
+            Self::Ordering(op) => ordering_attempts(program, classes, op, left, right),
+        }
+    }
+}
+
+// The attempts of `op` between operands of the classes `left` and `right`. An
+// operand of another type never handles a value of the program, so it
+// contributes no attempt.
+fn binary_attempts<'a, 'db>(
     program: &Program<'db>,
     classes: &Classes<'a, 'db>,
     op: Operator,
@@ -81,38 +108,41 @@ pub(crate) fn attempts<'a, 'db>(
         (None, Some(b)) => vec![(Side::Right, b, reflected)],
         (None, None) => Vec::new(),
     };
-    let mut attempts = Vec::new();
-    for (side, concrete, dunder) in order {
-        let Some((owner, def)) = classes.defined(concrete, dunder) else {
-            continue;
-        };
-        let module = classes.entries[owner].module;
-        let defers = classes::defers(&program.modules[module].model, def);
-        let other = match side {
-            Side::Left => right,
-            Side::Right => left,
-        };
-        attempts.push(Attempt {
-            side,
-            dunder,
-            owner,
-            def,
-            concrete,
-            other,
-            defers,
-        });
-        if !defers {
-            break;
-        }
-    }
-    attempts
+    sequence(program, classes, order, left, right)
 }
 
-/// The attempts of the augmented assignment `op=` between operands whose
-/// classes are `left` and `right`. The left operand's in-place method comes
-/// first, and the attempts of `op` follow only when that method can return
-/// `NotImplemented`.
-pub(crate) fn augmented_attempts<'a, 'db>(
+// The attempts of the ordering comparison `op`. The swapped method comes
+// first when the right class inherits it from a proper base of the left
+// class, and otherwise after the forward one, even for two of one class.
+fn ordering_attempts<'a, 'db>(
+    program: &Program<'db>,
+    classes: &Classes<'a, 'db>,
+    op: CmpOp,
+    left: Option<usize>,
+    right: Option<usize>,
+) -> Vec<Attempt<'a>> {
+    let Some((forward, swapped)) = ordering_methods(op) else {
+        return Vec::new();
+    };
+    let order = match (left, right) {
+        (Some(a), Some(b))
+            if a != b && classes.line(b).contains(&a) && classes.defined(b, swapped).is_some() =>
+        {
+            vec![(Side::Right, b, swapped), (Side::Left, a, forward)]
+        }
+        (Some(a), Some(b)) => vec![(Side::Left, a, forward), (Side::Right, b, swapped)],
+        (Some(a), None) => vec![(Side::Left, a, forward)],
+        (None, Some(b)) => vec![(Side::Right, b, swapped)],
+        (None, None) => Vec::new(),
+    };
+    sequence(program, classes, order, left, right)
+}
+
+// The attempts of the augmented assignment `op=` between operands whose
+// classes are `left` and `right`. The left operand's in-place method comes
+// first, and the attempts of `op` follow only when that method can return
+// `NotImplemented`.
+fn augmented_attempts<'a, 'db>(
     program: &Program<'db>,
     classes: &Classes<'a, 'db>,
     op: Operator,
@@ -140,8 +170,58 @@ pub(crate) fn augmented_attempts<'a, 'db>(
             return list;
         }
     }
-    list.extend(attempts(program, classes, op, left, right));
+    list.extend(binary_attempts(program, classes, op, left, right));
     list
+}
+
+// Look up the methods of `order`, in the order that Python calls them, until
+// one cannot return `NotImplemented`.
+fn sequence<'a, 'db>(
+    program: &Program<'db>,
+    classes: &Classes<'a, 'db>,
+    order: Vec<(Side, usize, Dunder)>,
+    left: Option<usize>,
+    right: Option<usize>,
+) -> Vec<Attempt<'a>> {
+    let mut attempts = Vec::new();
+    for (side, concrete, dunder) in order {
+        let Some((owner, def)) = classes.defined(concrete, dunder) else {
+            continue;
+        };
+        let module = classes.entries[owner].module;
+        let defers = classes::defers(&program.modules[module].model, def);
+        let other = match side {
+            Side::Left => right,
+            Side::Right => left,
+        };
+        attempts.push(Attempt {
+            side,
+            dunder,
+            owner,
+            def,
+            concrete,
+            other,
+            defers,
+        });
+        if !defers {
+            break;
+        }
+    }
+    attempts
+}
+
+// The methods of the ordering comparison `op`, and the methods that the
+// other operand receives for the swapped comparison.
+fn ordering_methods(op: CmpOp) -> Option<(Dunder, Dunder)> {
+    Some(match op {
+        CmpOp::Lt => (Dunder::Lt, Dunder::Gt),
+        CmpOp::LtE => (Dunder::Le, Dunder::Ge),
+        CmpOp::Gt => (Dunder::Gt, Dunder::Lt),
+        CmpOp::GtE => (Dunder::Ge, Dunder::Le),
+        CmpOp::Eq | CmpOp::NotEq | CmpOp::Is | CmpOp::IsNot | CmpOp::In | CmpOp::NotIn => {
+            return None;
+        }
+    })
 }
 
 /// The method that the unary operator `op` calls on its operand, or `None`

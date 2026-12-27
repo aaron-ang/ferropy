@@ -17,6 +17,16 @@ pub(crate) enum Dunder {
     Eq,
     #[strum(serialize = "__hash__")]
     Hash,
+    #[strum(serialize = "__ne__")]
+    Ne,
+    #[strum(serialize = "__lt__")]
+    Lt,
+    #[strum(serialize = "__le__")]
+    Le,
+    #[strum(serialize = "__gt__")]
+    Gt,
+    #[strum(serialize = "__ge__")]
+    Ge,
     #[strum(serialize = "__add__")]
     Add,
     #[strum(serialize = "__sub__")]
@@ -112,8 +122,13 @@ enum Kind {
     Del,
     /// `__repr__` and `__str__`, which convert an object to text.
     Text,
+    /// `__eq__` and `__ne__`, which the runtime calls and which can return
+    /// `NotImplemented`.
     Eq,
     Hash,
+    /// `__lt__`, `__le__`, `__gt__` and `__ge__`, which can return
+    /// `NotImplemented`.
+    Ordering,
     /// A method of a binary operator, which can return `NotImplemented`.
     Binary,
     /// A method of an augmented assignment, which can return `NotImplemented`.
@@ -128,8 +143,9 @@ impl Dunder {
             Self::Init => Kind::Init,
             Self::Del => Kind::Del,
             Self::Repr | Self::Str => Kind::Text,
-            Self::Eq => Kind::Eq,
+            Self::Eq | Self::Ne => Kind::Eq,
             Self::Hash => Kind::Hash,
+            Self::Lt | Self::Le | Self::Gt | Self::Ge => Kind::Ordering,
             Self::Add
             | Self::Sub
             | Self::Mul
@@ -181,6 +197,7 @@ impl Dunder {
             | Kind::Del
             | Kind::Eq
             | Kind::Hash
+            | Kind::Ordering
             | Kind::Binary
             | Kind::InPlace
             | Kind::Unary => false,
@@ -191,7 +208,7 @@ impl Dunder {
     /// then tries the other operand or the reflected method.
     pub(crate) fn can_defer(self) -> bool {
         match self.kind() {
-            Kind::Eq | Kind::Binary | Kind::InPlace => true,
+            Kind::Eq | Kind::Ordering | Kind::Binary | Kind::InPlace => true,
             Kind::Init | Kind::Del | Kind::Text | Kind::Hash | Kind::Unary => false,
         }
     }
@@ -200,7 +217,7 @@ impl Dunder {
     pub(crate) fn called_by_runtime(self) -> bool {
         match self.kind() {
             Kind::Del | Kind::Text | Kind::Eq | Kind::Hash => true,
-            Kind::Init | Kind::Binary | Kind::InPlace | Kind::Unary => false,
+            Kind::Init | Kind::Ordering | Kind::Binary | Kind::InPlace | Kind::Unary => false,
         }
     }
 
@@ -210,7 +227,7 @@ impl Dunder {
         match self.kind() {
             Kind::Init => None,
             Kind::Del | Kind::Text | Kind::Hash | Kind::Unary => Some(1),
-            Kind::Eq | Kind::Binary | Kind::InPlace => Some(2),
+            Kind::Eq | Kind::Ordering | Kind::Binary | Kind::InPlace => Some(2),
         }
     }
 }
