@@ -566,3 +566,56 @@ fn final_module_binding_overrides_a_conditional_import() {
         ),
     ]);
 }
+
+#[test]
+fn rejects_a_module_level_getattr() {
+    insta::assert_snapshot!(differential::rejected(Program::from([
+        ("input.py", "import aliased, ann, assign, branch, fromimp, gl, lam, loops, plain\n\n\ndef __getattr__(name: str) -> int:\n    return 0\n"),
+        ("plain.py", "def __getattr__(name: str) -> int:\n    return 1\n"),
+        ("branch.py", "flag = [1]\nif flag:\n    def __getattr__(name: str) -> int:\n        return 2\n"),
+        ("assign.py", "def f(name: str) -> int:\n    return 3\n\n\n__getattr__ = f\n"),
+        ("lam.py", "__getattr__ = lambda name: 4\n"),
+        ("fromimp.py", "from plain import __getattr__\n"),
+        ("aliased.py", "import plain as __getattr__\n"),
+        ("loops.py", "for __getattr__ in range(2):\n    pass\n"),
+        ("gl.py", "def set_it() -> None:\n    global __getattr__\n    __getattr__ = lambda name: 5\n"),
+        ("lib2.py", "def __getattr__(name: str) -> int:\n    return 6\n"),
+        ("ann.py", "from typing import Annotated\nimport lib2\n\nX: Annotated[int, lib2.nope] = 1\nprint(X)\n"),
+    ])), @"
+    aliased.py:1:8: error[unsupported-syntax] a module-level `__getattr__` is not supported
+    assign.py:5:1: error[unsupported-syntax] a module-level `__getattr__` is not supported
+    branch.py:3:9: error[unsupported-syntax] a module-level `__getattr__` is not supported
+    fromimp.py:1:19: error[unsupported-syntax] a module-level `__getattr__` is not supported
+    gl.py:2:12: warning[unresolved-global] Invalid global declaration of `__getattr__`: `__getattr__` has no declarations or bindings in the global scope
+    gl.py:3:5: error[unsupported-syntax] a module-level `__getattr__` is not supported
+    gl.py:3:26: error[dynamic-type] `name` has type Unknown
+    input.py:4:5: error[unsupported-syntax] a module-level `__getattr__` is not supported
+    lam.py:1:1: error[unsupported-syntax] a module-level `__getattr__` is not supported
+    lam.py:1:22: error[dynamic-type] `name` has type Unknown
+    lib2.py:1:5: error[unsupported-syntax] a module-level `__getattr__` is not supported
+    loops.py:1:5: error[unsupported-syntax] a module-level `__getattr__` is not supported
+    plain.py:1:5: error[unsupported-syntax] a module-level `__getattr__` is not supported
+    ");
+}
+
+#[test]
+fn getattr_names_that_are_not_module_attributes_stay_accepted() {
+    differential::compare(indoc! {"
+        if False:
+            def __getattr__(name: str) -> int:
+                return 10
+
+
+        def g() -> int:
+            __getattr__ = 5
+            return __getattr__
+
+
+        def h(__getattr__: int) -> int:
+            return __getattr__
+
+
+        comp = [__getattr__ for __getattr__ in range(2)]
+        print(g(), h(1), comp)
+    "});
+}

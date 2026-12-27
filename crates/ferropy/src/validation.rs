@@ -3,6 +3,7 @@
 mod aliases;
 mod classes;
 mod items;
+mod module_getattr;
 mod named;
 mod operators;
 mod patterns;
@@ -262,6 +263,7 @@ fn validate_module(
         parsed.suite(),
         &mut validator.report,
     );
+    module_getattr::check(model, parsed, &mut validator.report);
     (validator.report, validator.tainted)
 }
 
