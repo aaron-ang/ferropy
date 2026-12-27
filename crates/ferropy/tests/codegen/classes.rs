@@ -895,6 +895,29 @@ fn inherited_accessors_and_finalizers() {
 }
 
 #[test]
+fn a_method_keeps_the_object_that_super_passes_on() {
+    differential::compare(indoc! {r#"
+        class Base:
+            def __del__(self) -> None:
+                print("del")
+
+            def take(self) -> None:
+                self = self
+                print("take")
+
+
+        class Derived(Base):
+            def run(self) -> None:
+                super().take()
+                print("after")
+
+
+        Derived().run()
+        print("end")
+    "#});
+}
+
+#[test]
 fn inherited_attributes_and_slots() {
     differential::compare(include_str!("../fixtures/inherited_attributes.py"));
 }

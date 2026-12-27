@@ -344,12 +344,21 @@ impl Emitter<'_, '_> {
             return None;
         }
         let (id, ty) = (local.id(), local.ty);
-        let value = if owned {
+        let value = if owned && self.outlives(local, ty) {
+            quote!(#id.clone())
+        } else if owned {
             self.ownership.read(id, range)
         } else {
             self.ownership.borrow(id, range)
         };
         Some((value, ty))
+    }
+
+    // Report whether `local` keeps its value after the last read. Moving the
+    // value out would run a generator's `finally` clauses or a `__del__` while
+    // Python still keeps it.
+    fn outlives(&self, local: &Local, storage: RustType) -> bool {
+        local.closes() || self.classes.finalizes() && classes::nests(storage)
     }
 
     // Read the value of a local that a nested function reads, at its
@@ -456,9 +465,7 @@ impl Emitter<'_, '_> {
             return load(&place, storage, narrowed, owned, |_| place.clone());
         }
         let range = name.range();
-        // Moving the last read out of a variable would run a generator's `finally`
-        // clauses or a `__del__` while Python still keeps the value.
-        let kept = local.closes() || self.classes.finalizes() && classes::nests(storage);
+        let kept = self.outlives(local, storage);
         load(&quote!(#id), storage, narrowed, owned, |owned| {
             if owned && kept {
                 quote!(#id.clone())
