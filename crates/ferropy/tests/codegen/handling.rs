@@ -313,6 +313,44 @@ fn rejects_reads_that_an_earlier_except_star_clause_changes() {
     ");
 }
 
+// ty narrows one operand by the literal type of the other.
+#[test]
+fn rejects_comparisons_with_a_type_that_ignores_an_early_exit() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        def finishes(want: bool, count: int) -> None:
+            done = False
+            try:
+                print(1 // count)
+                done = True
+            finally:
+                if want == done:
+                    print("yes" if want else "no")
+                print(done < count)
+
+        finishes(True, 1)
+    "#}), @"input.py:7:20: error[unsupported-syntax] reading `done` where a `try` statement that ends early can leave another type is not supported yet");
+}
+
+#[test]
+fn clauses_change_the_items_of_a_dict() {
+    differential::compare(indoc! {r#"
+        def main(counts: dict[str, int], count: int) -> None:
+            try:
+                counts["a"] += 1
+                print(1 // count)
+                counts["a"] += 1
+            finally:
+                counts["a"] += 10
+                print(counts["a"])
+
+        main({"a": 0}, 1)
+        try:
+            main({"a": 0}, 0)
+        except ZeroDivisionError:
+            print("zero")
+    "#});
+}
+
 #[test]
 fn a_rejected_handler_keeps_earlier_rejections() {
     insta::assert_snapshot!(differential::rejected(indoc! {r#"
@@ -713,14 +751,6 @@ fn rejects_reads_that_ty_cannot_show_to_be_safe() {
             finally:
                 print(len(name))
 
-        def items(numbers: list[int]) -> None:
-            counts = {"done": 0}
-            try:
-                for number in numbers:
-                    counts["done"] += 6 // number
-            finally:
-                print(counts["done"])
-
         def replaces(count: int) -> None:
             for index in range(3):
                 try:
@@ -744,15 +774,13 @@ fn rejects_reads_that_ty_cannot_show_to_be_safe() {
                         print("six", number)
 
         rebinds("a", 1)
-        items([1, 0])
         replaces(1)
         compares(8)
     "#}), @"
     input.py:8:19: error[unsupported-syntax] reading `name` where a `try` statement that ends early can leave another type is not supported yet
-    input.py:16:15: error[unsupported-syntax] reading `counts` where a `try` statement that ends early can leave another type is not supported yet
-    input.py:28:15: error[unsupported-syntax] reading `state` where a `try` statement that ends early can leave another type is not supported yet
-    input.py:38:30: error[unsupported-syntax] reading `number` where a `try` statement that ends early can leave another type is not supported yet
-    input.py:38:30: error[unsupported-type] `number` has type Never
+    input.py:20:15: error[unsupported-syntax] reading `state` where a `try` statement that ends early can leave another type is not supported yet
+    input.py:30:30: error[unsupported-syntax] reading `number` where a `try` statement that ends early can leave another type is not supported yet
+    input.py:30:30: error[unsupported-type] `number` has type Never
     ");
 }
 

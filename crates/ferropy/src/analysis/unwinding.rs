@@ -17,8 +17,9 @@
 use std::collections::{HashMap, HashSet};
 
 use ruff_python_ast::{
-    Alias, ExceptHandler, Expr, ExprList, ExprName, ExprTuple, InterpolatedStringElement, Operator,
-    Parameters, Pattern, Stmt, StmtAugAssign, StmtFor, StmtTry, StmtWhile,
+    Alias, CmpOp, ExceptHandler, Expr, ExprList, ExprName, ExprSubscript, ExprTuple,
+    InterpolatedStringElement, Operator, Parameters, Pattern, Stmt, StmtAugAssign, StmtFor,
+    StmtTry, StmtWhile,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
@@ -281,6 +282,16 @@ impl<'db> Scope<'_, 'db> {
             && place.types.iter().copied().all(covers)
             // A literal type does not cover the result of an operation.
             && (!place.augmented || self.numbers_and_text().into_iter().any(covers))
+    }
+
+    // The type of what `item`, which a list or a dict holds, can be.
+    fn item_type(&self, item: &ExprSubscript) -> Option<Type<'db>> {
+        let (db, environment) = (self.model.db(), self.model.program_environment());
+        let container = item.value.inferred_type(self.model)?;
+        [KnownClass::List, KnownClass::Dict]
+            .into_iter()
+            .find_map(|class| container.known_specialization(db, &environment, class))
+            .and_then(|specialization| specialization.types(db).last().copied())
     }
 
     fn numbers_and_text(&self) -> [Type<'db>; 3] {
@@ -556,10 +567,11 @@ impl<'a> Visitor<'a> for Scope<'_, '_> {
                 self.read(key, expr, harmless);
             } else {
                 // The value from before the store has the attribute's declared
-                // type. Nothing gives that of an item, so no type covers one.
+                // type.
                 let ty = match expr {
                     Expr::Name(_) => expr.inferred_type(self.model),
                     Expr::Attribute(attribute) => analysis::attribute_type(self.model, attribute),
+                    Expr::Subscript(subscript) => self.item_type(subscript),
                     _ => None,
                 };
                 // ty does not narrow a property that the code assigns.
@@ -578,8 +590,25 @@ impl<'a> Visitor<'a> for Scope<'_, '_> {
                     .extend([operation.left.range(), operation.right.range()]);
             }
             Expr::Compare(comparison) if self.computed(expr) => {
-                self.harmless
-                    .extend(comparison.operands.iter().map(Ranged::range));
+                // ty narrows an operand of these kinds, or the argument of a
+                // call, by the literal type of the other operand. An ordering
+                // narrows only the argument of `len`.
+                let ordering = comparison
+                    .ops
+                    .iter()
+                    .all(|op| matches!(op, CmpOp::Lt | CmpOp::LtE | CmpOp::Gt | CmpOp::GtE));
+                let narrowed = |operand: &Expr| match operand {
+                    Expr::Call(_) | Expr::Named(_) => true,
+                    Expr::Name(_) | Expr::Attribute(_) | Expr::Subscript(_) => !ordering,
+                    _ => false,
+                };
+                let operands = &comparison.operands;
+                for (index, operand) in operands.iter().enumerate() {
+                    let mut others = operands.iter().enumerate();
+                    if others.all(|(other, operand)| other == index || !narrowed(operand)) {
+                        self.harmless.insert(operand.range());
+                    }
+                }
             }
             Expr::FString(string) if self.computed(expr) => {
                 let fields = string
