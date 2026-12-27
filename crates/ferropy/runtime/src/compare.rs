@@ -400,6 +400,17 @@ impl Order {
         }
     }
 
+    // The operator that the right operand's method for `self` is, as `b > a`
+    // for `a < b`.
+    fn reflected(self) -> Self {
+        match self {
+            Self::Lt => Self::Gt,
+            Self::Le => Self::Ge,
+            Self::Gt => Self::Lt,
+            Self::Ge => Self::Le,
+        }
+    }
+
     pub(crate) fn holds(self, ordering: Ordering) -> bool {
         match self {
             Self::Lt => ordering.is_lt(),
@@ -476,6 +487,32 @@ pub(crate) fn order(a: &Value, b: &Value, op: Order) -> Result<bool> {
     unreachable!("the pairs repeat before the restart count overflows")
 }
 
+// Order a pair with an object on either side, asking the methods as `<` does:
+// the right operand's first when its class inherits from that of the left
+// one, then the left operand's, then the right operand's reflected one. `None`
+// when no method answers.
+fn order_objects(a: &Value, b: &Value, op: Order) -> Result<Option<bool>> {
+    let inherits = match (a, b) {
+        (Value::Object(x), Value::Object(y)) => {
+            !ptr::eq(x.class(), y.class()) && y.class().inherits(x.class())
+        }
+        _ => false,
+    };
+    let attempts = if inherits {
+        [(b, a, op.reflected()), (a, b, op)]
+    } else {
+        [(a, b, op), (b, a, op.reflected())]
+    };
+    for (value, other, op) in attempts {
+        if let Value::Object(object) = value
+            && let Some(answer) = object.order(other, op)?
+        {
+            return Ok(Some(answer));
+        }
+    }
+    Ok(None)
+}
+
 fn order_items(a: &Value, b: &Value, op: Order) -> Result<bool> {
     let unsupported = || {
         raise!(
@@ -486,6 +523,9 @@ fn order_items(a: &Value, b: &Value, op: Order) -> Result<bool> {
             b.type_name()
         )
     };
+    if matches!(a, Value::Object(_)) || matches!(b, Value::Object(_)) {
+        return order_objects(a, b, op)?.ok_or_else(unsupported);
+    }
     match (a, b) {
         (Value::Str(x), Value::Str(y)) => Ok(op.holds(x.cmp(y))),
         (Value::Bytes(x), Value::Bytes(y)) => Ok(x.compare(y, op)),

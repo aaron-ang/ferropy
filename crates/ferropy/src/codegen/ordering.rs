@@ -4,7 +4,7 @@
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprAttribute, ExprCall};
+use ruff_python_ast::{CmpOp, Expr, ExprAttribute, ExprCall};
 use ruff_text_size::Ranged;
 use ty_python_core::definition::{Definition, DefinitionKind};
 use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type, UnionType, ide_support};
@@ -15,6 +15,7 @@ use super::{Emitter, Unsupported};
 use crate::analysis::{
     self,
     aliases::{self, InferredType},
+    operators,
 };
 use crate::program::{Module, Program};
 use crate::rust_type::{self, RustType};
@@ -26,13 +27,109 @@ use crate::rust_type::{self, RustType};
 // argument joins its element types, which is enough, since the runtime
 // orders any mix of orderable values as `<` does. A recursive type is
 // rejected, since its values may contain themselves.
-fn orderable<'db>(db: &'db dyn Db, environment: &ProgramEnvironment<'db>, ty: Type<'db>) -> bool {
-    fn walk<'db>(
-        db: &'db dyn Db,
-        environment: &ProgramEnvironment<'db>,
-        ty: Type<'db>,
-        enclosing: &mut Vec<Type<'db>>,
-    ) -> bool {
+//
+// An object is orderable when its methods accept every value that it can meet.
+// ty does not check this, since the protocol of `sorted` takes any parameter
+// and lists compare without regard to their elements. A union holds at most
+// one class, and the elements of a tuple count as a union.
+// TODO: Check a tuple's elements by position once ty exposes their types.
+impl<'db> Emitter<'_, 'db> {
+    fn orderable(&self, op: CmpOp, ty: Type<'db>) -> bool {
+        self.orderable_within(op, ty, &mut Vec::new())
+    }
+
+    // Collect the types of the values that ordering a value of `ty` can reach:
+    // `ty` itself, or the elements of lists and tuples at any depth. A list or
+    // tuple in a union counts too, since the other members can meet it.
+    fn leaves(&self, ty: Type<'db>, enclosing: &mut Vec<Type<'db>>, leaves: &mut Vec<Type<'db>>) {
+        let ty = aliases::expand(self.model.db(), ty);
+        if enclosing.contains(&ty) {
+            return;
+        }
+        enclosing.push(ty);
+        let members = self.members(ty);
+        for &member in &members {
+            let items = self.sequence_items(member);
+            if items.is_none() || members.len() > 1 {
+                leaves.push(member);
+            }
+            for item in items.into_iter().flatten() {
+                self.leaves(item, enclosing, leaves);
+            }
+        }
+        enclosing.pop();
+    }
+
+    fn members(&self, ty: Type<'db>) -> Vec<Type<'db>> {
+        match ty {
+            Type::Union(union) => union.elements(self.model.db()).to_vec(),
+            _ => vec![ty],
+        }
+    }
+
+    // The element types of a list or tuple, or of each one in a union of them.
+    fn sequence_items(&self, ty: Type<'db>) -> Option<Vec<Type<'db>>> {
+        let environment = self.model.program_environment();
+        let classes = [KnownClass::List, KnownClass::Tuple];
+        arguments(self.model.db(), &environment, ty, &classes, 0)
+    }
+
+    // Report a comparison of two lists or tuples that hold objects whose
+    // methods may not accept each other.
+    pub(super) fn check_ordered_pair(&self, op: CmpOp, left: &Expr, right: &Expr) -> Result<()> {
+        // Displays of one length compare their elements by position.
+        if let (Expr::Tuple(a), Expr::Tuple(b)) = (left, right)
+            && a.len() == b.len()
+            && !a.iter().chain(b).any(Expr::is_starred_expr)
+        {
+            return a
+                .iter()
+                .zip(b)
+                .try_for_each(|(a, b)| self.check_ordered_pair(op, a, b));
+        }
+        // An empty list has no element to order with those of another list.
+        let list = |expr: &Expr| self.ty(expr).is_ok_and(|ty| ty == RustType::List);
+        let empty = |expr: &Expr| matches!(expr, Expr::List(list) if list.is_empty());
+        if (empty(left) || empty(right)) && list(left) && list(right) {
+            return Ok(());
+        }
+        let (Some(a), Some(b)) = (
+            left.inferred_type(&self.model),
+            right.inferred_type(&self.model),
+        ) else {
+            return Ok(());
+        };
+        let db = self.model.db();
+        let environment = self.model.program_environment();
+        let both = UnionType::from_two_elements(db, &environment, a, b);
+        let mut leaves = Vec::new();
+        self.leaves(both, &mut Vec::new(), &mut leaves);
+        let proven = leaves.iter().all(|&leaf| match self.rust_type(leaf) {
+            Ok(RustType::Object(_)) => self.orderable(op, both),
+            // A value of these types can be an object of any class, which can
+            // meet any other value of the type.
+            Ok(RustType::Value | RustType::Exception) => {
+                self.accept(op, 0..self.classes.entries.len(), &leaves)
+            }
+            _ => true,
+        });
+        if proven {
+            return Ok(());
+        }
+        Err(Unsupported::error(
+            left,
+            "unsupported-operation",
+            format!(
+                "ordering `{}` values with `{op}`",
+                both.display(db, &environment)
+            ),
+            false,
+        ))
+    }
+
+    fn orderable_within(&self, op: CmpOp, ty: Type<'db>, enclosing: &mut Vec<Type<'db>>) -> bool {
+        let db = self.model.db();
+        let environment = self.model.program_environment();
         let ty = aliases::expand(db, ty);
         if rust_type::contains_dynamic(db, ty) || enclosing.contains(&ty) {
             return false;
@@ -45,32 +142,85 @@ fn orderable<'db>(db: &'db dyn Db, environment: &ProgramEnvironment<'db>, ty: Ty
                 KnownClass::Bytes,
             ]
             .into_iter()
-            .any(|class| ty.is_assignable_to(db, environment, class.to_instance(db, environment)))
+            .any(|class| ty.is_assignable_to(db, &environment, class.to_instance(db, &environment)))
         };
-        let members = match ty {
-            Type::Union(union) => union.elements(db).to_vec(),
-            _ => vec![ty],
+        let members = self.members(ty);
+        let mut object = None;
+        let mut items = Vec::new();
+        for &member in &members {
+            if let Ok(RustType::Object(class)) = self.rust_type(member) {
+                if object.replace(class.index).is_some() {
+                    return false;
+                }
+            } else if !scalar(member) {
+                let Some(types) = self.sequence_items(member) else {
+                    return false;
+                };
+                items.extend(types);
+            }
+        }
+        if object
+            .is_some_and(|class| !self.accept(op, self.program.classes.family(class), &members))
+        {
+            return false;
+        }
+        // Two sequences of a union can meet, and then so do their elements.
+        let Some(items) = items
+            .into_iter()
+            .reduce(|a, b| UnionType::from_two_elements(db, &environment, a, b))
+        else {
+            return true;
         };
         enclosing.push(ty);
-        let orderable = members.into_iter().all(|member| {
-            scalar(member)
-                || arguments(
-                    db,
-                    environment,
-                    member,
-                    &[KnownClass::List, KnownClass::Tuple],
-                    0,
-                )
-                .is_some_and(|types| {
-                    types
-                        .into_iter()
-                        .all(|ty| walk(db, environment, ty, enclosing))
-                })
-        });
+        let orderable = self.orderable_within(op, items, enclosing);
         enclosing.pop();
         orderable
     }
-    walk(db, environment, ty, &mut Vec::new())
+
+    // Report whether the methods that `op` can call on an object of one of
+    // `classes` accept a value of each type in `others`.
+    fn accept(
+        &self,
+        op: CmpOp,
+        mut classes: impl Iterator<Item = usize>,
+        others: &[Type<'db>],
+    ) -> bool {
+        let db = self.model.db();
+        let environment = self.model.program_environment();
+        let program = self.program;
+        let Some((forward, swapped)) = operators::ordering_methods(op) else {
+            return false;
+        };
+        let accepts = |owner: usize, annotation: &Expr| {
+            let model = &program.modules[self.classes.entries[owner].module].model;
+            let Some(parameter) = annotation.inferred_type(model) else {
+                return false;
+            };
+            let scope = program.classes.scope(Some(owner));
+            let represented = rust_type::to_rust_type(db, &environment, scope, parameter);
+            others.iter().all(|&other| {
+                // `Self` is a type variable, which only its class represents.
+                other.is_assignable_to(db, &environment, parameter)
+                    || matches!(
+                        (&represented, self.rust_type(other)),
+                        (Ok(RustType::Object(base)), Ok(RustType::Object(class))) if base.holds(class)
+                    )
+            })
+        };
+        classes.all(|concrete| {
+            [forward, swapped].into_iter().all(|name| {
+                self.classes
+                    .defined(concrete, name)
+                    .is_none_or(|(owner, def)| {
+                        def.parameters
+                            .iter_non_variadic_params()
+                            .nth(1)
+                            .and_then(|parameter| parameter.annotation())
+                            .is_none_or(|annotation| accepts(owner, annotation))
+                    })
+            })
+        })
+    }
 }
 
 // The type argument at `index` of each member of a union of instances of
@@ -427,10 +577,9 @@ impl<'db> Emitter<'_, 'db> {
                 true,
             ));
         };
-        let Some(ty) = types
-            .into_iter()
-            .find(|&ty| !orderable(db, &environment, ty))
-        else {
+        // `max` asks `>`, which checks the same two methods as `<`.
+        let op = CmpOp::Lt;
+        let Some(ty) = types.into_iter().find(|&ty| !self.orderable(op, ty)) else {
             return Ok(());
         };
         Err(Unsupported::error(
@@ -549,10 +698,7 @@ impl<'db> Emitter<'_, 'db> {
                 true,
             )
         })?;
-        if let Some(ty) = types
-            .into_iter()
-            .find(|&ty| !orderable(db, &environment, ty))
-        {
+        if let Some(ty) = types.into_iter().find(|&ty| !self.orderable(CmpOp::Lt, ty)) {
             return Err(Unsupported::error(
                 call,
                 "unsupported-operation",

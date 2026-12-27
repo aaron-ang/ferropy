@@ -206,9 +206,7 @@ impl Validator<'_, '_> {
             .and_then(|parameter| parameter.annotation());
         // An ordinary call passes a `bool` to an `int` parameter, as `convert`
         // does, so the attempt must too.
-        let accepts = |param: RustType| {
-            param.join(other) == param || (param == RustType::Int && other == RustType::Bool)
-        };
+        let accepts = |param: RustType| operators::accepts(param, other);
         if let Some(annotation) = parameter
             && let Some(ty) = annotation.inferred_type(owner)
             && !self.rust_type(ty).is_ok_and(accepts)

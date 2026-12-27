@@ -56,6 +56,14 @@ reaches containers nested 10,000 deep. The limit in CPython depends on the
 release, and is lower in 3.11 and higher from 3.14. Without an `__eq__`, native
 code has no limit and raises the error only for a comparison that never ends.
 
+## Sorting objects
+
+Python does not specify which `__lt__` calls `sorted`, `min` and `max` make,
+or in what order. Native code can make a different number of them than
+CPython, and an inconsistent `__lt__` can leave the values in another order.
+Sorting never loses or repeats a value. Comparing nested lists or tuples with
+`<` can also call `__eq__` fewer times than CPython does.
+
 ## `list.index` before Python 3.14
 
 When `list.index` finds nothing, CPython 3.11 to 3.13 call the `__repr__` of

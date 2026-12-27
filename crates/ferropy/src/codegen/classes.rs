@@ -264,6 +264,7 @@ fn equality(classes: &Classes, shared: &Shared, index: usize) -> TokenStream {
             const COMPARES: bool = true;
         )
     });
+    let order = ordering(classes, shared, index);
     let hash = if classes.unhashable(index) {
         Some(quote! {
             fn hash(_: &rt::Object<Self>) -> rt::Result<Option<PyInt>> {
@@ -286,7 +287,68 @@ fn equality(classes: &Classes, shared: &Shared, index: usize) -> TokenStream {
             }
         })
     };
-    quote!(#compares #equals #not_equals #hash)
+    quote!(#compares #equals #not_equals #order #hash)
+}
+
+// Emit the method that the runtime calls for an ordering operator on an object
+// of the class at `index`, which answers `None` for an operator the class does
+// not define.
+fn ordering(classes: &Classes, shared: &Shared, index: usize) -> Option<TokenStream> {
+    let methods = [
+        (Dunder::Lt, quote!(Lt)),
+        (Dunder::Le, quote!(Le)),
+        (Dunder::Gt, quote!(Gt)),
+        (Dunder::Ge, quote!(Ge)),
+    ];
+    if methods
+        .iter()
+        .all(|(name, _)| hook(classes, shared, index, *name).is_none())
+    {
+        return None;
+    }
+    let mut arms = Vec::new();
+    for (name, operator) in methods {
+        let body = match hook(classes, shared, index, name) {
+            // The gate admits an object into a container only when the
+            // parameter takes every object of its family, so any other
+            // parameter is never called from the runtime.
+            Some(sig) if sig.params.get(1).is_some_and(|&ty| takes_objects(ty)) => {
+                let (other, _) = expr::unbox(quote!(other.clone()), sig.params[1])
+                    .expect("the gate admits only objects and values as an ordering operand");
+                let call = run(sig, shared, Some(&format_ident!("other")));
+                // A method that can return `NotImplemented` already answers an
+                // `Option`.
+                let returned = match sig.returns {
+                    RustType::Bool => quote!(#call.map(Some)),
+                    RustType::None => quote!(#call.map(|()| None)),
+                    _ => call,
+                };
+                quote! {{
+                    let other = &#other;
+                    #returned
+                }}
+            }
+            Some(_) | None => quote!(Ok(None)),
+        };
+        arms.push(quote!(rt::Order::#operator => #body,));
+    }
+    Some(quote! {
+        fn order(object: &rt::Object<Self>, other: &Value, op: rt::Order) -> rt::Result<Option<bool>> {
+            match op {
+                #(#arms)*
+            }
+        }
+    })
+}
+
+// Report whether a parameter takes an object, an exception or any value, which is what the
+// runtime passes for the other operand.
+fn takes_objects(ty: RustType) -> bool {
+    match ty {
+        RustType::Value | RustType::Object(_) | RustType::Exception => true,
+        RustType::Optional(inner) => takes_objects(*inner),
+        _ => false,
+    }
 }
 
 // The handle to an object of `class` or one of its subclasses. Attributes

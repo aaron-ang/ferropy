@@ -128,6 +128,7 @@ impl Emitter<'_, '_> {
             return Ok(negate_if(*op != CmpOp::Eq, test));
         }
         if l == r && ordering && matches!(l, List | Tuple) {
+            self.check_ordered_pair(*op, &cmp.operands[index], &cmp.operands[index + 1])?;
             let order = match op {
                 CmpOp::Lt => quote!(Lt),
                 CmpOp::LtE => quote!(Le),

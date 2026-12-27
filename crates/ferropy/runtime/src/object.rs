@@ -20,7 +20,7 @@ use std::{
 };
 
 use crate::{
-    Exception, Global, PyInt, Raisable, Result, Value, eprintln, error, function, hash,
+    Exception, Global, Order, PyInt, Raisable, Result, Value, eprintln, error, function, hash,
     key::Refusal, raise, repr, value,
 };
 
@@ -131,6 +131,18 @@ pub trait Instance: Sized + 'static {
     /// Raises what `__ne__` or `__eq__` raises.
     fn not_equals(object: &Object<Self>, other: &Value) -> Result<Option<bool>> {
         Ok(Self::equals(object, other)?.map(|equal| !equal))
+    }
+
+    /// Call the class's method for the ordering operator `op` on `object`, with
+    /// `other` on the right. `None` answers for `NotImplemented`, and for a
+    /// class without the method.
+    ///
+    /// # Errors
+    ///
+    /// Raises what the method raises.
+    fn order(object: &Object<Self>, other: &Value, op: Order) -> Result<Option<bool>> {
+        let _ = (object, other, op);
+        Ok(None)
     }
 
     /// Call the class's `__hash__`. A class without one answers `None`, and its
@@ -288,6 +300,7 @@ trait Erased: Any {
     fn compares(&self) -> bool;
     fn equals(self: Rc<Self>, other: &Value) -> Result<Option<bool>>;
     fn not_equals(self: Rc<Self>, other: &Value) -> Result<Option<bool>>;
+    fn order(self: Rc<Self>, other: &Value, op: Order) -> Result<Option<bool>>;
     fn hash(self: Rc<Self>) -> Result<Option<PyInt>>;
 }
 
@@ -332,6 +345,10 @@ impl<T: Instance> Erased for Body<T> {
         T::not_equals(&Object(self), other)
     }
 
+    fn order(self: Rc<Self>, other: &Value, op: Order) -> Result<Option<bool>> {
+        T::order(&Object(self), other, op)
+    }
+
     fn hash(self: Rc<Self>) -> Result<Option<PyInt>> {
         T::hash(&Object(self))
     }
@@ -373,6 +390,10 @@ impl AnyObject {
 
     pub(crate) fn not_equals(&self, other: &Value) -> Result<Option<bool>> {
         Rc::clone(&self.0).not_equals(other)
+    }
+
+    pub(crate) fn order(&self, other: &Value, op: Order) -> Result<Option<bool>> {
+        Rc::clone(&self.0).order(other, op)
     }
 
     pub(crate) fn hash(&self) -> result::Result<i64, Refusal> {

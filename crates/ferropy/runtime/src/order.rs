@@ -9,6 +9,8 @@
 //! comparison.
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
+use std::mem;
 
 use crate::compare::{self, Order};
 use crate::{Exception, PyList, PyNumber, Result, Value, identity, raise};
@@ -162,23 +164,33 @@ pub fn sorted_by(
 // Compute every key, in order, before comparing any. A key that raises
 // leaves the values as they were.
 pub(crate) fn sort_by(
-    values: &mut Vec<Value>,
+    values: &mut [Value],
     reverse: bool,
     key: impl FnMut(&Value) -> Result<Value>,
 ) -> Result<()> {
     let keys = values.iter().map(key).collect::<Result<Vec<_>>>()?;
-    let mut keyed = keys.into_iter().zip(values.drain(..)).collect::<Vec<_>>();
+    if holds_object(&keys) {
+        return merge(values, &keys, reverse);
+    }
+    let taken = values.iter_mut().map(take);
+    let mut keyed = keys.into_iter().zip(taken).collect::<Vec<_>>();
     let mut error = None;
     if reverse {
         keyed.sort_by(|(a, _), (b, _)| total(b, a, &mut error));
     } else {
         keyed.sort_by(|(a, _), (b, _)| total(a, b, &mut error));
     }
-    values.extend(keyed.into_iter().map(|(_, value)| value));
+    for (slot, (_, value)) in values.iter_mut().zip(keyed) {
+        *slot = value;
+    }
     error.map_or(Ok(()), Err)
 }
 
 pub(crate) fn sort(values: &mut [Value], reverse: bool) -> Result<()> {
+    if holds_object(values) {
+        let keys = values.to_vec();
+        return merge(values, &keys, reverse);
+    }
     let mut error = None;
     if reverse {
         values.sort_by(|a, b| total(b, a, &mut error));
@@ -186,6 +198,98 @@ pub(crate) fn sort(values: &mut [Value], reverse: bool) -> Result<()> {
         values.sort_by(|a, b| total(a, b, &mut error));
     }
     error.map_or(Ok(()), Err)
+}
+
+// Report whether a value, or an element of a list or tuple in it, is an
+// object, whose `<` may run a program's method. Most values hold no container
+// inside another, and the search copies only those that do. It visits each of
+// them once, since one can hold itself.
+fn holds_object(values: &[Value]) -> bool {
+    fn search(items: &[Value], nested: &mut Vec<Value>) -> bool {
+        items.iter().any(|item| {
+            if matches!(item, Value::List(_) | Value::Tuple(_)) {
+                nested.push(item.clone());
+            }
+            matches!(item, Value::Object(_))
+        })
+    }
+    let mut nested = Vec::new();
+    let found = values.iter().any(|value| match value {
+        Value::Object(_) => true,
+        Value::List(list) => search(&list.items(), &mut nested),
+        Value::Tuple(tuple) => search(tuple.values(), &mut nested),
+        _ => false,
+    });
+    if found {
+        return true;
+    }
+    let mut seen = HashSet::new();
+    while let Some(value) = nested.pop() {
+        let found = match &value {
+            Value::List(list) => seen.insert(list.id()) && search(&list.items(), &mut nested),
+            Value::Tuple(tuple) => seen.insert(tuple.id()) && search(tuple.values(), &mut nested),
+            _ => unreachable!("only lists and tuples are nested"),
+        };
+        if found {
+            return true;
+        }
+    }
+    false
+}
+
+// Sort `values` by `keys` with a stable merge sort that asks only `<`, which
+// may raise and may not be a total order, so it cannot panic as std's sort
+// can. A failed comparison leaves every value in place, in some order.
+fn merge(values: &mut [Value], keys: &[Value], reverse: bool) -> Result<()> {
+    let mut order: Vec<usize> = (0..keys.len()).collect();
+    let result = merge_order(&mut order, keys, reverse);
+    let sorted: Vec<Value> = order.into_iter().map(|i| take(&mut values[i])).collect();
+    for (slot, value) in values.iter_mut().zip(sorted) {
+        *slot = value;
+    }
+    result
+}
+
+fn take(slot: &mut Value) -> Value {
+    mem::replace(slot, Value::None)
+}
+
+// Bottom-up merge sort of the indices of `keys`. A merge takes from the right
+// run only when its value orders strictly first, which keeps equal values in
+// their order, in reverse too. The indices stay a permutation at every step,
+// since a merge replaces its run only once it has finished.
+fn merge_order(order: &mut [usize], keys: &[Value], reverse: bool) -> Result<()> {
+    let before = |i: usize, j: usize| {
+        if reverse {
+            compare::order(&keys[j], &keys[i], Order::Lt)
+        } else {
+            compare::order(&keys[i], &keys[j], Order::Lt)
+        }
+    };
+    let len = order.len();
+    let mut width = 1;
+    while width < len {
+        for start in (0..len).step_by(2 * width) {
+            let middle = (start + width).min(len);
+            let end = (start + 2 * width).min(len);
+            let (mut left, mut right) = (start, middle);
+            let mut merged = Vec::with_capacity(end - start);
+            while left < middle && right < end {
+                if before(order[right], order[left])? {
+                    merged.push(order[right]);
+                    right += 1;
+                } else {
+                    merged.push(order[left]);
+                    left += 1;
+                }
+            }
+            merged.extend_from_slice(&order[left..middle]);
+            merged.extend_from_slice(&order[right..end]);
+            order[start..end].copy_from_slice(&merged);
+        }
+        width *= 2;
+    }
+    Ok(())
 }
 
 // Order two values as `<` does where it is total and raises nothing. A NaN

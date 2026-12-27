@@ -216,8 +216,8 @@ impl Dunder {
     /// Report whether the runtime calls the method on an object.
     pub(crate) fn called_by_runtime(self) -> bool {
         match self.kind() {
-            Kind::Del | Kind::Text | Kind::Eq | Kind::Hash => true,
-            Kind::Init | Kind::Ordering | Kind::Binary | Kind::InPlace | Kind::Unary => false,
+            Kind::Del | Kind::Text | Kind::Eq | Kind::Hash | Kind::Ordering => true,
+            Kind::Init | Kind::Binary | Kind::InPlace | Kind::Unary => false,
         }
     }
 

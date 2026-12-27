@@ -207,7 +207,7 @@ impl PyList {
     /// Raises a type error for elements that `<` does not order, which
     /// leaves the elements in an unspecified order.
     pub fn sort(&self, reverse: bool) -> Result<()> {
-        order::sort(&mut self.0.borrow_mut(), reverse)
+        self.sort_with(|values| order::sort(values, reverse))
     }
 
     /// Sort the list in place by the keys of its elements, as `list.sort`
@@ -219,8 +219,15 @@ impl PyList {
     /// error for keys that `<` does not order, and a value error when `key`
     /// changed the list.
     pub fn sort_by(&self, reverse: bool, key: impl FnMut(&Value) -> Result<Value>) -> Result<()> {
+        self.sort_with(|values| order::sort_by(values, reverse, key))
+    }
+
+    // Sort the elements out of the list, so that no borrow is held while an
+    // `<` or a key runs Python code. The list is empty meanwhile, and a change
+    // made to it then is discarded.
+    fn sort_with(&self, sort: impl FnOnce(&mut [Value]) -> Result<()>) -> Result<()> {
         let mut values = mem::take(&mut *self.0.borrow_mut());
-        let sorted = order::sort_by(&mut values, reverse, key);
+        let sorted = sort(&mut values);
         // CPython detects a change by the storage the list allocated since.
         let added = self.0.replace(values);
         sorted?;

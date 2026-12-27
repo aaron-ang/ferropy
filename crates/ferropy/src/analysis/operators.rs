@@ -20,6 +20,12 @@ pub(crate) fn formats_text(op: Operator, left: RustType) -> bool {
     op == Operator::Mod && matches!(left, RustType::String | RustType::Bytes)
 }
 
+/// Report whether a parameter of type `param` takes an argument of type
+/// `other`, as a call passes it: a `bool` for an `int`, too.
+pub(crate) fn accepts(param: RustType, other: RustType) -> bool {
+    param.join(other) == param || (param == RustType::Int && other == RustType::Bool)
+}
+
 /// The operand whose method an attempt calls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Side {
@@ -210,9 +216,9 @@ fn sequence<'a, 'db>(
     attempts
 }
 
-// The methods of the ordering comparison `op`, and the methods that the
-// other operand receives for the swapped comparison.
-fn ordering_methods(op: CmpOp) -> Option<(Dunder, Dunder)> {
+/// The method of the ordering comparison `op`, and the one that the other
+/// operand receives for the swapped comparison.
+pub(crate) fn ordering_methods(op: CmpOp) -> Option<(Dunder, Dunder)> {
     Some(match op {
         CmpOp::Lt => (Dunder::Lt, Dunder::Gt),
         CmpOp::LtE => (Dunder::Le, Dunder::Ge),

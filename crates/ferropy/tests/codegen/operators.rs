@@ -153,3 +153,18 @@ fn ordering_methods_raise_when_no_method_handles_them() {
 fn ordering_methods_raise_their_exceptions() {
     differential::compare_error(include_str!("../fixtures/ordering_raises.py"));
 }
+
+#[test]
+fn ordering_methods_order_containers_of_objects() {
+    differential::compare(include_str!("../fixtures/ordering_containers.py"));
+}
+
+#[test]
+fn ordering_methods_compare_containers_of_objects_as_python_does() {
+    differential::compare(include_str!("../fixtures/ordering_container_calls.py"));
+}
+
+#[test]
+fn ordering_methods_order_objects_whose_class_the_type_does_not_name() {
+    differential::compare(include_str!("../fixtures/ordering_erased.py"));
+}

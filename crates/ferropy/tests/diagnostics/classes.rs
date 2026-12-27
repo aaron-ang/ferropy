@@ -1439,6 +1439,89 @@ fn ordering_methods() {
 }
 
 #[test]
+fn ordering_containers() {
+    let errors = report(indoc! {r#"
+        class Narrow:
+            def __lt__(self, other: int) -> bool:
+                return True
+
+
+        class Left:
+            def __lt__(self, other: "Left") -> bool:
+                return True
+
+
+        class Right:
+            def __lt__(self, other: "Right") -> bool:
+                return True
+
+
+        def sort_union(items: list[Left | Right]) -> None:
+            print(len(sorted(items)))
+
+
+        print(len(sorted([Narrow(), Narrow()])), [Narrow()] < [Narrow()])
+
+
+        class Uneven:
+            def __lt__(self, other: "Uneven") -> bool:
+                return True
+
+            def __gt__(self, other: int) -> bool:
+                return True
+
+            def __le__(self, other: str) -> bool:
+                return True
+
+
+        print(max([Uneven(), Uneven()]), [Uneven()] <= [Uneven()], [Uneven()] > [Uneven()])
+
+
+        def mixed(
+            a: list[Left | int], b: list[tuple[Left, int]], c: list[list[Left] | list[int]]
+        ) -> None:
+            print(len(sorted(a)), len(sorted(b)), len(sorted(c)))
+
+
+        def erased(a: list[Exception], b: list[object]) -> None:
+            print(a < a, b < b)
+
+
+        class Low(Exception):
+            def __lt__(self, other: Exception) -> bool:
+                return True
+
+
+        def beside(a: list[Exception | int], b: list[tuple[Exception, int]]) -> None:
+            print(a < a, b < b)
+
+
+        class Listed:
+            def __gt__(self, other: list[int]) -> bool:
+                return True
+
+
+        print(([],) < (Listed(),))
+    "#});
+    insta::assert_snapshot!(errors, @"
+    input.py:17:15: error[unsupported-operation] ordering `Left | Right` values with `sorted` is not supported
+    input.py:20:11: error[unsupported-operation] ordering `Narrow` values with `sorted` is not supported
+    input.py:20:42: error[unsupported-operation] ordering `list[Narrow]` values with `<` is not supported
+    input.py:34:7: error[unsupported-operation] ordering `Uneven` values with `max` is not supported
+    input.py:34:34: error[unsupported-operation] ordering `list[Uneven]` values with `<=` is not supported
+    input.py:34:60: error[unsupported-operation] ordering `list[Uneven]` values with `>` is not supported
+    input.py:40:15: error[unsupported-operation] ordering `Left | int` values with `sorted` is not supported
+    input.py:40:31: error[unsupported-operation] ordering `tuple[Left, int]` values with `sorted` is not supported
+    input.py:40:47: error[unsupported-operation] ordering `list[Left] | list[int]` values with `sorted` is not supported
+    input.py:44:11: error[unsupported-operation] ordering `list[Exception]` values with `<` is not supported
+    input.py:44:18: error[unsupported-operation] ordering `list[object]` values with `<` is not supported
+    input.py:53:11: error[unsupported-operation] ordering `list[Exception | int]` values with `<` is not supported
+    input.py:53:18: error[unsupported-operation] ordering `list[tuple[Exception, int]]` values with `<` is not supported
+    input.py:61:8: error[unsupported-operation] ordering `list[Unknown] | Listed` values with `<` is not supported
+    ");
+}
+
+#[test]
 fn binary_methods() {
     let errors = report(indoc! {"
         class Left:
