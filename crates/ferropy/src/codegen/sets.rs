@@ -68,7 +68,7 @@ impl Emitter<'_, '_> {
             let items = self.generator_items(generator)?;
             return Ok(quote!(Source::fallible(#items)));
         }
-        let value = self.expr(expr)?;
+        let value = self.iterable(expr)?;
         typed_source(value, expr.range(), Some(self.python_type(expr)))
     }
 

@@ -1536,6 +1536,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                             self.visit_consumed(arg, generator);
                         }
                         _ if passed => self.visit_own_argument(arg),
+                        _ if consumes && self.visit_iterable_source(arg) => {}
                         _ => self.visit_expr(arg),
                     }
                 }

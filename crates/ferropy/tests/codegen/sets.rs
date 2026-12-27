@@ -47,6 +47,18 @@ fn set_displays_and_methods() {
 }
 
 #[test]
+fn sets_of_ranges_and_dict_views() {
+    differential::compare_unordered(indoc! {"
+        ages = {'ann': 3, 'bob': 5}
+        print(set(range(4)), frozenset(range(5, 0, -2)), set(ages.keys()), set(ages.values()))
+        print({1}.union(range(3), ages.values()), {('ann', 3)}.issubset(ages.items()))
+        names = {'ann', 'cid'}
+        names.update(ages.keys())
+        print(names, names.difference(ages.keys()), len(set(ages.items())))
+    "});
+}
+
+#[test]
 fn set_operators() {
     differential::compare_unordered(indoc! {"
         def show(label: str, s: set[int] | frozenset[int]) -> None:
