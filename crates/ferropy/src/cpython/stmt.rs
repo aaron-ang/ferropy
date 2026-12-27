@@ -177,7 +177,8 @@ impl Emitter<'_, '_> {
             value.into_binding(repr)
         };
         let forget = self.forget_slots(id);
-        quote!(#local = Some(#code); #forget)
+        let save = self.resave(id);
+        quote!(#local = Some(#code); #forget #save)
     }
 
     fn assign(&mut self, assign: &StmtAssign) -> Result<TokenStream> {

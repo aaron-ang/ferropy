@@ -495,6 +495,8 @@ pub(super) struct Emitter<'a, 'db> {
     /// How many closures enclose the code being emitted: one for each block
     /// of a `try` statement it is in.
     pub(super) depth: usize,
+    /// How many `except` and `finally` blocks the code being emitted is in.
+    pub(super) handling: usize,
     pub(super) next: usize,
     /// Where each operation emitted so far is in the function's code.
     pub(super) sites: Vec<Site>,
@@ -543,6 +545,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             globals: BTreeSet::new(),
             labels: Vec::new(),
             depth: 0,
+            handling: 0,
             next: 0,
             sites: Vec::new(),
             method,
@@ -624,22 +627,42 @@ impl Emitter<'_, '_> {
             .storage
             .iter()
             .partition(|(_, repr)| matches!(repr, Repr::List(_)));
-        let values = lists.into_iter().chain(others).map(|(name, repr)| {
-            let local = local_ident(name);
-            let value = match repr {
-                Repr::Obj => quote!(#local.clone()),
-                Repr::Bool => {
-                    quote!(#local.map(|value| PyBool::new(py, value).to_owned().into_any()))
-                }
-                Repr::Int | Repr::Float => quote!(#local.as_mut().map(|value| value.share(py))),
-                Repr::List(_) => {
-                    let copies = self.share_copies(name);
-                    quote!({ #copies #local.as_mut().map(|value| value.share(py)) })
-                }
-            };
-            quote!((pyo3::intern!(py, #name), #value))
-        });
+        let values = lists
+            .into_iter()
+            .chain(others)
+            .map(|(name, &repr)| self.saved(name, repr));
         quote!(if frame.traced() { frame.save([#(#values),*]); })
+    }
+
+    /// A statement that stores the new value of the variable `name` in the
+    /// frame if that holds the old one, which this drops. Only the blocks
+    /// that handle an exception run while the frame holds variables. Only
+    /// a subclass of `int` or `float` can tell when a number drops, so the
+    /// stores of numbers stay native.
+    pub(super) fn resave(&self, name: &str) -> TokenStream {
+        let repr = self.storage[name];
+        if self.handling == 0 || self.sites.is_empty() || repr != Repr::Obj {
+            return TokenStream::new();
+        }
+        let value = self.saved(name, repr);
+        quote!(if frame.bound() { frame.save([#value]); })
+    }
+
+    // The name and the value of the variable `name`, as the frame saves it.
+    fn saved(&self, name: &str, repr: Repr) -> TokenStream {
+        let local = local_ident(name);
+        let value = match repr {
+            Repr::Obj => quote!(#local.clone()),
+            Repr::Bool => {
+                quote!(#local.map(|value| PyBool::new(py, value).to_owned().into_any()))
+            }
+            Repr::Int | Repr::Float => quote!(#local.as_mut().map(|value| value.share(py))),
+            Repr::List(_) => {
+                let copies = self.share_copies(name);
+                quote!({ #copies #local.as_mut().map(|value| value.share(py)) })
+            }
+        };
+        quote!((pyo3::intern!(py, #name), #value))
     }
 
     /// The shape ty proves for a node's value.
