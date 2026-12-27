@@ -38,7 +38,9 @@ fn run() -> rt::Result<()> {
             break;
         }
     }
-    if false {}
+    if false {
+        unreachable!();
+    }
     {
         let p0 = f0(&PyInt::from(3i64))?;
         let p1 = f0(&PyInt::from(-3i64))?;
