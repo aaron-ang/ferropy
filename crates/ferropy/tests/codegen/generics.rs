@@ -1,6 +1,6 @@
 use indoc::indoc;
 
-use crate::differential;
+use crate::{differential, support::Program};
 
 #[test]
 fn type_variables() {
@@ -161,6 +161,18 @@ fn modules_import_type_variables_that_ran_earlier() {
         ("second.py", "from first import T\n"),
         ("third.py", "from second import T\n"),
     ]);
+}
+
+#[test]
+fn rejects_type_variables_imported_over_values() {
+    insta::assert_snapshot!(differential::rejected(Program::from([
+        ("input.py", "import second\nfrom second import T\n"),
+        ("first.py", "from typing import TypeVar\n\nT = TypeVar('T')\n"),
+        (
+            "second.py",
+            "for T in range(0):\n    pass\nfrom first import T\n",
+        ),
+    ])), @"second.py:3:19: error[unsupported-operation] importing the type variable `T` over a value is not supported");
 }
 
 #[test]
