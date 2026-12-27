@@ -118,3 +118,18 @@ fn binary_operators_raise_when_no_method_handles_them() {
 fn binary_methods_raise_their_exceptions() {
     differential::compare_error(include_str!("../fixtures/arithmetic_raises.py"));
 }
+
+#[test]
+fn in_place_operators_call_the_methods_of_objects() {
+    differential::compare(include_str!("../fixtures/arithmetic_inplace.py"));
+}
+
+#[test]
+fn in_place_operators_raise_when_no_method_handles_them() {
+    differential::compare_error(include_str!("../fixtures/arithmetic_inplace_errors.py"));
+}
+
+#[test]
+fn in_place_methods_raise_their_exceptions() {
+    differential::compare_error(include_str!("../fixtures/arithmetic_inplace_raises.py"));
+}

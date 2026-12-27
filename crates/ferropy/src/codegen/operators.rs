@@ -20,6 +20,25 @@ pub(super) struct Operand {
     pub(super) name: String,
 }
 
+// The operator of an expression or of an augmented assignment.
+#[derive(Clone, Copy)]
+pub(super) struct Operation {
+    pub(super) range: TextRange,
+    pub(super) op: Operator,
+    pub(super) augmented: bool,
+}
+
+impl Operation {
+    // The operator as Python writes it in a message.
+    fn symbol(self) -> String {
+        if self.augmented {
+            format!("{}=", self.op.as_str())
+        } else {
+            self.op.as_str().to_owned()
+        }
+    }
+}
+
 impl Emitter<'_, '_> {
     // The operand `expr` evaluates to `value`.
     pub(super) fn operator_operand(&self, expr: &Expr, (code, ty): Typed) -> Operand {
@@ -31,8 +50,7 @@ impl Emitter<'_, '_> {
     // are evaluated, left first, and bound before any method runs.
     pub(super) fn object_binary(
         &mut self,
-        range: TextRange,
-        op: Operator,
+        operation: Operation,
         left: Operand,
         right: Operand,
         result: RustType,
@@ -48,25 +66,24 @@ impl Emitter<'_, '_> {
             code: quote!(right),
             ..right
         };
-        let body = self.left_operand(range, op, &left, &right, result)?;
+        let body = self.left_operand(operation, &left, &right, result)?;
         Ok((quote!({ let (left, right) = (#a, #b); #body }), result))
     }
 
     // Dispatch on the left operand, then on the right one.
     fn left_operand(
         &mut self,
-        range: TextRange,
-        op: Operator,
+        operation: Operation,
         left: &Operand,
         right: &Operand,
         result: RustType,
     ) -> Result<TokenStream> {
         let RustType::Object(class) = left.ty else {
-            return self.right_operand(range, op, left, right, result);
+            return self.right_operand(operation, left, right, result);
         };
         let extended = class.extended;
         let (value, _) = self.dispatch(
-            range.start(),
+            operation.range.start(),
             &left.code,
             class,
             |scope, concrete, handle| {
@@ -81,7 +98,7 @@ impl Emitter<'_, '_> {
                     ty: scope.program.classes.exact(concrete),
                     name: scope.classes.entries[concrete].statement.name.to_string(),
                 };
-                let body = scope.right_operand(range, op, &left, right, result)?;
+                let body = scope.right_operand(operation, &left, right, result)?;
                 Ok((quote!({ #bind #body }), result))
             },
         )?;
@@ -91,17 +108,16 @@ impl Emitter<'_, '_> {
     // Dispatch on the right operand, then emit the methods for the pair.
     fn right_operand(
         &mut self,
-        range: TextRange,
-        op: Operator,
+        operation: Operation,
         left: &Operand,
         right: &Operand,
         result: RustType,
     ) -> Result<TokenStream> {
         let RustType::Object(class) = right.ty else {
-            return self.attempts_on(range, op, left, right, result);
+            return self.attempts_on(operation, left, right, result);
         };
         let (value, _) = self.dispatch(
-            range.start(),
+            operation.range.start(),
             &right.code,
             class,
             |scope, concrete, handle| {
@@ -110,7 +126,7 @@ impl Emitter<'_, '_> {
                     ty: scope.program.classes.exact(concrete),
                     name: scope.classes.entries[concrete].statement.name.to_string(),
                 };
-                let body = scope.attempts_on(range, op, left, &right, result)?;
+                let body = scope.attempts_on(operation, left, &right, result)?;
                 Ok((body, result))
             },
         )?;
@@ -121,8 +137,7 @@ impl Emitter<'_, '_> {
     // one back, so that each one falls through to the next.
     fn attempts_on(
         &mut self,
-        range: TextRange,
-        op: Operator,
+        operation: Operation,
         left: &Operand,
         right: &Operand,
         result: RustType,
@@ -131,8 +146,25 @@ impl Emitter<'_, '_> {
             RustType::Object(class) => Some(class.index),
             _ => None,
         };
-        let attempts =
-            operators::attempts(self.program, self.classes, op, class(left), class(right));
+        let (left_class, right_class) = (class(left), class(right));
+        let attempts = if operation.augmented {
+            operators::augmented_attempts(
+                self.program,
+                self.classes,
+                operation.op,
+                left_class,
+                right_class,
+            )
+        } else {
+            operators::attempts(
+                self.program,
+                self.classes,
+                operation.op,
+                left_class,
+                right_class,
+            )
+        };
+        let range = operation.range;
         let mut calls = Vec::new();
         for attempt in &attempts {
             let (receiver, other) = match attempt.side {
@@ -155,7 +187,7 @@ impl Emitter<'_, '_> {
                 Some(argument),
             )?);
         }
-        let mut rest = Self::operator_error(op, left, right, result);
+        let mut rest = Self::operator_error(operation, left, right, result);
         for (code, ty) in calls.into_iter().rev() {
             rest = match ty {
                 RustType::Optional(inner) => {
@@ -170,12 +202,12 @@ impl Emitter<'_, '_> {
 
     // The `TypeError` for when no method gives a value.
     fn operator_error(
-        op: Operator,
+        operation: Operation,
         left: &Operand,
         right: &Operand,
         result: RustType,
     ) -> TokenStream {
-        let symbol = op.as_str();
+        let symbol = operation.symbol();
         let (left, right) = (left.name.as_str(), right.name.as_str());
         quote!(rt::object::unsupported_operands::<#result>(#symbol, #left, #right)?)
     }

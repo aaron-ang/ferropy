@@ -16,7 +16,7 @@ use ruff_python_ast::{
     ExprContext, ExprGenerator, ExprLambda, ExprList, ExprName, ExprStarred, ExprTuple,
     InterpolatedStringElement, Keyword, MatchCase, Operator, Parameter, Parameters, Pattern, Stmt,
     StmtAugAssign, StmtFor, StmtFunctionDef, StmtImportFrom, StmtRaise, StmtReturn, StmtTry,
-    UnaryOp,
+    StmtWith, UnaryOp,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextLen, TextRange};
@@ -400,6 +400,16 @@ impl<'a, 'db> Validator<'a, 'db> {
                 );
             }
         }
+    }
+
+    fn visit_with(&mut self, statement: &'a StmtWith) {
+        for item in &statement.items {
+            self.untyped(|validator| validator.visit_with_item(item));
+            if let Some(target) = &item.optional_vars {
+                self.taint(target);
+            }
+        }
+        self.visit_body(&statement.body);
     }
 
     // Check a `try` statement. CPython's `finally` clause raises the pending
@@ -2404,15 +2414,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 }
             }
             Stmt::Try(clauses) => self.visit_try(clauses),
-            Stmt::With(s) => {
-                for item in &s.items {
-                    self.untyped(|validator| validator.visit_with_item(item));
-                    if let Some(target) = &item.optional_vars {
-                        self.taint(target);
-                    }
-                }
-                self.visit_body(&s.body);
-            }
+            Stmt::With(statement) => self.visit_with(statement),
             Stmt::Delete(delete) => {
                 for target in &delete.targets {
                     self.visit_deletion(target);
@@ -2422,6 +2424,10 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 value: Some(value), ..
             }) => self.visit_returned(value),
             Stmt::Expr(s) => self.visit_expression_statement(&s.value),
+            Stmt::AugAssign(assign) => {
+                self.check_augmented(assign);
+                visitor::walk_stmt(self, stmt);
+            }
             _ => visitor::walk_stmt(self, stmt),
         }
     }

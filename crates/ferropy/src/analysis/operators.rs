@@ -108,6 +108,42 @@ pub(crate) fn attempts<'a, 'db>(
     attempts
 }
 
+/// The attempts of the augmented assignment `op=` between operands whose
+/// classes are `left` and `right`. The left operand's in-place method comes
+/// first, and the attempts of `op` follow only when that method can return
+/// `NotImplemented`.
+pub(crate) fn augmented_attempts<'a, 'db>(
+    program: &Program<'db>,
+    classes: &Classes<'a, 'db>,
+    op: Operator,
+    left: Option<usize>,
+    right: Option<usize>,
+) -> Vec<Attempt<'a>> {
+    let mut list = Vec::new();
+    let in_place = op.in_place_dunder().parse::<Dunder>().ok();
+    if let Some(dunder) = in_place
+        && let Some(concrete) = left
+        && let Some((owner, def)) = classes.defined(concrete, dunder)
+    {
+        let module = classes.entries[owner].module;
+        let defers = classes::defers(&program.modules[module].model, def);
+        list.push(Attempt {
+            side: Side::Left,
+            dunder,
+            owner,
+            def,
+            concrete,
+            other: right,
+            defers,
+        });
+        if !defers {
+            return list;
+        }
+    }
+    list.extend(attempts(program, classes, op, left, right));
+    list
+}
+
 // Report whether the class `right` is a proper subclass of `left` whose
 // reflected method is not the one that `left` has, so that Python tries it
 // first.

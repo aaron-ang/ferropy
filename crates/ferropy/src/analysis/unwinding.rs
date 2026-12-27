@@ -407,9 +407,12 @@ impl<'db> Scope<'_, 'db> {
         {
             return;
         }
+        // An object runs a method that can return any type, so the variable
+        // may hold a value of a type that ty does not record.
+        let object = self.object(&assign.target) || self.object(&assign.value);
         let place = self.place(key);
         place.augmented = true;
-        place.unknown |= value.is_none();
+        place.unknown |= value.is_none() || object;
         place.types.extend(value);
         if matches!(assign.op, Operator::Div | Operator::Pow) {
             place

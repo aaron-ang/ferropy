@@ -1436,9 +1436,12 @@ fn text_formatting_of_objects() {
 
         print('%s' % Plain())
         print('%s' % Formats())
+        text = '%s'
+        text %= Formats()
     "});
     insta::assert_snapshot!(errors, @r#"
     input.py:11:7: error[unsupported-operation] `%` between `Literal["%s"]` and `Plain` is not supported
     input.py:12:7: error[unsupported-operation] `%` between `Literal["%s"]` and `Formats` is not supported
+    input.py:14:1: error[unsupported-operation] `%` between `Literal["%s"]` and `Formats` is not supported
     "#);
 }

@@ -69,6 +69,32 @@ pub(crate) enum Dunder {
     RBitXor,
     #[strum(serialize = "__ror__")]
     RBitOr,
+    #[strum(serialize = "__iadd__")]
+    IAdd,
+    #[strum(serialize = "__isub__")]
+    ISub,
+    #[strum(serialize = "__imul__")]
+    IMul,
+    #[strum(serialize = "__imatmul__")]
+    IMatMul,
+    #[strum(serialize = "__itruediv__")]
+    ITrueDiv,
+    #[strum(serialize = "__ifloordiv__")]
+    IFloorDiv,
+    #[strum(serialize = "__imod__")]
+    IMod,
+    #[strum(serialize = "__ipow__")]
+    IPow,
+    #[strum(serialize = "__ilshift__")]
+    ILShift,
+    #[strum(serialize = "__irshift__")]
+    IRShift,
+    #[strum(serialize = "__iand__")]
+    IBitAnd,
+    #[strum(serialize = "__ixor__")]
+    IBitXor,
+    #[strum(serialize = "__ior__")]
+    IBitOr,
 }
 
 /// What a method does, which the predicates of [`Dunder`] answer for.
@@ -82,6 +108,8 @@ enum Kind {
     Hash,
     /// A method of a binary operator, which can return `NotImplemented`.
     Binary,
+    /// A method of an augmented assignment, which can return `NotImplemented`.
+    InPlace,
 }
 
 impl Dunder {
@@ -118,6 +146,19 @@ impl Dunder {
             | Self::RBitAnd
             | Self::RBitXor
             | Self::RBitOr => Kind::Binary,
+            Self::IAdd
+            | Self::ISub
+            | Self::IMul
+            | Self::IMatMul
+            | Self::ITrueDiv
+            | Self::IFloorDiv
+            | Self::IMod
+            | Self::IPow
+            | Self::ILShift
+            | Self::IRShift
+            | Self::IBitAnd
+            | Self::IBitXor
+            | Self::IBitOr => Kind::InPlace,
         }
     }
 
@@ -125,7 +166,7 @@ impl Dunder {
     pub(crate) fn converts_to_text(self) -> bool {
         match self.kind() {
             Kind::Text => true,
-            Kind::Init | Kind::Del | Kind::Eq | Kind::Hash | Kind::Binary => false,
+            Kind::Init | Kind::Del | Kind::Eq | Kind::Hash | Kind::Binary | Kind::InPlace => false,
         }
     }
 
@@ -133,7 +174,7 @@ impl Dunder {
     /// then tries the other operand or the reflected method.
     pub(crate) fn can_defer(self) -> bool {
         match self.kind() {
-            Kind::Eq | Kind::Binary => true,
+            Kind::Eq | Kind::Binary | Kind::InPlace => true,
             Kind::Init | Kind::Del | Kind::Text | Kind::Hash => false,
         }
     }
@@ -142,7 +183,7 @@ impl Dunder {
     pub(crate) fn called_by_runtime(self) -> bool {
         match self.kind() {
             Kind::Del | Kind::Text | Kind::Eq | Kind::Hash => true,
-            Kind::Init | Kind::Binary => false,
+            Kind::Init | Kind::Binary | Kind::InPlace => false,
         }
     }
 
@@ -152,7 +193,7 @@ impl Dunder {
         match self.kind() {
             Kind::Init => None,
             Kind::Del | Kind::Text | Kind::Hash => Some(1),
-            Kind::Eq | Kind::Binary => Some(2),
+            Kind::Eq | Kind::Binary | Kind::InPlace => Some(2),
         }
     }
 }

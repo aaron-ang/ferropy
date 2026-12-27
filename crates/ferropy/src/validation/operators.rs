@@ -1,8 +1,8 @@
 //! Check the binary operators whose operands include an object of a class the
 //! program defines, for every pair of classes that the operands can be.
 
-use ruff_python_ast::{Expr, ExprBinOp, Operator};
-use ruff_text_size::Ranged;
+use ruff_python_ast::{Expr, ExprBinOp, Operator, StmtAugAssign};
+use ruff_text_size::{Ranged, TextRange};
 
 use super::Validator;
 use crate::{
@@ -28,38 +28,74 @@ impl Validator<'_, '_> {
     }
 
     // Check the methods that `binary` calls for each pair of classes its
-    // operands can be, and report the first attempt that the emitter could
-    // not pass an operand to or use the result of.
+    // operands can be.
     pub(super) fn check_operator(&mut self, binary: &ExprBinOp) {
-        let (Some(left), Some(right)) = (
-            self.operand_type(&binary.left),
-            self.operand_type(&binary.right),
-        ) else {
-            return;
-        };
-        if !matches!(left, RustType::Object(_)) && !matches!(right, RustType::Object(_))
-            || operators::formats_text(binary.op, left)
-        {
-            return;
-        }
         let Some(result) = binary
             .inferred_type(self.model)
             .and_then(|ty| self.rust_type(ty).ok())
         else {
             return;
         };
+        let operands = (binary.left.as_ref(), binary.right.as_ref());
+        self.check_pairs(binary.range(), binary.op, operands, result, false);
+    }
+
+    // Check the methods that an augmented assignment calls, whose result is
+    // stored in its target.
+    pub(super) fn check_augmented(&mut self, assign: &StmtAugAssign) {
+        let Some(target) = self.operand_type(&assign.target) else {
+            return;
+        };
+        // A list extends itself with any iterable, as the emitter has always
+        // done, so no method of an object is called.
+        if assign.op == Operator::Add && target == RustType::List {
+            return;
+        }
+        let operands = (assign.target.as_ref(), assign.value.as_ref());
+        self.check_pairs(assign.range(), assign.op, operands, target, true);
+    }
+
+    // Report the first attempt, for each pair of classes that the operands can
+    // be, that the emitter could not pass an operand to or use the result of.
+    fn check_pairs(
+        &mut self,
+        range: TextRange,
+        op: Operator,
+        (left_expr, right_expr): (&Expr, &Expr),
+        result: RustType,
+        augmented: bool,
+    ) {
+        let (Some(left), Some(right)) =
+            (self.operand_type(left_expr), self.operand_type(right_expr))
+        else {
+            return;
+        };
+        if !matches!(left, RustType::Object(_)) && !matches!(right, RustType::Object(_))
+            || operators::formats_text(op, left)
+        {
+            return;
+        }
         let classes = self.classes;
+        let symbol = if augmented {
+            format!("{}=", op.as_str())
+        } else {
+            op.as_str().to_owned()
+        };
         for a in self.concrete(left) {
             for b in self.concrete(right) {
-                let attempts = operators::attempts(self.program, classes, binary.op, a, b);
+                let attempts = if augmented {
+                    operators::augmented_attempts(self.program, classes, op, a, b)
+                } else {
+                    operators::attempts(self.program, classes, op, a, b)
+                };
                 let pair = Pair {
-                    op: binary.op,
+                    symbol: symbol.clone(),
                     types: (left, right),
                     result,
                 };
                 for attempt in &attempts {
                     if let Some(construct) = self.attempt_error(&pair, attempt) {
-                        self.unsupported(binary.range(), &Unsupported::new(construct, false));
+                        self.unsupported(range, &Unsupported::new(construct, false));
                         return;
                     }
                 }
@@ -94,9 +130,7 @@ impl Validator<'_, '_> {
         let owner = &self.program.modules[self.classes.entries[attempt.owner].module].model;
         let caller = format!(
             "a `{}` that can call `{}.{}`",
-            pair.op.as_str(),
-            self.classes.entries[attempt.concrete].statement.name,
-            attempt.dunder,
+            pair.symbol, self.classes.entries[attempt.concrete].statement.name, attempt.dunder,
         );
         let other = attempt
             .other
@@ -141,7 +175,7 @@ impl Validator<'_, '_> {
 
 // A pair of operands and the result that the operator gives.
 struct Pair {
-    op: Operator,
+    symbol: String,
     types: (RustType, RustType),
     result: RustType,
 }
