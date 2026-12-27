@@ -123,6 +123,7 @@ fn keeps_worker_cache_after_chdir(python: &str) {
 
 // A worker's command line reaches the program as its arguments unless this
 // binary set the token, and only `multiprocessing`'s commands run as `-c`.
+// IDLE's shell needs no token, but does need a binary that has IDLE.
 fn runs_only_its_own_workers(python: &str) {
     let dir = support::test_dir();
     let echo: &[(&str, &str)] = &[(
@@ -140,9 +141,11 @@ fn runs_only_its_own_workers(python: &str) {
         "--multiprocessing-fork",
     ];
     let command = ["-c", "print('interpreter')"];
+    let shell = ["-c", "__import__('idlelib.run').run.main(False)", "5"];
     let elsewhere = dir.join("elsewhere");
     for (args, token) in [
         (&spawn[..], None),
+        (&shell[..], None),
         (&spawn[..], Some(elsewhere.as_path())),
         (&command[..], Some(binary.as_path())),
     ] {

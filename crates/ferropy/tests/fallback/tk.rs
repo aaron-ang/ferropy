@@ -8,6 +8,8 @@ use super::common::{HELLO, assert_same, native, run, try_build, venv};
 
 per_release!(free_threaded:
     runs_tk_like_cpython,
+    runs_idle_workers,
+    keeps_idle_shell_cache_after_chdir,
 );
 
 per_release!(default:
@@ -46,6 +48,80 @@ fn runs_tk_like_cpython(python: &str) {
         print([name for name in os.environ if name.startswith(("TCL", "TK"))])
     "#};
     compare(python, program);
+}
+
+// IDLE starts its shell, and the turtle demo, by running `sys.executable`.
+// The program ends at once if one of them runs it again. Only Linux runs
+// the demo, which fails there without a display.
+fn runs_idle_workers(python: &str) {
+    let program = indoc! {r#"
+        import socket
+        import subprocess
+        import sys
+        from types import SimpleNamespace
+
+        from idlelib import pyshell
+
+        def untyped(x):
+            return x
+
+        if len(sys.argv) > 1:
+            raise SystemExit(3)
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            server.settimeout(60)
+            shell = pyshell.ModifiedInterpreter(SimpleNamespace())
+            shell.port = server.getsockname()[1]
+            shell.spawn_subprocess()
+            connection, _ = server.accept()
+            connection.close()
+            print(untyped(shell.rpcsubproc.wait()))
+        if sys.platform == "linux":
+            command = "from turtledemo.__main__ import main; main()"
+            demo = subprocess.run([sys.executable, "-c", command], capture_output=True)
+            print(demo.returncode, demo.stderr.splitlines()[-1])
+    "#};
+    compare(python, program);
+}
+
+// IDLE before 3.13 starts its shell with the environment it inherited, as
+// this program does on every release. The shell then uses the program's cache
+// even if the same relative path names a regular file in its new directory.
+fn keeps_idle_shell_cache_after_chdir(python: &str) {
+    let dir = support::test_dir();
+    let program = indoc! {r#"
+        import os
+        import socket
+        import subprocess
+        from types import SimpleNamespace
+
+        from idlelib import pyshell
+
+        def untyped(x):
+            return x
+
+        os.chdir("elsewhere")
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            server.settimeout(60)
+            shell = SimpleNamespace(port=server.getsockname()[1])
+            build = pyshell.ModifiedInterpreter.build_subprocess_arglist
+            worker = subprocess.Popen(build(shell))
+            connection, _ = server.accept()
+            connection.close()
+            print(untyped(worker.wait()))
+    "#};
+    let binary = try_build(&dir, [("app.py", program)], python, &[]).unwrap();
+    fs::create_dir(dir.join("elsewhere")).unwrap();
+    fs::write(dir.join("elsewhere/cache"), b"").unwrap();
+    let relative = |command: &mut Command| {
+        run(command
+            .current_dir(&dir)
+            .env("FERROPY_CACHE_DIR", "cache")
+            .env("HOME", &*dir)
+            .env("USERPROFILE", &*dir))
+    };
+    let expected = relative(support::cpython(python).arg("app.py"));
+    assert!(expected.status.success(), "{expected:?}");
+    assert_same(python, &relative(&mut native(&binary)), &expected);
 }
 
 fn compare(python: &str, program: &str) {

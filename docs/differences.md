@@ -71,7 +71,8 @@ The binary runs like `python app.py` from the unpacked directory, except:
   `sys.path[0]` the `program/` directory, and `sys.prefix` the shared
   standard library directory.
 - `sys.argv[0]` and `sys.executable` are the binary. Running it with `-c` or
-  `-m` starts the program again, except for `multiprocessing` workers.
+  `-m` starts the program again, except for the processes that
+  `multiprocessing` and IDLE start.
 - The binary uses its own home, standard library and bundled packages.
   It ignores `PYTHONHOME`, `PYTHONPLATLIBDIR`, `PYTHONPATH` and user
   site-packages. With `PYTHONSAFEPATH=1`, the bundled `program/` directory

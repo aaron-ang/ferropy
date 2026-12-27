@@ -106,7 +106,9 @@ Ferropy stores downloaded interpreters and extracted programs in `ferropy/`
 under the user cache directory (`~/.cache` on Linux and macOS,
 `%LOCALAPPDATA%` on Windows), or in `FERROPY_CACHE_DIR`.
 A binary resolves a relative `FERROPY_CACHE_DIR` at startup. Its
-`multiprocessing` workers reuse that directory even after `os.chdir()`.
+`multiprocessing` workers reuse that directory even after `os.chdir()`. Since
+Python 3.13, the shell that IDLE starts does not, so a program that runs IDLE
+after a change of directory needs an absolute path.
 Builds download each CPython once into `python/`; put an archive at
 `python/<name>.tar.zst` to build offline. A binary's first run unpacks its program and
 packages into `run/<hash>/`. Binaries with the same standard library share
