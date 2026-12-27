@@ -739,3 +739,81 @@ fn aliases_that_replace_aliases() {
         ("lib.py", "A = int\n"),
     ]);
 }
+
+#[test]
+fn aliases_of_object_and_of_classes_with_text_and_equality() {
+    differential::compare_since("3.12", include_str!("../fixtures/alias_objects.py"));
+}
+
+#[test]
+fn aliases_of_functions_compare_by_identity() {
+    differential::compare_since(
+        "3.12",
+        indoc! {"
+        from collections.abc import Callable
+
+        type Fn = Callable[[int], int]
+        type OrFn = int | Fn
+
+
+        def f(n: int) -> int:
+            return n
+
+
+        def g(n: int) -> int:
+            return n
+
+
+        def same(a: Fn, b: Fn) -> bool:
+            return a == b
+
+
+        def either(a: OrFn, b: OrFn) -> bool:
+            return a == b
+
+
+        fs: list[Fn] = [f]
+        print(f in fs, g in fs, same(f, f), same(f, g))
+        print(either(f, 1), either(1, 1), either(f, f))
+    "},
+    );
+}
+
+// An attribute that can hold a function binds it, whatever name its type has.
+#[test]
+fn rejects_reading_an_alias_that_can_be_a_function_through_an_object() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from collections.abc import Callable
+        from typing import TypeAlias
+
+        type Anything = object
+        type Fn = Callable[[int], int]
+        Maybe: TypeAlias = 'int | Fn'
+
+
+        def one(n: int) -> int:
+            return n
+
+
+        def pick() -> Anything:
+            return 1
+
+
+        def choose() -> Maybe:
+            return 1
+
+
+        class Holder:
+            made: Anything = pick()
+            held: Fn = one
+            maybe: Maybe = choose()
+            number: Anything = 1
+
+            def show(self) -> None:
+                print(self.made, self.held, self.maybe, self.number)
+    "}), @"
+    input.py:28:15: error[unsupported-syntax] reading `made`, which a class can set to a function, through an object is not supported yet
+    input.py:28:26: error[unsupported-syntax] reading `held`, which a class can set to a function, through an object is not supported yet
+    input.py:28:37: error[unsupported-syntax] reading `maybe`, which a class can set to a function, through an object is not supported yet
+    ");
+}
