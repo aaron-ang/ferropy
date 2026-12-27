@@ -33,7 +33,7 @@ use super::{
 };
 use crate::analysis::{
     self, class_patterns,
-    classes::{Base, Classes, Lookup, MemberKind, Role},
+    classes::{Base, Classes, Lookup, MemberKind, Role, TEXT},
     exceptions::Attribute,
     ownership::Operations,
 };
@@ -113,25 +113,16 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> T
                 }
             }
         });
-        let finalizer = classes.finalizer(index).and_then(|(defining, _)| {
-            let owner = &classes.entries[defining];
-            let key = method_key(&owner.statement.name, "__del__", Role::Method);
-            let key = copy_key(key, defining, index);
-            shared.signatures[owner.module].get(&key)
-        });
+        let finalizer = hook(classes, shared, index, "__del__");
+        let texts = texts(classes, shared, index);
         let finalize = finalizer.map(|sig| {
-            let id = shared.path(sig.module, &sig.id());
-            let object = if sig.borrowed[0] {
-                quote!(object)
-            } else {
-                quote!(object.clone())
-            };
+            let finalize = run(sig, shared);
             quote! {
                 fn finalizer(&self) -> Option<&rt::Finalizer> {
                     Some(&self.finalizer)
                 }
                 fn finalize(object: &rt::Object<Self>) -> rt::Result<()> {
-                    #id(#object)
+                    #finalize
                 }
             }
         });
@@ -162,6 +153,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> T
                 #state
                 #release
                 #finalize
+                #texts
             }
         });
         if let RustType::Object(class) = program.classes.object(index)
@@ -189,6 +181,49 @@ fn bases(classes: &Classes, class: usize) -> Vec<TokenStream> {
         Base::External(_) | Base::Unknown => None,
     });
     descriptions.collect()
+}
+
+// The copy of the method `name` that the runtime calls for objects of the
+// class at `index`.
+fn hook<'a>(
+    classes: &Classes,
+    shared: &'a Shared,
+    index: usize,
+    name: &str,
+) -> Option<&'a Signature> {
+    let (defining, _) = classes.defined(index, name)?;
+    let owner = &classes.entries[defining];
+    let key = method_key(&owner.statement.name, name, Role::Method);
+    shared.signatures[owner.module].get(&copy_key(key, defining, index))
+}
+
+// Call a method that takes only the object, which `object` borrows.
+fn run(sig: &Signature, shared: &Shared) -> TokenStream {
+    let id = shared.path(sig.module, &sig.id());
+    if sig.borrowed[0] {
+        quote!(#id(object))
+    } else {
+        quote!(#id(object.clone()))
+    }
+}
+
+// Emit the conversions to text that the class at `index` defines or inherits.
+fn texts(classes: &Classes, shared: &Shared, index: usize) -> TokenStream {
+    let methods = [("__repr__", quote!(repr)), ("__str__", quote!(to_str))];
+    let methods = methods.into_iter().filter_map(|(name, id)| {
+        let sig = hook(classes, shared, index, name)?;
+        let mut text = run(sig, shared);
+        if sig.returns != RustType::String {
+            let value = expr::boxed((quote!(#text?), sig.returns));
+            text = quote!(rt::object::text(#value, #name));
+        }
+        Some(quote! {
+            fn #id(object: &rt::Object<Self>) -> rt::Result<Option<String>> {
+                #text.map(Some)
+            }
+        })
+    });
+    methods.collect()
 }
 
 // The handle to an object of `class` or one of its subclasses. Attributes
@@ -504,8 +539,9 @@ impl Emitter<'_, '_> {
         let name = self.classes.mangled(self.defining, &attr.attr);
         let role = match self.classes.lookup(class, &name) {
             Lookup::Function { role, .. } => Some(role),
-            // `object.__init__`.
+            // What `object` or a built-in exception defines.
             Lookup::Instance if name == "__init__" => None,
+            Lookup::Instance | Lookup::Exception(_) if TEXT.contains(&name.as_str()) => None,
             _ if self.held_function(call) => return Ok(None),
             _ => None,
         };
@@ -513,6 +549,10 @@ impl Emitter<'_, '_> {
             return self
                 .unbound_call(call, attr, class, &name, inferred)
                 .map(Some);
+        }
+        if TEXT.contains(&name.as_str()) {
+            let (value, class) = self.object(&attr.value)?;
+            return self.text_call(call, &value, class, &name).map(Some);
         }
         let Some(role) = role else {
             return self.undeclared_class(call, inferred).map(Some);
@@ -597,9 +637,43 @@ impl Emitter<'_, '_> {
                 }
                 _ => return Err(without_object(call)),
             },
+            Lookup::Instance | Lookup::Exception(_) if TEXT.contains(&name) => {
+                match call.arguments.args.as_ref() {
+                    [object]
+                        if !object.is_starred_expr()
+                            && matches!(self.ty(object)?, RustType::Object(_)) =>
+                    {
+                        let (value, own) = self.object(object)?;
+                        self.dispatch(call.start(), &value, own, |_, _, object| {
+                            Ok(default_text(&object, name))
+                        })?
+                    }
+                    _ => return Err(without_object(call)),
+                }
+            }
             _ => return self.undeclared_class(call, inferred),
         };
         Ok(imports::guarded(guard, called))
+    }
+
+    // Call the `__str__` or `__repr__` of an object of `class`.
+    fn text_call(
+        &mut self,
+        call: &ExprCall,
+        receiver: &TokenStream,
+        class: &'static Class,
+        name: &str,
+    ) -> Result<Typed> {
+        self.dispatch(call.start(), receiver, class, |scope, concrete, object| {
+            let Lookup::Function { owner, .. } = scope.classes.lookup(concrete, name) else {
+                return Ok(default_text(&object, name));
+            };
+            let sig = scope.method_signature(owner, concrete, name, Role::Method);
+            let Some(sig) = sig else {
+                return scope.undeclared_class(call, RustType::String);
+            };
+            scope.accessor(call.start(), sig, &object, concrete, None)
+        })
     }
 
     // The object that the method being emitted runs for, which `super()`
@@ -667,6 +741,10 @@ impl Emitter<'_, '_> {
                 self.initialize(&object, builtin, &call.arguments.args)
             }
             Lookup::Instance if name == "__init__" => self.initialize_object(call, 0, inferred),
+            Lookup::Instance | Lookup::Exception(_) if TEXT.contains(&name.as_str()) => {
+                let (object, _) = self.this(attr, false)?;
+                Ok(default_text(&object, &name))
+            }
             _ if self.held_function(call) => return Ok(None),
             _ => self.undeclared_class(call, inferred),
         };
@@ -1459,6 +1537,17 @@ fn field(receiver: &TokenStream, class: &'static Class, id: &Ident) -> TokenStre
 // Report whether `code` uses the identifier `name`.
 fn mentions(code: &TokenStream, name: &str) -> bool {
     identifiers(code).contains(name)
+}
+
+// Call the `__str__` or `__repr__` that a class without its own inherits from
+// a built-in class.
+fn default_text(object: &TokenStream, name: &str) -> Typed {
+    let text = if name == "__repr__" {
+        quote!(#object.default_repr()?)
+    } else {
+        quote!(#object.default_str()?)
+    };
+    (text, RustType::String)
 }
 
 // A new object without attributes.

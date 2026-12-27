@@ -17,7 +17,7 @@ use super::Validator;
 use crate::{
     analysis::{
         self,
-        classes::{Action, Base, Classes, Lookup, MemberKind, Role, Scope},
+        classes::{Action, Base, Classes, HOOKS, Lookup, MemberKind, Role, Scope, TEXT},
         exceptions::{self, Attribute},
     },
     rust_type::{self, RustType},
@@ -514,7 +514,10 @@ impl<'a, 'db> Validator<'a, 'db> {
             let special = special(&member.name);
             match member.kind {
                 MemberKind::Function(def, role) => {
-                    if special && !matches!(member.name.as_str(), "__init__" | "__del__") {
+                    if special
+                        && member.name != "__init__"
+                        && !HOOKS.contains(&member.name.as_str())
+                    {
                         let construct = format!("method `{}`", member.name);
                         self.unsupported(member.range, &Unsupported::new(construct, true));
                     } else if special && role != Role::Method {
@@ -538,7 +541,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                     let accessed = match role {
                         Role::Getter | Role::Deleter => 1,
                         Role::Setter => 2,
-                        _ if member.name == "__del__" => 1,
+                        _ if HOOKS.contains(&member.name.as_str()) => 1,
                         _ => continue,
                     };
                     let parameters = &def.parameters;
@@ -549,6 +552,13 @@ impl<'a, 'db> Validator<'a, 'db> {
                             member.name
                         );
                         self.unsupported(member.range, &Unsupported::new(construct, false));
+                    }
+                    if TEXT.contains(&member.name.as_str())
+                        && let Some(returns) = def.returns.as_deref()
+                        && self.handle(returns).is_some()
+                    {
+                        let construct = format!("`{}` that returns an iterator", member.name);
+                        self.unsupported(returns.range(), &Unsupported::new(construct, false));
                     }
                 }
                 _ if special && !matches!(member.name.as_str(), "__slots__" | "__match_args__") => {
@@ -778,13 +788,14 @@ impl<'a, 'db> Validator<'a, 'db> {
     ) -> Option<Unsupported> {
         let lookup = self.classes.lookup(class, name);
         if let Lookup::Exception(_) = lookup {
-            let runs = called && on_class && name == "__init__";
+            let runs = called && (on_class && name == "__init__" || TEXT.contains(&name));
             let available = !called && !on_class && !attr.ctx.is_del();
             let known = runs || available && Attribute::named(name).is_some();
             return (!known).then(|| builtin_attribute(name));
         }
         // A base class's own version of a method that Python calls.
-        let base = called && on_class && matches!(name, "__init__" | "__del__");
+        let base = called && on_class && matches!(name, "__init__" | "__del__")
+            || called && TEXT.contains(&name);
         if special(name) && !base {
             return Some(Unsupported::new(format!("attribute `{name}`"), true));
         }
@@ -794,7 +805,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                 (format!("method `{name}` as a value"), true)
             }
             (Lookup::Function { .. }, _) => (format!("replacing the method `{name}`"), true),
-            // `object.__init__` does nothing.
+            // `object` defines these.
             (Lookup::Instance, _) if base => return None,
             _ if called => (format!("calling the value of attribute `{name}`"), true),
             (Lookup::Exception(_) | Lookup::Other, _) => (format!("attribute `{name}`"), false),
@@ -891,17 +902,18 @@ impl Validator<'_, '_> {
         let name = self.classes.mangled(self.class, &attr.attr);
         let on_class = self.classes.role_of(class, method).1 == Role::Class;
         let found = self.classes.lookup_after(class, class, &name);
+        let text = TEXT.contains(&name.as_str());
         if let Lookup::Exception(_) = found {
-            let known = called && name == "__init__" && !on_class;
+            let known = called && !on_class && (name == "__init__" || text);
             return (!known).then(|| builtin_attribute(&name));
         }
-        if special(&name) && !(called && matches!(name.as_str(), "__init__" | "__del__")) {
+        if special(&name) && !(called && (name == "__init__" || HOOKS.contains(&name.as_str()))) {
             return unsupported(format!("attribute `{name}`"), true);
         }
         match found {
             Lookup::Function { role, .. } if called && !(on_class && role == Role::Method) => None,
             Lookup::Function { .. } => unsupported(format!("method `{name}` as a value"), true),
-            Lookup::Instance if called && name == "__init__" && !on_class => None,
+            Lookup::Instance if called && !on_class && (name == "__init__" || text) => None,
             _ if called => unsupported(format!("calling the value of attribute `{name}`"), true),
             Lookup::Property { .. } if on_class => {
                 unsupported(format!("property `{name}` as a value"), true)

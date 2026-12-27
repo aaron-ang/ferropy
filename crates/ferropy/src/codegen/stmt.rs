@@ -10,7 +10,7 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange};
 
-use super::{Emitter, Unsupported, expr, projection::Consumption};
+use super::{Emitter, Unsupported, classes, expr, projection::Consumption};
 use crate::analysis::{self, flow, named, ownership::Operations};
 use crate::rust_type::RustType;
 use crate::syntax;
@@ -454,6 +454,7 @@ impl Emitter<'_, '_> {
         let mut printables = Vec::new();
         let spread = self.print_spread(args, evaluated, &mut temporaries)?;
         let starred = spread.is_some();
+        let mut formats = false;
         for (i, arg) in args.iter().enumerate().filter(|_| !starred) {
             let (value, ty) = if args.len() + evaluated > 1 && !self.stable(arg) {
                 let (code, ty) = self.observed(arg)?;
@@ -468,6 +469,7 @@ impl Emitter<'_, '_> {
             } else {
                 self.borrowed(arg)?
             };
+            formats |= classes::nests(ty) && self.classes.formats();
             let complex = ty == RustType::Complex;
             let value = expr::displayed((value, ty))?;
             printables.push(if complex {
@@ -508,6 +510,17 @@ impl Emitter<'_, '_> {
                 }
                 rt::print!("{}", #end);
             })
+        } else if printables.len() > 1 && formats {
+            // The conversion of a later argument can print or raise.
+            let last = printables.len() - 1;
+            printables
+                .into_iter()
+                .enumerate()
+                .map(|(i, printable)| {
+                    let after = if i == last { &end } else { &separator };
+                    printed(vec![printable], &separator, after)
+                })
+                .collect()
         } else {
             printed(printables, &separator, &end)
         };

@@ -27,6 +27,12 @@ use crate::{
     rust_type::{self, ClassTable, Declared},
 };
 
+/// The methods that convert an object to text.
+pub(crate) const TEXT: [&str; 2] = ["__repr__", "__str__"];
+
+/// The methods that the runtime calls.
+pub(crate) const HOOKS: [&str; 3] = ["__del__", TEXT[0], TEXT[1]];
+
 /// Every class statement in the program that can run.
 pub(crate) struct Classes<'a, 'db> {
     pub(crate) entries: Vec<Class<'a, 'db>>,
@@ -500,11 +506,28 @@ impl<'a, 'db> Classes<'a, 'db> {
         (0..self.entries.len()).any(|class| self.finalizer(class).is_some())
     }
 
+    /// Report whether any class defines how its objects convert to text, so
+    /// that formatting a value can run the program's code.
+    pub(crate) fn formats(&self) -> bool {
+        (0..self.entries.len())
+            .any(|class| TEXT.iter().any(|name| self.defined(class, name).is_some()))
+    }
+
     /// The `__del__` method of the class at `class`, with the class whose
     /// body defines it.
     pub(crate) fn finalizer(&self, class: usize) -> Option<(usize, &'a StmtFunctionDef)> {
-        match self.lookup(class, "__del__") {
-            Lookup::Function { owner, def, .. } => Some((owner, def)),
+        self.defined(class, "__del__")
+    }
+
+    /// The method `name` of the class at `class`, with the class whose body
+    /// defines it.
+    pub(crate) fn defined(&self, class: usize, name: &str) -> Option<(usize, &'a StmtFunctionDef)> {
+        match self.lookup(class, name) {
+            Lookup::Function {
+                owner,
+                def,
+                role: Role::Method,
+            } => Some((owner, def)),
             _ => None,
         }
     }
