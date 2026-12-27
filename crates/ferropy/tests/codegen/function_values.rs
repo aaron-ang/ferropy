@@ -675,6 +675,106 @@ fn printing_a_function_names_it() {
 
 // Storing one function leaves the calls of another by name as they were.
 #[test]
+fn dropping_a_function_finalizes_the_objects_it_captures() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        class D:
+            def __init__(self, name: str, f: Callable[[], str]) -> None:
+                self.name = name
+                self.f = f
+
+            def __del__(self) -> None:
+                print("start", self.name)
+                self.f = lambda: ""
+                print("end", self.name)
+
+
+        def hold(d: D) -> Callable[[], str]:
+            return lambda: d.name
+
+
+        f = hold(D("a", hold(D("b", hold(D("c", lambda: "x"))))))
+        print(f())
+        f = lambda: "z"
+        print("done")
+    "#});
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        class D:
+            def __init__(self, name: str) -> None:
+                self.name = name
+                self.next: Callable[[], str] | None = None
+
+            def __del__(self) -> None:
+                print("del", self.name)
+                self.next = None
+                print("end", self.name)
+
+
+        def hold(d: D) -> Callable[[], str]:
+            return lambda: d.name
+
+
+        def chain() -> Callable[[], str]:
+            c = D("c")
+            b = D("b")
+            b.next = hold(c)
+            a = D("a")
+            a.next = hold(b)
+            return hold(a)
+
+
+        f = chain()
+        print(f())
+        fs = [f]
+        del f
+        fs = []
+        print("done")
+    "#});
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable, Iterator
+
+
+        class A:
+            def __init__(self, f: Callable[[int], int]) -> None:
+                self.f = f
+
+            def __del__(self) -> None:
+                g = self.f
+                print("del", g(1))
+
+
+        def outer(f: Callable[[int], int]) -> Callable[[], int]:
+            a = A(f)
+
+            def inner() -> int:
+                g = a.f
+                return g(5) + f(1)
+            return inner
+
+
+        i = outer(lambda x: x * 7)
+        print(i())
+        del i
+        print("x")
+
+
+        def gen(a: A) -> Iterator[Callable[[int], int]]:
+            yield a.f
+            a.f = abs
+            yield a.f
+
+
+        for h in gen(A(lambda x: -x)):
+            print(h(-3))
+    "#});
+}
+
+#[test]
 fn calls_by_name_stay_direct() {
     assert_translation!(indoc! {"
         def add(a: int, b: int) -> int:

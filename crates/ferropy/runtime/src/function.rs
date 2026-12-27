@@ -132,6 +132,17 @@ impl Drop for Function {
     }
 }
 
+/// Run `code`, in which functions drop at once even while another function is
+/// being dropped. A `__del__` that a drop runs needs this, since what it drops
+/// must be finalized before it goes on.
+pub(crate) fn undeferred<T>(code: impl FnOnce() -> T) -> T {
+    let waiting = PENDING.try_with(RefCell::take);
+    let result = code();
+    // Once the thread has dropped the queue, no function waits.
+    let _ = PENDING.try_with(|pending| pending.replace(waiting.unwrap_or_default()));
+    result
+}
+
 /// Take the arguments of a call of `function`, which requires every one of
 /// `parameters`.
 ///
