@@ -85,6 +85,15 @@ exits with status 3 where CPython 3.13 exits with 0. A class of the program
 that comes after `ValueError` and before `BaseException` in the method
 resolution order runs its own `__init__` too.
 
+## `repr` of an exception group in older Python releases
+
+In CPython 3.11, 3.12 and some early patch releases of later versions, the
+`repr` of an exception group shows its current `args`, and writes
+`ExceptionGroup(...)` for a group that contains itself. Native code follows
+newer releases on every version: it shows the exceptions that the group was
+created with, and raises `RecursionError` for a group that contains itself
+through exceptions alone.
+
 ## Uncaught exceptions in native code
 
 Native code reports an uncaught exception with only the last line of

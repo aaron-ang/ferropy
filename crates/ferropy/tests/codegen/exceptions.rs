@@ -932,6 +932,42 @@ fn creating_groups_checks_the_arguments() {
 }
 
 #[test]
+fn groups_hold_exceptions_with_their_own_text_and_equality() {
+    differential::compare(include_str!("../fixtures/exception_groups.py"));
+}
+
+#[test]
+fn an_uncaught_group_prints_the_text_that_its_exceptions_define() {
+    for python in RELEASES {
+        differential::native_stderr(
+            indoc! {r#"
+                class Fails(Exception):
+                    def __str__(self) -> str:
+                        raise KeyError("str")
+
+                class Shown(Exception):
+                    def __str__(self) -> str:
+                        return f"shown {self.args}"
+
+                class Empty(Exception):
+                    def __str__(self) -> str:
+                        return ""
+
+                raise ExceptionGroup("u", [Shown(1), Empty(2), ExceptionGroup("n", [Fails()])])
+            "#},
+            python,
+            indoc! {"
+                ExceptionGroup: u (3 sub-exceptions)
+                  Shown: shown (1,)
+                  Empty
+                  ExceptionGroup: n (1 sub-exception)
+                    Fails: <exception str() failed>
+            "},
+        );
+    }
+}
+
+#[test]
 fn uncaught_group_prints_its_nested_exceptions() {
     for python in RELEASES {
         differential::native_stderr(
