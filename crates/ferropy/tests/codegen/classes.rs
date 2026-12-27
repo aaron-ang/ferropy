@@ -1321,3 +1321,103 @@ fn text_of_another_type_raises() {
         print("last", Number())
     "#});
 }
+
+#[test]
+fn final_and_override_run_nothing() {
+    differential::compare_since(
+        "3.12",
+        indoc! {r#"
+        from typing import final, override
+
+
+        class Shape:
+            def __init__(self, n: int = 1) -> None:
+                self.n = n
+
+            def area(self) -> int:
+                return 0
+
+            @staticmethod
+            def unit() -> int:
+                return 1
+
+            @classmethod
+            def make(cls) -> "Shape":
+                return cls()
+
+            @property
+            def size(self) -> int:
+                return 2
+
+            @final
+            def label(self) -> str:
+                return "shape"
+
+
+        @final
+        class Square(Shape):
+            @override
+            def __init__(self, n: int = 3) -> None:
+                self.n = n
+
+            @override
+            def area(self) -> int:
+                return self.n * self.n
+
+            @override
+            @staticmethod
+            def unit() -> int:
+                return 3
+
+            @final
+            @classmethod
+            def make(cls) -> "Square":
+                return cls(4)
+
+            @property
+            @override
+            def size(self) -> int:
+                return 5
+
+
+        s = Square.make()
+        print(s.area(), Square.unit(), s.size, s.label(), Shape().label())
+        print(Shape.make().area(), Shape.unit(), Square().n)
+    "#},
+    );
+}
+
+#[test]
+fn rejects_decorators_that_run_on_methods_and_classes() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        from typing import TypeVar, final, override
+
+        T = TypeVar("T")
+
+
+        def wrap(item: T) -> T:
+            return item
+
+
+        @final
+        @wrap
+        class Point:
+            x: int = 1
+
+
+        class Base:
+            def value(self) -> int:
+                return 1
+
+
+        class Cached(Base):
+            @override
+            @wrap
+            def value(self) -> int:
+                return 2
+    "#}), @"
+    input.py:11:1: error[unsupported-syntax] class decorator is not supported yet
+    input.py:23:5: error[unsupported-syntax] decorator is not supported yet
+    input.py:24:9: error[unsupported-syntax] overriding `value` of `Base` with another kind of attribute is not supported
+    ");
+}

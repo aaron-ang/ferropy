@@ -288,10 +288,14 @@ impl<'a> Collector<'_, 'a, '_> {
         }
         let function = *self.engine.definitions.get(&definition)?;
         if let Body::Function(def) = self.engine.bodies[function].2 {
-            if !def.decorator_list.iter().all(|decorator| {
-                analysis::builtin(model, &decorator.expression, "staticmethod")
-                    || analysis::builtin(model, &decorator.expression, "classmethod")
-            }) {
+            let defining = &self.engine.program.modules[source].model;
+            if !analysis::decorators::running(defining, def)
+                .iter()
+                .all(|decorator| {
+                    analysis::builtin(defining, &decorator.expression, "staticmethod")
+                        || analysis::builtin(defining, &decorator.expression, "classmethod")
+                })
+            {
                 return Some(unknown());
             }
             if definition.scope(model.db())
