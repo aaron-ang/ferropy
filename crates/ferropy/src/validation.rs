@@ -1618,7 +1618,8 @@ impl<'a, 'db> Validator<'a, 'db> {
                 matches!(
                     expr.inferred_type(self.model),
                     Some(Type::FunctionLiteral(_))
-                ) && self.own_function(expr)
+                ) && !self.own_method(expr)
+                    && self.own_function(expr)
             }
         }
     }

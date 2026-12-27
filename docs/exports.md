@@ -50,8 +50,9 @@ slices or move owned strings. Converting a slice allocates a string; moving a
 the implementation's ownership requirements. A `Callable` parameter accepts a
 reference to a Rust closure. The parameter is the runtime's `Function` instead if
 the function keeps it beyond the call, such as in a container or a returned
-function, if it has a Python default, or if its type is `Callable[..., R]`. Python defaults remain explicit arguments in Rust and C. Python
-function docstrings appear in generated API documentation.
+function, if it has a Python default, or if its type is `Callable[..., R]`.
+Python defaults remain explicit arguments in Rust and C. Python function
+docstrings appear in generated API documentation.
 
 ## Python extensions
 

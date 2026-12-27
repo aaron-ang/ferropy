@@ -421,9 +421,12 @@ impl Emitter<'_, '_> {
         if self.direct(function)? {
             return Ok(None);
         }
-        let ty = self.ty(function.as_ref())?;
-        if ty != RustType::Function || !call.arguments.keywords.is_empty() {
-            bail!("{}: expected a function", self.location(call.start()));
+        // The caller reports a call of any other value, such as an object.
+        if !matches!(self.ty(function.as_ref()), Ok(RustType::Function)) {
+            return Ok(None);
+        }
+        if !call.arguments.keywords.is_empty() {
+            bail!("{}: expected no keywords", self.location(call.start()));
         }
         let (callee, _) = self.borrowed(function)?;
         let mut arguments = Vec::new();

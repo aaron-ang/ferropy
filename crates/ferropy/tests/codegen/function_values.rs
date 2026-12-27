@@ -673,7 +673,6 @@ fn printing_a_function_names_it() {
     );
 }
 
-// Storing one function leaves the calls of another by name as they were.
 #[test]
 fn objects_keep_functions_in_attributes() {
     differential::compare(indoc! {r#"
@@ -726,7 +725,7 @@ fn objects_keep_functions_in_attributes() {
         except AttributeError as error:
             print("gone", error)
     "#});
-    differential::compare(indoc! {r#"
+    differential::compare(indoc! {"
         from collections.abc import Callable
 
 
@@ -752,7 +751,7 @@ fn objects_keep_functions_in_attributes() {
         print(a.fire(1), A.f is None, a.fs[1](-3))
         a.on(inc)
         print(a.fire(1), A.f is None)
-    "#});
+    "});
     differential::compare(indoc! {r#"
         from collections.abc import Callable
 
@@ -775,6 +774,52 @@ fn objects_keep_functions_in_attributes() {
         v: int | Callable[[int], int] = a.f
         print(isinstance(v, int))
     "#});
+}
+
+#[test]
+fn callable_parameters_take_functions_from_attributes() {
+    differential::compare(indoc! {"
+        from collections.abc import Callable
+
+
+        def inc(x: int) -> int:
+            return x + 1
+
+
+        def apply(f: Callable[[int], int]) -> int:
+            return f(1)
+
+
+        def many(*fs: Callable[[int], int]) -> list[int]:
+            return [f(2) for f in fs]
+
+
+        class Holder:
+            shared: Callable[[int], int] = abs
+
+            def __init__(self, f: Callable[[int], int]) -> None:
+                self.f = f
+                self.maybe: Callable[[int], int] | None = None
+
+            @property
+            def made(self) -> Callable[[int], int]:
+                return lambda x: self.f_of(x) * 2
+
+            def f_of(self, x: int) -> int:
+                return apply(self.f) + x
+
+            def through(self, f: Callable[[int], int]) -> int:
+                return f(5)
+
+
+        h = Holder(inc)
+        print(apply(h.f), apply(h.made), apply(Holder.shared), h.through(h.f))
+        print(many(h.f, h.made), h.f_of(3))
+        h.maybe = inc
+        print(apply(h.maybe))
+        h.f = abs
+        print(apply(h.f), h.through(h.made))
+    "});
 }
 
 #[test]
@@ -823,7 +868,7 @@ fn methods_take_and_return_functions() {
         h = a.first
         print(h(-8))
     "#});
-    differential::compare(indoc! {r#"
+    differential::compare(indoc! {"
         from collections.abc import Callable, Iterator
 
 
@@ -839,7 +884,7 @@ fn methods_take_and_return_functions() {
 
         for i in A(lambda x: x + 1).items(lambda x: x * 2):
             print(i)
-    "#});
+    "});
 }
 
 #[test]
@@ -903,6 +948,10 @@ fn stored_functions_take_and_return_objects() {
 
         print(apply(bump))
     "#});
+}
+
+#[test]
+fn stored_functions_take_and_return_optional_and_generic_objects() {
     differential::compare(indoc! {r#"
         from collections.abc import Callable
 
@@ -1021,7 +1070,7 @@ fn stored_functions_take_and_return_objects() {
 
 #[test]
 fn lambdas_in_methods_capture_self() {
-    differential::compare(indoc! {r#"
+    differential::compare(indoc! {"
         from collections.abc import Callable
 
 
@@ -1046,7 +1095,7 @@ fn lambdas_in_methods_capture_self() {
         r = a.reader()
         a.x = 9
         print(r(), a.adder(1)(2), a.hello()())
-    "#});
+    "});
     differential::compare(indoc! {r#"
         from collections.abc import Callable
 
@@ -1288,6 +1337,14 @@ fn rejects_functions_that_would_bind_to_an_object() {
 
 
         print(use(base.method), use(lambda: Base.static(1)))
+
+
+        def many(*fs: Callable[[int], int]) -> int:
+            return len(fs)
+
+
+        print(many(Base.static), Base(Base.static), sorted([1], key=Base.static))
+        print(sorted([1], key=base.on))
     "}), @"
     input.py:17:16: error[unsupported-syntax] calling the value of attribute `on` is not supported yet
     input.py:28:13: error[unsupported-syntax] reading `g`, which a class sets to a function, through an object is not supported yet
@@ -1297,9 +1354,14 @@ fn rejects_functions_that_would_bind_to_an_object() {
     input.py:35:22: error[unsupported-syntax] method `static` as a value is not supported yet
     input.py:36:48: error[unsupported-type] `Base` has type <class 'Base'>
     input.py:43:11: error[unsupported-syntax] method `method` as a value is not supported yet
+    input.py:50:12: error[unsupported-syntax] method `static` as a value is not supported yet
+    input.py:50:31: error[unsupported-syntax] method `static` as a value is not supported yet
+    input.py:50:61: error[unsupported-syntax] method `static` as a value is not supported yet
+    input.py:51:23: error[unsupported-operation] a function that a variable or a container holds as a `key` is not supported yet
     ");
 }
 
+// Storing one function leaves the calls of another by name as they were.
 #[test]
 fn calls_by_name_stay_direct() {
     assert_translation!(indoc! {"

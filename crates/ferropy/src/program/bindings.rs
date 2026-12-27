@@ -8,6 +8,7 @@ use ty_python_core::{
 use ty_python_semantic::{DefinitionResolution, HasType, types::Type};
 
 use super::{Module, Program};
+use crate::analysis;
 
 /// What a module's namespace binds a name to once the module has run.
 pub(crate) enum Binding<'a> {
@@ -28,7 +29,8 @@ pub(crate) enum Binding<'a> {
 pub(crate) enum FunctionRead {
     /// By the name that its `def` or an import of it binds.
     Direct,
-    /// In a variable, a container or the result of another expression.
+    /// In a variable, a container, an attribute of an object or a class, or the
+    /// result of another expression.
     Stored,
     /// By a name that a `def` binds on some paths and an assignment on others.
     Mixed,
@@ -40,8 +42,20 @@ impl<'db> Program<'db> {
     pub(crate) fn function_read(&self, module: usize, expr: &Expr) -> FunctionRead {
         match expr {
             Expr::Attribute(attr) => match self.module_of(module, &attr.value) {
-                Some(owner) if !self.names_function(owner, &attr.attr) => FunctionRead::Stored,
-                _ => FunctionRead::Direct,
+                Some(owner) if self.names_function(owner, &attr.attr) => FunctionRead::Direct,
+                Some(_) => FunctionRead::Stored,
+                None => {
+                    let model = &self.modules[module].model;
+                    let module = matches!(
+                        attr.value.inferred_type(model),
+                        Some(Type::ModuleLiteral(_))
+                    );
+                    if module || analysis::builtin_class(model, &attr.value).is_some() {
+                        FunctionRead::Direct
+                    } else {
+                        FunctionRead::Stored
+                    }
+                }
             },
             Expr::Name(name) => {
                 let Some(reaching) = self.modules[module].model.reaching_definitions(name) else {
