@@ -51,11 +51,15 @@ fn runs_tk_like_cpython(python: &str) {
 }
 
 // IDLE starts its shell, and the turtle demo, by running `sys.executable`.
-// The program ends at once if one of them runs it again. Only Linux runs
-// the demo, which fails there without a display.
+// The program ends at once if one of them runs it again.
+//
+// The shell answers a request and is then killed, as IDLE does. Its status
+// after a closed connection varies under CPython too: that interrupts its main
+// thread, which handles the interrupt only once it waits for requests.
+//
+// Only Linux runs the demo, which fails there without a display.
 fn runs_idle_workers(python: &str) {
     let program = indoc! {r#"
-        import socket
         import subprocess
         import sys
         from types import SimpleNamespace
@@ -67,14 +71,14 @@ fn runs_idle_workers(python: &str) {
 
         if len(sys.argv) > 1:
             raise SystemExit(3)
-        with socket.create_server(("127.0.0.1", 0)) as server:
-            server.settimeout(60)
-            shell = pyshell.ModifiedInterpreter(SimpleNamespace())
-            shell.port = server.getsockname()[1]
-            shell.spawn_subprocess()
-            connection, _ = server.accept()
-            connection.close()
-            print(untyped(shell.rpcsubproc.wait()))
+        client = pyshell.MyRPCClient(("127.0.0.1", 0))
+        client.listening_sock.settimeout(60)
+        shell = pyshell.ModifiedInterpreter(SimpleNamespace())
+        shell.port = client.listening_sock.getsockname()[1]
+        shell.spawn_subprocess()
+        client.accept()
+        print(untyped(client.remotequeue("exec", "get_the_calltip", ("len",), {})))
+        shell.terminate_subprocess()
         if sys.platform == "linux":
             command = "from turtledemo.__main__ import main; main()"
             demo = subprocess.run([sys.executable, "-c", command], capture_output=True)
@@ -90,7 +94,6 @@ fn keeps_idle_shell_cache_after_chdir(python: &str) {
     let dir = support::test_dir();
     let program = indoc! {r#"
         import os
-        import socket
         import subprocess
         from types import SimpleNamespace
 
@@ -100,14 +103,15 @@ fn keeps_idle_shell_cache_after_chdir(python: &str) {
             return x
 
         os.chdir("elsewhere")
-        with socket.create_server(("127.0.0.1", 0)) as server:
-            server.settimeout(60)
-            shell = SimpleNamespace(port=server.getsockname()[1])
-            build = pyshell.ModifiedInterpreter.build_subprocess_arglist
-            worker = subprocess.Popen(build(shell))
-            connection, _ = server.accept()
-            connection.close()
-            print(untyped(worker.wait()))
+        client = pyshell.MyRPCClient(("127.0.0.1", 0))
+        client.listening_sock.settimeout(60)
+        shell = SimpleNamespace(port=client.listening_sock.getsockname()[1])
+        build = pyshell.ModifiedInterpreter.build_subprocess_arglist
+        worker = subprocess.Popen(build(shell))
+        client.accept()
+        print(untyped(client.remotequeue("exec", "get_the_calltip", ("len",), {})))
+        worker.kill()
+        worker.wait()
     "#};
     let binary = try_build(&dir, [("app.py", program)], python, &[]).unwrap();
     fs::create_dir(dir.join("elsewhere")).unwrap();
