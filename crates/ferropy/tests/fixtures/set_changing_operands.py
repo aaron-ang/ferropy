@@ -26,6 +26,14 @@ def adds(s: set[int]) -> Iterator[int]:
     yield 100
 
 
+def closes(s: set[int]) -> Iterator[int]:
+    try:
+        yield 9
+        yield 1
+    finally:
+        s.add(100)
+
+
 def show(name: str, s: set[int], result: set[int]) -> None:
     print(name, sorted(result), sorted(s))
 
@@ -43,7 +51,9 @@ def run(kind: int) -> None:
             return grows(s, [])
         if kind == 3:
             return clears(s, [])
-        return adds(s)
+        if kind == 4:
+            return adds(s)
+        return closes(s)
 
     s = base()
     show("union", s, s.union(source(s)))
@@ -61,6 +71,10 @@ def run(kind: int) -> None:
     show("symmetric", s, s.symmetric_difference(source(s)))
     s = base()
     print("superset", s.issuperset(source(s)), sorted(s))
+    # CPython 3.11 reads the whole operand before it looks at the emptied set.
+    if kind != 1:
+        s = {1, 2}
+        print("subset", s.issubset(source(s)), sorted(s))
     s = base()
     print("disjoint", s.isdisjoint(source(s)), sorted(s))
     s = {7}
@@ -82,5 +96,5 @@ def run(kind: int) -> None:
     show("symmetric update", s, s)
 
 
-for kind in range(5):
+for kind in range(6):
     run(kind)
