@@ -659,6 +659,67 @@ fn rejects_annotated_metadata_that_runs_code() {
     ");
 }
 
+// A cycle through a function records what the alias binds in module state,
+// which later holds the value.
+#[test]
+fn value_replaces_alias_in_modules_that_import_each_other() {
+    differential::compare(support::Program::from([
+        (
+            "input.py",
+            indoc! {"
+                import a
+                a.go()
+            "},
+        ),
+        (
+            "a.py",
+            indoc! {r#"
+                import b
+                X = int
+                X = 3
+                def go() -> None:
+                    b.f()
+                    print("go")
+                print(X)
+            "#},
+        ),
+        (
+            "b.py",
+            indoc! {r#"
+                def f() -> None:
+                    import a
+                    print("f")
+            "#},
+        ),
+    ]));
+}
+
+#[test]
+fn rejects_alias_that_a_cycle_reads_before_a_value_replaces_it() {
+    insta::assert_snapshot!(differential::rejected([
+        ("input.py", "import a\na.go()\n"),
+        (
+            "a.py",
+            indoc! {"
+                import b
+                X = int
+                b.f()
+                X = 3
+                def go() -> None:
+                    b.f()
+            "},
+        ),
+        (
+            "b.py",
+            indoc! {"
+                def f() -> None:
+                    import a
+                    print(a.X)
+            "},
+        ),
+    ]), @"b.py:3:11: error[unsupported-syntax] a type alias used as a value is not supported");
+}
+
 #[test]
 fn aliases_that_replace_aliases() {
     differential::compare([

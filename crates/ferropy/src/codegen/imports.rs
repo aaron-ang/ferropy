@@ -276,8 +276,11 @@ impl Emitter<'_, '_> {
             && (self.program.modules[self.module].cyclic
                 || matches!(self.shared.globals.get(&key), Some((_, RustType::None))))
         {
-            let (path, _) = self.global(self.module, name, RustType::None);
-            self.push(quote!(rt::Global::store(&#path, ());));
+            // The gate rejects reads of a type from another module, so state
+            // that later holds a value needs no record of the type.
+            if let (path, RustType::None) = self.global(self.module, name, RustType::None) {
+                self.push(quote!(rt::Global::store(&#path, ());));
+            }
         }
     }
 

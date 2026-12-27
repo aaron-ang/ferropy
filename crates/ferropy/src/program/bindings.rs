@@ -169,13 +169,23 @@ impl<'db> Program<'db> {
         name: &'a str,
         seen: &mut HashSet<(usize, &'a str)>,
     ) -> bool {
-        seen.insert((module, name))
-            && self
-                .module_definitions(module, name)
-                .is_some_and(|resolution| {
-                    let mut definitions = resolution.definitions().iter();
-                    definitions.any(|&definition| self.defines_alias(definition, seen))
-                })
+        if !seen.insert((module, name)) {
+            return false;
+        }
+        let Module { model, cyclic, .. } = &self.modules[module];
+        // A module in an import cycle can read the name before the last
+        // statement that binds it runs.
+        let definitions = if *cyclic {
+            let db: &dyn ty_python_core::Db = model.db();
+            let mut definitions = analysis::definitions_named(model, name);
+            definitions.retain(|definition| definition.file_scope(db).is_global());
+            definitions
+        } else {
+            self.module_definitions(module, name)
+                .map_or_else(Vec::new, |resolution| resolution.definitions().to_vec())
+        };
+        let mut definitions = definitions.into_iter();
+        definitions.any(|definition| self.defines_alias(definition, seen))
     }
 
     fn defines_alias<'a>(
