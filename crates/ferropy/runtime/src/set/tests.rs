@@ -163,10 +163,10 @@ fn frozensets_format_hash_and_nest() {
 #[test]
 fn comparisons_test_subsets() {
     let pair = PyFrozenSet::new(ints([2, 1])).unwrap();
-    assert!(set([1, 2]).equals(&pair.into()));
-    assert!(set([1]).less(&set([1, 2]).into()));
-    assert!(set([1, 2]).greater(&set([1]).into()));
-    assert!(!set([1]).less(&set([1]).into()));
+    assert!(set([1, 2]).equals(&pair.into()).unwrap());
+    assert!(set([1]).less(&set([1, 2]).into()).unwrap());
+    assert!(set([1, 2]).greater(&set([1]).into()).unwrap());
+    assert!(!set([1]).less(&set([1]).into()).unwrap());
     assert!(set([1, 2]).is_disjoint(range([3])).unwrap());
     assert!(set([1]).is_subset(range(0..3)).unwrap());
     let unhashable = Value::List(PyList::new(Vec::new()));
@@ -317,8 +317,8 @@ fn nested(depth: usize) -> Value {
 #[test]
 fn deep_frozensets_compare_without_overflowing_the_stack() {
     let (a, b) = (nested(200_000), nested(200_000));
-    assert!(super::equal(&a, &b));
-    assert!(!super::equal(&a, &nested(199_999)));
+    assert_eq!(super::equal(&a, &b, true), Some(true));
+    assert_eq!(super::equal(&a, &nested(199_999), true), Some(false));
 }
 
 #[test]

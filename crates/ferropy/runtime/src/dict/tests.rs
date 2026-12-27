@@ -1,5 +1,3 @@
-use std::hash::{DefaultHasher, Hash, Hasher};
-
 use crate::{Exception, ExceptionKind, PyDict, PyInt, PyList, PyTuple, Value, View, raise};
 
 use super::Key;
@@ -8,10 +6,8 @@ fn tuple(values: Vec<Value>) -> Value {
     Value::Tuple(PyTuple::new(values))
 }
 
-fn hash(value: Value) -> u64 {
-    let mut state = DefaultHasher::new();
-    Key::checked(value).expect("hashable").hash(&mut state);
-    state.finish()
+fn hash(value: Value) -> i64 {
+    Key::checked(value).expect("hashable").hash()
 }
 
 #[test]

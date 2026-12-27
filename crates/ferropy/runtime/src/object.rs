@@ -15,11 +15,13 @@ use std::{
     ops::Deref,
     ptr,
     rc::Rc,
+    result,
     thread::LocalKey,
 };
 
 use crate::{
-    Exception, Global, Raisable, Result, Value, eprintln, error, function, raise, repr, value,
+    Exception, Global, PyInt, Raisable, Result, Value, eprintln, error, function, hash,
+    key::Refusal, raise, repr, value,
 };
 
 /// What the runtime knows about a class of the program.
@@ -103,6 +105,32 @@ pub trait Instance: Sized + 'static {
     /// Raises what `__str__` raises, and `TypeError` if it returns anything
     /// but a string.
     fn to_str(object: &Object<Self>) -> Result<Option<String>> {
+        let _ = object;
+        Ok(None)
+    }
+
+    /// Whether the class has an `__eq__`. Objects of any other class are equal
+    /// only to themselves.
+    const COMPARES: bool = false;
+
+    /// Call the class's `__eq__`, which `None` answers for `NotImplemented`.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__eq__` raises.
+    fn equals(object: &Object<Self>, other: &Value) -> Result<Option<bool>> {
+        let _ = (object, other);
+        Ok(None)
+    }
+
+    /// Call the class's `__hash__`. A class without one answers `None`, and its
+    /// objects hash by identity.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__hash__` raises, and `TypeError` for a class whose
+    /// objects have no hash.
+    fn hash(object: &Object<Self>) -> Result<Option<PyInt>> {
         let _ = object;
         Ok(None)
     }
@@ -247,6 +275,9 @@ trait Erased: Any {
     fn release(&self, values: &mut Vec<Value>);
     fn repr(self: Rc<Self>) -> Result<Option<String>>;
     fn to_str(self: Rc<Self>) -> Result<Option<String>>;
+    fn compares(&self) -> bool;
+    fn equals(self: Rc<Self>, other: &Value) -> Result<Option<bool>>;
+    fn hash(self: Rc<Self>) -> Result<Option<PyInt>>;
 }
 
 impl<T: Instance> Erased for Body<T> {
@@ -277,6 +308,18 @@ impl<T: Instance> Erased for Body<T> {
     fn to_str(self: Rc<Self>) -> Result<Option<String>> {
         T::to_str(&Object(self))
     }
+
+    fn compares(&self) -> bool {
+        T::COMPARES
+    }
+
+    fn equals(self: Rc<Self>, other: &Value) -> Result<Option<bool>> {
+        T::equals(&Object(self), other)
+    }
+
+    fn hash(self: Rc<Self>) -> Result<Option<PyInt>> {
+        T::hash(&Object(self))
+    }
 }
 
 impl AnyObject {
@@ -302,6 +345,22 @@ impl AnyObject {
 
     pub(crate) fn own_str(&self) -> Result<Option<String>> {
         Rc::clone(&self.0).to_str()
+    }
+
+    // Report whether an `__eq__` decides which values the object equals.
+    pub(crate) fn compares(&self) -> bool {
+        self.0.compares()
+    }
+
+    pub(crate) fn equals(&self, other: &Value) -> Result<Option<bool>> {
+        Rc::clone(&self.0).equals(other)
+    }
+
+    pub(crate) fn hash(&self) -> result::Result<i64, Refusal> {
+        let hash = Rc::clone(&self.0).hash().map_err(Refusal::Raised)?;
+        // Allocations are aligned, so the low bits of an address say little.
+        let identity = || self.id().addr().rotate_right(4).cast_signed() as i64;
+        Ok(hash.map_or_else(identity, |hash| hash::returned(&hash)))
     }
 
     // If this is the last handle, finalize the object, and unless `__del__`
@@ -366,6 +425,30 @@ pub fn text(value: Value, method: &str) -> Result<String> {
             other.type_name()
         )),
     }
+}
+
+/// Read the hash that a `__hash__` returned.
+///
+/// # Errors
+///
+/// Raises `TypeError` for anything but an integer.
+pub fn hashed(value: &Value) -> Result<PyInt> {
+    match value {
+        Value::Int(hash) => Ok(hash.clone()),
+        Value::Bool(hash) => Ok(PyInt::from(i64::from(*hash))),
+        other => Err(raise!(
+            TypeError,
+            "__hash__ returned non-integer (type {})",
+            other.type_name()
+        )),
+    }
+}
+
+/// The `TypeError` for hashing an object of `class`, which has an `__eq__`
+/// but no `__hash__`.
+#[must_use]
+pub fn unhashable(class: &Description) -> Exception {
+    Refusal::Unhashable(class.name).into()
 }
 
 /// An attribute of an object, unset until code assigns it.

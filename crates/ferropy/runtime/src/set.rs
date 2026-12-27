@@ -6,7 +6,7 @@ use std::{
     mem,
     ops::Deref,
     rc::Rc,
-    vec,
+    result, vec,
 };
 
 use hashbrown::HashTable;
@@ -14,7 +14,8 @@ use num_bigint::BigInt;
 
 use crate::{
     Exception, ExceptionKind, Iterable, PyDict, PyInt, PyList, PyTuple, Result, Value, compare,
-    key::{self, Key},
+    hash,
+    key::{self, Candidates, Key, Undecided},
     raise, value,
 };
 
@@ -38,29 +39,53 @@ impl Table {
         self.keys.iter()
     }
 
-    fn contains(&self, key: &Key) -> bool {
-        self.keys.find(key.shared_hash(), |k| k == key).is_some()
+    // The bucket that holds `key`.
+    #[inline]
+    fn find(&self, key: &Key) -> result::Result<Option<usize>, Undecided> {
+        self.find_spread(key::spread(key.hash()), key)
     }
 
-    // `HashTable::entry` reserves room before it looks, so it can grow the
-    // table even for a present key, which would reorder an iteration.
-    fn add(&mut self, key: Key) {
-        let hash = key.shared_hash();
-        if self.keys.find(hash, |k| *k == key).is_none() {
-            self.keys.insert_unique(hash, key, Key::shared_hash);
-            self.changes += 1;
+    // Find a key whose hash spreads to `spread`.
+    #[inline]
+    fn find_spread(&self, spread: u64, key: &Key) -> result::Result<Option<usize>, Undecided> {
+        key::probe(|undecided| {
+            self.keys
+                .find_bucket_index(spread, |stored| stored.matches(key, undecided))
+        })
+    }
+
+    // The elements with the hash of `key`, with their buckets.
+    fn candidates(&self, key: &Key) -> Candidates {
+        let keys = self
+            .keys
+            .iter_hash_buckets(key::spread(key.hash()))
+            .filter_map(|bucket| Some((bucket, self.keys.get_bucket(bucket)?.clone())))
+            .filter(|(_, stored)| stored.hash() == key.hash())
+            .collect();
+        Candidates {
+            keys,
+            changes: self.changes,
         }
     }
 
-    fn discard(&mut self, key: &Key) -> bool {
-        match self.keys.find_entry(key.shared_hash(), |k| k == key) {
-            Ok(entry) => {
-                entry.remove();
-                self.changes += 1;
-                true
-            }
-            Err(_) => false,
-        }
+    // Add an element that the table lacks.
+    fn insert(&mut self, key: Key) {
+        self.insert_spread(key::spread(key.hash()), key);
+    }
+
+    fn insert_spread(&mut self, spread: u64, key: Key) {
+        self.keys
+            .insert_unique(spread, key, |key| key::spread(key.hash()));
+        self.changes += 1;
+    }
+
+    fn take(&mut self, bucket: usize) -> Key {
+        self.changes += 1;
+        let entry = self
+            .keys
+            .get_bucket_entry(bucket)
+            .expect("the bucket is full");
+        entry.remove().0
     }
 
     fn pop(&mut self) -> Result<Value> {
@@ -72,12 +97,7 @@ impl Table {
             return Err(raise!(KeyError, "pop from an empty set"));
         };
         self.finger = index + 1;
-        self.changes += 1;
-        let entry = self
-            .keys
-            .get_bucket_entry(index)
-            .expect("the bucket is full");
-        Ok(entry.remove().0.0)
+        Ok(self.take(index).into_value())
     }
 
     // Empty the table and return what it held, for a caller to drop once it
@@ -94,67 +114,37 @@ impl Table {
     // Keep only the elements of `subset`, as the objects `subset` holds. It
     // was taken from this table when `changes` was `since`. If the table
     // changed later, it can lack some of them. With every element kept, each
-    // object is replaced in place, so the table does not change. Return the
-    // elements it no longer holds, for a caller to drop once it no longer
-    // borrows the set.
+    // object is replaced in place, so the table does not change. An object
+    // that only an `__eq__` could match stays, as Python leaves open which of
+    // two equal objects a set holds. Return the elements it no longer holds,
+    // for a caller to drop once it no longer borrows the set.
     fn keep(&mut self, mut subset: Table, since: u64) -> Table {
         if self.changes != since || subset.len() != self.len() {
             let changes = self.changes + 1;
             return mem::replace(self, Self { changes, ..subset });
         }
         for key in &mut subset.keys {
-            let slot = self.keys.find_mut(key.shared_hash(), |k| k == key);
-            mem::swap(
-                slot.expect("a subset of equal size holds the same elements"),
-                key,
-            );
+            if let Ok(Some(bucket)) = self.find(key) {
+                let slot = self.keys.get_bucket_mut(bucket);
+                mem::swap(slot.expect("the bucket is full"), key);
+            }
         }
         subset
     }
 
-    fn is_subset(&self, other: &Self) -> bool {
-        self.len() <= other.len() && self.iter().all(|key| other.contains(key))
-    }
-
-    fn update_iter(&mut self, values: impl Iterator<Item = Result<Value>>) -> Result<()> {
-        for value in values {
-            self.add(element(value?)?);
-        }
-        Ok(())
-    }
-
-    fn update(&mut self, other: &mut Source) -> Result<()> {
-        match other {
-            Source::Set(set) => self.extend(&set.0.borrow()),
-            Source::FrozenSet(set) => self.extend(&set.0.table),
-            Source::Dict(dict) => {
-                for key in dict.keys() {
-                    self.add(Key(key));
-                }
-            }
-            Source::List(_) | Source::Iterable(_) | Source::Iter(_) => {
-                self.update_iter(other.iterate())?;
-            }
-        }
-        Ok(())
-    }
-
-    fn extend(&mut self, other: &Self) {
-        for key in other.iter() {
-            self.add(key.clone());
-        }
-    }
-
     fn keys(&self) -> Vec<Value> {
-        self.iter().map(|key| key.0.clone()).collect()
+        self.iter().map(|key| key.value().clone()).collect()
     }
 
-    fn shared_hash(&self) -> i64 {
-        let mut sum: u64 = 0;
-        for key in self.iter() {
-            sum = sum.wrapping_add(key.shared_hash());
-        }
-        key::shared_hash(&(self.len(), sum)).cast_signed()
+    fn hashed_keys(&self) -> Vec<Key> {
+        self.iter().cloned().collect()
+    }
+
+    fn hash(&self) -> i64 {
+        let sum = self
+            .iter()
+            .fold(0_u64, |sum, key| sum.wrapping_add(key::spread(key.hash())));
+        hash::combine(self.len(), sum)
     }
 }
 
@@ -165,14 +155,14 @@ fn element(value: Value) -> Result<Key> {
 
 // An element hashed as `hash` does, which `intersection` reports plainly.
 fn plain(value: Value) -> Result<Key> {
-    Key::checked(value).map_err(key::unhashable)
+    Ok(Key::checked(value)?)
 }
 
 // A set looks up a set key as the equal frozenset.
 fn lookup(value: &Value) -> Result<Key> {
     if let Value::Set(set) = value {
         let frozen = PyFrozenSet::from_table(set.0.borrow().clone());
-        return Ok(Key(Value::FrozenSet(frozen)));
+        return plain(Value::FrozenSet(frozen));
     }
     element(value.clone())
 }
@@ -275,77 +265,136 @@ impl Deref for TableRef<'_> {
     }
 }
 
-// The receiver of the algorithms below, which return a new table and so serve
-// both kinds of set. Consuming an operand can run user code that changes the
-// receiver, so they borrow its table again for each element.
-trait Receiver {
-    fn elements(&self) -> impl Deref<Target = Table>;
-
-    fn is(&self, other: &Source) -> bool;
+// Find the bucket that holds `key`, without a borrow while an `__eq__` runs.
+#[inline]
+fn find<T: Deref<Target = Table>>(table: impl Fn() -> T, key: &Key) -> Result<Option<usize>> {
+    if let Ok(found) = table().find(key) {
+        return Ok(found);
+    }
+    let probe = || {
+        let table = table();
+        table.find(key).map_err(|Undecided| table.candidates(key))
+    };
+    key::find(key, probe, || table().changes)
 }
 
-impl Receiver for PySet {
-    fn elements(&self) -> impl Deref<Target = Table> {
-        self.table()
+// An operand with a fast membership test. Both kinds of set and the keys of a
+// dict have one.
+impl Source {
+    fn has(&self, key: &Key) -> Result<bool> {
+        match self {
+            Self::Set(set) => set.has(key),
+            Self::FrozenSet(set) => set.has(key),
+            Self::Dict(dict) => dict.has(key),
+            Self::List(_) | Self::Iterable(_) | Self::Iter(_) => {
+                unreachable!("only sets and dicts look up keys")
+            }
+        }
     }
 
-    fn is(&self, other: &Source) -> bool {
-        other.id() == Some(self.id())
+    // Test membership unless an `__eq__` has to decide.
+    fn probe(&self, key: &Key) -> result::Result<bool, Undecided> {
+        if let Self::Dict(dict) = self {
+            return dict.probe(key);
+        }
+        Ok(self.sized().find(key)?.is_some())
+    }
+
+    // The elements to visit while an `__eq__` can change the operand. One that
+    // it has removed by then is left out, as in the iterations of `CPython`.
+    fn remaining(&self) -> impl Iterator<Item = Key> + '_ {
+        let keys = match self {
+            Self::Dict(dict) => dict.hashed_keys(),
+            _ => self.sized().hashed_keys(),
+        };
+        keys.into_iter().filter(|key| self.holds(key))
+    }
+
+    // Report whether `key`, which was an element, still is one. An equal
+    // object that has replaced it does not count if only an `__eq__` can tell.
+    fn holds(&self, key: &Key) -> bool {
+        matches!(self.probe(key), Ok(true))
+    }
+
+    fn sized(&self) -> TableRef<'_> {
+        self.table().expect("a set has a table")
     }
 }
 
-impl Receiver for PyFrozenSet {
-    fn elements(&self) -> impl Deref<Target = Table> {
-        self.table()
-    }
+// The algorithms below borrow a set while they iterate over it only as long as
+// no `__eq__` has to run. If one does, they start over with the `remaining`
+// elements and borrow nothing.
 
-    fn is(&self, other: &Source) -> bool {
-        other.id() == Some(self.id())
+// Collect the elements of `from` whose presence in `within` is `present`.
+fn select(from: &Source, within: &Source, present: bool) -> Result<PySet> {
+    let decided = || {
+        let mut result = Table::default();
+        for key in from.sized().iter() {
+            if within.probe(key)? == present {
+                result.insert(key.clone());
+            }
+        }
+        Ok::<_, Undecided>(result)
+    };
+    if let Ok(result) = decided() {
+        return Ok(PySet::wrap(result));
     }
+    let mut result = Table::default();
+    for key in from.remaining() {
+        if within.has(&key)? == present {
+            result.insert(key);
+        }
+    }
+    Ok(PySet::wrap(result))
 }
 
-// The result of an earlier step, which is never an operand.
-impl Receiver for Table {
-    fn elements(&self) -> impl Deref<Target = Table> {
-        self
+// Decide `all` unless an `__eq__` has to.
+fn probe_all(from: &Source, within: &Source, present: bool) -> result::Result<bool, Undecided> {
+    for key in from.sized().iter() {
+        if within.probe(key)? != present {
+            return Ok(false);
+        }
     }
-
-    fn is(&self, _: &Source) -> bool {
-        false
-    }
+    Ok(true)
 }
 
-fn intersect(so: &Table, other: &Table) -> Table {
-    let (small, large) = if other.len() > so.len() {
+// Report whether each element of `from` has the presence `present` in `within`.
+fn all(from: &Source, within: &Source, present: bool) -> Result<bool> {
+    if let Ok(all) = probe_all(from, within, present) {
+        return Ok(all);
+    }
+    for key in from.remaining() {
+        if within.has(&key)? != present {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn smaller_first<'a>(so: &'a Source, other: &'a Source) -> (&'a Source, &'a Source) {
+    if other.sized().len() > so.sized().len() {
         (so, other)
     } else {
         (other, so)
-    };
-    let mut result = Table::default();
-    for key in small.iter() {
-        if large.contains(key) {
-            result.add(key.clone());
-        }
     }
-    result
 }
 
 // An iterable operand is consumed only until every element of `so` has
 // been found, so later elements are neither hashed nor iterated.
-fn intersection(so: &impl Receiver, other: &mut Source) -> Result<Table> {
-    if so.is(other) {
-        return Ok(so.elements().clone());
+fn intersection(so: &Source, other: &mut Source) -> Result<PySet> {
+    if so.id() == other.id() {
+        return Ok(PySet::wrap(so.sized().clone()));
     }
-    if let Some(other) = other.table() {
-        return Ok(intersect(&so.elements(), &other));
+    if other.table().is_some() {
+        let (small, large) = smaller_first(so, other);
+        return select(small, large, true);
     }
-    let mut result = Table::default();
+    let result = PySet::new();
     for value in other.iterate() {
         let key = plain(value?)?;
-        let so = so.elements();
-        if so.contains(&key) {
-            result.add(key);
-            if result.len() >= so.len() {
+        if so.has(&key)? {
+            result.insert(key)?;
+            if result.len() >= so.sized().len() {
                 break;
             }
         }
@@ -353,146 +402,95 @@ fn intersection(so: &impl Receiver, other: &mut Source) -> Result<Table> {
     Ok(result)
 }
 
-fn intersection_multi(so: &impl Receiver, others: &mut [Source]) -> Result<Table> {
+fn intersection_multi(so: &Source, others: &mut [Source]) -> Result<PySet> {
     let mut others = others.iter_mut();
     let Some(first) = others.next() else {
-        return Ok(so.elements().clone());
+        return Ok(PySet::wrap(so.sized().clone()));
     };
     let mut result = intersection(so, first)?;
     for other in others {
-        result = intersection(&result, other)?;
+        result = intersection(&result.into(), other)?;
     }
     Ok(result)
 }
 
-impl Table {
-    fn discard_all(&mut self, other: &Self) {
-        for key in other.iter() {
-            self.discard(key);
-        }
+fn difference(so: &Source, other: &mut Source) -> Result<PySet> {
+    if matches!(
+        other,
+        Source::List(_) | Source::Iterable(_) | Source::Iter(_)
+    ) {
+        let result = PySet::wrap(so.sized().clone());
+        result.remove_all(other)?;
+        return Ok(result);
     }
+    select(so, other, false)
 }
 
-// Remove the elements of a distinct `other`.
-fn difference_update(so: &mut Table, other: &mut Source) -> Result<()> {
-    if let Some(table) = other.table() {
-        so.discard_all(&table);
-        return Ok(());
-    }
-    for value in other.iterate() {
-        so.discard(&element(value?)?);
-    }
-    Ok(())
-}
-
-fn difference(so: &impl Receiver, other: &mut Source) -> Result<Table> {
-    let mut result = Table::default();
-    match other {
-        Source::Set(_) | Source::FrozenSet(_) => {
-            let table = other.table().expect("a set operand has a table");
-            for key in so.elements().iter() {
-                if !table.contains(key) {
-                    result.add(key.clone());
-                }
-            }
-        }
-        Source::Dict(dict) => {
-            for key in so.elements().iter() {
-                if !dict.contains(&key.0)? {
-                    result.add(key.clone());
-                }
-            }
-        }
-        Source::List(_) | Source::Iterable(_) | Source::Iter(_) => {
-            result = so.elements().clone();
-            difference_update(&mut result, other)?;
-        }
-    }
-    Ok(result)
-}
-
-fn difference_multi(so: &impl Receiver, others: &mut [Source]) -> Result<Table> {
+fn difference_multi(so: &Source, others: &mut [Source]) -> Result<PySet> {
     let mut others = others.iter_mut();
     let Some(first) = others.next() else {
-        return Ok(so.elements().clone());
+        return Ok(PySet::wrap(so.sized().clone()));
     };
-    let mut result = difference(so, first)?;
+    let result = difference(so, first)?;
     for other in others {
-        difference_update(&mut result, other)?;
+        result.remove_all(other)?;
     }
     Ok(result)
 }
 
-// Toggle each key: remove it if present, add it otherwise. Return the keys
-// that were present, for a caller to drop once it no longer borrows the set.
-fn toggle(so: &mut Table, keys: impl Iterator<Item = Key>) -> Vec<Key> {
-    let mut removed = Vec::new();
-    for key in keys {
-        if so.discard(&key) {
-            removed.push(key);
-        } else {
-            so.add(key);
-        }
-    }
-    removed
-}
-
-fn symmetric_difference(so: &impl Receiver, other: &mut Source) -> Result<Table> {
-    let mut result = Table::default();
-    result.update(other)?;
-    let _removed = toggle(&mut result, so.elements().iter().cloned());
+fn symmetric_difference(so: &Source, other: &mut Source) -> Result<PySet> {
+    let result = PySet::new();
+    result.add_all(other)?;
+    result.toggle(so.remaining())?;
     Ok(result)
 }
 
-fn union(so: &impl Receiver, others: &mut [Source]) -> Result<Table> {
-    let mut result = so.elements().clone();
+fn union(so: &Source, others: &mut [Source]) -> Result<PySet> {
+    let result = PySet::wrap(so.sized().clone());
     for other in others {
-        if !so.is(other) {
-            result.update(other)?;
+        if so.id() != other.id() {
+            result.add_all(other)?;
         }
     }
     Ok(result)
+}
+
+fn contained(so: &Source, other: &Source) -> Result<bool> {
+    Ok(so.sized().len() <= other.sized().len() && all(so, other, true)?)
 }
 
 // `issubset` of an iterable intersects with it, as `CPython` does from 3.12,
 // so it stops once it has found every element.
-fn is_subset(so: &impl Receiver, other: &mut Source) -> Result<bool> {
-    if let Some(table) = other.table() {
-        return Ok(so.elements().is_subset(&table));
+fn is_subset(so: &Source, other: &mut Source) -> Result<bool> {
+    if other.table().is_some() {
+        return contained(so, other);
     }
     let found = intersection(so, other)?;
-    Ok(found.len() == so.elements().len())
+    Ok(found.len() == so.sized().len())
 }
 
-fn is_superset(so: &impl Receiver, other: &mut Source) -> Result<bool> {
-    if let Some(table) = other.table() {
-        return Ok(table.is_subset(&so.elements()));
+fn is_superset(so: &Source, other: &mut Source) -> Result<bool> {
+    if other.table().is_some() {
+        return contained(other, so);
     }
     for value in other.iterate() {
-        let key = element(value?)?;
-        if !so.elements().contains(&key) {
+        if !so.has(&element(value?)?)? {
             return Ok(false);
         }
     }
     Ok(true)
 }
 
-fn is_disjoint(so: &impl Receiver, other: &mut Source) -> Result<bool> {
-    if so.is(other) {
-        return Ok(so.elements().len() == 0);
+fn is_disjoint(so: &Source, other: &mut Source) -> Result<bool> {
+    if so.id() == other.id() {
+        return Ok(so.sized().len() == 0);
     }
-    if let Some(table) = other.table() {
-        let so = so.elements();
-        let (small, large) = if table.len() > so.len() {
-            (&*so, &*table)
-        } else {
-            (&*table, &*so)
-        };
-        return Ok(!small.iter().any(|key| large.contains(key)));
+    if other.table().is_some() {
+        let (small, large) = smaller_first(so, other);
+        return all(small, large, false);
     }
     for value in other.iterate() {
-        let key = element(value?)?;
-        if so.elements().contains(&key) {
+        if so.has(&element(value?)?)? {
             return Ok(false);
         }
     }
@@ -504,10 +502,16 @@ fn length(len: usize) -> PyInt {
 }
 
 /// A Python `set`. Cloning the handle aliases the same set.
+///
+/// Methods that look up an element also raise what a `__hash__` or `__eq__`
+/// raises.
 #[derive(Debug, Clone, Default)]
 pub struct PySet(Rc<RefCell<Table>>);
 
 /// A Python `frozenset`, which caches its hash once computed.
+///
+/// Methods that look up an element also raise what a `__hash__` or `__eq__`
+/// raises.
 #[derive(Debug, Clone, Default)]
 pub struct PyFrozenSet(Rc<Frozen>);
 
@@ -533,7 +537,19 @@ macro_rules! shared {
             /// Raises a type error for an unhashable key.
             pub fn contains(&self, key: &Value) -> Result<bool> {
                 let key = lookup(key)?;
-                Ok(self.table().contains(&key))
+                self.has(&key)
+            }
+
+            fn find(&self, key: &Key) -> Result<Option<usize>> {
+                find(|| self.table(), key)
+            }
+
+            fn has(&self, key: &Key) -> Result<bool> {
+                Ok(self.find(key)?.is_some())
+            }
+
+            fn source(&self) -> Source {
+                self.clone().into()
             }
 
             /// Return the elements of the receiver and every other, as
@@ -543,7 +559,7 @@ macro_rules! shared {
             /// Raises the errors of iterating an operand, and a type error for
             /// an unhashable element.
             pub fn union(&self, mut others: Vec<Source>) -> Result<Self> {
-                union(self, &mut others).map($wrap)
+                union(&self.source(), &mut others).map($wrap)
             }
 
             /// Return the elements in the receiver and every other, as
@@ -553,7 +569,7 @@ macro_rules! shared {
             /// Raises the errors of iterating an operand, and a type error for
             /// an unhashable element.
             pub fn intersection(&self, mut others: Vec<Source>) -> Result<Self> {
-                intersection_multi(self, &mut others).map($wrap)
+                intersection_multi(&self.source(), &mut others).map($wrap)
             }
 
             /// Return the elements in the receiver and no other, as
@@ -563,7 +579,7 @@ macro_rules! shared {
             /// Raises the errors of iterating an operand, and a type error for
             /// an unhashable element.
             pub fn difference(&self, mut others: Vec<Source>) -> Result<Self> {
-                difference_multi(self, &mut others).map($wrap)
+                difference_multi(&self.source(), &mut others).map($wrap)
             }
 
             /// Return the elements in exactly one operand, as
@@ -573,7 +589,7 @@ macro_rules! shared {
             /// Raises the errors of iterating `other`, and a type error for an
             /// unhashable element.
             pub fn symmetric_difference(&self, mut other: Source) -> Result<Self> {
-                symmetric_difference(self, &mut other).map($wrap)
+                symmetric_difference(&self.source(), &mut other).map($wrap)
             }
 
             /// Report whether every element is in `other`, as `issubset` does.
@@ -582,7 +598,7 @@ macro_rules! shared {
             /// Raises the errors of iterating `other`, and a type error for an
             /// unhashable element.
             pub fn is_subset(&self, mut other: Source) -> Result<bool> {
-                is_subset(self, &mut other)
+                is_subset(&self.source(), &mut other)
             }
 
             /// Report whether every element of `other` is in the receiver, as
@@ -592,7 +608,7 @@ macro_rules! shared {
             /// Raises the errors of iterating `other`, and a type error for an
             /// unhashable element.
             pub fn is_superset(&self, mut other: Source) -> Result<bool> {
-                is_superset(self, &mut other)
+                is_superset(&self.source(), &mut other)
             }
 
             /// Report whether no element is in `other`, as `isdisjoint` does.
@@ -601,33 +617,36 @@ macro_rules! shared {
             /// Raises the errors of iterating `other`, and a type error for an
             /// unhashable element.
             pub fn is_disjoint(&self, mut other: Source) -> Result<bool> {
-                is_disjoint(self, &mut other)
+                is_disjoint(&self.source(), &mut other)
             }
 
             /// Compare with another set, as `==` does.
-            #[must_use]
-            pub fn equals(&self, other: &Source) -> bool {
-                let table = other.table().expect("a set operand has a table");
-                let mine = self.table();
-                mine.len() == table.len() && mine.is_subset(&table)
+            ///
+            /// # Errors
+            /// Raises what an `__eq__` raises.
+            pub fn equals(&self, other: &Source) -> Result<bool> {
+                let same = self.len() == other.sized().len();
+                Ok(same && all(&self.source(), other, true)?)
             }
 
             /// Report whether the receiver is a proper subset of `other`, as
             /// `<` does.
-            #[must_use]
-            pub fn less(&self, other: &Source) -> bool {
-                let table = other.table().expect("a set operand has a table");
-                let mine = self.table();
-                mine.len() < table.len() && mine.is_subset(&table)
+            ///
+            /// # Errors
+            /// Raises what an `__eq__` raises.
+            pub fn less(&self, other: &Source) -> Result<bool> {
+                let smaller = self.len() < other.sized().len();
+                Ok(smaller && all(&self.source(), other, true)?)
             }
 
             /// Report whether the receiver is a proper superset of `other`, as
             /// `>` does.
-            #[must_use]
-            pub fn greater(&self, other: &Source) -> bool {
-                let table = other.table().expect("a set operand has a table");
-                let mine = self.table();
-                mine.len() > table.len() && table.is_subset(&mine)
+            ///
+            /// # Errors
+            /// Raises what an `__eq__` raises.
+            pub fn greater(&self, other: &Source) -> Result<bool> {
+                let larger = self.len() > other.sized().len();
+                Ok(larger && all(other, &self.source(), true)?)
             }
 
             /// Format the set as Python's `str` and `repr` do.
@@ -693,14 +712,20 @@ impl PySet {
         Self(Rc::new(RefCell::new(table)))
     }
 
+    fn into_table(self) -> Table {
+        self.0.take()
+    }
+
     /// Create a set from elements in order, as a set display does.
     ///
     /// # Errors
     /// Raises a type error for an unhashable element.
     pub fn from_values(values: Vec<Value>) -> Result<Self> {
-        let mut table = Table::default();
-        table.update_iter(values.into_iter().map(Ok))?;
-        Ok(Self::wrap(table))
+        let set = Self::new();
+        for value in values {
+            set.add(value)?;
+        }
+        Ok(set)
     }
 
     /// Create a set from an iterable, as `set(iterable)` does.
@@ -709,9 +734,9 @@ impl PySet {
     /// Raises the errors of iterating `source`, and a type error for an
     /// unhashable element.
     pub fn from_source(mut source: Source) -> Result<Self> {
-        let mut table = Table::default();
-        table.update(&mut source)?;
-        Ok(Self::wrap(table))
+        let set = Self::new();
+        set.add_all(&mut source)?;
+        Ok(set)
     }
 
     /// Add an element, as `set.add` does.
@@ -719,8 +744,120 @@ impl PySet {
     /// # Errors
     /// Raises a type error for an unhashable element.
     pub fn add(&self, value: Value) -> Result<()> {
-        let key = element(value)?;
-        self.0.borrow_mut().add(key);
+        self.insert(element(value)?)
+    }
+
+    fn insert(&self, key: Key) -> Result<()> {
+        let mut table = self.0.borrow_mut();
+        let spread = key::spread(key.hash());
+        match table.find_spread(spread, &key) {
+            Ok(Some(_)) => {
+                // Dropping the key can run `__del__`.
+                drop(table);
+                return Ok(());
+            }
+            Ok(None) => {
+                table.insert_spread(spread, key);
+                return Ok(());
+            }
+            Err(Undecided) => drop(table),
+        }
+        if self.find(&key)?.is_none() {
+            self.0.borrow_mut().insert(key);
+        }
+        Ok(())
+    }
+
+    // Remove an element and return the object that the set held.
+    fn take(&self, key: &Key) -> Result<Option<Key>> {
+        let found = self.find(key)?;
+        Ok(found.map(|bucket| self.0.borrow_mut().take(bucket)))
+    }
+
+    // Add the elements of `other`, which can iterate over the set itself.
+    fn add_all(&self, other: &mut Source) -> Result<()> {
+        if other.id() == Some(self.id()) {
+            return Ok(());
+        }
+        if let Some(table) = other.table() {
+            let mut so = self.0.borrow_mut();
+            // The elements of a set differ from each other.
+            if so.len() == 0 && table.len() > 0 {
+                let changes = so.changes + 1;
+                *so = Table {
+                    changes,
+                    ..table.clone()
+                };
+                return Ok(());
+            }
+            let mut decided = || {
+                for key in table.iter() {
+                    if so.find(key)?.is_none() {
+                        so.insert(key.clone());
+                    }
+                }
+                Ok::<(), Undecided>(())
+            };
+            if decided().is_ok() {
+                return Ok(());
+            }
+        }
+        if matches!(
+            other,
+            Source::List(_) | Source::Iterable(_) | Source::Iter(_)
+        ) {
+            for value in other.iterate() {
+                self.add(value?)?;
+            }
+            return Ok(());
+        }
+        for key in other.remaining() {
+            self.insert(key)?;
+        }
+        Ok(())
+    }
+
+    // Remove the elements of another set until an `__eq__` has to decide.
+    fn remove_decided(&self, other: &Source) -> result::Result<(), Undecided> {
+        // Elements drop once nothing is borrowed.
+        let mut removed = Vec::new();
+        let mut so = self.0.borrow_mut();
+        for key in other.sized().iter() {
+            if let Some(bucket) = so.find(key)? {
+                removed.push(so.take(bucket));
+            }
+        }
+        Ok(())
+    }
+
+    // Remove the elements of `other`.
+    fn remove_all(&self, other: &mut Source) -> Result<()> {
+        if other.id() == Some(self.id()) {
+            self.clear();
+            return Ok(());
+        }
+        if other.table().is_some() {
+            if self.remove_decided(other).is_ok() {
+                return Ok(());
+            }
+            for key in other.remaining() {
+                self.take(&key)?;
+            }
+            return Ok(());
+        }
+        for value in other.iterate() {
+            self.take(&element(value?)?)?;
+        }
+        Ok(())
+    }
+
+    // Toggle each key: remove it if present, add it otherwise.
+    fn toggle(&self, keys: impl IntoIterator<Item = Key>) -> Result<()> {
+        for key in keys {
+            if self.take(&key)?.is_none() {
+                self.0.borrow_mut().insert(key);
+            }
+        }
         Ok(())
     }
 
@@ -730,23 +867,7 @@ impl PySet {
     /// Raises the errors of iterating an operand, and a type error for an
     /// unhashable element.
     pub fn update(&self, mut others: Vec<Source>) -> Result<()> {
-        for other in &mut others {
-            match other {
-                // The iterable may iterate the receiver, so each element
-                // borrows it only to add.
-                Source::List(_) | Source::Iterable(_) | Source::Iter(_) => {
-                    for value in other.iterate() {
-                        let key = element(value?)?;
-                        self.0.borrow_mut().add(key);
-                    }
-                }
-                other if other.id() != Some(self.id()) => {
-                    self.0.borrow_mut().update(other)?;
-                }
-                _ => {}
-            }
-        }
-        Ok(())
+        others.iter_mut().try_for_each(|other| self.add_all(other))
     }
 
     /// Keep only the elements in every other, as `intersection_update` and
@@ -757,7 +878,7 @@ impl PySet {
     /// unhashable element.
     pub fn intersection_update(&self, mut others: Vec<Source>) -> Result<()> {
         let since = self.table().changes;
-        let result = intersection_multi(self, &mut others)?;
+        let result = intersection_multi(&self.source(), &mut others)?.into_table();
         let _removed = self.0.borrow_mut().keep(result, since);
         Ok(())
     }
@@ -769,19 +890,9 @@ impl PySet {
     /// Raises the errors of iterating an operand, and a type error for an
     /// unhashable element.
     pub fn difference_update(&self, mut others: Vec<Source>) -> Result<()> {
-        for other in &mut others {
-            if other.id() == Some(self.id()) {
-                self.clear();
-            } else if let Some(table) = other.table() {
-                self.0.borrow_mut().discard_all(&table);
-            } else {
-                for value in other.iterate() {
-                    let key = element(value?)?;
-                    self.0.borrow_mut().discard(&key);
-                }
-            }
-        }
-        Ok(())
+        others
+            .iter_mut()
+            .try_for_each(|other| self.remove_all(other))
     }
 
     /// Keep the elements in exactly one operand, as
@@ -795,11 +906,16 @@ impl PySet {
             self.clear();
             return Ok(());
         }
+        if !matches!(
+            other,
+            Source::List(_) | Source::Iterable(_) | Source::Iter(_)
+        ) {
+            return self.toggle(other.remaining());
+        }
         // Collect `other` first, since an iterable may iterate the receiver.
-        let mut table = Table::default();
-        table.update(&mut other)?;
-        let _removed = toggle(&mut self.0.borrow_mut(), table.keys.into_iter());
-        Ok(())
+        let others = Self::new();
+        others.add_all(&mut other)?;
+        self.toggle(others.into_table().keys)
     }
 
     /// Remove an element if present, as `set.discard` does.
@@ -807,8 +923,7 @@ impl PySet {
     /// # Errors
     /// Raises a type error for an unhashable element.
     pub fn discard(&self, key: &Value) -> Result<()> {
-        let key = lookup(key)?;
-        self.0.borrow_mut().discard(&key);
+        self.take(&lookup(key)?)?;
         Ok(())
     }
 
@@ -818,11 +933,10 @@ impl PySet {
     /// Raises a key error for a missing element and a type error for an
     /// unhashable one.
     pub fn remove(&self, key: &Value) -> Result<()> {
-        let found = lookup(key)?;
-        if self.0.borrow_mut().discard(&found) {
-            return Ok(());
+        match self.take(&lookup(key)?)? {
+            Some(_) => Ok(()),
+            None => Err(Exception::raised(ExceptionKind::KeyError, [key.clone()])),
         }
-        Err(Exception::raised(ExceptionKind::KeyError, [key.clone()]))
     }
 
     /// Remove and return an element, as `set.pop` does.
@@ -851,7 +965,7 @@ impl PySet {
     }
 }
 
-shared!(PySet, Set, PySet::wrap);
+shared!(PySet, Set, |set| set);
 
 impl PyFrozenSet {
     fn table(&self) -> &Table {
@@ -884,9 +998,9 @@ impl PyFrozenSet {
         if let Source::FrozenSet(set) = source {
             return Ok(set);
         }
-        let mut table = Table::default();
-        table.update(&mut source)?;
-        Ok(Self::from_table(table))
+        let set = PySet::new();
+        set.add_all(&mut source)?;
+        Ok(Self::from_table(set.into_table()))
     }
 
     /// The hash, which depends only on the elements, computed once.
@@ -895,7 +1009,7 @@ impl PyFrozenSet {
         if let Some(hash) = self.0.hash.get() {
             return hash;
         }
-        let hash = self.0.table.shared_hash();
+        let hash = self.0.table.hash();
         self.0.hash.set(Some(hash));
         hash
     }
@@ -913,10 +1027,13 @@ impl PyFrozenSet {
     }
 }
 
-shared!(PyFrozenSet, FrozenSet, PyFrozenSet::from_table);
+shared!(PyFrozenSet, FrozenSet, |set| PyFrozenSet::from_table(
+    set.into_table()
+));
 
 fn take_keys(keys: &mut HashTable<Key>, out: &mut Vec<Value>) {
-    for Key(mut value) in keys.drain() {
+    for key in keys.drain() {
+        let mut value = key.into_value();
         value::take_containers([&mut value], out);
     }
 }
@@ -951,7 +1068,7 @@ enum Comparison {
     // Each element of `left` looked up in the set `right`, through the
     // buckets in `candidates` whose hash matches the current element.
     Subset {
-        left: Vec<Value>,
+        left: Vec<Key>,
         right: Value,
         index: usize,
         candidates: Option<vec::IntoIter<usize>>,
@@ -983,11 +1100,12 @@ fn cached(set: &Value) -> Option<i64> {
     }
 }
 
-fn start(a: &Value, b: &Value) -> Start {
+// Start a comparison, or return `None` if an `__eq__` has to decide it.
+fn start(a: &Value, b: &Value) -> Option<Start> {
     if compare::same(a, b) {
-        return Start::Equal(true);
+        return Some(Start::Equal(true));
     }
-    match (a, b) {
+    Some(match (a, b) {
         (Value::Tuple(x), Value::Tuple(y)) if x.values().len() != y.values().len() => {
             Start::Equal(false)
         }
@@ -998,21 +1116,21 @@ fn start(a: &Value, b: &Value) -> Start {
             if let (Some(x), Some(y)) = (cached(a), cached(b))
                 && x != y
             {
-                return Start::Equal(false);
+                return Some(Start::Equal(false));
             }
             let (left, right) = (table(a), table(b));
             if left.len() != right.len() {
-                return Start::Equal(false);
+                return Some(Start::Equal(false));
             }
             Start::Nested(Comparison::Subset {
-                left: left.keys(),
+                left: left.hashed_keys(),
                 right: b.clone(),
                 index: 0,
                 candidates: None,
             })
         }
-        _ => Start::Equal(compare::scalar_equal(a, b)),
-    }
+        _ => Start::Equal(compare::simple_equal(a, b)?),
+    })
 }
 
 impl Comparison {
@@ -1045,14 +1163,14 @@ impl Comparison {
                 };
                 let table = table(right);
                 let candidates = candidates.get_or_insert_with(|| {
-                    let hash = Key(key.clone()).shared_hash();
+                    let hash = key::spread(key.hash());
                     let found: Vec<usize> = table.keys.iter_hash_buckets(hash).collect();
                     found.into_iter()
                 });
                 match candidates.next() {
                     Some(bucket) => {
                         let stored = table.keys.get_bucket(bucket).expect("the bucket is full");
-                        Resume::Compare(stored.0.clone(), key.clone())
+                        Resume::Compare(stored.value().clone(), key.value().clone())
                     }
                     None => Resume::Equal(false),
                 }
@@ -1062,11 +1180,11 @@ impl Comparison {
 }
 
 /// Compare two tuples or sets that may be dict keys or set elements, as `==`
-/// does.
-pub(crate) fn keys_equal(a: &Value, b: &Value) -> bool {
+/// does, or return `None` if an `__eq__` has to decide.
+pub(crate) fn keys_equal(a: &Value, b: &Value) -> Option<bool> {
     let mut stack = Vec::new();
-    let mut equal = match start(a, b) {
-        Start::Equal(equal) => return equal,
+    let mut equal = match start(a, b)? {
+        Start::Equal(equal) => return Some(equal),
         Start::Nested(comparison) => {
             stack.push(comparison);
             None
@@ -1074,14 +1192,14 @@ pub(crate) fn keys_equal(a: &Value, b: &Value) -> bool {
     };
     loop {
         let Some(top) = stack.last_mut() else {
-            return equal.expect("the outer comparison finished");
+            return equal;
         };
         match top.resume(equal.take()) {
             Resume::Equal(result) => {
                 stack.pop();
                 equal = Some(result);
             }
-            Resume::Compare(a, b) => match start(&a, &b) {
+            Resume::Compare(a, b) => match start(&a, &b)? {
                 Start::Equal(result) => equal = Some(result),
                 Start::Nested(comparison) => stack.push(comparison),
             },
@@ -1089,16 +1207,102 @@ pub(crate) fn keys_equal(a: &Value, b: &Value) -> bool {
     }
 }
 
-/// Compare two sets of either kind, as `==` does. Each element compares
-/// through [`keys_equal`], so nesting stays on the heap.
-pub(crate) fn equal(a: &Value, b: &Value) -> bool {
+/// Compare two sets of either kind, as `==` does, or return `None` if an
+/// `__eq__` has to decide or, without `probe`, if the elements do.
+pub(crate) fn equal(a: &Value, b: &Value, probe: bool) -> Option<bool> {
     if let (Some(x), Some(y)) = (cached(a), cached(b))
         && x != y
     {
-        return false;
+        return Some(false);
     }
-    let (left, right) = (table(a), table(b));
-    left.len() == right.len() && left.is_subset(&right)
+    let source = |set: &Value| match set {
+        Value::Set(set) => set.source(),
+        Value::FrozenSet(set) => set.source(),
+        _ => unreachable!("only sets have tables"),
+    };
+    let (left, right) = (source(a), source(b));
+    if left.sized().len() != right.sized().len() {
+        return Some(false);
+    }
+    if probe {
+        probe_all(&left, &right, true).ok()
+    } else {
+        None
+    }
+}
+
+fn source(set: &Value) -> Source {
+    match set {
+        Value::Set(set) => set.source(),
+        Value::FrozenSet(set) => set.source(),
+        _ => unreachable!("only sets have tables"),
+    }
+}
+
+/// What a [`Search`] needs next.
+pub(crate) enum Found {
+    /// The comparison of a stored element with the one to find.
+    Candidate(Value, Value),
+    /// Every element has an equal one.
+    All,
+    /// An element has none.
+    Missing,
+}
+
+/// A comparison of two sets of one size, which looks up each element of the
+/// left set in the right one. The caller compares the candidates, so that
+/// nested sets do not nest calls.
+pub(crate) struct Search {
+    left: Source,
+    // The elements of `left` still to look up.
+    rest: vec::IntoIter<Key>,
+    right: Value,
+    // The element to find.
+    key: Option<Key>,
+    // For `key`, once its lookup has started.
+    candidates: Option<vec::IntoIter<(usize, Key)>>,
+    changes: u64,
+}
+
+impl Search {
+    pub(crate) fn new(left: &Value, right: &Value) -> Self {
+        Self {
+            left: source(left),
+            rest: table(left).hashed_keys().into_iter(),
+            right: right.clone(),
+            key: None,
+            candidates: None,
+            changes: 0,
+        }
+    }
+
+    /// Continue with the result of comparing the last candidate. As in
+    /// [`key::find`], a lookup starts again if an `__eq__` changed the set.
+    pub(crate) fn resume(&mut self, equal: bool) -> Found {
+        let changed = table(&self.right).changes != self.changes;
+        if self.candidates.is_some() && (changed || equal) {
+            // Dropping these can run `__del__`, so nothing is borrowed.
+            self.candidates = None;
+            if !changed {
+                self.key = None;
+            }
+        }
+        if self.key.is_none() {
+            self.key = self.rest.by_ref().find(|key| self.left.holds(key));
+        }
+        let Some(key) = &self.key else {
+            return Found::All;
+        };
+        let candidates = self.candidates.get_or_insert_with(|| {
+            let Candidates { keys, changes } = table(&self.right).candidates(key);
+            self.changes = changes;
+            keys.into_iter()
+        });
+        match candidates.next() {
+            Some((_, stored)) => Found::Candidate(stored.into_value(), key.value().clone()),
+            None => Found::Missing,
+        }
+    }
 }
 
 /// An iterator over a set that detects changes to its elements.
@@ -1130,7 +1334,7 @@ impl Iterator for SetIter {
                 let bucket = self.bucket;
                 self.bucket += 1;
                 if let Some(key) = table.keys.get_bucket(bucket) {
-                    found = Some(key.0.clone());
+                    found = Some(key.value().clone());
                     break;
                 }
             }

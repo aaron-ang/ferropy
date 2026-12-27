@@ -98,7 +98,8 @@ pub fn mapping<const N: usize>(subject: &Value, keys: &[Value; N]) -> Result<Opt
 /// # Errors
 /// Raises a type error for a subject other than a dict.
 pub fn rest(subject: &Value, keys: &[Value]) -> Result<PyDict> {
-    let rest = PyDict::from_pairs(subject.clone().dict()?.pairs())?;
+    let rest = PyDict::new();
+    rest.update(&subject.clone().dict()?)?;
     for key in keys {
         rest.delete(key.clone())?;
     }

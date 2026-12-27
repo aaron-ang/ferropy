@@ -4,6 +4,7 @@ use std::{
     cell::{Ref, RefCell},
     iter::FusedIterator,
     mem,
+    ops::Range,
     rc::Rc,
 };
 
@@ -11,7 +12,7 @@ use num_bigint::BigInt;
 
 use crate::{
     PyInt, Result, Slice, Value,
-    compare::{self, Order},
+    compare::{self, Order, Step},
     order, raise, repeat,
     value::{self, position},
 };
@@ -246,17 +247,38 @@ impl PyList {
         Ok(values.remove(i))
     }
 
+    // Find the first element among `positions` that is `value` or equals it.
+    // An `__eq__` can change the list.
+    fn find(&self, value: &Value, mut positions: Range<usize>) -> Result<Option<usize>> {
+        loop {
+            let (index, undecided) = {
+                let items = self.items();
+                loop {
+                    let Some(index) = positions.next() else {
+                        return Ok(None);
+                    };
+                    let Some(item) = items.get(index) else {
+                        return Ok(None);
+                    };
+                    match compare::step(item, value) {
+                        Step::Equal(false) => {}
+                        step => break (index, step),
+                    }
+                }
+            };
+            if compare::run(undecided)? {
+                return Ok(Some(index));
+            }
+        }
+    }
+
     /// Report whether an element is `value` or equals it, as Python's `in` does.
     ///
     /// # Errors
-    /// Raises `RecursionError` when comparing containers that contain themselves.
+    /// Raises what an `__eq__` raises, and `RecursionError` when comparing
+    /// containers that contain themselves.
     pub fn contains(&self, value: &Value) -> Result<bool> {
-        for item in self.items().iter() {
-            if compare::matches(item, value)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        Ok(self.find(value, 0..usize::MAX)?.is_some())
     }
 
     /// Compare with another list, as Python's `==` does.

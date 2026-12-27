@@ -5,7 +5,7 @@ use std::{array, mem};
 use crate::{
     AnyObject, Complex64, Description, Exception, Function, Handle, Iterable, ListIter, PyBytes,
     PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python, Result, Truth, TupleIter,
-    compare, error, format, hash, key, raise, repr, strings,
+    compare, error, format, hash, raise, repr, strings,
 };
 
 /// A class that `isinstance` can test.
@@ -530,10 +530,10 @@ impl Value {
     /// Hash the value as Python's `hash` does.
     ///
     /// # Errors
-    /// Raises a type error for an unhashable value.
+    /// Raises a type error for an unhashable value, and what a `__hash__`
+    /// raises.
     pub fn hash(&self) -> Result<PyInt> {
-        let hash = hash::hash(self).map_err(key::unhashable)?;
-        Ok(PyInt::from(hash))
+        Ok(PyInt::from(hash::hash(self)?))
     }
 
     /// Format the value as Python's `repr` does.

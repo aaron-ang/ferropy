@@ -5,6 +5,7 @@ use std::{
     hash::BuildHasher,
     mem,
     rc::Rc,
+    result,
 };
 
 use foldhash::fast::RandomState;
@@ -12,7 +13,9 @@ use hashbrown::HashTable;
 use num_bigint::BigInt;
 
 use crate::{
-    Exception, ExceptionKind, PyInt, PyTuple, Result, Value, compare, key::Key, raise, value,
+    Exception, ExceptionKind, PyInt, PyTuple, Result, Value, compare,
+    key::{self, Candidates, Key, Undecided},
+    raise, value,
 };
 
 /// Which part of each entry a dict iterator yields.
@@ -27,6 +30,8 @@ pub enum View {
 }
 
 /// A Python `dict`. Cloning the handle aliases the same dict, as Python names do.
+///
+/// Methods that look up a key also raise what a `__hash__` or `__eq__` raises.
 #[derive(Debug, Clone)]
 pub struct PyDict(Rc<Table>);
 
@@ -40,9 +45,7 @@ struct Table {
 // amortized and the slots stay within twice the live entries.
 #[derive(Debug)]
 struct Entries {
-    // Iteration follows insertion order, so the hasher is not observable.
-    // foldhash costs a fraction of SipHash. Strings, the keys that come from
-    // input, hash with SipHash first, so floods need SipHash collisions.
+    // Spreads the Python hashes of the keys over the buckets.
     hasher: RandomState,
     slots: Vec<Option<Entry>>,
     // The position in `slots` of each entry.
@@ -55,7 +58,6 @@ struct Entries {
 
 #[derive(Debug)]
 struct Entry {
-    hash: u64,
     key: Key,
     value: Value,
 }
@@ -75,43 +77,75 @@ impl Entries {
         filled(&self.slots, position)
     }
 
-    fn find(&self, key: &Key) -> Option<usize> {
-        self.find_hashed(self.hasher.hash_one(key), key)
+    #[inline]
+    fn find(&self, key: &Key) -> result::Result<Option<usize>, Undecided> {
+        self.find_spread(self.hasher.hash_one(key.hash()), key)
     }
 
-    fn find_hashed(&self, hash: u64, key: &Key) -> Option<usize> {
-        self.index
-            .find(hash, |&position| self.entry(position).key == *key)
-            .copied()
+    // Find a key whose hash spreads to `spread`.
+    #[inline]
+    fn find_spread(&self, spread: u64, key: &Key) -> result::Result<Option<usize>, Undecided> {
+        key::probe(|undecided| {
+            self.index
+                .find(spread, |&position| {
+                    self.entry(position).key.matches(key, undecided)
+                })
+                .copied()
+        })
     }
 
-    fn get(&self, key: &Key) -> Option<&Value> {
-        self.find(key).map(|position| &self.entry(position).value)
-    }
-
-    // Returns the value that `value` replaces.
-    fn insert(&mut self, key: Key, value: Value) -> Option<Value> {
-        let hash = self.hasher.hash_one(&key);
-        if let Some(position) = self.find_hashed(hash, &key) {
-            let entry = self.slots[position]
-                .as_mut()
-                .expect("the index holds filled slots");
-            return Some(mem::replace(&mut entry.value, value));
+    // The entries whose keys have the hash of `key`.
+    fn candidates(&self, key: &Key) -> Candidates {
+        let keys = self
+            .index
+            .iter_hash(self.hasher.hash_one(key.hash()))
+            .map(|&position| (position, self.entry(position).key.clone()))
+            .filter(|(_, stored)| stored.hash() == key.hash())
+            .collect();
+        Candidates {
+            keys,
+            changes: self.changes,
         }
-        let Self { slots, index, .. } = self;
-        index.insert_unique(hash, slots.len(), |&position| hash_at(slots, position));
-        slots.push(Some(Entry { hash, key, value }));
+    }
+
+    // Add an entry for a key that the dict lacks.
+    fn insert(&mut self, key: Key, value: Value) {
+        self.insert_spread(self.hasher.hash_one(key.hash()), key, value);
+    }
+
+    fn insert_spread(&mut self, spread: u64, key: Key, value: Value) {
+        let Self {
+            slots,
+            index,
+            hasher,
+            ..
+        } = self;
+        index.insert_unique(spread, slots.len(), |&position| {
+            hasher.hash_one(filled(slots, position).key.hash())
+        });
+        slots.push(Some(Entry { key, value }));
         self.len += 1;
         self.changes += 1;
-        None
     }
 
-    fn remove(&mut self, key: &Key) -> Option<Entry> {
-        let hash = self.hasher.hash_one(key);
-        let Self { slots, index, .. } = self;
-        let found = index.find_entry(hash, |&position| filled(slots, position).key == *key);
-        let (position, _) = found.ok()?.remove();
-        let entry = slots[position].take();
+    // Replace the value at `position` and return the old one.
+    fn replace(&mut self, position: usize, value: Value) -> Value {
+        let entry = self.slots[position]
+            .as_mut()
+            .expect("the index holds filled slots");
+        mem::replace(&mut entry.value, value)
+    }
+
+    fn remove(&mut self, position: usize) -> Entry {
+        let entry = self.slots[position]
+            .take()
+            .expect("the index holds filled slots");
+        self.index
+            .find_entry(self.hasher.hash_one(entry.key.hash()), |&other| {
+                other == position
+            })
+            .expect("the index holds filled slots")
+            .remove();
         self.len -= 1;
         self.changes += 1;
         if self.slots.len() - self.len > self.len {
@@ -123,11 +157,16 @@ impl Entries {
     // Drop the holes that deletions left.
     fn compact(&mut self) {
         self.slots.retain(Option::is_some);
-        let Self { slots, index, .. } = self;
+        let Self {
+            slots,
+            index,
+            hasher,
+            ..
+        } = self;
         index.clear();
-        for (position, slot) in slots.iter().enumerate() {
-            let hash = slot.as_ref().expect("holes were dropped").hash;
-            index.insert_unique(hash, position, |&position| hash_at(slots, position));
+        let hash = |&position: &usize| hasher.hash_one(filled(slots, position).key.hash());
+        for position in 0..slots.len() {
+            index.insert_unique(hash(&position), position, hash);
         }
     }
 
@@ -148,12 +187,8 @@ fn filled(slots: &[Option<Entry>], position: usize) -> &Entry {
         .expect("the index holds filled slots")
 }
 
-fn hash_at(slots: &[Option<Entry>], position: usize) -> u64 {
-    filled(slots, position).hash
-}
-
 fn missing(key: &Key) -> Exception {
-    Exception::raised(ExceptionKind::KeyError, [key.0.clone()])
+    Exception::raised(ExceptionKind::KeyError, [key.value().clone()])
 }
 
 impl Default for PyDict {
@@ -180,8 +215,22 @@ impl PyDict {
         entries
             .index
             .reserve(pairs.len(), |_| unreachable!("the index is empty"));
-        for (key, value) in pairs {
-            entries.insert(key_of(key)?, value);
+        // Nothing else can reach the entries until an `__eq__` has to run, so
+        // they need no borrow before that.
+        let mut pairs = pairs.into_iter();
+        while let Some((key, value)) = pairs.next() {
+            let key = key_of(key)?;
+            let spread = entries.hasher.hash_one(key.hash());
+            match entries.find_spread(spread, &key) {
+                Ok(Some(position)) => drop(entries.replace(position, value)),
+                Ok(None) => entries.insert_spread(spread, key, value),
+                Err(Undecided) => {
+                    let dict = Self::with_entries(entries);
+                    dict.store(key, value)?;
+                    dict.extend(pairs)?;
+                    return Ok(dict);
+                }
+            }
         }
         Ok(Self::with_entries(entries))
     }
@@ -198,21 +247,59 @@ impl PyDict {
         BigInt::from(self.len()).into()
     }
 
+    // Find the position of `key`, without a borrow while an `__eq__` runs.
+    #[inline]
+    fn position(&self, key: &Key) -> Result<Option<usize>> {
+        if let Ok(found) = self.entries().find(key) {
+            return Ok(found);
+        }
+        let probe = || {
+            let entries = self.entries();
+            entries
+                .find(key)
+                .map_err(|Undecided| entries.candidates(key))
+        };
+        key::find(key, probe, || self.entries().changes)
+    }
+
+    /// Look up a hashed key.
+    ///
+    /// # Errors
+    /// Raises what an `__eq__` raises.
+    pub(crate) fn value_of(&self, key: &Key) -> Result<Option<Value>> {
+        let entries = self.entries();
+        if let Ok(found) = entries.find(key) {
+            return Ok(found.map(|position| entries.entry(position).value.clone()));
+        }
+        drop(entries);
+        let position = self.position(key)?;
+        Ok(position.map(|position| self.entries().entry(position).value.clone()))
+    }
+
+    /// Report whether a hashed key is present.
+    ///
+    /// # Errors
+    /// Raises what an `__eq__` raises.
+    pub(crate) fn has(&self, key: &Key) -> Result<bool> {
+        Ok(self.position(key)?.is_some())
+    }
+
+    /// Report whether a hashed key is present, unless an `__eq__` has to decide.
+    pub(crate) fn probe(&self, key: &Key) -> result::Result<bool, Undecided> {
+        Ok(self.entries().find(key)?.is_some())
+    }
+
     /// Look up `key`, as `dict[key]` does.
     ///
     /// # Errors
     /// Raises a key error for a missing key and a type error for an unhashable key.
     pub fn get(&self, key: Value) -> Result<Value> {
         let key = key_of(key)?;
-        if let Some(value) = self.entries().get(&key) {
-            return Ok(value.clone());
-        }
-        Err(missing(&key))
+        self.value_of(&key)?.ok_or_else(|| missing(&key))
     }
 
     pub(crate) fn find(&self, key: Value) -> Result<Option<Value>> {
-        let key = key_of(key)?;
-        Ok(self.entries().get(&key).cloned())
+        self.value_of(&key_of(key)?)
     }
 
     /// Look up `key`, returning `default` when it is missing, as `dict.get` does.
@@ -230,9 +317,33 @@ impl PyDict {
     /// Raises a type error for an unhashable key.
     #[inline]
     pub fn set(&self, key: Value, value: Value) -> Result<()> {
-        let key = key_of(key)?;
-        // The old value drops after the borrow ends.
-        let _old = self.0.entries.borrow_mut().insert(key, value);
+        self.store(key_of(key)?, value)
+    }
+
+    fn store(&self, key: Key, value: Value) -> Result<()> {
+        let mut entries = self.0.entries.borrow_mut();
+        let spread = entries.hasher.hash_one(key.hash());
+        match entries.find_spread(spread, &key) {
+            Ok(Some(position)) => {
+                let old = entries.replace(position, value);
+                // Dropping the old value can run `__del__`.
+                drop(entries);
+                drop(old);
+                return Ok(());
+            }
+            Ok(None) => {
+                entries.insert_spread(spread, key, value);
+                return Ok(());
+            }
+            Err(Undecided) => drop(entries),
+        }
+        match self.position(&key)? {
+            // The old value drops after the borrow ends.
+            Some(position) => {
+                let _old = self.0.entries.borrow_mut().replace(position, value);
+            }
+            None => self.0.entries.borrow_mut().insert(key, value),
+        }
         Ok(())
     }
 
@@ -240,7 +351,7 @@ impl PyDict {
     ///
     /// # Errors
     /// Raises a type error for an unhashable key.
-    pub fn extend(&self, pairs: Vec<(Value, Value)>) -> Result<()> {
+    pub fn extend(&self, pairs: impl IntoIterator<Item = (Value, Value)>) -> Result<()> {
         for (key, value) in pairs {
             self.set(key, value)?;
         }
@@ -250,9 +361,37 @@ impl PyDict {
     /// Insert or replace the entries of another dict, in its order.
     ///
     /// # Errors
-    /// Raises a type error for an unhashable key.
+    /// Raises what an `__eq__` raises, and a runtime error if one, or a
+    /// `__del__`, adds keys to the other dict or removes them.
     pub fn update(&self, other: &Self) -> Result<()> {
-        self.extend(other.pairs())
+        if self.ptr_eq(other) {
+            return Ok(());
+        }
+        if self.len() == 0 {
+            // The keys of a dict differ from each other.
+            let mut own = self.0.entries.borrow_mut();
+            for entry in other.entries().iter() {
+                own.insert(entry.key.clone(), entry.value.clone());
+            }
+            return Ok(());
+        }
+        let changes = other.entries().changes;
+        let mut next = 0;
+        loop {
+            let (key, value) = {
+                let entries = other.entries();
+                let Some(position) = entries.next(next) else {
+                    return Ok(());
+                };
+                next = position + 1;
+                let entry = entries.entry(position);
+                (entry.key.clone(), entry.value.clone())
+            };
+            self.store(key, value)?;
+            if other.entries().changes != changes {
+                return Err(raise!(RuntimeError, "dict mutated during update"));
+            }
+        }
     }
 
     /// Remove an entry, as `del d[key]` does. The other entries keep their order.
@@ -261,14 +400,12 @@ impl PyDict {
     /// Raises a key error for a missing key and a type error for an unhashable key.
     pub fn delete(&self, key: Value) -> Result<()> {
         let key = key_of(key)?;
-        let removed = self.0.entries.borrow_mut().remove(&key);
-        match removed {
-            Some(entry) => {
-                value::release(vec![entry.key.0, entry.value]);
-                Ok(())
-            }
-            None => Err(missing(&key)),
-        }
+        let Some(position) = self.position(&key)? else {
+            return Err(missing(&key));
+        };
+        let entry = self.0.entries.borrow_mut().remove(position);
+        value::release(vec![entry.key.into_value(), entry.value]);
+        Ok(())
     }
 
     /// Report whether `key` is present, as Python's `in` does.
@@ -276,8 +413,7 @@ impl PyDict {
     /// # Errors
     /// Raises a type error for an unhashable key.
     pub fn contains(&self, key: &Value) -> Result<bool> {
-        let key = key_of(key.clone())?;
-        Ok(self.entries().find(&key).is_some())
+        self.has(&key_of(key.clone())?)
     }
 
     /// Iterate over one view of the entries in insertion order.
@@ -326,7 +462,7 @@ impl PyDict {
     pub(crate) fn take_unique(&mut self, out: &mut Vec<Value>) {
         if let Some(table) = Rc::get_mut(&mut self.0) {
             for entry in table.entries.get_mut().slots.drain(..).flatten() {
-                let (mut key, mut value) = (entry.key.0, entry.value);
+                let (mut key, mut value) = (entry.key.into_value(), entry.value);
                 value::take_containers([&mut key, &mut value], out);
             }
         }
@@ -334,17 +470,25 @@ impl PyDict {
 
     // Apply `f` to the value of the first entry at or after `position` and
     // to the value of the same key in `other`, then move `position` past it.
+    // Return the entry instead if an `__eq__` has to find the key.
     pub(crate) fn with_entry<R>(
         &self,
         other: &Self,
         position: &mut usize,
         f: impl FnOnce(&Value, Option<&Value>) -> R,
-    ) -> Option<R> {
+    ) -> Option<result::Result<R, (Key, Value)>> {
         let entries = self.entries();
         let found = entries.next(*position)?;
         *position = found + 1;
         let entry = entries.entry(found);
-        Some(f(&entry.value, other.entries().get(&entry.key)))
+        let others = other.entries();
+        Some(match others.find(&entry.key) {
+            Ok(found) => {
+                let value = found.map(|position| &others.entry(position).value);
+                Ok(f(&entry.value, value))
+            }
+            Err(Undecided) => Err((entry.key.clone(), entry.value.clone())),
+        })
     }
 
     // The position of the first entry at or after `position`.
@@ -360,20 +504,27 @@ impl PyDict {
     ) -> R {
         let entries = self.entries();
         let entry = entries.entry(position);
-        f(&entry.key.0, &entry.value)
+        f(entry.key.value(), &entry.value)
     }
 
     pub(crate) fn pairs(&self) -> Vec<(Value, Value)> {
         self.entries()
             .iter()
-            .map(|entry| (entry.key.0.clone(), entry.value.clone()))
+            .map(|entry| (entry.key.value().clone(), entry.value.clone()))
+            .collect()
+    }
+
+    pub(crate) fn hashed_keys(&self) -> Vec<Key> {
+        self.entries()
+            .iter()
+            .map(|entry| entry.key.clone())
             .collect()
     }
 
     pub(crate) fn keys(&self) -> Vec<Value> {
         self.entries()
             .iter()
-            .map(|entry| entry.key.0.clone())
+            .map(|entry| entry.key.value().clone())
             .collect()
     }
 }
@@ -423,9 +574,9 @@ impl Iterator for DictIter {
         self.position = position + 1;
         let Entry { key, value, .. } = entries.entry(position);
         Some(Ok(match self.view {
-            View::Keys => key.0.clone(),
+            View::Keys => key.value().clone(),
             View::Values => value.clone(),
-            View::Items => Value::Tuple(PyTuple::new(vec![key.0.clone(), value.clone()])),
+            View::Items => Value::Tuple(PyTuple::new(vec![key.value().clone(), value.clone()])),
         }))
     }
 }
