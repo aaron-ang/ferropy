@@ -2018,7 +2018,7 @@ pub(super) fn unrepresented(at: &impl Ranged) -> anyhow::Error {
     Unsupported::error(
         at,
         "unsupported-operation",
-        "type variable that stands for a class, a generator, a `range` or a dict view",
+        "type variable or `object` that stands for a class, a generator, a `range` or a dict view",
         false,
     )
 }

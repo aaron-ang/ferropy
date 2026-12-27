@@ -1,7 +1,13 @@
 # Native functions whose variables hold objects that say when they drop.
 # Functions number their variables in the order in which the compiler first
 # reaches the names, which decides the order in which they drop, so each
-# name's place in the alphabet differs from its place in that order.
+# name's place in the alphabet differs from its place in that order. The import
+# makes the program fall back to CPython.
+import gc
+
+gc.disable()
+
+
 class Noisy:
     def __init__(self, name: str) -> None:
         self.name = name

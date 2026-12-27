@@ -848,6 +848,16 @@ impl<'a, 'db> Validator<'a, 'db> {
     // as reading a function that a `def` in the class body binds does.
     pub(super) fn binds_function(&self, class: usize, name: &str) -> bool {
         let classes = self.classes;
+        let holds = |ty| rust_type::holds_function(self.model.db(), &self.environment, ty);
+        // ty does not tell the bound of a type variable, but only stores its
+        // values where the type of the attribute accepts them.
+        let mut declared = classes
+            .sharing(class, name)
+            .filter_map(|owner| self.stored_type(owner, name))
+            .peekable();
+        if declared.peek().is_some() && !declared.any(holds) {
+            return false;
+        }
         classes.sharing(class, name).any(|owner| {
             let entry = &classes.entries[owner];
             let model = |module: usize| &self.program.modules[module].model;
@@ -860,15 +870,13 @@ impl<'a, 'db> Validator<'a, 'db> {
                 set.on_class && set.name == name && matches!(set.action, Action::Bind)
             });
             let assigned = assigned.filter_map(|set| set.target.inferred_type(model(set.module)));
-            bound
-                .chain(assigned)
-                .any(|ty| rust_type::holds_function(self.model.db(), ty))
+            bound.chain(assigned).any(holds)
         })
     }
 }
 
 fn bound_function(name: &str) -> String {
-    format!("reading `{name}`, which a class sets to a function, through an object")
+    format!("reading `{name}`, which a class can set to a function, through an object")
 }
 
 impl Validator<'_, '_> {

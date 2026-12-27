@@ -128,7 +128,6 @@ fn class_bodies() {
     "#});
     insta::assert_snapshot!(errors, @"
     input.py:2:9: error[unsupported-syntax] method `__eq__` is not supported yet
-    input.py:2:29: error[unsupported-type] `object` has type object
     input.py:5:9: error[unsupported-syntax] method `__len__` is not supported yet
     input.py:8:5: error[unsupported-syntax] binding `__hash__` in a class body is not supported yet
     input.py:13:5: error[unsupported-syntax] binding `a` twice in a class body is not supported
