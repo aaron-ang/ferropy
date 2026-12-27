@@ -27,6 +27,18 @@ use crate::analysis::{
 };
 use crate::rust_type::{Class, RustType};
 
+// The names bound and poisoned around the clauses that handle an exception.
+struct Handling {
+    // Where a clause starts.
+    entry: HashSet<String>,
+    poisoned: HashSet<String>,
+    // Where the statement ends, or `None` while no path ends it.
+    after: Option<HashSet<String>>,
+    poisoned_after: HashSet<String>,
+    // Whether a clause reaches its end.
+    handled: bool,
+}
+
 impl Emitter<'_, '_> {
     // Python evaluates the exception and then its cause, and only then makes
     // an instance of either that is a class.
@@ -407,9 +419,6 @@ impl Emitter<'_, '_> {
     }
 
     pub(super) fn try_statement(&mut self, clauses: &StmtTry) -> Result<()> {
-        if clauses.is_star {
-            bail!("{}: `except*` clause", self.location(clauses.start()));
-        }
         if clauses.finalbody.is_empty() {
             self.handled(clauses)?;
         } else {
@@ -441,43 +450,24 @@ impl Emitter<'_, '_> {
         poisoned.extend(self.poisoned.iter().cloned());
         let orelse = self.block(&clauses.orelse)?;
         let completes = !flow::diverges(&self.model, &clauses.body);
-        let mut after = (completes && !flow::diverges(&self.model, &clauses.orelse))
+        let after = (completes && !flow::diverges(&self.model, &clauses.orelse))
             .then(|| self.bound.clone());
-        let mut poisoned_after = self.poisoned.clone();
 
         let id = format_ident!("error{number}");
-        let mut handlers = TokenStream::new();
-        let mut exhaustive = false;
-        let mut handled = false;
-        for ExceptHandler::ExceptHandler(handler) in &clauses.handlers {
-            self.bound.clone_from(&entry);
-            self.poisoned.clone_from(&poisoned);
-            let runs = flow::runs(&self.model, &handler.body);
-            let body = if runs {
-                self.handler(handler, &id)?
-            } else {
-                quote!(unreachable!();)
-            };
-            poisoned_after.extend(self.poisoned.drain());
-            if runs && !flow::diverges(&self.model, &handler.body) {
-                handled = true;
-                after
-                    .get_or_insert_with(|| self.bound.clone())
-                    .retain(|name| self.bound.contains(name));
-            }
-            if let Some(classes) = &handler.type_ {
-                let test = self.catches(&id, classes)?;
-                handlers.extend(quote!(if #test { #body } else));
-            } else {
-                exhaustive = true;
-                handlers.extend(quote!({ #body }));
-            }
-        }
-        if !exhaustive {
-            handlers.extend(quote!({ return Err(#id); }));
-        }
-        self.bound = after.unwrap_or(before);
-        self.poisoned = poisoned_after;
+        let mut state = Handling {
+            entry,
+            poisoned,
+            after,
+            poisoned_after: self.poisoned.clone(),
+            handled: false,
+        };
+        let handlers = if clauses.is_star {
+            self.star_clauses(clauses, number, &mut state)?
+        } else {
+            self.clauses(clauses, &id, &mut state)?
+        };
+        self.bound = state.after.unwrap_or(before);
+        self.poisoned = state.poisoned_after;
 
         let attempt = unwind::try_label(number);
         let done = unwind::label("done", number);
@@ -493,10 +483,118 @@ impl Emitter<'_, '_> {
         self.push(if orelse.is_empty() {
             quote!(#done: { #caught })
         } else {
-            let skip = handled.then(|| quote!(break #done;));
+            let skip = state.handled.then(|| quote!(break #done;));
             quote!(#done: { #otherwise: { #caught #skip } #orelse })
         });
         Ok(())
+    }
+
+    // Emit `except` clauses, of which the first that matches runs.
+    fn clauses(
+        &mut self,
+        clauses: &StmtTry,
+        id: &Ident,
+        state: &mut Handling,
+    ) -> Result<TokenStream> {
+        let mut handlers = TokenStream::new();
+        for ExceptHandler::ExceptHandler(handler) in &clauses.handlers {
+            let body = self.clause(handler, id, state)?;
+            let Some(caught) = &handler.type_ else {
+                handlers.extend(quote!({ #body }));
+                return Ok(handlers);
+            };
+            let test = self.catches(id, caught)?;
+            handlers.extend(quote!(if #test { #body } else));
+        }
+        handlers.extend(quote!({ return Err(#id); }));
+        Ok(handlers)
+    }
+
+    // Emit `except*` clauses, which run one after another. Each takes the part
+    // of the exception that it matches, and what they leave or raise is raised
+    // after the last one.
+    fn star_clauses(
+        &mut self,
+        clauses: &StmtTry,
+        number: usize,
+        state: &mut Handling,
+    ) -> Result<TokenStream> {
+        let exception = format_ident!("error{number}");
+        let left = format_ident!("left{number}");
+        let unbound = state.entry.clone();
+        let mut handlers = quote!(let mut #left = rt::Unhandled::new(#exception););
+        for ExceptHandler::ExceptHandler(handler) in &clauses.handlers {
+            let number = self.tries;
+            self.tries += 1;
+            let id = format_ident!("error{number}");
+            let body = self.clause(handler, &id, state)?;
+            let ends = !flow::diverges(&self.model, &handler.body);
+            // An earlier clause can run before a later one does.
+            for name in deletions::within(&handler.body) {
+                state.entry.remove(name);
+            }
+            if let Some(name) = &handler.name {
+                state.entry.remove(name.as_str());
+            }
+            state.poisoned.extend(state.poisoned_after.iter().cloned());
+
+            let caught = handler
+                .type_
+                .as_ref()
+                .context("internal error: an `except*` clause without a class")?;
+            let error = format_ident!("error");
+            let (guards, test) = self.exception_test(&error, caught)?;
+            let attempt = unwind::try_label(number);
+            let next = unwind::label("next", number);
+            let leave = ends.then(|| quote!(break #next;));
+            handlers.extend(quote!({
+                #guards
+                if let Some(#id) = #left.matched(|#error| #test)? {
+                    #next: {
+                        let raised: rt::Exception = #attempt: { #body #leave };
+                        #left.raised(raised);
+                    }
+                }
+            }));
+        }
+        handlers.extend(quote!(#left.finish()?;));
+        if state.handled {
+            // Rust cannot tell that a clause ran where `finish` returns.
+            for name in state.after.iter().flatten() {
+                if !unbound.contains(name) {
+                    self.retry |= self.cells.insert(name.clone());
+                }
+            }
+        } else {
+            handlers.extend(quote!(unreachable!();));
+        }
+        Ok(handlers)
+    }
+
+    // Emit the body of a clause and add how it ends to `state`.
+    fn clause(
+        &mut self,
+        handler: &ExceptHandlerExceptHandler,
+        id: &Ident,
+        state: &mut Handling,
+    ) -> Result<TokenStream> {
+        self.bound.clone_from(&state.entry);
+        self.poisoned.clone_from(&state.poisoned);
+        let runs = flow::runs(&self.model, &handler.body);
+        let body = if runs {
+            self.handler(handler, id)?
+        } else {
+            quote!(unreachable!();)
+        };
+        state.poisoned_after.extend(self.poisoned.drain());
+        if runs && !flow::diverges(&self.model, &handler.body) {
+            state.handled = true;
+            state
+                .after
+                .get_or_insert_with(|| self.bound.clone())
+                .retain(|name| self.bound.contains(name));
+        }
+        Ok(body)
     }
 
     fn handler(

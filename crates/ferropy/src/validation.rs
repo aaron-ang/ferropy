@@ -328,6 +328,18 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
     }
 
+    // Report the group classes in `classes`, which `matcher` cannot match.
+    fn check_no_groups(&mut self, classes: &Expr, matcher: &str) {
+        for class in exceptions::named(classes) {
+            if let Some([name, ..]) = exceptions::builtin_line(self.model, class).as_deref()
+                && exceptions::is_group(name)
+            {
+                let construct = format!("{matcher} `{name}`");
+                self.unsupported(class.range(), &Unsupported::new(construct, false));
+            }
+        }
+    }
+
     // The emitter resolves the classes an `isinstance` call names.
     fn visit_isinstance(&mut self, value: &'a Expr, classes: &'a Expr) {
         for arg in [value, classes] {
@@ -368,6 +380,11 @@ impl<'a, 'db> Validator<'a, 'db> {
     fn visit_try(&mut self, clauses: &'a StmtTry) {
         self.visit_body(&clauses.body);
         for handler in &clauses.handlers {
+            // Python raises `TypeError` where an `except*` clause names one.
+            let ExceptHandler::ExceptHandler(clause) = handler;
+            if let Some(classes) = clause.type_.as_deref().filter(|_| clauses.is_star) {
+                self.check_no_groups(classes, "`except*` clause that catches");
+            }
             self.visit_except_handler(handler);
         }
         self.visit_body(&clauses.orelse);

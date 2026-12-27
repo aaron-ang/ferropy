@@ -157,9 +157,9 @@ fn exits(body: &[Stmt], exit: &dyn Fn(&Stmt) -> bool) -> bool {
     })
 }
 
-// The blocks of a compound statement that is not a loop, which run in the
-// loop around it.
-fn blocks(stmt: &Stmt) -> Vec<&[Stmt]> {
+/// The blocks of a compound statement that is not a loop, which run in the
+/// loop around it.
+pub(crate) fn blocks(stmt: &Stmt) -> Vec<&[Stmt]> {
     match stmt {
         Stmt::If(branch) => iter::once(&branch.body)
             .chain(branch.elif_else_clauses.iter().map(|clause| &clause.body))

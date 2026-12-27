@@ -14,6 +14,9 @@ const FINALLY: &str = "ty follows this path into `finally`. When every test with
 const RAISES: &str = "ty sees this exception. Delete its case in `Raises`, and all of `Raises` \
                       with the regions that depend on it when no case is left.";
 
+const STAR: &str = "ty follows one `except*` clause into the next. Delete the regions for \
+                    `except*` in `Scope::try` together with `Region::star`.";
+
 // The type that ty gives the last read of `name` in `body`, a function that
 // takes `count: int`, `spec: str` and `text: str | None`.
 fn last_read(name: &str, body: &str) -> String {
@@ -168,6 +171,23 @@ fn ty_ignores_an_exception_that_finally_raises_after_a_jump() {
         read, r#"Literal["a"]"#,
         "ty sees this exception. Delete only the `finalbody` case in `Raises`."
     );
+}
+
+#[test]
+fn ty_ignores_what_an_earlier_except_star_clause_stores() {
+    let read = last_read(
+        "flag",
+        indoc! {"
+            flag = False
+            try:
+                print(1 // count)
+            except* ValueError:
+                flag = True
+            except* ZeroDivisionError:
+                print(flag)
+        "},
+    );
+    assert_eq!(read, "Literal[False]", "{STAR}");
 }
 
 #[test]

@@ -17,8 +17,8 @@
 use std::collections::{HashMap, HashSet};
 
 use ruff_python_ast::{
-    Alias, ExceptHandler, Expr, ExprName, InterpolatedStringElement, Operator, Parameters, Pattern,
-    Stmt, StmtAugAssign, StmtTry,
+    Alias, ExceptHandler, Expr, ExprList, ExprName, ExprTuple, InterpolatedStringElement, Operator,
+    Parameters, Pattern, Stmt, StmtAugAssign, StmtFor, StmtTry, StmtWhile,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
@@ -119,15 +119,27 @@ struct Region {
     range: TextRange,
     // Where all of those paths enter.
     entry: Option<Entry>,
-    // A `finally` clause that the paths leave. Unless it jumps, ty ignores
-    // only what the clause stores.
+    // A `finally` clause, or earlier `except*` clauses, that the paths leave.
+    // Unless a `finally` clause jumps, ty ignores only what they store.
     left: Option<TextRange>,
+    // Where an `except*` clause reads the variables that it has stored itself.
+    // `None` for the other regions.
+    fresh: Option<Vec<(String, TextRange)>>,
 }
 
 impl Region {
     // Where the paths come from.
     fn source(&self) -> Option<TextRange> {
         self.left.or(self.entry.as_ref().map(|entry| entry.before))
+    }
+
+    // Report whether the region has always stored the variable of `key` where
+    // `read` reads it. A nested scope can read it at another time.
+    fn stored(&self, key: &Key, read: &Read) -> bool {
+        !read.nested
+            && self.fresh.iter().flatten().any(|(name, range)| {
+                range.contains_range(read.range) && key.name.split(['[', '.']).next() == Some(name)
+            })
     }
 }
 
@@ -173,13 +185,20 @@ impl<'db> Scope<'_, 'db> {
                 .filter(|region| self.reaches(region, place, &stores))
                 .collect();
             for read in &place.reads {
-                if regions
+                let mut regions = regions
                     .iter()
-                    .any(|region| region.range.contains_range(read.range))
-                    && !self.covers(place, read.ty, read.harmless)
-                {
+                    .filter(|region| {
+                        region.range.contains_range(read.range) && !region.stored(key, read)
+                    })
+                    .peekable();
+                if regions.peek().is_some() && !self.covers(place, read.ty, read.harmless) {
+                    let cause = if regions.all(|region| region.fresh.is_some()) {
+                        "an earlier `except*` clause"
+                    } else {
+                        "a `try` statement that ends early"
+                    };
                     let construct = format!(
-                        "reading `{}` where a `try` statement that ends early can leave another type",
+                        "reading `{}` where {cause} can leave another type",
                         key.name.split('[').next().unwrap_or_default()
                     );
                     self.rejected
@@ -227,9 +246,9 @@ impl<'db> Scope<'_, 'db> {
             })
         };
         place.used
-            && region
-                .left
-                .is_none_or(|left| within(left, stores) || within(left, &self.jumps))
+            && region.left.is_none_or(|left| {
+                within(left, stores) || region.fresh.is_none() && within(left, &self.jumps)
+            })
             && (within(region.range, stores) || !region.entry.as_ref().is_some_and(enters))
     }
 
@@ -383,6 +402,25 @@ impl<'db> Scope<'_, 'db> {
 
     fn r#try(&mut self, statement: &StmtTry) {
         let start = self.outer_loop;
+        if statement.is_star {
+            // TODO: ty takes `except*` clauses for alternatives, although each
+            // can run after the ones before it. Delete these regions once a
+            // clause starts with the types that the earlier ones leave.
+            for clauses in statement.handlers.windows(2) {
+                let ExceptHandler::ExceptHandler(clause) = &clauses[1];
+                let mut fresh = Vec::new();
+                stored(&clause.body, &mut fresh);
+                self.regions.push(Region {
+                    range: clause.range,
+                    entry: None,
+                    left: Some(TextRange::new(
+                        statement.handlers[0].start(),
+                        clauses[0].end(),
+                    )),
+                    fresh: Some(fresh),
+                });
+            }
+        }
         if let [first, .., last] | [first @ last] = &statement.handlers[..] {
             let raises = Raises::within(self.model, self.classes, &statement.body);
             let mut ignored = false;
@@ -407,6 +445,7 @@ impl<'db> Scope<'_, 'db> {
                         before: TextRange::new(statement.start(), first.start()),
                     }),
                     left: None,
+                    fresh: None,
                 });
             }
         }
@@ -425,12 +464,14 @@ impl<'db> Scope<'_, 'db> {
                     before: TextRange::new(statement.start(), clause.start()),
                 }),
                 left: None,
+                fresh: None,
             });
             if let Some(start) = start {
                 self.regions.push(Region {
                     range: TextRange::new(start, self.end),
                     entry: None,
                     left: Some(clause),
+                    fresh: None,
                 });
             }
         }
@@ -612,6 +653,62 @@ impl<'a> Visitor<'a> for Scope<'_, '_> {
     }
 
     fn visit_annotation(&mut self, _: &'a Expr) {}
+}
+
+// Collect the variables that the statements of `body` store on every path, each
+// with the code that runs only after its store.
+fn stored(body: &[Stmt], fresh: &mut Vec<(String, TextRange)>) {
+    let Some(last) = body.last() else {
+        return;
+    };
+    let mut store = |target: &Expr, range: TextRange| {
+        fresh.extend(
+            names(target)
+                .into_iter()
+                .map(|name| (name.to_owned(), range)),
+        );
+    };
+    for stmt in body {
+        let after = TextRange::new(stmt.end(), last.end());
+        match stmt {
+            Stmt::Assign(assign) => assign
+                .targets
+                .iter()
+                .for_each(|target| store(target, after)),
+            Stmt::AnnAssign(assign) if assign.value.is_some() => store(&assign.target, after),
+            // The loop can end before it stores its target.
+            Stmt::For(repeat) => {
+                if let [first, .., last] | [first @ last] = &repeat.body[..] {
+                    store(&repeat.target, TextRange::new(first.start(), last.end()));
+                }
+            }
+            _ => {}
+        }
+    }
+    for stmt in body {
+        let blocks = match stmt {
+            Stmt::For(StmtFor { body, orelse, .. })
+            | Stmt::While(StmtWhile { body, orelse, .. }) => {
+                vec![&body[..], &orelse[..]]
+            }
+            _ => flow::blocks(stmt),
+        };
+        for block in blocks {
+            stored(block, fresh);
+        }
+    }
+}
+
+// The variables that storing to `target` binds.
+fn names(target: &Expr) -> Vec<&str> {
+    match target {
+        Expr::Name(name) => vec![name.id.as_str()],
+        Expr::Starred(starred) => names(&starred.value),
+        Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
+            elts.iter().flat_map(names).collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 // The exceptions that ty ignores, such as those from formatting and hashing.

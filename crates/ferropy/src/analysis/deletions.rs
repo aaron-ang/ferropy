@@ -223,6 +223,10 @@ fn try_statement<'s>(
                 join(to, from.into_iter().chain(name));
             }
         }
+        if clauses.is_star {
+            // A later clause can run after this one, wherever this one ends.
+            caught.extend(within(&handler.body).into_iter().chain(name));
+        }
     }
     // An exception that no clause catches runs the `finally` clause too, which
     // may jump back into the loop.
