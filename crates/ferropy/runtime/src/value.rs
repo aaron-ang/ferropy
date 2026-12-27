@@ -539,7 +539,8 @@ impl Value {
     /// Format the value as Python's `repr` does.
     ///
     /// # Errors
-    /// Raises a value error for an integer with more than 4300 digits.
+    /// Raises a value error for an integer with more than 4300 digits, and
+    /// what an object's `__repr__` raises.
     pub fn repr(&self) -> Result<String> {
         repr::render(self)
     }
@@ -547,7 +548,8 @@ impl Value {
     /// Format the value as Python's `str` does.
     ///
     /// # Errors
-    /// Raises a value error for an integer with more than 4300 digits.
+    /// Raises a value error for an integer with more than 4300 digits, and
+    /// what an object's `__str__` or `__repr__` raises.
     pub fn to_str(&self) -> Result<String> {
         match self {
             Self::Str(s) => Ok(s.clone()),

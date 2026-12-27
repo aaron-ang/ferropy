@@ -502,9 +502,17 @@ fn object(kind: ExceptionKind, arguments: Vec<Value>) -> AnyObject {
     AnyObject::new(Builtin { kind, raisable })
 }
 
-// Format an exception as the first `__str__` that its class inherits from a
-// built-in class does.
+/// Format an object as Python's `str` does.
 pub(crate) fn display(object: &AnyObject) -> Result<String> {
+    match object.own_str()? {
+        Some(text) => Ok(text),
+        None => inherited(object),
+    }
+}
+
+// Format an object as the first `__str__` that its class inherits from a
+// built-in class does.
+pub(crate) fn inherited(object: &AnyObject) -> Result<String> {
     let mut object = object.clone();
     let mut seen = HashSet::new();
     loop {
@@ -534,10 +542,13 @@ pub(crate) fn display(object: &AnyObject) -> Result<String> {
             (_, [only]) => only.clone(),
             _ => state.args().into(),
         };
-        match shown {
-            Value::Object(next) => object = next,
-            shown => return shown.to_str(),
+        let Value::Object(next) = shown else {
+            return shown.to_str();
+        };
+        if let Some(text) = next.own_str()? {
+            return Ok(text);
         }
+        object = next;
     }
 }
 
