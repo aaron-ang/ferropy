@@ -703,8 +703,10 @@ pub enum Exit<T> {
 pub type Result<T> = result::Result<T, Exception>;
 
 mod group;
+mod unhandled;
 
 pub(crate) use group::Group;
+pub use unhandled::Unhandled;
 
 #[cfg(test)]
 mod tests;

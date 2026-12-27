@@ -57,6 +57,15 @@ impl Group {
         matches!(self.raisable.args().values().get(1), Some(Value::List(_)))
     }
 
+    // The mark that the last `raise` of the group left.
+    pub(super) fn mark(&self) -> Option<Rc<()>> {
+        self.raised.found()
+    }
+
+    pub(super) fn cause(&self) -> Option<Exception> {
+        self.raisable.cause()
+    }
+
     // The text that `str` gives the group.
     pub(crate) fn summary(&self) -> String {
         let count = self.children().values().len();
@@ -64,7 +73,7 @@ impl Group {
         format!("{} ({count} sub-exception{plural})", self.message)
     }
 
-    fn members(&self) -> Vec<AnyObject> {
+    pub(super) fn members(&self) -> Vec<AnyObject> {
         self.children()
             .values()
             .iter()
@@ -151,7 +160,7 @@ impl Split {
 // The members of `root` that `matches` selects, and the rest. A group that
 // `matches` selects is itself the part, as it is; any other group is split
 // into new groups.
-fn parts(
+pub(super) fn parts(
     root: Object<Group>,
     matches: &impl Fn(&Exception) -> bool,
 ) -> Result<(Option<Exception>, Option<Exception>)> {
@@ -272,7 +281,7 @@ impl Exception {
         Ok(Self::from(Object::new(group)))
     }
 
-    fn group_object(&self) -> Option<Object<Group>> {
+    pub(super) fn group_object(&self) -> Option<Object<Group>> {
         match &self.0 {
             Repr::Object(object) => Group::of(object),
             _ => None,

@@ -1,5 +1,5 @@
 use super::{Error, Exception, ExceptionKind, Raisable, Repr};
-use crate::{Attribute, Description, Instance, Object, PyInt, PyList, PyTuple, Value};
+use crate::{Attribute, Description, Instance, Object, PyInt, PyList, PyTuple, Unhandled, Value};
 
 // Python compares exceptions by identity, and tests by what they say.
 impl PartialEq for Exception {
@@ -427,4 +427,104 @@ fn a_group_nested_deeply_splits_and_drops_without_recursion() {
 fn split_needs_a_group() {
     let plain = Exception::raised(ExceptionKind::ValueError, [int(1)]);
     assert!(plain.split(|_| true).is_err());
+}
+
+fn two_kinds() -> Exception {
+    group(
+        ExceptionKind::ExceptionGroup,
+        "g",
+        vec![
+            exception(ExceptionKind::ValueError, int(1)),
+            exception(ExceptionKind::TypeError, int(2)),
+        ],
+    )
+}
+
+fn repr(exception: Exception) -> String {
+    Value::from(exception).repr().unwrap()
+}
+
+#[test]
+fn a_bare_raise_merges_back_into_the_original_shape() {
+    let mut handled = Unhandled::new(two_kinds());
+    let found = handled
+        .matched(|e| e.is(ExceptionKind::ValueError))
+        .unwrap()
+        .unwrap();
+    assert_eq!(repr(found.clone()), "ExceptionGroup('g', [ValueError(1)])");
+    handled.raised(found);
+    let error = handled.finish().unwrap_err();
+    assert_eq!(
+        repr(error),
+        "ExceptionGroup('g', [ValueError(1), TypeError(2)])"
+    );
+}
+
+#[test]
+fn a_raise_with_a_new_mark_stands_beside_the_rest() {
+    let mut handled = Unhandled::new(two_kinds());
+    let found = handled
+        .matched(|e| e.is(ExceptionKind::ValueError))
+        .unwrap()
+        .unwrap();
+    handled.raised(found.raised_anew());
+    let error = handled.finish().unwrap_err();
+    assert_eq!(
+        repr(error),
+        "ExceptionGroup('', [ExceptionGroup('g', [ValueError(1)]), ExceptionGroup('g', [TypeError(2)])])"
+    );
+}
+
+#[test]
+fn one_new_exception_with_nothing_left_is_not_wrapped() {
+    let original = two_kinds();
+    let mut handled = Unhandled::new(original.clone());
+    let found = handled.matched(|_| true).unwrap().unwrap();
+    assert!(found.same(&original));
+    handled.raised(Exception::raised(ExceptionKind::RuntimeError, [text("r")]));
+    let error = handled.finish().unwrap_err();
+    assert_eq!(error.to_string(), "RuntimeError: r");
+}
+
+#[test]
+fn an_unmatched_exception_that_is_not_a_group_comes_back_as_it_was() {
+    let original = Exception::raised(ExceptionKind::ValueError, [int(1)]).shared();
+    let mut handled = Unhandled::new(original.clone());
+    assert!(
+        handled
+            .matched(|e| e.is(ExceptionKind::TypeError))
+            .unwrap()
+            .is_none()
+    );
+    let error = handled.finish().unwrap_err();
+    assert!(error.same(&original));
+}
+
+#[test]
+fn a_matched_exception_that_is_not_a_group_is_wrapped_in_a_group() {
+    let original = Exception::raised(ExceptionKind::ValueError, [int(1)]).shared();
+    let mut handled = Unhandled::new(original);
+    let wrapped = handled
+        .matched(|e| e.is(ExceptionKind::ValueError))
+        .unwrap()
+        .unwrap();
+    assert_eq!(repr(wrapped), "ExceptionGroup('', (ValueError(1),))");
+    assert!(handled.finish().is_ok());
+}
+
+#[test]
+fn a_changed_cause_makes_a_group_new() {
+    let mut handled = Unhandled::new(two_kinds());
+    let found = handled
+        .matched(|e| e.is(ExceptionKind::ValueError))
+        .unwrap()
+        .unwrap();
+    let cause = Exception::raised(ExceptionKind::KeyError, [text("k")]).shared();
+    found.raisable().unwrap().set_cause(Some(cause));
+    handled.raised(found);
+    let error = handled.finish().unwrap_err();
+    assert_eq!(
+        repr(error),
+        "ExceptionGroup('', [ExceptionGroup('g', [ValueError(1)]), ExceptionGroup('g', [TypeError(2)])])"
+    );
 }
