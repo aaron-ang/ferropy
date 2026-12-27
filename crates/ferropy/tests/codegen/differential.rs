@@ -139,6 +139,27 @@ pub fn compare_error(program: impl Into<Program>) {
     assert!(raised, "{program:?} raises on no release");
 }
 
+// Compare stdout, the exit status and the last line of stderr on every
+// release, for a program that ends with an exception whose message is its
+// own.
+#[track_caller]
+pub fn compare_report(program: impl Into<Program>) {
+    let program = program.into();
+    let dir = support::test_dir();
+    for version in RELEASES {
+        let (_, python, native) = execute(&dir, &program, version);
+        let [python, native] = [python, native].map(|output| {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            (
+                output.status.code(),
+                String::from_utf8_lossy(&output.stdout).into_owned(),
+                stderr.lines().last().unwrap_or_default().to_owned(),
+            )
+        });
+        assert_eq!(native, python, "{program:?} on {version}");
+    }
+}
+
 // Compare stdout, stderr and the exit status on every release, for a program
 // that ends with `SystemExit`.
 #[track_caller]

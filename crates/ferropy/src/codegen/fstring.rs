@@ -107,6 +107,7 @@ impl Emitter<'_, '_> {
             | RustType::FrozenSet
             | RustType::Object(_)
             | RustType::Function
+            | RustType::Exception
                 if boxed =>
             {
                 self.expr(value)
@@ -178,6 +179,7 @@ impl Emitter<'_, '_> {
             | RustType::FrozenSet
             | RustType::Object(_)
             | RustType::Function
+            | RustType::Exception
             | RustType::None
             | RustType::Optional(_) => {
                 let value = expr::boxed((value, ty));
@@ -198,6 +200,9 @@ fn converted((value, ty): Typed, conversion: ConversionFlag, owned: bool) -> Res
         RustType::Value | RustType::None | RustType::Optional(_) if quoted => {
             let value = expr::boxed((value, ty));
             quote!(#value.repr()?)
+        }
+        RustType::Object(_) | RustType::Exception if quoted => {
+            quote!(Value::from(#value.clone()).repr()?)
         }
         RustType::Bool | RustType::F64 | RustType::Complex if owned => {
             let value = expr::displayed((value, ty))?;

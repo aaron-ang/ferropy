@@ -18,8 +18,9 @@ use crate::{
     analysis::{
         self,
         classes::{Action, Base, Classes, Lookup, MemberKind, Role, Scope},
+        exceptions::{self, Attribute},
     },
-    rust_type,
+    rust_type::{self, RustType},
     syntax::Unsupported,
 };
 
@@ -77,6 +78,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             self.unsupported(keyword.range(), &construct);
         }
         self.check_bases(index, class);
+        self.check_exception(index, class);
         self.check_members(index);
         self.check_overrides(index);
         self.check_siblings(index, class);
@@ -96,12 +98,151 @@ impl<'a, 'db> Validator<'a, 'db> {
                     "base class other than the name of a class"
                 }
                 Base::Class(_) => continue,
+                Base::Exception(name) => match exceptions::uncreatable(name) {
+                    Some(planned) => {
+                        let construct = format!("class that inherits from `{name}`");
+                        self.unsupported(expr.range(), &Unsupported::new(construct, planned));
+                        continue;
+                    }
+                    None if expr.is_name_expr() => continue,
+                    None => "base class other than the name of a class",
+                },
                 Base::External(_) if analysis::builtin(self.model, expr, "object") => continue,
                 Base::External(_) => "base class from outside the program",
                 Base::Unknown => "base class that ty cannot determine",
             };
             self.unsupported(expr.range(), &Unsupported::new(construct, true));
         }
+    }
+
+    // The runtime holds what built-in exceptions define, so the program's
+    // classes cannot give those names another meaning. An exception also keeps
+    // the arguments of its `__init__`.
+    fn check_exception(&mut self, index: usize, class: &StmtClassDef) {
+        let classes = self.classes;
+        if classes.exceptions(index).is_empty() {
+            return;
+        }
+        for member in &classes.entries[index].members {
+            let name = &member.name;
+            if name == "__init__"
+                && let MemberKind::Function(def, _) = member.kind
+            {
+                let positional = def
+                    .parameters
+                    .posonlyargs
+                    .iter()
+                    .chain(&def.parameters.args);
+                for parameter in positional {
+                    let ty = parameter.inferred_type(self.model);
+                    let ty = ty.and_then(|ty| self.rust_type(ty).ok());
+                    if matches!(ty, Some(RustType::Generator | RustType::Iterable)) {
+                        let construct = "exception argument that is a generator or an iterable";
+                        let range = parameter.parameter.range();
+                        self.unsupported(range, &Unsupported::new(construct, true));
+                    }
+                }
+            } else if !special(name) && classes.inherits_builtin(index, name) {
+                let construct = format!(
+                    "binding `{name}`, which a built-in exception defines, in a class body"
+                );
+                self.unsupported(member.range, &Unsupported::new(construct, true));
+            }
+        }
+        // The methods of a class that is no such exception use a field.
+        for &base in &classes.line(index)[1..] {
+            let entry = &classes.entries[base];
+            let bound = entry.members.iter().map(|member| &member.name);
+            let assigned = entry.assignments.iter().map(|assignment| &assignment.name);
+            let hidden = bound.chain(assigned).find(|name| {
+                !special(name)
+                    && classes.inherits_builtin(index, name)
+                    && !classes.inherits_builtin(base, name)
+            });
+            if let Some(name) = hidden {
+                let construct = format!(
+                    "inheriting `{name}` from `{}` and a built-in exception, which define it differently,",
+                    entry.statement.name
+                );
+                self.unsupported(class.name.range(), &Unsupported::new(construct, false));
+                return;
+            }
+        }
+    }
+
+    // Check the arguments of a call that makes an exception or runs its
+    // `__init__`, and report whether `call` is one.
+    pub(super) fn check_exception_call(&mut self, call: &ExprCall) -> bool {
+        let classes = self.classes;
+        let mut args = &call.arguments.args[..];
+        let (name, line, builtin) =
+            if let Some(line) = exceptions::builtin_line(self.model, &call.func) {
+                if let Some(planned) = exceptions::uncreatable(line[0]) {
+                    let construct = format!("creating `{}`", line[0]);
+                    self.unsupported(call.func.range(), &Unsupported::new(construct, planned));
+                    return true;
+                }
+                (line[0].to_owned(), line, true)
+            } else {
+                let builtin = |lookup| matches!(lookup, Lookup::Exception(_));
+                let (class, builtin) = if let Some(class) = self.named_class(&call.func) {
+                    (class, builtin(classes.lookup(class, "__init__")))
+                } else if let Expr::Attribute(attr) = call.func.as_ref()
+                    && &attr.attr == "__init__"
+                {
+                    if analysis::is_super(self.model, &attr.value)
+                        && let Some(class) = self.class
+                    {
+                        let lookup = classes.lookup_after(class, class, "__init__");
+                        (class, builtin(lookup))
+                    } else if let Some(class) = self.initialized(attr, args) {
+                        args = &args[1..];
+                        (class, true)
+                    } else {
+                        if exceptions::builtin_line(self.model, &attr.value).is_some() {
+                            let construct =
+                                "`__init__` of a built-in exception called on another object";
+                            self.unsupported(call.range(), &Unsupported::new(construct, false));
+                        }
+                        return false;
+                    }
+                } else {
+                    return false;
+                };
+                if classes.exceptions(class).is_empty() {
+                    return false;
+                }
+                let name = classes.entries[class].statement.name.to_string();
+                // The `super()` of a base class can find another built-in class.
+                let line = self.program.classes.family(class);
+                let line = line.flat_map(|class| classes.exceptions(class)).collect();
+                (name, line, builtin)
+            };
+        if builtin
+            && let Some((range, unsupported)) =
+                exceptions::untranslated(&name, &line, args, &call.arguments.keywords)
+        {
+            self.unsupported(range, &unsupported);
+        }
+        true
+    }
+
+    // The program's class whose object `class.__init__(object, ...)` changes,
+    // where `attr` is `class.__init__` and nothing but built-in classes define
+    // that method for `class`.
+    fn initialized(&self, attr: &ExprAttribute, args: &[Expr]) -> Option<usize> {
+        let object = args.first()?.inferred_type(self.model)?;
+        let (object, false) = self.classes.exact(self.model, object, self.class)? else {
+            return None;
+        };
+        let inherits = if let Some(line) = exceptions::builtin_line(self.model, &attr.value) {
+            self.classes.exceptions(object).contains(&line[0])
+        } else {
+            let class = self.named_class(&attr.value)?;
+            matches!(self.classes.lookup(class, "__init__"), Lookup::Exception(_))
+                && self.classes.line(object).contains(&class)
+        };
+        inherits.then_some(object)
     }
 
     // Code that uses an object of a base class also gets objects of its
@@ -510,6 +651,9 @@ impl<'a, 'db> Validator<'a, 'db> {
         let Some(ty) = attr.value.inferred_type(self.model) else {
             return false;
         };
+        if self.exception_attribute(attr, ty, called) {
+            return true;
+        }
         let found = self.classes.of_type(self.model, ty, self.class);
         if found.is_empty() {
             return false;
@@ -559,6 +703,49 @@ impl<'a, 'db> Validator<'a, 'db> {
                 .is_some_and(|ty| rust_type::is_function(self.model.db(), ty))
     }
 
+    // Check code that uses an attribute of a built-in exception class, or of
+    // an exception that no single class of the program describes, and report
+    // whether `attr` is such code.
+    fn exception_attribute(
+        &mut self,
+        attr: &'a ExprAttribute,
+        ty: Type<'db>,
+        called: bool,
+    ) -> bool {
+        let named = exceptions::builtin_line(self.model, &attr.value).is_some();
+        let attribute = Attribute::named(&attr.attr);
+        let several = match self.rust_type(ty) {
+            Ok(RustType::Exception) => true,
+            Ok(RustType::Object(class)) => {
+                class.exception
+                    && attribute.is_some_and(|attribute| attribute != Attribute::Code)
+                    && self.classes.exact(self.model, ty, self.class).is_none()
+            }
+            _ => false,
+        };
+        if !named && !several {
+            return false;
+        }
+        if !named {
+            self.visit_expr(&attr.value);
+        }
+        // `check_exception_call` checks what the method receives.
+        if self.ty_errors.contains(&attr.range()) || named && called && &attr.attr == "__init__" {
+            return true;
+        }
+        let available = match attribute {
+            Some(Attribute::Args | Attribute::Cause) => true,
+            Some(Attribute::Code) => exceptions::instance_of(self.model, ty, "SystemExit"),
+            None => false,
+        };
+        if named || called || !available || attr.ctx.is_del() {
+            self.unsupported(attr.range(), &builtin_attribute(&attr.attr));
+        } else if attr.ctx.is_load() {
+            self.check_attribute(attr);
+        }
+        true
+    }
+
     // Check an expression that is an attribute of an object or a class of the
     // program, and report whether it is one.
     pub(super) fn own_attribute(&mut self, expr: &'a Expr) -> bool {
@@ -586,12 +773,18 @@ impl<'a, 'db> Validator<'a, 'db> {
         name: &str,
         called: bool,
     ) -> Option<Unsupported> {
+        let lookup = self.classes.lookup(class, name);
+        if let Lookup::Exception(_) = lookup {
+            let runs = called && on_class && name == "__init__";
+            let available = !called && !on_class && !attr.ctx.is_del();
+            let known = runs || available && Attribute::named(name).is_some();
+            return (!known).then(|| builtin_attribute(name));
+        }
         // A base class's own version of a method that Python calls.
         let base = called && on_class && matches!(name, "__init__" | "__del__");
         if special(name) && !base {
             return Some(Unsupported::new(format!("attribute `{name}`"), true));
         }
-        let lookup = self.classes.lookup(class, name);
         let (construct, planned) = match (&lookup, attr.ctx) {
             (Lookup::Function { .. }, ExprContext::Load) if called => return None,
             (Lookup::Function { .. }, ExprContext::Load) => {
@@ -601,7 +794,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             // `object.__init__` does nothing.
             (Lookup::Instance, _) if base => return None,
             _ if called => (format!("calling the value of attribute `{name}`"), true),
-            (Lookup::Other, _) => (format!("attribute `{name}`"), false),
+            (Lookup::Exception(_) | Lookup::Other, _) => (format!("attribute `{name}`"), false),
             (Lookup::Property { .. }, _) if on_class => {
                 (format!("property `{name}` as a value"), true)
             }
@@ -693,11 +886,16 @@ impl Validator<'_, '_> {
             return unsupported("assigning through `super()`".to_owned(), false);
         }
         let name = self.classes.mangled(self.class, &attr.attr);
+        let on_class = self.classes.role_of(class, method).1 == Role::Class;
+        let found = self.classes.lookup_after(class, class, &name);
+        if let Lookup::Exception(_) = found {
+            let known = called && name == "__init__" && !on_class;
+            return (!known).then(|| builtin_attribute(&name));
+        }
         if special(&name) && !(called && matches!(name.as_str(), "__init__" | "__del__")) {
             return unsupported(format!("attribute `{name}`"), true);
         }
-        let on_class = self.classes.role_of(class, method).1 == Role::Class;
-        match self.classes.lookup_after(class, class, &name) {
+        match found {
             Lookup::Function { role, .. } if called && !(on_class && role == Role::Method) => None,
             Lookup::Function { .. } => unsupported(format!("method `{name}` as a value"), true),
             Lookup::Instance if called && name == "__init__" && !on_class => None,
@@ -713,7 +911,9 @@ impl Validator<'_, '_> {
                 format!("reading `{name}`, which no base class body binds, through `super()`"),
                 false,
             ),
-            Lookup::Other => unsupported(format!("attribute `{name}`"), false),
+            Lookup::Exception(_) | Lookup::Other => {
+                unsupported(format!("attribute `{name}`"), false)
+            }
         }
     }
 }
@@ -836,6 +1036,12 @@ impl<'a> Visitor<'a> for PrivateNames<'_, 'a, '_> {
         }
         visitor::walk_expr(self, expr);
     }
+}
+
+// Name an attribute that a built-in exception class defines and the emitter
+// does not translate.
+pub(super) fn builtin_attribute(name: &str) -> Unsupported {
+    Unsupported::new(format!("attribute `{name}` of a built-in exception"), true)
 }
 
 // Report whether Python gives `name` a meaning of its own.

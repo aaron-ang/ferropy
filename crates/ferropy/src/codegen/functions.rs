@@ -1005,6 +1005,7 @@ impl Emitter<'_, '_> {
         let mut sources = vec![None; sig.params.len()];
         let mut emitted = Vec::new();
         let (mut positional, mut keywords) = (Vec::new(), Vec::new());
+        let mut passed = Vec::new();
         match receiver {
             Receiver::Object(object, value) => {
                 let value = self.receiver(&sig, object, value.clone())?;
@@ -1048,6 +1049,9 @@ impl Emitter<'_, '_> {
                 temporaries.push(quote!(let #temporary = #code;));
                 value.0 = quote!(#temporary);
             }
+            if let &Receiver::New(class) = receiver {
+                passed.extend(self.kept(call, class, arg, &value)?);
+            }
             match kind {
                 Some(Kind::Variadic) => positional.push(value.0),
                 Some(Kind::Keywords) => keywords.push(keyword_item(call, arg, &value.0)),
@@ -1062,6 +1066,7 @@ impl Emitter<'_, '_> {
         }
         if let &Receiver::New(class) = receiver {
             temporaries.push(created(class));
+            temporaries.push(self.created_with(class, &passed, false));
             let (code, object) = self.built(call, class, sig, arguments, &reachable, &sources)?;
             return Ok((quote!(({ #(#temporaries)* #code })), object));
         }
@@ -1192,6 +1197,28 @@ impl Emitter<'_, '_> {
         })
     }
 
+    // A copy of the argument `arg` for the `args` of a new object of `class`,
+    // if it is an exception that keeps the argument.
+    fn kept(
+        &mut self,
+        call: &ExprCall,
+        class: usize,
+        arg: &Expr,
+        (value, ty): &Typed,
+    ) -> Result<Option<TokenStream>> {
+        let mut positional = call.arguments.args.iter();
+        if self.classes.exceptions(class).is_empty()
+            || !positional.any(|other| other.range() == arg.range())
+        {
+            return Ok(None);
+        }
+        Ok(Some(if self.stable(arg) {
+            self.boxed(arg)?
+        } else {
+            expr::boxed((quote!(#value.clone()), *ty))
+        }))
+    }
+
     // Pass the object of `class` that `created` holds to its `__init__`,
     // `sig`, before `arguments`.
     fn built(
@@ -1311,6 +1338,7 @@ impl Emitter<'_, '_> {
         let function = format!("{}.{qualname}()", self.program.modules[sig.module].name);
         statements.push(quote!(let mut rest = rt::arguments::Arguments::new(#function);));
         let mut items = Items::default();
+        let mut passed = Vec::new();
         for step in steps(call, &sig, bound) {
             let Step::Pass(index, arg) = step else {
                 statements.extend(self.gather(step, &mut items)?);
@@ -1331,11 +1359,15 @@ impl Emitter<'_, '_> {
                 statements.push(quote!(let #temporary = #code;));
                 value.0 = quote!(#temporary);
             }
+            if let &Receiver::New(class) = receiver {
+                passed.extend(self.kept(call, class, arg, &value)?);
+            }
             arguments[index] = Some((arg.start(), value));
         }
         // The object exists even when its `__init__` cannot take the arguments.
         if let &Receiver::New(class) = receiver {
             statements.push(created(class));
+            statements.push(self.created_with(class, &passed, true));
         }
         statements.push(bind_unpacked(call, &sig, bound, given, captured));
         for index in captured..sig.params.len() {

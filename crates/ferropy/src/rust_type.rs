@@ -59,6 +59,9 @@ pub enum RustType {
     Iterable,
     /// An object of a class that the program defines.
     Object(&'static Class),
+    /// An exception whose class only the running program knows, or a built-in
+    /// one.
+    Exception,
 }
 
 /// A class that the program defines.
@@ -73,6 +76,8 @@ pub struct Class {
     pub bases: Vec<&'static Class>,
     /// Whether the type also holds instances of the class's subclasses.
     pub extended: bool,
+    /// Whether the class inherits from a built-in exception.
+    pub exception: bool,
 }
 
 impl Class {
@@ -91,6 +96,8 @@ pub(crate) struct Declared {
     /// The positions of the classes it inherits from, in method resolution
     /// order.
     pub(crate) bases: Vec<usize>,
+    /// Whether it inherits from a built-in exception.
+    pub(crate) exception: bool,
 }
 
 /// The program's classes.
@@ -122,6 +129,7 @@ impl ClassTable {
                     name: class.name.clone(),
                     bases: bases.clone(),
                     extended,
+                    exception: class.exception,
                 },
             );
             open[index] = Some(whole);
@@ -133,6 +141,7 @@ impl ClassTable {
                     name: class.name.clone(),
                     bases,
                     extended: false,
+                    exception: class.exception,
                 };
                 exact[index] = Some(intern(&CLASSES, own));
             }
@@ -214,12 +223,15 @@ impl ClassScope<'_> {
                     found.iter().copied().find(holds)
                 };
                 // A test for a class that `Self` does not inherit from fails.
-                most(self).or_else(|| {
+                let class = most(self).or_else(|| {
                     most(Self {
                         enclosing: None,
                         ..self
                     })
-                })
+                })?;
+                let exception = KnownClass::BaseException.to_instance(db, environment);
+                (class.exception || !ty.is_assignable_to(db, environment, exception))
+                    .then_some(class)
             }
             Type::TypeVar(variable)
                 if matches!(
@@ -328,6 +340,7 @@ impl RustType {
             RustType::Tuple => &RustType::Tuple,
             RustType::Set => &RustType::Set,
             RustType::FrozenSet => &RustType::FrozenSet,
+            RustType::Exception => &RustType::Exception,
             RustType::Object(_) => intern(&OBJECTS, self),
             RustType::Function => &RustType::Function,
             // These already hold `None`.
@@ -365,8 +378,17 @@ impl RustType {
                     .filter(|base| base.holds(b))
                     .collect();
                 let nearest = |base: &&'static Class| shared.iter().all(|other| other.holds(base));
-                let nearest = shared.iter().copied().find(nearest);
-                nearest.map_or(RustType::Value, RustType::Object)
+                match shared.iter().copied().find(nearest) {
+                    Some(nearest) => RustType::Object(nearest),
+                    None if a.exception && b.exception => RustType::Exception,
+                    None => RustType::Value,
+                }
+            }
+            (RustType::Object(class), RustType::Exception)
+            | (RustType::Exception, RustType::Object(class))
+                if class.exception =>
+            {
+                RustType::Exception
             }
             (RustType::Generator, RustType::Iterable)
             | (RustType::Iterable, RustType::Generator) => RustType::Iterable,
@@ -410,6 +432,7 @@ impl fmt::Display for RustType {
             RustType::Generator => f.write_str("Generator"),
             RustType::Iterable => f.write_str("Iterable"),
             RustType::Object(class) => f.write_str(&class.name),
+            RustType::Exception => f.write_str("Exception"),
         }
     }
 }
@@ -450,6 +473,7 @@ impl ToTokens for RustType {
                     quote!(rt::Object<crate::classes::#class>)
                 }
             }
+            RustType::Exception => quote!(rt::Exception),
         });
     }
 }
@@ -515,25 +539,9 @@ pub fn to_rust_type<'db>(
     if ty.is_none(db) {
         return Ok(RustType::None);
     }
-    // A `float` annotation means `int | float` under the typing spec, so it
-    // joins to a tagged number and values keep their runtime kind.
     if let Type::Union(union) = ty {
-        let mut joined = RustType::None;
-        for (i, &element) in union.elements(db).iter().enumerate() {
-            // No tagged value holds a generator or an iterable.
-            let element = to_rust_type(db, environment, classes, element)
-                .ok()
-                .filter(|&element| !matches!(element, RustType::Generator | RustType::Iterable))
-                .ok_or_else(|| {
-                    UnsupportedType::NotMapped(ty.display(db, environment).to_string())
-                })?;
-            joined = if i == 0 {
-                element
-            } else {
-                joined.join(element)
-            };
-        }
-        return Ok(joined);
+        return join_union(db, environment, classes, union)
+            .ok_or_else(|| UnsupportedType::NotMapped(ty.display(db, environment).to_string()));
     }
 
     if let Some(class) = classes.instance(db, environment, ty) {
@@ -542,11 +550,19 @@ pub fn to_rust_type<'db>(
     if is_function(db, ty) {
         return Ok(RustType::Function);
     }
+    let not_mapped = || UnsupportedType::NotMapped(ty.display(db, environment).to_string());
+    // No other type has the attributes of the program's class.
+    if let Type::Intersection(intersection) = ty
+        && intersection
+            .iter_positive(db)
+            .any(|item| classes.instance(db, environment, item).is_some())
+    {
+        return Err(not_mapped());
+    }
 
     // A generator expression's type, and the annotations that name it or
     // an iterable. Containers box their items as tagged values, which hold
     // neither.
-    let not_mapped = || UnsupportedType::NotMapped(ty.display(db, environment).to_string());
     if holds_generator(db, environment, ty, &mut Vec::new()) {
         return Err(not_mapped());
     }
@@ -598,6 +614,7 @@ pub fn to_rust_type<'db>(
             Type::homogeneous_tuple(db, environment, instance(KnownClass::Object)),
             RustType::Tuple,
         ),
+        (instance(KnownClass::BaseException), RustType::Exception),
     ];
     for (target, rust_type) in targets {
         if ty.is_assignable_to(db, environment, target) {
@@ -620,6 +637,27 @@ pub fn to_rust_type<'db>(
     }
 
     Err(not_mapped())
+}
+
+// A `float` annotation means `int | float` under the typing spec, so it joins to
+// a tagged number and values keep their runtime kind.
+fn join_union<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    classes: ClassScope,
+    union: UnionType<'db>,
+) -> Option<RustType> {
+    let elements = union.elements(db).iter();
+    let types = elements.map(|&element| {
+        // No tagged value holds a generator or an iterable.
+        to_rust_type(db, environment, classes, element)
+            .ok()
+            .filter(|element| !matches!(element, RustType::Generator | RustType::Iterable))
+    });
+    types
+        .collect::<Option<Vec<_>>>()?
+        .into_iter()
+        .reduce(RustType::join)
 }
 
 /// Report whether `ty` is that of a function or a `Callable`, which can be
@@ -690,8 +728,8 @@ fn holds_generator<'db>(
     holds
 }
 
-/// Report whether a value of `ty` can be or hold an object of the program's
-/// classes.
+/// Report whether a value of `ty` can be or hold an exception or an object of
+/// the program's classes.
 pub(crate) fn holds_object<'db>(
     db: &'db dyn Db,
     environment: &ProgramEnvironment<'db>,
@@ -702,7 +740,11 @@ pub(crate) fn holds_object<'db>(
     let mut seen = HashSet::new();
     let mut pending = elements(db, ty);
     while let Some(ty) = pending.pop() {
-        if classes.instance(db, environment, ty).is_some() {
+        let exception = KnownClass::BaseException.to_instance(db, environment);
+        if classes.instance(db, environment, ty).is_some()
+            || !matches!(ty, Type::Never | Type::Dynamic(_))
+                && ty.is_assignable_to(db, environment, exception)
+        {
             return true;
         }
         if seen.insert(ty) {
@@ -742,8 +784,8 @@ fn elements<'db>(db: &'db dyn Db, ty: Type<'db>) -> Vec<Type<'db>> {
 }
 
 /// Report whether every value of `ty` is one the runtime can hash: `None`,
-/// a number, a string, bytes, a function, a frozenset, an object of the program's
-/// classes, or a tuple of such values.
+/// a number, a string, bytes, a function, a frozenset, an exception, an object
+/// of the program's classes, or a tuple of such values.
 pub(crate) fn hashable<'db>(
     db: &'db dyn Db,
     environment: &ProgramEnvironment<'db>,
@@ -784,6 +826,7 @@ pub(crate) fn hashable<'db>(
         KnownClass::Str,
         KnownClass::Bytes,
         KnownClass::FrozenSet,
+        KnownClass::BaseException,
     ]
     .map(|class| class.to_instance(db, environment));
     let values = UnionType::from_elements(db, environment, leaves);

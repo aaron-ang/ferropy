@@ -172,14 +172,8 @@ fn rejects_what_try_cannot_translate() {
                 pass
             except classes:
                 pass
-            except ValueError as error:
-                print(repr(error), error.args, f"{error=}", f"{error!r}", f"{error:>4}")
-                kept = error
-                shown = (str(error) for _ in range(2))
-                def show() -> None:
-                    print(error)
-                show()
-                print(list(shown), isinstance(error, int))
+            except ValueError:
+                pass
             try:
                 pass
             except* TypeError:
@@ -193,21 +187,8 @@ fn rejects_what_try_cannot_translate() {
     input.py:6:12: error[unsupported-syntax] matching an exception with `KeyboardInterrupt` is not supported
     input.py:8:13: error[unsupported-syntax] matching an exception with `UnicodeTranslateError` is not supported yet
     input.py:8:46: error[unsupported-syntax] matching an exception with `ExceptionGroup` is not supported yet
-    input.py:10:12: error[unsupported-syntax] matching an exception with a value other than a built-in exception class is not supported yet
-    input.py:13:20: error[unsupported-type] `error` has type ValueError
-    input.py:13:28: error[unsupported-type] `error` has type ValueError
-    input.py:13:28: error[unsupported-syntax] attribute access is not supported yet
-    input.py:13:43: error[unsupported-type] `error` has type ValueError
-    input.py:13:56: error[unsupported-type] `error` has type ValueError
-    input.py:13:70: error[unsupported-type] `error` has type ValueError
-    input.py:14:16: error[unsupported-type] `error` has type ValueError
-    input.py:15:22: error[unsupported-syntax] generator expression that reads `error`, which may hold another type when the generator runs is not supported yet
-    input.py:15:22: error[unsupported-type] `error` has type ValueError
-    input.py:17:19: error[unsupported-syntax] closure over `error`, which `fail` binds in a block or after the `def` is not supported
-    input.py:17:19: error[unsupported-type] `error` has type ValueError
-    input.py:19:20: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
-    input.py:19:46: error[unsupported-syntax] matching an exception with a value other than a built-in exception class is not supported yet
-    input.py:20:5: error[unsupported-syntax] `except*` clause is not supported yet
+    input.py:10:12: error[unsupported-syntax] matching an exception with a value other than the name of a class is not supported yet
+    input.py:14:5: error[unsupported-syntax] `except*` clause is not supported yet
     ");
 }
 
@@ -233,8 +214,8 @@ fn a_rejected_handler_keeps_earlier_rejections() {
             print(error)
     "#}), @"
     input.py:1:8: error[unsupported-syntax] importing `json` from outside the source root is not supported yet
-    input.py:7:12: error[unsupported-syntax] matching an exception with a value other than a built-in exception class is not supported yet
-    input.py:15:12: error[unsupported-syntax] matching an exception with a value other than a built-in exception class is not supported yet
+    input.py:7:12: error[unsupported-syntax] matching an exception with a value other than the name of a class is not supported yet
+    input.py:15:12: error[unsupported-syntax] matching an exception with a value other than the name of a class is not supported yet
     ");
 }
 

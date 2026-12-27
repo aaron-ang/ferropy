@@ -3,8 +3,8 @@
 
 use ruff_db::parsed::ParsedModuleRef;
 use ruff_python_ast::{
-    AnyParameterRef, Expr, ExprContext, ExprGenerator, ExprLambda, ExprName, Parameters, Pattern,
-    Stmt, StmtAugAssign, StmtFunctionDef,
+    AnyParameterRef, ExceptHandler, ExceptHandlerExceptHandler, Expr, ExprContext, ExprGenerator,
+    ExprLambda, ExprName, Parameters, Pattern, Stmt, StmtAugAssign, StmtFunctionDef,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
@@ -151,6 +151,8 @@ pub(crate) enum Binding<'ast> {
     /// An augmented assignment, whose result ty does not record.
     Augmented(&'ast StmtAugAssign),
     Parameter(AnyParameterRef<'ast>),
+    /// The name that an `except` clause gives to an exception.
+    Handler(&'ast ExceptHandlerExceptHandler),
     /// A name that a `match` pattern captures, which ty gives no type.
     Capture,
     /// Another binding, such as an import.
@@ -286,6 +288,13 @@ fn bindings<'ast>(
                 .find(|assign| assign.target.range() == range);
             if let Some(assign) = augmented {
                 return Binding::Augmented(assign);
+            }
+            let handler = targets.handlers.iter().find(|clause| {
+                let name = clause.name.as_ref();
+                name.is_some_and(|name| name.range() == range)
+            });
+            if let Some(handler) = handler {
+                return Binding::Handler(handler);
             }
             let other = if targets.captures.contains(&range) {
                 Binding::Capture
@@ -501,6 +510,7 @@ struct Loads<'a>(Vec<&'a ExprName>);
 struct Targets<'a> {
     names: Vec<&'a ExprName>,
     augmented: Vec<&'a StmtAugAssign>,
+    handlers: Vec<&'a ExceptHandlerExceptHandler>,
     captures: Vec<TextRange>,
 }
 
@@ -519,6 +529,12 @@ impl<'a> Visitor<'a> for Targets<'a> {
             self.names.push(name);
         }
         visitor::walk_expr(self, expr);
+    }
+
+    fn visit_except_handler(&mut self, handler: &'a ExceptHandler) {
+        let ExceptHandler::ExceptHandler(clause) = handler;
+        self.handlers.push(clause);
+        visitor::walk_except_handler(self, handler);
     }
 
     fn visit_pattern(&mut self, pattern: &'a Pattern) {

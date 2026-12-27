@@ -10,7 +10,7 @@ use super::{
     Emitter, Signature, Unsupported, bytes, classes, imports, projection::Consumption,
     scope::Access,
 };
-use crate::analysis;
+use crate::analysis::{self, exceptions};
 use crate::program::Binding;
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, List, Tuple};
 
@@ -64,6 +64,9 @@ impl Emitter<'_, '_> {
             bail!("{}: expected direct call", self.location(call.start()))
         };
         if analysis::builtin(&self.model, &call.func, name.id.as_str()) {
+            if let Some(made) = self.builtin_exception(&call.func, args)? {
+                return Ok((quote!(#made.shared()), RustType::Exception));
+            }
             if matches!(name.id.as_str(), "min" | "max") {
                 return self.extreme(call, name.id.as_str(), inferred);
             }
@@ -375,11 +378,6 @@ impl Emitter<'_, '_> {
                 };
                 (code, RustType::Int)
             }
-            ("isinstance", [Operand::Expr(Expr::Name(name)), Operand::Expr(classes)])
-                if let Some(exception) = self.caught(name) =>
-            {
-                (self.catches(&exception, classes)?, Bool)
-            }
             ("isinstance", [value, Operand::Expr(classes)]) => {
                 let value = self.tagged_operand(value)?;
                 let (classes, guard) = self.classes(classes)?;
@@ -481,6 +479,11 @@ impl Emitter<'_, '_> {
                 }
                 let description = classes::description(class);
                 found.push(quote!(rt::Class::Program(&#description)));
+                continue;
+            }
+            if let Some(line) = exceptions::builtin_line(&self.model, name) {
+                let kind = format_ident!("{}", line[0]);
+                found.push(quote!(rt::Class::Program(rt::ExceptionKind::#kind.class())));
                 continue;
             }
             let Some(class) = analysis::builtin_class(&self.model, name) else {

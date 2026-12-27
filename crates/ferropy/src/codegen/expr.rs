@@ -57,7 +57,9 @@ pub(super) fn displayed((value, ty): Typed) -> Result<TokenStream> {
         List | Dict | Tuple | RustType::Set | RustType::FrozenSet | RustType::Value => {
             quote!(#value.to_str()?)
         }
-        RustType::Object(_) => quote!(Value::from(#value.clone()).to_str()?),
+        RustType::Object(_) | RustType::Exception => {
+            quote!(Value::from(#value.clone()).to_str()?)
+        }
         RustType::None | RustType::Optional(_) => {
             let value = boxed((value, ty));
             quote!(#value.to_str()?)
@@ -101,6 +103,7 @@ pub(super) fn unbox(code: TokenStream, ty: RustType) -> Result<Typed> {
             RustType::Callable(_) => unreachable!("no value holds a function"),
             RustType::Generator => bail!("no value holds a generator"),
             RustType::Iterable => ("iterable", ty),
+            RustType::Exception => ("exception", ty),
             RustType::Object(_) => return Ok((quote!(object::<#ty>), ty)),
         };
         let name = format_ident!("{name}");
@@ -126,6 +129,7 @@ pub(super) fn casts(storage: RustType, narrowed: RustType) -> bool {
         (RustType::Optional(storage), RustType::Optional(narrowed)) => casts(*storage, *narrowed),
         (RustType::Optional(storage), narrowed) => casts(*storage, narrowed),
         (RustType::Object(storage), RustType::Object(narrowed)) => !narrowed.holds(storage),
+        (RustType::Exception, RustType::Object(_)) => true,
         _ => false,
     }
 }
@@ -195,6 +199,15 @@ pub(super) fn convert((code, ty): Typed, target: RustType) -> Option<TokenStream
         ) if base.holds(class) => {
             let base = RustType::Object(base);
             quote!(#code.map(#base::from))
+        }
+        (RustType::Object(class), RustType::Exception) if class.exception => {
+            let code = stmt::ungroup(code);
+            quote!(rt::Exception::from(#code))
+        }
+        (RustType::Optional(RustType::Object(class)), RustType::Optional(RustType::Exception))
+            if class.exception =>
+        {
+            quote!(#code.map(rt::Exception::from))
         }
         (RustType::Optional(_), _) => return None,
         (_, RustType::Optional(inner)) => {

@@ -36,6 +36,7 @@ fn order(classes: &Classes, name: &str) -> Option<String> {
     let order = classes.resolution_order(find(classes, name))?;
     let names = order.iter().map(|base| match base {
         Base::Class(class) => label(classes, *class),
+        Base::Exception(name) => name,
         Base::External(_) => "*",
         Base::Unknown => "?",
     });
@@ -103,15 +104,15 @@ fn at_most_one_external_base_has_a_known_order() {
         from typing import Any
 
         class Mixin: pass
-        class Error(ValueError): pass
-        class Mixed(Error, Mixin): pass
-        class Both(Error, KeyError): pass
+        class Number(int): pass
+        class Mixed(Number, Mixin): pass
+        class Both(Number, str): pass
 
         def dynamic(base: Any) -> None:
             class Unknown(base): pass
     "};
     with_classes(&[("input.py", source)], |classes| {
-        assert_eq!(order(classes, "Mixed").unwrap(), "Mixed Error * Mixin");
+        assert_eq!(order(classes, "Mixed").unwrap(), "Mixed Number * Mixin");
         assert_eq!(order(classes, "Both"), None);
         assert_eq!(order(classes, "Unknown"), None);
     });
@@ -276,6 +277,23 @@ fn assignments_cover_every_receiver_of_the_class() {
 }
 
 #[test]
+fn built_in_exceptions_have_a_known_order() {
+    let source = indoc! {"
+        class Mixin: pass
+        class Error(ValueError): pass
+        class Both(Error, KeyError, Mixin): pass
+        class Wrong(Exception, Error): pass
+    "};
+    with_classes(&[("input.py", source)], |classes| {
+        assert_eq!(
+            order(classes, "Both").unwrap(),
+            "Both Error ValueError KeyError LookupError Exception BaseException Mixin"
+        );
+        assert_eq!(order(classes, "Wrong"), None);
+    });
+}
+
+#[test]
 fn members_come_from_the_first_class_that_binds_them() {
     let source = indoc! {"
         class A:
@@ -286,7 +304,10 @@ fn members_come_from_the_first_class_that_binds_them() {
             f: object
             def g(self) -> int: return 2
 
-        class C(ValueError, A):
+        class C(int, A):
+            pass
+
+        class D(ValueError, A):
             pass
     "};
     with_classes(&[("input.py", source)], |classes| {
@@ -299,6 +320,7 @@ fn members_come_from_the_first_class_that_binds_them() {
         assert_eq!(owner("B", "g"), Some("B"));
         assert_eq!(owner("B", "missing"), None);
         assert_eq!(owner("C", "f"), None);
+        assert_eq!(owner("D", "f"), Some("A"));
     });
 }
 
