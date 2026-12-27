@@ -13,6 +13,8 @@ use ruff_db::system::SystemPath;
 
 use crate::support::{self, Program, per_release};
 
+use super::common::try_build_with;
+
 // Far above the seconds a run takes, so only a hang reaches it.
 const DEADLINE: Duration = Duration::from_mins(2);
 
@@ -34,6 +36,8 @@ per_release!(boolean_boundaries_like_cpython);
 per_release!(mutable_projections_like_cpython);
 per_release!(["3.14t" python_3_14t]: runs_free_threaded_from_source);
 per_release!(emits_native_sources);
+per_release!(includes_like_cpython);
+per_release!(checks_includes_as_the_build);
 
 fn build(dir: &Path, program: &Program, python: &str) -> (PathBuf, String) {
     program.write(dir);
@@ -527,6 +531,80 @@ fn emits_native_sources(python: &str) {
     assert!(fs::metadata(native.join("references/0")).unwrap().len() > 0);
     let sites = fs::read_to_string(native.join("sites/0")).unwrap();
     assert!(sites.starts_with("[Site {"), "{sites}");
+}
+
+// The build compiles the program's modules that only `--include` or a doctest
+// example names with those that its import statements reach, so their typed
+// functions run natively too. The includes name a package's module, whose
+// package and siblings come with it, modules the program also imports, one it
+// never imports and one that CPython cannot compile. 3.11 runs nothing
+// natively.
+fn includes_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::fixture("included", "app.py");
+    let includes = ["plugins.first", "shared", "app", "never", "uncompilable"];
+    let args = includes.map(|name| ["--include", name]).concat();
+    let (binary, warning) = try_build_with(&dir, program.clone(), python, &[], &args)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let expected = if python == "3.11" {
+        "so all 33 of its 33 units run from source in the embedded CPython interpreter"
+    } else {
+        "so 16 of its 33 units run from source in the embedded CPython interpreter"
+    };
+    assert!(warning.contains(expected), "{warning}");
+    same_output(&dir, &binary, &program, python);
+    // A native function has no frame, which shows that these run natively.
+    let output = support::run_within(
+        Command::new(&binary).args(["plugins.first", "plugins", "shared", "examples"]),
+        DEADLINE,
+    )
+    .unwrap_or_else(|stderr| panic!("{stderr}"));
+    let stdout = support::Outcome::of(&output).stdout;
+    let caller = if python == "3.11" {
+        "caller"
+    } else {
+        "<module>"
+    };
+    assert_eq!(stdout.matches(caller).count(), 4, "{python}: {stdout}");
+}
+
+// `check` names each unit that a build with the same includes runs from
+// source, which the build's warning counts, and the warning suggests that
+// command.
+fn checks_includes_as_the_build(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::fixture("included", "app.py");
+    let args = ["--include", "plugins.first", "--include", "uncompilable"];
+    let (_, warning) = try_build_with(&dir, program.clone(), python, &[], &args)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let command = format!(
+        "`ferropy check --python-version {python} {} app.py`",
+        args.join(" ")
+    );
+    assert!(warning.contains(&command), "{warning}");
+    let output = support::ferropy(&dir)
+        .env_remove("VIRTUAL_ENV")
+        .env_remove("CONDA_PREFIX")
+        .args(["check", "--python-version", python])
+        .args(["--output-format", "concise"])
+        .args(args)
+        .arg(program.entry())
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{report}");
+    let source = report.matches(" needs the interpreter: ").count();
+    assert!(
+        warning.contains(&format!(" {source} of its ")),
+        "{warning}\n{report}"
+    );
+    // Only the build's interpreter knows that it cannot compile the module.
+    let reason = if python == "3.11" {
+        "`unused` needs the interpreter: a function on Python 3.11"
+    } else {
+        "`unused` needs the interpreter: a module that CPython cannot compile"
+    };
+    assert!(report.contains(reason), "{report}");
 }
 
 fn boolean_boundaries_like_cpython(python: &str) {

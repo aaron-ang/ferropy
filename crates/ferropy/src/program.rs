@@ -45,15 +45,24 @@ pub(crate) struct Module<'db> {
     pub(crate) cyclic: bool,
 }
 
+/// A module that a program starts from, rather than reaches through an import.
+pub(crate) struct Root {
+    pub(crate) file: File,
+    pub(crate) path: SystemPathBuf,
+    /// The name the module runs under.
+    pub(crate) name: String,
+}
+
 /// The entry module and every first-party module it reaches through
 /// imports, numbered in the order Python starts initializing them when every
-/// import runs in source order.
+/// import runs in source order. Modules that only another root reaches follow.
 pub(crate) struct Program<'db> {
     pub(crate) modules: Vec<Module<'db>>,
     pub(crate) export_stub: File,
     pub(crate) explicit_exports: HashSet<TextSize>,
     pub(crate) classes: ClassTable,
     index: HashMap<File, usize>,
+    skipped: HashSet<File>,
     cycles: Vec<(usize, TextRange, String)>,
 }
 
@@ -68,23 +77,44 @@ impl<'db> Program<'db> {
         name: &str,
         runtime_root: Option<&SystemPath>,
     ) -> Self {
+        let entry = Root {
+            file: entry,
+            path: path.to_path_buf(),
+            name: name.to_owned(),
+        };
+        Self::load_roots(db, &[entry], HashSet::new(), runtime_root)
+    }
+
+    /// Load each root and the modules it imports as [`Self::load`] does,
+    /// except those in `skipped`. The first root is the entry file.
+    pub(crate) fn load_roots(
+        db: &'db TranspilerDb,
+        roots: &[Root],
+        skipped: HashSet<File>,
+        runtime_root: Option<&SystemPath>,
+    ) -> Self {
         let mut program = Self {
             modules: Vec::new(),
             export_stub: db.export_file(),
             explicit_exports: HashSet::new(),
             classes: ClassTable::default(),
             index: HashMap::new(),
+            skipped,
             cycles: Vec::new(),
         };
         let mut graph = cycles::Graph::default();
-        program.visit(
-            db,
-            entry,
-            name.to_owned(),
-            path.to_path_buf(),
-            runtime_root,
-            &mut graph,
-        );
+        for root in roots {
+            if !program.index.contains_key(&root.file) {
+                program.visit(
+                    db,
+                    root.file,
+                    root.name.clone(),
+                    root.path.clone(),
+                    runtime_root,
+                    &mut graph,
+                );
+            }
+        }
         graph.analyze(&mut program);
         program.explicit_exports = program.modules[0]
             .parsed
@@ -159,7 +189,10 @@ impl<'db> Program<'db> {
             }
             for module in modules {
                 // The import that reaches a stub is rejected.
-                let Some(file) = module.file(db).filter(|file| !file.is_stub(db)) else {
+                let Some(file) = module
+                    .file(db)
+                    .filter(|file| !file.is_stub(db) && !self.skipped.contains(file))
+                else {
                     continue;
                 };
                 if !self.index.contains_key(&file) {

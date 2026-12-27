@@ -219,8 +219,10 @@ impl Program {
 /// # Errors
 ///
 /// Returns a [`Rejection`] if the program does not pass the strict gate, and
-/// the errors of [`codegen::emit_rust`]. Returns an error if the package or
-/// the runtime crate cannot be written.
+/// the errors of [`codegen::emit_rust`]. With [`Options::include`], the
+/// rejection covers the modules that a fallback build compiles, and the
+/// errors that stop such a build before it compiles are returned instead.
+/// Returns an error if the package or the runtime crate cannot be written.
 pub fn emit(program: &Program, options: &Options) -> Result<()> {
     if program.target == Target::CAbi {
         return c_abi::emit(program, options);
@@ -228,7 +230,18 @@ pub fn emit(program: &Program, options: &Options) -> Result<()> {
     if program.target == Target::PythonExtension {
         return python::emit(program, options);
     }
-    package(program, options).map(|_| ())
+    match package(program, options) {
+        Err(error) if !options.include.is_empty() && error.is::<Rejection>() => {
+            let request = request(
+                &program.entry,
+                options.python,
+                options.format,
+                &options.include,
+            );
+            Err(codegen::explain(&request, &fallback::compilable)?.into())
+        }
+        result => result.map(|_| ()),
+    }
 }
 
 fn package(program: &Program, options: &Options) -> Result<(PathBuf, File)> {
@@ -268,8 +281,8 @@ fn package(program: &Program, options: &Options) -> Result<(PathBuf, File)> {
 /// build cannot serve. Returns an error if the program cannot be loaded, if
 /// `release` is free-threaded, where a fallback build runs every function
 /// from source, if the strict gate accepts the program or no function runs
-/// natively, if `interpreter` cannot run, is not `release` or cannot compile
-/// the program, or if the files cannot be written.
+/// natively, if `interpreter` cannot run or is not `release`, or if the files
+/// cannot be written.
 pub fn emit_mixed(
     entry: &SystemPath,
     release: Release,
@@ -280,15 +293,8 @@ pub fn emit_mixed(
         bail!("a fallback build for {release} runs every function from source");
     }
     let sources = codegen::sources(
-        entry,
-        Some(release),
-        OutputFormat::Concise,
-        fallback::MISSING,
-        &[],
-        &fallback::target,
-        &fallback::stdlib,
-        &fallback::decode,
-        true,
+        &request(entry, Some(release), OutputFormat::Concise, &[]),
+        Some(&|_, modules| fallback::references::compilable(interpreter, modules)),
     )?;
     let mixed = sources
         .native
@@ -407,17 +413,33 @@ pub fn build(program: &Program, output: Option<&Path>, options: &Options) -> Res
     Ok(Artifact::persistent(output))
 }
 
+fn request<'a>(
+    path: &'a SystemPath,
+    python: Option<Release>,
+    format: OutputFormat,
+    include: &'a [String],
+) -> codegen::Request<'a> {
+    codegen::Request {
+        path,
+        python,
+        format,
+        missing: fallback::MISSING,
+        include,
+        target: &fallback::target,
+        stdlib: &fallback::stdlib,
+        decode: &fallback::decode,
+    }
+}
+
 fn fall_back(program: &Program, options: &Options) -> Result<(PathBuf, Vec<PathBuf>, File)> {
     let sources = codegen::sources(
-        &program.entry,
-        options.python,
-        options.format,
-        fallback::MISSING,
-        &options.include,
-        &fallback::target,
-        &fallback::stdlib,
-        &fallback::decode,
-        options.backend == Backend::Auto,
+        &request(
+            &program.entry,
+            options.python,
+            options.format,
+            &options.include,
+        ),
+        (options.backend == Backend::Auto).then_some(&fallback::compilable),
     )?;
     let resources = resources::collect(&sources, &options.data, &options.data_wheels)?;
     let lock = lock::acquire(&program.build_dir, &program.name)?;
@@ -441,6 +463,11 @@ fn fall_back(program: &Program, options: &Options) -> Result<(PathBuf, Vec<PathB
     let release = options
         .python
         .map_or_default(|python| format!(" --python-version {python}"));
+    let includes: String = options
+        .include
+        .iter()
+        .flat_map(|name| [" --include ", name])
+        .collect();
     let input = program.input.as_str();
     let argument = shlex::try_quote(input).unwrap_or(input.into());
     let units = sources
@@ -454,7 +481,7 @@ fn fall_back(program: &Program, options: &Options) -> Result<(PathBuf, Vec<PathB
     eprintln!(
         "warning: the strict gate rejected {input}, so {how} run from source in the embedded \
          CPython interpreter; run \
-         `ferropy check{release} {argument}` for the reasons. Pass `--strict` to fail instead"
+         `ferropy check{release}{includes} {argument}` for the reasons. Pass `--strict` to fail instead"
     );
     Ok((executable, libraries, lock))
 }

@@ -70,7 +70,7 @@ struct Input {
     ArgGroup::new("library_options")
         .args(["lib", "python", "c_abi"])
         .multiple(true)
-        .conflicts_with_all(["include", "add_data", "data_from_wheel", "backend"])
+        .conflicts_with_all(["add_data", "data_from_wheel", "backend"])
 ))]
 struct BuildArgs {
     #[command(flatten)]
@@ -88,7 +88,7 @@ struct BuildArgs {
 }
 
 #[derive(Args)]
-#[group(id = "artifact", multiple = false)]
+#[group(id = "artifact", multiple = false, conflicts_with = "include")]
 struct ArtifactArgs {
     /// Generate a Rust library crate in .ferropy/<name>.lib/ instead of a program
     ///
@@ -106,20 +106,27 @@ struct ArtifactArgs {
 }
 
 #[derive(Args)]
+struct Includes {
+    /// Bundle this module in a fallback binary, with the modules it imports
+    ///
+    /// For modules the program imports in ways the build cannot follow,
+    /// such as through `importlib.import_module` or `__import__`. Repeat the
+    /// flag for each module. `check` reports on the modules that a build with
+    /// the same flags covers.
+    #[arg(long, value_name = "MODULE", value_parser = parse_module)]
+    include: Vec<String>,
+}
+
+#[derive(Args)]
 struct Execution {
     /// Fail if the program cannot compile entirely to Rust
     ///
     /// By default, the first build that needs `CPython` downloads it for the
     /// target release and embeds it in the binary.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "include")]
     strict: bool,
-    /// Bundle this module in a fallback binary, with the modules it imports
-    ///
-    /// For modules the program imports in ways the build cannot follow,
-    /// such as through `importlib.import_module` or `__import__`. Repeat the
-    /// flag for each module.
-    #[arg(long, value_name = "MODULE", value_parser = parse_module, conflicts_with = "strict")]
-    include: Vec<String>,
+    #[command(flatten)]
+    includes: Includes,
     /// Bundle a file or directory's contents in this relative directory
     ///
     /// SOURCE is relative to the current directory; DEST is relative to the
@@ -146,8 +153,10 @@ struct CheckArgs {
     #[command(flatten)]
     input: Input,
     /// Print every expression's type instead of checking
-    #[arg(long, conflicts_with = "artifact")]
+    #[arg(long, conflicts_with_all = ["artifact", "include"])]
     dump_types: bool,
+    #[command(flatten)]
+    includes: Includes,
     #[command(flatten)]
     artifact: ArtifactArgs,
 }
@@ -213,7 +222,7 @@ impl Execution {
     fn options(self, input: &Input, debug: bool) -> Options {
         Options {
             strict: self.strict,
-            include: self.include,
+            include: self.includes.include,
             data: self.add_data,
             data_wheels: self.data_from_wheel,
             backend: self.backend,
@@ -231,7 +240,10 @@ fn main() -> Result<ExitCode> {
         }
         Mode::Check(args) => {
             let program = Program::resolve(&args.input.path()?, args.artifact.target())?;
-            let options = args.input.options(false);
+            let options = Options {
+                include: args.includes.include,
+                ..args.input.options(false)
+            };
             if args.dump_types {
                 dump_types(
                     program.entry(),

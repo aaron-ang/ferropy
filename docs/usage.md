@@ -51,6 +51,16 @@ when the program fails this check. The first such build downloads CPython
 for the target release. Pass `--strict` to either command to fail instead.
 Library builds always use strict mode.
 
+The build warning counts the parts of the program that run from source: each
+top-level function, each method of a top-level class and each module's other
+top-level code. It covers the program's own modules, including those that only
+[`--include`](differences.md#installed-packages) or a doctest example names,
+whose supported, typed functions run natively too. Installed and standard
+library modules do not count, nor do doctest modules that do not parse.
+Pass `check` the same `--include` flags as the build to see why each part runs
+from source, as the warning suggests. Like the build, it may then download
+CPython. Without the flag, `check` follows only `import` statements.
+
 Native boolean parameters and returns require a proven boolean value. A read
 from tagged container storage may lack that proof, even with a `bool` annotation.
 Ferropy rejects an implicit conversion in strict mode and uses CPython otherwise.

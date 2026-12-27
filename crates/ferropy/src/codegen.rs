@@ -32,6 +32,7 @@ use std::{
     error::Error,
     fmt,
     path::PathBuf,
+    slice,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -51,8 +52,8 @@ use self::module::{declare_globals, emit_module, identifiers, runtime_imports};
 use self::state::{Emitter, Shared, Signature};
 use crate::analysis::{classes::Classes, ownership::Operations};
 use crate::db::TranspilerDb;
-use crate::diagnostics::{OutputFormat, Report};
-use crate::program::{self, Module, Program};
+use crate::diagnostics::{OutputFormat, Rejection, Report};
+use crate::program::{self, Module, Program, Root};
 use crate::python_version::Environment;
 use crate::{Release, analysis, cpython, exports, syntax, third_party, units, validation};
 
@@ -90,7 +91,7 @@ pub enum Crate {
 ///
 /// Returns an error if the file cannot be loaded or the Python release cannot
 /// be resolved or is unsupported. Returns a
-/// [`Rejection`](crate::diagnostics::Rejection), rendered in `format`, if ty
+/// [`Rejection`], rendered in `format`, if ty
 /// reports a diagnostic or any module uses unsupported syntax or types. One
 /// rejection covers every module.
 pub fn emit_rust(
@@ -156,7 +157,7 @@ pub(crate) fn emit_program(
                             version,
                             free_threaded: free_threaded(python, entry, version)?,
                         };
-                        cpython::report(program, &mut report, target)?;
+                        cpython::report(program, &mut report, &HashSet::new(), target)?;
                     }
                     Crate::Library => units::report_strict(program, &mut report, &silenced),
                 }
@@ -273,41 +274,87 @@ pub struct Sources {
     pub(crate) units: usize,
 }
 
-/// Find the modules the program at `path` imports from its own directory
-/// and from installed distributions, with the modules `include` names and
-/// those they import, checking local modules for valid syntax. `missing` names
-/// top-level packages the program cannot have, which its modules must not import.
-/// `target` describes the interpreter that runs the program on the release
-/// it follows, which only extension modules need. `stdlib` describes the
-/// standard library of that release for explicit includes. With `native`,
-/// the functions the native emitter can emit run natively, except on a
-/// free-threaded build.
+/// A program that the strict gate rejects, as a fallback build loads it.
+pub(crate) struct Request<'a> {
+    /// The entry file.
+    pub(crate) path: &'a SystemPath,
+    pub(crate) python: Option<Release>,
+    pub(crate) format: OutputFormat,
+    /// Top-level packages the program cannot have, which its modules must
+    /// not import.
+    pub(crate) missing: &'a [&'a str],
+    /// Modules the program runs besides those it imports.
+    pub(crate) include: &'a [String],
+    /// Describes the interpreter that runs the program on the release it
+    /// follows, which only extension modules need.
+    pub(crate) target: &'a dyn Fn(Release) -> Result<third_party::Target>,
+    /// Describes the standard library of that release for explicit includes.
+    pub(crate) stdlib: &'a dyn Fn(Release) -> Result<third_party::StandardLibrary>,
+    pub(crate) decode: &'a dyn Fn(Release, &SystemPath) -> Result<Option<String>>,
+}
+
+/// Find the modules the program imports from its own directory and from
+/// installed distributions, with the included modules and those they import,
+/// checking local modules for valid syntax. With `native`, which reports
+/// whether the release compiles each module's source, the functions the
+/// native emitter can emit run natively, except on a free-threaded build.
 ///
 /// # Errors
 ///
-/// Returns a [`Rejection`](diagnostics::Rejection) if a module imports a
-/// package in `missing` or a distribution the archive cannot serve, if a local
-/// module has invalid syntax, or if `include` names such a module or none.
+/// Returns a [`Rejection`] if a module imports a
+/// missing package or a distribution the archive cannot serve, if a local
+/// module has invalid syntax, or if an include names such a module or none.
 /// Returns an error if the file cannot be opened, the release cannot be resolved,
-/// a name in `include` is not a module name, the Python environment cannot be read
-/// or uses a
-/// free-threaded build that ferropy cannot run, and the errors of `target`,
-/// `stdlib` or `decode`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each argument is an independent input of the build"
-)]
-pub(crate) fn sources(
-    path: &SystemPath,
-    python: Option<Release>,
-    format: OutputFormat,
-    missing: &[&str],
-    include: &[String],
-    target: &dyn Fn(Release) -> Result<third_party::Target>,
-    stdlib: &dyn Fn(Release) -> Result<third_party::StandardLibrary>,
-    decode: &dyn Fn(Release, &SystemPath) -> Result<Option<String>>,
-    native: bool,
-) -> Result<Sources> {
+/// an include is not a module name, the Python environment cannot be read
+/// or uses a free-threaded build that ferropy cannot run, and the errors of
+/// the request's functions or `native`.
+pub(crate) fn sources(request: &Request, native: Option<&Compiles>) -> Result<Sources> {
+    load(request, |db, program, mut sources| {
+        if let Some(compiles) = native
+            && cpython::source_only_target(sources.python).is_none()
+        {
+            sources.native = mixed(db, program, &sources.root, sources.python, compiles)?;
+        }
+        Ok(sources)
+    })
+}
+
+/// Report why the strict gate rejects the program that a fallback build
+/// compiles, and which parts of it the build runs from source.
+///
+/// # Errors
+///
+/// Returns the errors of [`sources`], or an error if the gate accepts the
+/// program.
+pub(crate) fn explain(request: &Request, compiles: &Compiles) -> Result<Rejection> {
+    load(request, |db, program, sources| {
+        let Checked::Rejected(mut report, _) = check(program, db, Crate::Binary)? else {
+            bail!("internal error: the strict gate accepts the program with its included modules");
+        };
+        let release = sources.python;
+        let (_, uncompilable) = native(program, &report, &sources.root, release, compiles)?;
+        cpython::report(program, &mut report, &uncompilable, release)?;
+        let file = program.modules[0].model.file();
+        Ok(report.render(db, file, request.path, request.format))
+    })
+}
+
+// Load the program that a fallback build compiles and pass it to `finish`
+// with its files, which name no native code yet.
+fn load<T>(
+    request: &Request,
+    finish: impl FnOnce(&TranspilerDb, &Program, Sources) -> Result<T>,
+) -> Result<T> {
+    let &Request {
+        path,
+        python,
+        format,
+        missing,
+        include,
+        target,
+        stdlib,
+        decode,
+    } = request;
     let requested = python.map(|release| release.version);
     let (db, file) = analysis::open(path, requested, analysis::Purpose::Emit)?;
     let version = db.program().python_version(&db);
@@ -330,12 +377,11 @@ pub(crate) fn sources(
     let mut modules = vec![entry];
     let mut own = Vec::new();
     let mut loaded = HashSet::new();
-    let all = programs.iter().enumerate().flat_map(|(index, program)| {
-        program
-            .modules
-            .iter()
-            .map(move |module| (module, index >= outright))
-    });
+    let all = programs
+        .iter()
+        .flat_map(|program| &program.modules)
+        .enumerate()
+        .map(|(index, module)| (module, index >= outright));
     for (module, doctest) in all {
         let Some(module_path) = module.model.file().path(&db).as_system_path() else {
             continue;
@@ -383,22 +429,17 @@ pub(crate) fn sources(
         return Err(report.render(&db, file, path, format).into());
     }
     let installed = installed?;
-    let native = if native {
-        mixed(&db, &programs[0], &root, release)?
-    } else {
-        None
-    };
-    let units = units::count(&programs[0]);
-    Ok(Sources {
+    let sources = Sources {
         python: release,
         root,
         modules,
         files: installed.files,
         standard_library: installed.standard_library,
         embedded: embedded.files,
-        native,
-        units,
-    })
+        native: None,
+        units: units::count(&programs[0]),
+    };
+    finish(&db, &programs[0], sources)
 }
 
 // Report each import of a package in `missing` that runs as `module` runs.
@@ -434,6 +475,9 @@ fn report_missing(module: &Module, missing: &[&str], report: &mut Report) {
     }
 }
 
+/// Whether a release compiles the source of each module.
+pub(crate) type Compiles<'a> = dyn Fn(Release, &[cpython::Module]) -> Result<Vec<bool>> + 'a;
+
 /// The native code of the program loaded from `root`, given that the strict
 /// gate rejects it.
 pub(crate) fn mixed(
@@ -441,13 +485,30 @@ pub(crate) fn mixed(
     program: &Program,
     root: &SystemPath,
     release: Release,
+    compiles: &Compiles,
 ) -> Result<Option<cpython::Mixed>> {
-    if cpython::source_only_target(release).is_some() {
-        return Ok(None);
-    }
     let Checked::Rejected(report, Some(_)) = check(program, db, Crate::Binary)? else {
         return Ok(None);
     };
+    let (mixed, _) = native(program, &report, root, release, compiles)?;
+    Ok(mixed)
+}
+
+// The native code of a program, given its errors, and the modules it leaves
+// to run from source because the release cannot compile them. `CPython`
+// rejects some modules that ty accepts, such as one with too many nested
+// blocks. Importing one raises its error, which the program may catch.
+fn native(
+    program: &Program,
+    report: &Report,
+    root: &SystemPath,
+    release: Release,
+    compiles: &Compiles,
+) -> Result<(Option<cpython::Mixed>, HashSet<SystemPathBuf>)> {
+    let mut uncompilable = HashSet::new();
+    if cpython::source_only_target(release).is_some() {
+        return Ok((None, uncompilable));
+    }
     let files: Vec<Vec<String>> = program
         .modules
         .iter()
@@ -465,12 +526,26 @@ pub(crate) fn mixed(
             }
         })
         .collect();
-    cpython::emit(program, &report, &files, release)
+    let mut mixed = cpython::emit(program, report, &files, &uncompilable, release)?;
+    if let Some(first) = &mixed {
+        uncompilable = compiles(release, &first.modules)?
+            .into_iter()
+            .zip(&first.modules)
+            .filter(|(compiles, _)| !compiles)
+            .map(|(_, module)| module.path.clone())
+            .collect();
+        if !uncompilable.is_empty() {
+            mixed = cpython::emit(program, report, &files, &uncompilable, release)?;
+        }
+    }
+    Ok((mixed, uncompilable))
 }
 
-// The programs the build runs: the entry's, each include's, then, after as
-// many as the build runs outright, those of the program's own modules that
-// only doctest examples import.
+// The program the build compiles: the entry file, the modules `include` names
+// and, after as many modules as the build runs outright, those that only
+// doctest examples import. Such a module may have invalid syntax, which fails
+// its example and not the build, so the program skips it. The programs after
+// the first hold every module that only doctest examples import.
 fn programs<'db>(
     db: &'db TranspilerDb,
     file: File,
@@ -478,7 +553,11 @@ fn programs<'db>(
     root: &SystemPath,
     include: &[ModuleName],
 ) -> Result<(Vec<Program<'db>>, usize)> {
-    let mut programs = vec![Program::load(db, file, path, "__main__", Some(root))];
+    let mut roots = vec![Root {
+        file,
+        path: path.to_path_buf(),
+        name: "__main__".to_owned(),
+    }];
     for name in include {
         let mut names: Vec<ModuleName> = name.ancestors().collect();
         names.reverse();
@@ -486,31 +565,21 @@ fn programs<'db>(
             if let Some(included) =
                 third_party::local(db, root, file, &name).and_then(|module| module.file(db))
             {
-                let included_path = included
-                    .path(db)
-                    .as_system_path()
-                    .context("an included module is not on disk")?
-                    .to_path_buf();
-                programs.push(Program::load(
-                    db,
-                    included,
-                    &included_path,
-                    name.as_str(),
-                    Some(root),
-                ));
+                roots.push(local_root(db, included, &name)?);
             }
         }
     }
-    let outright = programs.len();
+    let mut programs = vec![Program::load_roots(db, &roots, HashSet::new(), Some(root))];
+    let outright = programs[0].modules.len();
     if !runs_doctests(&programs) {
         return Ok((programs, outright));
     }
     let version = db.program().python_version(db);
     // The program's own modules that only doctest examples import, which
     // the program runs as it runs included ones.
-    let mut loaded: HashSet<File> = programs
+    let mut loaded: HashSet<File> = programs[0]
+        .modules
         .iter()
-        .flat_map(|program| &program.modules)
         .map(|module| module.model.file())
         .collect();
     let mut next = 0;
@@ -526,24 +595,51 @@ fn programs<'db>(
                         .and_then(|module| module.file(db))
                         && loaded.insert(local)
                     {
-                        found.push((local, name));
+                        found.push(local_root(db, local, &name)?);
                     }
                 }
             }
         }
-        for (local, name) in found {
-            let local_path = local
-                .path(db)
-                .as_system_path()
-                .context("a doctest's module is not on disk")?
-                .to_path_buf();
-            let program = Program::load(db, local, &local_path, name.as_str(), Some(root));
+        for example in found {
+            let program =
+                Program::load_roots(db, slice::from_ref(&example), HashSet::new(), Some(root));
             loaded.extend(program.modules.iter().map(|module| module.model.file()));
             programs.push(program);
         }
         next += 1;
     }
+    let mut skipped = HashSet::new();
+    for module in programs[1..].iter().flat_map(|program| &program.modules) {
+        let file = module.model.file();
+        if programs[0].module_index(file).is_some() {
+            continue;
+        }
+        if module.parsed.has_valid_syntax() {
+            // A skipped module may be all that imports this one.
+            roots.push(Root {
+                file,
+                path: module.path.clone(),
+                name: module.name.clone(),
+            });
+        } else {
+            skipped.insert(file);
+        }
+    }
+    programs[0] = Program::load_roots(db, &roots, skipped, Some(root));
     Ok((programs, outright))
+}
+
+fn local_root(db: &TranspilerDb, file: File, name: &ModuleName) -> Result<Root> {
+    let path = file
+        .path(db)
+        .as_system_path()
+        .with_context(|| format!("the module `{name}` is not on disk"))?
+        .to_path_buf();
+    Ok(Root {
+        file,
+        path,
+        name: name.to_string(),
+    })
 }
 
 // Whether a module of `programs` imports `doctest`, which runs the examples

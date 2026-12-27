@@ -372,7 +372,7 @@ fn list(md: &mut String, title: &str, items: impl IntoIterator<Item = impl Displ
 pub(super) fn units(md: &mut String, results: &Results) {
     md.push_str(
         "\n## Fallback by program\n\n\
-         Counts describe the compiled program and its local imports, not how often each unit runs. \
+         Counts describe the compiled program and the local modules it bundles, not how often each unit runs. \
          A strict build runs entirely natively. A dash means the build produced no counts.\n\n\
          <details><summary>All programs</summary>\n\n\
          | Program | Native | Source | Result |\n\
