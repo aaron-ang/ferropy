@@ -27,7 +27,7 @@ mod unpack;
 mod values;
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     error::Error,
     fmt::{self, Write as _},
 };
@@ -121,8 +121,8 @@ impl Mixed {
 /// Emit the native code of `program`, given its errors, with `files` naming each module's
 /// files relative to the program's directory in the archive: the entry
 /// module runs as `__main__.py` and imports by its own name too. A module
-/// without files runs from source. Returns `None` when no function runs
-/// natively.
+/// without files runs from source, as does one whose file is in
+/// `uncompilable`. Returns `None` when no function runs natively.
 ///
 /// Only functions run natively for now: every module's top level runs from
 /// source, and the function watcher gives each function its native body
@@ -137,12 +137,23 @@ pub(crate) fn emit(
     program: &Program,
     report: &Report,
     files: &[Vec<String>],
+    uncompilable: &HashSet<SystemPathBuf>,
     release: Release,
 ) -> Result<Option<Mixed>> {
     let (emitted, dynamic, blocked) = functions(program)?;
-    let placements = placements(program, report, &dynamic, &blocked, release, |module| {
+    let mut placements = placements(program, report, &dynamic, &blocked, release, |module| {
         files[module].is_empty()
     });
+    for placement in &mut placements {
+        let model = &program.modules[placement.module].model;
+        let path = model.file().path(model.db()).as_system_path();
+        if placement.mode == Mode::Native && path.is_some_and(|path| uncompilable.contains(path)) {
+            placement.mode = Mode::Proven(
+                TextRange::default(),
+                "a module that CPython cannot compile".to_owned(),
+            );
+        }
+    }
     let modes: Vec<(String, Mode)> = placements
         .iter()
         .map(|placement| (name(program, placement), placement.mode.clone()))

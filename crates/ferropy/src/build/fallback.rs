@@ -179,6 +179,16 @@ print(json.dumps(text))
     serde_json::from_slice(&output.stdout).with_context(|| format!("cannot read decoded {path}"))
 }
 
+/// Report whether the interpreter of `release` compiles each module's source.
+///
+/// # Errors
+///
+/// Returns an error if the interpreter cannot be fetched or run.
+pub(super) fn compilable(release: Release, modules: &[Module]) -> Result<Vec<bool>> {
+    let python = distribution::fetch(release)?;
+    references::compilable(&executable(&python, &metadata(&python)?)?, modules)
+}
+
 /// Describe the interpreter that runs programs on `release`, as its
 /// own `importlib` and `sysconfig` report, downloading its build first if
 /// needed. Its `PYTHON.json` can list other extension suffixes than the

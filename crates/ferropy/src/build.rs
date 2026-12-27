@@ -268,8 +268,8 @@ fn package(program: &Program, options: &Options) -> Result<(PathBuf, File)> {
 /// build cannot serve. Returns an error if the program cannot be loaded, if
 /// `release` is free-threaded, where a fallback build runs every function
 /// from source, if the strict gate accepts the program or no function runs
-/// natively, if `interpreter` cannot run, is not `release` or cannot compile
-/// the program, or if the files cannot be written.
+/// natively, if `interpreter` cannot run or is not `release`, or if the files
+/// cannot be written.
 pub fn emit_mixed(
     entry: &SystemPath,
     release: Release,
@@ -288,7 +288,7 @@ pub fn emit_mixed(
         &fallback::target,
         &fallback::stdlib,
         &fallback::decode,
-        true,
+        Some(&|_, modules| fallback::references::compilable(interpreter, modules)),
     )?;
     let mixed = sources
         .native
@@ -417,7 +417,7 @@ fn fall_back(program: &Program, options: &Options) -> Result<(PathBuf, Vec<PathB
         &fallback::target,
         &fallback::stdlib,
         &fallback::decode,
-        options.backend == Backend::Auto,
+        (options.backend == Backend::Auto).then_some(&fallback::compilable),
     )?;
     let resources = resources::collect(&sources, &options.data, &options.data_wheels)?;
     let lock = lock::acquire(&program.build_dir, &program.name)?;

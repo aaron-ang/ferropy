@@ -20,6 +20,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
@@ -127,6 +128,20 @@ release = [*sys.version_info[:2], sysconfig.get_config_var('Py_GIL_DISABLED') ==
 print(json.dumps([release, references]))
 ";
 
+// An import of a module raises whatever its compilation raises.
+const COMPILABLE: &str = "\
+import json, sys
+
+def compiles(path, source):
+    try:
+        compile(source.encode(), path, 'exec', dont_inherit=True)
+    except Exception:
+        return False
+    return True
+
+print(json.dumps([compiles(*module) for module in json.loads(sys.stdin.buffer.read())]))
+";
+
 type Report = (
     (u8, u8, bool),
     Vec<Option<(Vec<u8>, Vec<(i32, i32, Option<usize>)>)>>,
@@ -139,6 +154,21 @@ pub(in crate::build) struct Compiled {
     /// Each reference's sites, as the Rust expression of an array of
     /// `ferropy_cpython::Site`.
     pub(in crate::build) sites: Vec<String>,
+}
+
+/// Report whether `executable` compiles the source of each of `modules`.
+///
+/// # Errors
+///
+/// Returns an error if the interpreter cannot run.
+pub(in crate::build) fn compilable(executable: &Path, modules: &[Module]) -> Result<Vec<bool>> {
+    let sources: Vec<_> = modules
+        .iter()
+        .map(|module| (module.path.as_str(), &module.source))
+        .collect();
+    let output = interpret(executable, COMPILABLE, &sources)?;
+    serde_json::from_slice(&output)
+        .with_context(|| format!("cannot read what {} reports", executable.display()))
 }
 
 /// The code of each of `references` to `modules`, as `marshal.dumps`
@@ -178,29 +208,8 @@ pub(in crate::build) fn compile_optimized(
         })
         .collect();
     let request = (sources, requested, optimize);
-    let mut child = Command::new(executable)
-        .args(["-I", "-S", "-W", "ignore", "-c", SCRIPT])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .with_context(|| format!("cannot run {}", executable.display()))?;
-    let mut stdin = child.stdin.take().context("the interpreter has no input")?;
-    stdin
-        .write_all(&serde_json::to_vec(&request)?)
-        .with_context(|| format!("cannot write to {}", executable.display()))?;
-    drop(stdin);
-    let output = child
-        .wait_with_output()
-        .with_context(|| format!("cannot run {}", executable.display()))?;
-    if !output.status.success() {
-        bail!(
-            "{} cannot compile the program's native functions: {}",
-            executable.display(),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    let ((major, minor, free_threaded), compiled): Report = serde_json::from_slice(&output.stdout)
+    let output = interpret(executable, SCRIPT, &request)?;
+    let ((major, minor, free_threaded), compiled): Report = serde_json::from_slice(&output)
         .with_context(|| format!("cannot read what {} reports", executable.display()))?;
     if (major, minor, free_threaded)
         != (
@@ -229,6 +238,33 @@ pub(in crate::build) fn compile_optimized(
         result.sites.push(array(&places));
     }
     Ok(result)
+}
+
+// What `script` prints when `executable` runs it with `request` as its input.
+fn interpret(executable: &Path, script: &str, request: &impl Serialize) -> Result<Vec<u8>> {
+    let mut child = Command::new(executable)
+        .args(["-I", "-S", "-W", "ignore", "-c", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("cannot run {}", executable.display()))?;
+    let mut stdin = child.stdin.take().context("the interpreter has no input")?;
+    stdin
+        .write_all(&serde_json::to_vec(request)?)
+        .with_context(|| format!("cannot write to {}", executable.display()))?;
+    drop(stdin);
+    let output = child
+        .wait_with_output()
+        .with_context(|| format!("cannot run {}", executable.display()))?;
+    if !output.status.success() {
+        bail!(
+            "{} cannot compile the program's native functions: {}",
+            executable.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    Ok(output.stdout)
 }
 
 fn site(site: &Site) -> Value {

@@ -280,7 +280,8 @@ pub struct Sources {
 /// `target` describes the interpreter that runs the program on the release
 /// it follows, which only extension modules need. `stdlib` describes the
 /// standard library of that release for explicit includes. With `native`,
-/// the functions the native emitter can emit run natively, except on a
+/// which reports whether the release compiles each module's source, the
+/// functions the native emitter can emit run natively, except on a
 /// free-threaded build.
 ///
 /// # Errors
@@ -292,7 +293,7 @@ pub struct Sources {
 /// a name in `include` is not a module name, the Python environment cannot be read
 /// or uses a
 /// free-threaded build that ferropy cannot run, and the errors of `target`,
-/// `stdlib` or `decode`.
+/// `stdlib`, `decode` or `native`.
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is an independent input of the build"
@@ -306,7 +307,7 @@ pub(crate) fn sources(
     target: &dyn Fn(Release) -> Result<third_party::Target>,
     stdlib: &dyn Fn(Release) -> Result<third_party::StandardLibrary>,
     decode: &dyn Fn(Release, &SystemPath) -> Result<Option<String>>,
-    native: bool,
+    native: Option<&Compiles>,
 ) -> Result<Sources> {
     let requested = python.map(|release| release.version);
     let (db, file) = analysis::open(path, requested, analysis::Purpose::Emit)?;
@@ -383,10 +384,9 @@ pub(crate) fn sources(
         return Err(report.render(&db, file, path, format).into());
     }
     let installed = installed?;
-    let native = if native {
-        mixed(&db, &programs[0], &root, release)?
-    } else {
-        None
+    let native = match native {
+        Some(compiles) => mixed(&db, &programs[0], &root, release, compiles)?,
+        None => None,
     };
     let units = units::count(&programs[0]);
     Ok(Sources {
@@ -434,13 +434,19 @@ fn report_missing(module: &Module, missing: &[&str], report: &mut Report) {
     }
 }
 
+/// Whether a release compiles the source of each module.
+pub(crate) type Compiles<'a> = dyn Fn(Release, &[cpython::Module]) -> Result<Vec<bool>> + 'a;
+
 /// The native code of the program loaded from `root`, given that the strict
-/// gate rejects it.
+/// gate rejects it. `CPython` rejects some modules that ty accepts, such as
+/// one with too many nested blocks. Importing one raises its error, which
+/// the program may catch, so the whole module runs from source.
 pub(crate) fn mixed(
     db: &TranspilerDb,
     program: &Program,
     root: &SystemPath,
     release: Release,
+    compiles: &Compiles,
 ) -> Result<Option<cpython::Mixed>> {
     if cpython::source_only_target(release).is_some() {
         return Ok(None);
@@ -465,7 +471,19 @@ pub(crate) fn mixed(
             }
         })
         .collect();
-    cpython::emit(program, &report, &files, release)
+    let Some(mixed) = cpython::emit(program, &report, &files, &HashSet::new(), release)? else {
+        return Ok(None);
+    };
+    let uncompilable: HashSet<SystemPathBuf> = compiles(release, &mixed.modules)?
+        .into_iter()
+        .zip(&mixed.modules)
+        .filter(|(compiles, _)| !compiles)
+        .map(|(_, module)| module.path.clone())
+        .collect();
+    if uncompilable.is_empty() {
+        return Ok(Some(mixed));
+    }
+    cpython::emit(program, &report, &files, &uncompilable, release)
 }
 
 // The programs the build runs: the entry's, each include's, then, after as
