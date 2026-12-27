@@ -106,6 +106,8 @@ struct Program {
     /// differential test needs.
     everywhere: bool,
     build: Build,
+    /// The data sources the manifest lists that the corpus lacks.
+    missing_data: Vec<String>,
     profile: Profile,
     /// How many units the program has when the strict gate accepts it, all
     /// of them native. A rejected program's build warning states how many
@@ -194,7 +196,9 @@ pub(crate) fn run(args: &Args) -> Result<()> {
                 path,
                 &args.python_version,
                 &environment,
+                &manifest,
             )?,
+            missing_data: manifest.missing_data(&checkout, path),
             profile: profile::profile(&checkout, path, minor)?,
             units,
         })
@@ -332,6 +336,9 @@ fn report(
     report::units(&mut contents, results);
     fs::write(&markdown, contents)
         .with_context(|| format!("cannot write {}", markdown.display()))?;
+    for warning in report.outdated() {
+        eprintln!("warning: {warning}");
+    }
     println!("{}", report.summary());
     println!("Wrote {}", markdown.display());
     Ok(())

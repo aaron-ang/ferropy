@@ -10,10 +10,18 @@ use std::{
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
-/// Where the corpus comes from and which accepted programs tests skip.
+/// Where the corpus comes from, which programs vary or read data files, and
+/// which accepted programs tests skip.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(super) struct Manifest {
     pub(super) repository: String,
+    /// Why each program's output varies from run to run.
+    #[serde(default)]
+    pub(super) varying: BTreeMap<String, String>,
+    /// The `--add-data` values that build each program with the files it reads.
+    #[serde(default)]
+    pub(super) add_data: BTreeMap<String, Vec<String>>,
     /// The reason the differential test skips each accepted program.
     #[serde(default)]
     pub(super) skip: BTreeMap<String, String>,
@@ -36,6 +44,23 @@ impl Manifest {
             toml::from_str(&text).with_context(|| format!("cannot parse {}", path.display()))?;
         manifest.dir = dir;
         Ok(manifest)
+    }
+
+    /// The data sources listed for the program at `path` that `checkout`
+    /// does not have.
+    pub(super) fn missing_data(&self, checkout: &Path, path: &str) -> Vec<String> {
+        self.add_data
+            .get(path)
+            .into_iter()
+            .flatten()
+            .map(|value| {
+                value
+                    .rsplit_once('=')
+                    .map_or(value.as_str(), |(source, _)| source)
+            })
+            .filter(|source| !checkout.join(source).exists())
+            .map(str::to_owned)
+            .collect()
     }
 
     fn programs(&self) -> PathBuf {

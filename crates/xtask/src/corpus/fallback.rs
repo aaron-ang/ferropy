@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     check::{self, Rejection},
     compare::{self, Behavior},
+    manifest::Manifest,
 };
 
 /// The line ferropy prints between the strict gate's report and the
@@ -154,17 +155,22 @@ pub(super) enum Build {
 }
 
 /// Build the program at `path` in `checkout` for the Python release
-/// `python` and compare the binary with `CPython`. The binary, and the
-/// cache it unpacks into, go in the build directory, `.ferropy/<name>`,
-/// which is removed afterwards: a fallback binary holds the standard
-/// library, and the corpus's would not fit on a CI runner. It keeps the
-/// program's file name, so both report the same name for themselves.
+/// `python` and compare the binary with `CPython`, only by exit code if
+/// `manifest` lists its output as varying. The binary bundles the data files
+/// that `manifest` lists for the program. It goes in the
+/// build directory, `.ferropy/<name>`, and unpacks into a private temporary
+/// directory, since it refuses a cache below a directory that others can
+/// write to, as the checkout can be. Both are removed afterwards: a fallback
+/// binary holds the standard library, and the corpus's would not fit on a CI
+/// runner. It keeps the program's file name, so both report the same name
+/// for themselves.
 pub(super) fn build(
     ferropy: &Path,
     checkout: &Path,
     path: &str,
     python: &str,
     environment: &Environment,
+    manifest: &Manifest,
 ) -> Result<Build> {
     let source = Path::new(path);
     let (Some(dir), Some(name), Some(stem)) =
@@ -185,17 +191,27 @@ pub(super) fn build(
             "-o",
         ])
         .arg(&binary)
+        .args(
+            manifest
+                .add_data
+                .get(path)
+                .into_iter()
+                .flatten()
+                .flat_map(|value| ["--add-data", value]),
+        )
         .arg(path)
         .output()
         .with_context(|| format!("cannot run {}", ferropy.display()))?;
     let build = if output.status.success() {
+        let cache = tempfile::tempdir().context("cannot create a cache directory")?;
         compare::compare(
             &binary,
-            &package.join("cache"),
+            cache.path(),
             checkout,
             path,
             python,
             environment,
+            manifest.varying.contains_key(path),
         )
         .map(|behavior| {
             let fallback = units(&String::from_utf8_lossy(&output.stderr))

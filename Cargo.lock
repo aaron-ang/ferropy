@@ -3948,6 +3948,7 @@ dependencies = [
  "cargo_toml",
  "clap",
  "ferropy",
+ "indoc",
  "process_control",
  "ruff_db",
  "ruff_python_ast",
