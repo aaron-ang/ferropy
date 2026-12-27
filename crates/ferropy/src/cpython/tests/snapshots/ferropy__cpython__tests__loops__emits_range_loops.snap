@@ -94,341 +94,360 @@ mod m0 {
         let mut l_n: Option<Int<'py>> = Some(Int::from(args[0usize].clone()));
         let mut l_step: Option<Int<'py>> = Some(Int::from(args[1usize].clone()));
         let mut l_total: Option<Int<'py>> = None;
-        {
-            let v1 = {
-                match frame.constant(0usize)? {
-                    Some(value) => Int::from(value),
-                    None => Int::from(0i64),
-                }
-            };
-            l_total = Some(v1);
-        }
-        'exit2: {
-            let mut iterator = {
-                let f = frame.at(G_range.load(&frame.globals, &frame.builtins), 2usize)?;
-                let x4 = frame
-                    .at(
-                        l_n.clone().ok_or_else(|| errors::unbound_local(py, "n")),
-                        3usize,
-                    )?;
-                match iter::Range::count(&f, &[&x4]) {
-                    Some(range) => range,
-                    None => {
-                        let range = frame
-                            .at(
-                                f
-                                    .call1(
-                                        frame.at(PyTuple::new(py, [x4.into_object(py)]), 4usize)?,
-                                    ),
-                                4usize,
-                            )?;
-                        iter::Range::iterate(frame.at(range.try_iter(), 5usize)?)
-                    }
-                }
-            };
-            'repeat3: loop {
-                let item5 = match iterator.next() {
-                    Some(item) => frame.at(item, 6usize)?,
-                    None => break 'repeat3,
-                };
-                l_i = Some(item5);
-                {
-                    let a6 = frame
-                        .at(
-                            l_total
-                                .clone()
-                                .ok_or_else(|| errors::unbound_local(py, "total")),
-                            7usize,
-                        )?;
-                    let b7 = frame
-                        .at(
-                            l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
-                            8usize,
-                        )?;
-                    l_total = Some({
-                        let mut left_operand = a6;
-                        let mut right_operand = b7;
-                        match (left_operand).fast_add(&right_operand) {
-                            Some(value) => value,
-                            None => {
-                                left_operand = list::share_held(
-                                    py,
-                                    l_total.clone(),
-                                    left_operand,
-                                    None,
-                                    usize::MAX,
-                                );
-                                l_total = Some(left_operand.clone());
-                                right_operand = list::share_held(
-                                    py,
-                                    l_i.clone(),
-                                    right_operand,
-                                    None,
-                                    usize::MAX,
-                                );
-                                l_i = Some(right_operand.clone());
-                                frame.at((left_operand).iadd(py, &right_operand), 9usize)?
-                            }
-                        }
-                    });
-                }
-                frame.at(eval::back_edge(py), 1usize)?;
-            }
-        }
-        'exit8: {
-            let mut iterator = {
-                let f = frame
-                    .at(G_range.load(&frame.globals, &frame.builtins), 11usize)?;
-                let x10 = {
-                    match frame.constant(12usize)? {
-                        Some(value) => Int::from(value),
-                        None => Int::from(1i64),
-                    }
-                };
-                let x11 = frame
-                    .at(
-                        l_n.clone().ok_or_else(|| errors::unbound_local(py, "n")),
-                        13usize,
-                    )?;
-                match iter::Range::count(&f, &[&x10, &x11]) {
-                    Some(range) => range,
-                    None => {
-                        let range = frame
-                            .at(
-                                f
-                                    .call1(
-                                        frame
-                                            .at(
-                                                PyTuple::new(
-                                                    py,
-                                                    [x10.into_object(py), x11.into_object(py)],
-                                                ),
-                                                14usize,
-                                            )?,
-                                    ),
-                                14usize,
-                            )?;
-                        iter::Range::iterate(frame.at(range.try_iter(), 15usize)?)
-                    }
-                }
-            };
-            'repeat9: loop {
-                let item12 = match iterator.next() {
-                    Some(item) => frame.at(item, 16usize)?,
-                    None => break 'repeat9,
-                };
-                l_i = Some(item12);
-                if {
-                    let c13 = frame
-                        .at(
-                            l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
-                            17usize,
-                        )?;
-                    let c14 = frame
-                        .at(
-                            l_step
-                                .clone()
-                                .ok_or_else(|| errors::unbound_local(py, "step")),
-                            18usize,
-                        )?;
-                    {
-                        let mut left_operand = c13;
-                        let mut right_operand = c14;
-                        match (left_operand).fast_eq(&right_operand) {
-                            Some(value) => value,
-                            None => {
-                                left_operand = list::share_held(
-                                    py,
-                                    l_i.clone(),
-                                    left_operand,
-                                    None,
-                                    usize::MAX,
-                                );
-                                l_i = Some(left_operand.clone());
-                                right_operand = list::share_held(
-                                    py,
-                                    l_step.clone(),
-                                    right_operand,
-                                    None,
-                                    usize::MAX,
-                                );
-                                l_step = Some(right_operand.clone());
-                                frame.at((left_operand).eq(py, &right_operand), 19usize)?
-                            }
-                        }
-                    }
-                } {
-                    {
-                        frame.at(eval::back_edge(py), 20usize)?;
-                        continue 'repeat9;
-                    }
-                }
-                {
-                    let a15 = frame
-                        .at(
-                            l_total
-                                .clone()
-                                .ok_or_else(|| errors::unbound_local(py, "total")),
-                            21usize,
-                        )?;
-                    let b16 = frame
-                        .at(
-                            l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
-                            22usize,
-                        )?;
-                    l_total = Some({
-                        let mut left_operand = a15;
-                        let mut right_operand = b16;
-                        match (left_operand).fast_sub(&right_operand) {
-                            Some(value) => value,
-                            None => {
-                                left_operand = list::share_held(
-                                    py,
-                                    l_total.clone(),
-                                    left_operand,
-                                    None,
-                                    usize::MAX,
-                                );
-                                l_total = Some(left_operand.clone());
-                                right_operand = list::share_held(
-                                    py,
-                                    l_i.clone(),
-                                    right_operand,
-                                    None,
-                                    usize::MAX,
-                                );
-                                l_i = Some(right_operand.clone());
-                                frame.at((left_operand).isub(py, &right_operand), 23usize)?
-                            }
-                        }
-                    });
-                }
-                frame.at(eval::back_edge(py), 10usize)?;
-            }
-        }
-        'exit17: {
-            let mut iterator = {
-                let f = frame
-                    .at(G_range.load(&frame.globals, &frame.builtins), 25usize)?;
-                let x19 = frame
-                    .at(
-                        l_n.clone().ok_or_else(|| errors::unbound_local(py, "n")),
-                        26usize,
-                    )?;
-                let x20 = {
-                    match frame.constant(27usize)? {
+        let result = (|| -> PyResult<Bound<'py, PyAny>> {
+            {
+                let v1 = {
+                    match frame.constant(0usize)? {
                         Some(value) => Int::from(value),
                         None => Int::from(0i64),
                     }
                 };
-                let x21 = {
-                    match frame.constant(30usize)? {
-                        Some(value) => Int::from(value),
+                l_total = Some(v1);
+            }
+            'exit2: {
+                let mut iterator = {
+                    let f = frame
+                        .at(G_range.load(&frame.globals, &frame.builtins), 2usize)?;
+                    let x4 = frame
+                        .at(
+                            l_n.clone().ok_or_else(|| errors::unbound_local(py, "n")),
+                            3usize,
+                        )?;
+                    match iter::Range::count(&f, &[&x4]) {
+                        Some(range) => range,
                         None => {
-                            frame
+                            let range = frame
                                 .at(
-                                    (frame
-                                        .at(
-                                            l_step
-                                                .clone()
-                                                .ok_or_else(|| errors::unbound_local(py, "step")),
-                                            29usize,
-                                        )?)
-                                        .neg(py),
-                                    28usize,
-                                )?
+                                    f
+                                        .call1(
+                                            frame.at(PyTuple::new(py, [x4.into_object(py)]), 4usize)?,
+                                        ),
+                                    4usize,
+                                )?;
+                            iter::Range::iterate(frame.at(range.try_iter(), 5usize)?)
                         }
                     }
                 };
-                match iter::Range::count(&f, &[&x19, &x20, &x21]) {
-                    Some(range) => range,
-                    None => {
-                        let range = frame
+                'repeat3: loop {
+                    let item5 = match iterator.next() {
+                        Some(item) => frame.at(item, 6usize)?,
+                        None => break 'repeat3,
+                    };
+                    l_i = Some(item5);
+                    {
+                        let a6 = frame
                             .at(
-                                f
-                                    .call1(
-                                        frame
-                                            .at(
-                                                PyTuple::new(
-                                                    py,
-                                                    [
-                                                        x19.into_object(py),
-                                                        x20.into_object(py),
-                                                        x21.into_object(py),
-                                                    ],
-                                                ),
-                                                31usize,
-                                            )?,
-                                    ),
-                                31usize,
+                                l_total
+                                    .clone()
+                                    .ok_or_else(|| errors::unbound_local(py, "total")),
+                                7usize,
                             )?;
-                        iter::Range::iterate(frame.at(range.try_iter(), 32usize)?)
+                        let b7 = frame
+                            .at(
+                                l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
+                                8usize,
+                            )?;
+                        l_total = Some({
+                            let mut left_operand = a6;
+                            let mut right_operand = b7;
+                            match (left_operand).fast_add(&right_operand) {
+                                Some(value) => value,
+                                None => {
+                                    left_operand = list::share_held(
+                                        py,
+                                        l_total.clone(),
+                                        left_operand,
+                                        None,
+                                        usize::MAX,
+                                    );
+                                    l_total = Some(left_operand.clone());
+                                    right_operand = list::share_held(
+                                        py,
+                                        l_i.clone(),
+                                        right_operand,
+                                        None,
+                                        usize::MAX,
+                                    );
+                                    l_i = Some(right_operand.clone());
+                                    frame.at((left_operand).iadd(py, &right_operand), 9usize)?
+                                }
+                            }
+                        });
                     }
+                    frame.at(eval::back_edge(py), 1usize)?;
                 }
-            };
-            'repeat18: loop {
-                let item22 = match iterator.next() {
-                    Some(item) => frame.at(item, 33usize)?,
-                    None => break 'repeat18,
-                };
-                l_i = Some(item22);
-                if {
-                    let c23 = frame
+            }
+            'exit8: {
+                let mut iterator = {
+                    let f = frame
+                        .at(G_range.load(&frame.globals, &frame.builtins), 11usize)?;
+                    let x10 = {
+                        match frame.constant(12usize)? {
+                            Some(value) => Int::from(value),
+                            None => Int::from(1i64),
+                        }
+                    };
+                    let x11 = frame
                         .at(
-                            l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
-                            34usize,
+                            l_n.clone().ok_or_else(|| errors::unbound_local(py, "n")),
+                            13usize,
                         )?;
-                    let c24 = {
-                        match frame.constant(35usize)? {
+                    match iter::Range::count(&f, &[&x10, &x11]) {
+                        Some(range) => range,
+                        None => {
+                            let range = frame
+                                .at(
+                                    f
+                                        .call1(
+                                            frame
+                                                .at(
+                                                    PyTuple::new(
+                                                        py,
+                                                        [x10.into_object(py), x11.into_object(py)],
+                                                    ),
+                                                    14usize,
+                                                )?,
+                                        ),
+                                    14usize,
+                                )?;
+                            iter::Range::iterate(frame.at(range.try_iter(), 15usize)?)
+                        }
+                    }
+                };
+                'repeat9: loop {
+                    let item12 = match iterator.next() {
+                        Some(item) => frame.at(item, 16usize)?,
+                        None => break 'repeat9,
+                    };
+                    l_i = Some(item12);
+                    if {
+                        let c13 = frame
+                            .at(
+                                l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
+                                17usize,
+                            )?;
+                        let c14 = frame
+                            .at(
+                                l_step
+                                    .clone()
+                                    .ok_or_else(|| errors::unbound_local(py, "step")),
+                                18usize,
+                            )?;
+                        {
+                            let mut left_operand = c13;
+                            let mut right_operand = c14;
+                            match (left_operand).fast_eq(&right_operand) {
+                                Some(value) => value,
+                                None => {
+                                    left_operand = list::share_held(
+                                        py,
+                                        l_i.clone(),
+                                        left_operand,
+                                        None,
+                                        usize::MAX,
+                                    );
+                                    l_i = Some(left_operand.clone());
+                                    right_operand = list::share_held(
+                                        py,
+                                        l_step.clone(),
+                                        right_operand,
+                                        None,
+                                        usize::MAX,
+                                    );
+                                    l_step = Some(right_operand.clone());
+                                    frame.at((left_operand).eq(py, &right_operand), 19usize)?
+                                }
+                            }
+                        }
+                    } {
+                        {
+                            frame.at(eval::back_edge(py), 20usize)?;
+                            continue 'repeat9;
+                        }
+                    }
+                    {
+                        let a15 = frame
+                            .at(
+                                l_total
+                                    .clone()
+                                    .ok_or_else(|| errors::unbound_local(py, "total")),
+                                21usize,
+                            )?;
+                        let b16 = frame
+                            .at(
+                                l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
+                                22usize,
+                            )?;
+                        l_total = Some({
+                            let mut left_operand = a15;
+                            let mut right_operand = b16;
+                            match (left_operand).fast_sub(&right_operand) {
+                                Some(value) => value,
+                                None => {
+                                    left_operand = list::share_held(
+                                        py,
+                                        l_total.clone(),
+                                        left_operand,
+                                        None,
+                                        usize::MAX,
+                                    );
+                                    l_total = Some(left_operand.clone());
+                                    right_operand = list::share_held(
+                                        py,
+                                        l_i.clone(),
+                                        right_operand,
+                                        None,
+                                        usize::MAX,
+                                    );
+                                    l_i = Some(right_operand.clone());
+                                    frame.at((left_operand).isub(py, &right_operand), 23usize)?
+                                }
+                            }
+                        });
+                    }
+                    frame.at(eval::back_edge(py), 10usize)?;
+                }
+            }
+            'exit17: {
+                let mut iterator = {
+                    let f = frame
+                        .at(G_range.load(&frame.globals, &frame.builtins), 25usize)?;
+                    let x19 = frame
+                        .at(
+                            l_n.clone().ok_or_else(|| errors::unbound_local(py, "n")),
+                            26usize,
+                        )?;
+                    let x20 = {
+                        match frame.constant(27usize)? {
                             Some(value) => Int::from(value),
                             None => Int::from(0i64),
                         }
                     };
-                    {
-                        let mut left_operand = c23;
-                        let right_operand = c24;
-                        match (left_operand).fast_lt(&right_operand) {
-                            Some(value) => value,
+                    let x21 = {
+                        match frame.constant(30usize)? {
+                            Some(value) => Int::from(value),
                             None => {
-                                left_operand = list::share_held(
-                                    py,
-                                    l_i.clone(),
-                                    left_operand,
-                                    None,
-                                    usize::MAX,
-                                );
-                                l_i = Some(left_operand.clone());
-                                frame.at((left_operand).lt(py, &right_operand), 36usize)?
+                                frame
+                                    .at(
+                                        (frame
+                                            .at(
+                                                l_step
+                                                    .clone()
+                                                    .ok_or_else(|| errors::unbound_local(py, "step")),
+                                                29usize,
+                                            )?)
+                                            .neg(py),
+                                        28usize,
+                                    )?
                             }
                         }
-                    }
-                } {
-                    break 'exit17;
-                }
-                frame.at(eval::back_edge(py), 24usize)?;
-            }
-            drop(iterator);
-            {
-                let v25 = {
-                    match frame.constant(37usize)? {
-                        Some(value) => Int::from(value),
-                        None => Int::from(0i64),
+                    };
+                    match iter::Range::count(&f, &[&x19, &x20, &x21]) {
+                        Some(range) => range,
+                        None => {
+                            let range = frame
+                                .at(
+                                    f
+                                        .call1(
+                                            frame
+                                                .at(
+                                                    PyTuple::new(
+                                                        py,
+                                                        [
+                                                            x19.into_object(py),
+                                                            x20.into_object(py),
+                                                            x21.into_object(py),
+                                                        ],
+                                                    ),
+                                                    31usize,
+                                                )?,
+                                        ),
+                                    31usize,
+                                )?;
+                            iter::Range::iterate(frame.at(range.try_iter(), 32usize)?)
+                        }
                     }
                 };
-                l_total = Some(v25);
+                'repeat18: loop {
+                    let item22 = match iterator.next() {
+                        Some(item) => frame.at(item, 33usize)?,
+                        None => break 'repeat18,
+                    };
+                    l_i = Some(item22);
+                    if {
+                        let c23 = frame
+                            .at(
+                                l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
+                                34usize,
+                            )?;
+                        let c24 = {
+                            match frame.constant(35usize)? {
+                                Some(value) => Int::from(value),
+                                None => Int::from(0i64),
+                            }
+                        };
+                        {
+                            let mut left_operand = c23;
+                            let right_operand = c24;
+                            match (left_operand).fast_lt(&right_operand) {
+                                Some(value) => value,
+                                None => {
+                                    left_operand = list::share_held(
+                                        py,
+                                        l_i.clone(),
+                                        left_operand,
+                                        None,
+                                        usize::MAX,
+                                    );
+                                    l_i = Some(left_operand.clone());
+                                    frame.at((left_operand).lt(py, &right_operand), 36usize)?
+                                }
+                            }
+                        }
+                    } {
+                        break 'exit17;
+                    }
+                    frame.at(eval::back_edge(py), 24usize)?;
+                }
+                drop(iterator);
+                {
+                    let v25 = {
+                        match frame.constant(37usize)? {
+                            Some(value) => Int::from(value),
+                            None => Int::from(0i64),
+                        }
+                    };
+                    l_total = Some(v25);
+                }
             }
-        }
-        return Ok(
+            return Ok(
+                frame
+                    .at(
+                        l_total
+                            .as_mut()
+                            .map(|value| value.share(py))
+                            .ok_or_else(|| errors::unbound_local(py, "total")),
+                        38usize,
+                    )?,
+            );
+            #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+        })();
+        if frame.traced() {
             frame
-                .at(
-                    l_total
-                        .as_mut()
-                        .map(|value| value.share(py))
-                        .ok_or_else(|| errors::unbound_local(py, "total")),
-                    38usize,
-                )?,
-        );
-        #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+                .save([
+                    (pyo3::intern!(py, "i"), l_i.as_mut().map(|value| value.share(py))),
+                    (pyo3::intern!(py, "n"), l_n.as_mut().map(|value| value.share(py))),
+                    (
+                        pyo3::intern!(py, "step"),
+                        l_step.as_mut().map(|value| value.share(py)),
+                    ),
+                    (
+                        pyo3::intern!(py, "total"),
+                        l_total.as_mut().map(|value| value.share(py)),
+                    ),
+                ]);
+        }
+        result
     }
     static s_counts: [Site; 39usize] = include!("sites/0");
     pub(super) unsafe extern "C" fn e_rebinds(
@@ -453,54 +472,68 @@ mod m0 {
     ) -> PyResult<Bound<'py, PyAny>> {
         let mut l_n: Option<Int<'py>> = Some(Int::from(args[0usize].clone()));
         let mut l_x: Option<Bound<'py, PyAny>> = None;
-        {
-            let v1 = {
-                match frame.constant(0usize)? {
-                    Some(value) => value,
-                    None => PyString::new(py, "none").into_any(),
-                }
-            };
-            l_x = Some(v1);
-        }
-        'exit2: {
-            let mut iterator = {
-                let f = frame.at(G_range.load(&frame.globals, &frame.builtins), 2usize)?;
-                let x4 = frame
-                    .at(
-                        l_n.clone().ok_or_else(|| errors::unbound_local(py, "n")),
-                        3usize,
-                    )?;
-                match iter::Range::count(&f, &[&x4]) {
-                    Some(range) => range,
-                    None => {
-                        let range = frame
-                            .at(
-                                f
-                                    .call1(
-                                        frame.at(PyTuple::new(py, [x4.into_object(py)]), 4usize)?,
-                                    ),
-                                4usize,
-                            )?;
-                        iter::Range::iterate(frame.at(range.try_iter(), 5usize)?)
+        let result = (|| -> PyResult<Bound<'py, PyAny>> {
+            {
+                let v1 = {
+                    match frame.constant(0usize)? {
+                        Some(value) => value,
+                        None => PyString::new(py, "none").into_any(),
                     }
-                }
-            };
-            'repeat3: loop {
-                let item5 = match iterator.next() {
-                    Some(item) => frame.at(item, 6usize)?,
-                    None => break 'repeat3,
                 };
-                l_x = Some((item5).into_object(py));
-                frame.at(eval::back_edge(py), 1usize)?;
+                l_x = Some(v1);
             }
+            'exit2: {
+                let mut iterator = {
+                    let f = frame
+                        .at(G_range.load(&frame.globals, &frame.builtins), 2usize)?;
+                    let x4 = frame
+                        .at(
+                            l_n.clone().ok_or_else(|| errors::unbound_local(py, "n")),
+                            3usize,
+                        )?;
+                    match iter::Range::count(&f, &[&x4]) {
+                        Some(range) => range,
+                        None => {
+                            let range = frame
+                                .at(
+                                    f
+                                        .call1(
+                                            frame.at(PyTuple::new(py, [x4.into_object(py)]), 4usize)?,
+                                        ),
+                                    4usize,
+                                )?;
+                            iter::Range::iterate(frame.at(range.try_iter(), 5usize)?)
+                        }
+                    }
+                };
+                'repeat3: loop {
+                    let item5 = match iterator.next() {
+                        Some(item) => frame.at(item, 6usize)?,
+                        None => break 'repeat3,
+                    };
+                    l_x = Some((item5).into_object(py));
+                    frame.at(eval::back_edge(py), 1usize)?;
+                }
+            }
+            return Ok({
+                let f = frame.at(G_str.load(&frame.globals, &frame.builtins), 7usize)?;
+                let x6 = frame
+                    .at(
+                        l_x.clone().ok_or_else(|| errors::unbound_local(py, "x")),
+                        8usize,
+                    )?;
+                frame.at(f.call1(frame.at(PyTuple::new(py, [x6]), 9usize)?), 9usize)?
+            });
+            #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+        })();
+        if frame.traced() {
+            frame
+                .save([
+                    (pyo3::intern!(py, "n"), l_n.as_mut().map(|value| value.share(py))),
+                    (pyo3::intern!(py, "x"), l_x.clone()),
+                ]);
         }
-        return Ok({
-            let f = frame.at(G_str.load(&frame.globals, &frame.builtins), 7usize)?;
-            let x6 = frame
-                .at(l_x.clone().ok_or_else(|| errors::unbound_local(py, "x")), 8usize)?;
-            frame.at(f.call1(frame.at(PyTuple::new(py, [x6]), 9usize)?), 9usize)?
-        });
-        #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+        result
     }
     static s_rebinds: [Site; 10usize] = include!("sites/1");
     pub(super) unsafe extern "C" fn e_flags(
@@ -526,89 +559,103 @@ mod m0 {
         let mut l_flag: Option<Bound<'py, PyAny>> = Some(args[0usize].clone());
         let mut l_i: Option<Bound<'py, PyAny>> = None;
         let mut l_total: Option<Int<'py>> = None;
-        {
-            let v1 = {
-                match frame.constant(0usize)? {
-                    Some(value) => Int::from(value),
-                    None => Int::from(0i64),
-                }
-            };
-            l_total = Some(v1);
-        }
-        'exit2: {
-            let mut iterator = frame
-                .at(
-                    ({
-                        let f = frame
-                            .at(G_range.load(&frame.globals, &frame.builtins), 2usize)?;
-                        let x4 = frame
-                            .at(
-                                l_flag
-                                    .clone()
-                                    .ok_or_else(|| errors::unbound_local(py, "flag")),
-                                3usize,
-                            )?;
-                        frame
-                            .at(
-                                f.call1(frame.at(PyTuple::new(py, [x4]), 4usize)?),
-                                4usize,
-                            )?
-                    })
-                        .try_iter(),
-                    5usize,
-                )?;
-            'repeat3: loop {
-                let item5 = match iterator.next() {
-                    Some(item) => frame.at(item, 6usize)?,
-                    None => break 'repeat3,
+        let result = (|| -> PyResult<Bound<'py, PyAny>> {
+            {
+                let v1 = {
+                    match frame.constant(0usize)? {
+                        Some(value) => Int::from(value),
+                        None => Int::from(0i64),
+                    }
                 };
-                l_i = Some(item5);
-                {
-                    let a6 = frame
-                        .at(
-                            l_total
-                                .clone()
-                                .ok_or_else(|| errors::unbound_local(py, "total")),
-                            7usize,
-                        )?;
-                    let b7 = frame
-                        .at(
-                            l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
-                            8usize,
-                        )?;
-                    l_total = Some({
-                        let mut left_operand = a6;
-                        let right_operand = Int::from(b7);
-                        match (left_operand).fast_add(&right_operand) {
-                            Some(value) => value,
-                            None => {
-                                left_operand = list::share_held(
-                                    py,
-                                    l_total.clone(),
-                                    left_operand,
-                                    None,
-                                    usize::MAX,
-                                );
-                                l_total = Some(left_operand.clone());
-                                frame.at((left_operand).iadd(py, &right_operand), 9usize)?
-                            }
-                        }
-                    });
-                }
-                frame.at(eval::back_edge(py), 1usize)?;
+                l_total = Some(v1);
             }
-        }
-        return Ok(
+            'exit2: {
+                let mut iterator = frame
+                    .at(
+                        ({
+                            let f = frame
+                                .at(G_range.load(&frame.globals, &frame.builtins), 2usize)?;
+                            let x4 = frame
+                                .at(
+                                    l_flag
+                                        .clone()
+                                        .ok_or_else(|| errors::unbound_local(py, "flag")),
+                                    3usize,
+                                )?;
+                            frame
+                                .at(
+                                    f.call1(frame.at(PyTuple::new(py, [x4]), 4usize)?),
+                                    4usize,
+                                )?
+                        })
+                            .try_iter(),
+                        5usize,
+                    )?;
+                'repeat3: loop {
+                    let item5 = match iterator.next() {
+                        Some(item) => frame.at(item, 6usize)?,
+                        None => break 'repeat3,
+                    };
+                    l_i = Some(item5);
+                    {
+                        let a6 = frame
+                            .at(
+                                l_total
+                                    .clone()
+                                    .ok_or_else(|| errors::unbound_local(py, "total")),
+                                7usize,
+                            )?;
+                        let b7 = frame
+                            .at(
+                                l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
+                                8usize,
+                            )?;
+                        l_total = Some({
+                            let mut left_operand = a6;
+                            let right_operand = Int::from(b7);
+                            match (left_operand).fast_add(&right_operand) {
+                                Some(value) => value,
+                                None => {
+                                    left_operand = list::share_held(
+                                        py,
+                                        l_total.clone(),
+                                        left_operand,
+                                        None,
+                                        usize::MAX,
+                                    );
+                                    l_total = Some(left_operand.clone());
+                                    frame.at((left_operand).iadd(py, &right_operand), 9usize)?
+                                }
+                            }
+                        });
+                    }
+                    frame.at(eval::back_edge(py), 1usize)?;
+                }
+            }
+            return Ok(
+                frame
+                    .at(
+                        l_total
+                            .as_mut()
+                            .map(|value| value.share(py))
+                            .ok_or_else(|| errors::unbound_local(py, "total")),
+                        10usize,
+                    )?,
+            );
+            #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+        })();
+        if frame.traced() {
             frame
-                .at(
-                    l_total
-                        .as_mut()
-                        .map(|value| value.share(py))
-                        .ok_or_else(|| errors::unbound_local(py, "total")),
-                    10usize,
-                )?,
-        );
-        #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+                .save([
+                    (pyo3::intern!(py, "flag"), l_flag.clone()),
+                    (pyo3::intern!(py, "i"), l_i.clone()),
+                    (
+                        pyo3::intern!(py, "total"),
+                        l_total.as_mut().map(|value| value.share(py)),
+                    ),
+                ]);
+        }
+        result
     }
     static s_flags: [Site; 11usize] = include!("sites/2");
 }

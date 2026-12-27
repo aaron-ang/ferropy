@@ -47,6 +47,8 @@ python_dlls! {
     unsafe extern "C" {
         #[cfg(feature = "extension")]
         pub(crate) fn PyMethod_New(func: *mut ffi::PyObject, instance: *mut ffi::PyObject) -> *mut ffi::PyObject;
+        #[cfg(all(Py_3_14, not(Py_GIL_DISABLED)))]
+        pub(crate) fn PyUnstable_IsImmortal(object: *mut ffi::PyObject) -> c_int;
         #[cfg(Py_3_12)]
         pub(crate) fn PyFunction_AddWatcher(callback: FunctionCallback) -> c_int;
         #[cfg(Py_3_12)]

@@ -180,16 +180,17 @@ fn tracebacks_like_cpython(python: &str) {
 }
 
 // Functions that read their caller's frame read that of the function that
-// calls them, whatever kind of callable hides them. 3.11 runs nothing
-// natively.
+// calls them, whatever kind of callable hides them. The frames of
+// tracebacks from native bodies have the callers, positions and variables
+// that CPython gives them. 3.11 runs nothing natively.
 fn frames_like_cpython(python: &str) {
     let dir = support::test_dir();
     let program = Program::from(include_str!("../fixtures/frames.py"));
     let (binary, warning) = build(&dir, &program, python);
     let expected = if python == "3.11" {
-        "so all 37 of its 37 units run from source in the embedded CPython interpreter"
+        "so all 70 of its 70 units run from source in the embedded CPython interpreter"
     } else {
-        "so 26 of its 37 units run from source in the embedded CPython interpreter"
+        "so 34 of its 70 units run from source in the embedded CPython interpreter"
     };
     assert!(warning.contains(expected), "{warning}");
     same_output(&dir, &binary, &program, python);

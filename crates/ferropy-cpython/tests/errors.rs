@@ -84,7 +84,7 @@ fn raise_matches_cpython() {
             let exc = py
                 .eval(&CString::new(expression).unwrap(), Some(&globals), None)
                 .unwrap();
-            let actual = describe(py, &errors::raise(py, &exc));
+            let actual = describe(py, &errors::raise(py, &exc).unwrap_or_else(|err| err));
             let expected = describe(py, &raised(py, &globals, &format!("raise {expression}")));
             assert_eq!(actual, expected, "raise {expression}");
         }
@@ -108,7 +108,8 @@ fn raise_from_matches_cpython() {
                     py.eval(&CString::new(code).unwrap(), Some(&globals), None)
                         .unwrap()
                 };
-                let actual = describe(py, &errors::raise_from(py, &object(exc), &object(cause)));
+                let actual = errors::raise_from(py, &object(exc), &object(cause));
+                let actual = describe(py, &actual.unwrap_or_else(|err| err));
                 let expected = describe(
                     py,
                     &raised(py, &globals, &format!("raise {exc} from {cause}")),
@@ -126,10 +127,10 @@ fn handling_matches_an_except_clause() {
     support::python(|py| {
         let sys = py.import("sys").unwrap();
         let globals = objects(py);
-        let first = errors::raise(py, &py.get_type::<PyKeyError>());
+        let first = errors::raise(py, &py.get_type::<PyKeyError>()).unwrap();
         let outer = errors::handling(py, &first, || {
             assert!(sys.call_method0("exception")?.is(first.value(py)));
-            let inner = errors::raise(py, &py.get_type::<PyValueError>());
+            let inner = errors::raise(py, &py.get_type::<PyValueError>())?;
             Err::<(), _>(inner)
         })
         .unwrap_err();
@@ -156,7 +157,7 @@ fn handling_matches_an_except_clause() {
 fn handling_restores_after_a_panic() {
     support::python(|py| {
         let sys = py.import("sys").unwrap();
-        let err = errors::raise(py, &py.get_type::<PyKeyError>());
+        let err = errors::raise(py, &py.get_type::<PyKeyError>()).unwrap();
         let panicked = panic::catch_unwind(AssertUnwindSafe(|| {
             errors::handling(py, &err, || -> PyResult<()> { panic!("in the clause") })
         }));
@@ -171,7 +172,7 @@ fn handling_restores_after_a_panic() {
 fn matches_follows_check_exc_match() {
     support::python(|py| {
         let globals = objects(py);
-        let err = errors::raise(py, &py.get_type::<PyKeyError>());
+        let err = errors::raise(py, &py.get_type::<PyKeyError>()).unwrap();
         let class = |code: &str| {
             py.eval(&CString::new(code).unwrap(), Some(&globals), None)
                 .unwrap()
@@ -227,7 +228,7 @@ fn matches_follows_check_exc_match() {
 fn normalize_sets_the_context_where_it_runs() {
     support::python(|py| {
         let globals = objects(py);
-        let first = errors::raise(py, &py.get_type::<PyKeyError>());
+        let first = errors::raise(py, &py.get_type::<PyKeyError>()).unwrap();
         let deferred = errors::handling(py, &first, || {
             Ok(errors::normalize(py, PyValueError::new_err("deferred")))
         })
@@ -239,7 +240,7 @@ fn normalize_sets_the_context_where_it_runs() {
         );
         assert_eq!(describe(py, &deferred), describe(py, &expected));
 
-        let raised_outside = errors::raise(py, &py.get_type::<PyValueError>());
+        let raised_outside = errors::raise(py, &py.get_type::<PyValueError>()).unwrap();
         let value = raised_outside.value(py).clone();
         let kept =
             errors::handling(py, &first, || Ok(errors::normalize(py, raised_outside))).unwrap();

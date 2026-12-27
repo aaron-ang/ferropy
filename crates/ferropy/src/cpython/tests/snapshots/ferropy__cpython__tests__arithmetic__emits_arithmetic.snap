@@ -69,127 +69,42 @@ mod m0 {
         let mut l_n: Option<Int<'py>> = Some(Int::from(args[0usize].clone()));
         let mut l_total: Option<Bound<'py, PyAny>> = None;
         let mut l_x: Option<Float<'py>> = Some(Float::Obj(args[1usize].clone()));
-        {
-            let v1 = {
-                match frame.constant(0usize)? {
-                    Some(value) => Int::from(value),
-                    None => Int::from(0i64),
-                }
-            };
-            l_total = Some((v1).into_object(py));
-        }
-        {
-            let v2 = {
-                match frame.constant(1usize)? {
-                    Some(value) => Int::from(value),
-                    None => Int::from(0i64),
-                }
-            };
-            l_i = Some(v2);
-        }
-        'exit3: {
-            'repeat4: loop {
-                if !({
-                    let c5 = frame
-                        .at(
-                            l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
-                            3usize,
-                        )?;
-                    let c6 = frame
-                        .at(
-                            l_n.clone().ok_or_else(|| errors::unbound_local(py, "n")),
-                            4usize,
-                        )?;
-                    {
-                        let mut left_operand = c5;
-                        let mut right_operand = c6;
-                        match (left_operand).fast_lt(&right_operand) {
-                            Some(value) => value,
-                            None => {
-                                left_operand = list::share_held(
-                                    py,
-                                    l_i.clone(),
-                                    left_operand,
-                                    None,
-                                    usize::MAX,
-                                );
-                                l_i = Some(left_operand.clone());
-                                right_operand = list::share_held(
-                                    py,
-                                    l_n.clone(),
-                                    right_operand,
-                                    None,
-                                    usize::MAX,
-                                );
-                                l_n = Some(right_operand.clone());
-                                frame.at((left_operand).lt(py, &right_operand), 5usize)?
-                            }
-                        }
+        let result = (|| -> PyResult<Bound<'py, PyAny>> {
+            {
+                let v1 = {
+                    match frame.constant(0usize)? {
+                        Some(value) => Int::from(value),
+                        None => Int::from(0i64),
                     }
-                }) {
-                    break 'repeat4;
-                }
-                if ({
-                    let c9 = {
-                        match frame.constant(9usize)? {
-                            Some(value) => Int::from(value),
-                            None => {
-                                let a7 = frame
-                                    .at(
-                                        l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
-                                        6usize,
-                                    )?;
-                                let b8 = {
-                                    match frame.constant(7usize)? {
-                                        Some(value) => Int::from(value),
-                                        None => Int::from(3i64),
-                                    }
-                                };
-                                {
-                                    let mut left_operand = a7;
-                                    let right_operand = b8;
-                                    match (left_operand).fast_rem(&right_operand) {
-                                        Some(value) => value,
-                                        None => {
-                                            left_operand = list::share_held(
-                                                py,
-                                                l_i.clone(),
-                                                left_operand,
-                                                None,
-                                                usize::MAX,
-                                            );
-                                            l_i = Some(left_operand.clone());
-                                            frame.at((left_operand).rem(py, &right_operand), 8usize)?
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    };
-                    let c10 = {
-                        match frame.constant(10usize)? {
-                            Some(value) => Int::from(value),
-                            None => Int::from(0i64),
-                        }
-                    };
-                    frame.at((c9).eq(py, &c10), 11usize)?
-                })
-                    && ({
-                        let c11 = frame
+                };
+                l_total = Some((v1).into_object(py));
+            }
+            {
+                let v2 = {
+                    match frame.constant(1usize)? {
+                        Some(value) => Int::from(value),
+                        None => Int::from(0i64),
+                    }
+                };
+                l_i = Some(v2);
+            }
+            'exit3: {
+                'repeat4: loop {
+                    if !({
+                        let c5 = frame
                             .at(
                                 l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
-                                12usize,
+                                3usize,
                             )?;
-                        let c12 = {
-                            match frame.constant(13usize)? {
-                                Some(value) => Int::from(value),
-                                None => Int::from(6i64),
-                            }
-                        };
+                        let c6 = frame
+                            .at(
+                                l_n.clone().ok_or_else(|| errors::unbound_local(py, "n")),
+                                4usize,
+                            )?;
                         {
-                            let mut left_operand = c11;
-                            let right_operand = c12;
-                            match (left_operand).fast_ne(&right_operand) {
+                            let mut left_operand = c5;
+                            let mut right_operand = c6;
+                            match (left_operand).fast_lt(&right_operand) {
                                 Some(value) => value,
                                 None => {
                                     left_operand = list::share_held(
@@ -200,39 +115,41 @@ mod m0 {
                                         usize::MAX,
                                     );
                                     l_i = Some(left_operand.clone());
-                                    frame.at((left_operand).ne(py, &right_operand), 14usize)?
+                                    right_operand = list::share_held(
+                                        py,
+                                        l_n.clone(),
+                                        right_operand,
+                                        None,
+                                        usize::MAX,
+                                    );
+                                    l_n = Some(right_operand.clone());
+                                    frame.at((left_operand).lt(py, &right_operand), 5usize)?
                                 }
                             }
                         }
-                    })
-                {
-                    {
-                        let a15 = frame
-                            .at(
-                                l_total
-                                    .clone()
-                                    .ok_or_else(|| errors::unbound_local(py, "total")),
-                                15usize,
-                            )?;
-                        let b16 = {
-                            match frame.constant(19usize)? {
+                    }) {
+                        break 'repeat4;
+                    }
+                    if ({
+                        let c9 = {
+                            match frame.constant(9usize)? {
                                 Some(value) => Int::from(value),
                                 None => {
-                                    let a13 = frame
+                                    let a7 = frame
                                         .at(
                                             l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
-                                            16usize,
+                                            6usize,
                                         )?;
-                                    let b14 = {
-                                        match frame.constant(17usize)? {
+                                    let b8 = {
+                                        match frame.constant(7usize)? {
                                             Some(value) => Int::from(value),
-                                            None => Int::from(2i64),
+                                            None => Int::from(3i64),
                                         }
                                     };
                                     {
-                                        let mut left_operand = a13;
-                                        let right_operand = b14;
-                                        match (left_operand).fast_mul(&right_operand) {
+                                        let mut left_operand = a7;
+                                        let right_operand = b8;
+                                        match (left_operand).fast_rem(&right_operand) {
                                             Some(value) => value,
                                             None => {
                                                 left_operand = list::share_held(
@@ -243,223 +160,318 @@ mod m0 {
                                                     usize::MAX,
                                                 );
                                                 l_i = Some(left_operand.clone());
-                                                frame.at((left_operand).mul(py, &right_operand), 18usize)?
+                                                frame.at((left_operand).rem(py, &right_operand), 8usize)?
                                             }
                                         }
                                     }
                                 }
                             }
                         };
-                        l_total = Some(
-                            (frame.at((Int::from(a15)).iadd(py, &b16), 20usize)?)
-                                .into_object(py),
-                        );
-                    }
-                } else if !({
-                    let c19 = frame
-                        .at(
-                            l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
-                            24usize,
-                        )?;
-                    let c20 = {
-                        match frame.constant(25usize)? {
-                            Some(value) => Int::from(value),
-                            None => Int::from(7i64),
-                        }
-                    };
+                        let c10 = {
+                            match frame.constant(10usize)? {
+                                Some(value) => Int::from(value),
+                                None => Int::from(0i64),
+                            }
+                        };
+                        frame.at((c9).eq(py, &c10), 11usize)?
+                    })
+                        && ({
+                            let c11 = frame
+                                .at(
+                                    l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
+                                    12usize,
+                                )?;
+                            let c12 = {
+                                match frame.constant(13usize)? {
+                                    Some(value) => Int::from(value),
+                                    None => Int::from(6i64),
+                                }
+                            };
+                            {
+                                let mut left_operand = c11;
+                                let right_operand = c12;
+                                match (left_operand).fast_ne(&right_operand) {
+                                    Some(value) => value,
+                                    None => {
+                                        left_operand = list::share_held(
+                                            py,
+                                            l_i.clone(),
+                                            left_operand,
+                                            None,
+                                            usize::MAX,
+                                        );
+                                        l_i = Some(left_operand.clone());
+                                        frame.at((left_operand).ne(py, &right_operand), 14usize)?
+                                    }
+                                }
+                            }
+                        })
                     {
-                        let mut left_operand = c19;
-                        let right_operand = c20;
-                        match (left_operand).fast_gt(&right_operand) {
-                            Some(value) => value,
-                            None => {
-                                left_operand = list::share_held(
-                                    py,
-                                    l_i.clone(),
-                                    left_operand,
-                                    None,
-                                    usize::MAX,
-                                );
-                                l_i = Some(left_operand.clone());
-                                frame.at((left_operand).gt(py, &right_operand), 26usize)?
+                        {
+                            let a15 = frame
+                                .at(
+                                    l_total
+                                        .clone()
+                                        .ok_or_else(|| errors::unbound_local(py, "total")),
+                                    15usize,
+                                )?;
+                            let b16 = {
+                                match frame.constant(19usize)? {
+                                    Some(value) => Int::from(value),
+                                    None => {
+                                        let a13 = frame
+                                            .at(
+                                                l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
+                                                16usize,
+                                            )?;
+                                        let b14 = {
+                                            match frame.constant(17usize)? {
+                                                Some(value) => Int::from(value),
+                                                None => Int::from(2i64),
+                                            }
+                                        };
+                                        {
+                                            let mut left_operand = a13;
+                                            let right_operand = b14;
+                                            match (left_operand).fast_mul(&right_operand) {
+                                                Some(value) => value,
+                                                None => {
+                                                    left_operand = list::share_held(
+                                                        py,
+                                                        l_i.clone(),
+                                                        left_operand,
+                                                        None,
+                                                        usize::MAX,
+                                                    );
+                                                    l_i = Some(left_operand.clone());
+                                                    frame.at((left_operand).mul(py, &right_operand), 18usize)?
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            };
+                            l_total = Some(
+                                (frame.at((Int::from(a15)).iadd(py, &b16), 20usize)?)
+                                    .into_object(py),
+                            );
+                        }
+                    } else if !({
+                        let c19 = frame
+                            .at(
+                                l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
+                                24usize,
+                            )?;
+                        let c20 = {
+                            match frame.constant(25usize)? {
+                                Some(value) => Int::from(value),
+                                None => Int::from(7i64),
+                            }
+                        };
+                        {
+                            let mut left_operand = c19;
+                            let right_operand = c20;
+                            match (left_operand).fast_gt(&right_operand) {
+                                Some(value) => value,
+                                None => {
+                                    left_operand = list::share_held(
+                                        py,
+                                        l_i.clone(),
+                                        left_operand,
+                                        None,
+                                        usize::MAX,
+                                    );
+                                    l_i = Some(left_operand.clone());
+                                    frame.at((left_operand).gt(py, &right_operand), 26usize)?
+                                }
                             }
                         }
+                    }) {
+                        {
+                            let a17 = frame
+                                .at(
+                                    l_total
+                                        .clone()
+                                        .ok_or_else(|| errors::unbound_local(py, "total")),
+                                    21usize,
+                                )?;
+                            let b18 = {
+                                match frame.constant(22usize)? {
+                                    Some(value) => Int::from(value),
+                                    None => Int::from(1i64),
+                                }
+                            };
+                            l_total = Some(
+                                (frame.at((Int::from(a17)).isub(py, &b18), 23usize)?)
+                                    .into_object(py),
+                            );
+                        }
+                    } else {
+                        break 'exit3;
                     }
-                }) {
                     {
-                        let a17 = frame
+                        let a21 = frame
                             .at(
-                                l_total
-                                    .clone()
-                                    .ok_or_else(|| errors::unbound_local(py, "total")),
-                                21usize,
+                                l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
+                                27usize,
                             )?;
-                        let b18 = {
-                            match frame.constant(22usize)? {
+                        let b22 = {
+                            match frame.constant(28usize)? {
                                 Some(value) => Int::from(value),
                                 None => Int::from(1i64),
                             }
                         };
-                        l_total = Some(
-                            (frame.at((Int::from(a17)).isub(py, &b18), 23usize)?)
-                                .into_object(py),
-                        );
-                    }
-                } else {
-                    break 'exit3;
-                }
-                {
-                    let a21 = frame
-                        .at(
-                            l_i.clone().ok_or_else(|| errors::unbound_local(py, "i")),
-                            27usize,
-                        )?;
-                    let b22 = {
-                        match frame.constant(28usize)? {
-                            Some(value) => Int::from(value),
-                            None => Int::from(1i64),
-                        }
-                    };
-                    l_i = Some({
-                        let mut left_operand = a21;
-                        let right_operand = b22;
-                        match (left_operand).fast_add(&right_operand) {
-                            Some(value) => value,
-                            None => {
-                                left_operand = list::share_held(
-                                    py,
-                                    l_i.clone(),
-                                    left_operand,
-                                    None,
-                                    usize::MAX,
-                                );
-                                l_i = Some(left_operand.clone());
-                                frame.at((left_operand).iadd(py, &right_operand), 29usize)?
-                            }
-                        }
-                    });
-                }
-                frame.at(eval::back_edge(py), 2usize)?;
-            }
-            {
-                let v23 = {
-                    match frame.constant(32usize)? {
-                        Some(value) => value,
-                        None => {
-                            frame
-                                .at(
-                                    (frame
-                                        .at(
-                                            l_total
-                                                .clone()
-                                                .ok_or_else(|| errors::unbound_local(py, "total")),
-                                            31usize,
-                                        )?)
-                                        .neg(),
-                                    30usize,
-                                )?
-                        }
-                    }
-                };
-                l_total = Some(v23);
-            }
-        }
-        return Ok(
-            ({
-                match frame.constant(48usize)? {
-                    Some(value) => Float::Obj(value),
-                    None => {
-                        let a30 = {
-                            match frame.constant(42usize)? {
-                                Some(value) => Float::Obj(value),
+                        l_i = Some({
+                            let mut left_operand = a21;
+                            let right_operand = b22;
+                            match (left_operand).fast_add(&right_operand) {
+                                Some(value) => value,
                                 None => {
-                                    let a26 = {
-                                        match frame.constant(36usize)? {
-                                            Some(value) => Float::Obj(value),
-                                            None => {
-                                                let a24 = frame
-                                                    .at(
-                                                        l_total
-                                                            .clone()
-                                                            .ok_or_else(|| errors::unbound_local(py, "total")),
-                                                        33usize,
-                                                    )?;
-                                                let b25 = {
-                                                    match frame.constant(34usize)? {
-                                                        Some(value) => Int::from(value),
-                                                        None => Int::from(2i64),
-                                                    }
-                                                };
-                                                frame.at((Int::from(a24)).true_div(py, &b25), 35usize)?
-                                            }
-                                        }
-                                    };
-                                    let b29 = {
-                                        match frame.constant(40usize)? {
-                                            Some(value) => value,
-                                            None => {
-                                                let a27 = frame
-                                                    .at(
-                                                        l_x.clone().ok_or_else(|| errors::unbound_local(py, "x")),
-                                                        37usize,
-                                                    )?;
-                                                let b28 = {
-                                                    match frame.constant(38usize)? {
-                                                        Some(value) => Int::from(value),
-                                                        None => Int::from(2i64),
-                                                    }
-                                                };
-                                                frame
-                                                    .at(
-                                                        object::pow(
-                                                            &frame
-                                                                .at(
-                                                                    l_x
-                                                                        .as_mut()
-                                                                        .map(|value| value.share(py))
-                                                                        .ok_or_else(|| errors::unbound_local(py, "x")),
-                                                                    37usize,
-                                                                )?,
-                                                            &(b28).into_object(py),
-                                                        ),
-                                                        39usize,
-                                                    )?
-                                            }
-                                        }
-                                    };
-                                    frame.at((a26).add(py, &Float::Obj(b29)), 41usize)?
+                                    left_operand = list::share_held(
+                                        py,
+                                        l_i.clone(),
+                                        left_operand,
+                                        None,
+                                        usize::MAX,
+                                    );
+                                    l_i = Some(left_operand.clone());
+                                    frame.at((left_operand).iadd(py, &right_operand), 29usize)?
                                 }
                             }
-                        };
-                        let b32 = {
-                            let f = frame
-                                .at(
-                                    (frame
-                                        .at(G_math.load(&frame.globals, &frame.builtins), 43usize)?)
-                                        .getattr(intern!(py, "sqrt")),
-                                    44usize,
-                                )?;
-                            let x31 = frame
-                                .at(
-                                    l_x
-                                        .as_mut()
-                                        .map(|value| value.share(py))
-                                        .ok_or_else(|| errors::unbound_local(py, "x")),
-                                    45usize,
-                                )?;
-                            frame
-                                .at(
-                                    f.call1(frame.at(PyTuple::new(py, [x31]), 46usize)?),
-                                    46usize,
-                                )?
-                        };
-                        frame.at((a30).sub(py, &Float::Obj(b32)), 47usize)?
+                        });
                     }
+                    frame.at(eval::back_edge(py), 2usize)?;
                 }
-            })
-                .into_object(py),
-        );
-        #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+                {
+                    let v23 = {
+                        match frame.constant(32usize)? {
+                            Some(value) => value,
+                            None => {
+                                frame
+                                    .at(
+                                        (frame
+                                            .at(
+                                                l_total
+                                                    .clone()
+                                                    .ok_or_else(|| errors::unbound_local(py, "total")),
+                                                31usize,
+                                            )?)
+                                            .neg(),
+                                        30usize,
+                                    )?
+                            }
+                        }
+                    };
+                    l_total = Some(v23);
+                }
+            }
+            return Ok(
+                ({
+                    match frame.constant(48usize)? {
+                        Some(value) => Float::Obj(value),
+                        None => {
+                            let a30 = {
+                                match frame.constant(42usize)? {
+                                    Some(value) => Float::Obj(value),
+                                    None => {
+                                        let a26 = {
+                                            match frame.constant(36usize)? {
+                                                Some(value) => Float::Obj(value),
+                                                None => {
+                                                    let a24 = frame
+                                                        .at(
+                                                            l_total
+                                                                .clone()
+                                                                .ok_or_else(|| errors::unbound_local(py, "total")),
+                                                            33usize,
+                                                        )?;
+                                                    let b25 = {
+                                                        match frame.constant(34usize)? {
+                                                            Some(value) => Int::from(value),
+                                                            None => Int::from(2i64),
+                                                        }
+                                                    };
+                                                    frame.at((Int::from(a24)).true_div(py, &b25), 35usize)?
+                                                }
+                                            }
+                                        };
+                                        let b29 = {
+                                            match frame.constant(40usize)? {
+                                                Some(value) => value,
+                                                None => {
+                                                    let a27 = frame
+                                                        .at(
+                                                            l_x.clone().ok_or_else(|| errors::unbound_local(py, "x")),
+                                                            37usize,
+                                                        )?;
+                                                    let b28 = {
+                                                        match frame.constant(38usize)? {
+                                                            Some(value) => Int::from(value),
+                                                            None => Int::from(2i64),
+                                                        }
+                                                    };
+                                                    frame
+                                                        .at(
+                                                            object::pow(
+                                                                &frame
+                                                                    .at(
+                                                                        l_x
+                                                                            .as_mut()
+                                                                            .map(|value| value.share(py))
+                                                                            .ok_or_else(|| errors::unbound_local(py, "x")),
+                                                                        37usize,
+                                                                    )?,
+                                                                &(b28).into_object(py),
+                                                            ),
+                                                            39usize,
+                                                        )?
+                                                }
+                                            }
+                                        };
+                                        frame.at((a26).add(py, &Float::Obj(b29)), 41usize)?
+                                    }
+                                }
+                            };
+                            let b32 = {
+                                let f = frame
+                                    .at(
+                                        (frame
+                                            .at(G_math.load(&frame.globals, &frame.builtins), 43usize)?)
+                                            .getattr(intern!(py, "sqrt")),
+                                        44usize,
+                                    )?;
+                                let x31 = frame
+                                    .at(
+                                        l_x
+                                            .as_mut()
+                                            .map(|value| value.share(py))
+                                            .ok_or_else(|| errors::unbound_local(py, "x")),
+                                        45usize,
+                                    )?;
+                                frame
+                                    .at(
+                                        f.call1(frame.at(PyTuple::new(py, [x31]), 46usize)?),
+                                        46usize,
+                                    )?
+                            };
+                            frame.at((a30).sub(py, &Float::Obj(b32)), 47usize)?
+                        }
+                    }
+                })
+                    .into_object(py),
+            );
+            #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+        })();
+        if frame.traced() {
+            frame
+                .save([
+                    (pyo3::intern!(py, "i"), l_i.as_mut().map(|value| value.share(py))),
+                    (pyo3::intern!(py, "n"), l_n.as_mut().map(|value| value.share(py))),
+                    (pyo3::intern!(py, "total"), l_total.clone()),
+                    (pyo3::intern!(py, "x"), l_x.as_mut().map(|value| value.share(py))),
+                ]);
+        }
+        result
     }
     static s_arithmetic: [Site; 49usize] = include!("sites/0");
 }
