@@ -1,8 +1,8 @@
 use num_traits::Zero;
 
 use crate::{
-    Complex64, Instance, Object, PyBytes, PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet,
-    PyTuple, Value,
+    Complex64, Function, Instance, Object, PyBytes, PyDict, PyFrozenSet, PyInt, PyList, PyNumber,
+    PySet, PyTuple, Value,
 };
 
 /// Python truth testing without consuming a value.
@@ -96,6 +96,12 @@ impl<T: Instance> Truth for Object<T> {
     }
 }
 
+impl Truth for Function {
+    fn truth(&self) -> bool {
+        true
+    }
+}
+
 impl<T: Truth> Truth for Option<T> {
     fn truth(&self) -> bool {
         self.as_ref().is_some_and(Truth::truth)
@@ -129,6 +135,7 @@ impl Truth for Value {
             Self::Set(value) => value.truth(),
             Self::FrozenSet(value) => value.truth(),
             Self::Object(_) => true,
+            Self::Function(value) => value.truth(),
         }
     }
 }

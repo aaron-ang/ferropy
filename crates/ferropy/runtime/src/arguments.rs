@@ -203,12 +203,7 @@ impl Arguments {
             values[index] = Some(Value::Dict(PyDict::from_pairs(rest)?));
         }
         if passed > positions && variadic(Kind::Variadic).is_none() {
-            let plural = if positions == 1 { "" } else { "s" };
-            let were = if passed == 1 { "was" } else { "were" };
-            return Err(raise!(
-                TypeError,
-                "{qualname}() takes {positions} positional argument{plural} but {passed} {were} given"
-            ));
+            return Err(excess_arguments(qualname, positions, passed));
         }
         let missing = |keyword_only: bool| -> Vec<String> {
             parameters
@@ -260,6 +255,32 @@ fn unexpected(
     raise!(
         TypeError,
         "{qualname}() got an unexpected keyword argument '{name}'"
+    )
+}
+
+/// The error of a call that passes `passed` positional arguments to
+/// `qualname`, which requires exactly `parameters`.
+#[cold]
+pub(crate) fn mismatched(qualname: &str, parameters: &[&str], passed: usize) -> Exception {
+    match parameters.get(passed..) {
+        Some(missing) if !missing.is_empty() => {
+            let names = missing
+                .iter()
+                .map(|name| strings::repr(name))
+                .collect::<Vec<_>>();
+            missing_arguments(qualname, "positional", &names)
+        }
+        _ => excess_arguments(qualname, parameters.len(), passed),
+    }
+}
+
+#[cold]
+fn excess_arguments(qualname: &str, positions: usize, passed: usize) -> Exception {
+    let plural = if positions == 1 { "" } else { "s" };
+    let were = if passed == 1 { "was" } else { "were" };
+    raise!(
+        TypeError,
+        "{qualname}() takes {positions} positional argument{plural} but {passed} {were} given"
     )
 }
 
