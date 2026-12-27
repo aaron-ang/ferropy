@@ -156,6 +156,10 @@ parameter. These differences remain:
   whose `int` or `float` subclass defines `__del__` drops only as the block
   ends. All variables are missing between the end of the block and the
   return.
+- A native function's arguments stay alive until it returns, even if it assigns
+  to the parameter earlier.
+- If an `except E as name` block in a native function assigns to `name`, the new
+  value drops before the exception is released instead of after it.
 - `f_lasti` and `f_lineno` of a native function's frame name the last
   operation that raised. They do not follow the function through its `except`
   and `finally` blocks, a bare `raise` or its return.
