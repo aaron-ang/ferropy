@@ -302,7 +302,7 @@ fn rejects_alias_read_through_module_or_import() {
         ("input.py", "import mod_a\nfrom mod_a import Y\nprint(mod_a.X, Y)\n"),
         ("mod_a.py", "from typing import TypeAlias\nclass C: pass\nX = C\nY: TypeAlias = 'C'\n"),
     ]), @"
-    input.py:3:7: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:3:7: error[unsupported-type] `mod_a.X` has type <class 'C'>
     input.py:3:16: error[unsupported-syntax] a type alias used as a value is not supported
     ");
 }
@@ -335,9 +335,7 @@ fn rejects_alias_as_base_callee_pattern_or_isinstance_class() {
 
         print(X(), isinstance(3, Z), f(3))
     "}), @"
-    input.py:9:9: error[unsupported-syntax] a type alias used as a value is not supported
     input.py:18:14: error[unsupported-syntax] a type alias used as a value is not supported
-    input.py:24:7: error[unsupported-syntax] a type alias used as a value is not supported
     input.py:24:26: error[unsupported-syntax] a type alias used as a value is not supported
     ");
 }
@@ -604,11 +602,7 @@ fn rejects_alias_as_exception_class() {
             raise Err("a")
         except (V, Err):
             print("caught")
-    "#}), @"
-    input.py:9:11: error[unsupported-syntax] a type alias used as a value is not supported
-    input.py:10:9: error[unsupported-syntax] a type alias used as a value is not supported
-    input.py:10:12: error[unsupported-syntax] a type alias used as a value is not supported
-    ");
+    "#}), @"input.py:10:9: error[unsupported-syntax] a type alias used as a value is not supported");
 }
 
 #[test]
@@ -1013,5 +1007,483 @@ fn rejects_alias_of_a_name_that_a_module_binds_in_a_block() {
     ]), @"
     input.py:2:5: error[unsupported-operation] reading `C`, which `lib` binds in a block is not supported
     input.py:3:5: error[unsupported-operation] reading `N`, which `lib` binds in a block is not supported
+    ");
+}
+
+#[test]
+fn aliases_of_program_exception_classes_name_the_class() {
+    differential::compare_error(indoc! {r#"
+        class AppError(Exception):
+            kind = "app"
+
+            def __init__(self, code: int = 0, *, tag: str = "t") -> None:
+                super().__init__(f"code {code}")
+                self.code = code
+                self.tag = tag
+
+            @classmethod
+            def make(cls, code: int) -> "AppError":
+                return cls(code)
+
+
+        class Sub(AppError):
+            pass
+
+
+        Err = AppError
+        Err2 = Err
+
+
+        def show(x: Exception) -> None:
+            match x:
+                case Err(code=1):
+                    print("code one")
+                case Err():
+                    print("app", x.args)
+                case _:
+                    print("other")
+
+
+        try:
+            raise Err(1)
+        except Err as e:
+            print(repr(e), e.args, e.code, e.kind, Err.kind)
+        try:
+            raise Err2(2, tag="x") from ValueError("cause")
+        except (Err2, KeyError) as e:
+            print(repr(e), e.args, e.__cause__)
+        print(Err.make(3).code, isinstance(Sub(4), Err), isinstance(3, (Err, int)))
+        show(Err(1))
+        show(Err2(2))
+        show(ValueError("v"))
+        print(Err.kind, Sub.kind, Err2.make(5).code)
+
+
+        def bare() -> None:
+            try:
+                raise Err
+            except Err as e:
+                print("bare", e.args)
+
+
+        bare()
+        raise Err(9)
+    "#});
+}
+
+#[test]
+fn aliases_of_program_plain_classes_name_the_class() {
+    differential::compare(indoc! {r#"
+        class Plain:
+            def __init__(self, n: int) -> None:
+                self.n = n
+
+            def double(self) -> int:
+                return self.n * 2
+
+
+        P = Plain
+
+
+        class Child(P):
+            pass
+
+
+        def pattern(v: Plain | int) -> str:
+            match v:
+                case P(n=2):
+                    return "two"
+                case _:
+                    return "other"
+
+
+        print(P(3).double(), isinstance(Child(2), P), pattern(P(2)), pattern(3))
+    "#});
+}
+
+#[test]
+fn aliases_of_program_classes_read_when_bound() {
+    differential::compare(indoc! {r#"
+        class AppError(Exception):
+            pass
+
+
+        def early() -> None:
+            raise Err(1)
+
+
+        try:
+            early()
+        except NameError:
+            print("NameError")
+
+
+        Err = AppError
+
+
+        def later() -> None:
+            try:
+                raise Err(2)
+            except Err as e:
+                print("late", repr(e))
+
+
+        def handles(fails: bool) -> None:
+            try:
+                if fails:
+                    raise KeyError(1)
+                print("no error")
+            except Late:
+                print("unreached")
+
+
+        later()
+        handles(False)
+        try:
+            handles(True)
+        except NameError as e:
+            print(e)
+        Late = AppError
+        try:
+            handles(True)
+        except KeyError as e:
+            print(repr(e))
+
+
+        class Other(Exception):
+            pass
+
+
+        def shadowed(Err: int) -> int:
+            return Err + 1
+
+
+        def local() -> int:
+            Err = 7
+            return Err
+
+
+        try:
+            raise AppError(1)
+        except Err as e:
+            print(shadowed(2), local(), repr(e))
+    "#});
+}
+
+#[test]
+fn aliases_of_program_classes_cross_modules() {
+    differential::compare_error([
+        (
+            "input.py",
+            indoc! {"
+                import lib
+                import mid
+                from lib import Err
+                from lib import Err as E
+                from mid import Again
+
+
+                def f() -> None:
+                    try:
+                        raise E(3)
+                    except Err as e:
+                        print('lib', e.code)
+                    try:
+                        raise lib.Err(4)
+                    except lib.Err as g:
+                        print('attr', g.code)
+                    try:
+                        raise Again(5)
+                    except Again as h:
+                        print('again', h.code, repr(h))
+
+
+                f()
+                print(isinstance(E(1), mid.Again))
+                raise lib.Err(6)
+            "},
+        ),
+        (
+            "lib.py",
+            indoc! {"
+                class AppError(Exception):
+                    def __init__(self, code: int = 0) -> None:
+                        super().__init__(f'code {code}')
+                        self.code = code
+
+
+                Err = AppError
+            "},
+        ),
+        (
+            "mid.py",
+            indoc! {"
+                from lib import Err
+                from lib import Err as Renamed
+                import lib
+
+                Again = Renamed
+            "},
+        ),
+    ]);
+}
+
+#[test]
+fn aliases_of_program_classes_in_import_cycles() {
+    differential::compare_error([
+        (
+            "input.py",
+            indoc! {"
+                import a
+
+                try:
+                    a.call_b()
+                except Exception as e:
+                    print('late', repr(e))
+                print(repr(a.make()), isinstance(a.Sub(1), a.Err))
+                raise a.Sub('end')
+            "},
+        ),
+        (
+            "a.py",
+            indoc! {"
+                class AppError(Exception):
+                    pass
+
+
+                def call_b() -> None:
+                    import b
+
+                    b.raise_it()
+
+
+                def first() -> None:
+                    try:
+                        call_b()
+                    except AttributeError:
+                        print('early')
+
+
+                first()
+                Err = AppError
+
+
+                class Sub(Err):
+                    pass
+
+
+                def make() -> Exception:
+                    return Err('made')
+            "},
+        ),
+        (
+            "b.py",
+            indoc! {"
+                def raise_it() -> None:
+                    import a
+
+                    raise a.Err('x')
+            "},
+        ),
+    ]);
+}
+
+#[test]
+fn rejects_aliases_that_are_not_program_classes() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import TypeAlias
+
+
+        class AppError(Exception):
+            pass
+
+
+        class Other(Exception):
+            pass
+
+
+        type TA = AppError
+        Str: TypeAlias = 'AppError'
+        E2 = TA
+        E3 = Str
+        E = ValueError
+        Num = int
+        Maybe = AppError | None
+        Dup = AppError
+        Dup = Other
+
+
+        def r1() -> None:
+            raise TA('a')
+
+
+        def r2() -> None:
+            raise Str('a')
+
+
+        def r3() -> None:
+            raise E2('a')
+
+
+        def r4() -> None:
+            raise E3('a')
+
+
+        def r5() -> None:
+            raise E('a')
+
+
+        def r6() -> None:
+            print(Num, isinstance(3, Maybe))
+
+
+        def r7() -> None:
+            print(Dup, [Dup])
+
+
+        def r8() -> None:
+            raise Dup('a')
+
+
+        def r9() -> None:
+            try:
+                r8()
+            except Dup:
+                pass
+
+
+        if len('ab') > 1:
+            Blk = AppError
+
+
+        def r10() -> None:
+            raise Blk('b')
+
+
+        def local() -> None:
+            Loc = AppError
+            raise Loc(1)
+
+
+        class Holder:
+            Cls = AppError
+            Also = Cls
+    "}), @"
+    input.py:24:11: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:24:11: error[not-callable] Object of type `TypeAliasType` is not callable
+    input.py:28:11: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:28:11: error[not-callable] Object of type `str` is not callable
+    input.py:32:11: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:32:11: error[not-callable] Object of type `TypeAliasType` is not callable
+    input.py:36:11: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:36:11: error[not-callable] Object of type `str` is not callable
+    input.py:40:11: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:44:11: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:44:30: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:48:11: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:48:17: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:52:11: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:58:12: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:63:5: error[unsupported-syntax] type variable or alias declared in a block, a class or a function is not supported
+    input.py:71:5: error[unsupported-syntax] type variable or alias declared in a block, a class or a function is not supported
+    input.py:72:11: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:76:5: error[unsupported-syntax] type variable or alias declared in a block, a class or a function is not supported
+    input.py:77:5: error[unsupported-syntax] type variable or alias declared in a block, a class or a function is not supported
+    ");
+}
+
+#[test]
+fn rejects_class_aliases_rebound_across_a_function() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        class A(Exception):
+            pass
+
+
+        class B(Exception):
+            pass
+
+
+        Err = A
+
+
+        def between() -> None:
+            raise Err('between')
+
+
+        Err = B
+
+
+        def after() -> None:
+            raise Err('after')
+
+
+        print(Err, [Err])
+    "}), @"
+    input.py:13:11: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:20:11: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:23:7: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:23:13: error[unsupported-syntax] a type alias used as a value is not supported
+    ");
+}
+
+#[test]
+fn rejects_aliases_of_classes_as_values() {
+    insta::assert_snapshot!(differential::rejected([
+        (
+            "input.py",
+            indoc! {"
+                import lib
+
+
+                class Point:
+                    pass
+
+
+                def make(cls: type[Point]) -> Point:
+                    return cls()
+
+
+                P = Point
+                print(P, [P], P == Point)
+                make(P)
+                print(lib.Err)
+            "},
+        ),
+        (
+            "lib.py",
+            "class AppError(Exception): pass\nErr = AppError\n",
+        ),
+    ]), @"
+    input.py:8:15: error[unsupported-type] `type[Point]` has type type[Point]
+    input.py:13:7: error[unsupported-type] `P` has type <class 'Point'>
+    input.py:13:11: error[unsupported-type] `P` has type <class 'Point'>
+    input.py:13:15: error[unsupported-type] `P` has type <class 'Point'>
+    input.py:13:20: error[unsupported-type] `Point` has type <class 'Point'>
+    input.py:14:6: error[unsupported-type] `P` has type <class 'Point'>
+    input.py:15:7: error[unsupported-type] `lib.Err` has type <class 'AppError'>
+    ");
+}
+
+// A name that a function binds with `global` can hold another value.
+#[test]
+fn rejects_class_aliases_that_a_function_replaces() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        class AppError(Exception):
+            pass
+
+
+        Err = AppError
+
+
+        def change() -> None:
+            global Err
+            Err = 3
+
+
+        def fail() -> None:
+            raise Err('x')
+    "}), @"
+    input.py:14:11: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:14:11: error[not-callable] Object of type `Literal[3]` is not callable
     ");
 }

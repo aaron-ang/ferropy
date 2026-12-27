@@ -238,24 +238,8 @@ impl Emitter<'_, '_> {
                 }
             }
             Expr::Attribute(attr) => {
-                let guard = self.guard_module(&attr.value)?;
-                self.push(quote!(#guard));
-                if let Some(module) = self.program.module_of(self.module, &attr.value) {
-                    let name = attr.attr.as_str();
-                    if self.program.modules[module].cyclic {
-                        let (check, _) =
-                            self.read_global(module, name, RustType::None, Access::Attribute)?;
-                        self.push(quote!(#check;));
-                    } else if let Binding::Block(owner) = self.program.binding(module, name) {
-                        let owner = &self.program.modules[owner].name;
-                        return Err(Unsupported::error(
-                            attr,
-                            "unsupported-operation",
-                            format!("reading `{name}`, which `{owner}` binds in a block"),
-                            false,
-                        ));
-                    }
-                }
+                let checks = self.attribute_checks(attr)?;
+                self.push(checks);
             }
             Expr::Subscript(subscript) => {
                 self.check_bound(&subscript.value)?;
@@ -273,6 +257,31 @@ impl Emitter<'_, '_> {
             _ => {}
         }
         Ok(())
+    }
+
+    // Return the checks that a read of the module attribute `attr`, as in
+    // `module.NAME`, runs before the read: that its module is bound, and that
+    // a module in an import cycle has bound `NAME`.
+    pub(super) fn attribute_checks(&mut self, attr: &ExprAttribute) -> Result<TokenStream> {
+        let guard = self.guard_module(&attr.value)?;
+        let mut checks = quote!(#guard);
+        if let Some(module) = self.program.module_of(self.module, &attr.value) {
+            let name = attr.attr.as_str();
+            if self.program.modules[module].cyclic {
+                let (check, _) =
+                    self.read_global(module, name, RustType::None, Access::Attribute)?;
+                checks.extend(quote!(#check;));
+            } else if let Binding::Block(owner) = self.program.binding(module, name) {
+                let owner = &self.program.modules[owner].name;
+                return Err(Unsupported::error(
+                    attr,
+                    "unsupported-operation",
+                    format!("reading `{name}`, which `{owner}` binds in a block"),
+                    false,
+                ));
+            }
+        }
+        Ok(checks)
     }
 
     // Report whether the module's state holds values under `name`.
@@ -318,9 +327,7 @@ impl Emitter<'_, '_> {
     // unbound, because native code can read it only after such a value.
     pub(super) fn bind_type(&mut self, name: &str) {
         self.bind_import(name);
-        let db: &dyn ty_python_core::Db = self.model.db();
-        let mut definitions = analysis::definitions_named(&self.model, name);
-        definitions.retain(|definition| definition.file_scope(db).is_global());
+        let definitions = analysis::global_definitions(&self.model, name);
         let valued = definitions.len() > 1
             && definitions
                 .iter()

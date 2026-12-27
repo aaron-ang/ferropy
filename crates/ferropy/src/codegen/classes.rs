@@ -625,6 +625,23 @@ impl Emitter<'_, '_> {
         if !known && self.shared.rejected() {
             return Ok(ClassGuard::Undeclared);
         }
+        // The type gives the class that an alias names, so only the alias itself
+        // needs a check.
+        match expr {
+            Expr::Name(name) if self.program.reads_alias_name(self.module, name) => {
+                if self.poisoned.contains(name.id.as_str()) {
+                    return Ok(ClassGuard::Undeclared);
+                }
+                return Ok(ClassGuard::Declared(self.guard(name)?));
+            }
+            Expr::Attribute(attr) => {
+                let owner = self.program.module_of(self.module, &attr.value);
+                if owner.is_some_and(|owner| self.program.names_alias(owner, &attr.attr)) {
+                    return Ok(ClassGuard::Declared(Some(self.attribute_checks(attr)?)));
+                }
+            }
+            _ => {}
+        }
         let found = match expr {
             Expr::Name(name) => self.named_function(name, name, verb)?,
             Expr::Attribute(attr) => self.module_attribute_function(attr, attr, verb)?,

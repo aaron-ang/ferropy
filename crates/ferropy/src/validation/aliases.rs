@@ -1,6 +1,7 @@
 //! Reject the uses of a type alias that need the object it names.
 //!
-//! An alias has no native value, so only annotations can name it.
+//! An alias has no native value, so only annotations can name it, and code that
+//! uses a class of the program, which ty finds through the alias.
 
 use ruff_python_ast::{
     Expr, Operator, Stmt, TypeParams,

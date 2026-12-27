@@ -158,13 +158,90 @@ impl<'db> Program<'db> {
     }
 
     /// Report whether `expr`, in the module at `module`, can read a type alias
-    /// by the name that its statement or an import of it binds.
+    /// by the name that its statement or an import of it binds. An alias of a
+    /// class of the program does not count, because code can use it as the class.
     pub(crate) fn reads_alias(&self, module: usize, expr: &Expr) -> bool {
-        match expr {
+        let reads = match expr {
             Expr::Attribute(attr) => self
                 .module_of(module, &attr.value)
                 .is_some_and(|owner| self.names_alias(owner, &attr.attr)),
             Expr::Name(name) => self.reads_alias_name(module, name),
+            _ => false,
+        };
+        reads && !self.reads_class(module, expr, &mut HashSet::new())
+    }
+
+    // Report whether `expr`, in the module at `module`, reads a class of the
+    // program, by its own name or by aliases and imports that lead to it. Each
+    // of those must be the only definition of its name, so that no code sees
+    // another value.
+    fn reads_class<'a>(
+        &'a self,
+        module: usize,
+        expr: &'a Expr,
+        seen: &mut HashSet<(usize, &'a str)>,
+    ) -> bool {
+        let model = &self.modules[module].model;
+        if !matches!(expr.inferred_type(model), Some(Type::ClassLiteral(_))) {
+            return false;
+        }
+        match expr {
+            Expr::Name(name) => model.reaching_definitions(name).is_some_and(|reaching| {
+                match reaching.definitions() {
+                    [definition] => self.defines_class(*definition, &name.id, seen),
+                    _ => false,
+                }
+            }),
+            Expr::Attribute(attr) => self
+                .module_of(module, &attr.value)
+                .is_some_and(|owner| self.names_class(owner, &attr.attr, seen)),
+            _ => false,
+        }
+    }
+
+    fn names_class<'a>(
+        &'a self,
+        module: usize,
+        name: &'a str,
+        seen: &mut HashSet<(usize, &'a str)>,
+    ) -> bool {
+        match analysis::global_definitions(&self.modules[module].model, name).as_slice() {
+            [definition] => self.defines_class(*definition, name, seen),
+            _ => false,
+        }
+    }
+
+    fn defines_class<'a>(
+        &'a self,
+        definition: Definition<'db>,
+        name: &'a str,
+        seen: &mut HashSet<(usize, &'a str)>,
+    ) -> bool {
+        let db = self.modules[0].model.db();
+        let Some(module) = self.module_index(definition.file(db)) else {
+            return false;
+        };
+        let Module { model, parsed, .. } = &self.modules[module];
+        if !definition.file_scope(db).is_global() || !seen.insert((module, name)) {
+            return false;
+        }
+        let alone = || analysis::global_definitions(model, name).len() == 1;
+        match definition.kind(db) {
+            DefinitionKind::Class(_) => true,
+            DefinitionKind::ImportFrom(import) => {
+                let source = self.source_index(module, import.import(parsed));
+                alone()
+                    && source.is_some_and(|source| {
+                        self.names_class(source, &import.alias(parsed).name, seen)
+                    })
+            }
+            DefinitionKind::Assignment(assignment) => {
+                alone() && self.reads_class(module, assignment.value(parsed), seen)
+            }
+            DefinitionKind::AnnotatedAssignment(assignment) => {
+                let value = assignment.value(parsed);
+                alone() && value.is_some_and(|value| self.reads_class(module, value, seen))
+            }
             _ => false,
         }
     }
@@ -204,10 +281,7 @@ impl<'db> Program<'db> {
         // A module in an import cycle can read the name before the last
         // statement that binds it runs.
         let definitions = if *cyclic {
-            let db: &dyn ty_python_core::Db = model.db();
-            let mut definitions = analysis::definitions_named(model, name);
-            definitions.retain(|definition| definition.file_scope(db).is_global());
-            definitions
+            analysis::global_definitions(model, name)
         } else {
             self.module_definitions(module, name)
                 .map_or_else(Vec::new, |resolution| resolution.definitions().to_vec())
