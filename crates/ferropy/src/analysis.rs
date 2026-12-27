@@ -18,14 +18,14 @@ use anyhow::{Context, Result, anyhow};
 use ruff_db::files::{self, File};
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_ast::{
-    Alias, Expr, ExprName, ExprRef, Identifier, Pattern, PythonVersion, Stmt, StmtAssert,
-    StmtFunctionDef, helpers,
+    Alias, Expr, ExprAttribute, ExprName, ExprRef, Identifier, Pattern, PythonVersion, Stmt,
+    StmtAssert, StmtFunctionDef, helpers,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::{definition::Definition, place::ScopedPlaceId, semantic_index};
 use ty_python_semantic::types::{
-    KnownInstanceType, SpecialFormType, Type, TypeVarKind, ide_support,
+    KnownInstanceType, SpecialFormType, Type, TypeVarKind, ide_support, list_members,
 };
 use ty_python_semantic::{HasType, SemanticModel, TypeQualifiers};
 
@@ -112,6 +112,22 @@ pub(crate) fn is_final(model: &SemanticModel, name: &ExprName) -> bool {
     model
         .type_qualifiers(ExprRef::Name(name))
         .contains(TypeQualifiers::FINAL)
+}
+
+/// The type of the values that `attribute` can hold, before any narrowing.
+pub(crate) fn attribute_type<'db>(
+    model: &SemanticModel<'db>,
+    attribute: &ExprAttribute,
+) -> Option<Type<'db>> {
+    let ty = ide_support::static_member_type_for_attribute(model, attribute)?;
+    if !matches!(ty, Type::SlotDescriptor(_)) {
+        return Some(ty);
+    }
+    let object = attribute.value.inferred_type(model)?;
+    list_members::all_members(model.db(), &model.program_environment(), object)
+        .into_iter()
+        .find(|member| member.name == attribute.attr.id)
+        .map(|member| member.ty)
 }
 
 // Report whether ty types `expr` as `Never`, as it does a `NoReturn`
