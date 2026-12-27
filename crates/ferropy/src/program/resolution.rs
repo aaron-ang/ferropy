@@ -2,9 +2,11 @@ use ruff_db::{files::File, system::SystemPath};
 use ruff_python_ast::{Alias, Expr, Stmt, StmtImportFrom};
 use ruff_text_size::{Ranged as _, TextRange};
 use ty_module_resolver::{Module as ResolvedModule, ModuleName, SearchPath};
-use ty_python_semantic::{HasType, SemanticModel, types::Type};
+use ty_python_semantic::{SemanticModel, types::Type};
 
 use super::Program;
+
+use crate::analysis::aliases::InferredType;
 
 /// Where an import statement finds a module.
 pub(crate) enum Source {

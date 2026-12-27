@@ -7,13 +7,14 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::{
-    HasType, SemanticModel,
+    SemanticModel,
     types::{KnownClass, Type, UnionType, list_members},
 };
 
 use crate::{
     analysis::{
         self,
+        aliases::InferredType,
         classes::{Action, Classes, Lookup, MemberKind, Role},
     },
     program::Program,

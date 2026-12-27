@@ -409,6 +409,11 @@ impl Emitter<'_, '_> {
         if !parameter && analysis::implicit(&self.model, name) {
             return self.module_attribute(name);
         }
+        // The gate rejected the read. Continue with ty's type to collect
+        // further rejections.
+        if !parameter && self.program.reads_alias_name(self.module, name) {
+            return Ok((quote!(unreachable!()), self.ty(name)?));
+        }
         // A lambda's parameter is a local, even in module code.
         let function = parameter || self.returns.is_some();
         // Functions can bind a name that the module's own code has not, or

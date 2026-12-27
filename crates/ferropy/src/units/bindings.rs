@@ -10,10 +10,10 @@ use ty_python_core::{
     FileScopeId, SemanticIndex, definition::DefinitionKind, place::ScopedPlaceId,
     static_dunder_all, symbol::Symbol,
 };
-use ty_python_semantic::{HasType, types::Type};
+use ty_python_semantic::types::Type;
 
 use super::{Layout, Piece};
-use crate::analysis::{self, dead::Dead};
+use crate::analysis::{self, aliases::InferredType, dead::Dead};
 use crate::program::{Module, Program};
 
 /// A unit that may bind a name, with the code through which it may, such as

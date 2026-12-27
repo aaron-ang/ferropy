@@ -1,9 +1,13 @@
 //! Work around gaps in how ty narrows a type variable.
 
 use ruff_python_ast::Expr;
-use ty_python_semantic::{HasType, SemanticModel, types::Type};
+use ty_python_semantic::{SemanticModel, types::Type};
 
-use crate::{analysis, rust_type, syntax::Unsupported};
+use crate::{
+    analysis::{self, aliases::InferredType},
+    rust_type,
+    syntax::Unsupported,
+};
 
 /// Name the test that `value` is an instance of a class in `classes` that ty
 /// can wrongly prove false.

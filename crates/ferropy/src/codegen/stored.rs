@@ -8,14 +8,14 @@ use proc_macro2::{Ident, Literal, Span, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprCall, ExprLambda, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextSize};
-use ty_python_semantic::{HasType, types::Type};
+use ty_python_semantic::types::Type;
 
 use super::expr::{self, Typed};
 use super::functions::{self, boundary};
 use super::operands::Operand;
 use super::state::{Capture, Fallback, Kind};
 use super::{Emitter, Signature, Unsupported, comprehensions, imports};
-use crate::analysis::{self, closure};
+use crate::analysis::{self, aliases::InferredType, closure};
 use crate::program::FunctionRead;
 use crate::rust_type::RustType;
 

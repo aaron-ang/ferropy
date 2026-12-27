@@ -2,12 +2,13 @@ use anyhow::{Result, anyhow};
 use proc_macro2::TokenStream;
 use ruff_python_ast::Expr;
 use ruff_text_size::Ranged;
-use ty_python_semantic::{HasType, types::KnownClass};
+use ty_python_semantic::types::KnownClass;
 
 use super::{
     Emitter, Unsupported,
     expr::{self, Typed},
 };
+use crate::analysis::aliases::InferredType;
 use crate::rust_type::{self, RustType};
 
 #[derive(Clone, Copy)]

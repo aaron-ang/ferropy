@@ -5,7 +5,10 @@ use ty_python_semantic::SemanticModel;
 
 use super::{Emitter, Shared, expr::Typed, functions};
 use crate::rust_type::RustType;
-use crate::{analysis, syntax};
+use crate::{
+    analysis::{self, aliases},
+    syntax,
+};
 
 #[derive(Clone)]
 pub(super) struct Constant {
@@ -50,7 +53,7 @@ fn literal(expr: &Expr) -> Option<(TokenStream, TokenStream, RustType)> {
 // through a function.
 pub(super) fn inert(model: &SemanticModel, stmt: &Stmt) -> bool {
     match stmt {
-        _ if analysis::type_variable(model, stmt).is_some() => true,
+        _ if aliases::type_name(model, stmt).is_some() => true,
         Stmt::FunctionDef(def) => functions::literal_defaults(def),
         Stmt::ClassDef(class) => {
             class.arguments.is_none() && class.body.iter().all(|stmt| inert(model, stmt))

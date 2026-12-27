@@ -2,11 +2,11 @@ use std::collections::HashMap;
 
 use ruff_python_ast::{Expr, ExprAttribute, ExprGenerator, ExprLambda, visitor};
 use ruff_text_size::Ranged;
-use ty_python_semantic::{HasType as _, types::Type};
+use ty_python_semantic::types::Type;
 
 use super::super::{Cause, Effect, Invocation, Phase, Value, Values, resolve};
 use super::{Collector, plain, unknown};
-use crate::analysis;
+use crate::analysis::{self, aliases::InferredType as _};
 
 impl<'a> Collector<'_, 'a, '_> {
     pub(super) fn expr(&mut self, expr: &'a Expr) -> Values {

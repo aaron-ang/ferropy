@@ -16,9 +16,12 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::definition::DefinitionKind;
-use ty_python_semantic::{HasType, SemanticModel, types::Type};
+use ty_python_semantic::{SemanticModel, types::Type};
 
-use crate::{analysis, program, third_party};
+use crate::{
+    analysis::{self, aliases::InferredType},
+    program, third_party,
+};
 
 /// The code in a module that `CPython` never runs: what follows a `return`,
 /// `raise`, `break` or `continue` in the same block, and the branches that a

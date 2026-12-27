@@ -3,13 +3,13 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
-use ty_python_semantic::{HasType, types::Type};
+use ty_python_semantic::types::Type;
 
 use super::{
     Kind, Layout, Reference, Unit,
     bindings::{self, Binding, Owners},
 };
-use crate::analysis;
+use crate::analysis::{self, aliases::InferredType};
 use crate::program::{self, Program};
 
 /// Fill in each unit's references, in source order: the program functions

@@ -9,7 +9,7 @@ use ruff_python_ast::{
 use ruff_python_stdlib::identifiers;
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::{
-    HasType, SemanticModel,
+    SemanticModel,
     types::{Type, list_members},
 };
 
@@ -17,6 +17,7 @@ use super::Validator;
 use crate::{
     analysis::{
         self,
+        aliases::InferredType,
         classes::{Action, Base, Classes, HOOKS, Lookup, MemberKind, Role, Scope, TEXT},
         exceptions::{self, Attribute},
     },

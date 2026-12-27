@@ -11,7 +11,12 @@ use ruff_python_ast::{
 use ruff_text_size::{Ranged, TextRange};
 
 use super::{Emitter, Unsupported, classes, expr, projection::Consumption};
-use crate::analysis::{self, flow, named, ownership::Operations};
+use crate::analysis::{
+    self,
+    aliases::{self, TypeName},
+    flow, named,
+    ownership::Operations,
+};
 use crate::rust_type::RustType;
 use crate::syntax;
 
@@ -240,9 +245,12 @@ impl Emitter<'_, '_> {
     }
 
     fn statement(&mut self, stmt: &Stmt) -> Result<()> {
-        // A type variable has no runtime value, so its name only records that
+        // A type variable or alias has no runtime value, so its name only records that
         // the declaration ran.
-        if let Some(name) = analysis::type_variable(&self.model, stmt) {
+        if let Some(TypeName { name, value }) = aliases::type_name(&self.model, stmt) {
+            if let Some(value) = value {
+                self.evaluate_type(value)?;
+            }
             self.bind_import(name.id.as_str());
             return Ok(());
         }

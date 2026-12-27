@@ -4,12 +4,14 @@ use std::collections::HashSet;
 
 use ruff_python_ast::{MatchCase, PatternMatchClass, PatternOrKeyword, visitor};
 use ruff_text_size::Ranged;
-use ty_python_semantic::{HasType, types::Type};
+use ty_python_semantic::types::Type;
 
 use super::{Validator, classes};
 use crate::{
     analysis::{
-        self, class_patterns,
+        self,
+        aliases::InferredType,
+        class_patterns,
         classes::Lookup,
         exceptions::{self, Attribute},
     },

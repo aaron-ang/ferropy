@@ -1,5 +1,6 @@
 //! Shared Python loading, name resolution, control flow, ownership and execution effects.
 
+pub(crate) mod aliases;
 pub(crate) mod class_patterns;
 pub(crate) mod classes;
 pub(crate) mod closure;
@@ -25,13 +26,13 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::{definition::Definition, place::ScopedPlaceId, semantic_index};
-use ty_python_semantic::types::{
-    KnownInstanceType, SpecialFormType, Type, TypeVarKind, ide_support, list_members,
-};
-use ty_python_semantic::{HasType, SemanticModel, TypeQualifiers};
+use ty_python_semantic::types::{SpecialFormType, Type, ide_support, list_members};
+use ty_python_semantic::{SemanticModel, TypeQualifiers};
 
 use crate::db::TranspilerDb;
 use crate::python_version;
+
+use self::aliases::InferredType;
 
 /// How the loaded file will be used.
 #[derive(Clone, Copy)]
@@ -287,24 +288,6 @@ pub(crate) fn module_level(model: &SemanticModel, name: &ExprName) -> bool {
                 .iter()
                 .all(|definition| definition.file_scope(db).is_global())
     })
-}
-
-/// The name that `stmt` binds to a type variable, as `T = TypeVar("T")` does.
-pub(crate) fn type_variable<'a>(model: &SemanticModel, stmt: &'a Stmt) -> Option<&'a ExprName> {
-    let Stmt::Assign(assign) = stmt else {
-        return None;
-    };
-    let [Expr::Name(name)] = assign.targets.as_slice() else {
-        return None;
-    };
-    let ty = assign.value.as_call_expr()?.inferred_type(model)?;
-    is_type_variable_object(model, ty).then_some(name)
-}
-
-/// Report whether `ty` is that of a type variable itself, not of its values.
-pub(crate) fn is_type_variable_object(model: &SemanticModel, ty: Type) -> bool {
-    matches!(ty, Type::KnownInstance(KnownInstanceType::TypeVar(variable))
-        if variable.kind(model.db()) == TypeVarKind::LegacyTypeVar)
 }
 
 /// Collect the names that `stmt` assigns, defines or imports in its scope.

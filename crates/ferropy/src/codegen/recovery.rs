@@ -8,10 +8,10 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::definition::DefinitionKind;
-use ty_python_semantic::{HasType, SemanticModel, types::Type};
+use ty_python_semantic::{SemanticModel, types::Type};
 
 use super::{Emitter, Shared, Unsupported, comprehensions::Frame, expr::Typed};
-use crate::analysis::{self, named, ownership::Operations};
+use crate::analysis::{self, aliases::InferredType, named, ownership::Operations};
 
 struct PartialTypes<'a, 'b, 'db> {
     scope: &'a Emitter<'b, 'db>,
@@ -19,7 +19,7 @@ struct PartialTypes<'a, 'b, 'db> {
 }
 
 impl PartialTypes<'_, '_, '_> {
-    fn incomplete(&self, node: &(impl HasType + Ranged)) -> bool {
+    fn incomplete(&self, node: &(impl InferredType + Ranged)) -> bool {
         match node.inferred_type(&self.scope.model) {
             Some(Type::FunctionLiteral(_) | Type::ModuleLiteral(_) | Type::ClassLiteral(_)) => {
                 false

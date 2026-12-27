@@ -3,12 +3,15 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use ruff_python_ast::{Expr, Stmt, StmtFor, StmtWhile};
 use ruff_text_size::Ranged as _;
-use ty_python_semantic::{HasType as _, types::KnownClass};
+use ty_python_semantic::types::KnownClass;
 
 use super::function::Emitter;
 use super::sites::{self, Candidate, Check};
 use super::values::{Repr, Shape, Value};
-use crate::{analysis, rust_type};
+use crate::{
+    analysis::{self, aliases::InferredType as _},
+    rust_type,
+};
 
 impl Emitter<'_, '_> {
     pub(super) fn while_stmt(&mut self, stmt: &StmtWhile) -> Result<TokenStream> {

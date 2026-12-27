@@ -16,13 +16,14 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::{
-    HasType, SemanticModel,
+    SemanticModel,
     types::{KnownClass, Type, TypeVarKind},
 };
 
 use crate::{
     analysis::{
         self,
+        aliases::{self, InferredType},
         exceptions::{self, Builtin},
     },
     program::Program,
@@ -588,6 +589,7 @@ impl<'a, 'db> Classes<'a, 'db> {
         enclosing: Option<usize>,
     ) -> Vec<(usize, bool)> {
         let db = model.db();
+        let ty = aliases::expand(db, ty);
         match ty {
             Type::Union(union) => union
                 .elements(db)
