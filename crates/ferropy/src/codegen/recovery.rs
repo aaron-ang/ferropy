@@ -127,6 +127,8 @@ impl<'db> Emitter<'_, 'db> {
             silenced: Vec::new(),
             poisoned: self.poisoned.clone(),
             early: self.early.clone(),
+            rebound: self.rebound.clone(),
+            declared: self.declared.clone(),
             early_modules: self.early_modules.clone(),
         }
     }

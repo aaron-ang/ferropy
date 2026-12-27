@@ -333,14 +333,15 @@ fn identity_like_cpython(python: &str) {
     same_output(&dir, &binary, &program, python);
 }
 
+// `load` tests a global that it rebinds, which only the interpreter runs.
 fn global_lifetime_like_cpython(python: &str) {
     let dir = support::test_dir();
     let program = Program::from(include_str!("../fixtures/global_lifetime.py"));
     let (binary, warning) = build(&dir, &program, python);
     let expected = if python == "3.11" {
-        "so all 3 of its 3 units run from source"
+        "so all 4 of its 4 units run from source"
     } else {
-        "so 1 of its 3 units run from source"
+        "so 2 of its 4 units run from source"
     };
     assert!(warning.contains(expected), "{warning}");
     same_output(&dir, &binary, &program, python);

@@ -9,11 +9,13 @@ use ruff_db::{parsed::ParsedModuleRef, source};
 use ruff_python_ast::{
     Alias, CmpOp, Comprehension, ConversionFlag, Decorator, ExceptHandler, Expr, ExprCall,
     ExprContext, ExprGenerator, ExprLambda, ExprList, ExprName, ExprStarred, ExprTuple, Identifier,
-    InterpolatedStringElement, Keyword, Parameter, ParameterWithDefault, Parameters, Stmt, StmtFor,
-    StmtFunctionDef, StmtImportFrom, StmtRaise, StmtReturn, StmtTry, UnaryOp,
+    InterpolatedStringElement, Keyword, Operator, Parameter, ParameterWithDefault, Parameters,
+    Stmt, StmtAugAssign, StmtFor, StmtFunctionDef, StmtImportFrom, StmtRaise, StmtReturn, StmtTry,
+    UnaryOp,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextLen, TextRange};
+use ty_python_core::{FileScopeId, semantic_index};
 use ty_python_semantic::{
     HasType, SemanticModel,
     types::{KnownClass, ProgramEnvironment, Type},
@@ -24,9 +26,11 @@ use crate::{
         self,
         closure::{self, Binding},
         exceptions::{self, Raised},
+        literals::Uses,
+        rebinding::{self, Rebound},
         unwinding,
     },
-    codegen::Crate,
+    codegen::{self, Crate},
     diagnostics::Report,
     exports,
     program::{self, Module, Program, Source},
@@ -38,11 +42,16 @@ use crate::{
 /// findings in one report.
 pub(crate) fn validate(program: &Program, kind: Crate) -> Result<(), Report> {
     let mut tainted = vec![HashSet::new(); program.modules.len()];
+    let rebound: Vec<_> = program
+        .modules
+        .iter()
+        .map(|module| Rebound::new(&module.model, &module.parsed))
+        .collect();
     let mut report = loop {
         let mut changed = false;
         let mut report = Report::default();
         for module in (0..program.modules.len()).rev() {
-            let (findings, bindings) = validate_module(program, module, &tainted);
+            let (findings, bindings) = validate_module(program, module, &tainted, &rebound);
             let before = tainted[module].len();
             tainted[module].extend(bindings);
             changed |= tainted[module].len() != before;
@@ -132,6 +141,7 @@ fn validate_module(
     program: &Program,
     module: usize,
     poisoned: &[HashSet<TextRange>],
+    rebound: &[Rebound],
 ) -> (Report, HashSet<TextRange>) {
     let Module { model, parsed, .. } = &program.modules[module];
     let report = Report::from_ty(model);
@@ -158,11 +168,13 @@ fn validate_module(
         imported: imported(model, parsed.suite()),
         tainted: HashSet::new(),
         poisoned,
+        rebound,
         ty_errors,
         holders: HashSet::new(),
     };
     validator.visit_body(parsed.suite());
     validator.unproven(None, parsed.suite());
+    validator.check_rebound();
     named::check(model, parsed.suite(), &mut validator.report);
     type_checking::check(model, parsed, &mut validator.report);
     (validator.report, validator.tainted)
@@ -199,6 +211,8 @@ struct Validator<'a, 'db> {
     // such a name repeats the error.
     tainted: HashSet<TextRange>,
     poisoned: &'a [HashSet<TextRange>],
+    // The variables that functions rebind in each module.
+    rebound: &'a [Rebound],
     // Ranges ty reports, whose types are a consequence of that error.
     ty_errors: HashSet<TextRange>,
     // Expressions whose value can be a generator: what a statement
@@ -207,7 +221,7 @@ struct Validator<'a, 'db> {
     holders: HashSet<TextRange>,
 }
 
-impl<'a> Validator<'a, '_> {
+impl<'a, 'db> Validator<'a, 'db> {
     fn visit_caught_classes(&mut self, classes: &Expr) {
         for (class, unsupported) in exceptions::caught(self.model, classes).filter_map(Result::err)
         {
@@ -396,6 +410,10 @@ impl<'a> Validator<'a, '_> {
                         || self.imported.contains(name.id.as_str())) =>
             {
                 let construct = format!("deleting the function or import `{}`", name.id);
+                self.unsupported(name.range(), &Unsupported::new(construct, false));
+            }
+            Expr::Name(name) if rebinding::is_nonlocal(self.model, name) => {
+                let construct = format!("deleting `{}`, which an outer function binds,", name.id);
                 self.unsupported(name.range(), &Unsupported::new(construct, false));
             }
             Expr::Name(_) => {}
@@ -679,8 +697,7 @@ impl<'a> Validator<'a, '_> {
     }
 
     // Check an attribute of a first-party module, a value of that module, and
-    // report whether `expr` is one. Only the module's own code assigns it,
-    // which keeps ty's narrowing of module state sound.
+    // report whether `expr` is one.
     fn module_attribute(&mut self, expr: &'a Expr) -> bool {
         let Expr::Attribute(attr) = expr else {
             return false;
@@ -698,6 +715,13 @@ impl<'a> Validator<'a, '_> {
                 self.check_type_from(expr, &[]);
             } else {
                 self.check_type(expr);
+                let module = self.program.module_of(self.module, &attr.value);
+                self.check_outside(
+                    expr.range(),
+                    expr.inferred_type(self.model),
+                    module,
+                    &attr.attr,
+                );
             }
         } else {
             let unsupported = Unsupported::new("assigning to another module's attribute", false);
@@ -760,14 +784,7 @@ impl<'a> Validator<'a, '_> {
     fn check_shared(&mut self, generator: &ExprGenerator) {
         let shared = closure::shared(self.model, self.parsed, generator);
         let pruned = !shared.is_empty() && analysis::prunes(self.model, generator.range());
-        let mut indices = Indices(Vec::new());
-        indices.visit_expr(&generator.elt);
-        for clause in &generator.generators {
-            indices.visit_expr(&clause.iter);
-            for condition in &clause.ifs {
-                indices.visit_expr(condition);
-            }
-        }
+        let uses = Uses::in_generator(self.model, generator);
         for variable in &shared {
             for read in &variable.reads {
                 if read.inferred_type(self.model).is_none() {
@@ -777,11 +794,7 @@ impl<'a> Validator<'a, '_> {
                     self.reject_shared(read);
                     break;
                 };
-                let indexed = indices
-                    .0
-                    .iter()
-                    .any(|index| index.contains_range(read.range()));
-                if !exact && (pruned || indexed) {
+                if !exact && (pruned || uses.contains(read.range())) {
                     self.reject_shared(read);
                     break;
                 }
@@ -797,34 +810,203 @@ impl<'a> Validator<'a, '_> {
         self.unsupported(read.range(), &Unsupported::new(construct, true));
     }
 
+    // ty keeps a variable's narrowed type across a call, which can run a
+    // function that rebinds the variable. Accept a read only at a type that
+    // fits every binding, up to a literal value that nothing depends on. The emitter resolves functions, classes and
+    // imports by name, so nothing may rebind one.
+    fn check_rebound(&mut self) {
+        let rebound = &self.rebound[self.module];
+        let suite = self.parsed.suite();
+        for ((scope, name), bindings) in rebound.iter() {
+            let holder = self.function_scope(*scope);
+            let bindings = closure::bindings_at(holder, suite, bindings);
+            if bindings
+                .iter()
+                .any(|binding| self.function_binding(binding))
+            {
+                let construct =
+                    format!("rebinding `{name}`, which a function, class or import binds,");
+                for range in rebinding::declarations(suite, name) {
+                    self.unsupported(range, &Unsupported::new(construct.clone(), false));
+                }
+            }
+        }
+        for read in rebinding::reads(self.model, suite, rebound) {
+            let Some(((holder, _), bindings)) = rebound.find(self.model, read) else {
+                continue;
+            };
+            if read.inferred_type(self.model).is_none() {
+                continue;
+            }
+            let bindings = closure::bindings_at(self.function_scope(holder), suite, bindings);
+            if bindings
+                .iter()
+                .any(|binding| self.function_binding(binding))
+            {
+                continue;
+            }
+            let exact = self.fits(read, &bindings);
+            if exact.is_none_or(|exact| !exact && self.literals_decide()) {
+                let construct = format!(
+                    "narrowing `{}`, which a function can rebind, instead of a local variable",
+                    read.id
+                );
+                self.unsupported(read.range(), &Unsupported::new(construct, false));
+            }
+        }
+    }
+
+    // Check a read, at `range` and of type `ty`, of the variable `name` of
+    // `module`, which a function there can rebind at any time.
+    fn check_outside(
+        &mut self,
+        range: TextRange,
+        ty: Option<Type<'db>>,
+        module: Option<usize>,
+        name: &str,
+    ) {
+        let (Some(ty), Some(module)) = (ty, module) else {
+            return;
+        };
+        let Some(bindings) = self.rebound[module].global(name) else {
+            return;
+        };
+        let Module { model, parsed, .. } = &self.program.modules[module];
+        let bindings = closure::bindings_at(None, parsed.suite(), bindings);
+        if self
+            .accepts(ty, model, &bindings)
+            .is_none_or(|exact| !exact && self.literals_decide())
+        {
+            let construct = format!(
+                "narrowing `{name}`, which a function of `{}` can rebind, instead of a local variable",
+                self.program.modules[module].name
+            );
+            self.unsupported(range, &Unsupported::new(construct, false));
+        }
+    }
+
+    // Report whether ty decides any code of the program from a literal value
+    // that a variable or a call has. The value of a stale read can reach such
+    // code through other names, arguments and results.
+    fn literals_decide(&self) -> bool {
+        self.program
+            .modules
+            .iter()
+            .any(|module| Uses::in_body(&module.model, module.parsed.suite()).decide())
+    }
+
+    fn function_scope(&self, scope: FileScopeId) -> Option<&'a StmtFunctionDef> {
+        let db: &dyn ty_python_core::Db = self.model.db();
+        let index = semantic_index(db, self.model.program_file());
+        let function = index.scope(scope).node().as_function()?;
+        Some(function.node(self.parsed))
+    }
+
     // Report whether a variable that `read` reads through a shared cell can
     // hold the value of each of `bindings` at the type ty gives the read:
     // `Some(true)` when ty's type accepts every binding, `Some(false)` when
     // each other binding only has the same scalar Rust type, so code that ty
     // decides from a literal value may be wrong, and `None` otherwise.
     fn fits(&self, read: &ExprName, bindings: &[Binding]) -> Option<bool> {
+        self.accepts(read.inferred_type(self.model)?, self.model, bindings)
+    }
+
+    // Report the same for a read of type `ty` and bindings in the module of
+    // `model`.
+    fn accepts(
+        &self,
+        ty: Type<'db>,
+        model: &SemanticModel<'db>,
+        bindings: &[Binding],
+    ) -> Option<bool> {
         let db = self.model.db();
-        let ty = read.inferred_type(self.model)?;
         let kind = rust_type::to_rust_type(db, &self.environment, ty)
             .ok()
             .filter(|&kind| scalar(kind));
         let mut exact = true;
         for binding in bindings {
             let bound = match binding {
-                Binding::Name(target) => target.inferred_type(self.model),
-                Binding::Parameter(parameter) => parameter.inferred_type(self.model),
-                Binding::Other => None,
-            }?;
-            if bound.is_assignable_to(db, &self.environment, ty) {
-                continue;
+                Binding::Name(target) => vec![target.inferred_type(model)?],
+                Binding::Augmented(assign) => self.augmented(assign, model)?,
+                Binding::Parameter(parameter) => vec![parameter.inferred_type(model)?],
+                Binding::Other => return None,
+            };
+            for bound in bound {
+                if bound.is_assignable_to(db, &self.environment, ty) {
+                    continue;
+                }
+                let other = rust_type::to_rust_type(db, &self.environment, bound).ok()?;
+                if !kind.is_some_and(|kind| kind.join(other) == kind) {
+                    return None;
+                }
+                exact = false;
             }
-            let other = rust_type::to_rust_type(db, &self.environment, bound).ok()?;
-            if !kind.is_some_and(|kind| kind.join(other) == kind) {
-                return None;
-            }
-            exact = false;
         }
         Some(exact)
+    }
+
+    // The types that cover the result of an augmented assignment, or `None`
+    // for a result that the types of the operands do not show.
+    fn augmented(
+        &self,
+        assign: &StmtAugAssign,
+        model: &SemanticModel<'db>,
+    ) -> Option<Vec<Type<'db>>> {
+        let db = self.model.db();
+        let class = |class: KnownClass| class.to_instance(db, &self.environment);
+        let represented = |ty| rust_type::to_rust_type(db, &self.environment, ty).ok();
+        let target = assign.target.inferred_type(model)?;
+        let value = assign.value.inferred_type(model)?;
+        let bitwise = matches!(
+            assign.op,
+            Operator::BitAnd | Operator::BitOr | Operator::BitXor
+        );
+        let exponent = codegen::signed_literal(&assign.value);
+        let element = |ty: Type<'db>| {
+            [KnownClass::Set, KnownClass::FrozenSet]
+                .into_iter()
+                .find_map(|class| ty.known_specialization(db, &self.environment, class))
+                .and_then(|specialization| specialization.types(db).first().copied())
+        };
+        Some(match (represented(target)?, represented(value)?) {
+            _ if assign.op == Operator::MatMult => return None,
+            _ if assign.op == Operator::Pow && exponent.is_none() => return None,
+            (RustType::String, _) => vec![class(KnownClass::Str)],
+            // These change the target and store it again.
+            (RustType::List | RustType::Set, _) => vec![target],
+            (RustType::FrozenSet, _)
+                if matches!(assign.op, Operator::BitAnd | Operator::Sub)
+                    || element(value)?.is_assignable_to(
+                        db,
+                        &self.environment,
+                        element(target)?,
+                    ) =>
+            {
+                vec![target]
+            }
+            (left, RustType::String) if left.is_numeric() => vec![class(KnownClass::Str)],
+            (left, RustType::List) if left.is_numeric() => vec![value],
+            (RustType::Bool, RustType::Bool) if bitwise => vec![class(KnownClass::Bool)],
+            (RustType::Bool | RustType::Int, RustType::Bool | RustType::Int) => {
+                let divides = assign.op == Operator::Div
+                    || assign.op == Operator::Pow && exponent.is_some_and(|exponent| exponent < 0);
+                vec![class(if divides {
+                    KnownClass::Float
+                } else {
+                    KnownClass::Int
+                })]
+            }
+            (RustType::Complex, right) if right.is_numeric() => vec![class(KnownClass::Complex)],
+            (left, RustType::Complex) if left.is_numeric() => vec![class(KnownClass::Complex)],
+            (left, right) if left.is_numeric() && right.is_numeric() => {
+                let mut types = vec![class(KnownClass::Float)];
+                if left == RustType::Number || right == RustType::Number {
+                    types.extend([target, value, class(KnownClass::Int)]);
+                }
+                types
+            }
+            _ => return None,
+        })
     }
 
     // Report whether `binding` binds a function, a class or another value
@@ -832,7 +1014,7 @@ impl<'a> Validator<'a, '_> {
     // parameter not annotated `Callable`.
     fn function_binding(&self, binding: &Binding) -> bool {
         match binding {
-            Binding::Name(_) => false,
+            Binding::Name(_) | Binding::Augmented(_) => false,
             Binding::Parameter(parameter) => self.callable_parameter(parameter),
             Binding::Other => true,
         }
@@ -1107,6 +1289,8 @@ impl<'a> Validator<'a, '_> {
                 self.tainted.insert(alias.range());
             } else {
                 self.check_imported(alias);
+                let ty = alias.inferred_type(self.model);
+                self.check_outside(alias.range(), ty, source, &alias.name);
             }
         }
     }
@@ -1640,18 +1824,6 @@ fn scalar(ty: RustType) -> bool {
         RustType::Optional(inner) => scalar(*inner),
         RustType::String | RustType::None => true,
         _ => ty.is_numeric(),
-    }
-}
-
-// The subscripts' indices, whose literal values ty uses to type an item.
-struct Indices(Vec<TextRange>);
-
-impl<'a> Visitor<'a> for Indices {
-    fn visit_expr(&mut self, expr: &'a Expr) {
-        if let Expr::Subscript(subscript) = expr {
-            self.0.push(subscript.slice.range());
-        }
-        visitor::walk_expr(self, expr);
     }
 }
 

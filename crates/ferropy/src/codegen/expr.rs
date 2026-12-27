@@ -754,7 +754,7 @@ impl Emitter<'_, '_> {
 
 // The AST stores the minus sign separately, so the magnitude of i64::MIN
 // is the one supported positive operand that does not itself fit in i64.
-pub(super) fn signed_literal(expr: &Expr) -> Option<i64> {
+pub(crate) fn signed_literal(expr: &Expr) -> Option<i64> {
     let (literal, negative) = match expr {
         Expr::UnaryOp(u) if matches!(u.op, UnaryOp::USub | UnaryOp::UAdd) => {
             (u.operand.as_ref(), u.op == UnaryOp::USub)
