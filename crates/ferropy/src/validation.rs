@@ -794,10 +794,12 @@ impl<'a, 'db> Validator<'a, 'db> {
 
     // ty types the code of a generator expression with the values the
     // variables it reads hold when the scope creates it, though a variable
-    // the scope shares with it may change before it runs (astral-sh/ty#4876).
+    // the scope shares with it may change before it runs.
     // Accept a shared variable only where each value the scope can bind
     // has ty's type, up to the literal value of a scalar, which only a
     // subscript or code that ty proves never runs could depend on.
+    // TODO: Delete this check once ty types those reads with every value
+    // (astral-sh/ty#4876).
     fn check_shared(&mut self, generator: &ExprGenerator) {
         let shared = closure::shared(self.model, self.parsed, generator);
         let pruned = !shared.is_empty() && analysis::prunes(self.model, generator.range());

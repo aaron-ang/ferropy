@@ -9,8 +9,10 @@
 //! from ty, so a read is accepted once ty follows the path.
 //!
 //! TODO: ty releases after 0.0.25 follow exceptions and jumps into `finally`
-//! (<https://github.com/astral-sh/ruff/pull/24886>). The tests in
-//! `unwinding/tests.rs` fail after that upgrade and name what to delete.
+//! (<https://github.com/astral-sh/ruff/pull/24886>), but still ignore
+//! exceptions from formatting and hashing. After the upgrade, handle `finally`
+//! only in statements where `Raises` finds one. The tests in
+//! `unwinding/tests.rs` that fail name what to change.
 
 use std::collections::{HashMap, HashSet};
 
@@ -298,7 +300,8 @@ impl<'db> Scope<'_, 'db> {
         }
     }
 
-    // ty records only the type that an augmented assignment reads.
+    // TODO: ty records only the type that an augmented assignment reads. Delete
+    // this method once ty records the type that it stores.
     fn augment(&mut self, assign: &StmtAugAssign) {
         let Some(key) = self.key(&assign.target) else {
             return;
@@ -526,6 +529,7 @@ impl<'a> Visitor<'a> for Scope<'_, '_> {
 }
 
 // The exceptions that ty ignores, such as those from formatting and hashing.
+// TODO: Delete each case once ty sees its exception.
 struct Raises<'a, 'db> {
     model: &'a SemanticModel<'db>,
     any: bool,

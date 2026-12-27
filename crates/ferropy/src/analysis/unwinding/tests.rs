@@ -1,5 +1,5 @@
 //! Pin the gaps in ty's analysis that this module covers. A test fails once ty
-//! closes its gap, and its message names the code to delete.
+//! closes its gap, and its message names the code to change.
 
 use indoc::indoc;
 
@@ -7,10 +7,12 @@ use super::*;
 use crate::testing;
 
 const FINALLY: &str = "ty follows this path into `finally`. When every test with this message \
-                       fails, delete the regions that `Scope::try` adds for a `finally` clause.";
+                       fails, let `Scope::try` add regions for a `finally` clause only if \
+                       `Raises` finds an exception in the clauses before it, which ty still \
+                       ignores.";
 
 const RAISES: &str = "ty sees this exception. Delete its case in `Raises`, and all of `Raises` \
-                      with the region of the `except` clauses when no case is left.";
+                      with the regions that depend on it when no case is left.";
 
 // The type that ty gives the last read of `name` in `body`, a function that
 // takes `count: int`, `spec: str` and `text: str | None`.
@@ -141,7 +143,8 @@ fn ty_ignores_a_finally_clause_that_only_an_exception_reaches() {
             print(count)"});
     assert!(
         !runs,
-        "ty reaches this `finally` clause. Delete its rejection in `Scope::try`."
+        "ty reaches this `finally` clause. Let `Scope::try` reject one only if `Raises` finds an \
+         exception in the clauses before it, which ty still ignores."
     );
 }
 
@@ -161,7 +164,10 @@ fn ty_ignores_an_exception_that_finally_raises_after_a_jump() {
                 print(text)
         "},
     );
-    assert_eq!(read, r#"Literal["a"]"#, "{RAISES}");
+    assert_eq!(
+        read, r#"Literal["a"]"#,
+        "ty sees this exception. Delete only the `finalbody` case in `Raises`."
+    );
 }
 
 #[test]

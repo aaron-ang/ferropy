@@ -404,6 +404,7 @@ impl<'db> Emitter<'_, 'db> {
 
     // Report values that are not orderable, or an iterable, such as an
     // instance of a list subclass, whose element types ty does not expose.
+    // TODO: Delete the case without types once ty exposes them.
     fn check_ordered(
         &self,
         call: &ExprCall,
