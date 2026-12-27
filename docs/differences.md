@@ -103,6 +103,19 @@ CPython support crate requires 3.14.11 or 3.15.3 and later to honor
 native-loop GC stop requests; earlier patch releases keep running from
 source.
 
+Native functions run without a Python frame. A function that calls `locals`,
+`eval`, `sys._getframe`, a `logging` method or another standard library
+function that reads its caller's frame therefore runs from source, as does one
+that calls a value whose type does not say what it runs, such as a `Callable`
+parameter. This difference remains:
+
+- Code that a native function calls does not see it on the call stack.
+  `warnings.warn` with `stacklevel=2` in a Python helper names the caller of
+  the native function, and `namedtuple` records that caller's module. An
+  iterator that calls `locals` or `eval` only once something consumes it, such
+  as `map(eval, names)` that another function made, reads the frame of the
+  native function's caller.
+
 ## Crashes
 
 A fallback binary without native functions runs a host stripped of its

@@ -4,25 +4,14 @@ use quote::{ToTokens as _, format_ident, quote};
 use ruff_db::source;
 use ruff_python_ast::{BoolOp, Expr, ExprBinOp, Number, Operator, UnaryOp};
 use ruff_text_size::{Ranged as _, TextRange};
+use ty_python_semantic::HasType as _;
 
+use super::callees;
 use super::function::{Emitter, local_ident};
 use super::global_ident;
 use super::numbers::{self, binds_in};
 use super::sites::{self, Check, ConstantUse};
 use super::values::{self, Repr, Reshare, Shape, Value};
-
-/// Builtins that read or change the calling frame, which a native body
-/// does not have: they would act on the frame of its Python caller.
-pub(super) const FRAME_BUILTINS: &[&str] = &[
-    "breakpoint",
-    "dir",
-    "eval",
-    "exec",
-    "globals",
-    "locals",
-    "super",
-    "vars",
-];
 
 impl Emitter<'_, '_> {
     /// Emit `expr` as a condition: a Rust `bool` expression.
@@ -57,6 +46,14 @@ impl Emitter<'_, '_> {
     }
 
     pub(super) fn expr(&mut self, expr: &Expr) -> Result<Value> {
+        // Called later, a function that reads the frame would read its
+        // caller's.
+        if let Expr::Name(_) | Expr::Attribute(_) = expr
+            && let Some(ty) = expr.inferred_type(self.model)
+            && callees::reads_frame(self.model, ty)
+        {
+            return Err(Self::block(expr.range(), callees::READS_FRAME));
+        }
         let value = match expr {
             Expr::NoneLiteral(_) => Value::object(quote!(py.None().into_bound(py))),
             Expr::BooleanLiteral(literal) => {
@@ -76,19 +73,7 @@ impl Emitter<'_, '_> {
                 Value::object(quote!(PyBytes::new(py, #bytes).into_any()))
             }
             Expr::FString(fstring) => self.fstring(fstring)?,
-            Expr::Name(name) => {
-                // Called later, a builtin that reads the frame would read
-                // its caller's.
-                if !self.storage.contains_key(name.id.as_str())
-                    && FRAME_BUILTINS.contains(&name.id.as_str())
-                {
-                    return Err(Self::block(
-                        name.range,
-                        "a builtin that reads the calling frame",
-                    ));
-                }
-                self.name(name.id.as_str(), name.range)
-            }
+            Expr::Name(name) => self.name(name.id.as_str(), name.range),
             Expr::BinOp(binop) => self.binop(binop)?,
             Expr::UnaryOp(unary) => {
                 let family = if unary.op == UnaryOp::Not {

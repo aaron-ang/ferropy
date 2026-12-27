@@ -89,20 +89,20 @@ fn places_units_the_runtime_emitter_cannot_emit() {
         import logging
 
 
-        def warn(message: str) -> None:
-            log = logging.getLogger("mixed")
-            log.warning(message)
+        def disable(name: str) -> None:
+            log = logging.getLogger(name)
+            log.disabled = True
 
 
         def untyped(x):
             return x
 
 
-        warn("careful")
+        disable("mixed")
     "#};
     let mixed = mixed(source, PythonVersion::PY314).unwrap();
     insta::assert_snapshot!(modes(&mixed), @"
-    __main__.warn: native
+    __main__.disable: native
     __main__.untyped: unproven, ty cannot prove its types
     the top level of `__main__`: proven, a module's top level
     ");
@@ -243,9 +243,295 @@ fn places_uses_of_frame_builtins() {
     "};
     let mixed = mixed(source, PythonVersion::PY314).unwrap();
     insta::assert_snapshot!(modes(&mixed), @"
-    __main__.called: proven, a builtin that reads the calling frame
-    __main__.aliased: proven, a builtin that reads the calling frame
+    __main__.called: proven, a function that reads the calling frame
+    __main__.aliased: proven, a function that reads the calling frame
     __main__.shadowed: native
+    __main__.untyped: unproven, ty cannot prove its types
+    the top level of `__main__`: proven, a module's top level
+    ");
+}
+
+// A callable whose type does not tell what it runs may read the frame, and
+// so may one that a body passes to a builtin. Python code runs in a frame
+// of its own.
+#[test]
+fn places_calls_of_unknown_callables() {
+    let source = indoc! {"
+        import builtins
+        import functools
+        import logging
+        import operator
+        import sys
+        import weakref
+        from collections.abc import Callable
+
+        logger = logging.getLogger()
+
+
+        class Counter:
+            def __call__(self) -> int:
+                return 1
+
+
+        def helper(x: int) -> int:
+            return x
+
+
+        @functools.lru_cache(maxsize=None)
+        def cached(x: int) -> int:
+            return x
+
+
+        class Cache:
+            @functools.cache
+            def size(self, x: int) -> int:
+                return x
+
+
+        alias = helper
+        snapshot = locals
+
+
+        def callback(f: Callable[[int], int]) -> int:
+            return f(1)
+
+
+        def optional(f: Callable[[], object] | None) -> object:
+            return f() if f is not None else None
+
+
+        def partial(f: functools.partial[int]) -> int:
+            return f()
+
+
+        def getter(f: operator.attrgetter[int]) -> int:
+            return f(1)
+
+
+        def bound(f: functools.partial[int]) -> int:
+            return f.__call__()
+
+
+        def reference(f: weakref.ref[Counter]) -> Counter | None:
+            return f()
+
+
+        class Holder:
+            @property
+            def callback(self) -> Callable[[], object]:
+                return locals
+
+
+        def held(holder: Holder) -> object:
+            return holder.callback()
+
+
+        def aliased() -> object:
+            return snapshot()
+
+
+        def attribute() -> object:
+            return builtins.globals()
+
+
+        def frame() -> object:
+            return sys._getframe()
+
+
+        def logged() -> None:
+            logger.info('here')
+
+
+        def memoized(cache: Cache) -> int:
+            return cache.size(1)
+
+
+        def known(xs: list[int], counter: Counter, kind: type[Counter]) -> int:
+            return alias(1) + cached(1) + counter() + kind()() + sorted(xs, key=helper)[0]
+
+
+        def untyped(x):
+            return x
+    "};
+    let mixed = mixed(source, PythonVersion::PY314).unwrap();
+    insta::assert_snapshot!(modes(&mixed), @"
+    __main__.Counter.__call__: native
+    __main__.helper: native
+    __main__.cached: proven, a decorated function
+    __main__.Cache.size: proven, a decorated function
+    __main__.callback: proven, a callable that may read the calling frame
+    __main__.optional: proven, a callable that may read the calling frame
+    __main__.partial: proven, a callable that may read the calling frame
+    __main__.getter: native
+    __main__.bound: proven, a callable that may read the calling frame
+    __main__.reference: native
+    __main__.Holder.callback: proven, a decorated function
+    __main__.held: proven, a callable that may read the calling frame
+    __main__.aliased: proven, a function that reads the calling frame
+    __main__.attribute: proven, a function that reads the calling frame
+    __main__.frame: proven, a function that reads the calling frame
+    __main__.logged: proven, a function that reads the calling frame
+    __main__.memoized: native
+    __main__.known: native
+    __main__.untyped: unproven, ty cannot prove its types
+    the top level of `__main__`: proven, a module's top level
+    ");
+}
+
+// A callable passed to a function of the standard library counts as called
+// where a parameter's annotation lets the function call it.
+#[test]
+fn places_calls_that_pass_unknown_callables() {
+    let source = indoc! {"
+        import contextvars
+        import enum
+        import functools
+        import json
+        import operator
+        from collections.abc import Callable
+        from decimal import Decimal
+        from pathlib import Path
+
+
+        class Color(enum.Enum):
+            RED = 1
+
+
+        class Name:
+            def __init__(self, text: str) -> None:
+                self.text = text
+
+            def rank(self, text: str) -> int:
+                return len(text)
+
+
+        def forward(callback: Callable[[], object]) -> Callable[[], object]:
+            return callback
+
+
+        def key(xs: list[int], f: Callable[[int], int]) -> list[int]:
+            return sorted(xs, key=f)
+
+
+        def passed(f: Callable[[], object]) -> object:
+            return forward(f)
+
+
+        def stored(fs: list[Callable[[], object]], f: Callable[[], object]) -> None:
+            fs.append(f)
+
+
+        def described(f: Callable[[], object], fs: dict[str, Callable[[], object]]) -> str:
+            fs.setdefault('f', f)
+            return repr(f) if callable(f) else ''
+
+
+        def mapped(f: Callable[[int], int], xs: list[int]) -> list[int]:
+            return list(map(f, xs))
+
+
+        def printed(f: Callable[[int], int]) -> None:
+            print(f, isinstance(f, int))
+
+
+        def first(pairs: list[tuple[int, int]]) -> tuple[int, int]:
+            return min(pairs, key=operator.itemgetter(1))
+
+
+        def ordered(xs: list[int], f: Callable[[int], int] | None) -> list[int]:
+            return sorted(xs, key=f)
+
+
+        def called(context: contextvars.Context, f: Callable[[], object]) -> object:
+            return context.run(operator.call, f)
+
+
+        def keyword(context: contextvars.Context, xs: list[int], f: Callable[[int], int]) -> None:
+            context.run(xs.sort, key=f)
+
+
+        def chosen(context: contextvars.Context, f: Callable[[], object], now: bool) -> object:
+            return context.run(operator.call if now else functools.partial, f)
+
+
+        def unbound(fs: list[functools.partial[int]]) -> list[int]:
+            return list(map(functools.partial.__call__, fs))
+
+
+        def subclass(
+            context: contextvars.Context, kind: type[map[int]], f: Callable[[int], int]
+        ) -> object:
+            return next(context.run(kind, f, [1]))
+
+
+        def nested(context: contextvars.Context, f: Callable[[], object]) -> object:
+            return context.run(operator.call.__call__, f)
+
+
+        def classes(xs: list[str], ns: list[int]) -> int:
+            made = [len(list(map(str, ns))), len(list(map(Decimal, xs))), len(list(map(Path, xs)))]
+            return sum(made) + len(list(map(Color, ns))) + len(list(map(Name, xs)))
+
+
+        def functions(rows: list[list[int]]) -> list[str]:
+            print(list(map(max, rows)), list(map(sorted, rows)))
+            return list(map(json.dumps, rows))
+
+
+        def reduced(xs: list[int]) -> int:
+            return functools.reduce(operator.add, xs)
+
+
+        def keys(name: Name, xs: list[str]) -> list[str]:
+            return sorted(sorted(sorted(xs, key=len), key=str.lower), key=name.rank)
+
+
+        def dumped(xs: list[int]) -> str:
+            return json.dumps(xs) + json.dumps('a') + json.dumps(None) if xs else json.dumps(xs)
+
+
+        def inspected(x: object, kind: type) -> bool:
+            return isinstance(x, type) and issubclass(x, Exception) and issubclass(kind, int)
+
+
+        def instance(x: object, kind: type) -> bool:
+            return isinstance(x, kind)
+
+
+        def built(xs: list[str]) -> list[int]:
+            return list(map(int, xs)) + sorted(map(len, xs), key=operator.neg)
+
+
+        def untyped(x):
+            return x
+    "};
+    let mixed = mixed(source, PythonVersion::PY314).unwrap();
+    insta::assert_snapshot!(modes(&mixed), @"
+    __main__.Name.__init__: native
+    __main__.Name.rank: native
+    __main__.forward: native
+    __main__.key: proven, a callable that may read the calling frame
+    __main__.passed: native
+    __main__.stored: native
+    __main__.described: native
+    __main__.mapped: proven, a callable that may read the calling frame
+    __main__.printed: native
+    __main__.first: native
+    __main__.ordered: proven, a callable that may read the calling frame
+    __main__.called: proven, a callable that may read the calling frame
+    __main__.keyword: proven, a callable that may read the calling frame
+    __main__.chosen: proven, a callable that may read the calling frame
+    __main__.unbound: proven, a callable that may read the calling frame
+    __main__.subclass: proven, a callable that may read the calling frame
+    __main__.nested: proven, a callable that may read the calling frame
+    __main__.classes: native
+    __main__.functions: native
+    __main__.reduced: native
+    __main__.keys: native
+    __main__.dumped: native
+    __main__.inspected: native
+    __main__.instance: native
+    __main__.built: native
     __main__.untyped: unproven, ty cannot prove its types
     the top level of `__main__`: proven, a module's top level
     ");
@@ -293,8 +579,8 @@ fn places_super_and_class_cells() {
     __main__.Base.size: native
     __main__.Tools.chained: native
     __main__.Tools.named: native
-    __main__.Tools.bare: proven, a builtin that reads the calling frame
-    __main__.Tools.aliased: proven, a builtin that reads the calling frame
+    __main__.Tools.bare: proven, a function that reads the calling frame
+    __main__.Tools.aliased: proven, a function that reads the calling frame
     __main__.Tools.unbound: proven, unbinding the first parameter of a method that calls `super()`
     __main__.Tools.rebinds: proven, a binding of `super` or `__class__` in a method
     __main__.untyped: unproven, ty cannot prove its types
@@ -330,7 +616,7 @@ fn places_super_where_the_module_names_it() {
     let mixed = mixed(source, PythonVersion::PY314).unwrap();
     insta::assert_snapshot!(modes(&mixed), @"
     __main__.Base.size: native
-    __main__.Tools.bare: proven, a builtin that reads the calling frame
+    __main__.Tools.bare: proven, a function that reads the calling frame
     __main__.Tools.explicit: native
     __main__.untyped: unproven, ty cannot prove its types
     the top level of `__main__`: proven, a module's top level

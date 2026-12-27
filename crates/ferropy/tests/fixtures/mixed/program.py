@@ -312,10 +312,14 @@ def version() -> int:
 
 # The runtime emitter has no Rust type for a `Logger`, but native code
 # calls its methods as it calls any object's.
-def warn(message: str) -> int:
-    log = logging.getLogger("mixed")
-    log.warning(message)
+def level(name: str) -> int:
+    log = logging.getLogger(name)
     return log.getEffectiveLevel()
+
+
+# `Logger.warning` finds its caller by the running frames.
+def warn(message: str) -> None:
+    logging.getLogger("mixed").warning(message)
 
 
 def untyped(x):
@@ -383,8 +387,9 @@ source_spec = next(
 )
 print(recorder.seen is source_spec)
 
-logging.basicConfig(stream=sys.stdout, format="%(levelname)s %(name)s: %(message)s")
-print(warn("careful"))
+logging.basicConfig(stream=sys.stdout, format="%(levelname)s %(funcName)s: %(message)s")
+warn("careful")
+print(level("mixed"))
 COUNT = 42
 GREETING = "bye"
 print(greet("again"), label())
