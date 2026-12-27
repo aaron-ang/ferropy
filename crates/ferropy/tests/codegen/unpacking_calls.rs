@@ -246,6 +246,7 @@ fn rejects_dynamic_and_unknown_collections() {
     input.py:14:13: error[unsupported-syntax] starred argument is not supported yet
     input.py:16:11: error[unsupported-syntax] starred argument is not supported yet
     input.py:17:10: error[invalid-argument-type] Argument expression after ** must be a mapping type: Found `list[tuple[int, int]]`
+    input.py:21:11: error[unsupported-operation] passing a function, a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
     ");
 }
 

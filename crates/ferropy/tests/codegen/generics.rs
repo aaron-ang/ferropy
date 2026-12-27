@@ -77,6 +77,98 @@ fn type_parameter_defaults() {
 }
 
 #[test]
+fn variadic_parameters_of_type_variables() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+        from typing import TypeVar
+
+        T = TypeVar("T")
+
+
+        def collect(*args: T) -> list[T]:
+            return [arg for arg in args]
+
+
+        def named(**values: T) -> list[T]:
+            return [values[name] for name in values]
+
+
+        def forward(*args: T, last: T, **values: T) -> list[T]:
+            return [*collect(*args, last), *named(**values)]
+
+
+        def apply(function: Callable[[T], T], *args: T) -> list[T]:
+            return [function(arg) for arg in args]
+
+
+        def pick(first: T, second: T, other: T | None = None) -> T:
+            return second if other is None else other
+
+
+        def negated(n: int) -> int:
+            return -n
+
+
+        print(collect(1, 2)[0] + 1, collect("a", "b")[1] + "!", collect(b"c"))
+        print(collect(1, *[2, 3], 4), collect(*("a", "b"), "c"))
+        print(forward(1, 2, last=3, x=4), forward(last="a", **{"x": "b"}))
+        print(apply(negated, 1, 2))
+        pair = (1, 2)
+        print(pick(*pair) + 1, pick(*pair, other=5), pick(*("a", "b", "c")) + "!")
+    "#});
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from collections.abc import Callable, Iterable
+        from typing import TypeVar
+
+        T = TypeVar('T')
+
+
+        def count(*args: T, **values: T) -> int:
+            return len(args) + len(values)
+
+
+        def second(first: int, second: T) -> int:
+            return first
+
+
+        def functions(*args: Callable[[int], int]) -> int:
+            return len(args)
+
+
+        def each(first: int, items: Iterable[int]) -> int:
+            return first
+
+
+        def increment(n: int) -> int:
+            return n + 1
+
+
+        count(range(3))
+        count(increment)
+        count(n for n in [1])
+        count(*[1], {'a': 1}.keys())
+        count(x=range(3))
+        count(*[1], x=int)
+        second(*(1,), range(3))
+        functions(increment)
+        each(*(1,), range(3))
+        count(*range(3))
+    "}), @"
+    input.py:27:7: error[unsupported-operation] passing a function, a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
+    input.py:28:7: error[unsupported-operation] passing a function, a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
+    input.py:29:7: error[unsupported-operation] passing a function, a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
+    input.py:30:13: error[unsupported-operation] passing a function, a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
+    input.py:31:9: error[unsupported-operation] passing a function, a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
+    input.py:32:15: error[unsupported-operation] passing a function, a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
+    input.py:33:15: error[unsupported-operation] passing a function, a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
+    input.py:34:11: error[unsupported-operation] passing a function, a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
+    input.py:35:13: error[unsupported-operation] passing a function, a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
+    input.py:36:7: error[unsupported-type] `*range(3)` has type range
+    input.py:36:8: error[unsupported-type] `range(3)` has type range
+    ");
+}
+
+#[test]
 fn type_variables_in_other_scopes_and_modules() {
     differential::compare([
         (

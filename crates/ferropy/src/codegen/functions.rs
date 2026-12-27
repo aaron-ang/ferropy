@@ -791,7 +791,7 @@ impl Emitter<'_, '_> {
         let (mut positional, mut keywords) = (Vec::new(), Vec::new());
         for &(index, arg) in &bound {
             if let Some((_, Kind::Variadic | Kind::Keywords)) = sig.names[index] {
-                let value = (self.boxed(arg)?, RustType::Value);
+                let value = (self.collected(arg)?, RustType::Value);
                 emitted.push((index, arg, TokenStream::new(), value));
                 continue;
             }
@@ -874,6 +874,24 @@ impl Emitter<'_, '_> {
         })
     }
 
+    // Evaluate an argument that the call collects or binds as a tagged value.
+    fn collected(&mut self, arg: &Expr) -> Result<TokenStream> {
+        if !analysis::unreachable(&self.model, arg.range())
+            && matches!(
+                self.ty(arg),
+                Err(_) | Ok(RustType::Callable(_) | RustType::Generator | RustType::Iterable)
+            )
+        {
+            return Err(Unsupported::error(
+                arg,
+                "unsupported-operation",
+                "passing a function, a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument",
+                true,
+            ));
+        }
+        self.boxed(arg)
+    }
+
     // Evaluate a value for an `Iterable` parameter or return. A `range` and
     // a dict view have no representation of their own, so they become
     // iterables where the code passes or returns them.
@@ -916,8 +934,8 @@ impl Emitter<'_, '_> {
             let (index, arg) = match step {
                 Step::Pass(index, arg) => (index, arg),
                 Step::Push(arg) => {
+                    let value = self.collected(arg)?;
                     items.positional(self.ty(arg)?);
-                    let value = self.boxed(arg)?;
                     statements.push(quote!(rest.push(#value);));
                     continue;
                 }
@@ -930,8 +948,8 @@ impl Emitter<'_, '_> {
                     continue;
                 }
                 Step::Hold(arg) => {
+                    let value = self.collected(arg)?;
                     items.keyword(self.ty(arg)?);
-                    let value = self.boxed(arg)?;
                     let temporary = format_ident!("v{}", arg.start().to_u32());
                     statements.push(quote!(let #temporary = #value;));
                     continue;
