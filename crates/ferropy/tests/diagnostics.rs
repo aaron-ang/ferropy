@@ -1,5 +1,7 @@
 mod support;
 
+#[path = "diagnostics/classes.rs"]
+mod classes;
 #[path = "diagnostics/effects.rs"]
 mod execution_effects;
 
@@ -146,7 +148,6 @@ fn unsupported_constructs_in_source_order() {
     input.py:2:5: error[unsupported-syntax] lambda is not supported yet
     input.py:3:18: error[unsupported-syntax] keyword argument is not supported yet
     input.py:4:5: error[unsupported-syntax] `...` literal is not supported
-    input.py:5:7: error[unsupported-syntax] class definition is not supported yet
     input.py:7:5: error[unsupported-operator] Operator `@` is not supported between objects of type `Literal[2]` and `Literal[3]`
     input.py:7:5: error[unsupported-syntax] `@` operator is not supported
     ");
@@ -373,7 +374,7 @@ fn union_operands_need_narrowing() {
     input.py:2:16: error[unsupported-union] `x` has union type str | list[int] where it needs one type
     input.py:5:11: error[unsupported-union] `x` has union type str | list[str] where it needs one type
     input.py:8:19: error[unsupported-union] `xs` has union type list[str] | str where it needs one type
-    input.py:10:43: error[unsupported-class] `type(None)` is not a builtin class that isinstance supports
+    input.py:10:43: error[unsupported-class] `type(None)` is not a class that isinstance supports
     ");
 }
 
@@ -528,15 +529,14 @@ fn class_bodies_report_type_errors() {
     "});
     insta::assert_snapshot!(errors, @"
     input.py:1:8: error[unsupported-syntax] importing `json` from outside the source root is not supported yet
-    input.py:6:7: error[unsupported-syntax] class definition is not supported yet
     input.py:7:12: error[dynamic-type] `json.loads('{}')` has type Any
     input.py:9:21: error[missing-annotation] unannotated parameter `x`
     input.py:13:16: error[missing-annotation] unannotated parameter `x`
     input.py:18:13: error[unsupported-syntax] nested function is not supported yet
-    input.py:23:11: error[unsupported-syntax] class definition is not supported yet
+    input.py:23:11: error[unsupported-syntax] class defined in a class is not supported yet
     input.py:24:13: error[missing-annotation] unannotated return for `nested`
     input.py:25:20: error[dynamic-type] `json.loads('[]')` has type Any
-    input.py:29:17: error[unsupported-syntax] nested function is not supported yet
+    input.py:27:5: error[unsupported-syntax] class body statement other than an assignment to a name is not supported
     input.py:35:15: error[unsupported-syntax] `async` function is not supported
     ");
 }
@@ -558,7 +558,7 @@ fn statement_reports_cover_their_headers() {
     insta::assert_snapshot!(errors, @"
     input.py:1:8: error[unsupported-syntax] importing `functools` from outside the source root is not supported yet
     input.py:5:5: error[unsupported-syntax] decorator is not supported yet
-    input.py:9:7: error[unsupported-syntax] class definition is not supported yet
+    input.py:9:9: error[unsupported-syntax] keyword argument of a class is not supported yet
     ");
 }
 

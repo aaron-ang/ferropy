@@ -35,7 +35,6 @@ const UNPLANNED: bool = false;
 pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
     let unsupported = |construct: &str, planned| Some(Unsupported::new(construct, planned));
     match stmt {
-        Stmt::ClassDef(_) => unsupported("class definition", PLANNED),
         Stmt::Try(clauses) if clauses.is_star => unsupported("`except*` clause", PLANNED),
         Stmt::With(_) => unsupported("`with` statement", PLANNED),
         Stmt::TypeAlias(_) => unsupported("`type` alias", UNPLANNED),
@@ -56,8 +55,10 @@ pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
         Stmt::AugAssign(assign) if !translated(assign.op) => {
             unsupported(&format!("`{}=` operator", assign.op.as_str()), UNPLANNED)
         }
+        // An attribute's annotation declares it for ty only.
+        Stmt::AnnAssign(assign) if assign.target.is_attribute_expr() => None,
         Stmt::AnnAssign(assign) if !assign.target.is_name_expr() => {
-            unsupported("annotated assignment to an item or attribute", UNPLANNED)
+            unsupported("annotated assignment to an item", UNPLANNED)
         }
         Stmt::For(stmt) if stmt.is_async => unsupported("`async for` loop", UNPLANNED),
         Stmt::FunctionDef(def) if !def.is_async && !def.decorator_list.is_empty() => {
@@ -68,9 +69,9 @@ pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
     }
 }
 
-// Name the construct a function's definition uses that the emitter never
-// translates.
-fn function(def: &StmtFunctionDef) -> Option<Unsupported> {
+/// Name the construct a function's definition uses that the emitter never
+/// translates, other than its decorators.
+pub(crate) fn function(def: &StmtFunctionDef) -> Option<Unsupported> {
     let unsupported = |construct: &str| Some(Unsupported::new(construct, UNPLANNED));
     let mut variables = def.type_params.iter().flat_map(|list| list.iter());
     if def.is_async {
@@ -79,19 +80,6 @@ fn function(def: &StmtFunctionDef) -> Option<Unsupported> {
         unsupported("`ParamSpec` or `TypeVarTuple` type parameter")
     } else {
         None
-    }
-}
-
-/// Name the construct a method's definition uses that the emitter never
-/// translates. The class report covers its decorators.
-pub(crate) fn method(def: &StmtFunctionDef) -> Option<Unsupported> {
-    if def.type_params.is_some() {
-        Some(Unsupported::new(
-            "type parameter list of a method",
-            UNPLANNED,
-        ))
-    } else {
-        function(def)
     }
 }
 

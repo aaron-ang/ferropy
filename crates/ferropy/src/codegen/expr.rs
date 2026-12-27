@@ -8,7 +8,7 @@ use ruff_python_ast::{
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::{
-    Emitter, Unsupported, functions, imports, operands::Operand, projection::Consumption,
+    Emitter, Unsupported, classes, functions, imports, operands::Operand, projection::Consumption,
     scope::Access, sets, stmt,
 };
 use crate::analysis::{self, ownership::Operations};
@@ -57,6 +57,7 @@ pub(super) fn displayed((value, ty): Typed) -> Result<TokenStream> {
         List | Dict | Tuple | RustType::Set | RustType::FrozenSet | RustType::Value => {
             quote!(#value.to_str()?)
         }
+        RustType::Object(_) => quote!(Value::from(#value.clone()).to_str()?),
         RustType::None | RustType::Optional(_) => {
             let value = boxed((value, ty));
             quote!(#value.to_str()?)
@@ -83,8 +84,8 @@ fn is_unit(code: &TokenStream) -> bool {
 // when unboxing, and retain numeric tags, including bool. No value holds a
 // generator, but the emitter still visits the statements the gate rejects.
 pub(super) fn unbox(code: TokenStream, ty: RustType) -> Result<Typed> {
-    let accessor = |ty: RustType| {
-        Ok(match ty {
+    let accessor = |ty: RustType| -> Result<(TokenStream, RustType)> {
+        let (name, ty) = match ty {
             Bool | RustType::Int | F64 | Complex | RustType::Number => ("number", RustType::Number),
             RustType::String => ("string", ty),
             RustType::Bytes => ("bytes", ty),
@@ -98,18 +99,22 @@ pub(super) fn unbox(code: TokenStream, ty: RustType) -> Result<Typed> {
             RustType::Callable(_) => unreachable!("no value holds a function"),
             RustType::Generator => bail!("no value holds a generator"),
             RustType::Iterable => ("iterable", ty),
-        })
+            RustType::Object(class) => {
+                let class = classes::path(class.index);
+                return Ok((quote!(object::<#class>), ty));
+            }
+        };
+        let name = format_ident!("{name}");
+        Ok((quote!(#name), ty))
     };
     Ok(match ty {
         RustType::Value => (code, ty),
         RustType::Optional(inner) => {
             let (method, inner) = accessor(*inner)?;
-            let method = format_ident!("{method}");
             (quote!(#code.optional(Value::#method)?), inner.optional())
         }
         _ => {
             let (method, ty) = accessor(ty)?;
-            let method = format_ident!("{method}");
             (quote!(#code.#method()?), ty)
         }
     })
@@ -484,7 +489,7 @@ impl Emitter<'_, '_> {
             // Cloning a list or dict handle aliases it, as Python binding does.
             Expr::Name(name) => return self.read(name, true),
             Expr::Call(call) => return self.call(call, inferred, consumption),
-            Expr::Attribute(attr) => return self.attribute(attr, inferred),
+            Expr::Attribute(attr) => return self.attribute(attr, inferred, consumption),
             Expr::Named(named) => return self.named(named),
             Expr::Subscript(sub) if let Expr::Slice(slice) = sub.slice.as_ref() => {
                 self.sliced(sub, slice)?
@@ -656,12 +661,20 @@ impl Emitter<'_, '_> {
         })
     }
 
-    fn attribute(&mut self, attr: &ExprAttribute, inferred: RustType) -> Result<Typed> {
+    fn attribute(
+        &mut self,
+        attr: &ExprAttribute,
+        inferred: RustType,
+        consumption: Consumption,
+    ) -> Result<Typed> {
         if let Some(module) = self.program.module_of(self.module, &attr.value) {
             let guard = self.guard_module(&attr.value)?;
             let name = attr.attr.as_str();
             let read = self.read_global(module, name, inferred, Access::Attribute)?;
             return Ok(imports::guarded(guard, read));
+        }
+        if let Some(read) = self.member(attr, inferred, consumption)? {
+            return Ok(read);
         }
         if !matches!(attr.attr.as_str(), "real" | "imag") {
             bail!("{}: unsupported expression", self.location(attr.start()));

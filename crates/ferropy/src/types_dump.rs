@@ -1,16 +1,21 @@
 //! Lists every expression in a Python file with the type ty infers for it.
 
+use std::mem;
+
 use anyhow::Result;
-use ruff_db::parsed;
 use ruff_db::source;
 use ruff_db::system::SystemPath;
 use ruff_python_ast::visitor::{self, Visitor};
-use ruff_python_ast::{Expr, PythonVersion};
+use ruff_python_ast::{Expr, PythonVersion, Stmt};
 use ruff_text_size::Ranged;
 use ty_python_semantic::types::ProgramEnvironment;
-use ty_python_semantic::{Db as _, HasType, SemanticModel};
+use ty_python_semantic::{HasType, SemanticModel};
 
-use crate::{analysis, rust_type};
+use crate::{
+    analysis,
+    program::Program,
+    rust_type::{self, ClassTable},
+};
 
 /// One expression and its inferred type, e.g. `("fib(i - 1)", "int")`.
 #[derive(Debug, PartialEq, Eq)]
@@ -34,18 +39,20 @@ pub struct ExpressionType {
 /// records.
 pub fn dump_types(path: &SystemPath, python: Option<PythonVersion>) -> Result<Vec<ExpressionType>> {
     let (db, file) = analysis::open(path, python, analysis::Purpose::Inspect)?;
-    let model = SemanticModel::new(&db, db.program_file(file));
-    let environment = ProgramEnvironment::from_program(model.program());
-    let parsed = parsed::parsed_module(&db, model.python_file()).load(&db);
+    let program = Program::load(&db, file, path, "__main__", None);
+    let module = &program.modules[0];
+    let environment = module.model.program_environment();
     let source = source::source_text(&db, file);
 
     let mut collector = ExpressionCollector {
-        model: &model,
+        model: &module.model,
         environment: &environment,
         source: source.as_str(),
+        classes: &program.classes,
+        class: None,
         found: Vec::new(),
     };
-    collector.visit_body(parsed.suite());
+    collector.visit_body(module.parsed.suite());
 
     Ok(collector.found)
 }
@@ -54,16 +61,31 @@ struct ExpressionCollector<'a, 'db> {
     model: &'a SemanticModel<'db>,
     environment: &'a ProgramEnvironment<'db>,
     source: &'a str,
+    classes: &'a ClassTable,
+    // The class whose body holds the code.
+    class: Option<usize>,
     found: Vec<ExpressionType>,
 }
 
 impl<'ast> Visitor<'ast> for ExpressionCollector<'_, '_> {
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        let Stmt::ClassDef(def) = stmt else {
+            visitor::walk_stmt(self, stmt);
+            return;
+        };
+        let class = self.classes.position(self.model.file(), def.name.start());
+        let enclosing = mem::replace(&mut self.class, class);
+        visitor::walk_stmt(self, stmt);
+        self.class = enclosing;
+    }
+
     fn visit_expr(&mut self, expr: &'ast Expr) {
         let db = self.model.db();
+        let classes = self.classes.scope(self.class);
         let (inferred_type, rust_type) = match expr.inferred_type(self.model) {
             Some(ty) => (
                 ty.display(db, self.environment).to_string(),
-                match rust_type::to_rust_type(db, self.environment, ty) {
+                match rust_type::to_rust_type(db, self.environment, classes, ty) {
                     Ok(rust_type) => rust_type.to_string(),
                     Err(reason) => format!("Err({reason:?})"),
                 },

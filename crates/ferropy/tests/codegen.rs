@@ -6,6 +6,8 @@ mod boolean;
 mod bytes;
 #[path = "codegen/c_abi.rs"]
 mod c_abi;
+#[path = "codegen/classes.rs"]
+mod classes;
 #[path = "codegen/cli.rs"]
 mod cli;
 #[path = "codegen/collections.rs"]

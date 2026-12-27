@@ -105,6 +105,7 @@ impl Emitter<'_, '_> {
             | RustType::Bytes
             | RustType::Set
             | RustType::FrozenSet
+            | RustType::Object(_)
                 if boxed =>
             {
                 self.expr(value)
@@ -174,6 +175,7 @@ impl Emitter<'_, '_> {
             | RustType::Bytes
             | RustType::Set
             | RustType::FrozenSet
+            | RustType::Object(_)
             | RustType::None
             | RustType::Optional(_) => {
                 let value = expr::boxed((value, ty));

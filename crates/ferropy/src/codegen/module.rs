@@ -6,11 +6,11 @@ use std::{
 use anyhow::Result;
 use proc_macro2::{Ident, Span, TokenStream, TokenTree};
 use quote::{format_ident, quote};
-use ruff_python_ast::StmtFunctionDef;
+use ruff_python_ast::{Stmt, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextRange};
 
 use super::{Crate, Emitter, Shared, Unsupported, functions};
-use crate::analysis;
+use crate::analysis::{self, classes::Classes};
 use crate::program::Program;
 
 pub(super) struct Emitted {
@@ -19,11 +19,16 @@ pub(super) struct Emitted {
     pub(super) silenced: Vec<TextRange>,
 }
 
-pub(super) fn emit_module(program: &Program, index: usize, shared: &mut Shared) -> Result<Emitted> {
+pub(super) fn emit_module<'db>(
+    program: &Program<'db>,
+    index: usize,
+    classes: &Classes<'_, 'db>,
+    shared: &mut Shared,
+) -> Result<Emitted> {
     let functions = shared.signatures[index].clone();
     let root = index == 0 && shared.kind == Crate::Binary;
     let library = index == 0 && !root;
-    let mut emitter = Emitter::new(program, index, shared, functions);
+    let mut emitter = Emitter::new(program, index, classes, shared, functions);
     let suite = analysis::reachable(&emitter.model, program.modules[index].parsed.suite());
     let cyclic = program.modules[index].cyclic;
     if !cyclic {
@@ -31,6 +36,14 @@ pub(super) fn emit_module(program: &Program, index: usize, shared: &mut Shared) 
     }
     let mut items = TokenStream::new();
     for &stmt in &suite {
+        if let Stmt::ClassDef(class) = stmt {
+            let index = classes.defined_by(&emitter.model, class);
+            for (def, key, _) in emitter.methods(index, class) {
+                items.extend(emitter.in_class(index, |emitter| {
+                    emit_functions(emitter, def, &key, &HashMap::new())
+                })?);
+            }
+        }
         for def in analysis::scope_functions(&emitter.model, slice::from_ref(stmt)) {
             items.extend(emit_functions(
                 &mut emitter,

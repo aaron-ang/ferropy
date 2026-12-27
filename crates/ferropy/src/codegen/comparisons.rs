@@ -71,20 +71,15 @@ impl Emitter<'_, '_> {
     ) -> Result<TokenStream> {
         let op = &cmp.ops[index];
         if matches!(op, CmpOp::Is | CmpOp::IsNot) {
-            let test = self.is_none(cmp, left, right)?;
-            return Ok(if *op == CmpOp::Is {
-                test
-            } else {
-                quote!((!#test))
-            });
+            let test = match self.identity(left, right)? {
+                Some(test) => test,
+                None => self.is_none(cmp, left, right)?,
+            };
+            return Ok(negate_if(*op != CmpOp::Is, test));
         }
         if matches!(op, CmpOp::In | CmpOp::NotIn) {
             let test = self.membership(cmp, left, right)?;
-            return Ok(if *op == CmpOp::In {
-                test
-            } else {
-                quote!((!#test))
-            });
+            return Ok(negate_if(*op != CmpOp::In, test));
         }
         if !matches!(
             op,
@@ -100,26 +95,25 @@ impl Emitter<'_, '_> {
             return self.set_comparison(*op, left, right);
         }
         let ordering = !matches!(op, CmpOp::Eq | CmpOp::NotEq);
-        let union = |ty| matches!(ty, RustType::Optional(_) | RustType::Value);
-        if !ordering && (union(self.operand_type(left)?) || union(self.operand_type(right)?)) {
+        // Objects of different classes have different Rust types.
+        let union = |ty| {
+            matches!(
+                ty,
+                RustType::Optional(_) | RustType::Value | RustType::Object(_)
+            )
+        };
+        let (l, r) = (self.operand_type(left)?, self.operand_type(right)?);
+        if !ordering && (union(l) || union(r)) && !same_object(l, left, r, right) {
             let a = self.tagged_operand(left)?;
             let b = self.tagged_operand(right)?;
             let test = quote!(#a.equals(&#b)?);
-            return Ok(if *op == CmpOp::Eq {
-                test
-            } else {
-                quote!((!#test))
-            });
+            return Ok(negate_if(*op != CmpOp::Eq, test));
         }
         let (a, l) = self.borrowed_operand(left)?;
         let (b, r) = self.borrowed_operand(right)?;
         if l == r && !ordering && matches!(l, List | Dict | Tuple) {
             let test = quote!(#a.equals(&#b)?);
-            return Ok(if *op == CmpOp::Eq {
-                test
-            } else {
-                quote!((!#test))
-            });
+            return Ok(negate_if(*op != CmpOp::Eq, test));
         }
         if l == r && ordering && matches!(l, List | Tuple) {
             let order = match op {
@@ -163,8 +157,7 @@ impl Emitter<'_, '_> {
         Ok(quote!((#a #op #b)))
     }
 
-    // Identity between objects other than `None` waits for classes.
-    fn is_none(
+    pub(super) fn is_none(
         &mut self,
         cmp: &ExprCompare,
         left: &Operand,
@@ -183,7 +176,12 @@ impl Emitter<'_, '_> {
         {
             return Ok(quote!(#place.is_none()));
         }
-        let (code, ty) = self.borrowed_operand(operand)?;
+        // An attribute may hold another value than ty expects, so test the
+        // value it holds.
+        let (code, ty) = match operand {
+            Operand::Expr(expr) if expr.is_attribute_expr() => self.observed(expr)?,
+            _ => self.borrowed_operand(operand)?,
+        };
         Ok(match ty {
             RustType::Optional(_) | RustType::Value => quote!(#code.is_none()),
             RustType::None => discard(&code, quote!(true)),
@@ -235,4 +233,18 @@ impl Emitter<'_, '_> {
         let (haystack, _) = self.value_operand(right)?;
         Ok(quote!(({ let needle = #needle; #haystack.contains(&needle)? })))
     }
+}
+
+// Report whether both operands, of types `l` and `r`, are objects of one Rust
+// type. An attribute may hold another value than ty expects, which `tagged`
+// reads as it is.
+pub(super) fn same_object(l: RustType, left: &Operand, r: RustType, right: &Operand) -> bool {
+    let read =
+        |operand: &Operand| matches!(operand, Operand::Expr(expr) if expr.is_attribute_expr());
+    l == r && matches!(l, RustType::Object(_)) && !read(left) && !read(right)
+}
+
+// Negate `test` when `negated`.
+fn negate_if(negated: bool, test: TokenStream) -> TokenStream {
+    if negated { quote!((!#test)) } else { test }
 }

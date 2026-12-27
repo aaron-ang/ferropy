@@ -1,0 +1,225 @@
+use std::cell::RefCell;
+
+use super::{Attribute, Description, Finalizer, Instance, Object};
+use crate::{Class, ExceptionKind, PyInt, PyList, Result, Value};
+
+static NODE: Description = Description {
+    name: "Node",
+    module: "chain",
+};
+
+#[derive(Default)]
+struct Node {
+    next: Attribute<Option<Object<Node>>>,
+    items: Attribute<PyList>,
+}
+
+impl Instance for Node {
+    const CLASS: &'static Description = &NODE;
+
+    fn release(&self, values: &mut Vec<Value>) {
+        self.items.release(values);
+        self.next.release(values);
+    }
+}
+
+static LOUD: Description = Description {
+    name: "Loud",
+    module: "chain",
+};
+
+thread_local! {
+    static LOG: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    static KEPT: RefCell<Option<Object<Loud>>> = const { RefCell::new(None) };
+}
+
+fn log(entry: &'static str) {
+    LOG.with_borrow_mut(|log| log.push(entry));
+}
+
+fn logged() -> Vec<&'static str> {
+    LOG.take()
+}
+
+struct Loud {
+    name: &'static str,
+    keep: bool,
+    holds: Attribute<Option<Object<Loud>>>,
+    list: Attribute<PyList>,
+    finalizer: Finalizer,
+}
+
+impl Loud {
+    fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            keep: false,
+            holds: Attribute::default(),
+            list: Attribute::default(),
+            finalizer: Finalizer::default(),
+        }
+    }
+}
+
+impl Instance for Loud {
+    const CLASS: &'static Description = &LOUD;
+
+    fn release(&self, values: &mut Vec<Value>) {
+        self.list.release(values);
+        self.holds.release(values);
+    }
+
+    fn finalizer(&self) -> Option<&Finalizer> {
+        Some(&self.finalizer)
+    }
+
+    fn finalize(object: &Object<Self>) -> Result<()> {
+        log(object.name);
+        // The object is whole while `__del__` runs.
+        let _held = object.holds.found();
+        if object.keep {
+            KEPT.set(Some(object.clone()));
+        }
+        if let Some(list) = object.list.found() {
+            list.append(Value::None);
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_long_chain_drops_without_recursion() {
+    let mut head = Object::new(Node::default());
+    for _ in 0..200_000 {
+        let node = Object::new(Node::default());
+        node.items.set(PyList::new(vec![head.into()]));
+        let outer = Object::new(Node::default());
+        outer.next.set(Some(node));
+        head = outer;
+    }
+    drop(head);
+}
+
+#[test]
+fn an_unset_attribute_raises_attribute_error() {
+    let node = Object::new(Node::default());
+    let error = node.next.get(&NODE, "next").unwrap_err();
+    assert_eq!(error.kind(), ExceptionKind::AttributeError);
+    assert_eq!(error.message(), "'Node' object has no attribute 'next'");
+    node.next.set(None);
+    assert_eq!(node.next.get(&NODE, "next"), Ok(None));
+    node.next.delete(&NODE, "next").unwrap();
+    let error = node.next.delete(&NODE, "next").unwrap_err();
+    assert_eq!(error.kind(), ExceptionKind::AttributeError);
+}
+
+#[test]
+fn a_finalizer_runs_when_the_last_handle_drops() {
+    let object = Object::new(Loud::new("a"));
+    let alias = object.clone();
+    let value = Value::from(object);
+    drop(alias);
+    assert_eq!(logged(), [""; 0]);
+    drop(value);
+    assert_eq!(logged(), ["a"]);
+}
+
+#[test]
+fn a_finalizer_runs_once_for_an_object_it_keeps() {
+    drop(Object::new(Loud {
+        keep: true,
+        ..Loud::new("a")
+    }));
+    assert_eq!(logged(), ["a"]);
+    let kept = KEPT.take().unwrap();
+    assert_eq!(kept.name, "a");
+    drop(Value::from(kept));
+    assert_eq!(logged(), [""; 0]);
+}
+
+#[test]
+fn an_object_a_container_finalizes_can_be_kept() {
+    let object = Object::new(Loud {
+        keep: true,
+        ..Loud::new("a")
+    });
+    let held = Object::new(Loud::new("b"));
+    object.holds.set(Some(held));
+    drop(PyList::new(vec![object.into()]));
+    assert_eq!(logged(), ["a"]);
+    let kept = KEPT.take().unwrap();
+    assert_eq!(kept.holds.found().flatten().unwrap().name, "b");
+    drop(kept);
+    assert_eq!(logged(), ["b"]);
+}
+
+#[test]
+fn an_object_is_finalized_before_what_it_holds() {
+    let outer = Object::new(Loud::new("outer"));
+    let inner = Object::new(Loud::new("inner"));
+    inner.holds.set(Some(Object::new(Loud::new("innermost"))));
+    outer.holds.set(Some(inner));
+    drop(outer);
+    assert_eq!(logged(), ["outer", "inner", "innermost"]);
+}
+
+// The finalizer appends to the list that is dropping the object.
+#[test]
+fn a_list_does_not_hold_a_borrow_while_an_element_drops() {
+    let index = PyInt::from(0);
+    let list = PyList::new(vec![Value::None]);
+    let replace: [&dyn Fn(); 3] = [
+        &|| list.set(&index, Value::None).unwrap(),
+        &|| list.delete(&index).unwrap(),
+        &|| drop(list.pop(Some(&index)).unwrap()),
+    ];
+    for replace in replace {
+        let object = Object::new(Loud::new("a"));
+        object.list.set(list.clone());
+        list.set(&index, object.into()).unwrap();
+        let before = list.length();
+        replace();
+        assert_eq!(logged(), ["a"]);
+        assert!(list.length() >= before);
+    }
+}
+
+#[test]
+fn objects_behave_as_values() {
+    let object = Object::new(Node::default());
+    let value = Value::from(object.clone());
+    assert!(value.truth());
+    assert_eq!(value.type_name(), "Node");
+    assert!(value.is_instance(&[Class::Program(Node::CLASS)]));
+    assert!(!value.is_instance(&[Class::Program(Loud::CLASS)]));
+    assert_eq!(value.clone().object::<Node>(), Ok(object.clone()));
+    let error = value.clone().object::<Loud>().unwrap_err();
+    assert_eq!(error.kind(), ExceptionKind::TypeError);
+    assert_eq!(value.equals(&object.clone().into()), Ok(true));
+    let other = Value::from(Object::new(Node::default()));
+    assert_eq!(value.equals(&other), Ok(false));
+    assert_eq!(value.hash(), Value::from(object).hash());
+    assert!(value.repr().unwrap().starts_with("<chain.Node object at "));
+    assert_eq!(value.to_str(), value.repr());
+}
+
+#[test]
+fn identity_compares_objects() {
+    let object = Object::new(Node::default());
+    let same = Value::from(object.clone());
+    assert!(Value::from(object).is(&same));
+    assert!(!same.is(&Object::new(Node::default()).into()));
+    assert!(!same.is(&Value::None));
+    assert!(Value::None.is(&Value::None));
+}
+
+#[test]
+fn a_stale_check_for_none_raises() {
+    let object = Object::new(Node::default());
+    assert_eq!(super::present(Some(1)), Ok(1));
+    assert_eq!(super::absent::<PyInt>(None), Ok(()));
+    let filled = super::absent(Some(object)).unwrap_err();
+    assert_eq!(filled.kind(), ExceptionKind::TypeError);
+    let emptied = super::present(None::<PyInt>).unwrap_err();
+    assert_eq!(emptied.kind(), ExceptionKind::TypeError);
+}

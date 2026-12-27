@@ -3,6 +3,7 @@
 use std::{
     cell::{Ref, RefCell},
     hash::BuildHasher,
+    mem,
     rc::Rc,
 };
 
@@ -86,20 +87,21 @@ impl Entries {
         self.find(key).map(|position| &self.entry(position).value)
     }
 
-    fn insert(&mut self, key: Key, value: Value) {
+    // Returns the value that `value` replaces.
+    fn insert(&mut self, key: Key, value: Value) -> Option<Value> {
         let hash = self.hasher.hash_one(&key);
         if let Some(position) = self.find_hashed(hash, &key) {
-            self.slots[position]
+            let entry = self.slots[position]
                 .as_mut()
-                .expect("the index holds filled slots")
-                .value = value;
-            return;
+                .expect("the index holds filled slots");
+            return Some(mem::replace(&mut entry.value, value));
         }
         let Self { slots, index, .. } = self;
         index.insert_unique(hash, slots.len(), |&position| hash_at(slots, position));
         slots.push(Some(Entry { hash, key, value }));
         self.len += 1;
         self.changes += 1;
+        None
     }
 
     fn remove(&mut self, key: &Key) -> Option<Entry> {
@@ -229,7 +231,8 @@ impl PyDict {
     #[inline]
     pub fn set(&self, key: Value, value: Value) -> Result<()> {
         let key = key_of(key)?;
-        self.0.entries.borrow_mut().insert(key, value);
+        // The old value drops after the borrow ends.
+        let _old = self.0.entries.borrow_mut().insert(key, value);
         Ok(())
     }
 

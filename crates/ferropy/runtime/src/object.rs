@@ -1,0 +1,323 @@
+//! Instances of the program's classes.
+//!
+//! Generated code names only these types, so how an object is shared, how an
+//! attribute is stored and when an object is finalized are decided here.
+//!
+//! An object is finalized when its last handle drops, while the handle still
+//! counts, so `__del__` can store `self` elsewhere to keep the object. Its
+//! attributes are released only once no handle is left: whatever that runs
+//! can no longer reach the object.
+
+use std::{
+    any::Any,
+    cell::{Cell, RefCell},
+    fmt,
+    ops::Deref,
+    rc::Rc,
+    thread::LocalKey,
+};
+
+use crate::{Exception, Global, Result, Value, eprintln, raise, value};
+
+/// What the runtime knows about a class of the program.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Description {
+    /// The class's name.
+    pub name: &'static str,
+    /// The name of the module that defines the class.
+    pub module: &'static str,
+}
+
+/// The attributes of an instance of one class.
+pub trait Instance: Sized + 'static {
+    /// The instance's class.
+    const CLASS: &'static Description;
+
+    /// Move every attribute value that could hold other objects to `values`,
+    /// with [`Attribute::release`]. The last value moved is dropped first.
+    fn release(&self, values: &mut Vec<Value>) {
+        let _ = values;
+    }
+
+    /// The state of the instance's `__del__`, for a class that has one.
+    fn finalizer(&self) -> Option<&Finalizer> {
+        None
+    }
+
+    /// Run the class's `__del__`.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__del__` raises.
+    fn finalize(object: &Object<Self>) -> Result<()> {
+        let _ = object;
+        Ok(())
+    }
+}
+
+/// Whether an object's `__del__` has run, which it does once.
+#[derive(Debug, Default)]
+pub struct Finalizer(Cell<bool>);
+
+/// A Python object. Cloning the handle aliases the same object, as Python
+/// names do.
+pub struct Object<T: Instance>(Rc<Body<T>>);
+
+struct Body<T: Instance>(T);
+
+// Runs once no handle is left. Values nested in the attributes are released
+// from a list, so a long chain of objects does not overflow the stack.
+impl<T: Instance> Drop for Body<T> {
+    fn drop(&mut self) {
+        let mut values = Vec::new();
+        self.0.release(&mut values);
+        value::release(values);
+    }
+}
+
+// Run `__del__` unless it has run.
+fn finalize<T: Instance>(object: &Object<T>) {
+    if let Some(finalizer) = object.finalizer()
+        && !finalizer.0.replace(true)
+        && let Err(error) = T::finalize(object)
+    {
+        eprintln!("Exception ignored in {}.__del__: {error}", T::CLASS.name);
+    }
+}
+
+impl<T: Instance> Drop for Object<T> {
+    #[inline]
+    fn drop(&mut self) {
+        // Handles alone decide this, not weak references.
+        if self.finalizer().is_some() && Rc::strong_count(&self.0) == 1 {
+            finalize(self);
+        }
+    }
+}
+
+impl<T: Instance> Object<T> {
+    /// Create an object with these attributes.
+    #[must_use]
+    pub fn new(attributes: T) -> Self {
+        Self(Rc::new(Body(attributes)))
+    }
+
+    /// Report whether both handles name the same object, as `is` does.
+    #[must_use]
+    pub fn is(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl<T: Instance> Clone for Object<T> {
+    fn clone(&self) -> Self {
+        Self(Rc::clone(&self.0))
+    }
+}
+
+impl<T: Instance> Deref for Object<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0.0
+    }
+}
+
+// Objects compare by identity, as `object.__eq__` does.
+impl<T: Instance> PartialEq for Object<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.is(other)
+    }
+}
+
+impl<T: Instance> fmt::Debug for Object<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", T::CLASS.name)
+    }
+}
+
+/// An object whose class is known only at run time.
+pub struct AnyObject(Rc<dyn Erased>);
+
+trait Erased: Any {
+    fn class(&self) -> &'static Description;
+    fn finalizes(&self) -> bool;
+    fn finalize(self: Rc<Self>);
+    fn release(&self, values: &mut Vec<Value>);
+}
+
+impl<T: Instance> Erased for Body<T> {
+    fn class(&self) -> &'static Description {
+        T::CLASS
+    }
+
+    fn finalizes(&self) -> bool {
+        self.0.finalizer().is_some()
+    }
+
+    fn finalize(self: Rc<Self>) {
+        finalize(&Object(self));
+    }
+
+    fn release(&self, values: &mut Vec<Value>) {
+        self.0.release(values);
+    }
+}
+
+impl AnyObject {
+    pub(crate) fn class(&self) -> &'static Description {
+        self.0.class()
+    }
+
+    pub(crate) fn id(&self) -> *const () {
+        Rc::as_ptr(&self.0).cast()
+    }
+
+    /// The object as an instance of `T`, or `None` for another class.
+    pub(crate) fn downcast<T: Instance>(&self) -> Option<Object<T>> {
+        let object: Rc<dyn Any> = Rc::clone(&self.0) as Rc<dyn Any>;
+        object.downcast().ok().map(Object)
+    }
+
+    // If this is the last handle, finalize the object, and unless `__del__`
+    // kept it, move the values nested in it to `values`.
+    pub(crate) fn take_unique(&self, values: &mut Vec<Value>) {
+        self.finalize();
+        if Rc::strong_count(&self.0) == 1 {
+            self.0.release(values);
+        }
+    }
+
+    fn finalize(&self) {
+        if Rc::strong_count(&self.0) == 1 && self.0.finalizes() {
+            Rc::clone(&self.0).finalize();
+        }
+    }
+}
+
+impl Drop for AnyObject {
+    fn drop(&mut self) {
+        self.finalize();
+    }
+}
+
+impl Clone for AnyObject {
+    fn clone(&self) -> Self {
+        Self(Rc::clone(&self.0))
+    }
+}
+
+impl fmt::Debug for AnyObject {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.class().name)
+    }
+}
+
+impl<T: Instance> From<Object<T>> for Value {
+    fn from(object: Object<T>) -> Self {
+        // `object` still counts here, so its drop does not finalize.
+        let shared: Rc<Body<T>> = Rc::clone(&object.0);
+        Self::Object(AnyObject(shared))
+    }
+}
+
+/// An attribute of an object, unset until code assigns it.
+///
+/// No access keeps the attribute borrowed, so code that a dropped value runs
+/// can use the attribute again.
+#[derive(Debug)]
+pub struct Attribute<T>(RefCell<Option<T>>);
+
+impl<T> Default for Attribute<T> {
+    fn default() -> Self {
+        Self(RefCell::new(None))
+    }
+}
+
+impl<T> Attribute<T> {
+    /// Assign the attribute.
+    pub fn set(&self, value: T) {
+        // The old value drops after the borrow ends.
+        let _old = self.0.replace(Some(value));
+    }
+
+    /// Unset the attribute `name` of an instance of `class`, as `del` does.
+    ///
+    /// # Errors
+    ///
+    /// Raises `AttributeError` if the attribute is unset.
+    pub fn delete(&self, class: &Description, name: &str) -> Result<()> {
+        let old = self.0.take();
+        old.map(drop).ok_or_else(|| missing(class, name))
+    }
+}
+
+impl<T: Clone> Attribute<T> {
+    /// Read the attribute `name` of an instance of `class`.
+    ///
+    /// # Errors
+    ///
+    /// Raises `AttributeError` if the attribute is unset.
+    #[inline]
+    pub fn get(&self, class: &Description, name: &str) -> Result<T> {
+        self.found().ok_or_else(|| missing(class, name))
+    }
+
+    /// Read the attribute, or return `None` if it is unset.
+    #[inline]
+    #[must_use]
+    pub fn found(&self) -> Option<T> {
+        self.0.borrow().clone()
+    }
+}
+
+impl<T: Clone + 'static> Attribute<T> {
+    /// Read an attribute that the class also has, whose value the instance's
+    /// own value hides.
+    #[inline]
+    #[must_use]
+    pub fn or_class(&self, class: &'static LocalKey<Global<T>>) -> T {
+        self.found().unwrap_or_else(|| Global::get(class))
+    }
+}
+
+/// Read a value that a check found not to be `None`. A call after the check
+/// can have replaced it.
+///
+/// # Errors
+/// Raises a type error if the value is `None`.
+#[inline]
+pub fn present<T>(value: Option<T>) -> Result<T> {
+    value.ok_or_else(|| raise!(TypeError, "expected a value other than None, got NoneType"))
+}
+
+/// Read a value that a check found to be `None`. A call after the check can
+/// have replaced it.
+///
+/// # Errors
+/// Raises a type error if the value is not `None`.
+pub fn absent<T: Into<Value>>(value: Option<T>) -> Result<()> {
+    value.map_or(Ok(()), |value| value.into().unit())
+}
+
+impl<T: Into<Value>> Attribute<T> {
+    /// Unset the attribute and move its value to `values`.
+    pub fn release(&self, values: &mut Vec<Value>) {
+        let old = self.0.take();
+        if let Some(old) = old {
+            value::take_containers([&mut old.into()], values);
+        }
+    }
+}
+
+#[cold]
+fn missing(class: &Description, name: &str) -> Exception {
+    raise!(
+        AttributeError,
+        "'{}' object has no attribute '{name}'",
+        class.name
+    )
+}
+
+#[cfg(test)]
+mod tests;

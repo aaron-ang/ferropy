@@ -1,11 +1,13 @@
 //! Maps a ty `Type` to the Rust type the transpiler will emit.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, PoisonError};
-use std::{error::Error, fmt};
+use std::{error::Error, fmt, hash::Hash};
 
 use proc_macro2::TokenStream;
-use quote::{ToTokens, quote};
+use quote::{ToTokens, format_ident, quote};
+use ruff_db::files::File;
+use ruff_text_size::{Ranged, TextSize};
 use ty_python_semantic::Db;
 use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type, TypeVarKind, UnionType};
 
@@ -52,6 +54,109 @@ pub enum RustType {
     /// An iterable that a parameter receives. Each pass over a container
     /// restarts it, while passes over a generator share its items.
     Iterable,
+    /// An object of a class that the program defines.
+    Object(&'static Class),
+}
+
+/// A class that the program defines.
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub struct Class {
+    /// The position of the class among the program's classes.
+    pub index: usize,
+    /// The name of the class.
+    pub name: String,
+}
+
+/// The program's classes.
+#[derive(Debug, Default)]
+pub struct ClassTable {
+    classes: Vec<&'static Class>,
+    // By the file and position of each class name.
+    index: HashMap<(File, TextSize), &'static Class>,
+}
+
+impl ClassTable {
+    /// Add the class whose name stands at `position` in `file`.
+    pub(crate) fn push(&mut self, file: File, position: TextSize, name: String) {
+        static CLASSES: Interned<Class> = LazyLock::new(Mutex::default);
+        let index = self.classes.len();
+        let class = intern(&CLASSES, Class { index, name });
+        self.classes.push(class);
+        self.index.insert((file, position), class);
+    }
+
+    /// The type of the instances of the class at position `index`.
+    pub(crate) fn object(&self, index: usize) -> RustType {
+        RustType::Object(self.classes[index])
+    }
+
+    /// The position of the class whose name stands at `position` in `file`.
+    pub(crate) fn position(&self, file: File, position: TextSize) -> Option<usize> {
+        self.index.get(&(file, position)).map(|class| class.index)
+    }
+
+    /// Resolve types in the body of the class at position `enclosing`, or
+    /// outside every class.
+    pub(crate) fn scope(&self, enclosing: Option<usize>) -> ClassScope<'_> {
+        ClassScope {
+            table: self,
+            enclosing: enclosing.map(|index| self.classes[index]),
+        }
+    }
+}
+
+/// The classes that types can name where some code stands.
+#[derive(Debug, Clone, Copy)]
+pub struct ClassScope<'a> {
+    table: &'a ClassTable,
+    // The class whose body holds the code, which `Self` means there.
+    enclosing: Option<&'static Class>,
+}
+
+impl ClassScope<'_> {
+    // The class whose instances have type `ty`.
+    fn instance<'db>(
+        self,
+        db: &'db dyn Db,
+        environment: &ProgramEnvironment<'db>,
+        ty: Type<'db>,
+    ) -> Option<&'static Class> {
+        match ty {
+            Type::Intersection(intersection) => intersection
+                .iter_positive(db)
+                .find_map(|item| self.instance(db, environment, item)),
+            Type::TypeVar(variable)
+                if matches!(
+                    variable.typevar(db).kind(db),
+                    TypeVarKind::TypingSelf { .. }
+                ) =>
+            {
+                self.enclosing
+            }
+            Type::NominalInstance(_) => {
+                let name = ty.definition(db, environment)?.focus_range(db)?;
+                self.table
+                    .index
+                    .get(&(name.file(), name.range().start()))
+                    .copied()
+            }
+            _ => None,
+        }
+    }
+}
+
+type Interned<T> = LazyLock<Mutex<HashSet<&'static T>>>;
+
+// Return the one shared copy of `value`, so that equal values compare equal
+// as references too.
+fn intern<T: Eq + Hash>(known: &'static Interned<T>, value: T) -> &'static T {
+    let mut known = known.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(&found) = known.get(&value) {
+        return found;
+    }
+    let leaked = Box::leak(Box::new(value));
+    known.insert(leaked);
+    leaked
 }
 
 /// The signature of a function value: positional parameters and a return.
@@ -68,16 +173,8 @@ impl Callable {
     /// compare equal as references too.
     #[must_use]
     pub fn intern(params: Vec<RustType>, returns: RustType) -> &'static Callable {
-        static INTERNED: LazyLock<Mutex<HashSet<&'static Callable>>> =
-            LazyLock::new(Mutex::default);
-        let callable = Callable { params, returns };
-        let mut interned = INTERNED.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(&found) = interned.get(&callable) {
-            return found;
-        }
-        let leaked = Box::leak(Box::new(callable));
-        interned.insert(leaked);
-        leaked
+        static CALLABLES: Interned<Callable> = LazyLock::new(Mutex::default);
+        intern(&CALLABLES, Callable { params, returns })
     }
 
     /// The trait bound of a closure with this signature.
@@ -121,6 +218,7 @@ impl RustType {
     /// Return the representation of `self | None`.
     #[must_use]
     pub fn optional(self) -> RustType {
+        static OBJECTS: Interned<RustType> = LazyLock::new(Mutex::default);
         RustType::Optional(match self {
             RustType::Bool => &RustType::Bool,
             RustType::Int => &RustType::Int,
@@ -134,6 +232,7 @@ impl RustType {
             RustType::Tuple => &RustType::Tuple,
             RustType::Set => &RustType::Set,
             RustType::FrozenSet => &RustType::FrozenSet,
+            RustType::Object(_) => intern(&OBJECTS, self),
             // These already hold `None`.
             RustType::None | RustType::Optional(_) | RustType::Value => return self,
             // A function, a generator or an iterable joins nothing else.
@@ -196,6 +295,7 @@ impl fmt::Display for RustType {
             }
             RustType::Generator => f.write_str("Generator"),
             RustType::Iterable => f.write_str("Iterable"),
+            RustType::Object(class) => f.write_str(&class.name),
         }
     }
 }
@@ -226,6 +326,10 @@ impl ToTokens for RustType {
             }
             RustType::Generator => quote!(rt::Generator),
             RustType::Iterable => quote!(rt::Iterable),
+            RustType::Object(class) => {
+                let class = format_ident!("C{}", class.index);
+                quote!(rt::Object<crate::classes::#class>)
+            }
         });
     }
 }
@@ -276,6 +380,7 @@ pub(crate) fn contains_dynamic<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
 pub fn to_rust_type<'db>(
     db: &'db dyn Db,
     environment: &ProgramEnvironment<'db>,
+    classes: ClassScope,
     ty: Type<'db>,
 ) -> Result<RustType, UnsupportedType> {
     // Dynamic types are assignable to everything, so reject them before the assignability checks.
@@ -296,7 +401,7 @@ pub fn to_rust_type<'db>(
         let mut joined = RustType::None;
         for (i, &element) in union.elements(db).iter().enumerate() {
             // No tagged value holds a generator or an iterable.
-            let element = to_rust_type(db, environment, element)
+            let element = to_rust_type(db, environment, classes, element)
                 .ok()
                 .filter(|&element| !matches!(element, RustType::Generator | RustType::Iterable))
                 .ok_or_else(|| {
@@ -309,6 +414,10 @@ pub fn to_rust_type<'db>(
             };
         }
         return Ok(joined);
+    }
+
+    if let Some(class) = classes.instance(db, environment, ty) {
+        return Ok(RustType::Object(class));
     }
 
     // A generator expression's type, and the annotations that name it or
@@ -423,7 +532,46 @@ fn holds_generator<'db>(
         return false;
     }
     enclosing.push(ty);
-    let holds = [
+    let holds = items(db, environment, ty).into_iter().any(|item| {
+        GENERATORS
+            .into_iter()
+            .chain([KnownClass::Iterable])
+            .any(|class| item.known_specialization(db, environment, class).is_some())
+            || holds_generator(db, environment, item, enclosing)
+    });
+    enclosing.pop();
+    holds
+}
+
+/// Report whether a value of `ty` can be or hold an object of the program's
+/// classes.
+pub(crate) fn holds_object<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    classes: ClassScope,
+    ty: Type<'db>,
+) -> bool {
+    // A recursive alias repeats a type.
+    let mut seen = HashSet::new();
+    let mut pending = elements(db, ty);
+    while let Some(ty) = pending.pop() {
+        if classes.instance(db, environment, ty).is_some() {
+            return true;
+        }
+        if seen.insert(ty) {
+            pending.extend(items(db, environment, ty));
+        }
+    }
+    false
+}
+
+// The types of the items of a container, generator or iterable.
+fn items<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    ty: Type<'db>,
+) -> Vec<Type<'db>> {
+    [
         KnownClass::List,
         KnownClass::Dict,
         KnownClass::Set,
@@ -434,36 +582,54 @@ fn holds_generator<'db>(
     .chain(GENERATORS)
     .chain([KnownClass::Iterable])
     .filter_map(|class| ty.known_specialization(db, environment, class))
-    .any(|specialization| {
-        specialization.types(db).iter().any(|&item| {
-            let items = match item {
-                Type::Union(union) => union.elements(db).to_vec(),
-                _ => vec![item],
-            };
-            items.into_iter().any(|item| {
-                GENERATORS
-                    .into_iter()
-                    .chain([KnownClass::Iterable])
-                    .any(|class| item.known_specialization(db, environment, class).is_some())
-                    || holds_generator(db, environment, item, enclosing)
-            })
-        })
-    });
-    enclosing.pop();
-    holds
+    .flat_map(|specialization| specialization.types(db))
+    .flat_map(|&item| elements(db, item))
+    .collect()
+}
+
+fn elements<'db>(db: &'db dyn Db, ty: Type<'db>) -> Vec<Type<'db>> {
+    match ty {
+        Type::Union(union) => union.elements(db).to_vec(),
+        _ => vec![ty],
+    }
 }
 
 /// Report whether every value of `ty` is one the runtime can hash: `None`,
-/// a number, a string, bytes, a frozenset, or a tuple of such values.
+/// a number, a string, bytes, a frozenset, an object of the program's classes,
+/// or a tuple of such values.
 pub(crate) fn hashable<'db>(
     db: &'db dyn Db,
     environment: &ProgramEnvironment<'db>,
+    classes: ClassScope,
     ty: Type<'db>,
 ) -> bool {
     if contains_dynamic(db, ty) || matches!(ty, Type::Never) {
         return false;
     }
-    let leaves: Vec<Type<'db>> = [
+    if classes.instance(db, environment, ty).is_some() {
+        return true;
+    }
+    match ty {
+        Type::Union(union) => {
+            return union
+                .elements(db)
+                .iter()
+                .all(|&item| hashable(db, environment, classes, item));
+        }
+        Type::Intersection(intersection) => {
+            return intersection
+                .iter_positive(db)
+                .any(|item| hashable(db, environment, classes, item));
+        }
+        _ => {}
+    }
+    if let Some(items) = ty.known_specialization(db, environment, KnownClass::Tuple) {
+        return items
+            .types(db)
+            .iter()
+            .all(|&item| matches!(item, Type::Never) || hashable(db, environment, classes, item));
+    }
+    let leaves = [
         KnownClass::NoneType,
         KnownClass::Int,
         KnownClass::Float,
@@ -472,19 +638,7 @@ pub(crate) fn hashable<'db>(
         KnownClass::Bytes,
         KnownClass::FrozenSet,
     ]
-    .into_iter()
-    .map(|class| class.to_instance(db, environment))
-    .collect();
-    // Each level of tuple nesting the type displays needs one more level here.
-    let depth = ty
-        .display(db, environment)
-        .to_string()
-        .matches("tuple")
-        .count();
-    let mut values = UnionType::from_elements(db, environment, leaves.iter().copied());
-    for _ in 0..depth {
-        let tuple = Type::homogeneous_tuple(db, environment, values);
-        values = UnionType::from_elements(db, environment, leaves.iter().copied().chain([tuple]));
-    }
+    .map(|class| class.to_instance(db, environment));
+    let values = UnionType::from_elements(db, environment, leaves);
     ty.is_assignable_to(db, environment, values)
 }

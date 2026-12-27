@@ -338,3 +338,45 @@ fn deep_frozensets_hash_and_print_without_a_limit() {
         )
     );
 }
+
+#[test]
+fn operands_can_change_the_receiver_while_they_iterate() {
+    fn growing(s: &PySet) -> Source {
+        let grown = s.clone();
+        Source::fallible([1, 2, 3].into_iter().map(move |n| {
+            grown.add(int(n + 10))?;
+            Ok(int(n))
+        }))
+    }
+    let s = set([1, 2, 3]);
+    assert_eq!(sorted(s.union(vec![growing(&s)]).unwrap()), ["1", "2", "3"]);
+    let s = set([1, 2, 3]);
+    let found = s.intersection(vec![growing(&s)]).unwrap();
+    assert_eq!(sorted(found), ["1", "2", "3"]);
+    let s = set([1, 2, 3]);
+    let left = s.difference(vec![growing(&s)]).unwrap();
+    assert_eq!(sorted(left), [""; 0]);
+    let s = set([1]);
+    let toggled = s.symmetric_difference(growing(&s)).unwrap();
+    assert_eq!(sorted(toggled), ["11", "12", "13", "2", "3"]);
+    let s = set([1, 2, 3]);
+    assert!(s.is_superset(growing(&s)).unwrap());
+    let s = set([4]);
+    assert!(s.is_disjoint(growing(&s)).unwrap());
+    let s = set([1, 2]);
+    assert!(!s.is_subset(growing(&s)).unwrap());
+    let s = set([1, 2, 3]);
+    s.intersection_update(vec![growing(&s)]).unwrap();
+    assert_eq!(sorted(s), ["1", "2", "3"]);
+    let s = set([1, 2]);
+    let replaced = s.clone();
+    let operand = Source::fallible([1, 2].into_iter().map(move |n| {
+        if n == 2 {
+            replaced.remove(&int(1))?;
+            replaced.add(int(3))?;
+        }
+        Ok(int(n))
+    }));
+    s.intersection_update(vec![operand]).unwrap();
+    assert_eq!(sorted(s), ["1", "2"]);
+}

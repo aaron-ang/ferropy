@@ -1456,7 +1456,7 @@ fn rejects_closures_over_deleted_names() {
         print(sometimes(True), direct(True), called(abs))
     "}), @"
     input.py:9:16: error[unsupported-syntax] closure over `g`, which `sometimes` deletes is not supported
-    input.py:22:12: error[possibly-unbound] calling `g` where its `def` may not have run is not supported
+    input.py:22:12: error[possibly-unbound] calling `g` where its definition may not have run is not supported
     input.py:27:16: error[unsupported-syntax] closure over `f`, which `called` deletes is not supported
     ");
 }
@@ -1608,13 +1608,13 @@ fn rejects_function_definitions_that_may_not_run() {
         print(local(True), emptied(1), sibling(True), branches(True))
         print(passing(True))
     "}), @"
-    input.py:12:7: error[possibly-unbound] calling `maybe` where its `def` may not have run is not supported
-    input.py:20:12: error[possibly-unbound] calling `inner` where its `def` may not have run is not supported
-    input.py:28:12: error[possibly-unbound] calling `each` where its `def` may not have run is not supported
+    input.py:12:7: error[possibly-unbound] calling `maybe` where its definition may not have run is not supported
+    input.py:20:12: error[possibly-unbound] calling `inner` where its definition may not have run is not supported
+    input.py:28:12: error[possibly-unbound] calling `each` where its definition may not have run is not supported
     input.py:37:16: error[unsupported-syntax] closure over `first`, which `sibling` binds in a block or after the `def` is not supported
     input.py:47:13: error[unsupported-syntax] redefinition of function `either` is not supported
-    input.py:58:28: error[possibly-unbound] passing `key` where its `def` may not have run is not supported
-    input.py:66:7: error[possibly-unbound] calling `stopped` where its `def` may not have run is not supported
+    input.py:58:28: error[possibly-unbound] passing `key` where its definition may not have run is not supported
+    input.py:66:7: error[possibly-unbound] calling `stopped` where its definition may not have run is not supported
     input.py:70:9: error[unsupported-syntax] export marker on a function defined in a block is not supported
     ");
 }
@@ -1870,7 +1870,7 @@ fn rejects_function_arguments() {
         def later(x: int) -> int:
             return x
     "}), @"
-    input.py:21:18: error[possibly-unbound] passing `later` where its `def` may not have run is not supported
+    input.py:21:18: error[possibly-unbound] passing `later` where its definition may not have run is not supported
     input.py:24:22: error[unsupported-operation] method `lower` of `str` is not supported
     ");
 }

@@ -25,12 +25,12 @@ use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_core::{place::PlaceExpr, scope::FileScopeId, semantic_index, symbol::Symbol};
 use ty_python_semantic::{
     HasType, SemanticModel,
-    types::{KnownClass, Type},
+    types::{KnownClass, Type, ide_support},
 };
 
 use crate::{
     analysis::{self, exceptions, flow},
-    rust_type::{self, RustType},
+    rust_type::{self, ClassScope, RustType},
     syntax::Unsupported,
 };
 
@@ -38,6 +38,7 @@ use crate::{
 /// that ends a clause of a `try` statement early.
 pub(crate) fn unproven(
     model: &SemanticModel,
+    classes: ClassScope,
     parameters: Option<&Parameters>,
     body: &[Stmt],
 ) -> Vec<(TextRange, Unsupported)> {
@@ -46,6 +47,7 @@ pub(crate) fn unproven(
     };
     let mut scope = Scope {
         model,
+        classes,
         end,
         places: HashMap::new(),
         regions: Vec::new(),
@@ -114,6 +116,7 @@ struct Entry {
 
 struct Scope<'a, 'db> {
     model: &'a SemanticModel<'db>,
+    classes: ClassScope<'a>,
     end: TextSize,
     places: HashMap<Key, Place<'db>>,
     regions: Vec<Region>,
@@ -214,10 +217,13 @@ impl<'db> Scope<'_, 'db> {
     // Report whether `ty` covers every value that `place` can hold.
     fn covers(&self, place: &Place<'db>, ty: Type<'db>, harmless: bool) -> bool {
         let (db, environment) = (self.model.db(), self.model.program_environment());
-        let represented = harmless.then(|| represented(self.model, ty)).flatten();
+        let represented = harmless
+            .then(|| represented(self.model, self.classes, ty))
+            .flatten();
         let covers = |other: Type<'db>| {
             other.is_assignable_to(db, &environment, ty)
-                || represented.is_some() && self::represented(self.model, other) == represented
+                || represented.is_some()
+                    && self::represented(self.model, self.classes, other) == represented
         };
         !place.unknown
             && place.types.iter().copied().all(covers)
@@ -313,7 +319,7 @@ impl<'db> Scope<'_, 'db> {
         if let Some(RustType::List | RustType::Dict | RustType::Set) = assign
             .target
             .inferred_type(self.model)
-            .and_then(|ty| represented(self.model, ty))
+            .and_then(|ty| represented(self.model, self.classes, ty))
         {
             return;
         }
@@ -331,7 +337,7 @@ impl<'db> Scope<'_, 'db> {
     fn r#try(&mut self, statement: &StmtTry) {
         let start = self.outer_loop;
         if let [first, .., last] | [first @ last] = &statement.handlers[..] {
-            let raises = Raises::within(self.model, &statement.body);
+            let raises = Raises::within(self.model, self.classes, &statement.body);
             let mut ignored = false;
             for ExceptHandler::ExceptHandler(handler) in &statement.handlers {
                 if raises.any
@@ -456,10 +462,19 @@ impl<'a> Visitor<'a> for Scope<'_, '_> {
                 let harmless = self.harmless.contains(&expr.range());
                 self.read(key, expr, harmless);
             } else {
-                // Without the value from before the store, no type covers an
-                // item or an attribute.
-                let ty = expr.inferred_type(self.model);
-                self.store(key, expr.start(), ty.filter(|_| expr.is_name_expr()));
+                // The value from before the store has the attribute's declared
+                // type. Nothing gives that of an item, so no type covers one.
+                let ty = match expr {
+                    Expr::Name(_) => expr.inferred_type(self.model),
+                    Expr::Attribute(attribute) => {
+                        ide_support::static_member_type_for_attribute(self.model, attribute)
+                    }
+                    _ => None,
+                };
+                // ty does not narrow a property that the code assigns.
+                if !matches!(ty, Some(Type::PropertyInstance(_))) {
+                    self.store(key, expr.start(), ty);
+                }
             }
         }
         match expr {
@@ -532,15 +547,17 @@ impl<'a> Visitor<'a> for Scope<'_, '_> {
 // TODO: Delete each case once ty sees its exception.
 struct Raises<'a, 'db> {
     model: &'a SemanticModel<'db>,
+    classes: ClassScope<'a>,
     any: bool,
     // Formatting a long `int` raises only `ValueError`.
     value_error: bool,
 }
 
 impl<'a, 'db> Raises<'a, 'db> {
-    fn within(model: &'a SemanticModel<'db>, body: &[Stmt]) -> Self {
+    fn within(model: &'a SemanticModel<'db>, classes: ClassScope<'a>, body: &[Stmt]) -> Self {
         let mut raises = Self {
             model,
+            classes,
             any: false,
             value_error: false,
         };
@@ -549,7 +566,7 @@ impl<'a, 'db> Raises<'a, 'db> {
     }
 
     fn represented(&self, expr: &Expr) -> Option<RustType> {
-        represented(self.model, expr.inferred_type(self.model)?)
+        represented(self.model, self.classes, expr.inferred_type(self.model)?)
     }
 
     fn hash(&mut self, key: &Expr) {
@@ -593,8 +610,12 @@ impl<'a> Visitor<'a> for Raises<'_, '_> {
     }
 }
 
-fn represented<'db>(model: &SemanticModel<'db>, ty: Type<'db>) -> Option<RustType> {
-    rust_type::to_rust_type(model.db(), &model.program_environment(), ty).ok()
+fn represented<'db>(
+    model: &SemanticModel<'db>,
+    classes: ClassScope,
+    ty: Type<'db>,
+) -> Option<RustType> {
+    rust_type::to_rust_type(model.db(), &model.program_environment(), classes, ty).ok()
 }
 
 #[cfg(test)]

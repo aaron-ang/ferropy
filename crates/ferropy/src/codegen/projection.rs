@@ -8,7 +8,7 @@ use super::{
     Emitter, Unsupported,
     expr::{self, Typed},
 };
-use crate::rust_type::{self, RustType};
+use crate::rust_type::RustType;
 
 #[derive(Clone, Copy)]
 pub(super) enum Consumption {
@@ -83,7 +83,7 @@ impl Emitter<'_, '_> {
             return Ok(RustType::Value);
         };
         let item = specialization.types(db)[position];
-        rust_type::to_rust_type(db, &env, item).map_err(|error| {
+        self.rust_type(item).map_err(|error| {
             Unsupported::error(
                 receiver,
                 "unsupported-operation",

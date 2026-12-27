@@ -1,5 +1,6 @@
 //! Shared Python loading, name resolution, control flow, ownership and execution effects.
 
+pub(crate) mod classes;
 pub(crate) mod closure;
 pub(crate) mod dead;
 pub(crate) mod deletions;
@@ -314,12 +315,12 @@ pub(crate) fn stored_names(stmt: &Stmt) -> Vec<&str> {
             visitor::walk_pattern(self, pattern);
         }
 
-        // A def binds its name, and its body binds its own scope.
+        // A def or class binds its name, and its body binds its own scope.
         fn visit_stmt(&mut self, stmt: &'e Stmt) {
-            if let Stmt::FunctionDef(def) = stmt {
-                self.0.push(def.name.as_str());
-            } else {
-                visitor::walk_stmt(self, stmt);
+            match stmt {
+                Stmt::FunctionDef(def) => self.0.push(def.name.as_str()),
+                Stmt::ClassDef(class) => self.0.push(class.name.as_str()),
+                _ => visitor::walk_stmt(self, stmt),
             }
         }
     }

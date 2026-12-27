@@ -618,3 +618,47 @@ fn rejects_rebinding_an_iterator_to_another_value() {
     input.py:12:1: error[unsupported-syntax] variable `numbers` that holds a generator and another value is not supported
     ");
 }
+
+#[test]
+fn a_nested_function_rebinds_a_variable_to_several_types() {
+    differential::compare(indoc! {r#"
+        def numbers() -> None:
+            extra: int | None = None
+
+            def change(k: int) -> None:
+                nonlocal extra
+                if k == 0:
+                    extra = True
+                elif k == 1:
+                    extra = 5
+                elif k == 2:
+                    extra = None
+                else:
+                    extra = 10**30
+
+            for k in range(4):
+                change(k)
+                now = extra
+                if now is None:
+                    print("none")
+                else:
+                    print(now + 1)
+
+
+        numbers()
+    "#});
+}
+
+#[test]
+fn a_global_holds_text_that_looks_like_a_type() {
+    differential::compare(indoc! {"
+        marker = 'Self@x'
+
+        def rename() -> None:
+            global marker
+            marker = 'b'
+
+        rename()
+        print(marker)
+    "});
+}
