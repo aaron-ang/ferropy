@@ -3,7 +3,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    mem, ptr, slice,
+    iter, mem, ptr, slice,
 };
 
 use ruff_db::files::File;
@@ -19,7 +19,10 @@ use ty_python_semantic::{
 };
 
 use crate::{
-    analysis,
+    analysis::{
+        self,
+        exceptions::{self, Builtin},
+    },
     program::Program,
     rust_type::{self, ClassTable, Declared},
 };
@@ -31,6 +34,8 @@ pub(crate) struct Classes<'a, 'db> {
     index: HashMap<(File, TextSize), usize>,
     // The method resolution order of each class.
     orders: Vec<Option<Vec<Base<'db>>>>,
+    // The built-in exceptions that bases name, and those they inherit from.
+    exceptions: HashMap<&'static str, Builtin>,
     // For each attribute name, the classes that bind it or whose instances
     // do, each with the class whose storage they share.
     homes: HashMap<String, HashMap<usize, usize>>,
@@ -66,7 +71,9 @@ pub(crate) enum Scope {
 pub(crate) enum Base<'db> {
     /// The class at this position in [`Classes::classes`].
     Class(usize),
-    /// A class or special form from outside the program.
+    /// The built-in exception with this name.
+    Exception(&'static str),
+    /// Any other class or special form from outside the program.
     External(Type<'db>),
     /// A base ty cannot prove to be one class.
     Unknown,
@@ -108,6 +115,8 @@ pub(crate) enum Lookup<'a> {
     },
     /// A property that the body of the class at `owner` defines.
     Property { owner: usize },
+    /// What the built-in exception with this name defines.
+    Exception(&'static str),
     /// Any other binding.
     Other,
 }
@@ -158,6 +167,7 @@ impl<'a, 'db> Classes<'a, 'db> {
                 position: class.statement.name.start(),
                 name: class.statement.name.to_string(),
                 bases: found.line(index)[1..].to_vec(),
+                exception: !found.exceptions(index).is_empty(),
             })
             .collect();
         ClassTable::new(&declared)
@@ -168,6 +178,7 @@ impl<'a, 'db> Classes<'a, 'db> {
             entries: Vec::new(),
             index: HashMap::new(),
             orders: Vec::new(),
+            exceptions: HashMap::new(),
             homes: HashMap::new(),
         };
         for (module, loaded) in program.modules.iter().enumerate() {
@@ -258,6 +269,25 @@ impl<'a, 'db> Classes<'a, 'db> {
             .collect()
     }
 
+    /// The built-in exceptions that `class` inherits from, in method
+    /// resolution order.
+    pub(crate) fn exceptions(&self, class: usize) -> Vec<&'static str> {
+        let order = self.resolution_order(class).unwrap_or_default().iter();
+        order
+            .filter_map(|base| match *base {
+                Base::Exception(name) => Some(name),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Report whether a built-in exception that `class` inherits from defines
+    /// `name`.
+    pub(crate) fn inherits_builtin(&self, class: usize, name: &str) -> bool {
+        let mut builtins = self.exceptions(class).into_iter();
+        builtins.any(|builtin| self.exceptions[builtin].defines(name))
+    }
+
     /// The class whose storage holds the attribute `name` of the instances
     /// of `class`.
     pub(crate) fn home(&self, class: usize, name: &str) -> usize {
@@ -308,6 +338,11 @@ impl<'a, 'db> Classes<'a, 'db> {
         for &base in bases {
             orders.push(match base {
                 Base::Class(base) => self.linearize(base, visiting)?,
+                Base::Exception(name) => {
+                    iter::successors(Some(name), |name| self.exceptions[name].base)
+                        .map(Base::Exception)
+                        .collect()
+                }
                 Base::External(_) => vec![base],
                 Base::Unknown => return None,
             });
@@ -338,15 +373,18 @@ impl<'a, 'db> Classes<'a, 'db> {
     /// declaration binds nothing.
     ///
     /// Returns `None` when no such class exists, and when the order is
-    /// unknown or a base from outside the program comes before it.
+    /// unknown or a base from outside the program that may bind the name comes
+    /// before it.
     pub(crate) fn member(&self, class: usize, name: &str) -> Option<(usize, Vec<&Member<'a>>)> {
         self.member_of(self.resolution_order(class)?, name)
     }
 
     fn member_of(&self, order: &[Base<'db>], name: &str) -> Option<(usize, Vec<&Member<'a>>)> {
         for &base in order {
-            let Base::Class(owner) = base else {
-                return None;
+            let owner = match base {
+                Base::Class(owner) => owner,
+                Base::Exception(builtin) if !self.exceptions[builtin].defines(name) => continue,
+                _ => return None,
             };
             let bindings: Vec<_> = self.entries[owner]
                 .members
@@ -364,29 +402,28 @@ impl<'a, 'db> Classes<'a, 'db> {
 
     /// Find what `name` names on `class` and its instances.
     pub(crate) fn lookup(&self, class: usize, name: &str) -> Lookup<'a> {
-        self.resolve(class, name, self.member(class, name))
+        self.resolve(class, name, self.resolution_order(class))
     }
 
     /// Find what `super().name` names in the body of `defining` for an
     /// instance of `class`.
     pub(crate) fn lookup_after(&self, class: usize, defining: usize, name: &str) -> Lookup<'a> {
-        let member = self.resolution_order(class).and_then(|order| {
-            let position = order
-                .iter()
-                .position(|&base| base == Base::Class(defining))?;
-            self.member_of(&order[position + 1..], name)
+        let order = self.resolution_order(class).and_then(|order| {
+            let mut order = order.iter();
+            order.find(|&&base| base == Base::Class(defining))?;
+            Some(order.as_slice())
         });
-        self.resolve(class, name, member)
+        self.resolve(class, name, order)
     }
 
-    fn resolve(
-        &self,
-        class: usize,
-        name: &str,
-        member: Option<(usize, Vec<&Member<'a>>)>,
-    ) -> Lookup<'a> {
-        let Some((owner, members)) = member else {
-            return Lookup::Instance;
+    fn resolve(&self, class: usize, name: &str, order: Option<&[Base<'db>]>) -> Lookup<'a> {
+        let order = order.unwrap_or_default();
+        let Some((owner, members)) = self.member_of(order, name) else {
+            let builtin = order.iter().find_map(|base| match *base {
+                Base::Exception(builtin) if self.exceptions[builtin].defines(name) => Some(builtin),
+                _ => None,
+            });
+            return builtin.map_or(Lookup::Instance, Lookup::Exception);
         };
         let accessor = |member: &&Member| {
             matches!(
@@ -663,7 +700,7 @@ struct Resolver<'f, 'a, 'db> {
 }
 
 impl<'db> Resolver<'_, '_, 'db> {
-    fn base(&self, expr: &Expr) -> Option<Base<'db>> {
+    fn base(&mut self, expr: &Expr) -> Option<Base<'db>> {
         let db = self.model.db();
         let environment = self.model.program_environment();
         let Some(ty) = expr
@@ -675,6 +712,9 @@ impl<'db> Resolver<'_, '_, 'db> {
         // The bases of a class are classes themselves.
         if let [(class, true)] = self.found.of_type(self.model, ty, self.enclosing)[..] {
             return Some(Base::Class(class));
+        }
+        if let Some(name) = exceptions::hierarchy(self.model, ty, &mut self.found.exceptions) {
+            return Some(Base::Exception(name));
         }
         let object = KnownClass::Object.to_instance(db, &environment);
         match ty {
@@ -770,6 +810,19 @@ impl<'a> Visitor<'a> for Resolver<'_, 'a, '_> {
         }
         visitor::walk_expr(self, expr);
     }
+}
+
+/// The names that the body of `class`, in the module of `model`, binds or
+/// declares.
+pub(crate) fn names(model: &SemanticModel, class: &StmtClassDef) -> HashSet<String> {
+    let mut body = Body {
+        model,
+        class,
+        members: Vec::new(),
+    };
+    body.visit_body(&class.body);
+    let members = body.members.into_iter();
+    members.map(|member| member.name).collect()
 }
 
 // Collect what the statements of a class body bind in its namespace.

@@ -6,9 +6,10 @@ fn f0(v0: PyInt) -> rt::Result<PyInt> {
     if v0 < PyInt::from(0i64) {
         return Err(
             rt::Exception::raised(
-                rt::ExceptionKind::ValueError,
-                Some(Value::from(format!("negative: {}", v0.to_str()?))),
-            ),
+                    rt::ExceptionKind::ValueError,
+                    [Value::from(format!("negative: {}", v0.to_str()?))],
+                )
+                .caused_by(None),
         );
     }
     return Ok(v0);

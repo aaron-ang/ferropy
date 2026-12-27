@@ -213,7 +213,7 @@ fn deeply_nested_keys_hash_without_overflow() {
     let unhashable = nested_tuple(depth, Value::List(PyList::default()));
     let error = dict.set(unhashable, int(2)).unwrap_err();
     assert_eq!(
-        (error.kind(), error.message()),
+        (error.kind(), error.message().as_str()),
         (
             ExceptionKind::TypeError,
             "cannot use 'tuple' as a dict key (unhashable type: 'list')"
@@ -255,7 +255,7 @@ fn self_containing_containers_raise_recursion_error() {
     assert!(a.equals(&a).unwrap());
     let error = a.equals(&cyclic()).unwrap_err();
     assert_eq!(
-        (error.kind(), error.message()),
+        (error.kind(), error.message().as_str()),
         (
             ExceptionKind::RecursionError,
             "maximum recursion depth exceeded in comparison"
@@ -319,14 +319,14 @@ fn dict_keys_collide_across_numeric_kinds() {
     assert_eq!(dict.to_str().unwrap(), "{1: 'd', (1, 2): []}");
     let error = dict.get(Value::Str("word".into())).unwrap_err();
     assert_eq!(
-        (error.kind(), error.message()),
+        (error.kind(), error.message().as_str()),
         (ExceptionKind::KeyError, "'word'")
     );
     let error = dict
         .set(Value::List(PyList::default()), int(0))
         .unwrap_err();
     assert_eq!(
-        (error.kind(), error.message()),
+        (error.kind(), error.message().as_str()),
         (
             ExceptionKind::TypeError,
             "cannot use 'list' as a dict key (unhashable type: 'list')"
@@ -372,7 +372,7 @@ fn tuples_unpack_exactly() {
     assert_eq!(repr([a, c]), ["1", "3"]);
     let error = tuple.unpack::<2>().unwrap_err();
     assert_eq!(
-        (error.kind(), error.message()),
+        (error.kind(), error.message().as_str()),
         (
             ExceptionKind::ValueError,
             "too many values to unpack (expected 2, got 3)"
@@ -399,7 +399,7 @@ fn values_unpack_tuples_and_lists() {
         .unpack::<2>()
         .unwrap_err();
     assert_eq!(
-        (error.kind(), error.message()),
+        (error.kind(), error.message().as_str()),
         (
             ExceptionKind::ValueError,
             "not enough values to unpack (expected 2, got 1)"
@@ -410,7 +410,7 @@ fn values_unpack_tuples_and_lists() {
     // The message counts only sized containers, so not strings.
     let error = Value::Str("abc".into()).unpack::<2>().unwrap_err();
     assert_eq!(
-        (error.kind(), error.message()),
+        (error.kind(), error.message().as_str()),
         (
             ExceptionKind::ValueError,
             "too many values to unpack (expected 2)"
@@ -421,7 +421,7 @@ fn values_unpack_tuples_and_lists() {
     assert_eq!(repr([a, b]), ["1", "2"]);
     let error = int(1).unpack::<2>().unwrap_err();
     assert_eq!(
-        (error.kind(), error.message()),
+        (error.kind(), error.message().as_str()),
         (
             ExceptionKind::TypeError,
             "cannot unpack non-iterable int object"
@@ -585,7 +585,7 @@ fn slices_clamp_bounds_as_cpython_does() {
     }
     let error = Slice::new(None, None, Some(0.into())).unwrap_err();
     assert_eq!(
-        (error.kind(), error.message()),
+        (error.kind(), error.message().as_str()),
         (ExceptionKind::ValueError, "slice step cannot be zero")
     );
 }
@@ -602,7 +602,7 @@ fn slice_assignment_reads_its_values_first() {
         .assign_slice(every_other, Value::Str("ab".into()))
         .unwrap_err();
     assert_eq!(
-        (error.kind(), error.message()),
+        (error.kind(), error.message().as_str()),
         (
             ExceptionKind::ValueError,
             "attempt to assign sequence of size 2 to extended slice of size 4"
@@ -618,7 +618,7 @@ fn lists_extend_in_place() {
     assert_eq!(list.to_str().unwrap(), "[1, 1, 'a', 'b']");
     let error = list.extend(int(1)).unwrap_err();
     assert_eq!(
-        (error.kind(), error.message()),
+        (error.kind(), error.message().as_str()),
         (ExceptionKind::TypeError, "'int' object is not iterable")
     );
 }
@@ -634,7 +634,7 @@ fn deletion_matches_cpython() {
     list.delete(&(-3).into()).unwrap();
     let error = list.delete(&3.into()).unwrap_err();
     assert_eq!(
-        (error.kind(), error.message()),
+        (error.kind(), error.message().as_str()),
         (
             ExceptionKind::IndexError,
             "list assignment index out of range"
@@ -651,7 +651,7 @@ fn deletion_matches_cpython() {
     assert_eq!(dict.to_str().unwrap(), "{0: 0, 2: 20, 1: 5}");
     let error = dict.delete(int(7)).unwrap_err();
     assert_eq!(
-        (error.kind(), error.message()),
+        (error.kind(), error.message().as_str()),
         (ExceptionKind::KeyError, "7")
     );
 }
@@ -670,7 +670,7 @@ fn values_unpack_around_a_starred_target() {
         .unpack_starred::<1, 2>()
         .unwrap_err();
     assert_eq!(
-        (error.kind(), error.message()),
+        (error.kind(), error.message().as_str()),
         (
             ExceptionKind::ValueError,
             "not enough values to unpack (expected at least 3, got 1)"
@@ -678,7 +678,7 @@ fn values_unpack_around_a_starred_target() {
     );
     let error = int(1).unpack_starred::<1, 0>().unwrap_err();
     assert_eq!(
-        (error.kind(), error.message()),
+        (error.kind(), error.message().as_str()),
         (
             ExceptionKind::TypeError,
             "cannot unpack non-iterable int object"
@@ -703,7 +703,7 @@ fn starred_values_yield_their_elements() {
     );
     let error = int(1).starred().unwrap_err();
     assert_eq!(
-        (error.kind(), error.message()),
+        (error.kind(), error.message().as_str()),
         (
             ExceptionKind::TypeError,
             "Value after * must be an iterable, not int"
@@ -744,7 +744,7 @@ fn sorting_reports_the_first_unordered_pair() {
     let dict = Value::Dict(PyDict::new());
     let error = order::sorted([dict.clone(), dict.clone()], false).unwrap_err();
     assert_eq!(
-        (error.kind(), error.message()),
+        (error.kind(), error.message().as_str()),
         (
             ExceptionKind::TypeError,
             "'<' not supported between instances of 'dict' and 'dict'"
@@ -753,7 +753,7 @@ fn sorting_reports_the_first_unordered_pair() {
     let nested = |value| list(vec![list(vec![value])]);
     let error = order::sorted([nested(Value::None), nested(int(1))], false).unwrap_err();
     assert_eq!(
-        (error.kind(), error.message()),
+        (error.kind(), error.message().as_str()),
         (
             ExceptionKind::TypeError,
             "'<' not supported between instances of 'int' and 'NoneType'"
@@ -785,7 +785,7 @@ fn ordering_continues_from_the_first_unequal_pair() {
     for (low, high) in [(int(1), int(2)), (tuple(vec![int(1)]), tuple(vec![int(2)]))] {
         let error = lt(vec![dict(low)], vec![dict(high)]).unwrap_err();
         assert_eq!(
-            (error.kind(), error.message()),
+            (error.kind(), error.message().as_str()),
             (
                 ExceptionKind::TypeError,
                 "'<' not supported between instances of 'dict' and 'dict'"
@@ -798,7 +798,7 @@ fn ordering_continues_from_the_first_unequal_pair() {
     )
     .unwrap_err();
     assert_eq!(
-        (error.kind(), error.message()),
+        (error.kind(), error.message().as_str()),
         (
             ExceptionKind::TypeError,
             "'<' not supported between instances of 'list' and 'tuple'"

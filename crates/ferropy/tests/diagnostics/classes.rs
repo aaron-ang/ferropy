@@ -13,7 +13,7 @@ fn class_statements() {
             pass
 
 
-        class MyError(ValueError):
+        class MyInt(int):
             pass
 
 
@@ -58,7 +58,7 @@ fn class_statements() {
             pass
     "});
     insta::assert_snapshot!(errors, @"
-    input.py:9:15: error[unsupported-syntax] base class from outside the program is not supported yet
+    input.py:9:13: error[unsupported-syntax] base class from outside the program is not supported yet
     input.py:13:12: error[unsupported-syntax] base class from outside the program is not supported yet
     input.py:17:16: error[unsupported-syntax] keyword argument of a class is not supported yet
     input.py:21:15: error[unsupported-syntax] type parameter list is not supported

@@ -50,6 +50,7 @@ pub(crate) fn unproven(
         classes,
         end,
         places: HashMap::new(),
+        handlers: Vec::new(),
         regions: Vec::new(),
         jumps: Vec::new(),
         harmless: HashSet::new(),
@@ -60,16 +61,33 @@ pub(crate) fn unproven(
     };
     for parameter in parameters.into_iter().flat_map(Parameters::iter) {
         let parameter = parameter.as_parameter();
-        let key = (model.scope(parameter.into()), parameter.name.to_string());
+        let key = Key::new(model.scope(parameter.into()), parameter.name.as_str());
         scope.store(key, parameter.start(), parameter.inferred_type(model));
     }
     scope.visit_body(body);
     scope.finish()
 }
 
-// The scope that binds a variable, and the variable or the item or attribute
-// that ty narrows like one.
-type Key = (Option<FileScopeId>, String);
+// A variable, or the item or attribute that ty narrows like one.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Key {
+    // The scope that binds it.
+    scope: Option<FileScopeId>,
+    // The `except` clause that binds and unbinds the variable, if the code is in
+    // one. Each such clause has a variable of its own.
+    handler: Option<TextRange>,
+    name: String,
+}
+
+impl Key {
+    fn new(scope: Option<FileScopeId>, name: impl Into<String>) -> Self {
+        Self {
+            scope,
+            handler: None,
+            name: name.into(),
+        }
+    }
+}
 
 #[derive(Default)]
 struct Place<'db> {
@@ -106,6 +124,13 @@ struct Region {
     left: Option<TextRange>,
 }
 
+impl Region {
+    // Where the paths come from.
+    fn source(&self) -> Option<TextRange> {
+        self.left.or(self.entry.as_ref().map(|entry| entry.before))
+    }
+}
+
 // The clauses that paths enter. A read there that covers every type that a
 // path can bring shows that ty enters with every type too.
 struct Entry {
@@ -119,6 +144,8 @@ struct Scope<'a, 'db> {
     classes: ClassScope<'a>,
     end: TextSize,
     places: HashMap<Key, Place<'db>>,
+    // The variables of the `except` clauses around the code.
+    handlers: Vec<Key>,
     regions: Vec<Region>,
     // The `break` and `continue` statements.
     jumps: Vec<TextSize>,
@@ -133,11 +160,16 @@ struct Scope<'a, 'db> {
 
 impl<'db> Scope<'_, 'db> {
     fn finish(mut self) -> Vec<(TextRange, Unsupported)> {
-        for (key @ (_, name), place) in &self.places {
+        for (key, place) in &self.places {
             let stores = self.stores(key);
             let regions: Vec<_> = self
                 .regions
                 .iter()
+                .filter(|region| {
+                    // A path into the clause binds its variable again.
+                    let clause = key.handler.zip(region.source());
+                    clause.is_none_or(|(clause, source)| clause.contains_range(source))
+                })
                 .filter(|region| self.reaches(region, place, &stores))
                 .collect();
             for read in &place.reads {
@@ -148,7 +180,7 @@ impl<'db> Scope<'_, 'db> {
                 {
                     let construct = format!(
                         "reading `{}` where a `try` statement that ends early can leave another type",
-                        name.split('[').next().unwrap_or_default()
+                        key.name.split('[').next().unwrap_or_default()
                     );
                     self.rejected
                         .push((read.range, Unsupported::new(construct, true)));
@@ -162,13 +194,14 @@ impl<'db> Scope<'_, 'db> {
 
     // Where the scope stores the place, or a variable, an item or an attribute
     // that holds it.
-    fn stores(&self, (scope, name): &Key) -> Vec<TextSize> {
+    fn stores(&self, key: &Key) -> Vec<TextSize> {
         self.places
             .iter()
-            .filter(|((other, base), _)| {
-                other == scope
-                    && name
-                        .strip_prefix(base.as_str())
+            .filter(|(base, _)| {
+                (base.scope, base.handler) == (key.scope, key.handler)
+                    && key
+                        .name
+                        .strip_prefix(base.name.as_str())
                         .is_some_and(|rest| rest.is_empty() || rest.starts_with(['[', '.']))
             })
             .flat_map(|(_, place)| place.stores.iter().copied())
@@ -282,12 +315,26 @@ impl<'db> Scope<'_, 'db> {
         let mut base = expr;
         loop {
             base = match base {
-                Expr::Name(name) => return Some((self.binding_scope(name), place.to_string())),
+                Expr::Name(name) => {
+                    let variable = Key::new(self.binding_scope(name), name.id.as_str());
+                    return Some(Key {
+                        name: place.to_string(),
+                        ..self.current(variable)
+                    });
+                }
                 Expr::Subscript(subscript) => &subscript.value,
                 Expr::Attribute(attribute) => &attribute.value,
                 _ => return None,
             }
         }
+    }
+
+    // The variable as the innermost `except` clause around the code binds it.
+    fn current(&self, variable: Key) -> Key {
+        let handlers = self.handlers.iter().rev();
+        let mut handlers = handlers
+            .filter(|handler| (handler.scope, &handler.name) == (variable.scope, &variable.name));
+        handlers.next().cloned().unwrap_or(variable)
     }
 
     fn read(&mut self, key: Key, expr: &Expr, harmless: bool) {
@@ -391,11 +438,12 @@ impl<'db> Scope<'_, 'db> {
 
     fn catches_value_error(&self, classes: Option<&Expr>) -> bool {
         classes.is_none_or(|classes| {
-            exceptions::caught(self.model, classes).any(|class| {
-                matches!(
-                    class,
-                    Err(_) | Ok("ValueError" | "Exception" | "BaseException")
-                )
+            exceptions::named(classes).iter().any(|class| {
+                match exceptions::builtin_line(self.model, class) {
+                    Some(line) => matches!(line[0], "ValueError" | "Exception" | "BaseException"),
+                    // A class of the program does not catch a built-in one.
+                    None => !matches!(class.inferred_type(self.model), Some(Type::ClassLiteral(_))),
+                }
             })
         })
     }
@@ -434,8 +482,12 @@ impl<'a> Visitor<'a> for Scope<'_, '_> {
             }
             Stmt::AugAssign(assign) => self.augment(assign),
             Stmt::FunctionDef(function) => {
-                let key = (self.model.scope(function.into()), function.name.to_string());
-                self.store(key, function.start(), function.inferred_type(self.model));
+                let key = Key::new(self.model.scope(function.into()), function.name.as_str());
+                self.store(
+                    self.current(key),
+                    function.start(),
+                    function.inferred_type(self.model),
+                );
                 self.nested += 1;
                 visitor::walk_stmt(self, stmt);
                 self.nested -= 1;
@@ -450,7 +502,7 @@ impl<'a> Visitor<'a> for Scope<'_, '_> {
 
     fn visit_expr(&mut self, expr: &'a Expr) {
         let context = match expr {
-            Expr::Name(name) if !exceptions::names_caught(self.model, name) => Some(name.ctx),
+            Expr::Name(name) => Some(name.ctx),
             Expr::Subscript(subscript) => Some(subscript.ctx),
             Expr::Attribute(attribute) => Some(attribute.ctx),
             _ => None,
@@ -520,8 +572,31 @@ impl<'a> Visitor<'a> for Scope<'_, '_> {
         let definition = semantic_index(db, file).expect_single_definition(db, alias);
         let name = alias.asname.as_ref().unwrap_or(&alias.name);
         let name = name.split('.').next().unwrap_or_default().to_owned();
-        let key = (Some(definition.scope(db).file_scope_id(db)), name);
-        self.store(key, alias.start(), alias.inferred_type(self.model));
+        let key = Key::new(Some(definition.scope(db).file_scope_id(db)), name);
+        self.store(
+            self.current(key),
+            alias.start(),
+            alias.inferred_type(self.model),
+        );
+    }
+
+    fn visit_except_handler(&mut self, handler: &'a ExceptHandler) {
+        let ExceptHandler::ExceptHandler(clause) = handler;
+        if let Some(name) = &clause.name {
+            let (db, file) = (self.model.db(), self.model.program_file());
+            let definition = semantic_index(db, file).expect_single_definition(db, clause);
+            let scope = Some(definition.scope(db).file_scope_id(db));
+            let key = Key {
+                handler: Some(clause.range),
+                ..Key::new(scope, name.as_str())
+            };
+            self.store(key.clone(), name.start(), clause.inferred_type(self.model));
+            self.handlers.push(key);
+        }
+        visitor::walk_except_handler(self, handler);
+        if clause.name.is_some() {
+            self.handlers.pop();
+        }
     }
 
     // ty records no type for a captured name.
@@ -529,10 +604,8 @@ impl<'a> Visitor<'a> for Scope<'_, '_> {
         if let Some(name) = pattern.capture_name() {
             let (db, file) = (self.model.db(), self.model.program_file());
             let definition = semantic_index(db, file).expect_single_definition(db, name);
-            let key = (
-                Some(definition.scope(db).file_scope_id(db)),
-                name.to_string(),
-            );
+            let scope = Some(definition.scope(db).file_scope_id(db));
+            let key = self.current(Key::new(scope, name.as_str()));
             self.store(key, name.start(), None);
         }
         visitor::walk_pattern(self, pattern);

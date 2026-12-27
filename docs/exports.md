@@ -44,6 +44,10 @@ greetings = { path = ".ferropy/greetings.lib" }
 If your project is a Cargo workspace, list `.ferropy` in its `workspace.exclude`.
 Rust callers can use `greetings::greet("Ada")?`; `prefix` stays internal.
 
+A function that raises returns a `greetings::rt::Error`, which other threads
+can use. `class_name` names the exception's class, `kind` gives the built-in
+class that it is or derives from, and `message` its text.
+
 Parameters annotated `str` in Python accept `impl Into<String>`, so callers can pass string
 slices or move owned strings. Converting a slice allocates a string; moving a
 `String` does not copy its contents. This improves call syntax without changing

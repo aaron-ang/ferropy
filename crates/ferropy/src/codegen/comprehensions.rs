@@ -249,7 +249,7 @@ impl Emitter<'_, '_> {
             .bound
             .values()
             .map(|(place, _)| place.to_string())
-            .chain(self.caught.iter().map(|caught| caught.id.to_string()))
+            .chain(self.caught.iter().map(|(id, _)| id.to_string()))
             .collect();
         let body = self.capture(|scope| {
             scope.bind_head(head)?;

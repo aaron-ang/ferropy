@@ -1,51 +1,86 @@
 use std::{collections::HashSet, mem};
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    ExceptHandler, ExceptHandlerExceptHandler, Expr, ExprName, StmtAssert, StmtRaise, StmtTry,
+    Arguments, AtomicNodeIndex, ExceptHandler, ExceptHandlerExceptHandler, Expr, ExprAttribute,
+    ExprCall, StmtAssert, StmtRaise, StmtTry,
 };
 use ruff_text_size::Ranged;
 
-use super::{Emitter, loops::Exits, unwind};
+use super::{
+    Emitter,
+    classes::{self, ClassGuard},
+    expr::{self, Typed},
+    imports,
+    loops::Exits,
+    unwind,
+};
 use crate::analysis::{
-    self, deletions,
-    exceptions::{self, Raised},
+    self,
+    classes::Lookup,
+    deletions,
+    exceptions::{self, Attribute},
     flow::{self, clauses_before_finally},
 };
-use crate::rust_type::RustType;
-
-// An exception that an `except` clause around the code caught.
-#[derive(Clone)]
-pub(super) struct Caught {
-    // The variable that holds it.
-    pub(super) id: Ident,
-    // The name that the clause binds to it.
-    name: Option<String>,
-}
+use crate::rust_type::{Class, RustType};
 
 impl Emitter<'_, '_> {
-    // Python makes the exception before its cause. Nothing can read the cause,
-    // but making it can raise another exception.
+    // Python evaluates the exception and then its cause, and only then makes
+    // an instance of either that is a class.
     pub(super) fn raise(&mut self, raise: &StmtRaise) -> Result<()> {
-        let exception = match (&raise.exc, self.caught.last()) {
-            (Some(exception), _) => self.exception(exception)?,
-            (None, Some(Caught { id, .. })) => quote!(#id.clone()),
-            (None, None) => bail!("{}: no exception to raise", self.location(raise.start())),
+        let Some(raised) = &raise.exc else {
+            let Some((id, raised)) = self.caught.last_mut() else {
+                bail!("{}: no exception to raise", self.location(raise.start()));
+            };
+            *raised = true;
+            let code = quote!(return Err(#id.clone()););
+            self.push(code);
+            return Ok(());
         };
-        let code = if let Some(cause) = exceptions::cause(raise) {
-            let cause = self.exception(cause)?;
+        let Some(cause) = &raise.cause else {
+            let exception = self.exception(raised)?;
+            self.push(quote!(return Err(#exception);));
+            return Ok(());
+        };
+        let late = self.is_class(raised)? && !self.is_class(cause)?;
+        let first = if late { Some(self.cause(cause)?) } else { None };
+        let exception = self.exception(raised)?;
+        let code = if let Some(cause) = first {
             quote!({
-                let exception = #exception;
-                let _ = #cause;
-                return Err(exception);
+                let cause = #cause;
+                return Err(#exception.caused_by(cause));
             })
         } else {
-            quote!(return Err(#exception);)
+            let cause = self.cause(cause)?;
+            quote!(return Err(#exception.caused_by(#cause));)
         };
         self.push(code);
         Ok(())
+    }
+
+    fn is_class(&self, expr: &Expr) -> Result<bool> {
+        Ok(exceptions::builtin_line(&self.model, expr).is_some()
+            || matches!(self.class_of(expr)?, Some((_, true))))
+    }
+
+    fn cause(&mut self, expr: &Expr) -> Result<TokenStream> {
+        if self.constructs(expr)? {
+            let cause = self.exception(expr)?;
+            return Ok(quote!(Some(#cause)));
+        }
+        self.expected(expr, RustType::Exception.optional())
+    }
+
+    // Report whether `expr` names a class of exceptions or calls a built-in
+    // one.
+    fn constructs(&self, expr: &Expr) -> Result<bool> {
+        let class = match expr {
+            Expr::Call(call) => &call.func,
+            _ => expr,
+        };
+        Ok(exceptions::builtin_line(&self.model, class).is_some() || self.is_class(expr)?)
     }
 
     // Python evaluates the message only when the test fails.
@@ -61,9 +96,9 @@ impl Emitter<'_, '_> {
                 }
                 Some(message) => {
                     let message = scope.boxed(message)?;
-                    quote!(Some(#message))
+                    quote!([#message])
                 }
-                None => quote!(None),
+                None => quote!([]),
             };
             scope.push(quote! {
                 return Err(rt::Exception::raised(rt::ExceptionKind::AssertionError, #message));
@@ -79,51 +114,233 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
+    // The exception that `raise` makes of `expr`, which can be a class.
     fn exception(&mut self, expr: &Expr) -> Result<TokenStream> {
-        if let Expr::Name(name) = expr
-            && let Some(exception) = self.caught(name)
+        if let Expr::Call(call) = expr
+            && let Some(made) = self.builtin_exception(&call.func, &call.arguments.args)?
         {
-            return Ok(quote!(#exception.clone()));
+            return Ok(made);
         }
-        let raised = Raised::of(&self.model, expr)
-            .map_err(|error| anyhow!("{}: {}", self.location(expr.start()), error.message()))?;
-        let class = format_ident!("{}", raised.class);
-        let argument = if let Some(argument) = raised.argument {
-            let value = self.boxed(argument)?;
-            quote!(Some(#value))
-        } else {
-            quote!(None)
+        if let Some(made) = self.builtin_exception(expr, &[])? {
+            return Ok(made);
+        }
+        let Some((class, true)) = self.class_of(expr)? else {
+            return self.expected(expr, RustType::Exception);
         };
-        Ok(quote!(rt::Exception::raised(rt::ExceptionKind::#class, #argument)))
+        let ClassGuard::Declared(guard) = self.class_guard(expr, "calling")? else {
+            return Ok(quote!(unreachable!()));
+        };
+        let call = ExprCall {
+            node_index: AtomicNodeIndex::NONE,
+            range_start: expr.start(),
+            func: Box::new(expr.clone()),
+            arguments: Arguments {
+                node_index: AtomicNodeIndex::NONE,
+                range: expr.range(),
+                args: [].into(),
+                keywords: [].into(),
+            },
+        };
+        let object = self.construct(&call, class, self.program.classes.exact(class))?;
+        let object = imports::guarded(guard, object);
+        self.converted(object, RustType::Exception, expr.start())
     }
 
-    // The variable that holds the exception `name` reads, if an `except`
-    // clause around the code bound it.
-    pub(super) fn caught(&self, name: &ExprName) -> Option<Ident> {
-        let caught = self
-            .caught
-            .iter()
-            .rfind(|caught| caught.name.as_deref() == Some(name.id.as_str()))?;
-        (self.bound.contains(name.id.as_str()) && exceptions::names_caught(&self.model, name))
-            .then(|| caught.id.clone())
+    // The exception that calling the built-in class `class` with `args`
+    // makes, or `None` when `class` is not one.
+    pub(super) fn builtin_exception(
+        &mut self,
+        class: &Expr,
+        args: &[Expr],
+    ) -> Result<Option<TokenStream>> {
+        let Some(line) = exceptions::builtin_line(&self.model, class) else {
+            return Ok(None);
+        };
+        let kind = format_ident!("{}", line[0]);
+        let arguments = if args.iter().any(Expr::is_starred_expr) {
+            self.elements(args)?
+        } else {
+            let values = args.iter().map(|arg| self.boxed(arg));
+            let values = values.collect::<Result<Vec<_>>>()?;
+            quote!([#(#values),*])
+        };
+        Ok(Some(
+            quote!(rt::Exception::raised(rt::ExceptionKind::#kind, #arguments)),
+        ))
+    }
+
+    // An object of `class`, a class of the program that takes the arguments of
+    // the built-in class `builtin`.
+    pub(super) fn instantiate(
+        &mut self,
+        class: usize,
+        builtin: &str,
+        args: &[Expr],
+    ) -> Result<Typed> {
+        let (new, ty) = (classes::new(class), self.program.classes.exact(class));
+        let object = (quote!(object), ty);
+        let arguments = self.elements(args)?;
+        let kind = format_ident!("{builtin}");
+        let state = state(&object);
+        let code = quote!(({
+            let arguments = #arguments;
+            let object = #new;
+            #state.initialize(rt::ExceptionKind::#kind, arguments);
+            object
+        }));
+        Ok((code, ty))
+    }
+
+    // Run the `__init__` of the built-in class `builtin` on `object`.
+    pub(super) fn initialize(
+        &mut self,
+        object: &Typed,
+        builtin: &str,
+        args: &[Expr],
+    ) -> Result<Typed> {
+        let state = state(object);
+        let arguments = self.elements(args)?;
+        let kind = format_ident!("{builtin}");
+        let code = quote!({
+            let arguments = #arguments;
+            #state.initialize(rt::ExceptionKind::#kind, arguments);
+        });
+        Ok((code, RustType::None))
+    }
+
+    // Run the `__init__` of the built-in class `builtin` on the first argument
+    // of `call`.
+    pub(super) fn initialize_first(&mut self, call: &ExprCall, builtin: &str) -> Result<Typed> {
+        let [object, args @ ..] = &*call.arguments.args else {
+            bail!(
+                "{}: `__init__` without an object",
+                self.location(call.start())
+            );
+        };
+        let (value, class) = self.object(object)?;
+        let ty = RustType::Object(class);
+        if self.stable(object) {
+            return self.initialize(&(value, ty), builtin, args);
+        }
+        let (code, returns) = self.initialize(&(quote!(object), ty), builtin, args)?;
+        Ok((quote!({ let object = #value; #code }), returns))
+    }
+
+    // Emit `Exception.__init__(object, ...)`, or return `None` for any other
+    // call.
+    pub(super) fn initialize_exception(&mut self, call: &ExprCall) -> Result<Option<Typed>> {
+        let Expr::Attribute(attr) = call.func.as_ref() else {
+            return Ok(None);
+        };
+        match exceptions::builtin_line(&self.model, &attr.value) {
+            Some(line) if &attr.attr == "__init__" => {
+                self.initialize_first(call, line[0]).map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    // The code that gives a new object of `class` the `args` that its class
+    // makes it with, from the positional arguments of a call.
+    pub(super) fn created_with(
+        &self,
+        class: usize,
+        given: &[TokenStream],
+        unpacked: bool,
+    ) -> TokenStream {
+        let builtins = self.classes.exceptions(class);
+        // `OSError` leaves them to an `__init__` that the program defines.
+        if builtins.is_empty() || builtins.contains(&"OSError") {
+            return TokenStream::new();
+        }
+        let given = if unpacked {
+            quote!([&[#(#given),*], rest.positional()].concat())
+        } else if given.is_empty() {
+            return TokenStream::new();
+        } else {
+            quote!(vec![#(#given),*])
+        };
+        quote!(object.raisable.set_args(PyTuple::new(#given));)
+    }
+
+    // What the exception that `attr` reads an attribute of holds, when a
+    // built-in class defines the attribute.
+    pub(super) fn exception_attribute(
+        &mut self,
+        attr: &ExprAttribute,
+    ) -> Result<Option<(TokenStream, Attribute)>> {
+        let Some(attribute) = Attribute::named(&attr.attr) else {
+            return Ok(None);
+        };
+        if matches!(self.class_of(&attr.value)?, Some((_, true))) {
+            return Ok(None);
+        }
+        let defines = |class: &Class| {
+            class.exception
+                && matches!(
+                    self.classes.lookup(class.index, &attr.attr),
+                    Lookup::Exception(_)
+                )
+        };
+        Ok(match self.ty(attr.value.as_ref()) {
+            Ok(RustType::Exception) => {
+                let exception = self.borrowed(&attr.value)?;
+                Some((state(&exception), attribute))
+            }
+            Ok(RustType::Object(class)) if defines(class) => {
+                let (object, class) = self.object(&attr.value)?;
+                Some((state(&(object, RustType::Object(class))), attribute))
+            }
+            _ => None,
+        })
+    }
+
+    // Set an attribute that a built-in class defines.
+    pub(super) fn write_exception(
+        &mut self,
+        attr: &ExprAttribute,
+        state: &TokenStream,
+        attribute: Attribute,
+        value: Typed,
+    ) -> Result<()> {
+        let (setter, ty) = match attribute {
+            Attribute::Args => (quote!(set_args), RustType::Tuple),
+            Attribute::Cause => (quote!(set_cause), RustType::Exception.optional()),
+            Attribute::Code => (quote!(set_code), RustType::Value),
+        };
+        let value = self.converted(value, ty, attr.start())?;
+        self.push(quote!(#state.#setter(#value);));
+        Ok(())
     }
 
     // Test whether an `except` clause for `classes` catches `exception`.
-    pub(super) fn catches(&self, exception: &Ident, classes: &Expr) -> Result<TokenStream> {
-        let kinds = exceptions::caught(&self.model, classes)
-            .map(|class| match class {
-                Ok(class) => Ok(format_ident!("{class}")),
-                Err((class, error)) => Err(anyhow!(
-                    "{}: {}",
-                    self.location(class.start()),
-                    error.message()
-                )),
-            })
-            .collect::<Result<Vec<_>>>()?;
-        if kinds.is_empty() {
-            return Ok(quote!(false));
+    pub(super) fn catches(&mut self, exception: &Ident, classes: &Expr) -> Result<TokenStream> {
+        let mut guards = TokenStream::new();
+        let mut tests = Vec::new();
+        for name in exceptions::named(classes) {
+            if let Some(line) = exceptions::builtin_line(&self.model, name) {
+                let kind = format_ident!("{}", line[0]);
+                tests.push(quote!(#exception.is(rt::ExceptionKind::#kind)));
+                continue;
+            }
+            let Some((class, true)) = self.class_of(name)? else {
+                bail!("{}: not a class of exceptions", self.location(name.start()));
+            };
+            if let ClassGuard::Declared(guard) = self.class_guard(name, "reading")? {
+                guards.extend(guard);
+            }
+            let class = classes::description(class);
+            tests.push(quote!(#exception.inherits(&#class)));
         }
-        Ok(quote!((#(#exception.kind().is(rt::ExceptionKind::#kinds))||*)))
+        let test = match tests.as_slice() {
+            [] => quote!(false),
+            tests => quote!((#(#tests)||*)),
+        };
+        Ok(if guards.is_empty() {
+            test
+        } else {
+            quote!(({ #guards #test }))
+        })
     }
 
     pub(super) fn try_statement(&mut self, clauses: &StmtTry) -> Result<()> {
@@ -224,34 +441,24 @@ impl Emitter<'_, '_> {
         handler: &ExceptHandlerExceptHandler,
         exception: &Ident,
     ) -> Result<TokenStream> {
-        let name = handler.name.as_ref().map(ToString::to_string);
         self.capture(|scope| {
-            if let Some(name) = &name {
-                // Another module can read the name, which holds no value here.
-                if scope.returns.is_none()
-                    && scope
-                        .shared
-                        .globals
-                        .contains_key(&(scope.module, name.clone()))
-                {
-                    let (path, _) = scope.global(scope.module, name, RustType::Value);
-                    scope.push(quote!(
-                        rt::Global::clear(&#path);
-                        let _unbind = rt::Unbind(&#path);
-                    ));
-                }
-                scope.bound.insert(name.clone());
-                scope.poisoned.remove(name);
+            if let Some(name) = &handler.name {
+                scope.push(quote!(let #exception = #exception.shared();));
+                let caught = (quote!(#exception.clone()), RustType::Exception);
+                let ty = scope.ty(handler)?;
+                let (value, ty) = expr::cast(caught, ty)?;
+                scope.bind_caught(name, value, ty)?;
             }
-            scope.caught.push(Caught {
-                id: exception.clone(),
-                name: name.clone(),
-            });
+            scope.caught.push((exception.clone(), false));
             let body = scope.block(&handler.body);
-            scope.caught.pop();
+            let (_, raised) = scope.caught.pop().expect("the clause caught an exception");
+            // Each `raise` raises the same object.
+            if raised && handler.name.is_none() {
+                scope.push(quote!(let #exception = #exception.shared();));
+            }
             scope.push(body?);
-            if let Some(name) = &name {
-                scope.bound.remove(name);
+            if let Some(name) = &handler.name {
+                scope.bound.remove(name.as_str());
             }
             Ok(())
         })
@@ -341,5 +548,29 @@ impl Emitter<'_, '_> {
             self.silenced.truncate(silenced);
         }
         Ok(())
+    }
+}
+
+// What an exception holds besides the attributes of its class.
+fn state((exception, ty): &Typed) -> TokenStream {
+    match ty {
+        RustType::Object(class) if class.extended => quote!(#exception.raisable()),
+        RustType::Object(_) => quote!(#exception.raisable),
+        _ => quote!(#exception.raisable()?),
+    }
+}
+
+// Read the attribute `name` of `exception`, which a built-in class defines.
+pub(super) fn inherited(exception: &Typed, name: &str) -> Result<Typed> {
+    let attribute = Attribute::named(name).context("not an attribute of an exception")?;
+    Ok(read(&state(exception), attribute))
+}
+
+// Read an attribute that a built-in class defines.
+pub(super) fn read(state: &TokenStream, attribute: Attribute) -> Typed {
+    match attribute {
+        Attribute::Args => (quote!(#state.args()), RustType::Tuple),
+        Attribute::Cause => (quote!(#state.cause()), RustType::Exception.optional()),
+        Attribute::Code => (quote!(#state.code()), RustType::Value),
     }
 }

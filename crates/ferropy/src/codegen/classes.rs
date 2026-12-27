@@ -22,7 +22,7 @@ use ruff_text_size::{Ranged, TextSize};
 use ty_python_semantic::{HasType, types::Type};
 
 use super::{
-    Emitter, Mismatch, Shared, Signature, Unsupported, comparisons,
+    Emitter, Mismatch, Shared, Signature, Unsupported, comparisons, exceptions,
     expr::{self, Typed},
     functions::{Passed, Receiver},
     imports,
@@ -33,7 +33,8 @@ use super::{
 };
 use crate::analysis::{
     self, class_patterns,
-    classes::{Classes, Lookup, MemberKind, Role},
+    classes::{Base, Classes, Lookup, MemberKind, Role},
+    exceptions::Attribute,
     ownership::Operations,
 };
 use crate::program::Program;
@@ -101,9 +102,13 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> T
             .filter(|(.., ty)| nests(*ty))
             .map(|(slot, ..)| format_ident!("a{slot}"))
             .collect();
-        let release = (!released.is_empty()).then(|| {
+        let raises = !classes.exceptions(index).is_empty();
+        let raisable = raises.then(|| quote!(pub(crate) raisable: rt::Raisable,));
+        let raises = raises.then(|| quote!(self.raisable.release(values);));
+        let release = (raises.is_some() || !released.is_empty()).then(|| {
             quote! {
                 fn release(&self, values: &mut Vec<Value>) {
+                    #raises
                     #(self.#released.release(values);)*
                 }
             }
@@ -135,19 +140,26 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> T
         let name = class.statement.name.as_str();
         let module = &program.modules[class.module].name;
         let doc = format!(" `{module}.{name}`");
-        let bases = classes.line(index).into_iter().skip(1);
-        let bases = bases.map(|base| format_ident!("D{base}"));
+        let bases = bases(classes, index);
+        let state = raisable.as_ref().map(|_| {
+            quote! {
+                fn raisable(&self) -> Option<&rt::Raisable> {
+                    Some(&self.raisable)
+                }
+            }
+        });
         items.extend(quote! {
             pub(crate) static #description: rt::Description = rt::Description {
                 name: #name,
                 module: #module,
-                bases: &[#(&#bases),*],
+                bases: &[#(#bases),*],
             };
             #[doc = #doc]
             #[derive(Default)]
-            pub(crate) struct #id { #(#fields,)* #finalizer }
+            pub(crate) struct #id { #(#fields,)* #raisable #finalizer }
             impl rt::Instance for #id {
                 const CLASS: &'static rt::Description = &#description;
+                #state
                 #release
                 #finalize
             }
@@ -160,6 +172,23 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> T
     }
     let imports = runtime_imports(&identifiers(&items));
     quote!(mod classes { #imports #items })
+}
+
+// The descriptions of the classes after `class` in its resolution order.
+fn bases(classes: &Classes, class: usize) -> Vec<TokenStream> {
+    let order = classes.resolution_order(class).unwrap_or_default();
+    let descriptions = order.iter().skip(1).filter_map(|base| match base {
+        Base::Class(base) => {
+            let base = format_ident!("D{base}");
+            Some(quote!(&#base))
+        }
+        Base::Exception(name) => {
+            let kind = format_ident!("{name}");
+            Some(quote!(rt::ExceptionKind::#kind.class()))
+        }
+        Base::External(_) | Base::Unknown => None,
+    });
+    descriptions.collect()
 }
 
 // The handle to an object of `class` or one of its subclasses. Attributes
@@ -203,6 +232,22 @@ fn family(
             }
         })
     });
+    let raisable = class.exception.then(|| {
+        quote! {
+            pub(crate) fn raisable(&self) -> &rt::Raisable {
+                match self { #(Self::#variants(object) => &object.raisable,)* }
+            }
+        }
+    });
+    let exception = class.exception.then(|| {
+        quote! {
+            impl From<#name> for rt::Exception {
+                fn from(object: #name) -> Self {
+                    match object { #(#name::#variants(object) => Self::from(object),)* }
+                }
+            }
+        }
+    });
     quote! {
         #[derive(Clone, Debug, PartialEq)]
         pub(crate) enum #name { #(#variants(rt::Object<#structs>),)* }
@@ -211,7 +256,9 @@ fn family(
                 rt::Handle::class(self)
             }
             #(#fields)*
+            #raisable
         }
+        #exception
         impl rt::Handle for #name {
             const CLASS: &'static rt::Description = &#own;
             fn class(&self) -> &'static rt::Description {
@@ -438,6 +485,9 @@ impl Emitter<'_, '_> {
         {
             return self.super_call(call, attr, inferred);
         }
+        if let Some(called) = self.initialize_exception(call)? {
+            return Ok(Some(called));
+        }
         if let Some((class, true)) = self.class_of(&call.func)? {
             let ClassGuard::Declared(guard) = self.class_guard(&call.func, "calling")? else {
                 return self.undeclared_class(call, inferred).map(Some);
@@ -536,6 +586,9 @@ impl Emitter<'_, '_> {
                 let label = original(&sig.name).to_owned();
                 self.invoke(call, sig, &label)?
             }
+            Lookup::Exception(builtin) if name == "__init__" => {
+                self.initialize_first(call, builtin)?
+            }
             Lookup::Instance if name == "__init__" => match call.arguments.args.first() {
                 Some(object) if !object.is_starred_expr() => {
                     let held = self.hold(object)?;
@@ -609,6 +662,10 @@ impl Emitter<'_, '_> {
                 let label = original(&sig.name).to_owned();
                 self.invoke_on(call, sig, &label, &receiver)
             }
+            Lookup::Exception(builtin) if name == "__init__" => {
+                let object = self.this(attr, false)?;
+                self.initialize(&object, builtin, &call.arguments.args)
+            }
             Lookup::Instance if name == "__init__" => self.initialize_object(call, 0, inferred),
             _ if self.held_function(call) => return Ok(None),
             _ => self.undeclared_class(call, inferred),
@@ -675,7 +732,12 @@ impl Emitter<'_, '_> {
         Ok(Some(quote!(let object = #value;)))
     }
 
-    fn construct(&mut self, call: &ExprCall, class: usize, inferred: RustType) -> Result<Typed> {
+    pub(super) fn construct(
+        &mut self,
+        call: &ExprCall,
+        class: usize,
+        inferred: RustType,
+    ) -> Result<Typed> {
         let (owner, role) = match self.classes.lookup(class, "__init__") {
             Lookup::Function { owner, role, .. } => (owner, role),
             Lookup::Instance if call.arguments.is_empty() => {
@@ -688,6 +750,9 @@ impl Emitter<'_, '_> {
                 };
                 let object = (new(class), self.program.classes.exact(class));
                 return Ok(imports::guarded(Some(checks), object));
+            }
+            Lookup::Exception(builtin) => {
+                return self.instantiate(class, builtin, &call.arguments.args);
             }
             _ => return self.undeclared_class(call, inferred),
         };
@@ -764,6 +829,10 @@ impl Emitter<'_, '_> {
         class: &'static Class,
         name: &str,
     ) -> Result<Typed> {
+        let builtin = |class| matches!(self.classes.lookup(class, name), Lookup::Exception(_));
+        if self.program.classes.family(class.index).all(builtin) {
+            return exceptions::inherited(&(receiver.clone(), RustType::Object(class)), name);
+        }
         if !self.uniform(class, name) {
             return self.dispatch(node.start(), receiver, class, |scope, concrete, object| {
                 let RustType::Object(class) = scope.program.classes.exact(concrete) else {
@@ -906,6 +975,10 @@ impl Emitter<'_, '_> {
         if analysis::is_super(&self.model, &attr.value) {
             return self.super_member(attr, narrowed, consumption).map(Some);
         }
+        if let Some((state, attribute)) = self.exception_attribute(attr)? {
+            let read = exceptions::read(&state, attribute);
+            return narrow(read, narrowed, consumption).map(Some);
+        }
         let Some((class, on_class)) = self.class_of(&attr.value)? else {
             return Ok(None);
         };
@@ -1013,6 +1086,9 @@ impl Emitter<'_, '_> {
 
     // What an attribute target sets, unless its class did not declare.
     fn target(&mut self, attr: &ExprAttribute) -> Result<Option<Target>> {
+        if let Some((state, attribute)) = self.exception_attribute(attr)? {
+            return Ok(Some(Target::Exception(state, attribute)));
+        }
         let Some((class, on_class)) = self.class_of(&attr.value)? else {
             bail!(
                 "{}: unsupported assignment target",
@@ -1035,6 +1111,9 @@ impl Emitter<'_, '_> {
         match target {
             Target::Class(class) => self.write_class(attr, *class, &name, value),
             Target::Object(object, class) => self.write_member(attr, (object, class), &name, value),
+            Target::Exception(state, attribute) => {
+                self.write_exception(attr, state, *attribute, value)
+            }
         }
     }
 
@@ -1073,6 +1152,11 @@ impl Emitter<'_, '_> {
                     let left =
                         scope.read_class(attr, class, &name, narrowed, Consumption::Typed)?;
                     (Target::Class(class), left)
+                }
+                Target::Exception(state, attribute) => {
+                    let read = exceptions::read(&state, attribute);
+                    let left = narrow(read, narrowed, Consumption::Typed)?;
+                    (Target::Exception(state, attribute), left)
                 }
                 Target::Object(object, class) => {
                     let object = if scope.stable(&attr.value) {
@@ -1148,8 +1232,10 @@ impl Emitter<'_, '_> {
         right: &Operand,
     ) -> Result<Option<TokenStream>> {
         let object = |ty| match ty {
-            RustType::Object(_) => true,
-            RustType::Optional(inner) => matches!(inner, RustType::Object(_)),
+            RustType::Object(_) | RustType::Exception => true,
+            RustType::Optional(inner) => {
+                matches!(inner, RustType::Object(_) | RustType::Exception)
+            }
             _ => false,
         };
         let none = |operand: &Operand| matches!(operand, Operand::Expr(Expr::NoneLiteral(_)));
@@ -1356,6 +1442,9 @@ impl Emitter<'_, '_> {
 enum Target {
     Class(usize),
     Object(TokenStream, &'static Class),
+    // What an exception holds, with the attribute that a built-in class
+    // defines.
+    Exception(TokenStream, Attribute),
 }
 
 // The place of the field `id` of an object of `class`.

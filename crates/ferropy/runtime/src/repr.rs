@@ -4,18 +4,20 @@
 
 use std::{collections::HashSet, fmt::Write as _};
 
-use crate::{PyDict, PyList, PyTuple, Result, Value, strings};
+use crate::{AnyObject, PyDict, PyList, PyTuple, Result, Value, raise, strings};
 
 // A shared handle and the position of its next child. A dict alternates
 // between keys and values, so a tuple key can itself suspend the walk. It
 // also keeps the position of its current entry among its slots. A set
 // formats the list of its elements, as `set_repr` does, and is never on its
-// own path because its elements are hashable.
+// own path because its elements are hashable. An exception with one argument
+// writes it without the comma that a tuple of one element has.
 enum Frame {
     List(PyList, usize),
     Tuple(PyTuple, usize),
     Dict(PyDict, usize, usize),
     Set(Vec<Value>, usize, Kind),
+    Exception(AnyObject, Value, usize),
 }
 
 #[derive(Clone, Copy)]
@@ -31,13 +33,14 @@ impl Frame {
             Self::Tuple(tuple, _) => tuple.id(),
             Self::Dict(dict, ..) => dict.id(),
             Self::Set(keys, ..) => keys.as_ptr().cast(),
+            Self::Exception(object, ..) => object.id(),
         }
     }
 
     fn brackets(&self) -> (&'static str, &'static str) {
         match self {
             Self::List(..) => ("[", "]"),
-            Self::Tuple(..) => ("(", ")"),
+            Self::Tuple(..) | Self::Exception(..) => ("(", ")"),
             Self::Dict(..) | Self::Set(.., Kind::Set) => ("{", "}"),
             Self::Set(.., Kind::FrozenSet) => ("frozenset({", "})"),
         }
@@ -49,6 +52,7 @@ impl Frame {
             Self::Tuple(tuple, index) => (index, tuple.values().len()),
             Self::Dict(dict, index, _) => (index, dict.len() * 2),
             Self::Set(keys, index, _) => (index, keys.len()),
+            Self::Exception(.., index) => (index, 1),
         };
         let i = *index;
         if i == len {
@@ -69,6 +73,7 @@ impl Frame {
             Self::Tuple(tuple, _) => write(&tuple.values()[i], out),
             Self::Dict(dict, _, position) => dict.with_item(i, position, |value| write(value, out)),
             Self::Set(keys, ..) => write(&keys[i], out),
+            Self::Exception(_, argument, _) => write(argument, out),
         }
     }
 }
@@ -92,6 +97,14 @@ fn write(value: &Value, out: &mut String) -> Result<Step> {
         Value::Set(set) => return Ok(Step::Enter(Frame::Set(set.keys(), 0, Kind::Set))),
         Value::FrozenSet(set) => {
             return Ok(Step::Enter(Frame::Set(set.keys(), 0, Kind::FrozenSet)));
+        }
+        Value::Object(object) if let Some(raisable) = object.raisable() => {
+            out.push_str(object.class().name);
+            let args = raisable.args();
+            return Ok(Step::Enter(match args.values() {
+                [only] => Frame::Exception(object.clone(), only.clone(), 0),
+                _ => Frame::Tuple(args, 0),
+            }));
         }
         Value::Object(object) => {
             let class = object.class();
@@ -122,6 +135,14 @@ pub(crate) fn render(value: &Value) -> Result<String> {
                 // Write `placeholder` for a container already being formatted, as CPython
                 // does for a list or dict that contains itself.
                 if ids.insert(frame.id()) {
+                    active.push(frame);
+                } else if let Frame::Exception(..) = frame {
+                    // Only a container ends the cycle that the exception is in.
+                    let inner = active.iter().rev();
+                    let mut cycle = inner.take_while(|other| other.id() != frame.id());
+                    if cycle.all(|other| matches!(other, Frame::Exception(..))) {
+                        return Err(raise!(RecursionError, "maximum recursion depth exceeded"));
+                    }
                     active.push(frame);
                 } else {
                     let placeholder = "...";

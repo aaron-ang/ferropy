@@ -10,11 +10,11 @@ use std::{collections::HashSet, mem, ptr, slice};
 
 use ruff_db::{parsed::ParsedModuleRef, source};
 use ruff_python_ast::{
-    Alias, CmpOp, Comprehension, ConversionFlag, Decorator, ExceptHandler, Expr, ExprAttribute,
-    ExprCall, ExprContext, ExprGenerator, ExprLambda, ExprList, ExprName, ExprStarred, ExprTuple,
-    Identifier, InterpolatedStringElement, Keyword, MatchCase, Operator, Parameter, Parameters,
-    Pattern, Stmt, StmtAugAssign, StmtFor, StmtFunctionDef, StmtImportFrom, StmtRaise, StmtReturn,
-    StmtTry, UnaryOp,
+    Alias, CmpOp, Comprehension, Decorator, ExceptHandler, Expr, ExprAttribute, ExprCall,
+    ExprContext, ExprGenerator, ExprLambda, ExprList, ExprName, ExprStarred, ExprTuple,
+    InterpolatedStringElement, Keyword, MatchCase, Operator, Parameter, Parameters, Pattern, Stmt,
+    StmtAugAssign, StmtFor, StmtFunctionDef, StmtImportFrom, StmtRaise, StmtReturn, StmtTry,
+    UnaryOp,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextLen, TextRange};
@@ -27,9 +27,9 @@ use ty_python_semantic::{
 use crate::{
     analysis::{
         self, CallableAnnotation,
-        classes::{Classes, Role},
+        classes::{Classes, Lookup, Role},
         closure::{self, Binding},
-        exceptions::{self, Raised},
+        exceptions,
         literals::Uses,
         narrowing,
         rebinding::{self, Rebound},
@@ -250,7 +250,7 @@ struct Validator<'a, 'db> {
     // usable types.
     typed: bool,
     // The `except` and `finally` clauses around the code, innermost last.
-    clauses: Vec<Clause<'a>>,
+    clauses: Vec<Clause>,
     // Whether the code is in a class body, outside any function, where
     // every `def` defines a method.
     class_body: bool,
@@ -294,8 +294,22 @@ impl<'a, 'db> Validator<'a, 'db> {
     }
 
     fn visit_caught_classes(&mut self, classes: &Expr) {
-        for (class, unsupported) in exceptions::caught(self.model, classes).filter_map(Result::err)
-        {
+        for class in exceptions::named(classes) {
+            let builtin = exceptions::builtin_line(self.model, class);
+            let unsupported = match builtin.as_deref() {
+                Some([name, ..]) => {
+                    let Some(planned) = exceptions::missing(name) else {
+                        continue;
+                    };
+                    let construct = format!("matching an exception with `{name}`");
+                    Unsupported::new(construct, planned)
+                }
+                _ if self.named_class(class).is_some() => continue,
+                _ => Unsupported::new(
+                    "matching an exception with a value other than the name of a class",
+                    true,
+                ),
+            };
             self.unsupported(class.range(), &unsupported);
         }
     }
@@ -307,10 +321,6 @@ impl<'a, 'db> Validator<'a, 'db> {
                 self.unsupported(arg.range(), &syntax::starred_argument());
             }
         }
-        if self.caught(value) {
-            self.visit_caught_classes(classes);
-            return;
-        }
         self.visit_expr(value);
         let names: Vec<_> = match classes {
             Expr::Tuple(tuple) => tuple.elts.iter().collect(),
@@ -321,7 +331,12 @@ impl<'a, 'db> Validator<'a, 'db> {
             self.unsupported(value.range(), &unsupported);
         }
         for name in names {
-            if self.typed
+            if let Some([class, ..]) = exceptions::builtin_line(self.model, name).as_deref() {
+                if let Some(planned) = exceptions::missing(class) {
+                    let construct = format!("`isinstance` with `{class}`");
+                    self.unsupported(name.range(), &Unsupported::new(construct, planned));
+                }
+            } else if self.typed
                 && analysis::builtin_class(self.model, name).is_none()
                 && self.named_class(name).is_none()
             {
@@ -355,68 +370,38 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
     }
 
-    // Report whether `expr` reads the exception that a clause around it
-    // caught. The emitter only displays, tests or raises one.
-    fn caught(&self, expr: &Expr) -> bool {
-        matches!(expr, Expr::Name(name) if self.clauses.contains(&Clause::Except(Some(name.id.as_str())))
-            && exceptions::names_caught(self.model, name))
-    }
-
     fn visit_raise(&mut self, raise: &'a StmtRaise) {
-        if raise.exc.is_none() && !matches!(self.clauses.last(), Some(Clause::Except(_))) {
+        if raise.exc.is_none() && !matches!(self.clauses.last(), Some(Clause::Except)) {
             let construct = "`raise` without an exception outside an `except` clause";
             self.unsupported(raise.range(), &Unsupported::new(construct, true));
         }
-        for exception in raise
-            .exc
-            .as_deref()
-            .into_iter()
-            .chain(exceptions::cause(raise))
-        {
+        for exception in [&raise.exc, &raise.cause].into_iter().flatten() {
             self.visit_raised(exception);
         }
     }
 
-    // Visit an expression that makes the exception a `raise` statement raises
-    // or names as the cause. An exception has no Rust type, so one the emitter
-    // does not translate is reported instead of its parts' types.
+    // Visit an expression that names or makes the exception that a `raise`
+    // statement raises or gives as the cause.
     fn visit_raised(&mut self, exception: &'a Expr) {
-        if self.caught(exception) {
-            return;
-        }
-        let raised = match Raised::of(self.model, exception) {
-            Ok(raised) => raised,
-            Err(unsupported) => {
-                self.unsupported(exception.range(), &unsupported);
-                self.untyped(|validator| visitor::walk_expr(validator, exception));
-                return;
+        if let Some([class, ..]) = exceptions::builtin_line(self.model, exception).as_deref() {
+            if let Some(planned) = exceptions::uncreatable(class) {
+                let construct = format!("raising `{class}`");
+                self.unsupported(exception.range(), &Unsupported::new(construct, planned));
             }
-        };
-        if let Expr::Call(call) = exception {
-            for keyword in &call.arguments.keywords {
-                self.visit_keyword(keyword);
+        } else if let Some(class) = self.named_class(exception) {
+            if let Lookup::Function { def, .. } = self.classes.lookup(class, "__init__")
+                && def
+                    .parameters
+                    .iter_non_variadic_params()
+                    .skip(1)
+                    .any(|parameter| parameter.default.is_none())
+            {
+                let name = &self.classes.entries[class].statement.name;
+                let construct = format!("raising `{name}` without the arguments that it needs");
+                self.unsupported(exception.range(), &Unsupported::new(construct, false));
             }
-        }
-        let Some(argument) = raised.argument else {
-            return;
-        };
-        if argument.is_starred_expr() {
-            self.unsupported(argument.range(), &syntax::starred_argument());
-            return;
-        }
-        self.visit_message(argument);
-    }
-
-    fn visit_message(&mut self, argument: &'a Expr) {
-        self.visit_expr(argument);
-        // The exception keeps the argument's text, which must not change.
-        let mutable = argument
-            .inferred_type(self.model)
-            .and_then(|ty| self.rust_type(ty).ok())
-            .is_some_and(|ty| !scalar(ty));
-        if mutable {
-            let construct = "exception argument other than a `str`, a number or `None`";
-            self.unsupported(argument.range(), &Unsupported::new(construct, true));
+        } else {
+            self.visit_expr(exception);
         }
     }
 
@@ -1090,6 +1075,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                 Binding::Parameter(parameter) => {
                     vec![parameter.as_parameter().inferred_type(model)?]
                 }
+                Binding::Handler(handler) => vec![handler.inferred_type(model)?],
                 Binding::Capture | Binding::Other => return None,
             };
             for bound in bound {
@@ -1503,9 +1489,10 @@ impl<'a, 'db> Validator<'a, 'db> {
     // `end` and `flush`, and reports the others.
     fn visit_call_arguments(&mut self, call: &'a ExprCall, print: bool) {
         let own = self.own_function(&call.func);
-        // The emitter spreads starred arguments only into `print` and the
-        // program's own functions.
-        if !own && !analysis::builtin(self.model, &call.func, "print") {
+        let raisable = self.check_exception_call(call);
+        // The emitter spreads starred arguments only into `print`, exceptions
+        // and the program's own functions.
+        if !own && !raisable && !analysis::builtin(self.model, &call.func, "print") {
             for arg in call
                 .arguments
                 .args
@@ -1519,12 +1506,10 @@ impl<'a, 'db> Validator<'a, 'db> {
         let ordering = ["min", "max", "sorted"]
             .iter()
             .any(|name| analysis::builtin(self.model, &call.func, name));
-        let displays = ["print", "str"]
-            .iter()
-            .any(|name| analysis::builtin(self.model, &call.func, name));
         // A function that a parameter, a variable or a container holds
-        // receives the arguments that an own function does.
-        let passed = own
+        // receives the arguments that an own function does, but an exception
+        // also keeps those of its class.
+        let passed = own && !raisable
             || self.program.function_read(self.module, &call.func) == FunctionRead::Stored
                 && call
                     .func
@@ -1538,11 +1523,12 @@ impl<'a, 'db> Validator<'a, 'db> {
                         self.holders.insert(arg.range());
                     }
                     match arg {
-                        _ if displays && self.caught(arg) => {}
                         Expr::Generator(generator) if consumes => {
                             self.visit_consumed(arg, generator);
                         }
-                        _ if passed => self.visit_own_argument(arg),
+                        _ if passed || raisable && self.function_value(arg) => {
+                            self.visit_own_argument(arg);
+                        }
                         _ if consumes && self.visit_iterable_source(arg) => {}
                         _ => self.visit_expr(arg),
                     }
@@ -1561,7 +1547,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             } else if accepted && own && keyword.arg.is_some() {
                 self.holders.insert(keyword.value.range());
                 self.visit_own_argument(&keyword.value);
-            } else if accepted {
+            } else if accepted || raisable {
                 self.visit_expr(&keyword.value);
             } else {
                 self.visit_keyword(keyword);
@@ -1827,12 +1813,13 @@ impl<'a, 'db> Validator<'a, 'db> {
         let Expr::Compare(compare) = expr else {
             return false;
         };
-        let object = |operand: &Expr| {
+        let object = |ty| matches!(ty, RustType::Object(_) | RustType::Exception);
+        let operand = |operand: &Expr| {
             let ty = operand.inferred_type(self.model);
             let ty = ty.and_then(|ty| self.rust_type(ty).ok());
             match ty {
-                Some(RustType::Optional(inner)) => matches!(inner, RustType::Object(_)),
-                ty => matches!(ty, Some(RustType::Object(_))),
+                Some(RustType::Optional(inner)) => object(*inner),
+                ty => ty.is_some_and(object),
             }
         };
         compare
@@ -1842,7 +1829,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             .all(|(op, pair)| {
                 !matches!(op, CmpOp::Is | CmpOp::IsNot)
                     || pair.iter().any(Expr::is_none_literal_expr)
-                    || pair.iter().any(object)
+                    || pair.iter().any(operand)
             })
     }
 
@@ -2277,7 +2264,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 if let Some(message) = &assert.msg
                     && !analysis::passes(self.model, assert)
                 {
-                    self.visit_message(message);
+                    self.visit_expr(message);
                 }
             }
             Stmt::Try(clauses) => self.visit_try(clauses),
@@ -2316,32 +2303,12 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
         if let Some(classes) = &handler.type_ {
             self.visit_caught_classes(classes);
         }
-        let name = handler.name.as_ref().map(Identifier::as_str);
-        self.clauses.push(Clause::Except(name));
+        self.clauses.push(Clause::Except);
         self.visit_body(&handler.body);
         self.clauses.pop();
     }
 
     fn visit_interpolated_string_element(&mut self, element: &'a InterpolatedStringElement) {
-        if let InterpolatedStringElement::Interpolation(field) = element
-            && self.caught(&field.expression)
-        {
-            let plain = field.debug_text.is_none()
-                && field
-                    .format_spec
-                    .as_ref()
-                    .is_none_or(|spec| spec.elements.is_empty());
-            if field.conversion == ConversionFlag::Str
-                || field.conversion == ConversionFlag::None && plain
-            {
-                if let Some(spec) = &field.format_spec {
-                    for element in &spec.elements {
-                        self.visit_interpolated_string_element(element);
-                    }
-                }
-                return;
-            }
-        }
         // TODO(https://github.com/aaron-ang/ferropy/issues/192): ty releases after
         // 0.0.25 expose literal values
         // (https://github.com/astral-sh/ruff/pull/32316). After upgrading, reject
@@ -2533,9 +2500,8 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
 
 // A clause of a `try` statement that can run while an exception is handled.
 #[derive(PartialEq)]
-enum Clause<'a> {
-    // With the name that the clause binds to the exception it catches.
-    Except(Option<&'a str>),
+enum Clause {
+    Except,
     Finally,
 }
 

@@ -1,60 +1,187 @@
-//! Recognize the built-in exceptions that `raise` statements construct and
-//! `except` clauses catch.
+//! Recognize built-in exceptions and what the program's classes inherit from
+//! them.
 
-use std::slice;
-
-use ruff_python_ast::{Expr, ExprCall, ExprName, StmtRaise};
-use ruff_python_stdlib::builtins;
-use ty_python_core::definition::DefinitionKind;
-use ty_python_semantic::{
-    SemanticModel,
-    types::{KnownClass, Type},
+use std::{
+    collections::{HashMap, HashSet},
+    iter, slice,
 };
 
-use crate::{analysis, rust_type, syntax::Unsupported};
+use ruff_db::parsed;
+use ruff_python_ast::{Expr, Keyword};
+use ruff_python_stdlib::builtins;
+use ruff_text_size::{Ranged, TextRange};
+use ty_python_core::definition::DefinitionKind;
+use ty_python_semantic::{
+    HasType, SemanticModel,
+    types::{KnownClass, Type, UnionType},
+};
 
-/// The built-in exception that an expression in a `raise` statement makes.
-pub(crate) struct Raised<'e> {
-    /// Its class, which `rt::ExceptionKind` names the same way.
-    pub(crate) class: &'e str,
-    pub(crate) argument: Option<&'e Expr>,
+use crate::{
+    analysis::{self, classes},
+    syntax::Unsupported,
+};
+
+/// A built-in exception, as its class declares it.
+pub(crate) struct Builtin {
+    /// The class it derives from. Only the groups, which the gate rejects,
+    /// have several.
+    pub(crate) base: Option<&'static str>,
+    members: HashSet<String>,
 }
 
-impl<'e> Raised<'e> {
-    /// Resolve a class such as `ValueError` or a call such as
-    /// `ValueError("text")`, or name what the emitter does not translate.
-    pub(crate) fn of(model: &SemanticModel, expr: &'e Expr) -> Result<Self, Unsupported> {
-        let (class, arguments) = match expr {
-            Expr::Call(ExprCall {
-                func, arguments, ..
-            }) => (func.as_ref(), Some(arguments)),
-            class => (class, None),
-        };
-        let class = builtin_exception(model, class).ok_or_else(|| {
-            Unsupported::new("raising a value other than a built-in exception", true)
-        })?;
-        // The runtime raises these, but their constructors take five arguments.
-        let detailed = matches!(class, "UnicodeDecodeError" | "UnicodeEncodeError");
-        if let Some(planned) = missing(class).or(detailed.then_some(true)) {
-            return Err(Unsupported::new(format!("raising `{class}`"), planned));
-        }
-        let argument = match arguments.map(|arguments| arguments.args.as_ref()) {
-            None | Some([]) => None,
-            Some([argument]) => Some(argument),
-            Some(_) => {
-                return Err(Unsupported::new(
-                    "raising an exception with more than one argument",
-                    true,
-                ));
-            }
-        };
-        Ok(Self { class, argument })
+impl Builtin {
+    /// Report whether the class itself defines the attribute `name`.
+    pub(crate) fn defines(&self, name: &str) -> bool {
+        self.members.contains(name)
     }
 }
 
-// Report whether support is planned for a class that `rt::ExceptionKind`
-// lacks, or return `None` for one it has.
-fn missing(class: &str) -> Option<bool> {
+// Report whether the built-in exception `class` has an `__init__` of its own,
+// which the stubs mostly leave out. Before 3.14, every class had one, so that a
+// base class after it could not run its own.
+fn initializes(class: &str) -> bool {
+    matches!(
+        class,
+        "BaseException"
+            | "BaseExceptionGroup"
+            | "StopIteration"
+            | "SystemExit"
+            | "ImportError"
+            | "OSError"
+            | "SyntaxError"
+            | "AttributeError"
+            | "NameError"
+            | "UnicodeDecodeError"
+            | "UnicodeEncodeError"
+            | "UnicodeTranslateError"
+    )
+}
+
+/// The name of the built-in exception class that `ty` is or is an instance
+/// of. Add it and the classes it derives from to `known`.
+pub(crate) fn hierarchy<'db>(
+    model: &SemanticModel<'db>,
+    ty: Type<'db>,
+    known: &mut HashMap<&'static str, Builtin>,
+) -> Option<&'static str> {
+    let (db, environment) = (model.db(), model.program_environment());
+    let definition = |ty: Type<'db>| ty.definition(db, &environment)?.definition();
+    let root = definition(KnownClass::BaseException.to_instance(db, &environment))?;
+    let definition = definition(ty).filter(|class| class.file(db) == root.file(db))?;
+    let DefinitionKind::Class(class) = definition.kind(db) else {
+        return None;
+    };
+    let module = parsed::parsed_module(db, definition.python_file(db)).load(db);
+    let class = class.node(&module);
+    let name = builtins::python_builtins(u8::MAX, false)
+        .find(|&name| name == class.name.as_str() && builtins::is_exception(name, u8::MAX))?;
+    if !known.contains_key(name) {
+        let source = SemanticModel::new(db, definition.program_file(db));
+        let base = class.bases().first();
+        let base = base.and_then(|base| base.inferred_type(&source));
+        let base = base.and_then(|base| hierarchy(&source, base, known));
+        let mut members = classes::names(&source, class);
+        if initializes(name) {
+            members.insert("__init__".to_owned());
+        }
+        known.insert(name, Builtin { base, members });
+    }
+    Some(name)
+}
+
+/// Report whether every value of `ty` is an instance of the built-in
+/// exception `class`.
+pub(crate) fn instance_of(model: &SemanticModel, ty: Type, class: &str) -> bool {
+    if let Type::Union(union) = ty {
+        let mut parts = union.elements(model.db()).iter();
+        return parts.all(|&part| instance_of(model, part, class));
+    }
+    let mut known = HashMap::new();
+    let found = hierarchy(model, ty, &mut known);
+    iter::successors(found, |name| known[name].base).any(|name| name == class)
+}
+
+/// An attribute of every exception, or of every `SystemExit`, that the
+/// emitter translates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Attribute {
+    Args,
+    Cause,
+    Code,
+}
+
+impl Attribute {
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        match name {
+            "args" => Some(Self::Args),
+            "__cause__" => Some(Self::Cause),
+            "code" => Some(Self::Code),
+            _ => None,
+        }
+    }
+}
+
+/// The construct that keeps the emitter from passing `args` and `keywords`
+/// to the constructor of `name`, a built-in exception or a class that takes
+/// the arguments of one. `line` is the built-in classes that `name` is or
+/// derives from.
+pub(crate) fn untranslated(
+    model: &SemanticModel,
+    name: &str,
+    line: &[&str],
+    args: &[Expr],
+    keywords: &[Keyword],
+) -> Option<(TextRange, Unsupported)> {
+    if let Some(keyword) = keywords.first() {
+        let construct = "keyword argument of a built-in exception";
+        return Some((keyword.range(), Unsupported::new(construct, true)));
+    }
+    // They keep several arguments in attributes of their own, which for the
+    // `code` of `SystemExit` gives it a type that typeshed does not list.
+    let several = match args {
+        [] => None,
+        [only] => Some(only).filter(|only| only.is_starred_expr()),
+        [_, second, ..] => Some(second),
+    };
+    let special = |class: &&str| matches!(*class, "OSError" | "SyntaxError" | "SystemExit");
+    if let Some(argument) = several.filter(|_| line.iter().any(special)) {
+        let construct = format!("creating `{name}` with several arguments");
+        return Some((argument.range(), Unsupported::new(construct, true)));
+    }
+    let [code] = args else {
+        return None;
+    };
+    let (db, environment) = (model.db(), model.program_environment());
+    let declared = [KnownClass::Int, KnownClass::Str, KnownClass::NoneType]
+        .map(|class| class.to_instance(db, &environment));
+    let declared = UnionType::from_elements(db, &environment, declared);
+    let given = code.inferred_type(model)?;
+    let other = line.contains(&"SystemExit") && !given.is_assignable_to(db, &environment, declared);
+    other.then(|| {
+        let construct =
+            format!("creating `{name}` with a code that is not an `int`, a `str` or `None`");
+        (code.range(), Unsupported::new(construct, false))
+    })
+}
+
+/// The built-in exception class that `expr` names, followed by those it
+/// derives from. ty rejects the names that the checked release lacks.
+pub(crate) fn builtin_line(model: &SemanticModel, expr: &Expr) -> Option<Vec<&'static str>> {
+    let Expr::Name(name) = expr else {
+        return None;
+    };
+    if !analysis::builtin(model, expr, &name.id) {
+        return None;
+    }
+    let mut known = HashMap::new();
+    let ty = expr.inferred_type(model)?;
+    let found = hierarchy(model, ty, &mut known).filter(|_| matches!(ty, Type::ClassLiteral(_)))?;
+    Some(iter::successors(Some(found), |name| known[name].base).collect())
+}
+
+/// Report whether support is planned for a class that `rt::ExceptionKind`
+/// lacks, or return `None` for one it has.
+pub(crate) fn missing(class: &str) -> Option<bool> {
     match class {
         // Generators and iterators give it a meaning of its own.
         "StopIteration"
@@ -66,72 +193,19 @@ fn missing(class: &str) -> Option<bool> {
     }
 }
 
-/// For each class that an `except` clause names, its name in
-/// `rt::ExceptionKind`, or the expression the emitter does not translate.
-pub(crate) fn caught<'e>(
-    model: &SemanticModel,
-    classes: &'e Expr,
-) -> impl Iterator<Item = Result<&'e str, (&'e Expr, Unsupported)>> {
-    let names = match classes {
-        Expr::Tuple(tuple) => &tuple.elts[..],
+/// Report whether support is planned for making an exception of `class`, or
+/// return `None` when the emitter does it.
+pub(crate) fn uncreatable(class: &str) -> Option<bool> {
+    // The runtime raises these, but their constructors take five arguments.
+    let detailed = matches!(class, "UnicodeDecodeError" | "UnicodeEncodeError");
+    missing(class).or(detailed.then_some(true))
+}
+
+/// The expressions that name the classes of an `except` clause or an
+/// `isinstance` call.
+pub(crate) fn named(classes: &Expr) -> &[Expr] {
+    match classes {
+        Expr::Tuple(tuple) => &tuple.elts,
         class => slice::from_ref(class),
-    };
-    names.iter().map(|name| {
-        let class = builtin_exception(model, name).ok_or_else(|| {
-            let construct =
-                "matching an exception with a value other than a built-in exception class";
-            (name, Unsupported::new(construct, true))
-        })?;
-        match missing(class) {
-            Some(planned) => {
-                let construct = format!("matching an exception with `{class}`");
-                Err((name, Unsupported::new(construct, planned)))
-            }
-            None => Ok(class),
-        }
-    })
-}
-
-/// Report whether every value of `ty` is an exception.
-pub(crate) fn is_exception<'db>(model: &SemanticModel<'db>, ty: Type<'db>) -> bool {
-    let (db, environment) = (model.db(), model.program_environment());
-    let exceptions = KnownClass::BaseException.to_instance(db, &environment);
-    !matches!(ty, Type::Never)
-        && !rust_type::contains_dynamic(db, ty)
-        && ty.is_assignable_to(db, &environment, exceptions)
-}
-
-/// Report whether `name` reads the exception that an `except` clause binds.
-pub(crate) fn names_caught(model: &SemanticModel, name: &ExprName) -> bool {
-    let db: &dyn ty_python_core::Db = model.db();
-    model.reaching_definitions(name).is_some_and(|reaching| {
-        let definitions = reaching.definitions();
-        !definitions.is_empty()
-            && definitions
-                .iter()
-                .all(|definition| matches!(definition.kind(db), DefinitionKind::ExceptHandler(_)))
-    })
-}
-
-// The name of the built-in exception class that `expr` refers to. ty rejects
-// the classes that the checked release does not have.
-fn builtin_exception<'e>(model: &SemanticModel, expr: &'e Expr) -> Option<&'e str> {
-    let Expr::Name(name) = expr else {
-        return None;
-    };
-    let class = match name.id.as_str() {
-        "EnvironmentError" | "IOError" | "WindowsError" => "OSError",
-        class if builtins::is_exception(class, u8::MAX) => class,
-        _ => return None,
-    };
-    analysis::builtin(model, expr, &name.id).then_some(class)
-}
-
-/// The exception that a `raise` statement names as the cause, unless it is
-/// `None`.
-pub(crate) fn cause(raise: &StmtRaise) -> Option<&Expr> {
-    raise
-        .cause
-        .as_deref()
-        .filter(|cause| !cause.is_none_literal_expr())
+    }
 }

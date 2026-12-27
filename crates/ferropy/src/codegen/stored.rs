@@ -382,7 +382,7 @@ impl Emitter<'_, '_> {
         let caught = self
             .caught
             .iter()
-            .map(|caught| caught.id.to_string())
+            .map(|(id, _)| id.to_string())
             .collect::<HashSet<_>>();
         let mut captured = BTreeSet::new();
         comprehensions::captures(

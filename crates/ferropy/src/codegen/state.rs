@@ -11,12 +11,11 @@ use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::{HasType, SemanticModel, types::Type};
 
 use super::comprehensions::Frame;
-use super::exceptions::Caught;
 use super::expr::Typed;
 use super::loops::Exits;
 use super::scope::Local;
 use super::{Crate, Unsupported, finals, functions};
-use crate::analysis::{classes::Classes, exceptions, ownership::Operations, rebinding::Rebound};
+use crate::analysis::{classes::Classes, ownership::Operations, rebinding::Rebound};
 use crate::diagnostics;
 use crate::program::{Module, Program};
 use crate::rust_type::{self, RustType, UnsupportedType};
@@ -232,8 +231,8 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) output: TokenStream,
     pub(super) loop_depth: usize,
     // The exceptions that the `except` clauses around the code caught,
-    // innermost last.
-    pub(super) caught: Vec<Caught>,
+    // innermost last, each with whether a `raise` raises it again.
+    pub(super) caught: Vec<(Ident, bool)>,
     // The number of `try` statements in the scope so far, which numbers
     // their labels.
     pub(super) tries: usize,
@@ -351,10 +350,6 @@ impl<'db> Emitter<'_, 'db> {
         let ty = node
             .inferred_type(&self.model)
             .ok_or_else(|| anyhow!("{}: missing type", self.location(node.start())))?;
-        // The gate lets code read a caught exception only as its text.
-        if !self.caught.is_empty() && exceptions::is_exception(&self.model, ty) {
-            return Ok(RustType::String);
-        }
         self.rust_type(ty)
             .with_context(|| self.location(node.start()))
     }

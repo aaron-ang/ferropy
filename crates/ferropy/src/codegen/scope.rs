@@ -5,7 +5,7 @@ use std::{collections::HashSet, mem};
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprName, ExprNamed};
+use ruff_python_ast::{Expr, ExprName, ExprNamed, Identifier};
 use ruff_python_stdlib::builtins;
 use ruff_text_size::{Ranged, TextRange};
 
@@ -400,9 +400,6 @@ impl Emitter<'_, '_> {
         if !parameter && analysis::implicit(&self.model, name) {
             return self.module_attribute(name);
         }
-        if !parameter && let Some(exception) = self.caught(name) {
-            return Ok((quote!(String::from(#exception.message())), RustType::String));
-        }
         // A lambda's parameter is a local, even in module code.
         let function = parameter || self.returns.is_some();
         // Functions can bind a name that the module's own code has not, or
@@ -725,6 +722,33 @@ impl Emitter<'_, '_> {
             storage: Storage::shared(cell),
         };
         self.locals.insert(key.to_owned(), local);
+    }
+
+    // Bind the exception that an `except` clause names, and unbind the name
+    // wherever control leaves the clause. Rust tells where a local that no
+    // other code shares is bound.
+    pub(super) fn bind_caught(
+        &mut self,
+        name: &Identifier,
+        value: TokenStream,
+        ty: RustType,
+    ) -> Result<()> {
+        let key = name.as_str();
+        self.bind(key, name.range(), value, ty)?;
+        let clear = if self.binds_global(key) {
+            let (path, _) = self.global(self.module, key, ty);
+            quote!(rt::Global::clear(&#path))
+        } else {
+            self.release_deleted(key);
+            let local = &self.locals[key];
+            if !local.cell() {
+                return Ok(());
+            }
+            let id = local.id();
+            quote!(#id.clear())
+        };
+        self.push(quote!(let _unbind = rt::Unbind(|| #clear);));
+        Ok(())
     }
 
     // Unbind a name that every path has bound. Reads of a local then fail

@@ -99,7 +99,7 @@ impl Emitter<'_, '_> {
         let union = |ty| {
             matches!(
                 ty,
-                RustType::Optional(_) | RustType::Value | RustType::Object(_)
+                RustType::Optional(_) | RustType::Value | RustType::Object(_) | RustType::Exception
             )
         };
         let (l, r) = (self.operand_type(left)?, self.operand_type(right)?);

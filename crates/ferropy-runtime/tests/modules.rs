@@ -1,6 +1,6 @@
 use std::{cell::RefCell, mem, thread};
 
-use ferropy_runtime::{ExceptionKind, Global, Module, Owner};
+use ferropy_runtime::{Error, ExceptionKind, Global, Module, Owner};
 
 thread_local! {
     static MODULE: Module = const { Module::new() };
@@ -20,7 +20,7 @@ fn modules_start_once_per_thread() {
 fn globals_raise_python_errors_until_bound() {
     let error = |result: ferropy_runtime::Result<i64>| {
         let error = result.unwrap_err();
-        (error.kind(), error.message().to_owned())
+        (error.kind(), error.message())
     };
     assert_eq!(
         error(Global::name(&VALUE, "x")),
@@ -69,7 +69,7 @@ fn cleared_globals_are_unbound() {
     Global::clear(&CLEARED);
     let error = Global::name(&CLEARED, "x").unwrap_err();
     assert_eq!(
-        (error.kind(), error.message()),
+        (error.kind(), error.message().as_str()),
         (ExceptionKind::NameError, "name 'x' is not defined")
     );
 }
@@ -102,6 +102,8 @@ fn only_the_first_thread_enters_a_library() {
     static OWNER: Owner = Owner::new();
     assert!(OWNER.enter().is_ok());
     assert!(OWNER.enter().is_ok());
-    let other = thread::spawn(|| OWNER.enter()).join().unwrap();
+    let other = thread::spawn(|| OWNER.enter().map_err(Error::from))
+        .join()
+        .unwrap();
     assert_eq!(other.unwrap_err().kind(), ExceptionKind::RuntimeError);
 }

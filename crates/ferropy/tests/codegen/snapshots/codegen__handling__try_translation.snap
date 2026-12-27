@@ -23,7 +23,7 @@ fn f0(v0: PyList) -> rt::Result<PyNumber> {
                             },
                         );
                     };
-                    if (error1.kind().is(rt::ExceptionKind::ZeroDivisionError)) {
+                    if (error1.is(rt::ExceptionKind::ZeroDivisionError)) {
                         break 'finally0 rt::Exit::Continue;
                     } else {
                         break 'finally0 rt::Exit::Raise(error1);

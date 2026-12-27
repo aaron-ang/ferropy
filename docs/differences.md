@@ -31,7 +31,8 @@ can drop a local variable's reference after the variable's last use, before
 CPython would, and keep a value that an expression only passes along until the
 end of the statement, after CPython would. Objects that refer to each other in
 a cycle are never freed, and objects that global variables still hold when the
-program ends do not run `__del__`.
+program ends do not run `__del__`. An exception does not keep alive the one
+that was being handled when it was raised, except as its `__cause__`.
 
 ## `issubset` on Python 3.11
 
@@ -45,6 +46,16 @@ So on a 3.11 target, `{1}.issubset([1, []])` returns `True` where CPython
 On every release, native code accepts any `bytes_per_sep` in the range of an
 index, as CPython does from 3.15. Earlier releases raise `OverflowError` for
 one outside the range of a C `int`.
+
+## Exceptions with several built-in base classes
+
+A class that inherits from several built-in exceptions finds `__init__` and
+`__str__` as in CPython 3.14 on every release. Until 3.13, every built-in
+exception defined its own `__init__`, and `AttributeError` and `NameError` their
+own `__str__`. So with `class Exit(ValueError, SystemExit)`, `raise Exit(3)`
+exits with status 3 where CPython 3.13 exits with 0. A class of the program
+that comes after `ValueError` and before `BaseException` in the method
+resolution order runs its own `__init__` too.
 
 ## Uncaught exceptions in native code
 

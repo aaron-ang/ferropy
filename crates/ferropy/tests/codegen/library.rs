@@ -462,6 +462,13 @@ fn inheritance_across_library_modules() {
     compare_library("inheritance_library");
 }
 
+// An error that leaves a library function moves to other threads, and names
+// the class of the exception and the built-in class it derives from.
+#[test]
+fn library_errors_leave_their_thread() {
+    compare_library("exception_library");
+}
+
 fn compare_library(fixture: &str) {
     for version in RELEASES {
         let dir = support::test_dir();

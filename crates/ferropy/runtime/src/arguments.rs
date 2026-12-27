@@ -76,6 +76,12 @@ impl Arguments {
         }
     }
 
+    /// The positional arguments so far.
+    #[must_use]
+    pub fn positional(&self) -> &[Value] {
+        &self.positional
+    }
+
     /// Add a positional argument.
     pub fn push(&mut self, value: Value) {
         self.positional.push(value);

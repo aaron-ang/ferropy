@@ -43,19 +43,18 @@ pub(crate) fn attributes<'e>(
     if positional.peek().is_some() {
         found.extend(names(classes, class)?.into_iter().zip(positional));
     }
-    found.extend(
-        pattern
-            .arguments
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                PatternOrKeyword::Keyword(keyword) => {
-                    Some((keyword.attr.to_string(), &keyword.pattern))
-                }
-                PatternOrKeyword::Pattern(_) => None,
-            }),
-    );
+    found.extend(keywords(pattern));
     Ok(found)
+}
+
+/// The attributes that the keywords of `pattern` name, each with the pattern
+/// that tests it.
+pub(crate) fn keywords(pattern: &PatternMatchClass) -> impl Iterator<Item = (String, &Pattern)> {
+    let items = pattern.arguments.items.iter();
+    items.filter_map(|item| match item {
+        PatternOrKeyword::Keyword(keyword) => Some((keyword.attr.to_string(), &keyword.pattern)),
+        PatternOrKeyword::Pattern(_) => None,
+    })
 }
 
 // The names in the `__match_args__` of a class.
@@ -129,7 +128,7 @@ pub(crate) fn attribute_type<'db>(
                 analysis::attribute_type(model(set.module), set.target)
             })
         }
-        Lookup::Function { .. } | Lookup::Other => None,
+        Lookup::Function { .. } | Lookup::Exception(_) | Lookup::Other => None,
     }
 }
 
@@ -316,7 +315,7 @@ impl<'a, 'db> Objects<'_, 'a, 'db> {
     // succeeds. `reading` holds the properties being read.
     fn has(self, class: usize, name: &str, reading: &mut Vec<String>) -> bool {
         match self.classes.lookup(class, name) {
-            Lookup::Value { .. } => true,
+            Lookup::Value { .. } | Lookup::Exception(_) => true,
             Lookup::Instance => {
                 let deleted = self.classes.sharing(class, name).any(|owner| {
                     let mut assignments = self.classes.entries[owner].assignments.iter();
@@ -350,8 +349,9 @@ impl<'a, 'db> Objects<'_, 'a, 'db> {
     fn start(self, class: usize, method: &Lookup, name: &str) -> Start {
         let (owner, def) = match method {
             Lookup::Function { owner, def, .. } => (*owner, *def),
-            // `object.__init__` does nothing.
-            Lookup::Instance => return Start::Skips,
+            // `object.__init__` does nothing, and that of a built-in exception
+            // sets only what every exception has.
+            Lookup::Instance | Lookup::Exception(_) => return Start::Skips,
             _ => return Start::Unknown,
         };
         let Some(receiver) = receiver(def) else {

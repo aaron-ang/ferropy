@@ -130,7 +130,7 @@ fn pop_removes_each_element_once() {
     assert_eq!(popped, sorted(set(0..100)));
     assert_eq!(
         s.pop().unwrap_err(),
-        raise!(KeyError, "'pop from an empty set'")
+        raise!(KeyError, "pop from an empty set")
     );
 }
 
@@ -180,12 +180,12 @@ fn errors_match_cpython() {
     let tuple = Value::Tuple(PyTuple::new(ints([1, 2])));
     assert_eq!(
         set([1]).remove(&tuple).unwrap_err(),
-        raise!(KeyError, "(1, 2)")
+        Exception::raised(ExceptionKind::KeyError, [tuple])
     );
     let own = set([1]);
     assert_eq!(
         own.remove(&own.clone().into()).unwrap_err(),
-        raise!(KeyError, "{{1}}")
+        Exception::raised(ExceptionKind::KeyError, [set([1]).into()])
     );
 
     let list = Value::List(PyList::new(Vec::new()));

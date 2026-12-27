@@ -13,7 +13,7 @@ use hashbrown::HashTable;
 use num_bigint::BigInt;
 
 use crate::{
-    Exception, Iterable, PyDict, PyInt, PyList, PyTuple, Result, Value, compare,
+    Exception, ExceptionKind, Iterable, PyDict, PyInt, PyList, PyTuple, Result, Value, compare,
     key::{self, Key},
     raise, value,
 };
@@ -69,7 +69,7 @@ impl Table {
             .chain(0..self.finger)
             .find(|&i| self.keys.get_bucket(i).is_some());
         let Some(index) = found else {
-            return Err(raise!(KeyError, "'pop from an empty set'"));
+            return Err(raise!(KeyError, "pop from an empty set"));
         };
         self.finger = index + 1;
         self.changes += 1;
@@ -822,7 +822,7 @@ impl PySet {
         if self.0.borrow_mut().discard(&found) {
             return Ok(());
         }
-        Err(Exception::missing_key(key.repr()?))
+        Err(Exception::raised(ExceptionKind::KeyError, [key.clone()]))
     }
 
     /// Remove and return an element, as `set.pop` does.

@@ -39,7 +39,6 @@ fn system_exit_sets_the_status() {
         "(-1)",
         "(True)",
         "(None)",
-        "(2.5)",
         r#"("")"#,
         r#"("bye")"#,
     ] {
@@ -222,18 +221,11 @@ fn rejects_what_raise_cannot_translate() {
                 print(stop())
             raise
     "#}), @"
-    input.py:3:15: error[unsupported-type] `ValueError` has type ValueError
-    input.py:4:12: error[unsupported-type] `ValueError()` has type ValueError
-    input.py:11:15: error[unsupported-syntax] raising a value other than a built-in exception is not supported yet
-    input.py:13:15: error[unsupported-syntax] raising an exception with more than one argument is not supported yet
-    input.py:15:26: error[unsupported-syntax] exception argument other than a `str`, a number or `None` is not supported yet
-    input.py:17:32: error[unsupported-syntax] keyword argument is not supported yet
-    input.py:19:26: error[unsupported-syntax] starred argument is not supported yet
+    input.py:17:32: error[unsupported-syntax] keyword argument of a built-in exception is not supported yet
     input.py:21:15: error[unsupported-syntax] raising `StopIteration` is not supported yet
     input.py:23:15: error[unsupported-syntax] raising `KeyboardInterrupt` is not supported
-    input.py:25:15: error[unsupported-syntax] raising `ExceptionGroup` is not supported yet
+    input.py:25:15: error[unsupported-syntax] creating `ExceptionGroup` is not supported yet
     input.py:27:15: error[unsupported-syntax] raising `UnicodeDecodeError` is not supported yet
-    input.py:29:31: error[unsupported-syntax] raising a value other than a built-in exception is not supported yet
     input.py:31:15: error[unsupported-type] `stop()` has type Never
     input.py:32:5: error[unsupported-syntax] `raise` without an exception outside an `except` clause is not supported yet
     ");
@@ -362,6 +354,7 @@ fn assertions() {
         def attempt(n: int) -> None:
             try:
                 print(check(n, 5))
+                assert n > 1, [n]
             except AssertionError as error:
                 print("failed", error)
 
@@ -466,11 +459,8 @@ fn assertions_rebind_deleted_names() {
 }
 
 #[test]
-fn rejects_unsupported_assertion_messages() {
+fn rejects_unbound_names_around_assertion_messages() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
-        def check(items: list[int]) -> None:
-            assert items, items
-            assert len(items) > 1, lambda: 1
         def last(items: list[int]) -> str:
             name = 'a'
             for item in items:
@@ -478,9 +468,276 @@ fn rejects_unsupported_assertion_messages() {
                 assert item > 0, (name := 'm')
             return name
     "}), @"
-    input.py:2:19: error[unsupported-syntax] exception argument other than a `str`, a number or `None` is not supported yet
-    input.py:3:28: error[unsupported-syntax] exception argument other than a `str`, a number or `None` is not supported yet
-    input.py:7:13: error[possibly-unbound] deleting `name` before every path assigns it is not supported
-    input.py:9:12: error[possibly-unbound] reading `name` before every path assigns it is not supported
+    input.py:4:13: error[possibly-unbound] deleting `name` before every path assigns it is not supported
+    input.py:6:12: error[possibly-unbound] reading `name` before every path assigns it is not supported
+    ");
+}
+
+#[test]
+fn creates_the_programs_own_exceptions() {
+    differential::compare_error(include_str!("../fixtures/exception_classes.py"));
+}
+
+// Earlier releases find other methods, which `docs/differences.md` describes.
+#[test]
+fn finds_the_methods_of_several_built_in_bases() {
+    differential::compare_since("3.14", include_str!("../fixtures/exception_bases.py"));
+}
+
+#[test]
+fn binds_the_programs_own_exceptions() {
+    differential::compare(include_str!("../fixtures/exception_names.py"));
+}
+
+#[test]
+fn clauses_reuse_the_name_of_an_exception() {
+    differential::compare(include_str!("../fixtures/exception_clauses.py"));
+}
+
+#[test]
+fn frees_the_programs_own_exceptions() {
+    differential::compare(include_str!("../fixtures/exception_finalizers.py"));
+}
+
+#[test]
+fn exceptions_hold_functions() {
+    differential::compare(include_str!("../fixtures/exception_functions.py"));
+}
+
+#[test]
+fn exceptions_hold_bytes() {
+    differential::compare(indoc! {r#"
+        class Bad(ValueError):
+            def __init__(self, data: bytes, at: int) -> None:
+                super().__init__(data, at)
+                self.data = data
+                self.at = at
+
+        class Raw(Exception):
+            data = b"none"
+
+        def check(data: bytes) -> str:
+            if b"\xff" in data:
+                raise Bad(data, data.find(b"\xff"))
+            return data.decode()
+
+        for data in [b"abc", b"a\xffb", b"\xc3", b"ok\x80\x81"]:
+            try:
+                print(check(data))
+            except Bad as error:
+                print(error, repr(error), error.args, error.data[error.at])
+            except UnicodeDecodeError as error:
+                print(error.args[:4] == ("utf-8", data, len(data) - 1, len(data)), len(error.args))
+        try:
+            raise Raw(b"x")
+        except Raw as error:
+            print(error, error.data, error.args)
+            error.data = b"new"
+            print(error.data)
+        try:
+            raise KeyError(b"k") from ValueError(b"v", 1)
+        except KeyError as error:
+            print(error, repr(error.__cause__))
+    "#});
+}
+
+#[test]
+fn the_errors_of_text_encodings_have_five_arguments() {
+    differential::compare(indoc! {r#"
+        for data in [b"\xff", b"zz\xc3", b"\xe2\x82"]:
+            try:
+                print(data.decode())
+            except UnicodeDecodeError as error:
+                print(error.args[:4], len(error.args), isinstance(error, ValueError))
+                error.args = (1,)
+                print(error.args)
+        for text in ["\xe9", "a\xe9\xdf"]:
+            try:
+                print(text.encode("ascii"))
+            except UnicodeError as error:
+                print(error.args[:4], len(error.args))
+    "#});
+}
+
+#[test]
+fn reports_an_uncaught_exception_of_the_program() {
+    let errors = indoc! {"
+        class Plain(Exception):
+            pass
+
+        class Coded(Plain, ValueError):
+            def __init__(self, code: int) -> None:
+                self.code = code
+
+        class Missing(KeyError):
+            pass
+
+        class Empty(Exception):
+            def __init__(self) -> None:
+                self.args = ()
+    "};
+    for raise in [
+        "Plain",
+        "Plain()",
+        r#"Plain("text")"#,
+        r#"Plain("text", 2)"#,
+        "Plain(Plain(1))",
+        "Coded(4)",
+        r#"Missing("key")"#,
+        "Empty",
+        "Plain(1) from Coded(2)",
+    ] {
+        differential::compare_report(&format!("{errors}\nraise {raise}\n"));
+        differential::compare_report([
+            ("errors.py", errors),
+            (
+                "main.py",
+                &format!("import errors\nfrom errors import *\n\nraise {raise}\n"),
+            ),
+        ]);
+    }
+}
+
+// typeshed gives `code` the type `str | int | None`, but `SystemExit` accepts
+// any object, so ty takes code that handles another type to be unreachable.
+#[test]
+fn rejects_exit_codes_that_ty_does_not_expect() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        class Quit(SystemExit):
+            pass
+
+        class Stop(SystemExit):
+            def __init__(self, status: int | float) -> None:
+                super().__init__(status)
+
+        class Base(Exception):
+            def __init__(self, data: bytes) -> None:
+                super().__init__(data)
+
+        class Mixin:
+            def __init__(self, *status: float) -> None:
+                super().__init__(*status)
+
+        class Both(Base, SystemExit):
+            pass
+
+        class Mixed(Mixin, SystemExit):
+            pass
+
+        def leave(kind: int, given: list[int | None]) -> None:
+            if kind == 0:
+                raise SystemExit(given[0])
+            if kind == 1:
+                raise SystemExit(b"text")
+            if kind == 2:
+                raise Quit(2.5)
+            if kind == 3:
+                raise SystemExit("text", 2)
+            raise Quit(*given)
+    "#}), @"
+    input.py:6:26: error[unsupported-syntax] creating `Stop` with a code that is not an `int`, a `str` or `None` is not supported
+    input.py:10:26: error[unsupported-syntax] creating `Base` with a code that is not an `int`, a `str` or `None` is not supported
+    input.py:14:26: error[unsupported-syntax] creating `Mixin` with several arguments is not supported yet
+    input.py:26:26: error[unsupported-syntax] creating `SystemExit` with a code that is not an `int`, a `str` or `None` is not supported
+    input.py:28:20: error[unsupported-syntax] creating `Quit` with a code that is not an `int`, a `str` or `None` is not supported
+    input.py:30:34: error[unsupported-syntax] creating `SystemExit` with several arguments is not supported yet
+    input.py:31:16: error[unsupported-syntax] creating `Quit` with several arguments is not supported yet
+    ");
+}
+
+#[test]
+fn rejects_exception_classes_it_cannot_translate() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        class Stop(StopIteration):
+            pass
+
+        class Group(ExceptionGroup):
+            pass
+
+        class Interrupt(KeyboardInterrupt):
+            pass
+
+        class Decode(UnicodeDecodeError):
+            pass
+
+        class Text(Exception):
+            def __str__(self) -> str:
+                return "text"
+
+            def __repr__(self) -> str:
+                return "text"
+
+        class Bound(Exception):
+            args = (1,)
+
+        class Code(SystemExit):
+            code = 4
+
+        class Conflict(OSError, SystemExit):
+            pass
+    "#}), @"
+    input.py:1:12: error[unsupported-syntax] class that inherits from `StopIteration` is not supported yet
+    input.py:4:13: error[unsupported-syntax] class that inherits from `ExceptionGroup` is not supported yet
+    input.py:7:17: error[unsupported-syntax] class that inherits from `KeyboardInterrupt` is not supported
+    input.py:10:14: error[unsupported-syntax] class that inherits from `UnicodeDecodeError` is not supported yet
+    input.py:14:9: error[unsupported-syntax] method `__str__` is not supported yet
+    input.py:17:9: error[unsupported-syntax] method `__repr__` is not supported yet
+    input.py:21:5: error[unsupported-syntax] binding `args`, which a built-in exception defines, in a class body is not supported yet
+    input.py:24:5: error[unsupported-syntax] binding `code`, which a built-in exception defines, in a class body is not supported yet
+    input.py:26:7: error[instance-layout-conflict] Class will raise `TypeError` at runtime due to incompatible bases: Bases `OSError` and `SystemExit` cannot be combined in multiple inheritance
+    ");
+}
+
+#[test]
+fn rejects_uses_of_exceptions_it_cannot_translate() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        class Disk(OSError):
+            pass
+
+        class Needs(Exception):
+            def __init__(self, x: int) -> None:
+                self.x = x
+
+        def use(error: Exception, disk: Disk) -> None:
+            print(disk.errno, error.__context__, error.__traceback__)
+            error.add_note("note")
+            error.with_traceback(None)
+            print(error.args[0])
+            del error.args
+            ValueError.__init__(error, 1)
+
+        class Mixin:
+            pass
+
+        def mix(error: Exception, mixin: Mixin) -> None:
+            if isinstance(error, Mixin):
+                print(error)
+            if isinstance(mixin, Exception):
+                raise mixin
+
+        def fail(kind: int, items: list[int]) -> None:
+            if kind == 0:
+                raise Disk(1, "text")
+            if kind == 1:
+                raise Disk(*items)
+            if kind == 2:
+                raise Needs
+            if kind == 3:
+                raise ValueError(ValueError)
+    "#}), @"
+    input.py:9:11: error[unsupported-syntax] attribute `errno` of a built-in exception is not supported yet
+    input.py:9:23: error[unsupported-syntax] attribute `__context__` of a built-in exception is not supported yet
+    input.py:9:42: error[unsupported-syntax] attribute `__traceback__` of a built-in exception is not supported yet
+    input.py:10:5: error[unsupported-syntax] attribute `add_note` of a built-in exception is not supported yet
+    input.py:11:5: error[unsupported-syntax] attribute `with_traceback` of a built-in exception is not supported yet
+    input.py:12:11: error[dynamic-type] `error.args[0]` has type Any
+    input.py:13:9: error[unsupported-syntax] attribute `args` of a built-in exception is not supported yet
+    input.py:14:5: error[unsupported-syntax] `__init__` of a built-in exception called on another object is not supported
+    input.py:21:15: error[unsupported-type] `error` has type Exception & Mixin
+    input.py:23:15: error[unsupported-type] `mixin` has type Mixin & Exception
+    input.py:27:23: error[unsupported-syntax] creating `Disk` with several arguments is not supported yet
+    input.py:29:20: error[unsupported-syntax] creating `Disk` with several arguments is not supported yet
+    input.py:31:15: error[unsupported-syntax] raising `Needs` without the arguments that it needs is not supported
+    input.py:33:26: error[unsupported-operation] this builtin as a value that a variable or a container holds is not supported yet
     ");
 }
