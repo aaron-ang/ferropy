@@ -407,7 +407,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                         self.unsupported(member.range, &Unsupported::new(construct, false));
                     }
                 }
-                _ if special && member.name != "__slots__" => {
+                _ if special && !matches!(member.name.as_str(), "__slots__" | "__match_args__") => {
                     let construct = format!("binding `{}` in a class body", member.name);
                     self.unsupported(member.range, &Unsupported::new(construct, true));
                 }
@@ -639,7 +639,7 @@ impl<'a, 'db> Validator<'a, 'db> {
     // Report whether a class can hold a function as the attribute `name` of
     // its instances. Reading that through an instance gives a bound method,
     // as reading a function that a `def` in the class body binds does.
-    fn binds_function(&self, class: usize, name: &str) -> bool {
+    pub(super) fn binds_function(&self, class: usize, name: &str) -> bool {
         let classes = self.classes;
         classes.sharing(class, name).any(|owner| {
             let entry = &classes.entries[owner];
@@ -839,6 +839,6 @@ impl<'a> Visitor<'a> for PrivateNames<'_, 'a, '_> {
 }
 
 // Report whether Python gives `name` a meaning of its own.
-fn special(name: &str) -> bool {
+pub(super) fn special(name: &str) -> bool {
     name.len() > 4 && name.starts_with("__") && name.ends_with("__")
 }

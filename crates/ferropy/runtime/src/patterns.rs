@@ -1,6 +1,6 @@
 //! The tests that `match` patterns make on a subject.
 
-use crate::{PyDict, PyList, PyNumber, Result, Value, raise};
+use crate::{ExceptionKind, PyDict, PyList, PyNumber, Result, Value, raise};
 
 /// Report whether the subject is the `bool` object `expected`, as `case True`
 /// and `case False` test.
@@ -19,6 +19,18 @@ pub fn is_bool_number(subject: &PyNumber, expected: bool) -> bool {
 #[must_use]
 pub fn is_str(subject: &Value, expected: &str) -> bool {
     matches!(subject, Value::Str(value) if value == expected)
+}
+
+/// The attribute that `read` reads, or `None` if the object has none.
+///
+/// # Errors
+/// Raises what `read` raises, other than `AttributeError`.
+pub fn attribute<T>(read: impl FnOnce() -> Result<T>) -> Result<Option<T>> {
+    match read() {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.kind().is(ExceptionKind::AttributeError) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// The items of a list or tuple of `N` items.

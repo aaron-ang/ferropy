@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use ruff_python_ast::{
-    BoolOp, Expr, ExprBoolOp, ExprIf, ExprName, Stmt, UnaryOp,
+    BoolOp, Expr, ExprBoolOp, ExprIf, ExprName, Identifier, Pattern, Stmt, UnaryOp,
     visitor::{self, Visitor},
 };
 
@@ -138,6 +138,20 @@ pub(crate) fn header_targets(stmt: &Stmt) -> Vec<&ExprName> {
     let mut targets = Targets(Vec::new());
     visitor::walk_stmt(&mut targets, stmt);
     targets.0
+}
+
+/// The names that `pattern` binds.
+pub(crate) fn captures(pattern: &Pattern) -> Vec<&Identifier> {
+    struct Captures<'e>(Vec<&'e Identifier>);
+    impl<'e> Visitor<'e> for Captures<'e> {
+        fn visit_pattern(&mut self, pattern: &'e Pattern) {
+            self.0.extend(pattern.capture_name());
+            visitor::walk_pattern(self, pattern);
+        }
+    }
+    let mut captures = Captures(Vec::new());
+    captures.visit_pattern(pattern);
+    captures.0
 }
 
 struct Targets<'e>(Vec<&'e ExprName>);

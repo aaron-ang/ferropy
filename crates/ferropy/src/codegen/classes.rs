@@ -32,12 +32,12 @@ use super::{
     stmt::{self, Source},
 };
 use crate::analysis::{
-    self,
+    self, class_patterns,
     classes::{Classes, Lookup, MemberKind, Role},
     ownership::Operations,
 };
 use crate::program::Program;
-use crate::rust_type::{Class, RustType};
+use crate::rust_type::{self, Class, RustType};
 use crate::syntax;
 
 // The path of the struct that holds the attributes of a class's instances.
@@ -747,12 +747,44 @@ impl Emitter<'_, '_> {
     // Report whether the instances of every subclass of `class` alone hold
     // the attribute `name`, which one field then stores.
     fn uniform(&self, class: &'static Class, name: &str) -> bool {
+        let home = self.classes.home(class.index, name);
         !class.extended
-            || self
-                .program
-                .classes
-                .family(class.index)
-                .all(|class| matches!(self.classes.lookup(class, name), Lookup::Instance))
+            || self.program.classes.family(class.index).all(|class| {
+                matches!(self.classes.lookup(class, name), Lookup::Instance)
+                    && self.classes.home(class, name) == home
+            })
+    }
+
+    // Read the attribute `name` that a class pattern tests from an instance of
+    // `class` at `receiver`. Only some of the subclasses may have it.
+    pub(super) fn pattern_attribute(
+        &mut self,
+        node: &impl Ranged,
+        receiver: &TokenStream,
+        class: &'static Class,
+        name: &str,
+    ) -> Result<Typed> {
+        if !self.uniform(class, name) {
+            return self.dispatch(node.start(), receiver, class, |scope, concrete, object| {
+                let RustType::Object(class) = scope.program.classes.exact(concrete) else {
+                    unreachable!("a class has objects");
+                };
+                scope.pattern_attribute(node, &object, class, name)
+            });
+        }
+        let ty = class_patterns::attribute_type(self.program, self.classes, class.index, name);
+        let Some(ty) = ty else {
+            // Only other subclasses of the pattern's class set the attribute.
+            let missing = quote!(rt::Exception::raised(
+                rt::ExceptionKind::AttributeError,
+                None
+            ));
+            return Ok((quote!(return Err(#missing)), RustType::Value));
+        };
+        let scope = self.program.classes.scope(Some(class.index));
+        let environment = self.model.program_environment();
+        let ty = rust_type::to_rust_type(self.model.db(), &environment, scope, ty)?;
+        self.read_member(node, (receiver, class), name, ty, Consumption::Tagged)
     }
 
     // Read the attribute `name` of an instance of `class` at `receiver`.

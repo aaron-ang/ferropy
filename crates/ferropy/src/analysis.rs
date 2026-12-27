@@ -1,5 +1,6 @@
 //! Shared Python loading, name resolution, control flow, ownership and execution effects.
 
+pub(crate) mod class_patterns;
 pub(crate) mod classes;
 pub(crate) mod closure;
 pub(crate) mod dead;

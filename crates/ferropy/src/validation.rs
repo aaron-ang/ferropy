@@ -2,6 +2,7 @@
 
 mod classes;
 mod named;
+mod patterns;
 mod stale;
 mod type_checking;
 
@@ -11,9 +12,9 @@ use ruff_db::{parsed::ParsedModuleRef, source};
 use ruff_python_ast::{
     Alias, CmpOp, Comprehension, ConversionFlag, Decorator, ExceptHandler, Expr, ExprAttribute,
     ExprCall, ExprContext, ExprGenerator, ExprLambda, ExprList, ExprName, ExprStarred, ExprTuple,
-    Identifier, InterpolatedStringElement, Keyword, Operator, Parameter, Parameters, Pattern, Stmt,
-    StmtAugAssign, StmtFor, StmtFunctionDef, StmtImportFrom, StmtRaise, StmtReturn, StmtTry,
-    UnaryOp,
+    Identifier, InterpolatedStringElement, Keyword, MatchCase, Operator, Parameter, Parameters,
+    Pattern, Stmt, StmtAugAssign, StmtFor, StmtFunctionDef, StmtImportFrom, StmtRaise, StmtReturn,
+    StmtTry, UnaryOp,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextLen, TextRange};
@@ -2395,9 +2396,14 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
         }
     }
 
+    fn visit_match_case(&mut self, case: &'a MatchCase) {
+        self.covering_pattern(case);
+        visitor::walk_match_case(self, case);
+    }
+
     fn visit_pattern(&mut self, pattern: &'a Pattern) {
-        if pattern.is_match_class() {
-            self.unsupported(pattern.range(), &Unsupported::new("class pattern", true));
+        if let Pattern::MatchClass(pattern) = pattern {
+            self.class_pattern(pattern);
         } else {
             visitor::walk_pattern(self, pattern);
         }

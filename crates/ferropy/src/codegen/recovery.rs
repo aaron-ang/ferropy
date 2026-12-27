@@ -278,6 +278,13 @@ impl<'db> Emitter<'_, 'db> {
                     scope.poison(&name.id);
                 }
             }
+            if let Stmt::Match(stmt) = stmt {
+                for case in &stmt.cases {
+                    for name in named::captures(&case.pattern) {
+                        scope.poison(name);
+                    }
+                }
+            }
             let result = scope.expr(expression);
             match result {
                 Ok(_) => checked.push(expression.range()),
