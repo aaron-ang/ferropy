@@ -846,3 +846,8 @@ fn rejects_generators_beside_unsupported_values() {
         ("numbers_.py", "g = (x * 2 for x in range(3))\n"),
     ])), @"input.py:2:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet");
 }
+
+#[test]
+fn stored_generators_call_functions_and_raise() {
+    differential::compare(include_str!("../fixtures/generator_captures.py"));
+}
