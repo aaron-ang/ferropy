@@ -67,6 +67,14 @@ impl Emitter<'_, '_> {
             return Ok(None);
         };
         check_storable(&sig, expr)?;
+        if decorators::overloaded(self.program, sig.module, &sig.name) {
+            return Err(Unsupported::error(
+                expr,
+                "unsupported-operation",
+                "an overloaded function as a value",
+                false,
+            ));
+        }
         if !sig.stored {
             self.update_signature(sig.module, &sig.name, |sig| sig.stored = true);
         }

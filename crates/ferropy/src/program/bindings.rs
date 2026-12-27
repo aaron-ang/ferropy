@@ -68,6 +68,7 @@ impl<'db> Program<'db> {
                 let mut direct = reaching
                     .definitions()
                     .iter()
+                    .filter(|definition| !self.overload(**definition))
                     .map(|&definition| self.defines_function(definition, &mut HashSet::new()));
                 let Some(first) = direct.next() else {
                     return FunctionRead::Direct;
@@ -80,6 +81,30 @@ impl<'db> Program<'db> {
             }
             _ => FunctionRead::Stored,
         }
+    }
+
+    /// Report whether an `@overload` signature can bind the name that `name`,
+    /// in the module at `module`, reads.
+    pub(crate) fn reads_overload(&self, module: usize, name: &ExprName) -> bool {
+        let reaching = self.modules[module].model.reaching_definitions(name);
+        reaching.is_some_and(|reaching| {
+            let mut definitions = reaching.definitions().iter();
+            definitions.any(|&definition| self.overload(definition))
+        })
+    }
+
+    // Report whether `definition` is an `@overload` signature, which the
+    // implementation after it replaces.
+    fn overload(&self, definition: Definition<'db>) -> bool {
+        let db = self.modules[0].model.db();
+        let DefinitionKind::Function(function) = definition.kind(db) else {
+            return false;
+        };
+        self.module_index(definition.file(db))
+            .is_some_and(|module| {
+                let Module { model, parsed, .. } = &self.modules[module];
+                decorators::overload(model, function.node(parsed))
+            })
     }
 
     /// Report whether a `def`, or an import of one, can bind `name` in

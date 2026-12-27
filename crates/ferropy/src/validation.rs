@@ -1963,6 +1963,10 @@ impl<'a, 'db> Validator<'a, 'db> {
     }
 
     fn function(&mut self, stmt: &'a Stmt, def: &'a StmtFunctionDef, top_level: bool) {
+        // The implementation that follows an overload signature is the function.
+        if decorators::overload(self.model, def) {
+            return;
+        }
         let marked = exports::marked(self.program, self.module, def);
         let unsupported = if marked {
             syntax::function(def)

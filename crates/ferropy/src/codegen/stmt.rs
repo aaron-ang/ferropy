@@ -226,6 +226,10 @@ impl Emitter<'_, '_> {
     }
 
     fn function_definition(&mut self, def: &StmtFunctionDef) -> Result<()> {
+        // An overload signature defines nothing: the implementation after it does.
+        if decorators::overload(&self.model, def) {
+            return Ok(());
+        }
         let key = if self.returns.is_none() {
             def.name.to_string()
         } else {

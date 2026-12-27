@@ -1,6 +1,6 @@
 //! The decorators of a `def` that run when the `def` runs.
 
-use ruff_python_ast::{Decorator, StmtFunctionDef};
+use ruff_python_ast::{Decorator, Stmt, StmtFunctionDef};
 use ty_python_semantic::SemanticModel;
 
 use crate::analysis;
@@ -25,4 +25,21 @@ pub(crate) fn running<'a>(model: &SemanticModel, def: &'a StmtFunctionDef) -> Ve
 pub(crate) fn decorated(program: &Program, module: usize, def: &StmtFunctionDef) -> bool {
     !exports::marked(program, module, def)
         && !running(&program.modules[module].model, def).is_empty()
+}
+
+/// Report whether `def` is an `@overload` signature. The implementation that
+/// follows it replaces it, and its body never runs.
+pub(crate) fn overload(model: &SemanticModel, def: &StmtFunctionDef) -> bool {
+    def.decorator_list
+        .iter()
+        .any(|decorator| analysis::typing_function(model, &decorator.expression, &["overload"]))
+}
+
+/// Report whether the module at `module` declares an `@overload` signature
+/// for its top-level function `name`.
+pub(crate) fn overloaded(program: &Program, module: usize, name: &str) -> bool {
+    let module = &program.modules[module];
+    module.parsed.suite().iter().any(|stmt| {
+        matches!(stmt, Stmt::FunctionDef(def) if def.name.as_str() == name && overload(&module.model, def))
+    })
 }

@@ -249,7 +249,11 @@ pub(crate) fn scope_functions<'s>(
                 return;
             }
             match stmt {
-                Stmt::FunctionDef(def) => self.found.push(def),
+                Stmt::FunctionDef(def) => {
+                    if !decorators::overload(self.model, def) {
+                        self.found.push(def);
+                    }
+                }
                 Stmt::ClassDef(_) => {}
                 _ => visitor::walk_stmt(self, stmt),
             }

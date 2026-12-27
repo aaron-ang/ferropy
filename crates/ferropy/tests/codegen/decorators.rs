@@ -317,3 +317,116 @@ fn rejects_decorated_generators() {
     input.py:15:12: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
     ");
 }
+
+#[test]
+fn overloads_run_the_implementation() {
+    differential::compare(indoc! {r#"
+        from typing import overload
+
+
+        @overload
+        def pick(x: int, *, double: bool = False) -> int: ...
+        @overload
+        def pick(x: str, *, double: bool = False) -> str: ...
+        def pick(x: int | str, *, double: bool = False) -> int | str:
+            if double:
+                print("doubled")
+            return x
+
+
+        n: int = pick(1)
+        print(pick(1) + 1)
+        print(pick("ab") + "c")
+        print(n * 2)
+        print(pick(2, double=True))
+        print(pick(x="q"))
+    "#});
+}
+
+#[test]
+fn functions_call_overloaded_functions() {
+    differential::compare(indoc! {r#"
+        from typing import Callable, TypeVar, overload
+
+        F = TypeVar("F")
+
+
+        def same(f: F) -> F:
+            print("same")
+            return f
+
+
+        @overload
+        def count(x: int) -> int: ...
+        @overload
+        def count(x: str) -> str: ...
+        def count(x: int | str) -> int | str:
+            if isinstance(x, int) and x > 0:
+                return count(x - 1) + 1
+            return x
+
+
+        @overload
+        def kept(x: int) -> int: ...
+        @overload
+        def kept(x: str) -> str: ...
+        @same
+        def kept(x: int | str) -> int | str:
+            return x
+
+
+        class Reader:
+            def read(self) -> str:
+                return count("m") + kept("k")
+
+
+        def main() -> None:
+            def nested() -> int:
+                return count(2) + kept(3)
+
+            later: Callable[[int], int] = lambda x: count(x)
+            print(count(3) + 1, nested(), later(4), Reader().read())
+
+
+        main()
+    "#});
+}
+
+#[test]
+fn rejects_call_between_overloads_and_their_implementation() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import overload
+
+
+        @overload
+        def pick(x: int) -> int: ...
+        @overload
+        def pick(x: str) -> str: ...
+
+
+        print(pick(1))
+
+
+        def pick(x: int | str) -> int | str:
+            return x
+    "}), @"input.py:10:7: error[possibly-unbound] calling `pick` where its definition may not have run is not supported");
+}
+
+#[test]
+fn rejects_overloaded_function_as_value() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import overload
+
+
+        @overload
+        def pick(x: int) -> int: ...
+        @overload
+        def pick(x: str) -> str: ...
+        def pick(x: int | str) -> int | str:
+            return x
+
+
+        f = pick
+        print(f(1))
+    "}), @"input.py:12:5: error[unsupported-operation] an overloaded function as a value is not supported");
+}
