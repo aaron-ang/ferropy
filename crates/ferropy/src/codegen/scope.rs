@@ -536,7 +536,13 @@ impl Emitter<'_, '_> {
             .globals
             .get_mut(&(module, name.to_owned()))
             .expect("global exists");
-        let joined = entry.1.join(ty);
+        // A `del` or a check that a name is bound creates storage before any
+        // value is known. The strict gate rejects a name that holds both
+        // `None` and a generator or an iterable.
+        let joined = match (entry.1, ty) {
+            (RustType::None, RustType::Generator | RustType::Iterable) => ty,
+            (storage, _) => storage.join(ty),
+        };
         if joined != entry.1 {
             entry.1 = joined;
             self.shared.retry = true;

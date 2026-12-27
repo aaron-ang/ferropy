@@ -1148,15 +1148,20 @@ impl<'a, 'db> Validator<'a, 'db> {
     }
 
     // A variable's storage holds a generator or an `Iterable` only if every
-    // value bound to the variable is one of the same, since no tagged value
-    // holds either.
+    // value bound to the variable is one of them, since no tagged value holds
+    // either. Functions can also bind it through `global` and `nonlocal`.
     fn check_generator_binding(&mut self, target: &ExprName, value: &Expr) {
         let Some(handle) = self.handle(value) else {
             return;
         };
-        let mixed = closure::binding_values(self.model, self.parsed, target)
-            .into_iter()
-            .any(|value| value.and_then(|value| self.handle(value)) != Some(handle));
+        let own = [target.range()];
+        let targets = self.rebound[self.module]
+            .find(self.model, target)
+            .map_or(&own[..], |(_, bindings)| bindings);
+        let mixed = targets
+            .iter()
+            .flat_map(|&target| closure::binding_values(self.model, self.parsed, target))
+            .any(|value| value.and_then(|value| self.handle(value)).is_none());
         if mixed {
             let kind = if handle == RustType::Iterable {
                 "an `Iterable` value"

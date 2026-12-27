@@ -559,3 +559,62 @@ fn augmented_assignments_rebind_outer_names() {
     input.py:18:11: error[unsupported-syntax] narrowing `word`, which a function can rebind, instead of a local variable is not supported
     ");
 }
+
+#[test]
+fn deleted_globals_that_hold_iterators() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterable
+
+        def drop() -> None:
+            global numbers
+            del numbers
+
+        def forget() -> None:
+            global items
+            del items
+
+        def give(xs: Iterable[int]) -> Iterable[int]:
+            return xs
+
+        numbers = (x for x in [1, 2])
+        for number in numbers:
+            print(number)
+        drop()
+        try:
+            for number in numbers:
+                print(number)
+        except NameError as error:
+            print(error)
+        items: Iterable[int] = give([3, 4])
+        for number in items:
+            print(number)
+        forget()
+        try:
+            forget()
+        except NameError as error:
+            print(error)
+    "});
+}
+
+#[test]
+fn rejects_rebinding_an_iterator_to_another_value() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def reset() -> None:
+            global numbers
+            numbers = None
+
+        def outer() -> None:
+            items = None
+            def inner() -> None:
+                nonlocal items
+                items = (x for x in [1, 2])
+            inner()
+
+        numbers = (x for x in [1, 2])
+        reset()
+        outer()
+    "}), @"
+    input.py:9:9: error[unsupported-syntax] variable `items` that holds a generator and another value is not supported
+    input.py:12:1: error[unsupported-syntax] variable `numbers` that holds a generator and another value is not supported
+    ");
+}
