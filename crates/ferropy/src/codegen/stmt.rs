@@ -248,7 +248,7 @@ impl Emitter<'_, '_> {
         if let Some(value) = value {
             self.evaluate_type(value)?;
         }
-        self.bind_import(name.id.as_str());
+        self.bind_type(name.id.as_str());
         Ok(())
     }
 

@@ -3,7 +3,7 @@
 //! An alias has no native value, so only annotations can name it.
 
 use ruff_python_ast::{
-    Expr, Stmt,
+    Expr, Stmt, TypeParams,
     visitor::{self, Visitor},
 };
 use ruff_text_size::Ranged;
@@ -69,6 +69,8 @@ impl<'a> Visitor<'a> for Reads<'_, '_> {
     }
 
     fn visit_annotation(&mut self, _: &'a Expr) {}
+
+    fn visit_type_params(&mut self, _: &'a TypeParams) {}
 
     fn visit_expr(&mut self, expr: &'a Expr) {
         if self.program.reads_alias(self.module, expr) {

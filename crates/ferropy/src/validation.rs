@@ -1452,7 +1452,9 @@ impl<'a, 'db> Validator<'a, 'db> {
                 self.tainted.insert(name.range());
                 self.tainted.insert(alias.range());
             } else {
-                self.check_imported(alias);
+                if !source.is_some_and(|source| self.program.names_alias(source, &alias.name)) {
+                    self.check_imported(alias);
+                }
                 let ty = alias.inferred_type(self.model);
                 self.check_outside(alias.range(), ty, source, &alias.name);
             }

@@ -186,7 +186,11 @@ impl Emitter<'_, '_> {
                         Access::Import,
                     )?;
                     self.push(quote!(#check;));
-                    self.bind_import(name.as_str());
+                    if type_name {
+                        self.bind_type(name.as_str());
+                    } else {
+                        self.bind_import(name.as_str());
+                    }
                 }
                 None if program::imports_type_checking(import, alias) => {
                     self.bind(name.as_str(), name.range(), quote!(false), RustType::Bool)?;
@@ -274,6 +278,19 @@ impl Emitter<'_, '_> {
         {
             let (path, _) = self.global(self.module, name, RustType::None);
             self.push(quote!(rt::Global::store(&#path, ());));
+        }
+    }
+
+    // Bind a name to a type. A name that the module also gives values stays
+    // unbound, because native code can read it only after such a value.
+    pub(super) fn bind_type(&mut self, name: &str) {
+        self.bind_import(name);
+        let db: &dyn ty_python_core::Db = self.model.db();
+        let global = analysis::definitions_named(&self.model, name)
+            .into_iter()
+            .filter(|definition| definition.file_scope(db).is_global());
+        if self.returns.is_none() && global.count() > 1 {
+            self.bound.remove(name);
         }
     }
 

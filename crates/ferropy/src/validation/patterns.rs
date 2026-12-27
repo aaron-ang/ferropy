@@ -72,7 +72,7 @@ impl<'a> Validator<'a, '_> {
                     self.unsupported(pattern.range(), &classes::builtin_attribute(&name));
                 }
             }
-        } else if self.typed {
+        } else if self.typed && !self.reads_alias(&pattern.cls) {
             self.add(
                 &*pattern.cls,
                 "unsupported-class",

@@ -14,7 +14,8 @@ fn imported_aliases_name_annotations() {
 
                 from mod_b import X
                 from mod_b import Y as YY
-                from mod_a import C
+                from mod_a import C, N
+                from mod_a import N as Count
 
                 if TYPE_CHECKING:
                     from mod_a import K
@@ -34,6 +35,10 @@ fn imported_aliases_name_annotations() {
                     return k
 
 
+                def add(n: N, m: Count) -> int:
+                    return n + m
+
+
                 def through_module(v: int) -> int:
                     import mod_a
 
@@ -41,7 +46,7 @@ fn imported_aliases_name_annotations() {
                     return take(c)
 
 
-                print(take(C(4)), lengths([]), widen(None), widen(5), through_module(7))
+                print(take(C(4)), lengths([]), widen(None), widen(5), through_module(7), add(1, 2))
             "},
         ),
         (
@@ -61,6 +66,7 @@ fn imported_aliases_name_annotations() {
                 X = C
                 Y: TypeAlias = 'list[C]'
                 K = int | None
+                N = int
             "},
         ),
         ("mod_b.py", "from mod_a import X, Y\n"),
@@ -255,12 +261,16 @@ fn aliases_name_recursive_and_generic_types() {
                         return 'node'
 
 
+            def same[V: Done](v: V) -> V:
+                return v
+
+
             def first(xs: Box[int], ys: Legacy[str], p: Pending) -> int:
                 return xs[0] + len(ys) + len(p)
 
 
             print([v for v in gen(3)], pair(2), depth([1, [2, 3]]), kind(1), kind([]))
-            print(first([4], ['a'], [1]))
+            print(first([4], ['a'], [1]), same(3))
         "},
     );
 }
@@ -312,9 +322,12 @@ fn rejects_alias_as_base_callee_pattern_or_isinstance_class() {
             pass
 
 
+        N = int
+
+
         def f(v: int) -> int:
             match v:
-                case X():
+                case N():
                     return 1
                 case _:
                     return 0
@@ -323,9 +336,9 @@ fn rejects_alias_as_base_callee_pattern_or_isinstance_class() {
         print(X(), isinstance(3, Z), f(3))
     "}), @"
     input.py:9:9: error[unsupported-syntax] a type alias used as a value is not supported
-    input.py:15:14: error[unsupported-syntax] a type alias used as a value is not supported
-    input.py:21:7: error[unsupported-syntax] a type alias used as a value is not supported
-    input.py:21:26: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:18:14: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:24:7: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:24:26: error[unsupported-syntax] a type alias used as a value is not supported
     ");
 }
 
@@ -480,4 +493,14 @@ fn rejects_alias_read_after_rebinding_it_to_a_type() {
         X = int
         print(X)
     "}), @"input.py:3:7: error[unsupported-syntax] a type alias used as a value is not supported");
+}
+
+#[test]
+fn rejects_a_value_that_replaces_an_alias_on_some_paths() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        X = int
+        if len('a') > 0:
+            X = 3
+        print(X)
+    "}), @"input.py:4:7: error[possibly-unbound] reading `X` before every path assigns it is not supported");
 }
