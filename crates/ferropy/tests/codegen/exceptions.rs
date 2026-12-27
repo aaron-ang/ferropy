@@ -39,7 +39,6 @@ fn system_exit_sets_the_status() {
         "(-1)",
         "(True)",
         "(None)",
-        "(2.5)",
         r#"("")"#,
         r#"("bye")"#,
     ] {
@@ -597,6 +596,53 @@ fn reports_an_uncaught_exception_of_the_program() {
             ),
         ]);
     }
+}
+
+// typeshed gives `code` the type `str | int | None`, but `SystemExit` accepts
+// any object, so ty takes code that handles another type to be unreachable.
+#[test]
+fn rejects_exit_codes_that_ty_does_not_expect() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        class Quit(SystemExit):
+            pass
+
+        class Stop(SystemExit):
+            def __init__(self, status: int | float) -> None:
+                super().__init__(status)
+
+        class Base(Exception):
+            def __init__(self, data: bytes) -> None:
+                super().__init__(data)
+
+        class Mixin:
+            def __init__(self, *status: float) -> None:
+                super().__init__(*status)
+
+        class Both(Base, SystemExit):
+            pass
+
+        class Mixed(Mixin, SystemExit):
+            pass
+
+        def leave(kind: int, given: list[int | None]) -> None:
+            if kind == 0:
+                raise SystemExit(given[0])
+            if kind == 1:
+                raise SystemExit(b"text")
+            if kind == 2:
+                raise Quit(2.5)
+            if kind == 3:
+                raise SystemExit("text", 2)
+            raise Quit(*given)
+    "#}), @"
+    input.py:6:26: error[unsupported-syntax] creating `Stop` with a code that is not an `int`, a `str` or `None` is not supported
+    input.py:10:26: error[unsupported-syntax] creating `Base` with a code that is not an `int`, a `str` or `None` is not supported
+    input.py:14:26: error[unsupported-syntax] creating `Mixin` with several arguments is not supported yet
+    input.py:26:26: error[unsupported-syntax] creating `SystemExit` with a code that is not an `int`, a `str` or `None` is not supported
+    input.py:28:20: error[unsupported-syntax] creating `Quit` with a code that is not an `int`, a `str` or `None` is not supported
+    input.py:30:34: error[unsupported-syntax] creating `SystemExit` with several arguments is not supported yet
+    input.py:31:16: error[unsupported-syntax] creating `Quit` with several arguments is not supported yet
+    ");
 }
 
 #[test]

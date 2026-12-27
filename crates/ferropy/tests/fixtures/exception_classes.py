@@ -222,5 +222,24 @@ class Quit(SystemExit):
 
 
 show(Quit())
-print(Quit().code, SystemExit(1, 2).code, SystemExit().code)
+
+
+class Base(Exception):
+    def __init__(self, data: bytes) -> None:
+        Exception.__init__(self, data, 1)
+
+
+class Plain(Exception):
+    pass
+
+
+class Both(Base, Plain, SystemExit):
+    pass
+
+
+show(Base(b"q"))
+show(Both(b"q"))
+show(Plain(b"z", 1))
+show(Plain(b"z"))
+print(Quit().code, SystemExit("text").code, SystemExit().code)
 raise Quit

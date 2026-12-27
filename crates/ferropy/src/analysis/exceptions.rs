@@ -13,7 +13,7 @@ use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::definition::DefinitionKind;
 use ty_python_semantic::{
     HasType, SemanticModel,
-    types::{KnownClass, Type},
+    types::{KnownClass, Type, UnionType},
 };
 
 use crate::{
@@ -126,6 +126,7 @@ impl Attribute {
 /// the arguments of one. `line` is the built-in classes that `name` is or
 /// derives from.
 pub(crate) fn untranslated(
+    model: &SemanticModel,
     name: &str,
     line: &[&str],
     args: &[Expr],
@@ -135,16 +136,32 @@ pub(crate) fn untranslated(
         let construct = "keyword argument of a built-in exception";
         return Some((keyword.range(), Unsupported::new(construct, true)));
     }
-    // They keep several arguments in attributes of their own.
+    // They keep several arguments in attributes of their own, which for the
+    // `code` of `SystemExit` gives it a type that typeshed does not list.
     let several = match args {
         [] => None,
         [only] => Some(only).filter(|only| only.is_starred_expr()),
         [_, second, ..] => Some(second),
     };
-    let special = |class: &&str| matches!(*class, "OSError" | "SyntaxError");
-    let argument = several.filter(|_| line.iter().any(special))?;
-    let construct = format!("creating `{name}` with several arguments");
-    Some((argument.range(), Unsupported::new(construct, true)))
+    let special = |class: &&str| matches!(*class, "OSError" | "SyntaxError" | "SystemExit");
+    if let Some(argument) = several.filter(|_| line.iter().any(special)) {
+        let construct = format!("creating `{name}` with several arguments");
+        return Some((argument.range(), Unsupported::new(construct, true)));
+    }
+    let [code] = args else {
+        return None;
+    };
+    let (db, environment) = (model.db(), model.program_environment());
+    let declared = [KnownClass::Int, KnownClass::Str, KnownClass::NoneType]
+        .map(|class| class.to_instance(db, &environment));
+    let declared = UnionType::from_elements(db, &environment, declared);
+    let given = code.inferred_type(model)?;
+    let other = line.contains(&"SystemExit") && !given.is_assignable_to(db, &environment, declared);
+    other.then(|| {
+        let construct =
+            format!("creating `{name}` with a code that is not an `int`, a `str` or `None`");
+        (code.range(), Unsupported::new(construct, false))
+    })
 }
 
 /// The built-in exception class that `expr` names, followed by those it

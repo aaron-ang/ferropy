@@ -175,7 +175,9 @@ impl<'a, 'db> Validator<'a, 'db> {
     pub(super) fn check_exception_call(&mut self, call: &ExprCall) -> bool {
         let classes = self.classes;
         let mut args = &call.arguments.args[..];
-        let (name, line, builtin) =
+        // The built-in classes whose `__init__` can run, if any, with those that
+        // they derive from.
+        let (name, line, raisable) =
             if let Some(line) = exceptions::builtin_line(self.model, &call.func) {
                 if let Some(planned) = exceptions::uncreatable(line[0]) {
                     let construct = format!("creating `{}`", line[0]);
@@ -185,19 +187,26 @@ impl<'a, 'db> Validator<'a, 'db> {
                 (line[0].to_owned(), line, true)
             } else {
                 let builtin = |lookup| matches!(lookup, Lookup::Exception(_));
-                let (class, builtin) = if let Some(class) = self.named_class(&call.func) {
-                    (class, builtin(classes.lookup(class, "__init__")))
+                let (class, line) = if let Some(class) = self.named_class(&call.func) {
+                    let builtin = builtin(classes.lookup(class, "__init__"));
+                    let line = builtin.then(|| classes.exceptions(class));
+                    (class, line.unwrap_or_default())
                 } else if let Expr::Attribute(attr) = call.func.as_ref()
                     && &attr.attr == "__init__"
                 {
                     if analysis::is_super(self.model, &attr.value)
                         && let Some(class) = self.class
                     {
-                        let lookup = classes.lookup_after(class, class, "__init__");
-                        (class, builtin(lookup))
+                        // The `super()` of a base class can find another class
+                        // for an object of a subclass.
+                        let family = self.program.classes.family(class);
+                        let line = family
+                            .filter(|&of| builtin(classes.lookup_after(of, class, "__init__")))
+                            .flat_map(|of| classes.exceptions(of));
+                        (class, line.collect())
                     } else if let Some(class) = self.initialized(attr, args) {
                         args = &args[1..];
-                        (class, true)
+                        (class, classes.exceptions(class))
                     } else {
                         if exceptions::builtin_line(self.model, &attr.value).is_some() {
                             let construct =
@@ -209,22 +218,16 @@ impl<'a, 'db> Validator<'a, 'db> {
                 } else {
                     return false;
                 };
-                if classes.exceptions(class).is_empty() {
-                    return false;
-                }
                 let name = classes.entries[class].statement.name.to_string();
-                // The `super()` of a base class can find another built-in class.
-                let line = self.program.classes.family(class);
-                let line = line.flat_map(|class| classes.exceptions(class)).collect();
-                (name, line, builtin)
+                (name, line, !classes.exceptions(class).is_empty())
             };
-        if builtin
+        if !line.is_empty()
             && let Some((range, unsupported)) =
-                exceptions::untranslated(&name, &line, args, &call.arguments.keywords)
+                exceptions::untranslated(self.model, &name, &line, args, &call.arguments.keywords)
         {
             self.unsupported(range, &unsupported);
         }
-        true
+        raisable
     }
 
     // The program's class whose object `class.__init__(object, ...)` changes,
