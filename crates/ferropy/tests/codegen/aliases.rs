@@ -506,6 +506,64 @@ fn rejects_a_value_that_replaces_an_alias_on_some_paths() {
 }
 
 #[test]
+fn aliases_name_exception_classes() {
+    differential::compare_since(
+        "3.12",
+        indoc! {r#"
+        from typing import TypeAlias
+        class AppError(Exception):
+            def __init__(self, code: int) -> None:
+                super().__init__(f"code {code}")
+                self.code = code
+        class Sub(AppError):
+            pass
+        Err = AppError
+        Any2: TypeAlias = AppError | ValueError
+        type Lazy = AppError
+        type Maybe = AppError | None
+        def show(e: Err, l: Lazy, m: Maybe, a: Any2) -> int:
+            print(e, l, m, a, e.args)
+            return e.code + l.code + (0 if m is None else m.code)
+        def run(e: Any2) -> None:
+            raise e
+        def errs(es: list[Lazy]) -> list[Lazy]:
+            return sorted(es, key=lambda e: e.code)
+        print(show(AppError(1), Sub(2), None, ValueError("v")))
+        try:
+            run(Sub(3))
+        except AppError as e:
+            f: Err = e
+            print(f.code, f)
+        print([e.code for e in errs([AppError(5), Sub(4)])])
+        m: Maybe = AppError(9)
+        if isinstance(m, AppError):
+            print(m.code)
+    "#},
+    );
+}
+
+#[test]
+fn rejects_alias_as_exception_class() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        class AppError(Exception):
+            pass
+
+
+        Err = AppError
+        V = ValueError
+
+        try:
+            raise Err("a")
+        except (V, Err):
+            print("caught")
+    "#}), @"
+    input.py:9:11: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:10:9: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:10:12: error[unsupported-syntax] a type alias used as a value is not supported
+    ");
+}
+
+#[test]
 fn aliases_that_replace_aliases() {
     differential::compare([
         (

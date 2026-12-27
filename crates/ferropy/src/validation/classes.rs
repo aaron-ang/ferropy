@@ -113,7 +113,11 @@ impl<'a, 'db> Validator<'a, 'db> {
                         None => "base class other than the name of a class",
                     }
                 }
-                Base::External(_) if analysis::builtin(self.model, expr, "object") => continue,
+                Base::External(_)
+                    if analysis::builtin(self.model, expr, "object") || self.reads_alias(expr) =>
+                {
+                    continue;
+                }
                 Base::External(_) => "base class from outside the program",
                 Base::Unknown => "base class that ty cannot determine",
             };

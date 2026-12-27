@@ -312,7 +312,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                     let construct = format!("matching an exception with `{name}`");
                     Unsupported::new(construct, planned)
                 }
-                _ if self.named_class(class).is_some() => continue,
+                _ if self.named_class(class).is_some() || self.reads_alias(class) => continue,
                 _ => {
                     let function = class.is_lambda_expr()
                         || matches!(
