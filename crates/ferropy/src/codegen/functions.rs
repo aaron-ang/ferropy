@@ -45,9 +45,18 @@ pub(super) fn boundary(ty: RustType) -> RustType {
     }
 }
 
+// Report which parameters a function borrows. It reads its first `captured`
+// ones by value, and a generator outlives the call.
+fn borrows(params: &[RustType], captured: usize, yields: bool) -> Vec<bool> {
+    let parameters = params.iter().enumerate();
+    parameters
+        .map(|(index, ty)| index >= captured && !ty.is_copy() && !yields)
+        .collect()
+}
+
 // The type of a parameter that keeps the function it receives, instead of
 // borrowing it for the call.
-fn held(ty: RustType) -> RustType {
+pub(super) fn held(ty: RustType) -> RustType {
     match ty {
         RustType::Callable(_) => RustType::Function,
         other => other,
@@ -227,6 +236,7 @@ impl Emitter<'_, '_> {
             block: false,
             captures: Vec::new(),
             params: Vec::new(),
+            annotated: Vec::new(),
             borrowed: Vec::new(),
             names: Vec::new(),
             class_parameter: None,
@@ -415,6 +425,7 @@ impl Emitter<'_, '_> {
         let nested = captures.is_some();
         let mut captures = captures.unwrap_or_default();
         let mut params = Vec::new();
+        let mut annotated = Vec::new();
         let mut names = Vec::new();
         let mut defaults = Vec::new();
         let mut class_parameter = None;
@@ -427,7 +438,9 @@ impl Emitter<'_, '_> {
                     class_parameter = name;
                 } else {
                     let class = self.class.expect("a class holds its methods");
-                    params.push(self.program.classes.exact(class));
+                    let ty = self.program.classes.exact(class);
+                    params.push(ty);
+                    annotated.push(ty);
                     names.push(name);
                     defaults.push(None);
                 }
@@ -443,6 +456,7 @@ impl Emitter<'_, '_> {
             if yields || param.default.is_some() {
                 ty = held(ty);
             }
+            annotated.push(ty);
             let default = match param.default.as_deref() {
                 Some(default) => {
                     let captures = nested.then_some(&mut captures);
@@ -461,12 +475,14 @@ impl Emitter<'_, '_> {
         ] {
             if let Some(param) = param {
                 params.push(ty);
+                annotated.push(ty);
                 names.push(Some((param.name.to_string(), kind)));
                 defaults.push(None);
             }
         }
         let count = captures.len();
         let (captures, types): (Vec<Capture>, Vec<RustType>) = captures.into_iter().unzip();
+        annotated.splice(0..0, types.iter().copied());
         params.splice(0..0, types);
         names.splice(0..0, vec![None; count]);
         defaults.splice(0..0, vec![None; count]);
@@ -484,14 +500,10 @@ impl Emitter<'_, '_> {
             last_effect,
             index: self.functions.len(),
             block,
-            // A function reads its captures by value.
-            borrowed: params
-                .iter()
-                .enumerate()
-                .map(|(index, ty)| index >= captures.len() && !ty.is_copy() && !yields)
-                .collect(),
+            borrowed: borrows(&params, captures.len(), yields),
             captures,
             params,
+            annotated,
             names,
             class_parameter,
             defaults,

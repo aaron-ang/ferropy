@@ -135,8 +135,10 @@ A call of a function that a variable or a container holds converts the arguments
 to the types that the function's native code takes. A type checker already proves
 them, except through `Callable[..., R]`: there an argument that does not convert
 raises `TypeError` at the call, where CPython runs the body until an operation
-fails. The conversion does not check the whole annotation: an `int` parameter
-accepts a `float`, and a container's items are checked when the body reads them.
+fails. The conversion does not check the whole annotation: it accepts any value
+for a union, any string for a `Literal` of strings, and a container whatever its
+items are. Such a value can end the program with a Rust panic when it reaches
+code that a type checker proves unreachable.
 
 Native code has no cycle collector. It never frees a nested function or a
 lambda that a variable or a container it reads also holds.

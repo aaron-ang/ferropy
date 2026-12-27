@@ -21,7 +21,7 @@ fn f0(v0: rt::Function) -> rt::Result<rt::Function> {
             "memo.<locals>.run",
             move |arguments| {
                 let [arg0] = rt::function::exact("memo.<locals>.run", ["n"], arguments)?;
-                Ok(Value::from(f1(k0.clone(), k1.clone(), arg0.number()?)?))
+                Ok(Value::from(f1(k0.clone(), k1.clone(), arg0.integral()?)?))
             },
         )
     };
@@ -93,7 +93,7 @@ fn f2_value() -> rt::Function {
                 "fib",
                 move |arguments| {
                     let [arg0] = rt::function::exact("fib", ["n"], arguments)?;
-                    Ok(Value::from(f2(arg0.number()?)?))
+                    Ok(Value::from(f2(arg0.integral()?)?))
                 },
             )
         },
@@ -111,7 +111,7 @@ fn run() -> rt::Result<()> {
                             "fib",
                             move |arguments| {
                                 let [arg0] = rt::function::exact("fib", ["n"], arguments)?;
-                                Ok(Value::from(f2(arg0.number()?)?))
+                                Ok(Value::from(f2(arg0.integral()?)?))
                             },
                         )
                     }),

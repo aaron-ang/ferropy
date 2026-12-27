@@ -221,6 +221,19 @@ impl Value {
         }
     }
 
+    /// Unbox an `int` or a `bool`, keeping its Python kind.
+    ///
+    /// # Errors
+    /// Raises a type error for any other kind.
+    #[inline]
+    pub fn integral(self) -> Result<PyNumber> {
+        match self {
+            Self::Bool(b) => Ok(PyNumber::Bool(b)),
+            Self::Int(n) => Ok(PyNumber::Int(n)),
+            other => Err(other.mismatch("int")),
+        }
+    }
+
     /// Copy a number out, keeping its Python kind.
     ///
     /// # Errors
