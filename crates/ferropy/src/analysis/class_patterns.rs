@@ -220,6 +220,8 @@ impl<'db> Finder<'_, '_, 'db> {
     }
 
     // Collect the values that `pattern` matches, unless it can match others.
+    // Members of `IntEnum` and `StrEnum` equal plain literals, which this does
+    // not model, so enum support must extend it.
     fn values(&self, pattern: &Pattern, values: &mut Vec<Type<'db>>) -> bool {
         let (db, environment) = (self.model.db(), self.model.program_environment());
         let value = match pattern {
