@@ -133,3 +133,32 @@ fn unit_tests_live_beside_their_module() {
         "move these tests to tests.rs, declared at the end of their module: {misplaced:#?}"
     );
 }
+
+#[test]
+fn license_copies_match_the_repository() {
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let repository = package.join("../..");
+    let mut stale = Vec::new();
+    for (directory, names) in [
+        (
+            "crates/ferropy",
+            &["LICENSE-APACHE", "LICENSE-MIT", "LICENSE-PYTHON", "NOTICE"][..],
+        ),
+        ("crates/ferropy/python", &["LICENSE-APACHE", "LICENSE-MIT"]),
+    ] {
+        for name in names {
+            let original = fs::read(repository.join(name)).unwrap();
+            let copy = fs::read(repository.join(directory).join(name)).unwrap();
+            if original != copy {
+                stale.push(format!("cp {name} {directory}/{name}"));
+            }
+        }
+    }
+    assert!(
+        stale.is_empty(),
+        "each published package carries its own copy of the license files, and \
+         a symlink breaks on Windows checkouts; edit the file in the repository \
+         root and copy it:\n{}",
+        stale.join("\n")
+    );
+}
