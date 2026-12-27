@@ -3,7 +3,7 @@
 use std::{fmt::Write, slice, str};
 
 use super::PyBytes;
-use crate::{Exception, Result, raise};
+use crate::{Exception, ExceptionKind, Result, raise};
 
 /// A text encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,20 +50,23 @@ fn escaped(c: char) -> String {
     }
 }
 
-// The error for `count` characters from `c`, at `start`.
-fn unencodable(encoding: Encoding, limit: u32, c: char, start: usize, count: usize) -> Exception {
-    let name = encoding.name();
-    if count == 1 {
-        let c = escaped(c);
-        return raise!(
-            UnicodeEncodeError,
-            "'{name}' codec can't encode character '{c}' in position {start}: ordinal not in range({limit})"
-        );
-    }
-    raise!(
-        UnicodeEncodeError,
-        "'{name}' codec can't encode characters in position {start}-{}: ordinal not in range({limit})",
-        start + count - 1
+// The error for the characters of `text` from `c`, at `start`, that are not
+// below `limit`.
+fn unencodable(encoding: Encoding, limit: u32, text: &str, c: char, start: usize) -> Exception {
+    let rest = text.chars().skip(start);
+    let end = start + rest.take_while(|&c| u32::from(c) >= limit).count();
+    let what = if end == start + 1 {
+        format!("character '{}' in position {start}", escaped(c))
+    } else {
+        format!("characters in position {start}-{}", end - 1)
+    };
+    Exception::unicode(
+        ExceptionKind::UnicodeEncodeError,
+        encoding.name(),
+        text.to_owned().into(),
+        start..end,
+        &format!("ordinal not in range({limit})"),
+        &format!("encode {what}"),
     )
 }
 
@@ -90,12 +93,7 @@ impl PyBytes {
             escape.clear();
             match errors {
                 Errors::Strict => {
-                    let count = text
-                        .chars()
-                        .skip(index)
-                        .take_while(|&c| u32::from(c) >= limit)
-                        .count();
-                    return Err(unencodable(encoding, limit, c, index, count));
+                    return Err(unencodable(encoding, limit, text, c, index));
                 }
                 Errors::Ignore => {}
                 Errors::Replace => escape.push('?'),
@@ -127,7 +125,7 @@ impl PyBytes {
                     let invalid = chunk.invalid();
                     if !invalid.is_empty() {
                         let reason = || self.malformed(position, invalid.len());
-                        recover(&mut out, invalid, (encoding, errors), position, reason)?;
+                        self.recover(&mut out, invalid, (encoding, errors), position, reason)?;
                         position += invalid.len();
                     }
                 }
@@ -141,7 +139,7 @@ impl PyBytes {
                     } else {
                         let reason = || "ordinal not in range(128)";
                         let invalid = slice::from_ref(byte);
-                        recover(&mut out, invalid, (encoding, errors), position, reason)?;
+                        self.recover(&mut out, invalid, (encoding, errors), position, reason)?;
                     }
                 }
                 Ok(out)
@@ -162,45 +160,46 @@ impl PyBytes {
             "invalid continuation byte"
         }
     }
-}
-
-// Decode bytes at `position` that are not valid.
-fn recover(
-    out: &mut String,
-    invalid: &[u8],
-    (encoding, errors): (Encoding, Errors),
-    position: usize,
-    reason: impl Fn() -> &'static str,
-) -> Result<()> {
-    match errors {
-        Errors::Strict => {
-            let (name, reason) = (encoding.name(), reason());
-            return Err(if let [byte] = invalid {
-                raise!(
-                    UnicodeDecodeError,
-                    "'{name}' codec can't decode byte 0x{byte:02x} in position {position}: {reason}"
-                )
-            } else {
-                raise!(
-                    UnicodeDecodeError,
-                    "'{name}' codec can't decode bytes in position {position}-{}: {reason}",
-                    position + invalid.len() - 1
-                )
-            });
-        }
-        Errors::Ignore => {}
-        Errors::Replace => out.push(char::REPLACEMENT_CHARACTER),
-        Errors::BackslashReplace => {
-            for byte in invalid {
-                write!(out, "\\x{byte:02x}").expect("writing to a String succeeds");
+    // Decode bytes at `position` that are not valid.
+    fn recover(
+        &self,
+        out: &mut String,
+        invalid: &[u8],
+        (encoding, errors): (Encoding, Errors),
+        position: usize,
+        reason: impl Fn() -> &'static str,
+    ) -> Result<()> {
+        match errors {
+            Errors::Strict => {
+                let end = position + invalid.len();
+                let what = if let [byte] = invalid {
+                    format!("byte 0x{byte:02x} in position {position}")
+                } else {
+                    format!("bytes in position {position}-{}", end - 1)
+                };
+                return Err(Exception::unicode(
+                    ExceptionKind::UnicodeDecodeError,
+                    encoding.name(),
+                    self.clone().into(),
+                    position..end,
+                    reason(),
+                    &format!("decode {what}"),
+                ));
+            }
+            Errors::Ignore => {}
+            Errors::Replace => out.push(char::REPLACEMENT_CHARACTER),
+            Errors::BackslashReplace => {
+                for byte in invalid {
+                    write!(out, "\\x{byte:02x}").expect("writing to a String succeeds");
+                }
+            }
+            Errors::XmlCharRefReplace => {
+                return Err(raise!(
+                    TypeError,
+                    "don't know how to handle UnicodeDecodeError in error callback"
+                ));
             }
         }
-        Errors::XmlCharRefReplace => {
-            return Err(raise!(
-                TypeError,
-                "don't know how to handle UnicodeDecodeError in error callback"
-            ));
-        }
+        Ok(())
     }
-    Ok(())
 }

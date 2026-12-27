@@ -1,8 +1,8 @@
 use num_traits::Zero;
 
 use crate::{
-    Complex64, Function, Instance, Object, PyBytes, PyDict, PyFrozenSet, PyInt, PyList, PyNumber,
-    PySet, PyTuple, Value,
+    Complex64, Exception, Function, Instance, Object, PyBytes, PyDict, PyFrozenSet, PyInt, PyList,
+    PyNumber, PySet, PyTuple, Value,
 };
 
 /// Python truth testing without consuming a value.
@@ -97,6 +97,12 @@ impl<T: Instance> Truth for Object<T> {
 }
 
 impl Truth for Function {
+    fn truth(&self) -> bool {
+        true
+    }
+}
+
+impl Truth for Exception {
     fn truth(&self) -> bool {
         true
     }

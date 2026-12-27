@@ -18,10 +18,10 @@ use std::{
     thread::LocalKey,
 };
 
-use crate::{Exception, Global, Result, Value, eprintln, function, raise, value};
+use crate::{Exception, Global, Raisable, Result, Value, eprintln, function, raise, value};
 
 /// What the runtime knows about a class of the program.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct Description {
     /// The class's name.
     pub name: &'static str,
@@ -33,8 +33,15 @@ pub struct Description {
 
 impl Description {
     /// Report whether instances of the class are instances of `other`.
-    pub(crate) fn inherits(&'static self, other: &'static Self) -> bool {
+    #[must_use]
+    pub fn inherits(&'static self, other: &'static Self) -> bool {
         ptr::eq(self, other) || self.bases.iter().any(|base| ptr::eq(*base, other))
+    }
+}
+
+impl fmt::Debug for Description {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.module, self.name)
     }
 }
 
@@ -42,6 +49,16 @@ impl Description {
 pub trait Instance: Sized + 'static {
     /// The instance's class.
     const CLASS: &'static Description;
+
+    /// The instance's own class.
+    fn class(&self) -> &'static Description {
+        Self::CLASS
+    }
+
+    /// What the instance holds as an exception, for a class of exceptions.
+    fn raisable(&self) -> Option<&Raisable> {
+        None
+    }
 
     /// Move every attribute value that could hold other objects to `values`,
     /// with [`Attribute::release`]. The last value moved is dropped first.
@@ -177,6 +194,7 @@ pub struct AnyObject(Rc<dyn Erased>);
 
 trait Erased: Any {
     fn class(&self) -> &'static Description;
+    fn raisable(&self) -> Option<&Raisable>;
     fn finalizes(&self) -> bool;
     fn finalize(self: Rc<Self>);
     fn release(&self, values: &mut Vec<Value>);
@@ -184,7 +202,11 @@ trait Erased: Any {
 
 impl<T: Instance> Erased for Body<T> {
     fn class(&self) -> &'static Description {
-        T::CLASS
+        self.0.class()
+    }
+
+    fn raisable(&self) -> Option<&Raisable> {
+        self.0.raisable()
     }
 
     fn finalizes(&self) -> bool {
@@ -201,6 +223,14 @@ impl<T: Instance> Erased for Body<T> {
 }
 
 impl AnyObject {
+    pub(crate) fn new(attributes: impl Instance) -> Self {
+        Self(Rc::new(Body(attributes)))
+    }
+
+    pub(crate) fn raisable(&self) -> Option<&Raisable> {
+        self.0.raisable()
+    }
+
     pub(crate) fn class(&self) -> &'static Description {
         self.0.class()
     }
@@ -243,11 +273,17 @@ impl fmt::Debug for AnyObject {
     }
 }
 
-impl<T: Instance> From<Object<T>> for Value {
+impl<T: Instance> From<Object<T>> for AnyObject {
     fn from(object: Object<T>) -> Self {
         // `object` still counts here, so its drop does not finalize.
         let shared: Rc<Body<T>> = Rc::clone(&object.0);
-        Self::Object(AnyObject(shared))
+        Self(shared)
+    }
+}
+
+impl<T: Instance> From<Object<T>> for Value {
+    fn from(object: Object<T>) -> Self {
+        Self::Object(object.into())
     }
 }
 
@@ -267,8 +303,12 @@ impl<T> Default for Attribute<T> {
 impl<T> Attribute<T> {
     /// Assign the attribute.
     pub fn set(&self, value: T) {
+        self.replace(Some(value));
+    }
+
+    pub(crate) fn replace(&self, value: Option<T>) {
         // The old value drops after the borrow ends.
-        let _old = self.0.replace(Some(value));
+        let _old = self.0.replace(value);
     }
 
     /// Unset the attribute `name` of an instance of `class`, as `del` does.

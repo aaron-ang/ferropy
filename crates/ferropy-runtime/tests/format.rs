@@ -14,7 +14,7 @@ fn widths_and_precisions_take_any_decimal_digits() {
     );
     let error = format::int(&PyInt::from(1), &"9".repeat(20), python).unwrap_err();
     assert_eq!(
-        (error.kind(), error.message()),
+        (error.kind(), error.message().as_str()),
         (
             ExceptionKind::ValueError,
             "Too many decimal digits in format string"
@@ -35,7 +35,7 @@ fn python_3_14_groups_fraction_digits() {
     for (spec, before, after) in cases {
         let error = format::float(1234.5, spec, Python::V3_13).unwrap_err();
         assert_eq!(
-            (error.kind(), error.message()),
+            (error.kind(), error.message().as_str()),
             (ExceptionKind::ValueError, before),
             "{spec}"
         );
@@ -48,7 +48,7 @@ fn python_3_14_groups_fraction_digits() {
 fn surrogate_characters_raise() {
     let error = format::int(&PyInt::from(0xD800), "c", Python::V3_12).unwrap_err();
     assert_eq!(
-        (error.kind(), error.message()),
+        (error.kind(), error.message().as_str()),
         (
             ExceptionKind::ValueError,
             "lone surrogate code points are not supported"

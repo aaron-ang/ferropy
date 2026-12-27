@@ -1,78 +1,111 @@
-use std::{error::Error, fmt, result};
+use std::{collections::HashSet, error, fmt, ops::Range, ptr, result};
 
-use crate::{PyInt, Value};
+use num_bigint::BigInt;
 
-/// The class of a built-in Python exception.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(
-    missing_docs,
-    reason = "each variant is named after its Python exception"
-)]
-pub enum ExceptionKind {
-    ArithmeticError,
-    AssertionError,
-    AttributeError,
-    BaseException,
-    BlockingIOError,
-    BrokenPipeError,
-    BufferError,
-    BytesWarning,
-    ChildProcessError,
-    ConnectionAbortedError,
-    ConnectionError,
-    ConnectionRefusedError,
-    ConnectionResetError,
-    DeprecationWarning,
-    EOFError,
-    EncodingWarning,
-    Exception,
-    FileExistsError,
-    FileNotFoundError,
-    FloatingPointError,
-    FutureWarning,
-    GeneratorExit,
-    ImportCycleError,
-    ImportError,
-    ImportWarning,
-    IndentationError,
-    IndexError,
-    InterruptedError,
-    IsADirectoryError,
-    KeyError,
-    LookupError,
-    MemoryError,
-    ModuleNotFoundError,
-    NameError,
-    NotADirectoryError,
-    NotImplementedError,
-    OSError,
-    OverflowError,
-    PendingDeprecationWarning,
-    PermissionError,
-    ProcessLookupError,
-    PythonFinalizationError,
-    RecursionError,
-    ReferenceError,
-    ResourceWarning,
-    RuntimeError,
-    RuntimeWarning,
-    StopAsyncIteration,
-    SyntaxError,
-    SyntaxWarning,
-    SystemError,
-    SystemExit,
-    TabError,
-    TimeoutError,
-    TypeError,
-    UnboundLocalError,
-    UnicodeDecodeError,
-    UnicodeEncodeError,
-    UnicodeError,
-    UnicodeWarning,
-    UserWarning,
-    ValueError,
-    Warning,
-    ZeroDivisionError,
+use crate::{
+    AnyObject, Attribute, Description, Handle, Instance, Object, PyInt, PyTuple, Value, strings,
+};
+
+macro_rules! kinds {
+    ($($kind:ident: $($base:ident)*;)+) => {
+        /// The class of a built-in Python exception.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[allow(
+            missing_docs,
+            reason = "each variant is named after its Python exception"
+        )]
+        pub enum ExceptionKind {
+            $($kind,)+
+        }
+
+        impl ExceptionKind {
+            const ALL: &[Self] = &[$(Self::$kind),+];
+
+            /// The class's description, which a class that derives from it
+            /// lists among its bases.
+            #[must_use]
+            pub const fn class(self) -> &'static Description {
+                match self {
+                    $(Self::$kind => {
+                        static CLASS: Description = Description {
+                            name: stringify!($kind),
+                            module: "builtins",
+                            bases: &[$(ExceptionKind::$base.class()),*],
+                        };
+                        &CLASS
+                    })+
+                }
+            }
+        }
+    };
+}
+
+// Each class with the rest of its method resolution order.
+kinds! {
+    ArithmeticError: Exception BaseException;
+    AssertionError: Exception BaseException;
+    AttributeError: Exception BaseException;
+    BaseException:;
+    BlockingIOError: OSError Exception BaseException;
+    BrokenPipeError: ConnectionError OSError Exception BaseException;
+    BufferError: Exception BaseException;
+    BytesWarning: Warning Exception BaseException;
+    ChildProcessError: OSError Exception BaseException;
+    ConnectionAbortedError: ConnectionError OSError Exception BaseException;
+    ConnectionError: OSError Exception BaseException;
+    ConnectionRefusedError: ConnectionError OSError Exception BaseException;
+    ConnectionResetError: ConnectionError OSError Exception BaseException;
+    DeprecationWarning: Warning Exception BaseException;
+    EOFError: Exception BaseException;
+    EncodingWarning: Warning Exception BaseException;
+    Exception: BaseException;
+    FileExistsError: OSError Exception BaseException;
+    FileNotFoundError: OSError Exception BaseException;
+    FloatingPointError: ArithmeticError Exception BaseException;
+    FutureWarning: Warning Exception BaseException;
+    GeneratorExit: BaseException;
+    ImportCycleError: ImportError Exception BaseException;
+    ImportError: Exception BaseException;
+    ImportWarning: Warning Exception BaseException;
+    IndentationError: SyntaxError Exception BaseException;
+    IndexError: LookupError Exception BaseException;
+    InterruptedError: OSError Exception BaseException;
+    IsADirectoryError: OSError Exception BaseException;
+    KeyError: LookupError Exception BaseException;
+    LookupError: Exception BaseException;
+    MemoryError: Exception BaseException;
+    ModuleNotFoundError: ImportError Exception BaseException;
+    NameError: Exception BaseException;
+    NotADirectoryError: OSError Exception BaseException;
+    NotImplementedError: RuntimeError Exception BaseException;
+    OSError: Exception BaseException;
+    OverflowError: ArithmeticError Exception BaseException;
+    PendingDeprecationWarning: Warning Exception BaseException;
+    PermissionError: OSError Exception BaseException;
+    ProcessLookupError: OSError Exception BaseException;
+    PythonFinalizationError: RuntimeError Exception BaseException;
+    RecursionError: RuntimeError Exception BaseException;
+    ReferenceError: Exception BaseException;
+    ResourceWarning: Warning Exception BaseException;
+    RuntimeError: Exception BaseException;
+    RuntimeWarning: Warning Exception BaseException;
+    StopAsyncIteration: Exception BaseException;
+    SyntaxError: Exception BaseException;
+    SyntaxWarning: Warning Exception BaseException;
+    SystemError: Exception BaseException;
+    SystemExit: BaseException;
+    TabError: IndentationError SyntaxError Exception BaseException;
+    TimeoutError: OSError Exception BaseException;
+    TypeError: Exception BaseException;
+    UnboundLocalError: NameError Exception BaseException;
+    UnicodeDecodeError: UnicodeError ValueError Exception BaseException;
+    UnicodeEncodeError: UnicodeError ValueError Exception BaseException;
+    UnicodeError: ValueError Exception BaseException;
+    UnicodeWarning: Warning Exception BaseException;
+    UserWarning: Warning Exception BaseException;
+    ValueError: Exception BaseException;
+    Warning: Exception BaseException;
+    ZeroDivisionError: ArithmeticError Exception BaseException;
 }
 
 impl ExceptionKind {
@@ -80,78 +113,18 @@ impl ExceptionKind {
     /// `except` clause for `class` catches it.
     #[must_use]
     pub fn is(self, class: Self) -> bool {
-        let mut kind = Some(self);
-        while let Some(current) = kind {
-            if current == class {
-                return true;
-            }
-            kind = current.base();
-        }
-        false
+        self.class().inherits(class.class())
     }
 
-    fn base(self) -> Option<Self> {
-        Some(match self {
-            Self::BaseException => return None,
-            Self::Exception | Self::GeneratorExit | Self::SystemExit => Self::BaseException,
-            Self::FloatingPointError | Self::OverflowError | Self::ZeroDivisionError => {
-                Self::ArithmeticError
-            }
-            Self::BrokenPipeError
-            | Self::ConnectionAbortedError
-            | Self::ConnectionRefusedError
-            | Self::ConnectionResetError => Self::ConnectionError,
-            Self::ImportCycleError | Self::ModuleNotFoundError => Self::ImportError,
-            Self::IndexError | Self::KeyError => Self::LookupError,
-            Self::UnboundLocalError => Self::NameError,
-            Self::BlockingIOError
-            | Self::ChildProcessError
-            | Self::ConnectionError
-            | Self::FileExistsError
-            | Self::FileNotFoundError
-            | Self::InterruptedError
-            | Self::IsADirectoryError
-            | Self::NotADirectoryError
-            | Self::PermissionError
-            | Self::ProcessLookupError
-            | Self::TimeoutError => Self::OSError,
-            Self::NotImplementedError | Self::PythonFinalizationError | Self::RecursionError => {
-                Self::RuntimeError
-            }
-            Self::IndentationError => Self::SyntaxError,
-            Self::TabError => Self::IndentationError,
-            Self::UnicodeError => Self::ValueError,
-            Self::UnicodeDecodeError | Self::UnicodeEncodeError => Self::UnicodeError,
-            Self::BytesWarning
-            | Self::DeprecationWarning
-            | Self::EncodingWarning
-            | Self::FutureWarning
-            | Self::ImportWarning
-            | Self::PendingDeprecationWarning
-            | Self::ResourceWarning
-            | Self::RuntimeWarning
-            | Self::SyntaxWarning
-            | Self::UnicodeWarning
-            | Self::UserWarning => Self::Warning,
-            Self::ArithmeticError
-            | Self::AssertionError
-            | Self::AttributeError
-            | Self::BufferError
-            | Self::EOFError
-            | Self::ImportError
-            | Self::LookupError
-            | Self::MemoryError
-            | Self::NameError
-            | Self::OSError
-            | Self::ReferenceError
-            | Self::RuntimeError
-            | Self::StopAsyncIteration
-            | Self::SyntaxError
-            | Self::SystemError
-            | Self::TypeError
-            | Self::ValueError
-            | Self::Warning => Self::Exception,
-        })
+    // The first of `class` and its bases that is built in.
+    fn of(class: &'static Description) -> Self {
+        let kind = |class: &Description| {
+            let mut kinds = Self::ALL.iter();
+            kinds.find(|kind| ptr::eq(kind.class(), class)).copied()
+        };
+        kind(class)
+            .or_else(|| class.bases.iter().find_map(|base| kind(base)))
+            .unwrap_or(Self::BaseException)
     }
 }
 
@@ -161,18 +134,22 @@ impl fmt::Display for ExceptionKind {
     }
 }
 
-/// A Python exception raised by a runtime operation.
+/// A raised Python exception.
 #[derive(Debug, Clone)]
 pub struct Exception(Repr);
 
+// An exception that nothing has named has no identity and no attributes that
+// its class and arguments do not decide, so one with at most a string as its
+// argument needs no object.
+//
 // The kind sits beside the variant tag rather than in an outer struct, so
 // `Result<()>` stays as small as the message alone.
 #[derive(Debug, Clone)]
 enum Repr {
+    Bare(ExceptionKind),
     Static(ExceptionKind, &'static str),
     Owned(ExceptionKind, Box<str>),
-    // A `SystemExit` whose argument is a status rather than a message.
-    Exit(i32, Box<str>),
+    Object(AnyObject),
 }
 
 /// Build an [`Exception`] of the named kind from a format string. A message
@@ -200,7 +177,11 @@ impl Exception {
     pub(crate) const TYPE: Self = Self::new(ExceptionKind::TypeError, "invalid numeric operand");
 
     pub(crate) const fn new(kind: ExceptionKind, message: &'static str) -> Self {
-        Self(Repr::Static(kind, message))
+        Self(if message.is_empty() {
+            Repr::Bare(kind)
+        } else {
+            Repr::Static(kind, message)
+        })
     }
 
     #[inline]
@@ -211,64 +192,391 @@ impl Exception {
         }
     }
 
-    /// The exception that calling the class `kind` with `argument` makes.
-    ///
-    /// It keeps the argument's text, so the argument must be immutable.
+    /// The exception that calling the class `kind` with `arguments` makes.
     #[must_use]
-    pub fn raised(kind: ExceptionKind, argument: Option<Value>) -> Self {
-        let status = match (kind, &argument) {
-            (ExceptionKind::SystemExit, None | Some(Value::None)) => Some(0),
-            (ExceptionKind::SystemExit, Some(Value::Bool(flag))) => Some(i32::from(*flag)),
-            (ExceptionKind::SystemExit, Some(Value::Int(status))) => Some(exit_status(status)),
-            _ => None,
-        };
-        let text = match argument {
-            None => Ok(String::new()),
-            Some(argument) if kind == ExceptionKind::KeyError => argument.repr(),
-            Some(Value::Str(text)) => Ok(text),
-            Some(argument) => argument.to_str(),
-        };
-        // An integer can have too many digits to print. The exception is
-        // raised all the same, and CPython reports it with this text.
-        let text = text
-            .unwrap_or_else(|_| "<exception str() failed>".to_owned())
-            .into_boxed_str();
-        Self(match status {
-            Some(status) => Repr::Exit(status, text),
-            None => Repr::Owned(kind, text),
+    pub fn raised(kind: ExceptionKind, arguments: impl IntoIterator<Item = Value>) -> Self {
+        let mut arguments = arguments.into_iter();
+        Self(match (arguments.next(), arguments.next()) {
+            (None, _) => Repr::Bare(kind),
+            (Some(Value::Str(text)), None) => Repr::Owned(kind, text.into()),
+            (first, second) => {
+                let arguments = first.into_iter().chain(second).chain(arguments);
+                Repr::Object(object(kind, arguments.collect()))
+            }
         })
+    }
+
+    // The error that converting `subject` with the codec `encoding` raises.
+    // `action` says what the codec cannot do with the items in `range`.
+    pub(crate) fn unicode(
+        kind: ExceptionKind,
+        encoding: &str,
+        subject: Value,
+        range: Range<usize>,
+        reason: &str,
+        action: &str,
+    ) -> Self {
+        let position = |position: usize| Value::Int(BigInt::from(position).into());
+        let object = object(
+            kind,
+            vec![
+                encoding.to_owned().into(),
+                subject,
+                position(range.start),
+                position(range.end),
+                reason.to_owned().into(),
+            ],
+        );
+        if let Some(state) = object.raisable() {
+            let text = format!("'{encoding}' codec can't {action}: {reason}");
+            state.kept.set(text.into());
+        }
+        Self(Repr::Object(object))
+    }
+
+    /// The same exception as an object, so that every handle to it names one
+    /// object.
+    #[must_use]
+    pub fn shared(self) -> Self {
+        Self(Repr::Object(self.into_object()))
+    }
+
+    fn into_object(self) -> AnyObject {
+        let (kind, arguments) = match self.0 {
+            Repr::Object(object) => return object,
+            Repr::Bare(kind) => (kind, Vec::new()),
+            Repr::Static(kind, text) => (kind, vec![Value::Str(text.to_owned())]),
+            Repr::Owned(kind, text) => (kind, vec![Value::Str(text.into())]),
+        };
+        object(kind, arguments)
+    }
+
+    /// The same exception with `cause`, as `raise ... from` sets it.
+    #[must_use]
+    pub fn caused_by(self, cause: Option<Self>) -> Self {
+        let object = self.into_object();
+        if let Some(state) = object.raisable() {
+            state.set_cause(cause);
+        }
+        Self(Repr::Object(object))
+    }
+
+    /// Take the exception as an instance of the class whose handle `T` is.
+    ///
+    /// # Errors
+    /// Raises a type error for an exception of any other class.
+    pub fn object<T: Handle>(self) -> Result<T> {
+        Value::from(self).object()
+    }
+
+    /// What the exception holds.
+    ///
+    /// # Errors
+    /// Raises a type error for an exception without an object, which no name
+    /// can refer to.
+    pub fn raisable(&self) -> Result<&Raisable> {
+        match &self.0 {
+            Repr::Object(object) => object.raisable(),
+            _ => None,
+        }
+        .ok_or_else(|| raise!(TypeError, "expected an exception object"))
+    }
+
+    /// Report whether both handles name the same object, as `is` does.
+    #[must_use]
+    pub fn same(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Repr::Object(a), Repr::Object(b)) => a.id() == b.id(),
+            _ => false,
+        }
     }
 
     /// The status that an uncaught exception ends the program with, and the
     /// line it prints first, if any.
     pub(crate) fn ending(&self) -> (i32, Option<String>) {
-        match &self.0 {
-            Repr::Exit(status, _) => (*status, None),
-            Repr::Owned(ExceptionKind::SystemExit, message) => (1, Some(message.to_string())),
-            _ => (1, Some(self.to_string())),
+        if !self.is(ExceptionKind::SystemExit) {
+            return (1, Some(self.to_string()));
         }
-    }
-
-    /// A `KeyError` for a missing key, given the key's `repr`.
-    pub(crate) fn missing_key(repr: String) -> Self {
-        Self(Repr::Owned(ExceptionKind::KeyError, repr.into()))
+        let code = match &self.0 {
+            Repr::Object(object) => object.raisable().and_then(|state| state.kept.found()),
+            Repr::Bare(_) => None,
+            _ => return (1, Some(self.message())),
+        };
+        match code {
+            None | Some(Value::None) => (0, None),
+            Some(Value::Bool(flag)) => (i32::from(flag), None),
+            Some(Value::Int(status)) => (exit_status(&status), None),
+            Some(code) => (
+                1,
+                Some(code.to_str().unwrap_or_else(|_| UNPRINTABLE.to_owned())),
+            ),
+        }
     }
 
     /// The exception's class.
     #[must_use]
-    pub fn kind(&self) -> ExceptionKind {
-        match self.0 {
-            Repr::Static(kind, _) | Repr::Owned(kind, _) => kind,
-            Repr::Exit(..) => ExceptionKind::SystemExit,
+    pub fn class(&self) -> &'static Description {
+        match &self.0 {
+            Repr::Bare(kind) | Repr::Static(kind, _) | Repr::Owned(kind, _) => kind.class(),
+            Repr::Object(object) => object.class(),
         }
     }
 
-    /// The exception's message, without its class.
+    /// The built-in class that the exception's class is, or the first that
+    /// it derives from.
     #[must_use]
-    pub fn message(&self) -> &str {
+    pub fn kind(&self) -> ExceptionKind {
         match &self.0 {
-            Repr::Static(_, message) => message,
-            Repr::Owned(_, message) | Repr::Exit(_, message) => message,
+            Repr::Bare(kind) | Repr::Static(kind, _) | Repr::Owned(kind, _) => *kind,
+            Repr::Object(object) => ExceptionKind::of(object.class()),
+        }
+    }
+
+    /// Report whether an `except` clause for the built-in class `kind`
+    /// catches the exception.
+    #[must_use]
+    pub fn is(&self, kind: ExceptionKind) -> bool {
+        self.inherits(kind.class())
+    }
+
+    /// Report whether an `except` clause for `class` catches the exception.
+    #[must_use]
+    pub fn inherits(&self, class: &'static Description) -> bool {
+        self.class().inherits(class)
+    }
+
+    /// Format the exception as Python's `str` does.
+    ///
+    /// # Errors
+    /// Raises what formatting its arguments raises.
+    pub fn to_str(&self) -> Result<String> {
+        match &self.0 {
+            Repr::Object(object) => display(object),
+            Repr::Bare(kind) if kind.is(ExceptionKind::SyntaxError) => Ok("None".to_owned()),
+            Repr::Bare(_) => Ok(String::new()),
+            Repr::Static(ExceptionKind::KeyError, text) => Ok(strings::repr(text)),
+            Repr::Owned(ExceptionKind::KeyError, text) => Ok(strings::repr(text)),
+            Repr::Static(_, text) => Ok((*text).to_owned()),
+            Repr::Owned(_, text) => Ok(text.to_string()),
+        }
+    }
+
+    /// The exception's message, without its class, as an uncaught exception
+    /// prints it.
+    #[must_use]
+    pub fn message(&self) -> String {
+        self.to_str().unwrap_or_else(|_| UNPRINTABLE.to_owned())
+    }
+}
+
+// The text that CPython prints for an exception whose `str` fails, as an
+// integer with too many digits makes it do.
+const UNPRINTABLE: &str = "<exception str() failed>";
+
+/// What an exception object holds besides the attributes that its class
+/// declares.
+#[derive(Debug, Default)]
+pub struct Raisable {
+    args: Attribute<PyTuple>,
+    cause: Attribute<Exception>,
+    // What the `__init__` of a built-in class keeps beside `args`: the
+    // `code` of a `SystemExit` and the `msg` of a `SyntaxError` or an
+    // `ImportError`. For an error of a codec, its text.
+    kept: Attribute<Value>,
+}
+
+impl Raisable {
+    /// Read `args`.
+    #[must_use]
+    pub fn args(&self) -> PyTuple {
+        self.args
+            .found()
+            .unwrap_or_else(|| PyTuple::new(Vec::new()))
+    }
+
+    /// Assign `args`.
+    pub fn set_args(&self, args: PyTuple) {
+        self.args.set(args);
+    }
+
+    /// Read `__cause__`.
+    #[must_use]
+    pub fn cause(&self) -> Option<Exception> {
+        self.cause.found()
+    }
+
+    /// Assign `__cause__`.
+    pub fn set_cause(&self, cause: Option<Exception>) {
+        self.cause.replace(cause.map(Exception::shared));
+    }
+
+    /// Read the `code` of a `SystemExit`.
+    #[must_use]
+    pub fn code(&self) -> Value {
+        self.kept.found().unwrap_or(Value::None)
+    }
+
+    /// Assign the `code` of a `SystemExit`.
+    pub fn set_code(&self, code: Value) {
+        self.kept.set(code);
+    }
+
+    /// Run the `__init__` that `class` defines or inherits from a built-in
+    /// class.
+    pub fn initialize(&self, class: ExceptionKind, arguments: Vec<Value>) {
+        let args = PyTuple::new(arguments);
+        self.args.set(args.clone());
+        let kept = match (initializer(class.class()), args.values()) {
+            (Some(Keeps::Code), []) => return,
+            (Some(Keeps::Code | Keeps::Text), [only]) => Some(only.clone()),
+            (Some(Keeps::Code), _) => Some(args.into()),
+            (Some(Keeps::First), [first, ..]) => Some(first.clone()),
+            (Some(Keeps::Text), _) => None,
+            _ => return,
+        };
+        self.kept.replace(kept);
+    }
+
+    /// Move everything that could hold other objects to `values`, as
+    /// [`Instance::release`] does.
+    pub fn release(&self, values: &mut Vec<Value>) {
+        self.cause.release(values);
+        self.args.release(values);
+        self.kept.release(values);
+    }
+}
+
+// How the `__init__` of a built-in class keeps its arguments beside `args`.
+#[derive(Clone, Copy)]
+enum Keeps {
+    // `SystemExit` keeps the arguments as its `code`.
+    Code,
+    // `SyntaxError` keeps the first argument as its `msg`.
+    First,
+    // `ImportError` keeps a single argument as its `msg`.
+    Text,
+}
+
+// What the first `__init__` that `class` inherits from a built-in class
+// keeps.
+fn initializer(class: &'static Description) -> Option<Keeps> {
+    [class].iter().chain(class.bases).find_map(|class| {
+        let is = |kind: ExceptionKind| ptr::eq(*class, kind.class());
+        Some(if is(ExceptionKind::SystemExit) {
+            Keeps::Code
+        } else if is(ExceptionKind::SyntaxError) {
+            Keeps::First
+        } else if is(ExceptionKind::ImportError) {
+            Keeps::Text
+        } else {
+            return None;
+        })
+    })
+}
+
+// An instance of a built-in class.
+struct Builtin {
+    kind: ExceptionKind,
+    raisable: Raisable,
+}
+
+impl Instance for Builtin {
+    const CLASS: &'static Description = ExceptionKind::BaseException.class();
+
+    fn class(&self) -> &'static Description {
+        self.kind.class()
+    }
+
+    fn raisable(&self) -> Option<&Raisable> {
+        Some(&self.raisable)
+    }
+
+    fn release(&self, values: &mut Vec<Value>) {
+        self.raisable.release(values);
+    }
+}
+
+fn object(kind: ExceptionKind, arguments: Vec<Value>) -> AnyObject {
+    let raisable = Raisable::default();
+    raisable.initialize(kind, arguments);
+    AnyObject::new(Builtin { kind, raisable })
+}
+
+// Format an exception as the first `__str__` that its class inherits from a
+// built-in class does.
+pub(crate) fn display(object: &AnyObject) -> Result<String> {
+    let mut object = object.clone();
+    let mut seen = HashSet::new();
+    loop {
+        let Some(state) = object.raisable() else {
+            return Value::Object(object).repr();
+        };
+        // An exception can be its own argument.
+        if !seen.insert(object.id()) {
+            return Err(raise!(RecursionError, "maximum recursion depth exceeded"));
+        }
+        let shown = match (formatter(object.class()), state.args().values()) {
+            (
+                Some(
+                    ExceptionKind::SyntaxError
+                    | ExceptionKind::UnicodeDecodeError
+                    | ExceptionKind::UnicodeEncodeError,
+                ),
+                _,
+            ) => state.code(),
+            (Some(ExceptionKind::ImportError), _)
+                if let Some(text @ Value::Str(_)) = state.kept.found() =>
+            {
+                text
+            }
+            (_, []) => return Ok(String::new()),
+            (Some(ExceptionKind::KeyError), [key]) => return key.repr(),
+            (_, [only]) => only.clone(),
+            _ => state.args().into(),
+        };
+        match shown {
+            Value::Object(next) => object = next,
+            shown => return shown.to_str(),
+        }
+    }
+}
+
+// The first built-in class with its own `__str__` that `class` is or
+// inherits from.
+fn formatter(class: &'static Description) -> Option<ExceptionKind> {
+    [class].iter().chain(class.bases).find_map(|class| {
+        [
+            ExceptionKind::ImportError,
+            ExceptionKind::KeyError,
+            ExceptionKind::OSError,
+            ExceptionKind::SyntaxError,
+            ExceptionKind::UnicodeDecodeError,
+            ExceptionKind::UnicodeEncodeError,
+        ]
+        .into_iter()
+        .find(|kind| ptr::eq(*class, kind.class()))
+    })
+}
+
+impl From<Exception> for Value {
+    fn from(exception: Exception) -> Self {
+        Self::Object(exception.into_object())
+    }
+}
+
+impl<T: Instance> From<Object<T>> for Exception {
+    fn from(object: Object<T>) -> Self {
+        Self(Repr::Object(object.into()))
+    }
+}
+
+impl TryFrom<Value> for Exception {
+    type Error = Self;
+
+    fn try_from(value: Value) -> Result<Self> {
+        match value {
+            Value::Object(object) if object.raisable().is_some() => Ok(Self(Repr::Object(object))),
+            other => Err(other.mismatch("an exception")),
         }
     }
 }
@@ -284,24 +592,73 @@ fn exit_status(status: &PyInt) -> i32 {
     }
 }
 
-impl PartialEq for Exception {
-    fn eq(&self, other: &Self) -> bool {
-        self.kind() == other.kind() && self.message() == other.message()
+// The last line that CPython prints for an uncaught exception.
+fn line(f: &mut fmt::Formatter<'_>, class: &'static Description, message: &str) -> fmt::Result {
+    if !matches!(class.module, "builtins" | "__main__") {
+        write!(f, "{}.", class.module)?;
     }
+    f.write_str(class.name)?;
+    if message.is_empty() {
+        return Ok(());
+    }
+    write!(f, ": {message}")
 }
-
-impl Eq for Exception {}
 
 impl fmt::Display for Exception {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.message() {
-            "" => write!(f, "{}", self.kind()),
-            message => write!(f, "{}: {message}", self.kind()),
+        line(f, self.class(), &self.message())
+    }
+}
+
+impl error::Error for Exception {}
+
+/// An exception that left an exported function.
+///
+/// Unlike an [`Exception`], it holds no Python object, so other threads can
+/// use it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Error {
+    class: &'static Description,
+    message: Box<str>,
+}
+
+impl Error {
+    /// The name of the exception's class.
+    #[must_use]
+    pub fn class_name(&self) -> &'static str {
+        self.class.name
+    }
+
+    /// The built-in class that the exception's class is, or the first that
+    /// it derives from.
+    #[must_use]
+    pub fn kind(&self) -> ExceptionKind {
+        ExceptionKind::of(self.class)
+    }
+
+    /// The exception's message, without its class.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl From<Exception> for Error {
+    fn from(exception: Exception) -> Self {
+        Self {
+            class: exception.class(),
+            message: exception.message().into(),
         }
     }
 }
 
-impl Error for Exception {}
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        line(f, self.class, &self.message)
+    }
+}
+
+impl error::Error for Error {}
 
 /// How control leaves the clauses that a `finally` clause follows.
 #[derive(Debug)]

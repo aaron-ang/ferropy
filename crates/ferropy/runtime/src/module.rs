@@ -149,11 +149,11 @@ impl<T> Global<T> {
 /// Unbinds a name when an `except` clause that binds it ends, however
 /// control leaves the clause.
 #[derive(Debug)]
-pub struct Unbind<T: 'static>(pub &'static LocalKey<Global<T>>);
+pub struct Unbind<F: FnMut()>(pub F);
 
-impl<T> Drop for Unbind<T> {
+impl<F: FnMut()> Drop for Unbind<F> {
     fn drop(&mut self) {
-        Global::clear(self.0);
+        (self.0)();
     }
 }
 

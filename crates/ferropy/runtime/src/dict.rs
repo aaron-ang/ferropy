@@ -11,7 +11,9 @@ use foldhash::fast::RandomState;
 use hashbrown::HashTable;
 use num_bigint::BigInt;
 
-use crate::{Exception, PyInt, PyTuple, Result, Value, compare, key::Key, raise, repr, value};
+use crate::{
+    Exception, ExceptionKind, PyInt, PyTuple, Result, Value, compare, key::Key, raise, value,
+};
 
 /// Which part of each entry a dict iterator yields.
 #[derive(Debug, Clone, Copy)]
@@ -150,10 +152,8 @@ fn hash_at(slots: &[Option<Entry>], position: usize) -> u64 {
     filled(slots, position).hash
 }
 
-// A failed key repr must not mask the original missing-key exception.
 fn missing(key: &Key) -> Exception {
-    let text = repr::render(&key.0).unwrap_or_else(|_| "<exception str() failed>".into());
-    Exception::missing_key(text)
+    Exception::raised(ExceptionKind::KeyError, [key.0.clone()])
 }
 
 impl Default for PyDict {

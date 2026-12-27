@@ -5,7 +5,7 @@ use std::{array, mem};
 use crate::{
     AnyObject, Complex64, Description, Exception, Function, Handle, Iterable, ListIter, PyBytes,
     PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python, Result, Truth, TupleIter,
-    compare, format, hash, key, raise, repr, strings,
+    compare, error, format, hash, key, raise, repr, strings,
 };
 
 /// A class that `isinstance` can test.
@@ -173,7 +173,7 @@ impl Value {
     }
 
     // ty proved the kind statically, so a mismatch indicates a compiler bug.
-    fn mismatch(&self, expected: &str) -> Exception {
+    pub(crate) fn mismatch(&self, expected: &str) -> Exception {
         raise!(TypeError, "expected {expected}, got {}", self.type_name())
     }
 
@@ -304,6 +304,14 @@ impl Value {
             _ => None,
         };
         object.ok_or_else(|| self.mismatch(T::CLASS.name))
+    }
+
+    /// Unbox an exception.
+    ///
+    /// # Errors
+    /// Raises a type error for any other value.
+    pub fn exception(self) -> Result<Exception> {
+        self.try_into()
     }
 
     /// Unbox a value that may be `None`, unboxing anything else with `unbox`.
@@ -543,6 +551,7 @@ impl Value {
     pub fn to_str(&self) -> Result<String> {
         match self {
             Self::Str(s) => Ok(s.clone()),
+            Self::Object(object) => error::display(object),
             other => other.repr(),
         }
     }
@@ -553,7 +562,7 @@ impl Value {
     /// # Errors
     /// Raises the `ValueError` Python raises for an invalid spec, and a type
     /// error for a nonempty spec on `None` or a container.
-    /// An empty spec propagates the errors of [`Self::repr`].
+    /// An empty spec propagates the errors of [`Self::to_str`].
     pub fn format(&self, spec: &str, python: Python) -> Result<String> {
         match self {
             Self::Str(s) => format::string(s, spec, python),
@@ -567,7 +576,7 @@ impl Value {
             | Self::Object(_)
             | Self::Function(_) => {
                 format::object(self.type_name(), spec)?;
-                self.repr()
+                self.to_str()
             }
             Self::Bool(b) => format::boolean(*b, spec, python),
             Self::Int(n) => format::int(n, spec, python),

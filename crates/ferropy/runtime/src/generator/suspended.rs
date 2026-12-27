@@ -116,7 +116,7 @@ impl Suspended {
         self.slot.closing.set(true);
         match self.next() {
             Some(Ok(_)) => Err(raise!(RuntimeError, "generator ignored GeneratorExit")),
-            Some(Err(error)) if !error.kind().is(ExceptionKind::GeneratorExit) => Err(error),
+            Some(Err(error)) if !error.is(ExceptionKind::GeneratorExit) => Err(error),
             _ => Ok(()),
         }
     }
