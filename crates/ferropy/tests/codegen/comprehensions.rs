@@ -355,6 +355,64 @@ fn stored_generators() {
 }
 
 #[test]
+fn stored_generators_keep_what_they_read() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterable, Iterator
+
+
+        def closing(name: str) -> Iterator[int]:
+            try:
+                yield 1
+                yield 2
+            finally:
+                print('closed', name)
+
+
+        def first(items: Iterator[int]) -> int:
+            for n in items:
+                return n
+            return -1
+
+
+        def total(items: Iterable[int]) -> int:
+            result = 0
+            for n in items:
+                result += n
+            return result
+
+
+        def partial() -> None:
+            inner = closing('inner')
+            g = (x * 2 for x in inner)
+            print(first(g))
+            del inner
+            print('open')
+            del g
+            print('deleted')
+            pairs = (x + y for x in closing('pairs') for y in [10, 20])
+            print(first(pairs), first(pairs), first(pairs))
+
+
+        def described(xs: list[int]) -> None:
+            try:
+                raise ValueError('bad')
+            except ValueError as e:
+                g = (str(e) + str(x) for x in xs)
+                print([s for s in g])
+
+
+        def totals(rows: list[list[int]]) -> Iterator[int]:
+            return (total(x + len(row) for x in row) for row in rows)
+
+
+        partial()
+        described([1, 2])
+        print([n for n in totals([[1, 2], [], [3]])])
+        print([total(x + len(row) for x in row) for row in [[1, 2], [3]]])
+    "});
+}
+
+#[test]
 fn generators_that_advance_themselves() {
     differential::compare_error(indoc! {"
         def again() -> int:
