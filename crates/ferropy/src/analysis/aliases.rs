@@ -17,6 +17,7 @@ pub(crate) trait InferredType {
 }
 
 impl<T: HasType> InferredType for T {
+    #[expect(clippy::disallowed_methods, reason = "this expands the alias")]
     fn inferred_type<'db>(&self, model: &SemanticModel<'db>) -> Option<Type<'db>> {
         HasType::inferred_type(self, model).map(|ty| expand(model.db(), ty))
     }
