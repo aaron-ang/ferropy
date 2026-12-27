@@ -1,6 +1,6 @@
 //! Collect signatures before bodies so recursive calls resolve.
 
-use std::{mem, ptr, slice};
+use std::{mem, ptr, slice, str::FromStr};
 
 use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Ident, Literal, TokenStream};
@@ -606,7 +606,7 @@ impl Emitter<'_, '_> {
         self.ty(annotation)
     }
 
-    // An `__eq__` that can return `NotImplemented` returns `None` for it.
+    // A method that can return `NotImplemented` returns `None` for it.
     fn declared_result(
         &self,
         def: &StmtFunctionDef,
@@ -614,13 +614,15 @@ impl Emitter<'_, '_> {
         role: Option<Role>,
     ) -> Result<RustType> {
         let returns = self.return_type(annotation)?;
-        let equality =
-            role == Some(Role::Method) && def.name.as_str().parse::<Dunder>() == Ok(Dunder::Eq);
-        Ok(if equality && analysis::classes::defers(&self.model, def) {
-            returns.optional()
-        } else {
-            returns
-        })
+        let deferrable =
+            role == Some(Role::Method) && Dunder::from_str(&def.name).is_ok_and(Dunder::can_defer);
+        Ok(
+            if deferrable && analysis::classes::defers(&self.model, def) {
+                returns.optional()
+            } else {
+                returns
+            },
+        )
     }
 
     fn implicit_parameter(&self, def: &StmtFunctionDef) -> Implicit {

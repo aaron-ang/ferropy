@@ -3,6 +3,7 @@
 mod aliases;
 mod classes;
 mod named;
+mod operators;
 mod patterns;
 mod stale;
 mod type_checking;
@@ -287,7 +288,8 @@ struct Validator<'a, 'db> {
     enclosing: Vec<(&'a StmtFunctionDef, HashSet<&'a str>)>,
     // The calls of `super` that stand directly in the body of a method.
     supers: HashSet<TextRange>,
-    // The calls of an overridden `__eq__` whose result an `__eq__` returns.
+    // The calls of an overridden method that can defer whose result a method
+    // returns.
     deferred: HashSet<TextRange>,
     // Whether the outermost enclosing function is a method, whose nested
     // functions the emitter does not lift.
@@ -763,7 +765,8 @@ impl<'a, 'db> Validator<'a, 'db> {
     // Report the construct an expression uses, if the emitter never
     // translates it.
     fn check_syntax(&mut self, expr: &Expr) -> bool {
-        let Some(unsupported) = syntax::expression(expr) else {
+        let Some(unsupported) = syntax::expression(expr).or_else(|| self.unsupported_matmul(expr))
+        else {
             return false;
         };
         if self.compares_object(expr) {
@@ -1354,6 +1357,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             Expr::BinOp(binary) => {
                 self.check_union(&binary.left);
                 self.check_union(&binary.right);
+                self.check_operator(binary);
             }
             Expr::UnaryOp(unary) if unary.op != UnaryOp::Not => {
                 self.check_union(&unary.operand);
@@ -1741,7 +1745,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             .and_then(|(def, _)| def.returns.as_deref());
         let iterable =
             returns.is_some_and(|returns| self.handle(returns) == Some(RustType::Iterable));
-        if self.compares() {
+        if self.defers() {
             if analysis::builtin(self.model, value, "NotImplemented") {
                 return;
             }

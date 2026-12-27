@@ -103,3 +103,18 @@ fn rejects_unproven_operators() {
     input.py:8:11: error[unsupported-operator] Unary operator `~` is not supported for object of type `float`
     ");
 }
+
+#[test]
+fn binary_operators_call_the_methods_of_objects() {
+    differential::compare(include_str!("../fixtures/arithmetic_methods.py"));
+}
+
+#[test]
+fn binary_operators_raise_when_no_method_handles_them() {
+    differential::compare_error(include_str!("../fixtures/arithmetic_errors.py"));
+}
+
+#[test]
+fn binary_methods_raise_their_exceptions() {
+    differential::compare_error(include_str!("../fixtures/arithmetic_raises.py"));
+}

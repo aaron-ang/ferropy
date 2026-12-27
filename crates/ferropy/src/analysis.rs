@@ -14,6 +14,7 @@ pub(crate) mod flow;
 pub(crate) mod literals;
 pub(crate) mod named;
 pub(crate) mod narrowing;
+pub(crate) mod operators;
 pub(crate) mod ownership;
 pub(crate) mod rebinding;
 pub(crate) mod unwinding;

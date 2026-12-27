@@ -537,11 +537,12 @@ impl<'a, 'db> Validator<'a, 'db> {
             .find_map(|(role, label)| (has(base, role) && !has(class, role)).then_some(label))
     }
 
-    // Report whether the code being checked is directly in an `__eq__` method.
-    pub(super) fn compares(&self) -> bool {
+    // Report whether the code being checked is directly in a method that can
+    // return `NotImplemented`.
+    pub(super) fn defers(&self) -> bool {
         self.class.is_some_and(|class| {
             matches!(self.enclosing.as_slice(), [(def, _)]
-                if def.name.as_str().parse::<Dunder>() == Ok(Dunder::Eq)
+                if def.name.as_str().parse::<Dunder>().is_ok_and(Dunder::can_defer)
                     && self.classes.role_of(class, def).1 == Role::Method)
         })
     }
@@ -1014,7 +1015,7 @@ impl Validator<'_, '_> {
             return unsupported(format!("attribute `{name}`"), true);
         }
         // The method that `super()` finds depends on the class of the object.
-        if dunder == Some(Dunder::Eq)
+        if dunder.is_some_and(Dunder::can_defer)
             && !self.deferred.contains(&attr.range())
             && self.program.classes.family(class).any(|concrete| {
                 match self.classes.lookup_after(concrete, class, &name) {
@@ -1026,8 +1027,9 @@ impl Validator<'_, '_> {
                 }
             })
         {
-            let construct = "using the result of an `__eq__` that can return `NotImplemented`";
-            return unsupported(construct.to_owned(), false);
+            let construct =
+                format!("using the result of an `{name}` that can return `NotImplemented`");
+            return unsupported(construct, false);
         }
         match found {
             Lookup::Function { role, .. } if called && !(on_class && role == Role::Method) => None,

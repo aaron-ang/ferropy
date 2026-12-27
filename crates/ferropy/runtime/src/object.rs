@@ -451,6 +451,18 @@ pub fn unhashable(class: &Description) -> Exception {
     Refusal::Unhashable(class.name).into()
 }
 
+/// The `TypeError` for an operator that no method of its operands handles.
+///
+/// # Errors
+///
+/// Always returns the `TypeError`, for the caller to propagate.
+pub fn unsupported_operands<T>(operator: &str, left: &str, right: &str) -> Result<T> {
+    Err(raise!(
+        TypeError,
+        "unsupported operand type(s) for {operator}: '{left}' and '{right}'"
+    ))
+}
+
 /// An attribute of an object, unset until code assigns it.
 ///
 /// No access keeps the attribute borrowed, so code that a dropped value runs

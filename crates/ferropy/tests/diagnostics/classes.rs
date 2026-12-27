@@ -1366,3 +1366,79 @@ fn equality_methods() {
     input.py:57:29: error[unsupported-syntax] `__eq__` with a parameter of a type other than `object` is not supported
     ");
 }
+
+#[test]
+fn binary_methods() {
+    let errors = report(indoc! {"
+        class Left:
+            def __add__(self, other: object) -> int:
+                return 1
+
+
+        class Right(Left):
+            def __radd__(self, other: str) -> int:
+                return 2
+
+
+        class Plain:
+            def __add__(self, other: 'Plain') -> 'Plain':
+                return self
+
+
+        class Sub(Plain):
+            def __radd__(self, other: 'Plain') -> object:
+                return other
+
+
+        class Nothing:
+            def __add__(self, other: 'Nothing') -> None:
+                return NotImplemented
+
+
+        class Named:
+            def __add__(self, other: 'Named') -> int:
+                return 1
+
+
+        def h(a: Left, b: Left) -> int:
+            return a + b
+
+
+        def g(p: Plain) -> Plain:
+            return p + p
+
+
+        print(Named().__add__(Named()), Named.__add__(Named(), Named()))
+        print(Named().__add__, Nothing() + Nothing())
+    "});
+    insta::assert_snapshot!(errors, @"
+    input.py:32:12: error[unsupported-syntax] a `+` that can call `Right.__radd__` with a type that it does not accept is not supported
+    input.py:36:12: error[unsupported-syntax] a `+` that can call `Sub.__radd__` and get a type that the expression does not have is not supported
+    input.py:39:7: error[unsupported-syntax] attribute `__add__` is not supported yet
+    input.py:39:33: error[unsupported-syntax] attribute `__add__` is not supported yet
+    input.py:40:7: error[unsupported-syntax] attribute `__add__` is not supported yet
+    input.py:40:24: error[unsupported-syntax] `__add__` that returns `NotImplemented` and also `None` or an optional value is not supported
+    ");
+}
+
+#[test]
+fn text_formatting_of_objects() {
+    let errors = report(indoc! {"
+        class Plain:
+            def __str__(self) -> str:
+                return 'plain'
+
+
+        class Formats(Plain):
+            def __rmod__(self, other: str) -> str:
+                return 'rmod'
+
+
+        print('%s' % Plain())
+        print('%s' % Formats())
+    "});
+    insta::assert_snapshot!(errors, @r#"
+    input.py:11:7: error[unsupported-operation] `%` between `Literal["%s"]` and `Plain` is not supported
+    input.py:12:7: error[unsupported-operation] `%` between `Literal["%s"]` and `Formats` is not supported
+    "#);
+}

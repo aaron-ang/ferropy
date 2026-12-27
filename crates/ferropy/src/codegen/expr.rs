@@ -588,6 +588,13 @@ impl Emitter<'_, '_> {
             Expr::BinOp(binary) => {
                 let left = self.expr(&binary.left)?;
                 let right = self.expr(&binary.right)?;
+                let object =
+                    matches!(left.1, RustType::Object(_)) || matches!(right.1, RustType::Object(_));
+                if object && !analysis::operators::formats_text(binary.op, left.1) {
+                    let left = self.operator_operand(&binary.left, left);
+                    let right = self.operator_operand(&binary.right, right);
+                    return self.object_binary(expr.range(), binary.op, left, right, inferred);
+                }
                 return self.binary([&binary.left, &binary.right], left, binary.op, right);
             }
             // Python returns an operand, so only `bool` operands keep its value.

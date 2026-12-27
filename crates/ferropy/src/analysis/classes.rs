@@ -32,8 +32,8 @@ use crate::{
     rust_type::{self, ClassTable, Declared},
 };
 
-/// Report whether `def`, an `__eq__`, can return `NotImplemented`, itself or
-/// from the method it overrides.
+/// Report whether `def`, a method that can defer, can return
+/// `NotImplemented`, itself or from the method it overrides.
 pub(crate) fn defers(model: &SemanticModel, def: &StmtFunctionDef) -> bool {
     let mut returns = ReturnStatementVisitor::default();
     returns.visit_body(&def.body);
@@ -46,11 +46,16 @@ pub(crate) fn defers(model: &SemanticModel, def: &StmtFunctionDef) -> bool {
     })
 }
 
-/// The function of a call `super().__eq__(other)`.
+/// The function of a call `super().__eq__(other)` or another method that can
+/// defer, such as `super().__add__(other)`.
 pub(crate) fn overridden<'a>(model: &SemanticModel, expr: &'a Expr) -> Option<&'a ExprAttribute> {
     let function = expr.as_call_expr()?.func.as_attribute_expr()?;
-    let eq = function.attr.as_str().parse::<Dunder>() == Ok(Dunder::Eq);
-    (eq && analysis::is_super(model, &function.value)).then_some(function)
+    let defers = function
+        .attr
+        .as_str()
+        .parse::<Dunder>()
+        .is_ok_and(Dunder::can_defer);
+    (defers && analysis::is_super(model, &function.value)).then_some(function)
 }
 
 /// Every class statement in the program that can run.

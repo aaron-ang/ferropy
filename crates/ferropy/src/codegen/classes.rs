@@ -434,7 +434,7 @@ impl Emitter<'_, '_> {
 
     // A class that did not declare is in a rejected program, which reported
     // it. Go on with ty's type.
-    fn undeclared_class(&self, node: &impl Ranged, inferred: RustType) -> Result<Typed> {
+    pub(super) fn undeclared_class(&self, node: &impl Ranged, inferred: RustType) -> Result<Typed> {
         if self.shared.rejected() {
             return Ok((quote!(unreachable!()), inferred));
         }
@@ -471,7 +471,7 @@ impl Emitter<'_, '_> {
 
     // The signature of the function `name` in the body of the class `owner`,
     // in the copy for objects of the class `concrete`.
-    fn method_signature(
+    pub(super) fn method_signature(
         &mut self,
         owner: usize,
         concrete: usize,
@@ -1081,7 +1081,7 @@ impl Emitter<'_, '_> {
     }
 
     // Call an accessor of a property with the instance at `receiver`.
-    fn accessor(
+    pub(super) fn accessor(
         &mut self,
         at: TextSize,
         sig: Signature,

@@ -313,6 +313,13 @@ impl<'db> Scope<'_, 'db> {
         })
     }
 
+    // Report whether `expr` is an object of a class that the program defines.
+    fn object(&self, expr: &Expr) -> bool {
+        expr.inferred_type(self.model)
+            .and_then(|ty| represented(self.model, self.classes, ty))
+            .is_some_and(|ty| matches!(ty, RustType::Object(_)))
+    }
+
     fn place(&mut self, key: Key) -> &mut Place<'db> {
         let place = self.places.entry(key).or_default();
         place.used |= self.nested == 0;
@@ -585,7 +592,13 @@ impl<'a> Visitor<'a> for Scope<'_, '_> {
                 self.harmless
                     .extend(call.arguments.args.iter().map(Ranged::range));
             }
-            Expr::BinOp(operation) if self.computed(expr) => {
+            // An object operand runs the method of its class, which receives the
+            // other operand and depends on its type.
+            Expr::BinOp(operation)
+                if self.computed(expr)
+                    && !self.object(&operation.left)
+                    && !self.object(&operation.right) =>
+            {
                 self.harmless
                     .extend([operation.left.range(), operation.right.range()]);
             }

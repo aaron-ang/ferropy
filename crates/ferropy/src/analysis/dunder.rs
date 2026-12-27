@@ -17,32 +17,142 @@ pub(crate) enum Dunder {
     Eq,
     #[strum(serialize = "__hash__")]
     Hash,
+    #[strum(serialize = "__add__")]
+    Add,
+    #[strum(serialize = "__sub__")]
+    Sub,
+    #[strum(serialize = "__mul__")]
+    Mul,
+    #[strum(serialize = "__matmul__")]
+    MatMul,
+    #[strum(serialize = "__truediv__")]
+    TrueDiv,
+    #[strum(serialize = "__floordiv__")]
+    FloorDiv,
+    #[strum(serialize = "__mod__")]
+    Mod,
+    #[strum(serialize = "__pow__")]
+    Pow,
+    #[strum(serialize = "__lshift__")]
+    LShift,
+    #[strum(serialize = "__rshift__")]
+    RShift,
+    #[strum(serialize = "__and__")]
+    BitAnd,
+    #[strum(serialize = "__xor__")]
+    BitXor,
+    #[strum(serialize = "__or__")]
+    BitOr,
+    #[strum(serialize = "__radd__")]
+    RAdd,
+    #[strum(serialize = "__rsub__")]
+    RSub,
+    #[strum(serialize = "__rmul__")]
+    RMul,
+    #[strum(serialize = "__rmatmul__")]
+    RMatMul,
+    #[strum(serialize = "__rtruediv__")]
+    RTrueDiv,
+    #[strum(serialize = "__rfloordiv__")]
+    RFloorDiv,
+    #[strum(serialize = "__rmod__")]
+    RMod,
+    #[strum(serialize = "__rpow__")]
+    RPow,
+    #[strum(serialize = "__rlshift__")]
+    RLShift,
+    #[strum(serialize = "__rrshift__")]
+    RRShift,
+    #[strum(serialize = "__rand__")]
+    RBitAnd,
+    #[strum(serialize = "__rxor__")]
+    RBitXor,
+    #[strum(serialize = "__ror__")]
+    RBitOr,
+}
+
+/// What a method does, which the predicates of [`Dunder`] answer for.
+#[derive(Clone, Copy)]
+enum Kind {
+    Init,
+    Del,
+    /// `__repr__` and `__str__`, which convert an object to text.
+    Text,
+    Eq,
+    Hash,
+    /// A method of a binary operator, which can return `NotImplemented`.
+    Binary,
 }
 
 impl Dunder {
+    fn kind(self) -> Kind {
+        match self {
+            Self::Init => Kind::Init,
+            Self::Del => Kind::Del,
+            Self::Repr | Self::Str => Kind::Text,
+            Self::Eq => Kind::Eq,
+            Self::Hash => Kind::Hash,
+            Self::Add
+            | Self::Sub
+            | Self::Mul
+            | Self::MatMul
+            | Self::TrueDiv
+            | Self::FloorDiv
+            | Self::Mod
+            | Self::Pow
+            | Self::LShift
+            | Self::RShift
+            | Self::BitAnd
+            | Self::BitXor
+            | Self::BitOr
+            | Self::RAdd
+            | Self::RSub
+            | Self::RMul
+            | Self::RMatMul
+            | Self::RTrueDiv
+            | Self::RFloorDiv
+            | Self::RMod
+            | Self::RPow
+            | Self::RLShift
+            | Self::RRShift
+            | Self::RBitAnd
+            | Self::RBitXor
+            | Self::RBitOr => Kind::Binary,
+        }
+    }
+
     /// Report whether the method converts an object to text.
     pub(crate) fn converts_to_text(self) -> bool {
-        match self {
-            Self::Repr | Self::Str => true,
-            Self::Init | Self::Del | Self::Eq | Self::Hash => false,
+        match self.kind() {
+            Kind::Text => true,
+            Kind::Init | Kind::Del | Kind::Eq | Kind::Hash | Kind::Binary => false,
+        }
+    }
+
+    /// Report whether the method can return `NotImplemented`, so that Python
+    /// then tries the other operand or the reflected method.
+    pub(crate) fn can_defer(self) -> bool {
+        match self.kind() {
+            Kind::Eq | Kind::Binary => true,
+            Kind::Init | Kind::Del | Kind::Text | Kind::Hash => false,
         }
     }
 
     /// Report whether the runtime calls the method on an object.
     pub(crate) fn called_by_runtime(self) -> bool {
-        match self {
-            Self::Del | Self::Repr | Self::Str | Self::Eq | Self::Hash => true,
-            Self::Init => false,
+        match self.kind() {
+            Kind::Del | Kind::Text | Kind::Eq | Kind::Hash => true,
+            Kind::Init | Kind::Binary => false,
         }
     }
 
     /// The number of positional parameters that Python passes to the method,
     /// or `None` when the call site decides.
     pub(crate) fn positional_parameters(self) -> Option<usize> {
-        match self {
-            Self::Eq => Some(2),
-            Self::Del | Self::Repr | Self::Str | Self::Hash => Some(1),
-            Self::Init => None,
+        match self.kind() {
+            Kind::Init => None,
+            Kind::Del | Kind::Text | Kind::Hash => Some(1),
+            Kind::Eq | Kind::Binary => Some(2),
         }
     }
 }
