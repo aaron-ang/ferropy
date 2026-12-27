@@ -31,6 +31,7 @@ fn terminates<'s>(
     loop_exits: bool,
 ) -> bool {
     body.into_iter().any(|stmt| match stmt {
+        _ if analysis::unreachable(model, stmt.range()) => true,
         Stmt::Return(_) | Stmt::Raise(_) => true,
         Stmt::Break(_) | Stmt::Continue(_) => loop_exits,
         Stmt::Assert(s) => is_false(&s.test),

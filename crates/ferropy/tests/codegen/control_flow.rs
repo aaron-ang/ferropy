@@ -406,6 +406,69 @@ fn unreachable_code() {
 // A docstring or any other string literal statement emits nothing, and a
 // module docstring before `Final` literals keeps them constants.
 #[test]
+fn bindings_beside_clauses_that_never_run() {
+    differential::compare(indoc! {r#"
+        def kind(a: int | str) -> str:
+            if isinstance(a, int):
+                name = "int"
+            elif isinstance(a, str):
+                name = "str"
+            else:
+                name = 1 + "never"
+            return name
+
+        def literal() -> None:
+            k = 1
+            if k == 1:
+                z = 3
+            else:
+                print("never")
+            print(z)
+            for i in range(2):
+                if k == 2:
+                    print("never")
+                else:
+                    y = i
+                print(y)
+            try:
+                if k == 1:
+                    w = 4
+                else:
+                    print("never")
+            except ValueError:
+                return
+            finally:
+                print("finally")
+            print(w)
+
+        print(kind(1), kind("a"))
+        literal()
+        k = 1
+        if k == 1:
+            z = 5
+        else:
+            print("never")
+        print(z)
+    "#});
+}
+
+#[test]
+fn rejects_names_that_a_changed_literal_leaves_unbound() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        k = 1
+        def change() -> None:
+            global k
+            k = 2
+        change()
+        if k == 1:
+            z = 3
+        else:
+            print(k)
+        print(z)
+    "}), @"input.py:10:7: error[possibly-unbound] reading `z` before every path assigns it is not supported");
+}
+
+#[test]
 fn rejects_loop_variables_without_a_possible_value() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         for a in range(3):
