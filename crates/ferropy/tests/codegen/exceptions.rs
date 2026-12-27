@@ -1,6 +1,9 @@
 use indoc::indoc;
 
-use crate::differential::{self, assert_translation};
+use crate::{
+    differential::{self, assert_translation},
+    support::RELEASES,
+};
 
 #[test]
 fn raises_built_in_exceptions() {
@@ -212,7 +215,7 @@ fn rejects_what_raise_cannot_translate() {
             if kind == 6:
                 raise KeyboardInterrupt
             if kind == 7:
-                raise ExceptionGroup("a", [ValueError()])
+                print(ExceptionGroup("a", [ValueError()]).split(lambda error: True))
             if kind == 8:
                 raise UnicodeDecodeError
             if kind == 9:
@@ -224,7 +227,7 @@ fn rejects_what_raise_cannot_translate() {
     input.py:17:32: error[unsupported-syntax] keyword argument of a built-in exception is not supported yet
     input.py:21:15: error[unsupported-syntax] raising `StopIteration` is not supported yet
     input.py:23:15: error[unsupported-syntax] raising `KeyboardInterrupt` is not supported
-    input.py:25:15: error[unsupported-syntax] creating `ExceptionGroup` is not supported yet
+    input.py:25:57: error[unsupported-syntax] `split` with a function is not supported yet
     input.py:27:15: error[unsupported-syntax] raising `UnicodeDecodeError` is not supported yet
     input.py:31:15: error[unsupported-type] `stop()` has type Never
     input.py:32:5: error[unsupported-syntax] `raise` without an exception outside an `except` clause is not supported yet
@@ -671,12 +674,16 @@ fn an_uncaught_exception_prints_its_own_text() {
 
 #[test]
 fn rejects_exception_classes_it_cannot_translate() {
-    insta::assert_snapshot!(differential::rejected(indoc! {r"
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
         class Stop(StopIteration):
             pass
 
         class Group(ExceptionGroup):
             pass
+
+        class Subgroup(ExceptionGroup[ValueError]):
+            def __str__(self) -> str:
+                return ""
 
         class Interrupt(KeyboardInterrupt):
             pass
@@ -692,14 +699,15 @@ fn rejects_exception_classes_it_cannot_translate() {
 
         class Conflict(OSError, SystemExit):
             pass
-    "}), @"
+    "#}), @"
     input.py:1:12: error[unsupported-syntax] class that inherits from `StopIteration` is not supported yet
     input.py:4:13: error[unsupported-syntax] class that inherits from `ExceptionGroup` is not supported yet
-    input.py:7:17: error[unsupported-syntax] class that inherits from `KeyboardInterrupt` is not supported
-    input.py:10:14: error[unsupported-syntax] class that inherits from `UnicodeDecodeError` is not supported yet
-    input.py:14:5: error[unsupported-syntax] binding `args`, which a built-in exception defines, in a class body is not supported yet
-    input.py:17:5: error[unsupported-syntax] binding `code`, which a built-in exception defines, in a class body is not supported yet
-    input.py:19:7: error[instance-layout-conflict] Class will raise `TypeError` at runtime due to incompatible bases: Bases `OSError` and `SystemExit` cannot be combined in multiple inheritance
+    input.py:7:16: error[unsupported-syntax] class that inherits from `ExceptionGroup` is not supported yet
+    input.py:11:17: error[unsupported-syntax] class that inherits from `KeyboardInterrupt` is not supported
+    input.py:14:14: error[unsupported-syntax] class that inherits from `UnicodeDecodeError` is not supported yet
+    input.py:18:5: error[unsupported-syntax] binding `args`, which a built-in exception defines, in a class body is not supported yet
+    input.py:21:5: error[unsupported-syntax] binding `code`, which a built-in exception defines, in a class body is not supported yet
+    input.py:23:7: error[instance-layout-conflict] Class will raise `TypeError` at runtime due to incompatible bases: Bases `OSError` and `SystemExit` cannot be combined in multiple inheritance
     ");
 }
 
@@ -755,4 +763,176 @@ fn rejects_uses_of_exceptions_it_cannot_translate() {
     input.py:31:15: error[unsupported-syntax] raising `Needs` without the arguments that it needs is not supported
     input.py:33:26: error[unsupported-operation] this builtin as a value that a variable or a container holds is not supported yet
     ");
+}
+
+#[test]
+fn exception_groups_have_attributes_and_methods() {
+    differential::compare(indoc! {r#"
+        def main() -> None:
+            g = ExceptionGroup("g", [ValueError(1), ExceptionGroup("n", [TypeError(2)])])
+            print(g.message, g.exceptions, len(g.exceptions), g.args, str(g), repr(g), g.__cause__)
+            for error in g.exceptions:
+                print(isinstance(error, ExceptionGroup))
+            matched, rest = g.split(ValueError)
+            print(matched, rest)
+            part = g.subgroup((ValueError, TypeError))
+            print(part)
+            other = g.derive([OSError("x")])
+            print(other.message)
+            try:
+                raise g
+            except ExceptionGroup as e:
+                print("caught", e.message)
+
+        main()
+    "#});
+}
+
+#[test]
+fn split_takes_classes_of_the_program_and_nested_groups() {
+    differential::compare(indoc! {r#"
+        class Code(Exception):
+            pass
+
+        def main() -> None:
+            n = ExceptionGroup("n", [ValueError("a"), ExceptionGroup("m", [TypeError("b"), KeyError("k")])])
+            m, r = n.split(TypeError)
+            print(m, r)
+            m2, r2 = n.split(ExceptionGroup)
+            print(m2 is n, r2)
+            c = Code("c")
+            g = ExceptionGroup("g", [c, ValueError("v")])
+            x, y = g.split(Code)
+            print(x, y, isinstance(x, ExceptionGroup))
+            if x is not None:
+                print(x.exceptions[0] is c)
+
+        main()
+    "#});
+}
+
+#[test]
+fn split_copies_the_cause_and_derive_does_not() {
+    differential::compare(indoc! {r#"
+        def main() -> None:
+            group = ExceptionGroup("k", [ValueError("x")])
+            group.__cause__ = ValueError("cause")
+            matched, rest = group.split(ValueError)
+            if matched is not None:
+                print(matched.__cause__, rest)
+            derived = group.derive([OSError("x")])
+            print(derived.__cause__)
+
+        main()
+    "#});
+}
+
+#[test]
+fn narrows_base_exception_group_and_its_members() {
+    differential::compare(indoc! {r#"
+        def main() -> None:
+            base = BaseExceptionGroup("b", [ValueError("v")])
+            print(base.message, base.exceptions)
+            for error in base.exceptions:
+                print(isinstance(error, BaseException))
+
+        main()
+    "#});
+}
+
+#[test]
+fn groups_raise_and_catch() {
+    differential::compare(indoc! {r#"
+        def make(n: int) -> ExceptionGroup:
+            return ExceptionGroup("made", [ValueError(n)])
+
+        def main() -> None:
+            try:
+                raise make(2)
+            except ExceptionGroup as e:
+                print("first", e.message, e.exceptions)
+            try:
+                raise ExceptionGroup("direct", [KeyError("k")]) from ValueError("c")
+            except BaseExceptionGroup as e:
+                print("second", e.message, isinstance(e, ExceptionGroup))
+                print(e.__cause__)
+            try:
+                try:
+                    raise ExceptionGroup("inner", [TypeError("t")])
+                except ExceptionGroup as inner:
+                    raise inner
+            except BaseExceptionGroup as outer:
+                print("third", outer.message)
+            try:
+                try:
+                    raise ValueError("w")
+                except ValueError as v:
+                    raise ExceptionGroup("wrapped", [v]) from v
+            except ExceptionGroup as wrapped:
+                print("fourth", wrapped.message, wrapped.__cause__)
+
+        main()
+    "#});
+}
+
+#[test]
+fn groups_in_lists_and_text() {
+    differential::compare(indoc! {r#"
+        def main() -> None:
+            items: list[ExceptionGroup] = []
+            g = ExceptionGroup("g", [ValueError(1)])
+            items.append(g)
+            print(f"{g}", f"{g!r}", items)
+            print(g)
+
+        main()
+    "#});
+}
+
+#[test]
+fn creating_groups_checks_the_arguments() {
+    differential::compare(indoc! {r#"
+        def main() -> None:
+            try:
+                ExceptionGroup("g", [])
+            except ValueError:
+                print("empty")
+            try:
+                ExceptionGroup("g", [ValueError(), 3])  # type: ignore
+            except ValueError:
+                print("not an exception")
+            try:
+                ExceptionGroup("g", [SystemExit(1)])  # type: ignore
+            except TypeError:
+                print("not an Exception")
+            try:
+                ExceptionGroup("g", ValueError())  # type: ignore
+            except TypeError:
+                print("not a sequence")
+
+        main()
+    "#});
+}
+
+#[test]
+fn uncaught_group_prints_its_nested_exceptions() {
+    for python in RELEASES {
+        differential::native_stderr(
+            indoc! {r#"
+                def main() -> None:
+                    print("start")
+                    raise ExceptionGroup("outer", [ValueError("a"), ExceptionGroup("inner", [TypeError("b"), KeyError("k")])])
+
+                main()
+            "#},
+            python,
+            indoc! {"
+                ExceptionGroup: outer (2 sub-exceptions)
+                  ValueError: a
+                  ExceptionGroup: inner (2 sub-exceptions)
+                    TypeError: b
+                    KeyError: 'k'
+            "},
+        );
+    }
 }

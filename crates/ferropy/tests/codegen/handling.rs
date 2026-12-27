@@ -161,6 +161,9 @@ fn try_translation() {
 #[test]
 fn rejects_what_try_cannot_translate() {
     insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        class Subgroup(ExceptionGroup[ValueError]):
+            pass
+
         def fail(kind: int, classes: type[ValueError]) -> str:
             try:
                 raise ValueError(kind)
@@ -168,7 +171,7 @@ fn rejects_what_try_cannot_translate() {
                 pass
             except KeyboardInterrupt:
                 pass
-            except (UnicodeTranslateError, KeyError, ExceptionGroup):
+            except (UnicodeTranslateError, KeyError):
                 pass
             except classes:
                 pass
@@ -182,13 +185,13 @@ fn rejects_what_try_cannot_translate() {
 
         fail(1, ValueError)
     "#}), @"
-    input.py:1:30: error[unsupported-type] `type[ValueError]` has type type[ValueError]
-    input.py:4:12: error[unsupported-syntax] matching an exception with `StopIteration` is not supported yet
-    input.py:6:12: error[unsupported-syntax] matching an exception with `KeyboardInterrupt` is not supported
-    input.py:8:13: error[unsupported-syntax] matching an exception with `UnicodeTranslateError` is not supported yet
-    input.py:8:46: error[unsupported-syntax] matching an exception with `ExceptionGroup` is not supported yet
-    input.py:10:12: error[unsupported-syntax] matching an exception with a value other than the name of a class is not supported yet
-    input.py:14:5: error[unsupported-syntax] `except*` clause is not supported yet
+    input.py:1:16: error[unsupported-syntax] class that inherits from `ExceptionGroup` is not supported yet
+    input.py:4:30: error[unsupported-type] `type[ValueError]` has type type[ValueError]
+    input.py:7:12: error[unsupported-syntax] matching an exception with `StopIteration` is not supported yet
+    input.py:9:12: error[unsupported-syntax] matching an exception with `KeyboardInterrupt` is not supported
+    input.py:11:13: error[unsupported-syntax] matching an exception with `UnicodeTranslateError` is not supported yet
+    input.py:13:12: error[unsupported-syntax] matching an exception with a value other than the name of a class is not supported yet
+    input.py:17:5: error[unsupported-syntax] `except*` clause is not supported yet
     ");
 }
 

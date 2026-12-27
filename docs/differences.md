@@ -88,11 +88,12 @@ resolution order runs its own `__init__` too.
 ## Uncaught exceptions in native code
 
 Native code reports an uncaught exception with only the last line of
-CPython's traceback, such as `ValueError: text`. It prints no source lines
-and no exceptions that the reported one was raised from. The exit status is
-the same. It reports an exception that leaves a generator in the same way
-when the program drops the generator before its last item, which runs its
-`finally` clauses.
+CPython's traceback, such as `ValueError: text`. For an exception group, it
+prints that line and then one line per nested exception, indented two spaces
+per level. Native code prints no source lines and no exceptions that the
+reported one was raised from. The exit status is the same. It reports an
+exception that leaves a generator in the same way when the program drops the
+generator before its last item, which runs its `finally` clauses.
 
 Native code closes a generator when the last variable that holds it goes
 away: at a `del`, or when the function returns. A `del` of a parameter has

@@ -61,6 +61,9 @@ impl<'a> Validator<'a, '_> {
                 let available = match Attribute::named(&name) {
                     Some(Attribute::Args) => true,
                     Some(Attribute::Code) => line.contains(&"SystemExit"),
+                    Some(Attribute::Message | Attribute::Exceptions) => {
+                        exceptions::is_group(line[0])
+                    }
                     Some(Attribute::Cause) | None => false,
                 };
                 if !available {

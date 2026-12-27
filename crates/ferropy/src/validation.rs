@@ -296,7 +296,9 @@ impl<'a, 'db> Validator<'a, 'db> {
         rust_type::to_rust_type(db, &self.environment, self.class_scope(), ty)
     }
 
-    fn visit_caught_classes(&mut self, classes: &Expr) {
+    // Check the classes that an `except` clause matches, or that `method` of
+    // an exception group matches, which takes a function too.
+    fn visit_caught_classes(&mut self, classes: &Expr, method: Option<&str>) {
         for class in exceptions::named(classes) {
             let builtin = exceptions::builtin_line(self.model, class);
             let unsupported = match builtin.as_deref() {
@@ -308,10 +310,19 @@ impl<'a, 'db> Validator<'a, 'db> {
                     Unsupported::new(construct, planned)
                 }
                 _ if self.named_class(class).is_some() => continue,
-                _ => Unsupported::new(
-                    "matching an exception with a value other than the name of a class",
-                    true,
-                ),
+                _ => {
+                    let function = class.is_lambda_expr()
+                        || matches!(
+                            class.inferred_type(self.model),
+                            Some(Type::FunctionLiteral(_) | Type::Callable(_))
+                        );
+                    let construct = match method {
+                        Some(method) if function => format!("`{method}` with a function"),
+                        _ => "matching an exception with a value other than the name of a class"
+                            .to_owned(),
+                    };
+                    Unsupported::new(construct, true)
+                }
             };
             self.unsupported(class.range(), &unsupported);
         }
@@ -1493,6 +1504,7 @@ impl<'a, 'db> Validator<'a, 'db> {
     fn visit_call_arguments(&mut self, call: &'a ExprCall, print: bool) {
         let own = self.own_function(&call.func);
         let raisable = self.check_exception_call(call);
+        let matches = self.check_group_call(call);
         // The emitter spreads starred arguments only into `print`, exceptions
         // and the program's own functions.
         if !own && !raisable && !analysis::builtin(self.model, &call.func, "print") {
@@ -1520,6 +1532,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                     .is_some_and(|ty| rust_type::is_function(self.model.db(), ty));
         match call.arguments.args.as_ref() {
             [iterable] if ordering => self.visit_ordered_iterable(iterable),
+            _ if matches => {}
             args => {
                 for arg in args {
                     if consumes || passed {
@@ -2312,7 +2325,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
     fn visit_except_handler(&mut self, handler: &'a ExceptHandler) {
         let ExceptHandler::ExceptHandler(handler) = handler;
         if let Some(classes) = &handler.type_ {
-            self.visit_caught_classes(classes);
+            self.visit_caught_classes(classes, None);
         }
         self.clauses.push(Clause::Except);
         self.visit_body(&handler.body);

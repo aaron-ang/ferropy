@@ -93,6 +93,18 @@ pub fn native_fails(program: impl Into<Program>, python: &str, fragment: &str) {
     });
 }
 
+// Run `program` as `native_prints` does, and check that its standard error is
+// `expected` and that it exits with status 1, as an uncaught exception does.
+pub fn native_stderr(program: impl Into<Program>, python: &str, expected: &str) {
+    run_native(&program.into(), python, |output| {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            support::text_mode(expected)
+        );
+    });
+}
+
 // The test directory lives until `check_output` returns, so a failed check keeps
 // the generated files.
 fn run_native(program: &Program, python: &str, check_output: impl FnOnce(&Output)) {

@@ -98,15 +98,20 @@ impl<'a, 'db> Validator<'a, 'db> {
                     "base class other than the name of a class"
                 }
                 Base::Class(_) => continue,
-                Base::Exception(name) => match exceptions::uncreatable(name) {
-                    Some(planned) => {
-                        let construct = format!("class that inherits from `{name}`");
-                        self.unsupported(expr.range(), &Unsupported::new(construct, planned));
-                        continue;
+                // Groups are supported, but a class cannot inherit from one yet.
+                Base::Exception(name) => {
+                    match exceptions::uncreatable(name)
+                        .or(exceptions::is_group(name).then_some(true))
+                    {
+                        Some(planned) => {
+                            let construct = format!("class that inherits from `{name}`");
+                            self.unsupported(expr.range(), &Unsupported::new(construct, planned));
+                            continue;
+                        }
+                        None if expr.is_name_expr() => continue,
+                        None => "base class other than the name of a class",
                     }
-                    None if expr.is_name_expr() => continue,
-                    None => "base class other than the name of a class",
-                },
+                }
                 Base::External(_) if analysis::builtin(self.model, expr, "object") => continue,
                 Base::External(_) => "base class from outside the program",
                 Base::Unknown => "base class that ty cannot determine",
@@ -168,6 +173,41 @@ impl<'a, 'db> Validator<'a, 'db> {
                 return;
             }
         }
+    }
+
+    // Check a method of an exception group that `call` calls, and report
+    // whether the argument is a class or classes, which the caller must not
+    // visit as a value.
+    pub(super) fn check_group_call(&mut self, call: &ExprCall) -> bool {
+        let Expr::Attribute(attr) = call.func.as_ref() else {
+            return false;
+        };
+        if !exceptions::is_group_method(&attr.attr)
+            || exceptions::builtin_line(self.model, &attr.value).is_some()
+        {
+            return false;
+        }
+        let Some(ty) = attr.value.inferred_type(self.model) else {
+            return false;
+        };
+        if !exceptions::instance_of(self.model, ty, "BaseExceptionGroup") {
+            return false;
+        }
+        let [argument] = call.arguments.args.as_ref() else {
+            return false;
+        };
+        if attr.attr.as_str() == "derive" {
+            let sequence = argument
+                .inferred_type(self.model)
+                .and_then(|ty| self.rust_type(ty).ok());
+            if !matches!(sequence, Some(RustType::List | RustType::Tuple)) {
+                let construct = "`derive` with a value other than a list or a tuple";
+                self.unsupported(argument.range(), &Unsupported::new(construct, true));
+            }
+            return false;
+        }
+        self.visit_caught_classes(argument, Some(&attr.attr));
+        true
     }
 
     // Check the arguments of a call that makes an exception or runs its
@@ -764,6 +804,7 @@ impl<'a, 'db> Validator<'a, 'db> {
     ) -> bool {
         let named = exceptions::builtin_line(self.model, &attr.value).is_some();
         let attribute = Attribute::named(&attr.attr);
+        let group = exceptions::instance_of(self.model, ty, "BaseExceptionGroup");
         let several = match self.rust_type(ty) {
             Ok(RustType::Exception) => true,
             Ok(RustType::Object(class)) => {
@@ -783,9 +824,14 @@ impl<'a, 'db> Validator<'a, 'db> {
         if self.ty_errors.contains(&attr.range()) || named && called && &attr.attr == "__init__" {
             return true;
         }
+        // `check_group_call` checks the argument of a method of a group.
+        if !named && called && group && exceptions::is_group_method(&attr.attr) {
+            return true;
+        }
         let available = match attribute {
             Some(Attribute::Args | Attribute::Cause) => true,
             Some(Attribute::Code) => exceptions::instance_of(self.model, ty, "SystemExit"),
+            Some(Attribute::Message | Attribute::Exceptions) => group,
             None => false,
         };
         if named || called || !available || attr.ctx.is_del() {

@@ -23,8 +23,10 @@ use crate::{
 
 /// A built-in exception, as its class declares it.
 pub(crate) struct Builtin {
-    /// The class it derives from. Only the groups, which the gate rejects,
-    /// have several.
+    /// The class it derives from, which is the first of its bases. The stubs
+    /// give `ExceptionGroup` a second one, `Exception`, that this chain leaves
+    /// out. Nothing needs it: `except` clauses and `split` test the runtime's
+    /// own class, which derives from `Exception`.
     pub(crate) base: Option<&'static str>,
     members: HashSet<String>,
 }
@@ -118,13 +120,16 @@ pub(crate) fn instance_of(model: &SemanticModel, ty: Type, class: &str) -> bool 
     iter::successors(found, |name| known[name].base).any(|name| name == class)
 }
 
-/// An attribute of every exception, or of every `SystemExit`, that the
-/// emitter translates.
+/// An attribute of every exception, of every `SystemExit`, or of every
+/// exception group, that the emitter translates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Attribute {
     Args,
     Cause,
     Code,
+    // Only groups have these, and they can only be read.
+    Message,
+    Exceptions,
 }
 
 impl Attribute {
@@ -133,9 +138,38 @@ impl Attribute {
             "args" => Some(Self::Args),
             "__cause__" => Some(Self::Cause),
             "code" => Some(Self::Code),
+            "message" => Some(Self::Message),
+            "exceptions" => Some(Self::Exceptions),
             _ => None,
         }
     }
+}
+
+/// Report whether `name` is a method that only exception groups have, which
+/// the emitter translates.
+pub(crate) fn is_group_method(name: &str) -> bool {
+    matches!(name, "split" | "subgroup" | "derive")
+}
+
+/// Report whether `class` is one of the group classes.
+pub(crate) fn is_group(class: &str) -> bool {
+    matches!(class, "BaseExceptionGroup" | "ExceptionGroup")
+}
+
+/// Report whether a value of `ty` can be an exception group. A part of a union
+/// proves otherwise only when it is an instance of a built-in exception class
+/// other than `BaseException`, `Exception` and the group classes, since those
+/// can hold a group.
+pub(crate) fn may_be_group(model: &SemanticModel, ty: Type) -> bool {
+    if let Type::Union(union) = ty {
+        let mut parts = union.elements(model.db()).iter();
+        return parts.any(|&part| may_be_group(model, part));
+    }
+    let mut known = HashMap::new();
+    !matches!(
+        hierarchy(model, ty, &mut known),
+        Some(name) if !is_group(name) && !matches!(name, "BaseException" | "Exception")
+    )
 }
 
 /// The construct that keeps the emitter from passing `args` and `keywords`
@@ -192,7 +226,9 @@ pub(crate) fn builtin_line(model: &SemanticModel, expr: &Expr) -> Option<Vec<&'s
     }
     let mut known = HashMap::new();
     let ty = expr.inferred_type(model)?;
-    let found = hierarchy(model, ty, &mut known).filter(|_| matches!(ty, Type::ClassLiteral(_)))?;
+    // A generic class that an argument specializes is a `GenericAlias`.
+    let class = matches!(ty, Type::ClassLiteral(_) | Type::GenericAlias(_));
+    let found = hierarchy(model, ty, &mut known).filter(|_| class)?;
     Some(iter::successors(Some(found), |name| known[name].base).collect())
 }
 
@@ -202,8 +238,8 @@ pub(crate) fn missing(class: &str) -> Option<bool> {
     match class {
         // Generators and iterators give it a meaning of its own.
         "StopIteration"
-        // They have attributes that their constructors require.
-        | "BaseExceptionGroup" | "ExceptionGroup" | "UnicodeTranslateError" => Some(true),
+        // It has attributes that its constructor requires.
+        | "UnicodeTranslateError" => Some(true),
         // CPython raises it for a signal, which ends a native program.
         "KeyboardInterrupt" => Some(false),
         _ => None,

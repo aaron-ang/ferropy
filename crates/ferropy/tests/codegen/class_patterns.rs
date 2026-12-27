@@ -639,7 +639,7 @@ fn rejects_what_patterns_cannot_read_from_exceptions() {
                     return 6
                 case Own(code=_):
                     return 6
-                case ExceptionGroup():
+                case ExceptionGroup(code=1):
                     return 7
                 case KeyboardInterrupt():
                     return 8
@@ -659,7 +659,7 @@ fn rejects_what_patterns_cannot_read_from_exceptions() {
     input.py:20:18: error[invalid-match-pattern] Too many positional subpatterns for `<class 'Own'>`: expected 0, got 1
     input.py:22:33: error[unsupported-syntax] attribute `with_traceback` of a built-in exception is not supported yet
     input.py:24:23: error[unsupported-syntax] attribute `code`, which nothing sets, in a class pattern is not supported
-    input.py:26:14: error[unsupported-syntax] class pattern for `ExceptionGroup` is not supported yet
+    input.py:26:34: error[unsupported-syntax] attribute `code` of a built-in exception is not supported yet
     input.py:28:14: error[unsupported-syntax] class pattern for `KeyboardInterrupt` is not supported
     input.py:30:28: error[unsupported-syntax] attribute `__cause__` in a class pattern is not supported
     input.py:32:33: error[unsupported-syntax] attribute `__cause__` of a built-in exception is not supported yet
