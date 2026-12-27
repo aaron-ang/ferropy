@@ -406,7 +406,7 @@ pub(crate) fn order(a: &Value, b: &Value, op: Order) -> Result<bool> {
     let mut called = false;
     for restarts in 1usize.. {
         let Some(root) = Frame::sequences(&a, &b) else {
-            return order_scalars(&a, &b, op);
+            return order_items(&a, &b, op);
         };
         let pair = root.pair();
         let endless = if called {
@@ -433,14 +433,14 @@ pub(crate) fn order(a: &Value, b: &Value, op: Order) -> Result<bool> {
         if let Some(Frame::Dict(x, y, _)) =
             stack.iter().find(|frame| matches!(frame, Frame::Dict(..)))
         {
-            return order_scalars(&x.clone().into(), &y.clone().into(), op);
+            return order_items(&x.clone().into(), &y.clone().into(), op);
         }
         let top = stack
             .last()
             .expect("a walk from a container keeps its frame");
         match top.last() {
             Some((x @ Value::List(_), y @ Value::List(_))) => (a, b) = (x, y),
-            Some((x, y)) => return order_scalars(&x, &y, op),
+            Some((x, y)) => return order_items(&x, &y, op),
             None => {
                 let (left, right) = top.lengths();
                 return Ok(op.holds(left.cmp(&right)));
@@ -450,7 +450,7 @@ pub(crate) fn order(a: &Value, b: &Value, op: Order) -> Result<bool> {
     unreachable!("the pairs repeat before the restart count overflows")
 }
 
-fn order_scalars(a: &Value, b: &Value, op: Order) -> Result<bool> {
+fn order_items(a: &Value, b: &Value, op: Order) -> Result<bool> {
     let unsupported = || {
         raise!(
             TypeError,
@@ -463,6 +463,7 @@ fn order_scalars(a: &Value, b: &Value, op: Order) -> Result<bool> {
     match (a, b) {
         (Value::Str(x), Value::Str(y)) => Ok(op.holds(x.cmp(y))),
         (Value::Bytes(x), Value::Bytes(y)) => Ok(x.compare(y, op)),
+        _ if sets(a, b) => set::order(a, b, op),
         (Value::Complex(_), _) | (_, Value::Complex(_)) => Err(unsupported()),
         _ => match (a.as_number(), b.as_number()) {
             (Some(x), Some(y)) => Ok(x.partial_cmp(&y).is_some_and(|o| op.holds(o))),

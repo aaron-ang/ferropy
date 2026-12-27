@@ -13,7 +13,8 @@ use hashbrown::HashTable;
 use num_bigint::BigInt;
 
 use crate::{
-    Exception, ExceptionKind, Iterable, PyDict, PyInt, PyList, PyTuple, Result, Value, compare,
+    Exception, ExceptionKind, Iterable, PyDict, PyInt, PyList, PyTuple, Result, Value,
+    compare::{self, Order},
     hash,
     key::{self, Candidates, Key, Undecided},
     raise, value,
@@ -1207,6 +1208,23 @@ pub(crate) fn keys_equal(a: &Value, b: &Value) -> Option<bool> {
     }
 }
 
+/// Order two sets of either kind by inclusion, as `<`, `<=`, `>` and `>=` do.
+///
+/// # Errors
+/// Raises what an `__eq__` raises.
+pub(crate) fn order(a: &Value, b: &Value, op: Order) -> Result<bool> {
+    let (a, b) = (source(a), source(b));
+    let (small, large) = match op {
+        Order::Lt | Order::Le => (a, b),
+        Order::Gt | Order::Ge => (b, a),
+    };
+    let proper = matches!(op, Order::Lt | Order::Gt);
+    if proper && small.sized().len() == large.sized().len() {
+        return Ok(false);
+    }
+    contained(&small, &large)
+}
+
 /// Compare two sets of either kind, as `==` does, or return `None` if an
 /// `__eq__` has to decide or, without `probe`, if the elements do.
 pub(crate) fn equal(a: &Value, b: &Value, probe: bool) -> Option<bool> {
@@ -1215,11 +1233,6 @@ pub(crate) fn equal(a: &Value, b: &Value, probe: bool) -> Option<bool> {
     {
         return Some(false);
     }
-    let source = |set: &Value| match set {
-        Value::Set(set) => set.source(),
-        Value::FrozenSet(set) => set.source(),
-        _ => unreachable!("only sets have tables"),
-    };
     let (left, right) = (source(a), source(b));
     if left.sized().len() != right.sized().len() {
         return Some(false);
