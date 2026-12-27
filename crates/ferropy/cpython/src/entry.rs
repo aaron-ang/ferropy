@@ -47,7 +47,7 @@ impl<'py> Frame<'py> {
     /// Returns `result`'s error with the entry.
     #[inline]
     pub fn at<T>(&self, result: PyResult<T>, site: usize) -> PyResult<T> {
-        result.map_err(|err| self.place(err, site))
+        result.map_err(|err| self.failed(err, site))
     }
 
     /// The object the function's code loads at `site`, when it loads a constant.
@@ -108,8 +108,56 @@ impl<'py> Frame<'py> {
     #[inline(never)]
     #[must_use]
     pub fn place(&self, err: PyErr, site: usize) -> PyErr {
-        let py = self.globals.py();
-        traceback::add(py, err, self, self.sites[site])
+        traceback::add(self.globals.py(), err, self, self.sites[site], false)
+    }
+
+    /// The error that `raised` holds, which a `raise` statement at site
+    /// `site` raises, or that making its exception did, with its traceback
+    /// entry.
+    #[must_use]
+    pub fn raise(&self, raised: PyResult<PyErr>, site: usize) -> PyErr {
+        match raised {
+            Ok(err) => self.place(err, site),
+            Err(err) => self.failed(err, site),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn failed(&self, err: PyErr, site: usize) -> PyErr {
+        traceback::add(self.globals.py(), err, self, self.sites[site], true)
+    }
+
+    /// Whether anything but this holds the function's frame, whose variables
+    /// [`Frame::save`] then stores.
+    #[inline]
+    #[must_use]
+    pub fn traced(&self) -> bool {
+        self.object
+            .get()
+            // SAFETY: the GIL is held and `object` is a live reference.
+            .is_some_and(|object| unsafe { ffi::Py_REFCNT(object.as_ptr()) } > 1)
+    }
+
+    /// Store the values of the function's variables in the frame that
+    /// tracebacks hold, or their absence where they are unbound. `locals`
+    /// names each by an interned string.
+    #[cold]
+    #[inline(never)]
+    pub fn save<const N: usize>(
+        &self,
+        locals: [(&Bound<'py, PyString>, Option<Bound<'py, PyAny>>); N],
+    ) {
+        traceback::save(self, locals);
+    }
+
+    /// Unbind the variables in the frame that tracebacks hold, so that it
+    /// does not keep their values alive as the function goes on.
+    #[inline]
+    pub fn release(&self) {
+        if self.object.get().is_some() {
+            traceback::release(self);
+        }
     }
 }
 

@@ -8,16 +8,19 @@ mod recursion;
 #[cfg(all(Py_3_12, not(Py_GIL_DISABLED)))]
 pub(crate) use recursion::PythonCall;
 
-#[cfg(all(Py_3_12, not(Py_3_14)))]
+#[cfg(not(Py_3_14))]
 use std::ffi::c_int;
 #[cfg(all(Py_3_12, not(Py_3_13), not(Py_GIL_DISABLED)))]
-use std::ffi::{c_char, c_long, c_void};
+use std::ffi::{c_long, c_void};
+#[cfg(not(Py_GIL_DISABLED))]
+use std::ptr;
 #[cfg(Py_3_13)]
 use std::sync::atomic::AtomicUsize;
 
-#[cfg(all(Py_3_12, not(Py_3_13), not(Py_GIL_DISABLED)))]
-use pyo3::types::{PyTuple, PyTupleMethods as _};
 use pyo3::{Bound, PyAny, ffi};
+
+#[cfg(all(Py_3_14, not(Py_GIL_DISABLED)))]
+use crate::capi;
 
 /// The value of an exact `int` with at most one digit, as
 /// `PyUnstable_Long_CompactValue` reads it, or `None` for a wider value.
@@ -73,69 +76,157 @@ struct Long {
     digit: u32,
 }
 
-/// Put `arguments` in the first slots of `frame`, and the cells of
-/// `closure` in its free variable slots, the last ones, as the eval loop
-/// binds the arguments and `COPY_FREE_VARS` copies the cells as the code
-/// starts. `frame` is a frame object that `PyFrame_New` just made for code
-/// whose first local variables are the parameters the arguments bind and
-/// whose free variables the cells are. The 3.12 `PyFrame_New` marks the
-/// frame as past `COPY_FREE_VARS` but leaves every slot empty, which
-/// reading the frame's free variables then dereferences.
+/// The frame data that the frame object `frame` holds, as words.
 ///
-/// The caller must have checked that `frame` is such a frame object.
-#[cfg(all(Py_3_12, not(Py_3_13), not(Py_GIL_DISABLED)))]
-pub(crate) fn fill_locals(
-    frame: &Bound<'_, PyAny>,
-    arguments: &[Bound<'_, PyAny>],
-    closure: Option<&Bound<'_, PyTuple>>,
-) {
-    // SAFETY: a frame object points at its frame data, which holds a slot
-    // for each local, cell and free variable, the parameters first and the
-    // free variables last, and which `PyFrame_New` left empty and the frame
-    // clears as it goes.
-    unsafe {
-        let data = (&raw const (*frame.as_ptr().cast::<FrameObject>()).frame).read();
-        // A new frame's stack is empty, so its top is the number of slots.
-        let slots = usize::try_from((&raw const (*data).stacktop).read()).unwrap_or_default();
-        debug_assert!(arguments.len() <= slots, "each parameter has a slot");
-        let base = (&raw mut (*data).localsplus).cast::<*mut ffi::PyObject>();
-        for (index, argument) in arguments.iter().enumerate() {
-            base.add(index).write(argument.clone().into_ptr());
-        }
-        let Some(closure) = closure else { return };
-        let first = slots.saturating_sub(closure.len());
-        for (index, cell) in closure.iter().enumerate() {
-            base.add(first + index).write(cell.into_ptr());
-        }
+/// The caller must have checked that `frame` is a frame object.
+#[cfg(not(Py_GIL_DISABLED))]
+fn frame_data(frame: &Bound<'_, PyAny>) -> *mut *mut ffi::PyObject {
+    // SAFETY: a frame object starts with `FrameObject`.
+    unsafe { (&raw const (*frame.as_ptr().cast::<FrameObject>()).frame).read() }
+}
+
+/// Bind the local variable at `index` of the code of `frame` to `value`, or
+/// unbind it. The free variables come last, after `co_nlocals` others,
+/// where a cell stands for each.
+///
+/// The caller must have checked that `frame` is a frame object that
+/// `PyFrame_New` made, whose code has a variable at `index`.
+#[cfg(not(Py_GIL_DISABLED))]
+pub(crate) fn bind_local(frame: &Bound<'_, PyAny>, index: usize, value: Option<Bound<'_, PyAny>>) {
+    // From 3.14 a set lowest bit marks a slot that owns no reference: an
+    // empty one, or one that holds an immortal object.
+    #[cfg(Py_3_14)]
+    let (word, owns) = (
+        value.map_or(1, |value| {
+            // SAFETY: the GIL is held and `value` is live.
+            let immortal = unsafe { capi::PyUnstable_IsImmortal(value.as_ptr()) } != 0;
+            value.into_ptr().expose_provenance() | usize::from(immortal)
+        }),
+        |word: usize| word & 1 == 0,
+    );
+    #[cfg(not(Py_3_14))]
+    let (word, owns) = (
+        value.map_or(0, |value| value.into_ptr().expose_provenance()),
+        |word: usize| word != 0,
+    );
+    // SAFETY: the frame's slots follow its header, one for each of its
+    // code's variables, and a slot's word is an owned reference if
+    // `owns` says so.
+    let old = unsafe {
+        let slot = frame_data(frame).add(SLOTS + index).cast::<usize>();
+        let old = slot.read();
+        slot.write(word);
+        old
+    };
+    if owns(old) {
+        // SAFETY: the slot gave up its reference.
+        unsafe { ffi::Py_DECREF(ptr::with_exposed_provenance_mut(old)) };
     }
 }
 
-/// A 3.12 `PyFrameObject` up to `f_frame`, from `internal/pycore_frame.h`.
-#[cfg(all(Py_3_12, not(Py_3_13), not(Py_GIL_DISABLED)))]
+/// Make `frame` hold its `slots` variables again if `frame.clear()` emptied
+/// it, and return whether it had. Deallocation and the garbage collector
+/// visit only what lies below the stack's top, which that resets.
+///
+/// The caller must have checked that `frame` is a frame object that
+/// `PyFrame_New` made, whose code has `slots` variables, more than none.
+#[cfg(not(Py_GIL_DISABLED))]
+pub(crate) fn reopen(frame: &Bound<'_, PyAny>, slots: usize) -> bool {
+    let data = frame_data(frame);
+    // SAFETY: the stack's top follows the instruction pointer. Clearing a
+    // frame leaves its slots empty, so the top may cover them again.
+    unsafe {
+        #[cfg(Py_3_14)]
+        let (top, empty, full) = {
+            let first = data.add(SLOTS);
+            (
+                data.add(TOP).cast::<*mut *mut ffi::PyObject>(),
+                first,
+                first.add(slots),
+            )
+        };
+        #[cfg(not(Py_3_14))]
+        let (top, empty, full) = (
+            data.add(TOP).cast::<c_int>(),
+            0,
+            c_int::try_from(slots).expect("a function has fewer than 2^31 variables"),
+        );
+        let cleared = top.read() == empty;
+        if cleared {
+            top.write(full);
+        }
+        cleared
+    }
+}
+
+/// Move `frame`, which is at the instruction `current` by its `f_lasti`, to
+/// the one at `lasti`, which its `f_lasti` and `f_lineno` then report.
+///
+/// The caller must have checked that `frame` is a frame object that
+/// `PyFrame_New` made, whose code has an instruction at `lasti`.
+#[cfg(not(Py_GIL_DISABLED))]
+pub(crate) fn set_lasti(frame: &Bound<'_, PyAny>, current: i32, lasti: i32) {
+    // `f_lasti` is -1 one two-byte code unit before the first instruction.
+    let current = if current < 0 { -2 } else { current };
+    // SAFETY: the frame's data holds its instruction pointer after seven
+    // other pointers.
+    unsafe {
+        let instruction = frame_data(frame).add(INSTRUCTION).cast::<*mut u8>();
+        let moved = instruction
+            .read()
+            .wrapping_offset((lasti - current) as isize);
+        instruction.write(moved);
+    }
+}
+
+/// The frame object that `frame`, whose function has returned, records as
+/// its caller's, or null.
+///
+/// The caller must have checked that `frame` is a frame object.
+#[cfg(not(Py_GIL_DISABLED))]
+pub(crate) fn back(frame: &Bound<'_, PyAny>) -> *mut ffi::PyObject {
+    // SAFETY: a frame object starts with `FrameObject`.
+    unsafe { (&raw const (*frame.as_ptr().cast::<FrameObject>()).back).read() }
+}
+
+/// Record the frame object `back` as the caller's of `frame`, whose
+/// function has returned.
+///
+/// The caller must have checked that both are frame objects.
+#[cfg(not(Py_GIL_DISABLED))]
+pub(crate) fn set_back(frame: &Bound<'_, PyAny>, back: &Bound<'_, PyAny>) {
+    // SAFETY: a frame object starts with `FrameObject` and owns `back`.
+    unsafe {
+        let field = &raw mut (*frame.as_ptr().cast::<FrameObject>()).back;
+        let old = field.replace(back.clone().into_ptr());
+        ffi::Py_XDECREF(old);
+    }
+}
+
+/// A `PyFrameObject` up to `f_frame`, from `internal/pycore_frame.h`.
+#[cfg(not(Py_GIL_DISABLED))]
 #[repr(C)]
 struct FrameObject {
     header: ffi::PyObject,
     back: *mut ffi::PyObject,
-    frame: *mut InterpreterFrame,
+    frame: *mut *mut ffi::PyObject,
 }
 
-/// A 3.12 `_PyInterpreterFrame` up to its first slot.
-#[cfg(all(Py_3_12, not(Py_3_13), not(Py_GIL_DISABLED)))]
-#[repr(C)]
-struct InterpreterFrame {
-    code: *mut ffi::PyObject,
-    previous: *mut InterpreterFrame,
-    function: *mut ffi::PyObject,
-    globals: *mut ffi::PyObject,
-    builtins: *mut ffi::PyObject,
-    locals: *mut ffi::PyObject,
-    frame_obj: *mut ffi::PyObject,
-    prev_instr: *mut u16,
-    stacktop: c_int,
-    return_offset: u16,
-    owner: c_char,
-    localsplus: [*mut ffi::PyObject; 1],
-}
+/// Where a `_PyInterpreterFrame`, from `internal/pycore_frame.h` or
+/// `internal/pycore_interpframe_structs.h`, holds the current instruction,
+/// `prev_instr` or `instr_ptr`, in words.
+#[cfg(not(Py_GIL_DISABLED))]
+const INSTRUCTION: usize = 7;
+/// Where it holds the stack's top: from 3.14 a pointer, `stackpointer`, and
+/// before an `int`, `stacktop`, that counts from `localsplus`.
+#[cfg(not(Py_GIL_DISABLED))]
+const TOP: usize = 8;
+/// Where it holds `localsplus`, after flags that share the word of the
+/// `int` before 3.14.
+#[cfg(all(Py_3_14, not(Py_GIL_DISABLED)))]
+const SLOTS: usize = 10;
+#[cfg(not(any(Py_3_14, Py_GIL_DISABLED)))]
+const SLOTS: usize = 9;
 
 /// What the eval loop's breaker asks of the running thread at a backward
 /// jump, as `_Py_HandlePending` reads it.

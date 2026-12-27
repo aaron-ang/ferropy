@@ -105,7 +105,7 @@ impl Emitter<'_, '_> {
                 (Some(exc), None) => {
                     let exc = self.expr(exc)?.into_object();
                     let site = self.site(raise.range, sites::RAISE).index();
-                    quote!(return Err(frame.place(errors::raise(py, &(#exc)), #site));)
+                    quote!(return Err(frame.raise(errors::raise(py, &(#exc)), #site));)
                 }
                 // Python evaluates the exception before the cause.
                 (Some(exc), Some(cause)) => {
@@ -115,7 +115,7 @@ impl Emitter<'_, '_> {
                     quote!({
                         let exc = #exc;
                         let cause = #cause;
-                        return Err(frame.place(errors::raise_from(py, &exc, &cause), #site));
+                        return Err(frame.raise(errors::raise_from(py, &exc, &cause), #site));
                     })
                 }
             },

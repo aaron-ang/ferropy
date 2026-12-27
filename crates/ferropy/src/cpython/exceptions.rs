@@ -59,10 +59,17 @@ impl Emitter<'_, '_> {
             quote!((#pending)?)
         } else {
             let finally = self.function(&stmt.finalbody)?;
+            let mut save = self.save();
+            let mut release = TokenStream::new();
+            if !save.is_empty() {
+                save = quote!(if pending.is_err() { #save });
+                release = quote!(frame.release(););
+            }
             // A `finally` block that ends with `return`, `break` or
             // `continue` replaces how the statement ends, even by raising.
             quote! {{
                 let pending: PyResult<Flow<'py>> = #pending;
+                #save
                 let mut finally = #finally;
                 match pending {
                     Ok(flow) => match finally()? {
@@ -76,7 +83,10 @@ impl Emitter<'_, '_> {
                         })?;
                         match ended {
                             Flow::Next => return Err(err),
-                            other => other,
+                            other => {
+                                #release
+                                other
+                            }
                         }
                     }
                 }
@@ -115,11 +125,20 @@ impl Emitter<'_, '_> {
             }
             None => (TokenStream::new(), TokenStream::new()),
         };
+        // The clause may look at the exception's traceback.
+        let save = self.save();
+        let release = if save.is_empty() {
+            TokenStream::new()
+        } else {
+            quote!(frame.release();)
+        };
         Ok(quote! {
             if #matched {
                 #bind
+                #save
                 let result = #body;
                 #unbind
+                #release
                 return result;
             }
         })

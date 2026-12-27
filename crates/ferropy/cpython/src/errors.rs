@@ -16,39 +16,41 @@ use pyo3::{
     types::{PyAnyMethods as _, PyString, PyTuple, PyTupleMethods as _},
 };
 
-/// `raise exc`.
-#[must_use]
-pub fn raise(py: Python<'_>, exc: &Bound<'_, PyAny>) -> PyErr {
-    match instance(py, exc) {
-        Ok((class, value)) => set(py, &class, &value),
-        Err(err) => err,
-    }
+/// The error that `raise exc` raises.
+///
+/// # Errors
+///
+/// Returns the error that making the exception raises instead.
+pub fn raise(py: Python<'_>, exc: &Bound<'_, PyAny>) -> PyResult<PyErr> {
+    let (class, value) = instance(py, exc)?;
+    Ok(set(py, &class, &value))
 }
 
-/// `raise exc from cause`.
-#[must_use]
-pub fn raise_from(py: Python<'_>, exc: &Bound<'_, PyAny>, cause: &Bound<'_, PyAny>) -> PyErr {
-    let (class, value) = match instance(py, exc) {
-        Ok(raised) => raised,
-        Err(err) => return err,
-    };
+/// The error that `raise exc from cause` raises.
+///
+/// # Errors
+///
+/// Returns the error that making the exception or its cause raises instead.
+pub fn raise_from(
+    py: Python<'_>,
+    exc: &Bound<'_, PyAny>,
+    cause: &Bound<'_, PyAny>,
+) -> PyResult<PyErr> {
+    let (class, value) = instance(py, exc)?;
     let cause = if cause.is_none() {
         None
     } else if is_exception_class(cause) {
         // 3.11 and 3.12 take whatever the class returns as the cause.
-        let result = if cfg!(Py_3_13) {
-            instance(py, cause).map(|(_, cause)| cause)
+        Some(if cfg!(Py_3_13) {
+            instance(py, cause)?.1
         } else {
-            cause.call0()
-        };
-        match result {
-            Ok(cause) => Some(cause),
-            Err(err) => return err,
-        }
+            cause.call0()?
+        })
     } else if is_exception(cause) {
         Some(cause.clone())
     } else {
-        return type_error(py, "exception causes must derive from BaseException");
+        let message = "exception causes must derive from BaseException";
+        return Err(type_error(py, message));
     };
     // `PyException_SetCause` steals the cause and also sets
     // `__suppress_context__`. `PyErr::set_cause` takes only exceptions.
@@ -59,7 +61,7 @@ pub fn raise_from(py: Python<'_>, exc: &Bound<'_, PyAny>, cause: &Bound<'_, PyAn
             cause.map_or(ptr::null_mut(), Bound::into_ptr),
         );
     }
-    set(py, &class, &value)
+    Ok(set(py, &class, &value))
 }
 
 /// A bare `raise`, which raises the handled exception again unchanged.
@@ -108,9 +110,9 @@ pub fn unbound_free(py: Python<'_>, name: &str) -> PyErr {
     let exc = (|| {
         let exc = py.get_type::<PyNameError>().call1((message,))?;
         exc.setattr("name", name)?;
-        Ok(raise(py, &exc))
+        raise(py, &exc)
     })();
-    exc.unwrap_or_else(|err: PyErr| err)
+    exc.unwrap_or_else(|err| err)
 }
 
 /// `err` with its exception created, if `PyO3` had deferred that, as

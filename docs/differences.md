@@ -107,7 +107,7 @@ Native functions run without a Python frame. A function that calls `locals`,
 `eval`, `sys._getframe`, a `logging` method or another standard library
 function that reads its caller's frame therefore runs from source, as does one
 that calls a value whose type does not say what it runs, such as a `Callable`
-parameter. This difference remains:
+parameter. These differences remain:
 
 - Code that a native function calls does not see it on the call stack.
   `warnings.warn` with `stacklevel=2` in a Python helper names the caller of
@@ -115,6 +115,24 @@ parameter. This difference remains:
   iterator that calls `locals` or `eval` only once something consumes it, such
   as `map(eval, names)` that another function made, reads the frame of the
   native function's caller.
+- The traceback of an exception that a native function catches holds the
+  function's variables as they were when its `except` or `finally` block
+  began. Changes in the block show only once the function returns, and the
+  variables are missing between the end of the block and the return.
+- `f_lasti` and `f_lineno` of a native function's frame name the last
+  operation that raised. They do not follow the function through its `except`
+  and `finally` blocks, a bare `raise` or its return.
+- A caught exception that outlives the native function that caught it keeps
+  that function's frame. Its `f_back` names the nearest caller that had a
+  frame when the function returned, which leaves out native callers.
+- `f_lasti` and `tb_lasti` always name the instruction itself. For a direct
+  call of a Python function, 3.12 names the end of the instruction's inline
+  cache instead.
+- `clear` on the frame of a native function that is still running empties it
+  until the function returns, instead of raising `RuntimeError`.
+- `tb_lasti` can name another copy of an operation where CPython compiles it
+  twice: the condition of a `while` loop on 3.12 and 3.13, and a comparison
+  used as a condition on 3.12.
 
 ## Crashes
 

@@ -157,143 +157,156 @@ mod m0 {
         let mut l_c: Option<Int<'py>> = Some(Int::from(args[2usize].clone()));
         let mut l_d: Option<Int<'py>> = Some(Int::from(args[3usize].clone()));
         let mut l_e: Option<Int<'py>> = Some(Int::from(args[4usize].clone()));
-        return Ok(
-            ({
-                match frame.constant(12usize)? {
-                    Some(value) => Int::from(value),
-                    None => {
-                        let a7 = {
-                            match frame.constant(9usize)? {
-                                Some(value) => Int::from(value),
-                                None => {
-                                    let a5 = {
-                                        match frame.constant(6usize)? {
-                                            Some(value) => Int::from(value),
-                                            None => {
-                                                let a3 = {
-                                                    match frame.constant(3usize)? {
-                                                        Some(value) => Int::from(value),
-                                                        None => {
-                                                            let a1 = frame
-                                                                .at(
-                                                                    l_a.clone().ok_or_else(|| errors::unbound_local(py, "a")),
-                                                                    0usize,
-                                                                )?;
-                                                            let b2 = frame
-                                                                .at(
-                                                                    l_b.clone().ok_or_else(|| errors::unbound_local(py, "b")),
-                                                                    1usize,
-                                                                )?;
-                                                            {
-                                                                let mut left_operand = a1;
-                                                                let mut right_operand = b2;
-                                                                match (left_operand).fast_add(&right_operand) {
-                                                                    Some(value) => value,
-                                                                    None => {
-                                                                        left_operand = list::share_held(
-                                                                            py,
-                                                                            l_a.clone(),
-                                                                            left_operand,
-                                                                            None,
-                                                                            usize::MAX,
-                                                                        );
-                                                                        l_a = Some(left_operand.clone());
-                                                                        right_operand = list::share_held(
-                                                                            py,
-                                                                            l_b.clone(),
-                                                                            right_operand,
-                                                                            None,
-                                                                            usize::MAX,
-                                                                        );
-                                                                        l_b = Some(right_operand.clone());
-                                                                        frame.at((left_operand).add(py, &right_operand), 2usize)?
+        let result = (|| -> PyResult<Bound<'py, PyAny>> {
+            return Ok(
+                ({
+                    match frame.constant(12usize)? {
+                        Some(value) => Int::from(value),
+                        None => {
+                            let a7 = {
+                                match frame.constant(9usize)? {
+                                    Some(value) => Int::from(value),
+                                    None => {
+                                        let a5 = {
+                                            match frame.constant(6usize)? {
+                                                Some(value) => Int::from(value),
+                                                None => {
+                                                    let a3 = {
+                                                        match frame.constant(3usize)? {
+                                                            Some(value) => Int::from(value),
+                                                            None => {
+                                                                let a1 = frame
+                                                                    .at(
+                                                                        l_a.clone().ok_or_else(|| errors::unbound_local(py, "a")),
+                                                                        0usize,
+                                                                    )?;
+                                                                let b2 = frame
+                                                                    .at(
+                                                                        l_b.clone().ok_or_else(|| errors::unbound_local(py, "b")),
+                                                                        1usize,
+                                                                    )?;
+                                                                {
+                                                                    let mut left_operand = a1;
+                                                                    let mut right_operand = b2;
+                                                                    match (left_operand).fast_add(&right_operand) {
+                                                                        Some(value) => value,
+                                                                        None => {
+                                                                            left_operand = list::share_held(
+                                                                                py,
+                                                                                l_a.clone(),
+                                                                                left_operand,
+                                                                                None,
+                                                                                usize::MAX,
+                                                                            );
+                                                                            l_a = Some(left_operand.clone());
+                                                                            right_operand = list::share_held(
+                                                                                py,
+                                                                                l_b.clone(),
+                                                                                right_operand,
+                                                                                None,
+                                                                                usize::MAX,
+                                                                            );
+                                                                            l_b = Some(right_operand.clone());
+                                                                            frame.at((left_operand).add(py, &right_operand), 2usize)?
+                                                                        }
                                                                     }
                                                                 }
                                                             }
                                                         }
-                                                    }
-                                                };
-                                                let b4 = frame
-                                                    .at(
-                                                        l_c.clone().ok_or_else(|| errors::unbound_local(py, "c")),
-                                                        4usize,
-                                                    )?;
-                                                {
-                                                    let left_operand = a3;
-                                                    let mut right_operand = b4;
-                                                    match (left_operand).fast_add(&right_operand) {
-                                                        Some(value) => value,
-                                                        None => {
-                                                            right_operand = list::share_held(
-                                                                py,
-                                                                l_c.clone(),
-                                                                right_operand,
-                                                                None,
-                                                                usize::MAX,
-                                                            );
-                                                            l_c = Some(right_operand.clone());
-                                                            frame.at((left_operand).add(py, &right_operand), 5usize)?
+                                                    };
+                                                    let b4 = frame
+                                                        .at(
+                                                            l_c.clone().ok_or_else(|| errors::unbound_local(py, "c")),
+                                                            4usize,
+                                                        )?;
+                                                    {
+                                                        let left_operand = a3;
+                                                        let mut right_operand = b4;
+                                                        match (left_operand).fast_add(&right_operand) {
+                                                            Some(value) => value,
+                                                            None => {
+                                                                right_operand = list::share_held(
+                                                                    py,
+                                                                    l_c.clone(),
+                                                                    right_operand,
+                                                                    None,
+                                                                    usize::MAX,
+                                                                );
+                                                                l_c = Some(right_operand.clone());
+                                                                frame.at((left_operand).add(py, &right_operand), 5usize)?
+                                                            }
                                                         }
                                                     }
                                                 }
                                             }
-                                        }
-                                    };
-                                    let b6 = frame
-                                        .at(
-                                            l_d.clone().ok_or_else(|| errors::unbound_local(py, "d")),
-                                            7usize,
-                                        )?;
-                                    {
-                                        let left_operand = a5;
-                                        let mut right_operand = b6;
-                                        match (left_operand).fast_add(&right_operand) {
-                                            Some(value) => value,
-                                            None => {
-                                                right_operand = list::share_held(
-                                                    py,
-                                                    l_d.clone(),
-                                                    right_operand,
-                                                    None,
-                                                    usize::MAX,
-                                                );
-                                                l_d = Some(right_operand.clone());
-                                                frame.at((left_operand).add(py, &right_operand), 8usize)?
+                                        };
+                                        let b6 = frame
+                                            .at(
+                                                l_d.clone().ok_or_else(|| errors::unbound_local(py, "d")),
+                                                7usize,
+                                            )?;
+                                        {
+                                            let left_operand = a5;
+                                            let mut right_operand = b6;
+                                            match (left_operand).fast_add(&right_operand) {
+                                                Some(value) => value,
+                                                None => {
+                                                    right_operand = list::share_held(
+                                                        py,
+                                                        l_d.clone(),
+                                                        right_operand,
+                                                        None,
+                                                        usize::MAX,
+                                                    );
+                                                    l_d = Some(right_operand.clone());
+                                                    frame.at((left_operand).add(py, &right_operand), 8usize)?
+                                                }
                                             }
                                         }
                                     }
                                 }
-                            }
-                        };
-                        let b8 = frame
-                            .at(
-                                l_e.clone().ok_or_else(|| errors::unbound_local(py, "e")),
-                                10usize,
-                            )?;
-                        {
-                            let left_operand = a7;
-                            let mut right_operand = b8;
-                            match (left_operand).fast_add(&right_operand) {
-                                Some(value) => value,
-                                None => {
-                                    right_operand = list::share_held(
-                                        py,
-                                        l_e.clone(),
-                                        right_operand,
-                                        None,
-                                        usize::MAX,
-                                    );
-                                    l_e = Some(right_operand.clone());
-                                    frame.at((left_operand).add(py, &right_operand), 11usize)?
+                            };
+                            let b8 = frame
+                                .at(
+                                    l_e.clone().ok_or_else(|| errors::unbound_local(py, "e")),
+                                    10usize,
+                                )?;
+                            {
+                                let left_operand = a7;
+                                let mut right_operand = b8;
+                                match (left_operand).fast_add(&right_operand) {
+                                    Some(value) => value,
+                                    None => {
+                                        right_operand = list::share_held(
+                                            py,
+                                            l_e.clone(),
+                                            right_operand,
+                                            None,
+                                            usize::MAX,
+                                        );
+                                        l_e = Some(right_operand.clone());
+                                        frame.at((left_operand).add(py, &right_operand), 11usize)?
+                                    }
                                 }
                             }
                         }
                     }
-                }
-            })
-                .into_object(py),
-        );
-        #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+                })
+                    .into_object(py),
+            );
+            #[allow(unreachable_code)] Ok(py.None().into_bound(py))
+        })();
+        if frame.traced() {
+            frame
+                .save([
+                    (pyo3::intern!(py, "a"), l_a.as_mut().map(|value| value.share(py))),
+                    (pyo3::intern!(py, "b"), l_b.as_mut().map(|value| value.share(py))),
+                    (pyo3::intern!(py, "c"), l_c.as_mut().map(|value| value.share(py))),
+                    (pyo3::intern!(py, "d"), l_d.as_mut().map(|value| value.share(py))),
+                    (pyo3::intern!(py, "e"), l_e.as_mut().map(|value| value.share(py))),
+                ]);
+        }
+        result
     }
     static s_keywords: [Site; 13usize] = include!("sites/2");
 }

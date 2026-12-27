@@ -70,9 +70,9 @@ fn name_error(py: Python<'_>, name: &Bound<'_, PyAny>) -> PyErr {
             .get_type::<PyNameError>()
             .call1((format!("name '{name}' is not defined"),))?;
         exc.setattr("name", name)?;
-        Ok(errors::raise(py, &exc))
+        errors::raise(py, &exc)
     })();
-    exc.unwrap_or_else(|err: PyErr| err)
+    exc.unwrap_or_else(|err| err)
 }
 
 /// The builtins that code running in `globals` sees, as

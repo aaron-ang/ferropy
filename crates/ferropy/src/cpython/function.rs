@@ -106,17 +106,13 @@ pub(super) fn emit(
             break body;
         }
     };
-    let declarations = emitter.storage.iter().map(|(name, repr)| {
-        let local = local_ident(name);
-        let ty = repr.rust();
-        if let Some(index) = params.iter().position(|(param, _)| param == name) {
-            let value = Value::object(quote!(args[#index].clone())).into_repr(*repr);
-            quote!(let mut #local: Option<#ty> = Some(#value);)
-        } else {
-            quote!(let mut #local: Option<#ty> = None;)
-        }
-    });
+    let declarations = emitter.declarations(&params);
     let slots = emitter.slot_declarations();
+    let body = emitter.outlived(&quote! {
+        #body
+        #[allow(unreachable_code)]
+        Ok(py.None().into_bound(py))
+    });
     // A function that redefines another gets its own items.
     let prefix = |prefix: &str| match earlier {
         0 => prefix.to_owned(),
@@ -153,11 +149,9 @@ pub(super) fn emit(
             frame: &Frame<'py>,
             args: &[Bound<'py, PyAny>],
         ) -> PyResult<Bound<'py, PyAny>> {
-            #(#declarations)*
+            #declarations
             #slots
             #body
-            #[allow(unreachable_code)]
-            Ok(py.None().into_bound(py))
         }
     };
     Ok(Code {
@@ -571,6 +565,64 @@ impl Emitter<'_, '_> {
     /// value as an object.
     pub(super) fn escapes(&mut self, name: &str) -> Rc<Cell<bool>> {
         self.escapes.entry(name.to_owned()).or_default().clone()
+    }
+
+    // The declaration of each local, which binds the parameters `params`.
+    fn declarations(&self, params: &[(String, Repr)]) -> TokenStream {
+        let declarations = self.storage.iter().map(|(name, repr)| {
+            let local = local_ident(name);
+            let ty = repr.rust();
+            if let Some(index) = params.iter().position(|(param, _)| param == name) {
+                let value = Value::object(quote!(args[#index].clone())).into_repr(*repr);
+                quote!(let mut #local: Option<#ty> = Some(#value);)
+            } else {
+                quote!(let mut #local: Option<#ty> = None;)
+            }
+        });
+        quote!(#(#declarations)*)
+    }
+
+    // `body`, the whole of the function's, in a closure that the variables
+    // outlive, so that tracebacks can keep them.
+    fn outlived(&self, body: &TokenStream) -> TokenStream {
+        let save = self.save();
+        if save.is_empty() {
+            return body.clone();
+        }
+        quote! {
+            let result = (|| -> PyResult<Bound<'py, PyAny>> { #body })();
+            #save
+            result
+        }
+    }
+
+    /// A statement that stores the function's variables in the frame that
+    /// tracebacks hold, if one does.
+    pub(super) fn save(&self) -> TokenStream {
+        if self.sites.is_empty() || self.storage.is_empty() {
+            return TokenStream::new();
+        }
+        // Sharing a native list shares its items' copies first.
+        let (lists, others): (Vec<_>, Vec<_>) = self
+            .storage
+            .iter()
+            .partition(|(_, repr)| matches!(repr, Repr::List(_)));
+        let values = lists.into_iter().chain(others).map(|(name, repr)| {
+            let local = local_ident(name);
+            let value = match repr {
+                Repr::Obj => quote!(#local.clone()),
+                Repr::Bool => {
+                    quote!(#local.map(|value| PyBool::new(py, value).to_owned().into_any()))
+                }
+                Repr::Int | Repr::Float => quote!(#local.as_mut().map(|value| value.share(py))),
+                Repr::List(_) => {
+                    let copies = self.share_copies(name);
+                    quote!({ #copies #local.as_mut().map(|value| value.share(py)) })
+                }
+            };
+            quote!((pyo3::intern!(py, #name), #value))
+        });
+        quote!(if frame.traced() { frame.save([#(#values),*]); })
     }
 
     /// The shape ty proves for a node's value.
