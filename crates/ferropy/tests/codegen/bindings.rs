@@ -347,7 +347,7 @@ fn rejections_beside_assignment_expressions() {
             return n
 
         xs = [1, 2]
-        if (x := f(1)) > 0 and f(x) > 0 and xs.index(1) > 0:
+        if (x := f(1)) > 0 and f(x) > 0 and xs.__sizeof__() > 0:
             print(x)
-    "}), @"input.py:5:37: error[unsupported-operation] method `index` of `list[int]` is not supported");
+    "}), @"input.py:5:37: error[unsupported-operation] method `__sizeof__` of `list[int]` is not supported");
 }

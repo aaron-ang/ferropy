@@ -318,6 +318,25 @@ impl Emitter<'_, '_> {
                     self.item_operand_type(receiver, List)?,
                 )
             }
+            (List, "remove", [item]) => {
+                let item = self.boxed_operand(item)?;
+                return Ok((quote!(#value.remove(&#item)?), RustType::None));
+            }
+            (List | Tuple, "count", [item]) => {
+                let item = self.boxed_operand(item)?;
+                return Ok((quote!(#value.count(&#item)?), RustType::Int));
+            }
+            (List | Tuple, "index", [item, bounds @ ..]) if bounds.len() <= 2 => {
+                let item = self.boxed_operand(item)?;
+                let mut bounds = bounds.iter();
+                let mut bound = || match bounds.next() {
+                    Some(bound) => self.index_operand(bound).map(|bound| quote!(Some(#bound))),
+                    None => Ok(quote!(None)),
+                };
+                let (start, stop) = (bound()?, bound()?);
+                let index = quote!(#value.index(&#item, #start, #stop)?);
+                return Ok((index, RustType::Int));
+            }
             (Dict, "get", [key]) => {
                 let key = self.boxed_operand(key)?;
                 (

@@ -905,3 +905,8 @@ fn tag_aware_consumers_read_current_mutable_method_results() {
             print(items.pop(), repr(items.pop()), str(items.pop()), isinstance(items.pop(), str))
     "});
 }
+
+#[test]
+fn index_count_and_remove_find_equal_items() {
+    differential::compare(include_str!("../fixtures/sequence_search.py"));
+}

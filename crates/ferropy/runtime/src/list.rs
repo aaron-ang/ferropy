@@ -13,7 +13,7 @@ use num_bigint::BigInt;
 use crate::{
     PyInt, Result, Slice, Value,
     compare::{self, Order, Step},
-    order, raise, repeat,
+    order, raise, repeat, slice,
     value::{self, position},
 };
 
@@ -279,6 +279,53 @@ impl PyList {
     /// containers that contain themselves.
     pub fn contains(&self, value: &Value) -> Result<bool> {
         Ok(self.find(value, 0..usize::MAX)?.is_some())
+    }
+
+    /// The position of the first element between `start` and `stop` that is
+    /// `value` or equals it, as `list.index` returns it.
+    ///
+    /// # Errors
+    /// Raises a value error if there is none, and as [`Self::contains`] does.
+    pub fn index(
+        &self,
+        value: &Value,
+        start: Option<&PyInt>,
+        stop: Option<&PyInt>,
+    ) -> Result<PyInt> {
+        let positions = slice::span(start, stop, self.len());
+        self.find(value, positions)?
+            .map(|index| BigInt::from(index).into())
+            .ok_or_else(|| raise!(ValueError, "value is not in list"))
+    }
+
+    /// Count the elements that are `value` or equal it, as `list.count` does.
+    ///
+    /// # Errors
+    /// Raises as [`Self::contains`] does.
+    pub fn count(&self, value: &Value) -> Result<PyInt> {
+        let (mut count, mut next) = (0, 0);
+        while let Some(index) = self.find(value, next..usize::MAX)? {
+            count += 1;
+            next = index + 1;
+        }
+        Ok(PyInt::from(count))
+    }
+
+    /// Remove the first element that is `value` or equals it, as
+    /// `list.remove` does.
+    ///
+    /// # Errors
+    /// Raises a value error if there is none, and as [`Self::contains`] does.
+    pub fn remove(&self, value: &Value) -> Result<()> {
+        let index = self
+            .find(value, 0..usize::MAX)?
+            .ok_or_else(|| raise!(ValueError, "value is not in list"))?;
+        let mut values = self.0.borrow_mut();
+        // The comparison can have made the list shorter.
+        let removed = (index < values.len()).then(|| values.remove(index));
+        drop(values);
+        value::release(removed.into_iter().collect());
+        Ok(())
     }
 
     /// Compare with another list, as Python's `==` does.
