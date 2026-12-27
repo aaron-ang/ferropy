@@ -20,10 +20,12 @@ struct Emitter {
     bodies: [Vec<TokenStream>; 3],
     globals: BTreeSet<String>,
     wrappers: Vec<TokenStream>,
+    exports: Vec<String>,
 }
 
 pub(super) fn emit(program: &Program, functions: Emitted) -> Result<(String, Vec<Reference>)> {
     let mut emitter = Emitter::default();
+    let mut defs = Vec::new();
     for ((module, offset), code) in functions {
         if module != 0 {
             continue;
@@ -38,8 +40,9 @@ pub(super) fn emit(program: &Program, functions: Emitted) -> Result<(String, Vec
             })
             .context("internal error: a native extension function has no definition")?;
         emitter.function(program, def, code)?;
+        defs.push(def);
     }
-    let source = embedded::embedded(program);
+    let source = embedded::embedded(program, &defs);
     emitter.finish(&program.modules[0].name, &source)
 }
 
@@ -56,19 +59,20 @@ impl Emitter {
         self.globals.extend(code.globals);
         let name = def.name.as_str();
         let entry = code.entry;
-        let selected = exports::selected(program, def);
+        if exports::selected(program, def) {
+            self.exports.push(name.to_owned());
+        }
         let paths: Vec<_> = (0..3)
             .map(|optimize| format!("references/{optimize}/{index}"))
             .collect();
         let references = paths.iter().map(|path| quote!(include_bytes!(#path)));
         self.wrappers.push(quote! {
-            let original = globals.get_item(#name)?.ok_or_else(|| pyo3::exceptions::PyImportError::new_err(concat!("missing function ", #name)))?;
-            let references: [&[u8]; 3] = [#(#references),*];
-            let entries: [extension::Entry; 3] = [o0::#entry, o1::#entry, o2::#entry];
-            // SAFETY: the entry implements this compiler-owned reference for the target interpreter.
-            let wrapped = unsafe { extension::wrap(&original, references[optimize], entries[optimize]) }?;
-            globals.set_item(#name, &wrapped)?;
-            if #selected { module.add(#name, wrapped)?; }
+            #index => {
+                let references: [&[u8]; 3] = [#(#references),*];
+                let entries: [extension::Entry; 3] = [o0::#entry, o1::#entry, o2::#entry];
+                // SAFETY: the entry implements this compiler-owned reference for the target interpreter.
+                unsafe { extension::wrap(function, references[optimize], entries[optimize]) }
+            }
         });
         let model = &program.modules[0].model;
         let line = source::line_index(model.db(), model.file())
@@ -88,6 +92,7 @@ impl Emitter {
             bodies,
             globals,
             wrappers,
+            exports,
             references,
         } = self;
         let modules = bodies.into_iter().enumerate().map(|(index, bodies)| {
@@ -102,8 +107,14 @@ impl Emitter {
         let code = quote! {
             #imports
             use ferropy_cpython::extension;
-            use pyo3::types::{PyModule, PyModuleMethods as _};
+            use pyo3::{Py, types::{PyCFunction, PyModule, PyModuleMethods as _}};
             #(#modules)*
+            fn native(optimize: usize, index: usize, function: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+                match index {
+                    #(#wrappers)*
+                    _ => unreachable!("each binding names a compiled function"),
+                }
+            }
             #[pyo3::pymodule(name = #name)]
             fn module_init(module: &Bound<'_, PyModule>) -> PyResult<()> {
                 let py = module.py();
@@ -114,7 +125,10 @@ impl Emitter {
                 let globals = module.dict().copy()?;
                 let optimize = py.import("sys")?.getattr("flags")?.getattr("optimize")?.extract::<usize>()?.min(2);
                 #source
-                #(#wrappers)*
+                for name in [#(#exports),*] {
+                    let function = globals.get_item(name)?.ok_or_else(|| pyo3::exceptions::PyImportError::new_err(format!("missing function {name}")))?;
+                    module.add(name, function)?;
+                }
                 if let Some(doc) = globals.get_item("__doc__")? { module.add("__doc__", doc)?; }
                 Ok(())
             }
