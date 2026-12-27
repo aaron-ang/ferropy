@@ -2,13 +2,16 @@
 //! reference, so equal numbers of different types hash alike. Other values
 //! hash natively, consistently within one run.
 
+use std::{
+    hash::{self, BuildHasher, Hash, Hasher},
+    slice,
+};
+
+use foldhash::fast::{FoldHasher, RandomState};
 use num_bigint::Sign;
 use num_traits::ToPrimitive;
 
-use crate::{
-    Complex64, PyInt, Value,
-    key::{Key, Unhashable},
-};
+use crate::{Complex64, PyInt, PyTuple, Value, key::Refusal};
 
 // The `sys.hash_info` values of 64-bit builds: `width` less 3 bits, `inf`
 // and `imag`.
@@ -17,24 +20,107 @@ const MODULUS: u64 = (1 << BITS) - 1;
 const INF: i64 = 314_159;
 const IMAG: u64 = 1_000_003;
 
+// Any constant serves `None`.
+const NONE: i64 = 0xfca8_6420;
+
 /// Hash a value as Python's `hash` does.
 ///
 /// # Errors
-/// Returns the type of the first unhashable object found: a list, dict or
-/// set, possibly inside a tuple.
-pub(crate) fn hash(value: &Value) -> Result<i64, Unhashable> {
+/// Returns the type of the first unhashable object found, which is possibly
+/// inside a tuple, or what a `__hash__` raised.
+pub(crate) fn hash(value: &Value) -> Result<i64, Refusal> {
+    match value {
+        Value::Tuple(tuple) => sequence(tuple),
+        _ => single(value),
+    }
+}
+
+fn single(value: &Value) -> Result<i64, Refusal> {
     Ok(match value {
+        Value::None => NONE,
         Value::Bool(b) => i64::from(*b),
         Value::Int(n) => int(n),
         Value::Float(f) => float(*f),
         Value::Complex(z) => complex(*z),
-        other => signed(Key::checked(other.clone())?.shared_hash().cast_signed()),
+        Value::Str(text) => keyed(text),
+        Value::Bytes(bytes) => keyed(bytes.contents()),
+        Value::FrozenSet(set) => set.hash(),
+        Value::Object(object) => object.hash()?,
+        Value::Function(function) => {
+            let mut state = state();
+            function.hash(&mut state);
+            signed(state.finish().cast_signed())
+        }
+        Value::Tuple(tuple) => sequence(tuple)?,
+        Value::List(_) | Value::Dict(_) | Value::Set(_) => {
+            return Err(Refusal::Unhashable(value.type_name()));
+        }
     })
+}
+
+// Hash text or bytes with SipHash under a key fixed for the thread, as CPython
+// does, so input cannot be crafted to collide.
+fn keyed(value: &(impl Hash + ?Sized)) -> i64 {
+    thread_local! {
+        static SIP: hash::RandomState = hash::RandomState::new();
+    }
+    signed(SIP.with(|sip| sip.hash_one(value)).cast_signed())
+}
+
+fn state() -> FoldHasher<'static> {
+    thread_local! {
+        static STATE: RandomState = RandomState::default();
+    }
+    STATE.with(BuildHasher::build_hasher)
+}
+
+/// Combine the length of a set with the sum of its elements' hashes.
+pub(crate) fn combine(len: usize, sum: u64) -> i64 {
+    let mut state = state();
+    state.write_usize(len);
+    state.write_u64(sum);
+    signed(state.finish().cast_signed())
+}
+
+// Combine the hashes of a tuple's elements. A heap stack of the tuples around
+// the current one keeps deep keys from overflowing.
+fn sequence(tuple: &PyTuple) -> Result<i64, Refusal> {
+    let enter = |tuple: &'_ PyTuple| {
+        let mut state = state();
+        state.write_usize(tuple.values().len());
+        state
+    };
+    let mut outer: Vec<(slice::Iter<Value>, FoldHasher)> = Vec::new();
+    let (mut items, mut combined) = (tuple.values().iter(), enter(tuple));
+    loop {
+        match items.next() {
+            Some(Value::Tuple(inner)) => {
+                outer.push((items, combined));
+                (items, combined) = (inner.values().iter(), enter(inner));
+            }
+            Some(item) => combined.write_i64(single(item)?),
+            None => {
+                let hash = signed(combined.finish().cast_signed());
+                let Some(resumed) = outer.pop() else {
+                    return Ok(hash);
+                };
+                (items, combined) = resumed;
+                combined.write_i64(hash);
+            }
+        }
+    }
+}
+
+/// The hash of an object whose `__hash__` returned `n`. Unlike the hash of an
+/// integer, it keeps any value that fits.
+pub(crate) fn returned(n: &PyInt) -> i64 {
+    n.small().map_or_else(|| int(n), signed)
 }
 
 // An integer hashes to its value modulo the modulus, keeping its sign, and
 // -1 becomes -2.
-fn int(n: &PyInt) -> i64 {
+#[inline]
+pub(crate) fn int(n: &PyInt) -> i64 {
     let (negative, residue) = if let Some(small) = n.small() {
         (small < 0, small.unsigned_abs() % MODULUS)
     } else {
@@ -48,7 +134,8 @@ fn int(n: &PyInt) -> i64 {
     signed(if negative { -hash } else { hash })
 }
 
-fn signed(hash: i64) -> i64 {
+/// Python reserves -1 for errors.
+pub(crate) fn signed(hash: i64) -> i64 {
     if hash == -1 { -2 } else { hash }
 }
 

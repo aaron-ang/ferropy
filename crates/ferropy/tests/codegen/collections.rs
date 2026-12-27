@@ -722,6 +722,7 @@ fn ordering() {
         u: list[int] = [True]
         print(p < q, u < [2], q <= [2.0], r > t, r >= t, [-1] < u)
         print([nan] < [nan], [nan] <= [nan], [nan, 1] < [nan, 2])
+        print([{1}] < [{1, 2}], [{1}] <= [{2}], [{1, 2}] > [{2}], [{1}] >= [{1, 2}], [{1}] < [{1}])
         same = [nan]
         print(same <= same, [same[0], 1] < [same[0], 2])
         print((1, "a") < (1, "b"), (1,) < (1, 0), ("b",) > ("a", "z"), () < (0,))
@@ -904,4 +905,9 @@ fn tag_aware_consumers_read_current_mutable_method_results() {
             other[0] = 'changed'
             print(items.pop(), repr(items.pop()), str(items.pop()), isinstance(items.pop(), str))
     "});
+}
+
+#[test]
+fn index_count_and_remove_find_equal_items() {
+    differential::compare(include_str!("../fixtures/sequence_search.py"));
 }

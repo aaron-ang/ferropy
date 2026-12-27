@@ -58,7 +58,8 @@ fn held(ty: RustType) -> RustType {
 // gives. A def runs its decorators and defaults, and before Python 3.14 its
 // annotations and those of annotated assignments, while a subscript target
 // can call a function even with a literal value.
-fn call_free(model: &SemanticModel, stmt: &Stmt, marker: bool) -> bool {
+fn call_free(model: &SemanticModel, stmt: &Stmt, marker: bool, reads: Reads) -> bool {
+    let plain_value = |expr: &Expr| CallFree::check(expr, reads);
     match stmt {
         _ if analysis::type_variable(model, stmt).is_some() => true,
         Stmt::FunctionDef(def) => {
@@ -67,7 +68,7 @@ fn call_free(model: &SemanticModel, stmt: &Stmt, marker: bool) -> bool {
                     .parameters
                     .iter_non_variadic_params()
                     .filter_map(|param| param.default.as_deref())
-                    .all(plain_value)
+                    .all(&plain_value)
                 && def
                     .parameters
                     .iter()
@@ -80,7 +81,10 @@ fn call_free(model: &SemanticModel, stmt: &Stmt, marker: bool) -> bool {
         Stmt::ClassDef(class) => {
             class.bases().iter().all(plain_annotation)
                 && class.keywords().is_empty()
-                && class.body.iter().all(|stmt| call_free(model, stmt, true))
+                && class
+                    .body
+                    .iter()
+                    .all(|stmt| call_free(model, stmt, true, reads))
         }
         Stmt::Pass(_) | Stmt::Import(_) | Stmt::ImportFrom(_) => true,
         Stmt::Expr(s) => plain_value(&s.value),
@@ -110,13 +114,6 @@ fn literal_display(expr: &Expr) -> bool {
     CallFree::check(expr, Reads::None)
 }
 
-// Report whether an expression holds only literals, names and displays of
-// them. Reading a name raises at worst and calls no function, and the
-// value a name holds is a builtin object, whose hash runs no user code.
-fn plain_value(expr: &Expr) -> bool {
-    CallFree::check(expr, Reads::Names)
-}
-
 // Report whether an annotation names types with only names, attributes,
 // subscripts, `|` unions and literals. Their hooks, such as
 // `__class_getitem__` or a metaclass operator, cannot call this module's
@@ -130,6 +127,7 @@ fn plain_annotation(expr: &Expr) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reads {
     None,
+    // Reading a name raises at worst and calls no function.
     Names,
     Annotation,
 }
@@ -179,12 +177,19 @@ enum Implicit {
 impl Emitter<'_, '_> {
     pub(super) fn declare_all(&mut self, suite: &[&Stmt]) -> Result<()> {
         let mut last_effect = TextSize::default();
+        // A display hashes the value that a name holds, which runs the
+        // `__hash__` and `__eq__` of the program's classes.
+        let reads = if self.classes.compares() {
+            Reads::None
+        } else {
+            Reads::Names
+        };
         for &stmt in suite {
             let marker = matches!(stmt, Stmt::FunctionDef(def) if exports::marked(self.program, self.module, def));
             // Replacing a global can drop an object, whose `__del__` runs.
             let drops =
                 self.classes.finalizes() && matches!(stmt, Stmt::Assign(_) | Stmt::AnnAssign(_));
-            if drops || !call_free(&self.model, stmt, marker) {
+            if drops || !call_free(&self.model, stmt, marker, reads) {
                 last_effect = stmt.end();
             }
             if let Stmt::ClassDef(class) = stmt {
@@ -489,7 +494,7 @@ impl Emitter<'_, '_> {
             names,
             class_parameter,
             defaults,
-            returns: self.return_type(annotation)?,
+            returns: self.declared_result(def, annotation, role)?,
             needs_wide: self.shared.kind == Crate::Library
                 && self.module == 0
                 && !nested
@@ -580,6 +585,22 @@ impl Emitter<'_, '_> {
             return Ok(RustType::None);
         }
         self.ty(annotation)
+    }
+
+    // An `__eq__` that can return `NotImplemented` returns `None` for it.
+    fn declared_result(
+        &self,
+        def: &StmtFunctionDef,
+        annotation: &Expr,
+        role: Option<Role>,
+    ) -> Result<RustType> {
+        let returns = self.return_type(annotation)?;
+        let equality = role == Some(Role::Method) && &def.name == "__eq__";
+        Ok(if equality && analysis::classes::defers(&self.model, def) {
+            returns.optional()
+        } else {
+            returns
+        })
     }
 
     fn implicit_parameter(&self, def: &StmtFunctionDef) -> Implicit {
@@ -785,6 +806,10 @@ impl Emitter<'_, '_> {
     pub(super) fn return_value(&mut self, expr: &Expr, target: RustType) -> Result<TokenStream> {
         if analysis::unreachable(&self.model, expr.range()) {
             return Ok(quote!(unreachable!()));
+        }
+        // The runtime reads `None` as `NotImplemented`.
+        if analysis::builtin(&self.model, expr, "NotImplemented") {
+            return Ok(quote!(None));
         }
         let value = if target == RustType::Iterable {
             self.iterable(expr)?
@@ -2018,7 +2043,7 @@ pub(super) fn unrepresented(at: &impl Ranged) -> anyhow::Error {
     Unsupported::error(
         at,
         "unsupported-operation",
-        "type variable that stands for a class, a generator, a `range` or a dict view",
+        "type variable or `object` that stands for a class, a generator, a `range` or a dict view",
         false,
     )
 }

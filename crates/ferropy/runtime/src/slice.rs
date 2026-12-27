@@ -34,6 +34,20 @@ fn clamp(bound: &PyInt) -> isize {
     }
 }
 
+/// The positions that `index(value, start, stop)` searches in a sequence of
+/// `len` elements, which can reach beyond its end.
+pub(crate) fn span(start: Option<&PyInt>, stop: Option<&PyInt>, len: usize) -> Range<usize> {
+    let position = |bound: &PyInt| {
+        let bound = clamp(bound);
+        if bound < 0 {
+            len.saturating_sub(bound.unsigned_abs())
+        } else {
+            bound.unsigned_abs()
+        }
+    };
+    start.map_or(0, position)..stop.map_or(usize::MAX, position)
+}
+
 impl Slice {
     /// Evaluate a slice's bounds.
     ///

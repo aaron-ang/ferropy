@@ -393,7 +393,7 @@ impl Emitter<'_, '_> {
             return Err(Unsupported::error(
                 &TextRange::empty(at),
                 "unsupported-operation",
-                "type variable that stands for a generator or an `Iterable`",
+                "type variable or `object` that stands for a generator or an `Iterable`",
                 false,
             ));
         }

@@ -900,7 +900,10 @@ fn rejects_covering_patterns_that_read_attributes_of_a_subclass() {
 #[test]
 fn reports_only_the_subject_that_has_no_native_type() {
     insta::assert_snapshot!(differential::rejected(indoc! {r#"
-        def size(value: object) -> str:
+        from typing import SupportsInt
+
+
+        def size(value: SupportsInt) -> str:
             match value:
                 case int(n) if n > 5:
                     return f"big {n}"
@@ -908,5 +911,5 @@ fn reports_only_the_subject_that_has_no_native_type() {
 
 
         print(size(7))
-    "#}), @"input.py:1:17: error[unsupported-type] `object` has type object");
+    "#}), @"input.py:4:17: error[unsupported-type] `SupportsInt` has type SupportsInt");
 }

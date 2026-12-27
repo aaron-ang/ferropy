@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
 use super::{Attribute, Description, Finalizer, Instance, Object};
-use crate::{Class, ExceptionKind, PyInt, PyList, Result, Value};
+use crate::{Class, ExceptionKind, PyFrozenSet, PyInt, PyList, PySet, Result, Value, raise};
 
 static NODE: Description = Description {
     name: "Node",
@@ -279,4 +279,73 @@ fn a_value_formats_an_object_with_the_methods_of_its_class() {
     assert_eq!(list.to_str().unwrap(), "[one]");
     let error = word(Value::None).to_str();
     assert_eq!(error.unwrap_err().kind(), ExceptionKind::TypeError);
+}
+
+static TAG: Description = Description {
+    name: "Tag",
+    module: "chain",
+    bases: &[],
+};
+
+// Equals the integer it holds, raises for 0 and hashes like 1. Comparing it
+// clears the set it refers to.
+struct Tag {
+    number: i64,
+    clears: PySet,
+}
+
+impl Instance for Tag {
+    const CLASS: &'static Description = &TAG;
+    const COMPARES: bool = true;
+
+    fn equals(object: &Object<Self>, other: &Value) -> Result<Option<bool>> {
+        object.clears.clear();
+        match other {
+            _ if object.number == 0 => Err(raise!(ValueError, "zero")),
+            Value::Int(other) => Ok(Some(*other == PyInt::from(object.number))),
+            _ => Ok(None),
+        }
+    }
+
+    fn hash(_: &Object<Self>) -> Result<Option<PyInt>> {
+        Ok(Some(PyInt::from(1)))
+    }
+}
+
+fn tag(number: i64, clears: &PySet) -> Value {
+    let clears = clears.clone();
+    Value::from(Object::new(Tag { number, clears }))
+}
+
+#[test]
+fn containers_compare_with_the_methods_of_a_class() {
+    let unused = PySet::new();
+    let one = Value::from(PyInt::from(1));
+    let list = PyList::new(vec![tag(2, &unused), tag(1, &unused)]);
+    assert!(list.contains(&one).unwrap());
+    assert!(one.equals(&tag(1, &unused)).unwrap());
+    assert!(!tag(1, &unused).equals(&tag(1, &unused)).unwrap());
+
+    let set = PySet::new();
+    set.add(one).unwrap();
+    assert!(set.contains(&tag(1, &unused)).unwrap());
+    assert!(!set.contains(&tag(2, &unused)).unwrap());
+    let error = set.contains(&tag(0, &unused)).unwrap_err();
+    assert_eq!(error.kind(), ExceptionKind::ValueError);
+    // The lookup starts again in the empty set.
+    assert!(!set.contains(&tag(1, &set)).unwrap());
+    assert_eq!(set.length(), PyInt::from(0));
+}
+
+#[test]
+fn deep_frozensets_compare_a_leaf_with_its_method_without_overflowing_the_stack() {
+    let unused = PySet::new();
+    let nested = |leaf| {
+        (0..100_000).fold(leaf, |inner, _| {
+            Value::FrozenSet(PyFrozenSet::new(vec![inner]).unwrap())
+        })
+    };
+    let one = nested(Value::from(PyInt::from(1)));
+    assert!(nested(tag(1, &unused)).equals(&one).unwrap());
+    assert!(!nested(tag(2, &unused)).equals(&one).unwrap());
 }

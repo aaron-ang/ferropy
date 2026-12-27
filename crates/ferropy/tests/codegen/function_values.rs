@@ -1535,9 +1535,9 @@ fn rejects_functions_that_would_bind_to_an_object() {
         print(many(Base.static), Base(Base.static), sorted([1], key=Base.static))
         print(base.g(1), base.on(1))
     "}), @"
-    input.py:28:13: error[unsupported-syntax] reading `g`, which a class sets to a function, through an object is not supported yet
-    input.py:34:7: error[unsupported-syntax] reading `f`, which a class sets to a function, through an object is not supported yet
-    input.py:34:23: error[unsupported-syntax] reading `h`, which a class sets to a function, through an object is not supported yet
+    input.py:28:13: error[unsupported-syntax] reading `g`, which a class can set to a function, through an object is not supported yet
+    input.py:34:7: error[unsupported-syntax] reading `f`, which a class can set to a function, through an object is not supported yet
+    input.py:34:23: error[unsupported-syntax] reading `h`, which a class can set to a function, through an object is not supported yet
     input.py:35:9: error[unsupported-syntax] method `method` as a value is not supported yet
     input.py:35:22: error[unsupported-syntax] method `static` as a value is not supported yet
     input.py:36:48: error[unsupported-type] `Base` has type <class 'Base'>
@@ -1545,7 +1545,97 @@ fn rejects_functions_that_would_bind_to_an_object() {
     input.py:50:12: error[unsupported-syntax] method `static` as a value is not supported yet
     input.py:50:31: error[unsupported-syntax] method `static` as a value is not supported yet
     input.py:50:61: error[unsupported-syntax] method `static` as a value is not supported yet
-    input.py:51:7: error[unsupported-syntax] reading `g`, which a class sets to a function, through an object is not supported yet
+    input.py:51:7: error[unsupported-syntax] reading `g`, which a class can set to a function, through an object is not supported yet
+    ");
+}
+
+#[test]
+fn class_attributes_hold_values_of_bounded_type_variables() {
+    differential::compare(indoc! {"
+        from typing import TypeVar
+
+
+        class Node:
+            pass
+
+
+        N = TypeVar('N', bound=int)
+        S = TypeVar('S', int, str)
+        M = TypeVar('M', bound=Node)
+
+
+        class A:
+            count: int = 0
+            either: int | str = 0
+            node: Node | None = None
+
+
+        def keep(number: N, either: S, node: M) -> None:
+            A.count = number
+            A.either = either
+            A.node = node
+
+
+        node = Node()
+        keep(2, 'text', node)
+        print(A().count, A().either, A().node is node)
+    "});
+}
+
+#[test]
+fn rejects_reading_an_object_that_can_be_a_function_through_an_object() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import TypeVar
+
+        T = TypeVar('T')
+
+
+        def show(value: object) -> str:
+            return 'shown'
+
+
+        def pick() -> object:
+            return show
+
+
+        class A:
+            made: object = pick()
+            put: object = 1
+            kept: object = None
+            number: object = 3
+
+            def __init__(self, own: object) -> None:
+                self.own = own
+
+
+        class B(A):
+            def above(self) -> object:
+                return super().made
+
+
+        def put(value: object) -> None:
+            A.put = value
+
+
+        def keep(value: T) -> T:
+            A.kept = value
+            return value
+
+
+        a = A(show)
+        put(show)
+        keep(show)
+        print(a.own == show, a.number, A.made == show)
+        print(a.made, a.put, a.kept)
+        match a:
+            case A(put=found):
+                print(found)
+    "}), @"
+    input.py:26:16: error[unsupported-syntax] reading `made`, which a class can set to a function, through an object is not supported yet
+    input.py:42:7: error[unsupported-syntax] reading `made`, which a class can set to a function, through an object is not supported yet
+    input.py:42:15: error[unsupported-syntax] reading `put`, which a class can set to a function, through an object is not supported yet
+    input.py:42:22: error[unsupported-syntax] reading `kept`, which a class can set to a function, through an object is not supported yet
+    input.py:44:16: error[unsupported-syntax] method `put` in a class pattern is not supported yet
     ");
 }
 

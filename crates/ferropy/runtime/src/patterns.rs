@@ -16,9 +16,15 @@ pub fn is_bool_number(subject: &PyNumber, expected: bool) -> bool {
 }
 
 /// Report whether the subject equals a string.
-#[must_use]
-pub fn is_str(subject: &Value, expected: &str) -> bool {
-    matches!(subject, Value::Str(value) if value == expected)
+///
+/// # Errors
+/// Raises what an `__eq__` of the subject raises.
+pub fn is_str(subject: &Value, expected: &str) -> Result<bool> {
+    match subject {
+        Value::Str(value) => Ok(value == expected),
+        Value::Object(_) => subject.equals(&Value::Str(expected.to_owned())),
+        _ => Ok(false),
+    }
 }
 
 /// The attribute that `read` reads, or `None` if the object has none.
@@ -98,7 +104,8 @@ pub fn mapping<const N: usize>(subject: &Value, keys: &[Value; N]) -> Result<Opt
 /// # Errors
 /// Raises a type error for a subject other than a dict.
 pub fn rest(subject: &Value, keys: &[Value]) -> Result<PyDict> {
-    let rest = PyDict::from_pairs(subject.clone().dict()?.pairs())?;
+    let rest = PyDict::new();
+    rest.update(&subject.clone().dict()?)?;
     for key in keys {
         rest.delete(key.clone())?;
     }

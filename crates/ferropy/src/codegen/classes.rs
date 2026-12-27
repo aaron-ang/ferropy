@@ -10,7 +10,7 @@
 //! under names that no Python name can spell. Methods are functions like
 //! any other, which take the instance first.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, iter};
 
 use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Ident, TokenStream};
@@ -115,8 +115,9 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> T
         });
         let finalizer = hook(classes, shared, index, "__del__");
         let texts = texts(classes, shared, index);
+        let equality = equality(classes, shared, index);
         let finalize = finalizer.map(|sig| {
-            let finalize = run(sig, shared);
+            let finalize = run(sig, shared, None);
             quote! {
                 fn finalizer(&self) -> Option<&rt::Finalizer> {
                     Some(&self.finalizer)
@@ -154,6 +155,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> T
                 #release
                 #finalize
                 #texts
+                #equality
             }
         });
         if let RustType::Object(class) = program.classes.object(index)
@@ -197,14 +199,20 @@ fn hook<'a>(
     shared.signatures[owner.module].get(&copy_key(key, defining, index))
 }
 
-// Call a method that takes only the object, which `object` borrows.
-fn run(sig: &Signature, shared: &Shared) -> TokenStream {
+// Call a method that takes the object, and another value if `other` names one.
+// Both names are of references.
+fn run(sig: &Signature, shared: &Shared, other: Option<&Ident>) -> TokenStream {
     let id = shared.path(sig.module, &sig.id());
-    if sig.borrowed[0] {
-        quote!(#id(object))
-    } else {
-        quote!(#id(object.clone()))
-    }
+    let object = format_ident!("object");
+    let arguments = iter::once(&object).chain(other).zip(&sig.borrowed);
+    let arguments = arguments.map(|(name, borrowed)| {
+        if *borrowed {
+            quote!(#name)
+        } else {
+            quote!(#name.clone())
+        }
+    });
+    quote!(#id(#(#arguments),*))
 }
 
 // Emit the conversions to text that the class at `index` defines or inherits.
@@ -212,7 +220,7 @@ fn texts(classes: &Classes, shared: &Shared, index: usize) -> TokenStream {
     let methods = [("__repr__", quote!(repr)), ("__str__", quote!(to_str))];
     let methods = methods.into_iter().filter_map(|(name, id)| {
         let sig = hook(classes, shared, index, name)?;
-        let mut text = run(sig, shared);
+        let mut text = run(sig, shared, None);
         if sig.returns != RustType::String {
             let value = expr::boxed((quote!(#text?), sig.returns));
             text = quote!(rt::object::text(#value, #name));
@@ -224,6 +232,49 @@ fn texts(classes: &Classes, shared: &Shared, index: usize) -> TokenStream {
         })
     });
     methods.collect()
+}
+
+// Emit the comparison and the hash that the class at `index` defines or
+// inherits.
+fn equality(classes: &Classes, shared: &Shared, index: usize) -> TokenStream {
+    let equals = hook(classes, shared, index, "__eq__").map(|sig| {
+        let mut equal = run(sig, shared, Some(&format_ident!("other")));
+        match sig.returns {
+            RustType::Bool => equal = quote!(#equal.map(Some)),
+            // The method never returns.
+            RustType::None => equal = quote!(#equal.map(|()| None)),
+            _ => {}
+        }
+        quote! {
+            const COMPARES: bool = true;
+            fn equals(object: &rt::Object<Self>, other: &Value) -> rt::Result<Option<bool>> {
+                #equal
+            }
+        }
+    });
+    let hash = if classes.unhashable(index) {
+        Some(quote! {
+            fn hash(_: &rt::Object<Self>) -> rt::Result<Option<PyInt>> {
+                Err(rt::object::unhashable(Self::CLASS))
+            }
+        })
+    } else {
+        hook(classes, shared, index, "__hash__").map(|sig| {
+            let mut hash = run(sig, shared, None);
+            if sig.returns == RustType::Int {
+                hash = quote!(#hash.map(Some));
+            } else {
+                let value = expr::boxed((quote!(#hash?), sig.returns));
+                hash = quote!(rt::object::hashed(&#value).map(Some));
+            }
+            quote! {
+                fn hash(object: &rt::Object<Self>) -> rt::Result<Option<PyInt>> {
+                    #hash
+                }
+            }
+        })
+    };
+    quote!(#equals #hash)
 }
 
 // The handle to an object of `class` or one of its subclasses. Attributes

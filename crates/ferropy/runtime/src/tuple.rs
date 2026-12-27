@@ -7,7 +7,7 @@ use num_bigint::BigInt;
 use crate::{
     PyInt, PyList, Result, Slice, Value,
     compare::{self, Order},
-    raise, repeat,
+    raise, repeat, slice,
     value::{self, position},
 };
 
@@ -65,7 +65,8 @@ impl PyTuple {
     /// Report whether an element is `value` or equals it, as Python's `in` does.
     ///
     /// # Errors
-    /// Raises `RecursionError` when comparing containers that contain themselves.
+    /// Raises what an `__eq__` raises, and `RecursionError` when comparing
+    /// containers that contain themselves.
     pub fn contains(&self, value: &Value) -> Result<bool> {
         for item in self.0.iter() {
             if compare::matches(item, value)? {
@@ -73,6 +74,38 @@ impl PyTuple {
             }
         }
         Ok(false)
+    }
+
+    /// The position of the first element between `start` and `stop` that is
+    /// `value` or equals it, as `tuple.index` returns it.
+    ///
+    /// # Errors
+    /// Raises a value error if there is none, and as [`Self::contains`] does.
+    pub fn index(
+        &self,
+        value: &Value,
+        start: Option<&PyInt>,
+        stop: Option<&PyInt>,
+    ) -> Result<PyInt> {
+        let span = slice::span(start, stop, self.0.len());
+        for (index, item) in self.0.iter().enumerate().take(span.end).skip(span.start) {
+            if compare::matches(item, value)? {
+                return Ok(BigInt::from(index).into());
+            }
+        }
+        Err(raise!(ValueError, "value is not in tuple"))
+    }
+
+    /// Count the elements that are `value` or equal it, as `tuple.count` does.
+    ///
+    /// # Errors
+    /// Raises as [`Self::contains`] does.
+    pub fn count(&self, value: &Value) -> Result<PyInt> {
+        let mut count = 0;
+        for item in self.0.iter() {
+            count += i64::from(compare::matches(item, value)?);
+        }
+        Ok(PyInt::from(count))
     }
 
     /// Compare with another tuple, as Python's `==` does.

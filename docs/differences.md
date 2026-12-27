@@ -37,6 +37,31 @@ a cycle are never freed, and objects that global variables still hold when the
 program ends do not run `__del__`. An exception does not keep alive the one
 that was being handled when it was raised, except as its `__cause__`.
 
+## Comparing keys that have the same hash
+
+A dict or set compares a key with the stored keys that have the same hash.
+Python does not specify their order, so a different number of `__eq__` calls
+can run than in CPython. If an `__eq__` changes the dict or set, the lookup
+starts again.
+
+If an `__eq__` or `__del__` adds keys to a dict that `{**d}` is copying, or
+removes them, native code always raises `RuntimeError`. CPython misses some
+changes, and which ones depends on the release. Set methods that read a dict
+do not raise the error when an `__eq__` changes it, where CPython can.
+
+## Comparing deeply nested containers
+
+Once a comparison has called an `__eq__`, it raises `RecursionError` when it
+reaches containers nested 10,000 deep. The limit in CPython depends on the
+release, and is lower in 3.11 and higher from 3.14. Without an `__eq__`, native
+code has no limit and raises the error only for a comparison that never ends.
+
+## `list.index` before Python 3.14
+
+When `list.index` finds nothing, CPython 3.11 to 3.13 call the `__repr__` of
+the value for the text of the `ValueError`. Native code never does, like
+CPython from 3.14.
+
 ## `issubset` on Python 3.11
 
 On every release, `set.issubset` and `frozenset.issubset` with an iterable

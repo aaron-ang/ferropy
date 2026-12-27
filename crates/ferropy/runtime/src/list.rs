@@ -4,6 +4,7 @@ use std::{
     cell::{Ref, RefCell},
     iter::FusedIterator,
     mem,
+    ops::Range,
     rc::Rc,
 };
 
@@ -11,8 +12,8 @@ use num_bigint::BigInt;
 
 use crate::{
     PyInt, Result, Slice, Value,
-    compare::{self, Order},
-    order, raise, repeat,
+    compare::{self, Order, Step},
+    order, raise, repeat, slice,
     value::{self, position},
 };
 
@@ -246,17 +247,85 @@ impl PyList {
         Ok(values.remove(i))
     }
 
+    // Find the first element among `positions` that is `value` or equals it.
+    // An `__eq__` can change the list.
+    fn find(&self, value: &Value, mut positions: Range<usize>) -> Result<Option<usize>> {
+        loop {
+            let (index, undecided) = {
+                let items = self.items();
+                loop {
+                    let Some(index) = positions.next() else {
+                        return Ok(None);
+                    };
+                    let Some(item) = items.get(index) else {
+                        return Ok(None);
+                    };
+                    match compare::step(item, value) {
+                        Step::Equal(false) => {}
+                        step => break (index, step),
+                    }
+                }
+            };
+            if compare::run(undecided)? {
+                return Ok(Some(index));
+            }
+        }
+    }
+
     /// Report whether an element is `value` or equals it, as Python's `in` does.
     ///
     /// # Errors
-    /// Raises `RecursionError` when comparing containers that contain themselves.
+    /// Raises what an `__eq__` raises, and `RecursionError` when comparing
+    /// containers that contain themselves.
     pub fn contains(&self, value: &Value) -> Result<bool> {
-        for item in self.items().iter() {
-            if compare::matches(item, value)? {
-                return Ok(true);
-            }
+        Ok(self.find(value, 0..usize::MAX)?.is_some())
+    }
+
+    /// The position of the first element between `start` and `stop` that is
+    /// `value` or equals it, as `list.index` returns it.
+    ///
+    /// # Errors
+    /// Raises a value error if there is none, and as [`Self::contains`] does.
+    pub fn index(
+        &self,
+        value: &Value,
+        start: Option<&PyInt>,
+        stop: Option<&PyInt>,
+    ) -> Result<PyInt> {
+        let positions = slice::span(start, stop, self.len());
+        self.find(value, positions)?
+            .map(|index| BigInt::from(index).into())
+            .ok_or_else(|| raise!(ValueError, "value is not in list"))
+    }
+
+    /// Count the elements that are `value` or equal it, as `list.count` does.
+    ///
+    /// # Errors
+    /// Raises as [`Self::contains`] does.
+    pub fn count(&self, value: &Value) -> Result<PyInt> {
+        let (mut count, mut next) = (0, 0);
+        while let Some(index) = self.find(value, next..usize::MAX)? {
+            count += 1;
+            next = index + 1;
         }
-        Ok(false)
+        Ok(PyInt::from(count))
+    }
+
+    /// Remove the first element that is `value` or equals it, as
+    /// `list.remove` does.
+    ///
+    /// # Errors
+    /// Raises a value error if there is none, and as [`Self::contains`] does.
+    pub fn remove(&self, value: &Value) -> Result<()> {
+        let index = self
+            .find(value, 0..usize::MAX)?
+            .ok_or_else(|| raise!(ValueError, "value is not in list"))?;
+        let mut values = self.0.borrow_mut();
+        // The comparison can have made the list shorter.
+        let removed = (index < values.len()).then(|| values.remove(index));
+        drop(values);
+        value::release(removed.into_iter().collect());
+        Ok(())
     }
 
     /// Compare with another list, as Python's `==` does.

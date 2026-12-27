@@ -3,7 +3,7 @@
 use std::{collections::HashSet, mem};
 
 use ruff_python_ast::{
-    Expr, ExprAttribute, ExprCall, ExprContext, Stmt, StmtClassDef,
+    Expr, ExprAttribute, ExprCall, ExprContext, Stmt, StmtClassDef, StmtFunctionDef,
     visitor::{self, Visitor},
 };
 use ruff_python_stdlib::identifiers;
@@ -487,6 +487,39 @@ impl<'a, 'db> Validator<'a, 'db> {
             .find_map(|(role, label)| (has(base, role) && !has(class, role)).then_some(label))
     }
 
+    // Report whether the code being checked is directly in an `__eq__` method.
+    pub(super) fn compares(&self) -> bool {
+        self.class.is_some_and(|class| {
+            matches!(self.enclosing.as_slice(), [(def, _)]
+                if &def.name == "__eq__"
+                    && self.classes.role_of(class, def).1 == Role::Method)
+        })
+    }
+
+    // Any value can be compared with an object, and the result is a `bool`.
+    fn check_equality(&mut self, def: &StmtFunctionDef) {
+        let mut parameters = def.parameters.iter_non_variadic_params().skip(1);
+        let mut found = Vec::new();
+        if let Some(other) = parameters.next().and_then(|other| other.annotation())
+            && let Some(ty) = other.inferred_type(self.model)
+            && self.rust_type(ty).is_ok()
+            && !rust_type::anything(self.model.db(), &self.environment, ty)
+        {
+            let construct = "`__eq__` with a parameter of a type other than `object`";
+            found.push((other.range(), construct));
+        }
+        if let Some(returns) = def.returns.as_deref()
+            && let Some(ty) = returns.inferred_type(self.model)
+            && self.rust_type(ty).is_ok_and(|ty| ty != RustType::Bool)
+        {
+            let construct = "`__eq__` that returns a type other than `bool`";
+            found.push((returns.range(), construct));
+        }
+        for (range, construct) in found {
+            self.unsupported(range, &Unsupported::new(construct, false));
+        }
+    }
+
     fn check_members(&mut self, index: usize) {
         let classes = self.classes;
         let members = &classes.entries[index].members;
@@ -541,6 +574,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                     let accessed = match role {
                         Role::Getter | Role::Deleter => 1,
                         Role::Setter => 2,
+                        _ if member.name == "__eq__" => 2,
                         _ if HOOKS.contains(&member.name.as_str()) => 1,
                         _ => continue,
                     };
@@ -553,7 +587,10 @@ impl<'a, 'db> Validator<'a, 'db> {
                         );
                         self.unsupported(member.range, &Unsupported::new(construct, false));
                     }
-                    if TEXT.contains(&member.name.as_str())
+                    if member.name == "__eq__" {
+                        self.check_equality(def);
+                    } else if role == Role::Method
+                        && member.name != "__del__"
                         && let Some(returns) = def.returns.as_deref()
                         && self.handle(returns).is_some()
                     {
@@ -848,6 +885,16 @@ impl<'a, 'db> Validator<'a, 'db> {
     // as reading a function that a `def` in the class body binds does.
     pub(super) fn binds_function(&self, class: usize, name: &str) -> bool {
         let classes = self.classes;
+        let holds = |ty| rust_type::holds_function(self.model.db(), &self.environment, ty);
+        // ty does not tell the bound of a type variable, but only stores its
+        // values where the type of the attribute accepts them.
+        let mut declared = classes
+            .sharing(class, name)
+            .filter_map(|owner| self.stored_type(owner, name))
+            .peekable();
+        if declared.peek().is_some() && !declared.any(holds) {
+            return false;
+        }
         classes.sharing(class, name).any(|owner| {
             let entry = &classes.entries[owner];
             let model = |module: usize| &self.program.modules[module].model;
@@ -860,15 +907,13 @@ impl<'a, 'db> Validator<'a, 'db> {
                 set.on_class && set.name == name && matches!(set.action, Action::Bind)
             });
             let assigned = assigned.filter_map(|set| set.target.inferred_type(model(set.module)));
-            bound
-                .chain(assigned)
-                .any(|ty| rust_type::holds_function(self.model.db(), ty))
+            bound.chain(assigned).any(holds)
         })
     }
 }
 
 fn bound_function(name: &str) -> String {
-    format!("reading `{name}`, which a class sets to a function, through an object")
+    format!("reading `{name}`, which a class can set to a function, through an object")
 }
 
 impl Validator<'_, '_> {
@@ -909,6 +954,22 @@ impl Validator<'_, '_> {
         }
         if special(&name) && !(called && (name == "__init__" || HOOKS.contains(&name.as_str()))) {
             return unsupported(format!("attribute `{name}`"), true);
+        }
+        // The method that `super()` finds depends on the class of the object.
+        if name == "__eq__"
+            && !self.deferred.contains(&attr.range())
+            && self.program.classes.family(class).any(|concrete| {
+                match self.classes.lookup_after(concrete, class, &name) {
+                    Lookup::Function { owner, def, .. } => {
+                        let module = self.classes.entries[owner].module;
+                        analysis::classes::defers(&self.program.modules[module].model, def)
+                    }
+                    _ => false,
+                }
+            })
+        {
+            let construct = "using the result of an `__eq__` that can return `NotImplemented`";
+            return unsupported(construct.to_owned(), false);
         }
         match found {
             Lookup::Function { role, .. } if called && !(on_class && role == Role::Method) => None,

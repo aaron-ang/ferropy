@@ -2,7 +2,7 @@ use std::f64::consts::PI;
 
 use num_bigint::BigInt;
 
-use crate::{Complex64, PyFrozenSet, PyInt, PyList, PyTuple, Value, key::Unhashable};
+use crate::{Complex64, PyFrozenSet, PyInt, PyList, PyTuple, Value, key::Refusal};
 
 use super::hash;
 
@@ -148,15 +148,15 @@ fn equal_values_hash_alike() {
         (Value::None, Value::None),
     ];
     for (a, b) in pairs {
-        assert_eq!(hash(&a), hash(&b), "{a:?} and {b:?}");
+        assert_eq!(hash(&a).unwrap(), hash(&b).unwrap(), "{a:?} and {b:?}");
     }
 }
 
 #[test]
 fn containers_inside_tuples_are_unhashable() {
     let list = Value::List(PyList::new(vec![]));
-    assert_eq!(
+    assert!(matches!(
         hash(&tuple(vec![int(1), tuple(vec![list])])),
-        Err(Unhashable("list"))
-    );
+        Err(Refusal::Unhashable("list"))
+    ));
 }

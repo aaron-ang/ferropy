@@ -370,8 +370,8 @@ fn rejects_type_variables_that_stand_for_iterators() {
         for x in apply(items, 2):
             print(x)
     "}), @"
-    input.py:20:19: error[unsupported-operation] type variable that stands for a generator or an `Iterable` is not supported
-    input.py:23:16: error[unsupported-operation] type variable that stands for a generator or an `Iterable` is not supported
+    input.py:20:19: error[unsupported-operation] type variable or `object` that stands for a generator or an `Iterable` is not supported
+    input.py:23:16: error[unsupported-operation] type variable or `object` that stands for a generator or an `Iterable` is not supported
     ");
     insta::assert_snapshot!(differential::rejected(indoc! {"
         from collections.abc import Iterable
@@ -390,7 +390,7 @@ fn rejects_type_variables_that_stand_for_iterators() {
 
 
         each([1])
-    "}), @"input.py:12:23: error[unsupported-operation] type variable that stands for a generator or an `Iterable` is not supported");
+    "}), @"input.py:12:23: error[unsupported-operation] type variable or `object` that stands for a generator or an `Iterable` is not supported");
 }
 
 #[test]
@@ -457,13 +457,13 @@ fn rejects_type_variables_that_stand_for_values_without_a_representation() {
         print(two(lambda xs: total(xs), (n for n in [1])))
     "}), @r#"
     input.py:25:18: error[unsupported-type] `I` has type I@iterable
-    input.py:49:10: error[unsupported-operation] type variable that stands for a class, a generator, a `range` or a dict view is not supported
-    input.py:50:12: error[unsupported-operation] type variable that stands for a class, a generator, a `range` or a dict view is not supported
-    input.py:51:10: error[unsupported-operation] type variable that stands for a class, a generator, a `range` or a dict view is not supported
+    input.py:49:10: error[unsupported-operation] type variable or `object` that stands for a class, a generator, a `range` or a dict view is not supported
+    input.py:50:12: error[unsupported-operation] type variable or `object` that stands for a class, a generator, a `range` or a dict view is not supported
+    input.py:51:10: error[unsupported-operation] type variable or `object` that stands for a class, a generator, a `range` or a dict view is not supported
     input.py:54:10: error[unsupported-type] `identity(range(3))` has type range
     input.py:56:11: error[unsupported-type] `identity(x={'a': 1}.keys())` has type dict_keys[Literal["a"], Literal[1]]
-    input.py:58:11: error[unsupported-operation] type variable that stands for a class, a generator, a `range` or a dict view is not supported
-    input.py:59:11: error[unsupported-operation] type variable that stands for a class, a generator, a `range` or a dict view is not supported
+    input.py:58:11: error[unsupported-operation] type variable or `object` that stands for a class, a generator, a `range` or a dict view is not supported
+    input.py:59:11: error[unsupported-operation] type variable or `object` that stands for a class, a generator, a `range` or a dict view is not supported
     "#);
 }
 
@@ -494,5 +494,29 @@ fn rejects_tests_that_type_checking_wrongly_proves_false() {
     input.py:9:19: error[unsupported-syntax] `isinstance` test of a type variable after a test that excludes `bool` or a literal is not supported
     input.py:17:28: error[unsupported-syntax] `isinstance` test of a type variable after a test that excludes `bool` or a literal is not supported
     input.py:17:32: error[unsupported-operation] this builtin as a value that a variable or a container holds is not supported yet
+    ");
+}
+
+#[test]
+fn object_annotations_accept_any_value() {
+    differential::compare(include_str!("../fixtures/any_object.py"));
+}
+
+#[test]
+fn objects_that_no_tagged_value_holds() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def show(value: object) -> str:
+            return str(value)
+
+
+        def one() -> int:
+            return 1
+
+
+        print(show(one), show(i for i in range(3)), show(range(3)))
+        print({show: 1})
+    "}), @"
+    input.py:9:23: error[unsupported-operation] type variable or `object` that stands for a generator or an `Iterable` is not supported
+    input.py:9:50: error[unsupported-operation] type variable or `object` that stands for a class, a generator, a `range` or a dict view is not supported
     ");
 }

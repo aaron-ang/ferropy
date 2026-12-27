@@ -6,13 +6,22 @@
 //! containers that contain themselves recurse forever, which `CPython` stops
 //! with `RecursionError`. The comparison here walks an explicit stack, so deep
 //! nesting cannot overflow the Rust stack, and it raises the same error once a
-//! pair of containers recurs inside its own comparison.
+//! pair of containers recurs inside its own comparison. An `__eq__` can end
+//! such a comparison by returning something else the next time, or add new
+//! containers without end. So once one has run, only the depth decides.
 
-use std::cmp::Ordering;
+use std::{cmp::Ordering, ptr};
 
 use crate::{
-    Exception, ExceptionKind, PyDict, PyList, PyTuple, Result, Value, identity, raise, set,
+    Exception, ExceptionKind, PyDict, PyList, PyTuple, Result, Value, identity,
+    key::Key,
+    raise,
+    set::{self, Found, Search},
 };
+
+// `Py_C_RECURSION_LIMIT` of `CPython` 3.12 and 3.13, which bounds nested
+// comparisons there. Other releases allow fewer or more.
+const RECURSION_LIMIT: usize = 10_000;
 
 pub(crate) const RECURSION: Exception = Exception::new(
     ExceptionKind::RecursionError,
@@ -35,6 +44,32 @@ pub(crate) fn same(a: &Value, b: &Value) -> bool {
         (Value::Object(x), Value::Object(y)) => x.id() == y.id(),
         _ => false,
     }
+}
+
+/// Report whether an `__eq__` can decide if two values are equal.
+pub(crate) fn custom(a: &Value, b: &Value) -> bool {
+    let compares = |value: &Value| matches!(value, Value::Object(object) if object.compares());
+    compares(a) || compares(b)
+}
+
+// Compare with the `__eq__` of the operands, where the right one goes first if
+// its class inherits from that of the left one.
+fn call(a: &Value, b: &Value) -> Result<bool> {
+    let inherits = match (a, b) {
+        (Value::Object(x), Value::Object(y)) => {
+            !ptr::eq(x.class(), y.class()) && y.class().inherits(x.class())
+        }
+        _ => false,
+    };
+    let (first, second) = if inherits { (b, a) } else { (a, b) };
+    for (value, other) in [(first, second), (second, first)] {
+        if let Value::Object(object) = value
+            && let Some(equal) = object.equals(other)?
+        {
+            return Ok(equal);
+        }
+    }
+    Ok(same(a, b))
 }
 
 pub(crate) fn scalar_equal(a: &Value, b: &Value) -> bool {
@@ -62,28 +97,56 @@ fn sets(a: &Value, b: &Value) -> bool {
     )
 }
 
-/// Compare dict keys and set elements. They are hashable, so they nest only
-/// through tuples and frozensets, which cannot contain themselves.
-pub(crate) fn key_equal(a: &Value, b: &Value) -> bool {
+/// Compare dict keys and set elements, or return `None` if an `__eq__` has to
+/// decide. They are hashable, so they nest only through tuples and frozensets,
+/// which cannot contain themselves.
+pub(crate) fn key_equal(a: &Value, b: &Value) -> Option<bool> {
     match (a, b) {
         (Value::Tuple(_), Value::Tuple(_)) => set::keys_equal(a, b),
         _ if sets(a, b) => set::keys_equal(a, b),
-        _ => same(a, b) || scalar_equal(a, b),
+        _ => simple_equal(a, b),
     }
 }
 
-enum Frame {
+/// Compare two values that hold no others, as [`key_equal`] does.
+pub(crate) fn simple_equal(a: &Value, b: &Value) -> Option<bool> {
+    if same(a, b) {
+        Some(true)
+    } else if custom(a, b) {
+        None
+    } else {
+        Some(scalar_equal(a, b))
+    }
+}
+
+pub(crate) enum Frame {
     List(PyList, PyList, usize),
     Tuple(PyTuple, PyTuple, usize),
     Dict(PyDict, PyDict, usize),
+    // Sets with an element that only an `__eq__` can compare.
+    Set(Box<Search>),
 }
 
-enum Step {
+// What a frame needs next.
+enum Progress {
+    Step(Step),
+    // Whether the containers are equal.
+    Done(bool),
+}
+
+pub(crate) enum Step {
     Equal(bool),
     Nested(Frame),
+    // These can run an `__eq__`, so `walk` takes them once it borrows nothing.
+    Called(Value, Value),
+    Sets(Value, Value),
+    // The value `Value` of the key in a dict, and the dict to find it in.
+    Entry(Key, Value, PyDict),
 }
 
-fn step(a: &Value, b: &Value) -> Step {
+/// Start to compare an element with a value, matching the same object before
+/// trying `==`. No `__eq__` runs before [`run`].
+pub(crate) fn step(a: &Value, b: &Value) -> Step {
     if same(a, b) {
         Step::Equal(true)
     } else {
@@ -102,17 +165,29 @@ fn outer(a: &Value, b: &Value) -> Step {
         (Value::Dict(x), Value::Dict(y)) if x.len() != y.len() => Step::Equal(false),
         (Value::Dict(x), Value::Dict(y)) => Step::Nested(Frame::Dict(x.clone(), y.clone(), 0)),
         // Set elements are hashable, so they cannot contain the set.
-        _ if sets(a, b) => Step::Equal(set::equal(a, b)),
+        _ if sets(a, b) => Step::Sets(a.clone(), b.clone()),
+        _ if custom(a, b) => Step::Called(a.clone(), b.clone()),
         _ => Step::Equal(scalar_equal(a, b)),
     }
 }
 
 impl Frame {
-    fn pair(&self) -> (*const (), *const ()) {
+    // The frame of two lists or two tuples, which order by their elements.
+    fn sequences(a: &Value, b: &Value) -> Option<Self> {
+        match (a, b) {
+            (Value::List(x), Value::List(y)) => Some(Self::List(x.clone(), y.clone(), 0)),
+            (Value::Tuple(x), Value::Tuple(y)) => Some(Self::Tuple(x.clone(), y.clone(), 0)),
+            _ => None,
+        }
+    }
+
+    // The containers, except for sets, which cannot contain themselves.
+    fn pair(&self) -> Option<(*const (), *const ())> {
         match self {
-            Self::List(x, y, _) => (x.id(), y.id()),
-            Self::Tuple(x, y, _) => (x.id(), y.id()),
-            Self::Dict(x, y, _) => (x.id(), y.id()),
+            Self::List(x, y, _) => Some((x.id(), y.id())),
+            Self::Tuple(x, y, _) => Some((x.id(), y.id())),
+            Self::Dict(x, y, _) => Some((x.id(), y.id())),
+            Self::Set(_) => None,
         }
     }
 
@@ -123,7 +198,7 @@ impl Frame {
         match self {
             Self::List(x, y, index) => pair(x.items().get(index - 1), y.items().get(index - 1)),
             Self::Tuple(x, y, index) => pair(x.values().get(index - 1), y.values().get(index - 1)),
-            Self::Dict(..) => unreachable!("dicts do not order"),
+            Self::Dict(..) | Self::Set(_) => unreachable!("only sequences order"),
         }
     }
 
@@ -131,17 +206,24 @@ impl Frame {
         match self {
             Self::List(x, y, _) => (x.len(), y.len()),
             Self::Tuple(x, y, _) => (x.values().len(), y.values().len()),
-            Self::Dict(..) => unreachable!("dicts do not order"),
+            Self::Dict(..) | Self::Set(_) => unreachable!("only sequences order"),
         }
     }
 
-    fn next(&mut self) -> Option<Step> {
-        match self {
+    // Continue after a pair that was `equal`. Only a set continues after an
+    // unequal one, with the next element that has the same hash.
+    fn next(&mut self, equal: bool) -> Progress {
+        let step = match self {
             Self::List(left, right, index) => {
                 let (left, right) = (left.items(), right.items());
-                let pair = (left.get(*index)?, right.get(*index)?);
+                let i = *index;
                 *index += 1;
-                Some(step(pair.0, pair.1))
+                match (left.get(i), right.get(i)) {
+                    (Some(a), Some(b)) => Some(step(a, b)),
+                    // An `__eq__` can change the length of a list.
+                    _ if left.len() != right.len() => Some(Step::Equal(false)),
+                    _ => None,
+                }
             }
             Self::Tuple(left, right, index) => {
                 let i = *index;
@@ -152,10 +234,21 @@ impl Frame {
                     _ => Some(Step::Equal(false)),
                 }
             }
-            Self::Dict(left, right, position) => left.with_entry(right, position, |a, b| {
-                b.map_or(Step::Equal(false), |b| step(a, b))
-            }),
-        }
+            Self::Dict(left, right, position) => {
+                let found = left.with_entry(right, position, |a, b| {
+                    b.map_or(Step::Equal(false), |b| step(a, b))
+                });
+                found.map(|found| {
+                    found.unwrap_or_else(|(key, a)| Step::Entry(key, a, right.clone()))
+                })
+            }
+            Self::Set(search) => match search.resume(equal) {
+                Found::Candidate(a, b) => Some(step(&a, &b)),
+                Found::All => None,
+                Found::Missing => return Progress::Done(false),
+            },
+        };
+        step.map_or(Progress::Done(true), Progress::Step)
     }
 }
 
@@ -163,8 +256,9 @@ impl Frame {
 /// identity, so a NaN is not equal to itself here.
 ///
 /// # Errors
-/// Raises `RecursionError` when the comparison recurs into itself, as it does
-/// for two distinct containers that contain themselves.
+/// Raises what an `__eq__` raises, and `RecursionError` when the comparison
+/// recurs into itself, as it does for two distinct containers that contain
+/// themselves.
 pub(crate) fn equal(a: &Value, b: &Value) -> Result<bool> {
     run(outer(a, b))
 }
@@ -178,44 +272,83 @@ pub(crate) fn matches(a: &Value, b: &Value) -> Result<bool> {
     run(step(a, b))
 }
 
-fn run(first: Step) -> Result<bool> {
-    Ok(walk(first)?.is_none())
+/// Finish the comparison that [`step`] started.
+///
+/// # Errors
+/// Raises as [`equal`] does.
+pub(crate) fn run(first: Step) -> Result<bool> {
+    Ok(walk(first, &mut false)?.is_none())
 }
 
 // Compare as `==` does, and return `None` for equal values. For unequal ones,
 // return the stack of containers being compared at the first unequal pair,
-// whose top frame has just stepped past that pair.
-fn walk(first: Step) -> Result<Option<Vec<Frame>>> {
-    let mut stack = Vec::new();
+// whose top frame has just stepped past that pair. Set `called` once an
+// `__eq__` can have run.
+fn walk(first: Step, called: &mut bool) -> Result<Option<Vec<Frame>>> {
+    let mut stack: Vec<Frame> = Vec::new();
     let mut next = first;
+    // Whether a set needed an `__eq__`. The next ones, such as those inside
+    // it, probably do too, and trying each without one takes time quadratic
+    // in the depth.
+    let mut searching = false;
     loop {
-        match next {
+        let mut equal = match next {
             Step::Nested(frame) => {
-                if recurs(&stack, &frame) {
+                let endless = if *called {
+                    stack.len() >= RECURSION_LIMIT
+                } else {
+                    recurs(&stack, &frame)
+                };
+                if endless {
                     return Err(RECURSION);
                 }
                 stack.push(frame);
+                true
             }
-            Step::Equal(false) => return Ok(Some(stack)),
-            Step::Equal(true) => {}
-        }
+            Step::Equal(equal) => equal,
+            Step::Called(a, b) => {
+                *called = true;
+                call(&a, &b)?
+            }
+            Step::Sets(a, b) => set::equal(&a, &b, !searching).unwrap_or_else(|| {
+                searching = true;
+                stack.push(Frame::Set(Box::new(Search::new(&a, &b))));
+                true
+            }),
+            Step::Entry(key, a, right) => {
+                *called = true;
+                let b = right.value_of(&key)?;
+                next = b.map_or(Step::Equal(false), |b| step(&a, &b));
+                continue;
+            }
+        };
         next = loop {
+            if !equal {
+                let search = |frame: &Frame| matches!(frame, Frame::Set(_));
+                let Some(position) = stack.iter().rposition(search) else {
+                    return Ok(Some(stack));
+                };
+                stack.truncate(position + 1);
+            }
             let Some(frame) = stack.last_mut() else {
                 return Ok(None);
             };
-            if let Some(step) = frame.next() {
-                break step;
+            match frame.next(equal) {
+                Progress::Step(step) => break step,
+                Progress::Done(result) => {
+                    stack.pop();
+                    equal = result;
+                }
             }
-            stack.pop();
         };
     }
 }
 
-// Brent's cycle detection checks one frame per push. Containers cannot
-// mutate during comparison, so a repeated pair guarantees infinite recursion.
+// Brent's cycle detection checks one frame per push. A repeated pair
+// guarantees infinite recursion unless an `__eq__` runs in between.
 fn recurs(stack: &[Frame], frame: &Frame) -> bool {
     let depth = stack.len();
-    depth > 0 && stack[(1 << depth.ilog2()) - 1].pair() == frame.pair()
+    depth > 0 && frame.pair().is_some() && stack[(1 << depth.ilog2()) - 1].pair() == frame.pair()
 }
 
 /// A Python ordering operator.
@@ -267,41 +400,47 @@ pub(crate) fn order(a: &Value, b: &Value, op: Order) -> Result<bool> {
     let (mut a, mut b) = (a.clone(), b.clone());
     // Two lists of different lengths are unequal without a walk, so ordering
     // restarts at them. Each pair determines the next, so a repeated pair
-    // recurs forever, and Brent's cycle detection compares each pair with a
-    // checkpoint.
+    // recurs forever unless an `__eq__` runs in between, and Brent's cycle
+    // detection compares each pair with a checkpoint.
     let mut checkpoint = None;
+    let mut called = false;
     for restarts in 1usize.. {
-        let root = match (&a, &b) {
-            (Value::List(x), Value::List(y)) => Frame::List(x.clone(), y.clone(), 0),
-            (Value::Tuple(x), Value::Tuple(y)) => Frame::Tuple(x.clone(), y.clone(), 0),
-            _ => return order_scalars(&a, &b, op),
+        let Some(root) = Frame::sequences(&a, &b) else {
+            return order_items(&a, &b, op);
         };
         let pair = root.pair();
-        if checkpoint == Some(pair) {
+        let endless = if called {
+            restarts >= RECURSION_LIMIT
+        } else {
+            checkpoint == Some(pair)
+        };
+        if endless {
             return Err(RECURSION);
         }
         if restarts.is_power_of_two() {
             checkpoint = Some(pair);
         }
-        let lengths = root.lengths();
         // Only the outermost lists can differ in length and still walk, so
         // a walk that finds no unequal element leaves their lengths to order.
-        let Some(stack) = walk(Step::Nested(root))? else {
-            return Ok(op.holds(lengths.0.cmp(&lengths.1)));
+        // An `__eq__` can have changed those.
+        let Some(stack) = walk(Step::Nested(root), &mut called)? else {
+            let root = Frame::sequences(&a, &b).expect("both are sequences");
+            let (left, right) = root.lengths();
+            return Ok(op.holds(left.cmp(&right)));
         };
         // `<` on the containers above a dict descends to it, and dicts do
         // not order.
         if let Some(Frame::Dict(x, y, _)) =
             stack.iter().find(|frame| matches!(frame, Frame::Dict(..)))
         {
-            return order_scalars(&x.clone().into(), &y.clone().into(), op);
+            return order_items(&x.clone().into(), &y.clone().into(), op);
         }
         let top = stack
             .last()
             .expect("a walk from a container keeps its frame");
         match top.last() {
             Some((x @ Value::List(_), y @ Value::List(_))) => (a, b) = (x, y),
-            Some((x, y)) => return order_scalars(&x, &y, op),
+            Some((x, y)) => return order_items(&x, &y, op),
             None => {
                 let (left, right) = top.lengths();
                 return Ok(op.holds(left.cmp(&right)));
@@ -311,7 +450,7 @@ pub(crate) fn order(a: &Value, b: &Value, op: Order) -> Result<bool> {
     unreachable!("the pairs repeat before the restart count overflows")
 }
 
-fn order_scalars(a: &Value, b: &Value, op: Order) -> Result<bool> {
+fn order_items(a: &Value, b: &Value, op: Order) -> Result<bool> {
     let unsupported = || {
         raise!(
             TypeError,
@@ -324,6 +463,7 @@ fn order_scalars(a: &Value, b: &Value, op: Order) -> Result<bool> {
     match (a, b) {
         (Value::Str(x), Value::Str(y)) => Ok(op.holds(x.cmp(y))),
         (Value::Bytes(x), Value::Bytes(y)) => Ok(x.compare(y, op)),
+        _ if sets(a, b) => set::order(a, b, op),
         (Value::Complex(_), _) | (_, Value::Complex(_)) => Err(unsupported()),
         _ => match (a.as_number(), b.as_number()) {
             (Some(x), Some(y)) => Ok(x.partial_cmp(&y).is_some_and(|o| op.holds(o))),

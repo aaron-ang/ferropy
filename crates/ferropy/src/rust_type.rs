@@ -624,6 +624,11 @@ pub fn to_rust_type<'db>(
         }
     }
 
+    // Any value, which a test can narrow only by what it is not.
+    if anything(db, environment, ty) {
+        return Ok(RustType::Value);
+    }
+
     if is_type_variable(db, ty) {
         let bounded = |classes: &[KnownClass]| {
             let classes = classes.iter().map(|&class| instance(class));
@@ -675,14 +680,33 @@ pub(crate) fn is_function<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
 }
 
 /// Report whether a value of type `ty` can be a function, as [`is_function`]
-/// tells for the parts of a union.
-pub(crate) fn holds_function<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
+/// tells for the parts of a union. A value of type `object` or of a type
+/// variable can be one.
+pub(crate) fn holds_function<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    ty: Type<'db>,
+) -> bool {
+    let holds =
+        |ty| is_function(db, ty) || is_type_variable(db, ty) || anything(db, environment, ty);
     match ty {
-        Type::Union(union) => union
-            .elements(db)
-            .iter()
-            .any(|&element| is_function(db, element)),
-        _ => is_function(db, ty),
+        Type::Union(union) => union.elements(db).iter().copied().any(holds),
+        _ => holds(ty),
+    }
+}
+
+// Report whether `ty` is `object`, whose values can be of any type.
+pub(crate) fn anything<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    ty: Type<'db>,
+) -> bool {
+    let object = KnownClass::Object.to_instance(db, environment);
+    match ty {
+        Type::Intersection(intersection) => {
+            intersection.iter_positive(db).all(|part| part == object)
+        }
+        _ => ty == object,
     }
 }
 
@@ -744,6 +768,7 @@ pub(crate) fn holds_object<'db>(
     while let Some(ty) = pending.pop() {
         let exception = KnownClass::BaseException.to_instance(db, environment);
         if classes.instance(db, environment, ty).is_some()
+            || anything(db, environment, ty)
             || !matches!(ty, Type::Never | Type::Dynamic(_))
                 && ty.is_assignable_to(db, environment, exception)
         {
