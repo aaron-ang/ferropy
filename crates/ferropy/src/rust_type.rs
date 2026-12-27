@@ -634,6 +634,18 @@ pub(crate) fn is_function<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
     }
 }
 
+/// Report whether a value of type `ty` can be a function, as [`is_function`]
+/// tells for the parts of a union.
+pub(crate) fn holds_function<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
+    match ty {
+        Type::Union(union) => union
+            .elements(db)
+            .iter()
+            .any(|&element| is_function(db, element)),
+        _ => is_function(db, ty),
+    }
+}
+
 /// Report whether `ty` is a type variable of a function, which can be narrowed.
 pub(crate) fn is_type_variable<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
     match ty {

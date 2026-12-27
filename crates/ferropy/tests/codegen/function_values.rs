@@ -675,6 +675,474 @@ fn printing_a_function_names_it() {
 
 // Storing one function leaves the calls of another by name as they were.
 #[test]
+fn objects_keep_functions_in_attributes() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        def inc(x: int) -> int:
+            return x + 1
+
+
+        def dec(x: int) -> int:
+            return x - 1
+
+
+        class A:
+            def __init__(self, f: Callable[[int], int]) -> None:
+                self.f = f
+                self.g: Callable[[int], int] | None = None
+                self.fs: list[Callable[[int], int]] = [f]
+                self.table: dict[str, Callable[[int], int]] = {"a": f}
+
+            def run(self, x: int) -> int:
+                g = self.f
+                return g(x)
+
+            def swap(self) -> None:
+                self.f, self.fs[0] = self.fs[0], self.f
+
+
+        a = A(inc)
+        h = a.f
+        print(h(1), a.run(2), a.fs[0](3), a.table["a"](4), a.f == inc, a.f != inc, a.g is None)
+        a.fs[0] = dec
+        a.swap()
+        print(a.run(5), a.fs[0](5))
+        a.g = inc
+        g = a.g
+        if g is not None:
+            print(g(5))
+        if a.g:
+            print("set")
+        del a.f
+        try:
+            k = a.f
+            print(k(1))
+        except AttributeError as error:
+            print("gone", error)
+        try:
+            print(a.run(1))
+        except AttributeError as error:
+            print("gone", error)
+    "#});
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        def inc(x: int) -> int:
+            return x + 1
+
+
+        class A:
+            f: Callable[[int], int] | None = None
+            fs: tuple[Callable[[int], int], ...] = (inc, abs)
+
+            def on(self, f: Callable[[int], int]) -> None:
+                self.f = f
+
+            def fire(self, x: int) -> int:
+                f = self.f
+                if f is None:
+                    return 0
+                return f(x)
+
+
+        a = A()
+        print(a.fire(1), A.f is None, a.fs[1](-3))
+        a.on(inc)
+        print(a.fire(1), A.f is None)
+    "#});
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        class A:
+            def __init__(self, f: Callable[[int], int]) -> None:
+                self.f = f
+
+
+        def inc(x: int) -> int:
+            return x + 1
+
+
+        a = A(inc)
+        print(str(a.f)[:13], f"{a.f}"[:9], a.f != inc, not a.f, [a.f] == [inc])
+        u: Callable[[int], int] | A = a.f
+        print(isinstance(u, A))
+        u = a
+        print(isinstance(u, A))
+        v: int | Callable[[int], int] = a.f
+        print(isinstance(v, int))
+    "#});
+}
+
+#[test]
+fn methods_take_and_return_functions() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        def inc(x: int) -> int:
+            return x + 1
+
+
+        class A:
+            def __init__(self, f: Callable[[int], int] = inc, g: Callable[[int], int] | None = None) -> None:
+                self.f = f
+                self.g = g
+
+            def set(self, *fs: Callable[[int], int], **named: Callable[[int], int]) -> list[int]:
+                out = [f(1) for f in fs]
+                for f in named.values():
+                    out.append(f(2))
+                return out
+
+            @staticmethod
+            def each(f: Callable[[int], int], xs: list[int]) -> list[int]:
+                return [f(x) for x in xs]
+
+            @classmethod
+            def make(cls, f: Callable[[int], int]) -> "A":
+                return cls(f)
+
+            @property
+            def first(self) -> Callable[[int], int]:
+                return self.f
+
+            @first.setter
+            def first(self, f: Callable[[int], int]) -> None:
+                self.f = f
+
+
+        a = A(g=abs)
+        f, g = a.f, a.g
+        print(f(1), g(-2) if g else 0, a.set(inc, abs, k=inc))
+        print(A.each(lambda x: x * 3, [1, 2]), A.make(abs).set(abs))
+        a.first = abs
+        h = a.first
+        print(h(-8))
+    "#});
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable, Iterator
+
+
+        class A:
+            def __init__(self, f: Callable[[int], int]) -> None:
+                self.f = f
+
+            def items(self, g: Callable[[int], int]) -> Iterator[int]:
+                f = self.f
+                for i in range(3):
+                    yield g(f(i))
+
+
+        for i in A(lambda x: x + 1).items(lambda x: x * 2):
+            print(i)
+    "#});
+}
+
+#[test]
+fn stored_functions_take_and_return_objects() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        class Base:
+            def __init__(self, x: int) -> None:
+                self.x = x
+
+            def name(self) -> str:
+                return f"base{self.x}"
+
+
+        class Sub(Base):
+            def name(self) -> str:
+                return f"sub{self.x}"
+
+
+        def bump(b: Base) -> Base:
+            b.x += 1
+            return b
+
+
+        def sub(x: int) -> Sub:
+            return Sub(x)
+
+
+        def maybe(x: int) -> Base | None:
+            return Base(x) if x else None
+
+
+        fs: list[Callable[[Base], Base]] = [bump, lambda b: Sub(b.x * 2)]
+        b: Base = Base(1)
+        for f in fs:
+            b = f(b)
+            print(b.name(), b.x)
+        makers: dict[str, Callable[[int], Base]] = {"sub": sub, "base": lambda x: Base(x)}
+        for key, make in makers.items():
+            print(key, make(3).name())
+        m: Callable[[int], Base | None] = maybe
+        got = m(0)
+        print(got is None)
+        got = m(2)
+        if got is not None:
+            print(got.name())
+        s = fs[0](Sub(5))
+        print(s.name(), isinstance(s, Sub))
+        same = Base(1)
+        print(fs[0](same) is same)
+        objs = sorted([Base(3), Sub(1)], key=lambda o: o.x)
+        print([o.name() for o in objs])
+
+
+        def apply(f: Callable[[Sub], Base]) -> str:
+            g = f
+            return g(Sub(7)).name()
+
+
+        print(apply(bump))
+    "#});
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        class Node:
+            def __init__(self, v: int, next: "Node | None" = None) -> None:
+                self.v = v
+                self.next = next
+
+
+        def walk(n: Node | None, f: Callable[[Node], None]) -> None:
+            while n is not None:
+                f(n)
+                n = n.next
+
+
+        seen: list[Node] = []
+        walk(Node(1, Node(2)), lambda n: seen.append(n))
+        print([n.v for n in seen])
+        seen2: list[int] = []
+        walk(Node(1, Node(2)), lambda n: seen2.append(n.v))
+        print(seen2)
+        pick: Callable[[Node], Node | None] = lambda n: n.next
+        r = pick(Node(1, Node(5)))
+        print(r.v if r is not None else None, pick(Node(1)) is None)
+
+
+        def pair(n: Node, *rest: Node, k: Node | None = None) -> tuple[Node, int]:
+            return (n, len(rest))
+
+
+        p: Callable[[Node, Node], tuple[Node, int]] = pair
+        a, c = p(Node(1), Node(2))
+        print(a.v, c)
+        fs: list[Callable[[Node], int | Node]] = [lambda n: n.v, lambda n: n]
+        for f in fs:
+            x = f(Node(9))
+            print(x if isinstance(x, int) else x.v)
+
+
+        def fail(n: Node) -> Node:
+            raise ValueError(f"no {n.v}")
+
+
+        q: Callable[[Node], Node] = fail
+        try:
+            q(Node(3))
+        except ValueError as e:
+            print(e)
+
+
+        def three(n: Node) -> int:
+            return 3
+
+
+        cb: Callable[..., int] = three
+        print(cb(Node(1)))
+
+
+        def boom(a: Node, b: Node = Node(8)) -> int:
+            return a.v * 10 + b.v
+
+
+        any_: Callable[..., int] = boom
+        print(any_(Node(1)), any_(Node(1), Node(2)))
+    "#});
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+        from typing import TypeVar
+
+
+        T = TypeVar("T")
+
+
+        class A:
+            x = 1
+
+
+        class B(A):
+            y = 2
+
+
+        def use(a: A) -> int:
+            return a.x
+
+
+        def first(f: Callable[[T], int], v: T) -> int:
+            g = f
+            return g(v)
+
+
+        print(first(use, B()), first(lambda b: b.y, B()))
+
+
+        def idt(v: T) -> T:
+            return v
+
+
+        h: Callable[[A], A] = idt
+        print(h(B()).x)
+
+
+        def cast(a: A | int) -> A | int:
+            return a
+
+
+        j: Callable[[A], A | int] = cast
+        z = j(A())
+        print(isinstance(z, A))
+        d: dict[A, Callable[[A], int]] = {}
+        a = A()
+        d[a] = use
+        print(d[a](a), len(d))
+    "#});
+}
+
+#[test]
+fn lambdas_in_methods_capture_self() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        class A:
+            def __init__(self, x: int) -> None:
+                self.x = x
+
+            def reader(self) -> Callable[[], int]:
+                return lambda: self.x
+
+            def adder(self, n: int) -> Callable[[int], int]:
+                return lambda y: self.x + n + y
+
+
+        class B(A):
+            def hello(self) -> Callable[[], int]:
+                f = super().reader()
+                return lambda: f() + 1
+
+
+        a = B(1)
+        r = a.reader()
+        a.x = 9
+        print(r(), a.adder(1)(2), a.hello()())
+    "#});
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        def inc(x: int) -> int:
+            return x + 1
+
+
+        class Shape:
+            def __init__(self, n: int) -> None:
+                self.n = n
+                self.f: Callable[[int], int] = inc
+
+            def area(self) -> int:
+                return self.n
+
+            def same(self) -> bool:
+                return self.f == inc
+
+            def later(self) -> list[Callable[[int], int]]:
+                return [lambda k: self.area() * k for i in range(3)]
+
+            def scaled(self, k: int) -> Callable[[], tuple["Shape", int]]:
+                return lambda: (self, k * self.area())
+
+            def compare(self) -> Callable[["Shape"], bool]:
+                return lambda other: self.area() < other.area()
+
+            def me(self) -> Callable[[], "Shape"]:
+                return lambda: self
+
+
+        class Square(Shape):
+            def area(self) -> int:
+                return self.n ** 2
+
+            def twice(self) -> Callable[[], int]:
+                base = super().area()
+                return lambda: base * 2 + self.area()
+
+
+        s = Square(3)
+        t = Shape(4)
+        print(s.same(), t.same(), s.f == t.f)
+        o, k = s.scaled(2)()
+        print(o.area(), k, isinstance(o, Square))
+        print(s.compare()(t), t.compare()(s), s.twice()())
+        print(s.me()().area(), s.me()() is s)
+        shapes = [s, t]
+        print(max(shapes, key=lambda z: z.area()).n, [z.n for z in sorted(shapes, key=lambda z: -z.area())])
+    "#});
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        class Handler:
+            def __init__(self, hook: "Callable[[Handler, str], str]") -> None:
+                self.hook = hook
+                self.log: list[str] = []
+
+            def fire(self, event: str) -> str:
+                hook = self.hook
+                text = hook(self, event)
+                self.log.append(text)
+                return text
+
+            def name(self) -> str:
+                return "handler"
+
+
+        class Loud(Handler):
+            def __init__(self) -> None:
+                super().__init__(lambda h, e: h.name() + e + e)
+
+            def name(self) -> str:
+                return "loud"
+
+
+        def plain(h: Handler, e: str) -> str:
+            return h.name() + e
+
+
+        hs: list[Handler] = [Handler(plain), Loud()]
+        for h in hs:
+            print(h.fire("a"), h.log)
+        reg: dict[str, Callable[[], Handler]] = {"l": lambda: Loud(), "h": lambda: Handler(plain)}
+        print([make().name() for make in reg.values()])
+        try:
+            bad: Callable[[Handler, str], str] = plain
+            print(bad(Loud(), "x"))
+        finally:
+            print("end")
+    "#});
+}
+
+#[test]
 fn dropping_a_function_finalizes_the_objects_it_captures() {
     differential::compare(indoc! {r#"
         from collections.abc import Callable
@@ -772,6 +1240,64 @@ fn dropping_a_function_finalizes_the_objects_it_captures() {
         for h in gen(A(lambda x: -x)):
             print(h(-3))
     "#});
+}
+
+#[test]
+fn rejects_functions_that_would_bind_to_an_object() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from collections.abc import Callable
+
+
+        def inc(x: int) -> int:
+            return x + 1
+
+
+        class Base:
+            f: Callable[[int], int] | None = None
+            g: Callable[[int], int] = inc
+            h: Callable[[int], int] | None = None
+
+            def __init__(self, on: Callable[[int], int]) -> None:
+                self.on = on
+
+            def method(self) -> int:
+                return self.on(1)
+
+            @staticmethod
+            def static(x: int) -> int:
+                return x
+
+
+        class Sub(Base):
+            f = inc
+
+            def above(self) -> int:
+                g = super().g
+                return g(1)
+
+
+        Base.h = inc
+        base = Base(inc)
+        print(base.f is None, base.h is None, Base.f is None)
+        held = [base.method, Base.static]
+        made: Callable[[Callable[[int], int]], Base] = Base
+
+
+        def use(f: Callable[[], int]) -> int:
+            return f()
+
+
+        print(use(base.method), use(lambda: Base.static(1)))
+    "}), @"
+    input.py:17:16: error[unsupported-syntax] calling the value of attribute `on` is not supported yet
+    input.py:28:13: error[unsupported-syntax] reading `g`, which a class sets to a function, through an object is not supported yet
+    input.py:34:7: error[unsupported-syntax] reading `f`, which a class sets to a function, through an object is not supported yet
+    input.py:34:23: error[unsupported-syntax] reading `h`, which a class sets to a function, through an object is not supported yet
+    input.py:35:9: error[unsupported-syntax] method `method` as a value is not supported yet
+    input.py:35:22: error[unsupported-syntax] method `static` as a value is not supported yet
+    input.py:36:48: error[unsupported-type] `Base` has type <class 'Base'>
+    input.py:43:11: error[unsupported-syntax] method `method` as a value is not supported yet
+    ");
 }
 
 #[test]

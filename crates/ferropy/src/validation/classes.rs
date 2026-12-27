@@ -19,6 +19,7 @@ use crate::{
         self,
         classes::{Action, Base, Classes, Lookup, MemberKind, Role, Scope},
     },
+    rust_type,
     syntax::Unsupported,
 };
 
@@ -601,10 +602,40 @@ impl<'a, 'db> Validator<'a, 'db> {
                     false,
                 )
             }
+            (_, ExprContext::Load) if !on_class && self.binds_function(class, name) => {
+                (bound_function(name), true)
+            }
             _ => return None,
         };
         Some(Unsupported::new(construct, planned))
     }
+
+    // Report whether a class can hold a function as the attribute `name` of
+    // its instances. Reading that through an instance gives a bound method,
+    // as reading a function that a `def` in the class body binds does.
+    fn binds_function(&self, class: usize, name: &str) -> bool {
+        let classes = self.classes;
+        classes.sharing(class, name).any(|owner| {
+            let entry = &classes.entries[owner];
+            let model = |module: usize| &self.program.modules[module].model;
+            let bound = entry.members.iter().filter(|member| member.name == name);
+            let bound = bound.filter_map(|member| match member.kind {
+                MemberKind::Value(value) => value.inferred_type(model(entry.module)),
+                _ => None,
+            });
+            let assigned = entry.assignments.iter().filter(|set| {
+                set.on_class && set.name == name && matches!(set.action, Action::Bind)
+            });
+            let assigned = assigned.filter_map(|set| set.target.inferred_type(model(set.module)));
+            bound
+                .chain(assigned)
+                .any(|ty| rust_type::holds_function(self.model.db(), ty))
+        })
+    }
+}
+
+fn bound_function(name: &str) -> String {
+    format!("reading `{name}`, which a class sets to a function, through an object")
 }
 
 impl Validator<'_, '_> {
@@ -647,6 +678,9 @@ impl Validator<'_, '_> {
             _ if called => unsupported(format!("calling the value of attribute `{name}`"), true),
             Lookup::Property { .. } if on_class => {
                 unsupported(format!("property `{name}` as a value"), true)
+            }
+            Lookup::Value { .. } if !on_class && self.binds_function(class, &name) => {
+                unsupported(bound_function(&name), true)
             }
             Lookup::Value { .. } | Lookup::Property { .. } => None,
             Lookup::Instance => unsupported(
