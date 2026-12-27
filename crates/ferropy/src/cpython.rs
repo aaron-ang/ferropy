@@ -23,6 +23,7 @@ mod loops;
 mod numbers;
 mod sites;
 mod stmt;
+mod unpack;
 mod values;
 
 use std::{
@@ -231,7 +232,7 @@ pub(crate) fn emit(
 fn runtime_imports() -> TokenStream {
     quote! {
         use ferropy_cpython::{
-            Float, Flow, Global, Int, Site, classes, dict, entry::{self, Frame}, errors, eval, iter, list, object, supers,
+            Float, Flow, Global, Int, Site, classes, dict, entry::{self, Frame}, errors, eval, iter, list, object, supers, unpack,
         };
         use pyo3::{
             Bound, PyAny, PyResult, Python, ffi, intern,
