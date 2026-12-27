@@ -452,3 +452,115 @@ fn unions() {
         print(find(98), find(b'c'))
     "});
 }
+
+#[test]
+fn objects_hold_bytes() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        class Buf:
+            empty = b""
+            sep: bytes = b","
+
+            def __init__(self, data: bytes, tail: bytes | None = None) -> None:
+                self.data = data
+                self.tail = tail
+                self.parts: list[bytes] = []
+                self.by: dict[bytes, int] = {}
+
+            def add(self, more: bytes) -> bytes:
+                self.data += more
+                self.parts.append(more)
+                self.by[more] = len(self.data)
+                return self.data
+
+            def text(self) -> str:
+                return self.data.decode("utf-8")
+
+            def split(self) -> list[bytes]:
+                return self.data.split(self.sep)
+
+            def decode(self) -> str:
+                return "own " + self.data.decode()
+
+            def join(self, xs: list[bytes]) -> bytes:
+                return self.sep.join(xs)
+
+            def reader(self) -> Callable[[int], int]:
+                return lambda i: self.data[i]
+
+            @property
+            def upper(self) -> bytes:
+                return self.data.upper()
+
+
+        class Loud(Buf):
+            sep = b";"
+
+            def text(self) -> str:
+                return super().text() + str(self.data)
+
+
+        b = Buf(b"a,b")
+        print(b.add(b",c"), b.data, b.text(), b.split(), b.decode(), b.join([b"x", b"y"]), b.upper)
+        print(b.data[0], b.data[1:], b.data.find(b"b"), b.data.hex(), b.data == b"a,b,c", b.by, b.parts)
+        print(b.tail is None, Buf.empty, Buf.sep.hex(), b.reader()(0), b"a" in b.data, len(b.data))
+        l = Loud("a;é".encode(), b"t")
+        print(l.text(), l.split(), l.join(b.parts), l.tail)
+        t = l.tail
+        if t is not None:
+            print(t.title())
+        bs: list[Buf] = [b, l]
+        for x in bs:
+            print(x.text(), x.data.count(b"a"))
+            for n in x.data:
+                print(n, end=" ")
+        print()
+        l.data = bytes([1, 2])
+        del l.data
+        try:
+            print(l.data)
+        except AttributeError as e:
+            print(e)
+        try:
+            b.data = b"\xff"
+            print(b.text())
+        except UnicodeDecodeError as e:
+            print("bad")
+    "#});
+}
+
+#[test]
+fn stored_functions_take_and_return_bytes() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        def head(b: bytes) -> bytes:
+            return b[:1]
+
+
+        fs: dict[str, Callable[[bytes], bytes]] = {"h": head, "u": lambda b: b.upper(), "j": lambda b: b"-".join([b, b])}
+        for k in fs:
+            print(k, fs[k](b"xyz"))
+        dec: Callable[[bytes], str] = lambda b: b.decode()
+        enc: list[Callable[[str], bytes]] = [lambda s: s.encode(), lambda s: bytes(s, "ascii")]
+        print(dec(b"q"), [e("w") for e in enc])
+        make: Callable[[list[int]], bytes] = lambda xs: bytes(xs)
+        print(make([1, 65]))
+
+
+        def apply(f: Callable[[bytes], int], b: bytes) -> int:
+            return f(b)
+
+
+        print(apply(len, b"abc"), apply(lambda b: b.find(b"c"), b"abc"))
+        try:
+            make([300])
+        except ValueError as e:
+            print("range")
+        u: bytes | Callable[[], bytes] = b"k"
+        print(isinstance(u, bytes))
+    "#});
+}
