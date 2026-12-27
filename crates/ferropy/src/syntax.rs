@@ -46,18 +46,11 @@ pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
         Stmt::ImportFrom(import) if import.names.iter().any(|alias| &alias.name == "*") => {
             unsupported("`import *`", UNPLANNED)
         }
-        // A string literal statement, such as a docstring, has no effect.
-        Stmt::Expr(s) if !s.value.is_call_expr() && !s.value.is_string_literal_expr() => {
+        Stmt::Expr(s) if !s.value.is_call_expr() && !inert(&s.value) => {
             unsupported("expression statement other than a call", UNPLANNED)
         }
         Stmt::AugAssign(assign) if !translated(assign.op) => {
             unsupported(&format!("`{}=` operator", assign.op.as_str()), UNPLANNED)
-        }
-        Stmt::Assign(assign) if assign.targets.len() > 1 => {
-            unsupported("chained assignment", UNPLANNED)
-        }
-        Stmt::AnnAssign(assign) if assign.value.is_none() => {
-            unsupported("annotation without a value", UNPLANNED)
         }
         Stmt::AnnAssign(assign) if !assign.target.is_name_expr() => {
             unsupported("annotated assignment to an item or attribute", UNPLANNED)
@@ -176,12 +169,15 @@ pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
         Expr::UnaryOp(unary) if unary.op == UnaryOp::Invert => {
             unsupported("`~` operator", UNPLANNED)
         }
-        Expr::Compare(compare) if compare.ops.len() > 1 => {
-            unsupported("chained comparison", UNPLANNED)
-        }
         Expr::Compare(compare)
-            if matches!(compare.ops[0], CmpOp::Is | CmpOp::IsNot)
-                && !compare.operands.iter().any(Expr::is_none_literal_expr) =>
+            if compare
+                .ops
+                .iter()
+                .zip(compare.operands.windows(2))
+                .any(|(op, pair)| {
+                    matches!(op, CmpOp::Is | CmpOp::IsNot)
+                        && !pair.iter().any(Expr::is_none_literal_expr)
+                }) =>
         {
             unsupported(
                 "identity comparison with a value other than `None`",
@@ -220,6 +216,12 @@ fn asynchronous(generators: &[Comprehension]) -> bool {
 pub(crate) fn arithmetic(op: Operator) -> bool {
     use Operator::{Add, Div, FloorDiv, Mod, Mult, Sub};
     matches!(op, Add | Sub | Mult | Div | FloorDiv | Mod)
+}
+
+/// Report whether an expression statement has no effect: a string literal,
+/// such as a docstring, or `...`.
+pub(crate) fn inert(value: &Expr) -> bool {
+    value.is_string_literal_expr() || value.is_ellipsis_literal_expr()
 }
 
 // The bitwise operators `|`, `&` and `^` translate between sets only, which

@@ -691,7 +691,6 @@ fn rejects_misused_stored_generators() {
     input.py:3:15: error[unsupported-type] `[g]` has type list[GeneratorType[int, None, None]]
     input.py:3:16: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
     input.py:4:11: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
-    input.py:5:1: error[unsupported-syntax] chained assignment is not supported
     input.py:5:9: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
     ");
     insta::assert_snapshot!(differential::rejected(indoc! {"

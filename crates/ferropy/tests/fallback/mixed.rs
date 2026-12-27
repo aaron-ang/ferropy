@@ -57,7 +57,7 @@ fn runs_like_cpython(python: &str) {
     let expected = if python == "3.11" {
         "so all 71 of its 71 units run from source in the embedded CPython interpreter"
     } else {
-        "so 13 of its 71 units run from source in the embedded CPython interpreter"
+        "so 12 of its 71 units run from source in the embedded CPython interpreter"
     };
     assert!(warning.contains(expected), "{warning}");
     for optimize in ["0", "1", "2"] {
@@ -229,7 +229,7 @@ fn loops_like_cpython(python: &str) {
     let expected = if python == "3.11" {
         "so all 25 of its 25 units run from source in the embedded CPython interpreter"
     } else {
-        "so 4 of its 25 units run from source in the embedded CPython interpreter"
+        "so 3 of its 25 units run from source in the embedded CPython interpreter"
     };
     assert!(warning.contains(expected), "{warning}");
     same_output(&dir, &binary, &program, python);

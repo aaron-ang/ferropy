@@ -11,6 +11,7 @@ use ruff_text_size::{Ranged, TextRange};
 use super::{Emitter, Unsupported, expr, projection::Consumption};
 use crate::analysis::{self, flow, ownership::Operations};
 use crate::rust_type::RustType;
+use crate::syntax;
 
 #[derive(Clone, Copy)]
 pub(super) enum Source {
@@ -229,8 +230,10 @@ impl Emitter<'_, '_> {
             Stmt::Pass(_) => {}
             Stmt::FunctionDef(def) => self.function_definition(def)?,
             // CPython keeps a docstring in `__doc__`, which reads reject, and
-            // discards any other string literal statement.
-            Stmt::Expr(s) if s.value.is_string_literal_expr() => {}
+            // discards any other string literal or `...` statement.
+            Stmt::Expr(s) if syntax::inert(&s.value) => {}
+            // An annotation alone declares a type and binds nothing.
+            Stmt::AnnAssign(assign) if assign.value.is_none() && assign.target.is_name_expr() => {}
             Stmt::Import(_) | Stmt::ImportFrom(_) => self.import(stmt)?,
             Stmt::For(stmt) => self.for_loop(stmt)?,
             Stmt::While(stmt) => {
@@ -297,10 +300,7 @@ impl Emitter<'_, '_> {
 impl Emitter<'_, '_> {
     fn assignment(&mut self, assign: &StmtAssign) -> Result<()> {
         let [target] = assign.targets.as_slice() else {
-            bail!(
-                "{}: chained assignment is unsupported",
-                self.location(assign.start())
-            )
+            return self.chained_assignment(&assign.targets, &assign.value);
         };
         match target {
             Expr::Name(name)
@@ -329,6 +329,33 @@ impl Emitter<'_, '_> {
                 self.location(target.start())
             ),
         }
+        Ok(())
+    }
+
+    // Python evaluates the value once, then assigns each target from left to
+    // right.
+    fn chained_assignment(&mut self, targets: &[Expr], value: &Expr) -> Result<()> {
+        let (code, ty) = self.expr(value)?;
+        let code = ungroup(code);
+        let block = self.capture(|scope| {
+            scope.push(quote!(let value = #code;));
+            for (index, target) in targets.iter().enumerate() {
+                let value = if ty.is_copy() || index + 1 == targets.len() {
+                    quote!(value)
+                } else {
+                    quote!(value.clone())
+                };
+                match target {
+                    Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
+                        let value = expr::boxed((value, ty));
+                        scope.unpack(elts, &value)?;
+                    }
+                    _ => scope.assign_target(target, value, Source::Typed(ty))?,
+                }
+            }
+            Ok(())
+        })?;
+        self.push(quote!({ #block }));
         Ok(())
     }
 

@@ -1,3 +1,5 @@
+#[path = "codegen/bindings.rs"]
+mod bindings;
 #[path = "codegen/boolean.rs"]
 mod boolean;
 #[path = "codegen/c_abi.rs"]
@@ -6,6 +8,8 @@ mod c_abi;
 mod cli;
 #[path = "codegen/collections.rs"]
 mod collections;
+#[path = "codegen/comparisons.rs"]
+mod comparisons;
 #[path = "codegen/comprehensions.rs"]
 mod comprehensions;
 #[path = "codegen/control_flow.rs"]

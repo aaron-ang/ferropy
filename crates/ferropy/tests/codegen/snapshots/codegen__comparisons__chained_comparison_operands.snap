@@ -1,0 +1,18 @@
+---
+source: crates/ferropy/tests/codegen/comparisons.rs
+expression: translation
+---
+fn f0(v0: &PyInt, v1: &PyInt, v2: &PyInt) -> rt::Result<bool> {
+    return Ok((((*v0) <= (*v1)) && ((*v1) < (*v2))));
+}
+fn run() -> rt::Result<()> {
+    {
+        let p0 = f0(&PyInt::from(1i64), &PyInt::from(2i64), &PyInt::from(3i64))?;
+        let p1 = {
+            let o1 = rt::strings::length(&String::from("ab"));
+            (PyInt::from(0i64) <= o1) && (o1 < PyInt::from(3i64))
+        };
+        rt::println!("{} {}", PyNumber::from(p0), PyNumber::from(p1));
+    }
+    Ok(())
+}
