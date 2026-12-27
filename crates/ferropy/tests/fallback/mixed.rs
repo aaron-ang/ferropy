@@ -428,7 +428,7 @@ fn emits_native_sources(python: &str) {
     let release = python.parse().unwrap();
 
     let missing = dir.join("missing.py");
-    fs::write(&missing, "import tkinter\n").unwrap();
+    fs::write(&missing, "import test\n").unwrap();
     let error = build::emit_mixed(
         SystemPath::from_std_path(&missing).unwrap(),
         release,
@@ -442,7 +442,7 @@ fn emits_native_sources(python: &str) {
             .downcast_ref::<Rejection>()
             .unwrap()
             .to_string()
-            .contains("importing `tkinter` in a program that runs in the embedded interpreter"),
+            .contains("importing `test` in a program that runs in the embedded interpreter"),
         "{error}"
     );
 

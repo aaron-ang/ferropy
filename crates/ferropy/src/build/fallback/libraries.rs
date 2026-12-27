@@ -14,7 +14,7 @@ use anyhow::{Context, Result};
 use object::{File, Object as _};
 use serde_json::Value;
 
-use super::bundle::MISSING;
+use super::{bundle::MISSING, tk};
 use crate::build;
 
 /// A file the binary loads.
@@ -137,8 +137,8 @@ fn imported(files: &[(PathBuf, String)]) -> Result<HashSet<OsString>> {
 }
 
 /// Return the extension modules of the `CPython` build in `python`, and the
-/// libraries they load, with their names in the archive: none for a static
-/// build.
+/// libraries they load, with their names in the archive, but for those of
+/// Tk: none for a static build.
 pub(super) fn extensions(python: &Path, metadata: &Value) -> Result<Vec<(PathBuf, String)>> {
     if shared(python, metadata)?.is_none() {
         return Ok(Vec::new());
@@ -161,7 +161,8 @@ pub(super) fn extensions(python: &Path, metadata: &Value) -> Result<Vec<(PathBuf
     extensions.sort_by_key(|(name, _)| *name);
     for (name, variants) in extensions {
         let extension = &variants[0];
-        if MISSING.contains(&name.as_str()) || extension["in_core"].as_bool() == Some(true) {
+        let left_out = MISSING.contains(&name.as_str()) || tk::PACKAGES.contains(&name.as_str());
+        if left_out || extension["in_core"].as_bool() == Some(true) {
             continue;
         }
         if let Some(module) = extension["shared_lib"].as_str() {

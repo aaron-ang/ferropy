@@ -60,7 +60,7 @@ const PACKAGE: &[(&str, &str)] = &[(
 // program or an installed module, fails the build instead of the program.
 fn rejects_packages_left_out(python: &str) {
     let dir = support::test_dir();
-    fs::write(dir.join("gui.py"), "import tkinter\n").unwrap();
+    fs::write(dir.join("gui.py"), "import test\n").unwrap();
     let output = support::ferropy(&dir)
         .args(["build", "--python-version", python, "gui.py"])
         .output()
@@ -69,7 +69,7 @@ fn rejects_packages_left_out(python: &str) {
     assert!(!output.status.success(), "{error}");
     assert!(
         error.contains(
-            "importing `tkinter` in a program that runs in the embedded interpreter is not supported"
+            "importing `test` in a program that runs in the embedded interpreter is not supported"
         ),
         "{error}"
     );
@@ -79,22 +79,22 @@ fn rejects_packages_left_out(python: &str) {
         "function",
         python,
         python,
-        "def g():\n    import tkinter",
+        "def g():\n    import test",
     );
     let error = build();
     assert!(
         error.contains(
-            "importing `tkinter` in a program that runs in the embedded interpreter is not supported"
+            "importing `test` in a program that runs in the embedded interpreter is not supported"
         ),
         "{error}"
     );
 
     let (site, build) = rejected(&dir, "installed", python, python, "import gui");
-    fs::write(site.join("gui.py"), "import tkinter\n").unwrap();
+    fs::write(site.join("gui.py"), "import test\n").unwrap();
     let error = build();
     assert!(
         error.contains(
-            "importing `gui`, which imports `tkinter`, in a program that runs in the embedded \
+            "importing `gui`, which imports `test`, in a program that runs in the embedded \
              interpreter is not supported"
         ),
         "{error}"
@@ -108,16 +108,16 @@ fn rejects_packages_left_out(python: &str) {
 fn builds_past_doctest_imports_left_out(python: &str) {
     let dir = support::test_dir();
     let site = venv(&dir, python);
-    fs::write(site.join("gui.py"), "import tkinter\n").unwrap();
+    fs::write(site.join("gui.py"), "import test\n").unwrap();
     fs::write(dir.join("widgets.py"), "import gui\n").unwrap();
-    fs::write(dir.join("helpers.py"), "import turtle\n").unwrap();
+    fs::write(dir.join("helpers.py"), "import test.support\n").unwrap();
     let program = indoc! {r#"
         import doctest
 
 
         def untyped(x):
             """
-            >>> import tkinter
+            >>> import test
             >>> import gui
             >>> import widgets
             >>> import helpers
@@ -219,7 +219,7 @@ fn imports_only_what_runs(python: &str) {
                 import fastext
 
             def speed():
-                import heavy, tkinter
+                import heavy, test
                 return heavy.fastext.run()
 
             def answer():

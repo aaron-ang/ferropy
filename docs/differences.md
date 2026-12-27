@@ -83,8 +83,13 @@ Other interpreter settings, including `PYTHONOPTIMIZE`, `PYTHONWARNINGS`,
 
 ## Standard library
 
-The standard library leaves out `tkinter`, `_tkinter`, `turtle`, `turtledemo`,
-`idlelib` and `test`, and a build that imports one fails.
+The standard library leaves out `test`, and a build that imports it fails.
+
+Tcl and Tk, with `tkinter`, `turtle`, `turtledemo` and `idlelib`, come only with
+a program that imports one of them, itself or through an installed package. The
+build does not see a load through `importlib` or from a compiled extension
+module, so name the module with `--include`, as in `--include tkinter`. On
+Linux, Tk windows need an X server, as under CPython.
 
 ## Installed packages
 

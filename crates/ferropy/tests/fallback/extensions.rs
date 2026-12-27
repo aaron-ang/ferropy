@@ -208,13 +208,34 @@ fn rejects_stable_abi_extension_modules(python: &str) {
     );
 }
 
+fn directories(parent: &Path) -> Vec<PathBuf> {
+    fs::read_dir(parent)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .collect()
+}
+
 // Build `EXTENSION` with the extension module built with `features`, run
 // it as CPython does, and return the binary.
 fn runs_extension(dir: &Path, python: &str, features: &[&str]) -> PathBuf {
     let site = venv(dir, python);
     install_extension(dir, &site, python, features);
     let binary = build(dir, EXTENSION, python);
-    let native = run(&mut native(&binary));
+    let cache = dir.join("cache");
+    let native = run(native(&binary).env("FERROPY_CACHE_DIR", &cache));
+    // Only `_native`, whose imports the build cannot see, imports the module
+    // that imports `tkinter`, so the binary has no Tk.
+    let [home] = &directories(&cache.join("stdlib"))[..] else {
+        panic!("{python}: the binary unpacks more than one standard library");
+    };
+    let library = if cfg!(windows) {
+        home.join("Lib")
+    } else {
+        home.join(format!("lib/python{python}"))
+    };
+    assert!(library.join("os.py").is_file());
+    assert!(!library.join("tkinter").exists());
     let expected = run(support::cpython(python)
         .current_dir(dir)
         .env("PYTHONPATH", &site)

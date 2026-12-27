@@ -211,7 +211,7 @@ fn ignores_doctests_the_program_never_runs(python: &str) {
     let program = indoc! {r#"
         def untyped(x):
             """
-            >>> import tkinter
+            >>> import test
             """
             return x
 
@@ -369,7 +369,7 @@ fn rejects_unknown_includes(python: &str) {
         |name| try_build(&dir, [("app.py", program)], python, &["--include", name]).unwrap_err();
     insta::assert_snapshot!(rejection("nosuch"), @"error[unresolved-import]: `--include nosuch` without such a module in the program, its Python environment or the standard library is not supported");
     insta::assert_snapshot!(rejection("nosuch.module"), @"error[unresolved-import]: `--include nosuch.module` without such a module in the program, its Python environment or the standard library is not supported");
-    insta::assert_snapshot!(rejection("tkinter"), @"error[unsupported-syntax]: `--include tkinter` in a program that runs in the embedded interpreter is not supported");
+    insta::assert_snapshot!(rejection("test"), @"error[unsupported-syntax]: `--include test` in a program that runs in the embedded interpreter is not supported");
 }
 
 fn bundles_the_export_marker(python: &str) {

@@ -42,6 +42,15 @@ pub(crate) use wheel::{check as check_wheel, resources as wheel_resources};
 
 const EMBEDDED: &str = "in a program that runs in the embedded interpreter";
 
+/// What the program's imports need besides its own modules.
+pub(crate) struct Installed {
+    /// The files of installed distributions, with their archive names. A
+    /// name ending in a slash is a directory.
+    pub(crate) files: Vec<(PathBuf, String)>,
+    /// The top-level names of the standard library modules they reach.
+    pub(crate) standard_library: BTreeSet<String>,
+}
+
 /// Modules available in a specific build of `CPython`.
 pub(crate) struct StandardLibrary {
     /// The directory of Python sources.

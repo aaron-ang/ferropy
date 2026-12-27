@@ -5,7 +5,7 @@
 //! module of the program shares a directory with the standard library.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{Cursor, Write as _},
     path::{Path, PathBuf},
@@ -15,20 +15,13 @@ use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-use super::{distribution::Python, libraries};
+use super::{distribution::Python, libraries, tk};
 use crate::build::resources::{self, LICENSES, Resources, layout};
 use crate::codegen::Sources;
 
-/// Standard library packages the archive leaves out: Tk needs its Tcl
-/// scripts on disk, and `CPython`'s test suite would double every binary.
-pub(in crate::build) const MISSING: &[&str] = &[
-    "_tkinter",
-    "idlelib",
-    "test",
-    "tkinter",
-    "turtle",
-    "turtledemo",
-];
+/// Standard library packages the archive leaves out: `CPython`'s test suite
+/// would double every binary.
+pub(in crate::build) const MISSING: &[&str] = &["test"];
 
 const SKIPPED: &[&str] = &["lib-dynload", "site-packages"];
 
@@ -101,32 +94,39 @@ pub(super) fn archive(sources: &Sources, resources: &Resources) -> Result<Vec<u8
 
 /// Return the shared archive of the standard library, extension modules
 /// and licenses of the `CPython` build
-/// `python`, described by its `metadata`.
+/// `python`, described by its `metadata`, for the program `sources`
+/// describes.
 ///
-/// Only the build and this code decide its contents, so it is written once
-/// beside the build.
+/// Only the build, this code and whether the program imports Tk decide its
+/// contents, so it is written once beside the build with Tk and once
+/// without.
 ///
 /// # Errors
 ///
 /// Returns an error if the build cannot be read.
-pub(super) fn stdlib(python: &Python, metadata: &Value) -> Result<Vec<u8>> {
+pub(super) fn stdlib(python: &Python, metadata: &Value, sources: &Sources) -> Result<Vec<u8>> {
+    let tk = tk::PACKAGES
+        .iter()
+        .any(|package| sources.standard_library.contains(*package));
     python.cached(
-        "stdlib",
+        if tk { "stdlib-tk" } else { "stdlib" },
         "zip",
         concat!(
             include_str!("bundle.rs"),
             "\0",
-            include_str!("libraries.rs")
+            include_str!("libraries.rs"),
+            "\0",
+            include_str!("tk.rs")
         ),
         |bytes| {
             ZipArchive::new(Cursor::new(&bytes)).ok()?;
             Some(bytes)
         },
-        || write_stdlib(&python.dir, metadata),
+        || write_stdlib(&python.dir, metadata, tk),
     )
 }
 
-fn write_stdlib(python: &Path, metadata: &Value) -> Result<Vec<u8>> {
+fn write_stdlib(python: &Path, metadata: &Value, tk: bool) -> Result<Vec<u8>> {
     let path = |key: &str| {
         metadata["python_paths"][key]
             .as_str()
@@ -134,23 +134,42 @@ fn write_stdlib(python: &Path, metadata: &Value) -> Result<Vec<u8>> {
             .with_context(|| format!("PYTHON.json names no `{key}` directory"))
     };
     let (install, stdlib) = (path("data")?, path("stdlib")?);
-    let prefix = stdlib
-        .strip_prefix(&install)
-        .context("the standard library lies outside the installation")?
-        .to_string_lossy()
-        .replace('\\', "/");
+    let installed = |path: &Path| {
+        let name = path
+            .strip_prefix(&install)
+            .with_context(|| format!("{} lies outside the installation", path.display()))?;
+        Ok::<_, anyhow::Error>(name.to_string_lossy().replace('\\', "/"))
+    };
+    let prefix = installed(&stdlib)?;
+    let left_out = if tk {
+        MISSING.to_vec()
+    } else {
+        [MISSING, tk::PACKAGES].concat()
+    };
 
     let mut zip = Archive::new();
-    zip.stdlib(&stdlib, &format!("{prefix}/"), true)?;
+    zip.stdlib(&stdlib, &format!("{prefix}/"), Some(&left_out))?;
     // CPython warns unless it finds the directory of extension modules
     // that load from files: `DLLs` on Windows, which holds them, and
     // `lib-dynload` in the standard library elsewhere, which a static build
     // leaves empty.
-    let extensions = libraries::extensions(python, metadata)?;
+    let mut extensions: BTreeMap<_, _> = libraries::extensions(python, metadata)?
+        .into_iter()
+        .map(|(path, name)| (name, path))
+        .collect();
     if extensions.is_empty() {
         zip.directory(&format!("{prefix}/lib-dynload/"))?;
     }
-    for (path, name) in extensions {
+    if tk {
+        let tk = tk::find(python, metadata)?;
+        for path in tk.libraries {
+            extensions.insert(installed(&path)?, path);
+        }
+        for dir in tk.scripts {
+            zip.stdlib(&dir, &format!("{}/", installed(&dir)?), None)?;
+        }
+    }
+    for (name, path) in extensions {
         zip.file(
             &name,
             &fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?,
@@ -185,8 +204,10 @@ impl Archive {
 
     // Packages keep their resources; top-level files remain Python modules.
     // Bytecode depends on runtime activity; build inputs are not runtime resources.
-    fn stdlib(&mut self, dir: &Path, prefix: &str, top: bool) -> Result<()> {
-        let left_out = |name: &str| top && MISSING.contains(&name);
+    // Only the standard library's own directory has packages to leave out.
+    fn stdlib(&mut self, dir: &Path, prefix: &str, missing: Option<&[&str]>) -> Result<()> {
+        let top = missing.is_some();
+        let left_out = |name: &str| missing.is_some_and(|missing| missing.contains(&name));
         for path in sorted(dir)? {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             let kind = fs::symlink_metadata(&path)?.file_type();
@@ -195,7 +216,7 @@ impl Archive {
                     || left_out(&name)
                     || top && (SKIPPED.contains(&name.as_ref()) || name.starts_with("config-")))
                 {
-                    self.stdlib(&path, &format!("{prefix}{name}/"), false)?;
+                    self.stdlib(&path, &format!("{prefix}{name}/"), None)?;
                 }
             } else if kind.is_file()
                 && (!top || name.ends_with(".py"))

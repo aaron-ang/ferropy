@@ -1,6 +1,5 @@
-#[cfg(any(target_os = "macos", windows))]
-use std::collections::BTreeSet;
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -19,6 +18,7 @@ fn sources(root: &Path) -> Sources {
         modules: vec![root.join("app.py")],
         root,
         files: Vec::new(),
+        standard_library: BTreeSet::new(),
         embedded: Vec::new(),
         native: None,
         units: 1,

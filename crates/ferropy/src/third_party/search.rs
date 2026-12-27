@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     ffi::OsStr,
     iter,
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use anyhow::{Context, Result};
@@ -25,7 +25,7 @@ use ty_python_semantic::{Db, SemanticModel};
 
 use self::locate::{Found, Place};
 use super::record::Index;
-use super::{EMBEDDED, StandardLibrary, Target, archived, disk, resolve, source, top};
+use super::{EMBEDDED, Installed, StandardLibrary, Target, archived, disk, resolve, source, top};
 use crate::analysis::dead::Dead;
 use crate::diagnostics::Report;
 use crate::program;
@@ -41,8 +41,7 @@ use crate::syntax;
 /// interpreter that runs the program, which only an extension module needs.
 /// `stdlib` describes its standard library, which only an include of a
 /// standard library module needs. `embedded_roots` supplies compiler-owned
-/// Python modules after the program's directory. Return the files the archive
-/// needs, with their archive names; a name ending in a slash is a directory.
+/// Python modules after the program's directory.
 ///
 /// # Errors
 ///
@@ -65,7 +64,7 @@ pub(crate) fn installed(
     stdlib: &dyn Fn() -> Result<StandardLibrary>,
     decode: &dyn Fn(&SystemPath) -> Result<Option<String>>,
     report: &mut Report,
-) -> Result<Vec<(PathBuf, String)>> {
+) -> Result<Installed> {
     let tops = own_packages(db, root, program);
     let outside =
         |top: &str| !tops.contains(top) && !sys::is_known_standard_library(python.minor, top);
@@ -137,10 +136,14 @@ pub(crate) fn installed(
         extensions: Vec::new(),
         imported: 0,
         namespaces: BTreeSet::new(),
+        standard_library: BTreeSet::new(),
         rejected: Vec::new(),
         unknown: Vec::new(),
     };
     search.run(program, doctests.then_some(python), include)?;
+    // Walking the distributions of extension modules reaches more of the
+    // standard library, but no import is known to run there.
+    let standard_library = search.standard_library.clone();
     search.environment(environment.as_ref(), python);
     let roots = sites
         .iter()
@@ -161,10 +164,15 @@ pub(crate) fn installed(
             || name != "__main__.py" && (search.local.contains(name) || outside(top(name)))
     });
     search.check(&files)?;
-    if search.report(report) || files.is_empty() && search.namespaces.is_empty() {
-        return Ok(Vec::new());
-    }
-    Ok(archived(files, &search.namespaces, outside))
+    let files = if search.report(report) || files.is_empty() && search.namespaces.is_empty() {
+        Vec::new()
+    } else {
+        archived(files, &search.namespaces, outside)
+    };
+    Ok(Installed {
+        files,
+        standard_library,
+    })
 }
 
 fn own_packages(
@@ -215,6 +223,8 @@ struct Search<'db> {
     // walk of native distributions.
     imported: usize,
     namespaces: BTreeSet<String>,
+    // The top-level names of the standard library modules reached.
+    standard_library: BTreeSet<String>,
     rejected: Vec<(usize, String)>,
     unknown: Vec<usize>,
 }
@@ -436,7 +446,7 @@ impl Search<'_> {
     // A standard library module needs no files from the environment.
     // Only an explicit include has to exist. An installed distribution
     // may guard an import of a module for a different platform.
-    fn standard_library(&mut self, import: &Import) -> bool {
+    fn in_standard_library(&mut self, import: &Import) -> bool {
         let path = resolve(self.db, self.resolver, self.root, import.file, &import.name)
             .and_then(|module| module.search_path(self.db));
         // The frozen `os` module registers the platform's path module as
@@ -524,7 +534,8 @@ impl Search<'_> {
                 return Ok(());
             }
         }
-        if !local && self.standard_library(import) {
+        if !local && self.in_standard_library(import) {
+            self.standard_library.insert(top.to_owned());
             return Ok(());
         }
         match found {

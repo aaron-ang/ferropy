@@ -1,4 +1,4 @@
-use std::{fs::File, io::Write as _, path::Path};
+use std::{collections::BTreeSet, fs::File, io::Write as _, path::Path};
 
 use ruff_db::system::SystemPathBuf;
 use zip::{ZipWriter, write::SimpleFileOptions};
@@ -12,6 +12,7 @@ fn sources(root: &Path) -> Sources {
         modules: vec![root.join("pkg/__init__.py")],
         root,
         files: Vec::new(),
+        standard_library: BTreeSet::new(),
         embedded: Vec::new(),
         native: None,
         units: 1,

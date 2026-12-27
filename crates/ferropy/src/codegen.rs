@@ -27,7 +27,7 @@ mod stmt;
 mod unwind;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     error::Error,
     fmt,
     path::PathBuf,
@@ -261,6 +261,9 @@ pub struct Sources {
     /// Files of installed distributions with their archive names. A name
     /// ending in a slash is a directory.
     pub files: Vec<(PathBuf, String)>,
+    /// The top-level names of the standard library modules it imports, itself
+    /// or through installed distributions.
+    pub(crate) standard_library: BTreeSet<String>,
     pub(crate) embedded: Vec<(&'static str, &'static str)>,
     /// The native code that runs part of the program, if any does.
     pub(crate) native: Option<cpython::Mixed>,
@@ -360,7 +363,7 @@ pub(crate) fn sources(
         free_threaded: free_threaded(python, &modules[0], version)?,
     };
     let embedded = exports::embedded(&db, &programs);
-    let files = third_party::installed(
+    let installed = third_party::installed(
         &db,
         &root,
         &embedded.roots,
@@ -377,7 +380,7 @@ pub(crate) fn sources(
     if let Err(report) = report.check() {
         return Err(report.render(&db, file, path, format).into());
     }
-    let files = files?;
+    let installed = installed?;
     let native = if native {
         mixed(&db, &programs[0], &root, release)?
     } else {
@@ -388,7 +391,8 @@ pub(crate) fn sources(
         python: release,
         root,
         modules,
-        files,
+        files: installed.files,
+        standard_library: installed.standard_library,
         embedded: embedded.files,
         native,
         units,
