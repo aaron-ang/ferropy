@@ -57,7 +57,7 @@ pub use list::{ListIter, PyList};
 pub use module::{Global, Module, Owner, Unbind};
 pub use num_complex::Complex64;
 pub use number::{Op, PyNumber};
-pub use object::{AnyObject, Attribute, Description, Finalizer, Instance, Object};
+pub use object::{AnyObject, Attribute, Description, Finalizer, Handle, Instance, Object};
 pub use python::Python;
 pub use range::{Range, range};
 pub use set::{PyFrozenSet, PySet, SetIter, Source};

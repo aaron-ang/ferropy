@@ -17,7 +17,7 @@ use ty_python_semantic::{
 };
 
 use super::{
-    Crate, Emitter, Signature, Unsupported, classes,
+    Crate, Emitter, Mismatch, Signature, Unsupported, classes,
     expr::{self, Typed},
     projection::Consumption,
     scope::Storage,
@@ -26,7 +26,7 @@ use super::{
 };
 use crate::analysis::{self, classes::Role, closure, flow, rebinding};
 use crate::exports;
-use crate::rust_type::RustType;
+use crate::rust_type::{Class, RustType};
 use crate::syntax;
 
 // The type that holds any argument an annotation admits, such as a `bool`
@@ -62,9 +62,12 @@ fn call_free(model: &SemanticModel, stmt: &Stmt, marker: bool) -> bool {
                     .chain(def.returns.as_deref())
                     .all(plain_annotation)
         }
-        // The gate accepts only method decorators that call nothing.
+        // The gate accepts only method decorators that call nothing, and
+        // bases without hooks.
         Stmt::ClassDef(class) => {
-            class.arguments.is_none() && class.body.iter().all(|stmt| call_free(model, stmt, true))
+            class.bases().iter().all(plain_annotation)
+                && class.keywords().is_empty()
+                && class.body.iter().all(|stmt| call_free(model, stmt, true))
         }
         Stmt::Pass(_) | Stmt::Import(_) | Stmt::ImportFrom(_) => true,
         Stmt::Expr(s) => plain_value(&s.value),
@@ -213,13 +216,28 @@ impl Emitter<'_, '_> {
             needs_wide: false,
         };
         self.functions.insert(class.name.to_string(), signature);
-        self.in_class(index, |scope| {
-            for (def, key, role) in scope.methods(index, class) {
-                let declared = scope.declare(def, key, None, false, last_effect, Some(role));
-                scope.undeclared(def, declared)?;
-            }
-            Ok(())
-        })
+        // Each class that inherits a method has its own copy, whose `self` has
+        // the type of that class's objects.
+        for concrete in self.program.classes.family(index).collect::<Vec<_>>() {
+            self.in_class(index, concrete, |scope| {
+                for (def, key, role) in scope.methods(index, class) {
+                    let key = classes::copy_key(key, index, concrete);
+                    let declared = scope.declare(def, key, None, false, last_effect, Some(role));
+                    scope.undeclared(def, declared)?;
+                }
+                Ok::<_, anyhow::Error>(())
+            })?;
+        }
+        // The runtime calls these copies, which no code names.
+        if let Some((owner, _)) = self.classes.finalizer(index)
+            && owner != index
+        {
+            let owner_class = &self.classes.entries[owner];
+            let key = classes::method_key(&owner_class.statement.name, "__del__", Role::Method);
+            let key = classes::copy_key(key, owner, index);
+            self.shared.inherited.insert((owner_class.module, key));
+        }
+        Ok(())
     }
 
     // Declare the functions defined in the scope of the last function in
@@ -383,7 +401,7 @@ impl Emitter<'_, '_> {
                     class_parameter = name;
                 } else {
                     let class = self.class.expect("a class holds its methods");
-                    params.push(self.program.classes.object(class));
+                    params.push(self.program.classes.exact(class));
                     names.push(name);
                     defaults.push(None);
                 }
@@ -398,7 +416,7 @@ impl Emitter<'_, '_> {
             let default = match param.default.as_deref() {
                 Some(default) => {
                     let captures = nested.then_some(&mut captures);
-                    let local = default_key(&key, param.name());
+                    let local = default_key(classes::original(&key), param.name());
                     Some(self.declare_default(default, &mut ty, local, captures)?)
                 }
                 None => None,
@@ -542,13 +560,13 @@ impl Emitter<'_, '_> {
     }
 
     fn implicit_parameter(&self, def: &StmtFunctionDef) -> Implicit {
-        let Some(class) = self.class else {
+        let (Some(class), Some(defining)) = (self.class, self.defining) else {
             return Implicit::None;
         };
-        match self.classes.role_of(class, def).1 {
+        match self.classes.role_of(defining, def).1 {
             Role::Static | Role::Decorated => Implicit::None,
             Role::Class => Implicit::Class,
-            _ => Implicit::Object(self.program.classes.object(class)),
+            _ => Implicit::Object(self.program.classes.exact(class)),
         }
     }
 
@@ -824,7 +842,12 @@ impl Emitter<'_, '_> {
         name: &str,
         captured: usize,
     ) -> Result<(Bound<'c>, Vec<bool>)> {
-        let invalid = || anyhow!("{}: invalid call to {name}", self.location(call.start()));
+        let invalid = || {
+            Mismatch::error(format!(
+                "{}: invalid call to {name}",
+                self.location(call.start())
+            ))
+        };
         let positions = sig.positions().max(captured);
         let variadic = sig.variadic(Kind::Variadic);
         let keywords = sig.variadic(Kind::Keywords);
@@ -913,7 +936,7 @@ impl Emitter<'_, '_> {
 
     // Call a first-party function, filling in defaults for missing arguments.
     pub(super) fn invoke(&mut self, call: &ExprCall, sig: Signature, name: &str) -> Result<Typed> {
-        self.invoke_on(call, sig, name, Receiver::None)
+        self.invoke_on(call, sig, name, &Receiver::None)
     }
 
     // Call a function that takes `receiver` before the arguments.
@@ -922,7 +945,7 @@ impl Emitter<'_, '_> {
         call: &ExprCall,
         mut sig: Signature,
         name: &str,
-        receiver: Receiver,
+        receiver: &Receiver,
     ) -> Result<Typed> {
         let captured = sig.captures.len() + usize::from(!matches!(receiver, Receiver::None));
         let (bound, given) = self.bind_arguments(call, &sig, name, captured)?;
@@ -941,9 +964,15 @@ impl Emitter<'_, '_> {
         let mut sources = vec![None; sig.params.len()];
         let mut emitted = Vec::new();
         let (mut positional, mut keywords) = (Vec::new(), Vec::new());
-        if let Receiver::Object(object) = receiver {
-            let value = self.receiver(&sig, object)?;
-            emitted.push((captured - 1, object, TokenStream::new(), value));
+        match receiver {
+            Receiver::Object(object, value) => {
+                let value = self.receiver(&sig, object, value.clone())?;
+                emitted.push((captured - 1, *object, TokenStream::new(), value));
+            }
+            Receiver::This(value) => {
+                arguments[captured - 1] = Some((call.start(), value.clone()));
+            }
+            Receiver::None | Receiver::New(_) => {}
         }
         for &(index, arg) in &bound {
             if let Some((_, Kind::Variadic | Kind::Keywords)) = sig.names[index] {
@@ -980,27 +1009,17 @@ impl Emitter<'_, '_> {
             }
             match kind {
                 Some(Kind::Variadic) => positional.push(value.0),
-                Some(Kind::Keywords) => {
-                    let (name, value) = (keyword_name(call, arg), value.0);
-                    keywords.push(quote!((Value::Str(#name.to_owned()), #value)));
-                }
+                Some(Kind::Keywords) => keywords.push(keyword_item(call, arg, &value.0)),
                 _ => arguments[index] = Some((arg.start(), value)),
             }
         }
-        if let Some(index) = sig.variadic(Kind::Variadic) {
-            let tuple = quote!(PyTuple::new(vec![#(#positional),*]));
-            arguments[index] = Some((call.start(), (tuple, RustType::Tuple)));
-        }
-        if let Some(index) = sig.variadic(Kind::Keywords) {
-            let dict = quote!(PyDict::from_pairs(vec![#(#keywords),*])?);
-            arguments[index] = Some((call.start(), (dict, RustType::Dict)));
-        }
+        collect(&sig, call.start(), &positional, &keywords, &mut arguments);
         for (index, given) in given.iter().enumerate() {
             if !given && sig.defaults[index].is_some() {
                 arguments[index] = Some((call.start(), self.fallback(&sig, index, call.start())?));
             }
         }
-        if let Receiver::New(class) = receiver {
+        if let &Receiver::New(class) = receiver {
             temporaries.push(created(class));
             let (code, object) = self.built(call, class, sig, arguments, &reachable, &sources)?;
             return Ok((quote!(({ #(#temporaries)* #code })), object));
@@ -1014,13 +1033,122 @@ impl Emitter<'_, '_> {
         })
     }
 
-    // The object a method call passes first.
-    fn receiver(&mut self, sig: &Signature, object: &Expr) -> Result<Typed> {
-        if sig.borrowed[sig.captures.len()] {
-            self.object(object)
+    // The object a method call passes first, which `value` borrows when a
+    // local holds it.
+    fn receiver(&mut self, sig: &Signature, object: &Expr, value: Typed) -> Result<Typed> {
+        if sig.borrowed[sig.captures.len()] || !object.is_name_expr() {
+            Ok(value)
         } else {
             self.expr(object)
         }
+    }
+
+    // Call the method in `targets` for the class of `object`, which code
+    // passes as the first argument when `explicit` is set.
+    pub(super) fn invoke_dispatched(
+        &mut self,
+        call: &ExprCall,
+        name: &str,
+        (object, (value, class)): (&Expr, (TokenStream, &'static Class)),
+        targets: &[(usize, Signature)],
+        passed: Passed,
+    ) -> Result<Typed> {
+        if unpacks(call) {
+            return Err(Unsupported::error(
+                call,
+                "unsupported-operation",
+                format!(
+                    "argument unpacking in a call to `{name}`, which can call several methods,"
+                ),
+                false,
+            ));
+        }
+        let captured = usize::from(passed == Passed::Bound);
+        let bindings = targets
+            .iter()
+            .map(|(_, sig)| self.bind_arguments(call, sig, name, captured))
+            .collect::<Result<Vec<_>>>()?;
+        let mut statements = Vec::new();
+        let object = if self.stable(object) {
+            value
+        } else {
+            let value = stmt::ungroup(value);
+            statements.push(quote!(let object = #value;));
+            quote!(object)
+        };
+        let mut values = Vec::new();
+        let given = usize::from(passed == Passed::Explicit);
+        for position in given..bindings[0].0.len() {
+            let (index, arg) = bindings[0].0[position];
+            if analysis::unreachable(&self.model, arg.range()) {
+                values.push((arg, false, (quote!(unreachable!()), RustType::None)));
+                continue;
+            }
+            let sig = shared_parameter(targets, &bindings, position, name)?;
+            let (setup, mut value) = self.argument(&sig, index, arg)?;
+            statements.push(setup);
+            if !self.stable(arg) {
+                let temporary = format_ident!("a{position}");
+                let code = stmt::ungroup(value.0);
+                statements.push(quote!(let #temporary = #code;));
+                value.0 = quote!(#temporary);
+            }
+            values.push((arg, true, value));
+        }
+        let (code, ty) =
+            self.dispatch(call.start(), &object, class, |scope, concrete, object| {
+                let position = targets.iter().position(|(target, _)| *target == concrete);
+                let position = position.expect("every class of the object has a target");
+                let sig = targets[position].1.clone();
+                let (bound, given) = &bindings[position];
+                let mut arguments = vec![None; sig.params.len()];
+                let mut reachable = vec![true; sig.params.len()];
+                let mut sources = vec![None; sig.params.len()];
+                if passed != Passed::Unused {
+                    let object = if sig.borrowed[0] {
+                        object
+                    } else {
+                        quote!(#object.clone())
+                    };
+                    let object = (object, scope.program.classes.exact(concrete));
+                    arguments[0] = Some((call.start(), object));
+                }
+                let explicit = usize::from(passed == Passed::Explicit);
+                let (mut positional, mut keywords) = (Vec::new(), Vec::new());
+                for (&(index, _), (arg, runs, value)) in bound[explicit..].iter().zip(&values) {
+                    let mut value = value.clone();
+                    match sig.collects(index) {
+                        Some(Kind::Variadic) => {
+                            positional.push(expr::boxed(value));
+                            continue;
+                        }
+                        Some(_) => {
+                            keywords.push(keyword_item(call, arg, &expr::boxed(value)));
+                            continue;
+                        }
+                        None => {}
+                    }
+                    if !runs {
+                        value.1 = sig.params[index];
+                    }
+                    reachable[index] = *runs;
+                    sources[index] = Some(*arg);
+                    arguments[index] = Some((arg.start(), value));
+                }
+                collect(&sig, call.start(), &positional, &keywords, &mut arguments);
+                for (index, given) in given.iter().enumerate() {
+                    if !given && sig.defaults[index].is_some() {
+                        arguments[index] =
+                            Some((call.start(), scope.fallback(&sig, index, call.start())?));
+                    }
+                }
+                scope.call_copy(sig, arguments, &reachable, &sources)
+            })?;
+        Ok(if statements.iter().all(TokenStream::is_empty) {
+            (code, ty)
+        } else {
+            (quote!(({ #(#statements)* #code })), ty)
+        })
     }
 
     // Pass the object of `class` that `created` holds to its `__init__`,
@@ -1034,7 +1162,7 @@ impl Emitter<'_, '_> {
         reachable: &[bool],
         sources: &[Option<&Expr>],
     ) -> Result<Typed> {
-        let object = self.program.classes.object(class);
+        let object = self.program.classes.exact(class);
         let first = sig.captures.len();
         let passed = if sig.borrowed[first] {
             quote!(object)
@@ -1058,6 +1186,18 @@ impl Emitter<'_, '_> {
             RustType::Callable(callable) => {
                 let (setup, function) = self.function_argument(arg, callable)?;
                 (setup, (function, sig.params[index]))
+            }
+            ty if ty != RustType::Value
+                && (arg.is_lambda_expr()
+                    || matches!(
+                        arg.inferred_type(&self.model),
+                        Some(Type::FunctionLiteral(_))
+                    )) =>
+            {
+                return Err(Mismatch::error(format!(
+                    "{}: expected {ty}, got a function",
+                    self.location(arg.start())
+                )));
             }
             RustType::Iterable => (TokenStream::new(), self.iterable(arg)?),
             // Functions, classes, `range` objects and dict views have no
@@ -1118,13 +1258,16 @@ impl Emitter<'_, '_> {
         mut sig: Signature,
         bound: &Bound,
         given: &[bool],
-        receiver: Receiver,
+        receiver: &Receiver,
     ) -> Result<Typed> {
         let mut statements = Vec::new();
         let mut arguments = self.capture_arguments(&mut sig, call.start())?;
         let captured = sig.captures.len() + usize::from(!matches!(receiver, Receiver::None));
-        if let Receiver::Object(object) = receiver {
-            let mut value = self.receiver(&sig, object)?;
+        if let Receiver::This(value) = receiver {
+            arguments[captured - 1] = Some((call.start(), value.clone()));
+        }
+        if let Receiver::Object(object, value) = receiver {
+            let mut value = self.receiver(&sig, object, value.clone())?;
             if !self.stable(object) {
                 let code = stmt::ungroup(value.0);
                 statements.push(quote!(let receiver = #code;));
@@ -1134,7 +1277,8 @@ impl Emitter<'_, '_> {
         }
         let mut reachable = vec![true; sig.params.len()];
         let mut sources = vec![None; sig.params.len()];
-        let function = format!("{}.{}()", self.program.modules[sig.module].name, sig.name);
+        let qualname = classes::original(&sig.name);
+        let function = format!("{}.{qualname}()", self.program.modules[sig.module].name);
         statements.push(quote!(let mut rest = rt::arguments::Arguments::new(#function);));
         let mut items = Items::default();
         for step in steps(call, &sig, bound) {
@@ -1160,7 +1304,7 @@ impl Emitter<'_, '_> {
             arguments[index] = Some((arg.start(), value));
         }
         // The object exists even when its `__init__` cannot take the arguments.
-        if let Receiver::New(class) = receiver {
+        if let &Receiver::New(class) = receiver {
             statements.push(created(class));
         }
         statements.push(bind_unpacked(call, &sig, bound, given, captured));
@@ -1183,7 +1327,7 @@ impl Emitter<'_, '_> {
             };
             arguments[index] = Some((call.start(), value));
         }
-        let (code, ty) = if let Receiver::New(class) = receiver {
+        let (code, ty) = if let &Receiver::New(class) = receiver {
             self.built(call, class, sig, arguments, &reachable, &sources)?
         } else {
             self.call_copy(sig, arguments, &reachable, &sources)?
@@ -1417,7 +1561,7 @@ impl Emitter<'_, '_> {
                 value
             });
         }
-        let id = sig.path(self.module, wide);
+        let id = sig.path(self.shared, self.module, wide);
         Ok((quote!(#id(#(#values),*)?), sig.returns))
     }
 
@@ -1438,7 +1582,12 @@ impl Emitter<'_, '_> {
             Some(Fallback::Captured(key)) => self
                 .captured_value(key, key)
                 .ok_or_else(|| anyhow!("{}: unbound default {key}", self.location(at)))?,
-            None => bail!("{}: missing argument", self.location(at)),
+            None => {
+                return Err(Mismatch::error(format!(
+                    "{}: missing argument",
+                    self.location(at)
+                )));
+            }
         })
     }
 
@@ -1457,18 +1606,65 @@ impl Emitter<'_, '_> {
 }
 
 // What a call passes before its arguments.
-#[derive(Clone, Copy)]
 pub(super) enum Receiver<'e> {
     None,
-    // The object whose method the code calls.
-    Object(&'e Expr),
+    // The object whose method the code calls, with its value.
+    Object(&'e Expr, Typed),
+    // The object that the method being emitted runs for.
+    This(Typed),
     // A new object of this class, which `__init__` receives.
     New(usize),
+}
+
+// How a call that depends on the class of an object passes the object.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Passed {
+    // `object.method()` passes it before the arguments.
+    Bound,
+    // `Class.method(object)` passes it as the first argument.
+    Explicit,
+    // A static or class method does not receive it.
+    Unused,
 }
 
 fn created(class: usize) -> TokenStream {
     let new = classes::new(class);
     quote!(let object = #new;)
+}
+
+// The signature that evaluates the argument at `position` for every method in
+// `targets`.
+fn shared_parameter(
+    targets: &[(usize, Signature)],
+    bindings: &[(Bound, Vec<bool>)],
+    position: usize,
+    name: &str,
+) -> Result<Signature> {
+    let (index, arg) = bindings[0].0[position];
+    let params = || {
+        let targets = targets.iter().zip(bindings);
+        targets.map(|((_, sig), (bound, _))| {
+            let index = bound[position].0;
+            match sig.collects(index) {
+                Some(_) => (RustType::Value, false),
+                None => (sig.params[index], sig.borrowed[index]),
+            }
+        })
+    };
+    let mut sig = targets[0].1.clone();
+    sig.borrowed[index] = params().all(|(_, borrowed)| borrowed);
+    let first = params().next().map_or(RustType::Value, |(ty, _)| ty);
+    sig.params[index] = first;
+    let special = |ty| matches!(ty, RustType::Callable(_) | RustType::Iterable);
+    if params().any(|(ty, _)| ty != first && (special(ty) || special(first))) {
+        return Err(Unsupported::error(
+            arg,
+            "unsupported-operation",
+            format!("argument that methods named `{name}` take as different types"),
+            false,
+        ));
+    }
+    Ok(sig)
 }
 
 // Report whether a call unpacks an iterable or a mapping.
@@ -1536,7 +1732,7 @@ fn bind_unpacked(
         + (captured - first)
         + usize::from(class.is_some());
     let leading = Literal::usize_unsuffixed(leading);
-    let qualname = &sig.name;
+    let qualname = classes::original(&sig.name);
     quote! {
         let mut bound =
             rest.bind(#qualname, &[#(#parameters),*], &[#(#passed),*], #leading)?;
@@ -1559,6 +1755,31 @@ fn keyword_name<'c>(call: &'c ExprCall, arg: &Expr) -> &'c str {
         .find(|keyword| keyword.value.range() == arg.range())
         .and_then(|keyword| keyword.arg.as_deref())
         .expect("a named keyword passes the argument")
+}
+
+// The item that a keyword argument adds to `**kwargs`.
+fn keyword_item(call: &ExprCall, arg: &Expr, value: &TokenStream) -> TokenStream {
+    let name = keyword_name(call, arg);
+    quote!((Value::Str(#name.to_owned()), #value))
+}
+
+// Pass `positional` and `keywords` to the parameters of `sig` that collect
+// the arguments which no other parameter takes.
+fn collect(
+    sig: &Signature,
+    at: TextSize,
+    positional: &[TokenStream],
+    keywords: &[TokenStream],
+    arguments: &mut [Option<(TextSize, Typed)>],
+) {
+    if let Some(index) = sig.variadic(Kind::Variadic) {
+        let tuple = quote!(PyTuple::new(vec![#(#positional),*]));
+        arguments[index] = Some((at, (tuple, RustType::Tuple)));
+    }
+    if let Some(index) = sig.variadic(Kind::Keywords) {
+        let dict = quote!(PyDict::from_pairs(vec![#(#keywords),*])?);
+        arguments[index] = Some((at, (dict, RustType::Dict)));
+    }
 }
 
 // The types of the unpacked values that a call passes by position and by

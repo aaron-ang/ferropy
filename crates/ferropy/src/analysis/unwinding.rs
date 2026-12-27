@@ -25,7 +25,7 @@ use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_core::{place::PlaceExpr, scope::FileScopeId, semantic_index, symbol::Symbol};
 use ty_python_semantic::{
     HasType, SemanticModel,
-    types::{KnownClass, Type, ide_support},
+    types::{KnownClass, Type},
 };
 
 use crate::{
@@ -466,9 +466,7 @@ impl<'a> Visitor<'a> for Scope<'_, '_> {
                 // type. Nothing gives that of an item, so no type covers one.
                 let ty = match expr {
                     Expr::Name(_) => expr.inferred_type(self.model),
-                    Expr::Attribute(attribute) => {
-                        ide_support::static_member_type_for_attribute(self.model, attribute)
-                    }
+                    Expr::Attribute(attribute) => analysis::attribute_type(self.model, attribute),
                     _ => None,
                 };
                 // ty does not narrow a property that the code assigns.

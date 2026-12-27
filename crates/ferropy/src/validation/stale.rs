@@ -135,26 +135,29 @@ impl Tests<'_, '_, '_> {
         let name = self.classes.mangled(self.class, &attr.attr);
         let holds =
             |ty: Option<Type>| ty.is_some_and(|ty| ty.is_assignable_to(db, &environment, read));
-        let class = &self.classes.classes[class];
-        class
-            .assignments
-            .iter()
-            .filter(|assignment| assignment.name == name)
-            .any(|assignment| match assignment.action {
-                Action::Bind => {
-                    let model = &self.program.modules[assignment.module].model;
-                    !holds(assignment.target.inferred_type(model))
-                }
-                Action::Augment => {
-                    !holds(ide_support::static_member_type_for_attribute(model, attr))
-                }
-                Action::Declare | Action::Delete => false,
-            })
-            || class.members.iter().any(|member| {
-                member.name == name
-                    && matches!(member.kind, MemberKind::Value(value)
-                        if !holds(value.inferred_type(&self.program.modules[class.module].model)))
-            })
+        self.classes.sharing(class, &name).any(|class| {
+            let class = &self.classes.entries[class];
+            class
+                .assignments
+                .iter()
+                .filter(|assignment| assignment.name == name)
+                .any(|assignment| match assignment.action {
+                    Action::Bind => {
+                        let model = &self.program.modules[assignment.module].model;
+                        !holds(assignment.target.inferred_type(model))
+                    }
+                    Action::Augment => {
+                        !holds(ide_support::static_member_type_for_attribute(model, attr))
+                    }
+                    Action::Declare | Action::Delete => false,
+                })
+                || class.members.iter().any(|member| {
+                    let model = &self.program.modules[class.module].model;
+                    member.name == name
+                        && matches!(member.kind, MemberKind::Value(value)
+                            if !holds(value.inferred_type(model)))
+                })
+        })
     }
 
     // Report whether the type of a list's or dictionary's item leaves out a

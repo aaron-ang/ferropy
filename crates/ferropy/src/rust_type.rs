@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, PoisonError};
-use std::{error::Error, fmt, hash::Hash};
+use std::{error::Error, fmt, hash::Hash, iter};
 
 use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote};
@@ -65,27 +65,90 @@ pub struct Class {
     pub index: usize,
     /// The name of the class.
     pub name: String,
+    /// The types that also hold its instances: those of the classes it
+    /// inherits from, in method resolution order.
+    pub bases: Vec<&'static Class>,
+    /// Whether the type also holds instances of the class's subclasses.
+    pub extended: bool,
+}
+
+impl Class {
+    // Report whether the type holds every value of `other`.
+    pub(crate) fn holds(&'static self, other: &'static Class) -> bool {
+        self == other || other.bases.contains(&self)
+    }
+}
+
+/// A class to add to a [`ClassTable`].
+pub(crate) struct Declared {
+    pub(crate) file: File,
+    /// Where the class's name stands in the file.
+    pub(crate) position: TextSize,
+    pub(crate) name: String,
+    /// The positions of the classes it inherits from, in method resolution
+    /// order.
+    pub(crate) bases: Vec<usize>,
 }
 
 /// The program's classes.
 #[derive(Debug, Default)]
 pub struct ClassTable {
     classes: Vec<&'static Class>,
+    // The types of the objects of each class itself, without its subclasses.
+    exact: Vec<&'static Class>,
     // By the file and position of each class name.
     index: HashMap<(File, TextSize), &'static Class>,
 }
 
 impl ClassTable {
-    /// Add the class whose name stands at `position` in `file`.
-    pub(crate) fn push(&mut self, file: File, position: TextSize, name: String) {
+    pub(crate) fn new(declared: &[Declared]) -> Self {
         static CLASSES: Interned<Class> = LazyLock::new(Mutex::default);
-        let index = self.classes.len();
-        let class = intern(&CLASSES, Class { index, name });
-        self.classes.push(class);
-        self.index.insert((file, position), class);
+        // A class's bases come before it, so that it can refer to them.
+        let mut order: Vec<_> = (0..declared.len()).collect();
+        order.sort_by_key(|&index| declared[index].bases.len());
+        let mut open: Vec<Option<&'static Class>> = vec![None; declared.len()];
+        let mut exact = open.clone();
+        for index in order {
+            let class = &declared[index];
+            let mut bases: Vec<_> = class.bases.iter().filter_map(|&base| open[base]).collect();
+            let extended = declared.iter().any(|other| other.bases.contains(&index));
+            let whole = intern(
+                &CLASSES,
+                Class {
+                    index,
+                    name: class.name.clone(),
+                    bases: bases.clone(),
+                    extended,
+                },
+            );
+            open[index] = Some(whole);
+            exact[index] = Some(whole);
+            if extended {
+                bases.insert(0, whole);
+                let own = Class {
+                    index,
+                    name: class.name.clone(),
+                    bases,
+                    extended: false,
+                };
+                exact[index] = Some(intern(&CLASSES, own));
+            }
+        }
+        let classes: Vec<_> = open.into_iter().flatten().collect();
+        let index = declared
+            .iter()
+            .zip(&classes)
+            .map(|(declared, &class)| ((declared.file, declared.position), class))
+            .collect();
+        Self {
+            classes,
+            exact: exact.into_iter().flatten().collect(),
+            index,
+        }
     }
 
-    /// The type of the instances of the class at position `index`.
+    /// The type of the instances of the class at position `index`, including
+    /// those of its subclasses.
     pub(crate) fn object(&self, index: usize) -> RustType {
         RustType::Object(self.classes[index])
     }
@@ -95,12 +158,26 @@ impl ClassTable {
         self.index.get(&(file, position)).map(|class| class.index)
     }
 
-    /// Resolve types in the body of the class at position `enclosing`, or
-    /// outside every class.
+    /// The type of the objects whose own class is at position `index`.
+    pub(crate) fn exact(&self, index: usize) -> RustType {
+        RustType::Object(self.exact[index])
+    }
+
+    /// The positions of the class at position `index` and its subclasses.
+    pub(crate) fn family(&self, index: usize) -> impl Iterator<Item = usize> + '_ {
+        let class = self.classes[index];
+        self.classes
+            .iter()
+            .filter(move |other| class.holds(other))
+            .map(|other| other.index)
+    }
+
+    /// Resolve types in code that runs for objects of the class at position
+    /// `enclosing`, or outside every class.
     pub(crate) fn scope(&self, enclosing: Option<usize>) -> ClassScope<'_> {
         ClassScope {
             table: self,
-            enclosing: enclosing.map(|index| self.classes[index]),
+            enclosing: enclosing.map(|index| self.exact[index]),
         }
     }
 }
@@ -109,7 +186,7 @@ impl ClassTable {
 #[derive(Debug, Clone, Copy)]
 pub struct ClassScope<'a> {
     table: &'a ClassTable,
-    // The class whose body holds the code, which `Self` means there.
+    // The class that `Self` means where the code stands.
     enclosing: Option<&'static Class>,
 }
 
@@ -122,9 +199,25 @@ impl ClassScope<'_> {
         ty: Type<'db>,
     ) -> Option<&'static Class> {
         match ty {
-            Type::Intersection(intersection) => intersection
-                .iter_positive(db)
-                .find_map(|item| self.instance(db, environment, item)),
+            // An instance of several classes has a class that inherits from
+            // all of them, which only their own relation can name.
+            Type::Intersection(intersection) => {
+                let most = |scope: Self| {
+                    let found: Vec<_> = intersection
+                        .iter_positive(db)
+                        .filter_map(|item| scope.instance(db, environment, item))
+                        .collect();
+                    let holds = |&class: &&'static Class| found.iter().all(|all| all.holds(class));
+                    found.iter().copied().find(holds)
+                };
+                // A test for a class that `Self` does not inherit from fails.
+                most(self).or_else(|| {
+                    most(Self {
+                        enclosing: None,
+                        ..self
+                    })
+                })
+            }
             Type::TypeVar(variable)
                 if matches!(
                     variable.typevar(db).kind(db),
@@ -259,6 +352,11 @@ impl RustType {
                 inner.join(other).optional()
             }
             _ if self.is_numeric() && other.is_numeric() => RustType::Number,
+            // The nearest class that both inherit from.
+            (RustType::Object(a), RustType::Object(b)) => iter::once(a)
+                .chain(a.bases.iter().copied())
+                .find(|base| base.holds(b))
+                .map_or(RustType::Value, RustType::Object),
             (RustType::Generator, RustType::Iterable)
             | (RustType::Iterable, RustType::Generator) => RustType::Iterable,
             _ => RustType::Value,
@@ -327,8 +425,13 @@ impl ToTokens for RustType {
             RustType::Generator => quote!(rt::Generator),
             RustType::Iterable => quote!(rt::Iterable),
             RustType::Object(class) => {
-                let class = format_ident!("C{}", class.index);
-                quote!(rt::Object<crate::classes::#class>)
+                let extended = class.extended;
+                let class = format_ident!("{}{}", if extended { "E" } else { "C" }, class.index);
+                if extended {
+                    quote!(crate::classes::#class)
+                } else {
+                    quote!(rt::Object<crate::classes::#class>)
+                }
             }
         });
     }

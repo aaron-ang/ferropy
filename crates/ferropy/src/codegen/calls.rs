@@ -22,7 +22,7 @@ impl Emitter<'_, '_> {
     ) -> Result<Typed> {
         let args = call.arguments.args.as_ref();
         if let Some(called) = self.class_call(call, inferred)? {
-            return specialized(called, inferred);
+            return self.widened(specialized(called, inferred)?, inferred, call.start());
         }
         if let Expr::Attribute(attr) = call.func.as_ref() {
             if let Some((sig, guard)) = self.module_attribute_function(call, attr, "calling")? {

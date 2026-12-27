@@ -1,9 +1,16 @@
 //! Emit the program's classes: a Rust struct for the attributes of each
 //! class's instances, and the code that builds, reads and changes objects.
 //!
+//! A struct also holds the attributes its class inherits, and each class has
+//! its own copy of the methods it inherits, so code for an object of a known
+//! class reads a field and calls a function directly. A value that can also
+//! hold objects of subclasses is an enum with a variant for each class.
+//!
 //! The values a class body binds are module state of the class's module,
 //! under names that no Python name can spell. Methods are functions like
 //! any other, which take the instance first.
+
+use std::collections::HashMap;
 
 use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Ident, TokenStream};
@@ -15,11 +22,11 @@ use ruff_text_size::{Ranged, TextSize};
 use ty_python_semantic::{HasType, types::Type};
 
 use super::{
-    Crate, Emitter, Shared, Signature, Unsupported, comparisons,
+    Emitter, Mismatch, Shared, Signature, Unsupported, comparisons,
     expr::{self, Typed},
-    functions::Receiver,
+    functions::{Passed, Receiver},
     imports,
-    module::{identifiers, runtime_imports},
+    module::{self, identifiers, runtime_imports},
     operands::Operand,
     projection::Consumption,
     stmt::{self, Source},
@@ -30,7 +37,8 @@ use crate::analysis::{
     ownership::Operations,
 };
 use crate::program::Program;
-use crate::rust_type::RustType;
+use crate::rust_type::{Class, RustType};
+use crate::syntax;
 
 // The path of the struct that holds the attributes of a class's instances.
 pub(super) fn path(class: usize) -> TokenStream {
@@ -53,17 +61,32 @@ pub(super) fn method_key(class: &str, name: &str, role: Role) -> String {
     }
 }
 
+// The key of the copy of a method that objects of the class `concrete` run,
+// given its key in the class `owner` that defines it.
+pub(super) fn copy_key(key: String, owner: usize, concrete: usize) -> String {
+    if concrete == owner {
+        key
+    } else {
+        format!("{key}@{concrete}")
+    }
+}
+
+// The name of a function without the class its copy is for.
+pub(super) fn original(key: &str) -> &str {
+    key.split('@').next().unwrap_or(key)
+}
+
 // Emit the module that holds the struct of each class.
 pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> TokenStream {
-    if classes.classes.is_empty() {
+    if classes.entries.is_empty() {
         return TokenStream::new();
     }
     let mut items = TokenStream::new();
-    for (index, class) in classes.classes.iter().enumerate() {
+    for (index, class) in classes.entries.iter().enumerate() {
         let mut attributes: Vec<_> = shared
             .attributes
             .iter()
-            .filter(|((owner, _), _)| *owner == index)
+            .filter(|((home, name), _)| *home == classes.home(index, name))
             .map(|((_, name), (slot, ty))| (*slot, name, *ty))
             .collect();
         attributes.sort_by_key(|(slot, ..)| *slot);
@@ -85,18 +108,14 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> T
                 }
             }
         });
-        let finalizer = classes.finalizer(index).and_then(|(owner, _)| {
-            let owner = &classes.classes[owner];
+        let finalizer = classes.finalizer(index).and_then(|(defining, _)| {
+            let owner = &classes.entries[defining];
             let key = method_key(&owner.statement.name, "__del__", Role::Method);
+            let key = copy_key(key, defining, index);
             shared.signatures[owner.module].get(&key)
         });
         let finalize = finalizer.map(|sig| {
-            let id = if sig.module == 0 && shared.kind == Crate::Binary {
-                let id = sig.id();
-                quote!(crate::#id)
-            } else {
-                sig.path(usize::MAX, false)
-            };
+            let id = shared.path(sig.module, &sig.id());
             let object = if sig.borrowed[0] {
                 quote!(object)
             } else {
@@ -116,10 +135,13 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> T
         let name = class.statement.name.as_str();
         let module = &program.modules[class.module].name;
         let doc = format!(" `{module}.{name}`");
+        let bases = classes.line(index).into_iter().skip(1);
+        let bases = bases.map(|base| format_ident!("D{base}"));
         items.extend(quote! {
             pub(crate) static #description: rt::Description = rt::Description {
                 name: #name,
                 module: #module,
+                bases: &[#(&#bases),*],
             };
             #[doc = #doc]
             #[derive(Default)]
@@ -130,9 +152,100 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> T
                 #finalize
             }
         });
+        if let RustType::Object(class) = program.classes.object(index)
+            && class.extended
+        {
+            items.extend(family(program, class, &attributes));
+        }
     }
     let imports = runtime_imports(&identifiers(&items));
     quote!(mod classes { #imports #items })
+}
+
+// The handle to an object of `class` or one of its subclasses. Attributes
+// that every one of them stores have the same field in each.
+fn family(
+    program: &Program,
+    class: &'static Class,
+    attributes: &[(usize, &String, RustType)],
+) -> TokenStream {
+    let name = format_ident!("E{}", class.index);
+    let own = description(class.index);
+    let classes: Vec<_> = program.classes.family(class.index).collect();
+    let variants: Vec<_> = classes.iter().map(|class| variant(*class)).collect();
+    let structs: Vec<_> = classes
+        .iter()
+        .map(|class| format_ident!("C{class}"))
+        .collect();
+    let fields = attributes.iter().map(|(slot, attribute, ty)| {
+        let (id, doc) = (format_ident!("a{slot}"), format!(" {attribute}"));
+        quote! {
+            #[doc = #doc]
+            #[inline]
+            pub(crate) fn #id(&self) -> &rt::Attribute<#ty> {
+                match self { #(Self::#variants(object) => &object.#id,)* }
+            }
+        }
+    });
+    let subclasses = classes.iter().filter_map(|&index| {
+        let RustType::Object(subclass) = program.classes.object(index) else {
+            return None;
+        };
+        (subclass != class && subclass.extended).then(|| {
+            let from = format_ident!("E{index}");
+            let variants: Vec<_> = program.classes.family(index).map(variant).collect();
+            quote! {
+                impl From<#from> for #name {
+                    fn from(object: #from) -> Self {
+                        match object { #(#from::#variants(object) => Self::#variants(object),)* }
+                    }
+                }
+            }
+        })
+    });
+    quote! {
+        #[derive(Clone, Debug, PartialEq)]
+        pub(crate) enum #name { #(#variants(rt::Object<#structs>),)* }
+        impl #name {
+            pub(crate) fn class(&self) -> &'static rt::Description {
+                rt::Handle::class(self)
+            }
+            #(#fields)*
+        }
+        impl rt::Handle for #name {
+            const CLASS: &'static rt::Description = &#own;
+            fn class(&self) -> &'static rt::Description {
+                match self { #(Self::#variants(object) => rt::Handle::class(object),)* }
+            }
+            fn downcast(object: &rt::AnyObject) -> Option<Self> {
+                #(if let Some(object) = rt::Handle::downcast(object) {
+                    return Some(Self::#variants(object));
+                })*
+                None
+            }
+        }
+        impl Truth for #name {
+            fn truth(&self) -> bool {
+                true
+            }
+        }
+        impl From<#name> for Value {
+            fn from(object: #name) -> Self {
+                match object { #(#name::#variants(object) => Self::from(object),)* }
+            }
+        }
+        #(impl From<rt::Object<#structs>> for #name {
+            fn from(object: rt::Object<#structs>) -> Self {
+                Self::#variants(object)
+            }
+        })*
+        #(#subclasses)*
+    }
+}
+
+// The variant that holds the objects whose own class is `class`.
+fn variant(class: usize) -> Ident {
+    format_ident!("V{class}")
 }
 
 // Report whether a value of type `ty` can hold objects, so that dropping it
@@ -164,7 +277,7 @@ impl Emitter<'_, '_> {
 
     // Report whether `name` stands in the class that it names.
     pub(super) fn enclosed(&self, name: &ExprName) -> bool {
-        self.class_body.is_none() && self.names_class(self.class, name)
+        self.class_body.is_none() && self.names_class(self.defining, name)
     }
 
     // Report whether `name` means the class that the class body being
@@ -175,7 +288,7 @@ impl Emitter<'_, '_> {
 
     fn names_class(&self, class: Option<usize>, name: &ExprName) -> bool {
         class.is_some_and(|class| {
-            let class = &self.classes.classes[class];
+            let class = &self.classes.entries[class];
             class.module == self.module
                 && class.statement.name.as_str() == name.id.as_str()
                 && class.statement.range().contains_range(name.range())
@@ -199,7 +312,7 @@ impl Emitter<'_, '_> {
         let Some((class, true)) = self.class_of(expr)? else {
             bail!("{}: not a class", self.location(expr.start()));
         };
-        let class = &self.classes.classes[class];
+        let class = &self.classes.entries[class];
         let declared = &self.shared.signatures;
         let name = class.statement.name.as_str();
         let known = match declared.get(class.module) {
@@ -219,14 +332,89 @@ impl Emitter<'_, '_> {
         }))
     }
 
-    fn method_signature(&self, class: usize, name: &str, role: Role) -> Option<Signature> {
-        let class = &self.classes.classes[class];
+    // The signature of the function `name` in the body of the class `owner`,
+    // in the copy for objects of the class `concrete`.
+    fn method_signature(
+        &mut self,
+        owner: usize,
+        concrete: usize,
+        name: &str,
+        role: Role,
+    ) -> Option<Signature> {
+        let class = &self.classes.entries[owner];
         let key = method_key(&class.statement.name, name, role);
-        if class.module == self.module {
+        let key = copy_key(key, owner, concrete);
+        let sig = if class.module == self.module {
             self.functions.get(&key).cloned()
         } else {
             self.shared.signatures[class.module].get(&key).cloned()
+        }?;
+        // A copy that no code has called yet is not emitted.
+        if owner != concrete && self.shared.inherited.insert((class.module, key)) {
+            self.shared.retry = true;
         }
+        Some(sig)
+    }
+
+    // The function that `name` names on each class that an object of `class`
+    // can have, for a call of the attribute `name` of `from` or its
+    // subclasses.
+    fn targets(
+        &mut self,
+        class: &'static Class,
+        name: &str,
+        lookup: impl Fn(usize) -> usize,
+    ) -> Option<Vec<(usize, Signature)>> {
+        let classes: Vec<_> = if class.extended {
+            self.program.classes.family(class.index).collect()
+        } else {
+            vec![class.index]
+        };
+        classes
+            .into_iter()
+            .map(|concrete| {
+                let Lookup::Function { owner, role, .. } =
+                    self.classes.lookup(lookup(concrete), name)
+                else {
+                    return None;
+                };
+                let sig = self.method_signature(owner, concrete, name, role)?;
+                Some((concrete, sig))
+            })
+            .collect()
+    }
+
+    // Emit `emit` for the class of `object`, given the class and the handle.
+    pub(super) fn dispatch(
+        &mut self,
+        at: TextSize,
+        object: &TokenStream,
+        class: &'static Class,
+        mut emit: impl FnMut(&mut Self, usize, TokenStream) -> Result<Typed>,
+    ) -> Result<Typed> {
+        if !class.extended {
+            return emit(self, class.index, object.clone());
+        }
+        let family = format_ident!("E{}", class.index);
+        let mut arms = Vec::new();
+        for concrete in self.program.classes.family(class.index).collect::<Vec<_>>() {
+            arms.push((variant(concrete), emit(self, concrete, quote!(object))?));
+        }
+        let types = arms.iter().map(|(_, (_, ty))| *ty);
+        let ty = types.reduce(RustType::join).expect("a class has objects");
+        let arms = arms
+            .into_iter()
+            .map(|(variant, value)| {
+                let binding = if mentions(&value.0, "object") {
+                    quote!(object)
+                } else {
+                    quote!(_)
+                };
+                let value = stmt::ungroup(self.converted(value, ty, at)?);
+                Ok(quote!(crate::classes::#family::#variant(#binding) => #value,))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok((quote!((match &#object { #(#arms)* })), ty))
     }
 
     // Emit a call that builds an object or calls a method the program
@@ -236,6 +424,11 @@ impl Emitter<'_, '_> {
         call: &ExprCall,
         inferred: RustType,
     ) -> Result<Option<Typed>> {
+        if let Expr::Attribute(attr) = call.func.as_ref()
+            && analysis::is_super(&self.model, &attr.value)
+        {
+            return self.super_call(call, attr, inferred).map(Some);
+        }
         if let Some((class, true)) = self.class_of(&call.func)? {
             let ClassGuard::Declared(guard) = self.class_guard(&call.func, "calling")? else {
                 return self.undeclared_class(call, inferred).map(Some);
@@ -249,94 +442,266 @@ impl Emitter<'_, '_> {
         let Some((class, on_class)) = self.class_of(&attr.value)? else {
             return Ok(None);
         };
-        let name = self.classes.mangled(self.class, &attr.attr);
-        let sig = match self.classes.lookup(class, &name) {
-            Lookup::Function { owner, role, .. } => self
-                .method_signature(owner, &name, role)
-                .map(|sig| (sig, role)),
-            _ => None,
-        };
-        let Some((sig, role)) = sig else {
+        let name = self.classes.mangled(self.defining, &attr.attr);
+        if on_class {
+            return self
+                .unbound_call(call, attr, class, &name, inferred)
+                .map(Some);
+        }
+        let Lookup::Function { role, .. } = self.classes.lookup(class, &name) else {
             return self.undeclared_class(call, inferred).map(Some);
         };
-        let label = sig.name.clone();
-        if role == Role::Method && !on_class {
-            let receiver = Receiver::Object(&attr.value);
-            return self.invoke_on(call, sig, &label, receiver).map(Some);
-        }
-        let guard = if on_class {
-            let ClassGuard::Declared(guard) = self.class_guard(&attr.value, "reading")? else {
-                return self.undeclared_class(call, inferred).map(Some);
-            };
-            guard
-        } else {
-            self.evaluated(&attr.value)?
+        let (value, class) = self.object(&attr.value)?;
+        let Some(mut targets) = self.targets(class, &name, |concrete| concrete) else {
+            return self.undeclared_class(call, inferred).map(Some);
         };
+        let label = original(&targets[0].1.name).to_owned();
+        if class.extended {
+            let object = (attr.value.as_ref(), (value, class));
+            let passed = if role == Role::Method {
+                Passed::Bound
+            } else {
+                Passed::Unused
+            };
+            return self
+                .invoke_dispatched(call, &label, object, &targets, passed)
+                .map(Some);
+        }
+        let (_, sig) = targets.remove(0);
+        if role == Role::Method {
+            let receiver = Receiver::Object(&attr.value, (value, RustType::Object(class)));
+            return self.invoke_on(call, sig, &label, &receiver).map(Some);
+        }
+        let effects = (!self.stable(&attr.value)).then(|| quote!(#value;));
         let called = self.invoke(call, sig, &label)?;
-        Ok(Some(imports::guarded(guard, called)))
+        Ok(Some(imports::guarded(effects, called)))
     }
 
-    // The statement that evaluates `expr` for its effects, if it has any.
-    fn evaluated(&mut self, expr: &Expr) -> Result<Option<TokenStream>> {
+    // Call a function that a class names, such as `Class.method(object)`.
+    fn unbound_call(
+        &mut self,
+        call: &ExprCall,
+        attr: &ExprAttribute,
+        class: usize,
+        name: &str,
+        inferred: RustType,
+    ) -> Result<Typed> {
+        let ClassGuard::Declared(guard) = self.class_guard(&attr.value, "reading")? else {
+            return self.undeclared_class(call, inferred);
+        };
+        let called = match self.classes.lookup(class, name) {
+            Lookup::Function {
+                role: Role::Method, ..
+            } => {
+                let Some(object) = call.arguments.args.first() else {
+                    return Err(without_object(call));
+                };
+                if object.is_starred_expr() {
+                    return Err(without_object(call));
+                }
+                let (value, own) = self.object(object)?;
+                let Some(targets) = self.targets(own, name, |_| class) else {
+                    return self.undeclared_class(call, inferred);
+                };
+                let label = original(&targets[0].1.name).to_owned();
+                if let [(_, sig)] = targets.as_slice() {
+                    return Ok(imports::guarded(
+                        guard,
+                        self.invoke(call, sig.clone(), &label)?,
+                    ));
+                }
+                let object = (object, (value, own));
+                self.invoke_dispatched(call, &label, object, &targets, Passed::Explicit)?
+            }
+            Lookup::Function { owner, role, .. } => {
+                let Some(sig) = self.method_signature(owner, class, name, role) else {
+                    return self.undeclared_class(call, inferred);
+                };
+                let label = original(&sig.name).to_owned();
+                self.invoke(call, sig, &label)?
+            }
+            Lookup::Instance if name == "__init__" => match call.arguments.args.first() {
+                Some(object) if !object.is_starred_expr() => {
+                    let held = self.hold(object)?;
+                    let called = self.initialize_object(call, 1, inferred)?;
+                    imports::guarded(held, called)
+                }
+                _ => return Err(without_object(call)),
+            },
+            _ => return self.undeclared_class(call, inferred),
+        };
+        Ok(imports::guarded(guard, called))
+    }
+
+    // The object that the method being emitted runs for, which `super()`
+    // reads from the first parameter.
+    fn this(&mut self, node: &impl Ranged, owned: bool) -> Result<Typed> {
+        let class = self.class.expect("a method has a class");
+        let object = self.program.classes.exact(class);
+        self.first_parameter(node.range(), owned)
+            .filter(|(_, ty)| *ty == object)
+            .ok_or_else(|| {
+                Unsupported::error(
+                    node,
+                    "unsupported-operation",
+                    "`super()` after the method rebinds its first parameter",
+                    false,
+                )
+            })
+    }
+
+    // Call `object.__init__`, which does nothing but reject any argument after
+    // the `leading` ones.
+    fn initialize_object(
+        &mut self,
+        call: &ExprCall,
+        leading: usize,
+        inferred: RustType,
+    ) -> Result<Typed> {
+        let done = (quote!(()), RustType::None);
+        if call.arguments.args.len() == leading && call.arguments.keywords.is_empty() {
+            return Ok(done);
+        }
+        match self.pass_nothing(call, "object.__init__", leading)? {
+            Some(checks) => Ok(imports::guarded(Some(checks), done)),
+            None => self.undeclared_class(call, inferred),
+        }
+    }
+
+    // Call a function that `super()` finds in a base class.
+    fn super_call(
+        &mut self,
+        call: &ExprCall,
+        attr: &ExprAttribute,
+        inferred: RustType,
+    ) -> Result<Typed> {
+        let (Some(class), Some(defining)) = (self.class, self.defining) else {
+            bail!("{}: super() outside a class", self.location(call.start()));
+        };
+        let name = self.classes.mangled(self.defining, &attr.attr);
+        match self.classes.lookup_after(class, defining, &name) {
+            Lookup::Function { owner, role, .. } => {
+                let Some(sig) = self.method_signature(owner, class, &name, role) else {
+                    return self.undeclared_class(call, inferred);
+                };
+                let receiver = if role == Role::Method {
+                    let owned = !sig.borrowed[0];
+                    Receiver::This(self.this(attr, owned)?)
+                } else {
+                    Receiver::None
+                };
+                let label = original(&sig.name).to_owned();
+                self.invoke_on(call, sig, &label, &receiver)
+            }
+            Lookup::Instance if name == "__init__" => self.initialize_object(call, 0, inferred),
+            _ => self.undeclared_class(call, inferred),
+        }
+    }
+
+    // An override can return a narrower type than the method it replaces, and
+    // a copied method calls the override directly. Give the value the type
+    // that ty saw where the method was defined.
+    pub(super) fn widened(&self, value: Typed, inferred: RustType, at: TextSize) -> Result<Typed> {
+        let narrower = value.1 != inferred
+            && (inferred == RustType::Iterable || inferred.join(value.1) == inferred);
+        if self.class == self.defining || !narrower {
+            return Ok(value);
+        }
+        let none = value.1 == RustType::None;
+        let mut code = self.converted(value, inferred, at)?;
+        // A `None` alone does not tell Rust its type.
+        if none && matches!(inferred, RustType::Optional(_)) {
+            code = quote!(<#inferred>::from(#code));
+        }
+        Ok((code, inferred))
+    }
+
+    // Read an attribute that `super()` finds in a base class.
+    fn super_member(
+        &mut self,
+        attr: &ExprAttribute,
+        narrowed: RustType,
+        consumption: Consumption,
+    ) -> Result<Typed> {
+        let (Some(class), Some(defining)) = (self.class, self.defining) else {
+            bail!("{}: super() outside a class", self.location(attr.start()));
+        };
+        let name = self.classes.mangled(self.defining, &attr.attr);
+        match self.classes.lookup_after(class, defining, &name) {
+            Lookup::Value { owner, .. } => {
+                self.read_class_value(owner, &name, narrowed, consumption)
+            }
+            Lookup::Property { owner } => {
+                let Some(sig) = self.method_signature(owner, class, &name, Role::Getter) else {
+                    return self.undeclared_class(attr, narrowed);
+                };
+                let (object, _) = self.this(attr, false)?;
+                self.accessor(attr.start(), sig, &object, class, None)
+            }
+            _ => self.undeclared_class(attr, narrowed),
+        }
+    }
+
+    // The statement that holds the value of `expr` until the end of a call, if
+    // evaluating it has any effect.
+    fn hold(&mut self, expr: &Expr) -> Result<Option<TokenStream>> {
         if self.stable(expr) {
             return Ok(None);
         }
         let (value, _) = self.expr(expr)?;
-        Ok(Some(quote!(#value;)))
+        Ok(Some(quote!(let object = #value;)))
     }
 
     fn construct(&mut self, call: &ExprCall, class: usize, inferred: RustType) -> Result<Typed> {
         let (owner, role) = match self.classes.lookup(class, "__init__") {
             Lookup::Function { owner, role, .. } => (owner, role),
             Lookup::Instance if call.arguments.is_empty() => {
-                return Ok((new(class), self.program.classes.object(class)));
+                return Ok((new(class), self.program.classes.exact(class)));
             }
             Lookup::Instance => {
-                let name = self.classes.classes[class].statement.name.as_str();
+                let name = self.classes.entries[class].statement.name.as_str();
                 let Some(checks) = self.pass_nothing(call, name, 0)? else {
                     return self.undeclared_class(call, inferred);
                 };
-                let object = (new(class), self.program.classes.object(class));
+                let object = (new(class), self.program.classes.exact(class));
                 return Ok(imports::guarded(Some(checks), object));
             }
             _ => return self.undeclared_class(call, inferred),
         };
-        let Some(sig) = self.method_signature(owner, "__init__", role) else {
+        let Some(sig) = self.method_signature(owner, class, "__init__", role) else {
             return self.undeclared_class(call, inferred);
         };
-        let label = self.classes.classes[class].statement.name.to_string();
-        self.invoke_on(call, sig, &label, Receiver::New(class))
+        let label = self.classes.entries[class].statement.name.to_string();
+        self.invoke_on(call, sig, &label, &Receiver::New(class))
     }
 
     // An object whose attributes or methods the code uses. A local that
     // holds `None` too gives a reference, which spares a copy of the handle.
-    pub(super) fn object(&mut self, expr: &Expr) -> Result<Typed> {
+    pub(super) fn object(&mut self, expr: &Expr) -> Result<(TokenStream, &'static Class)> {
         let narrowed = self.ty(expr)?;
-        if !matches!(narrowed, RustType::Object(_)) {
-            bail!("{}: expected an object", self.location(expr.start()));
-        }
         if let Expr::Name(name) = expr
-            && let Some((place, RustType::Optional(inner))) = self.stored(name)
-            && *inner == narrowed
+            && let Some((place, storage @ RustType::Optional(&RustType::Object(class)))) =
+                self.stored(name)
+            && !expr::casts(storage, narrowed)
+            && matches!(narrowed, RustType::Object(_))
         {
-            return Ok((quote!(#place.as_ref().unwrap()), narrowed));
+            return Ok((quote!(#place.as_ref().unwrap()), class));
         }
-        self.borrowed(expr)
+        match self.borrowed(expr)? {
+            (value, RustType::Object(class)) => Ok((value, class)),
+            _ => bail!("{}: expected an object", self.location(expr.start())),
+        }
     }
 
     // The storage of an attribute of the instances of `class`, widened to
     // also hold `ty`, with the field that holds it.
     fn attribute_storage(&mut self, class: usize, name: &str, ty: RustType) -> (Ident, RustType) {
-        let count = self
-            .shared
-            .attributes
-            .keys()
-            .filter(|(owner, _)| *owner == class)
-            .count();
+        let home = self.classes.home(class, name);
         let shared = &mut *self.shared;
+        let count = shared.attributes.len();
         let entry = shared
             .attributes
-            .entry((class, name.to_owned()))
+            .entry((home, name.to_owned()))
             .or_insert((count, ty));
         let joined = entry.1.join(ty);
         if joined != entry.1 {
@@ -349,49 +714,103 @@ impl Emitter<'_, '_> {
     // The path and storage of the value that the body of `class` gives
     // `name`, widened to also hold `ty`.
     fn class_value(&mut self, class: usize, name: &str, ty: RustType) -> Typed {
-        let class = &self.classes.classes[class];
+        let class = &self.classes.entries[class];
         let key = format!("{}.{name}", class.statement.name);
         let (path, _) = self.global(class.module, &key, ty);
         let storage = self.widen_global(class.module, &key, ty);
         (path, storage)
     }
 
-    // Read the attribute `name` of an instance of `class` at `receiver`, or
-    // of the class itself without one.
+    // Report whether the instances of every subclass of `class` alone hold
+    // the attribute `name`, which one field then stores.
+    fn uniform(&self, class: &'static Class, name: &str) -> bool {
+        !class.extended
+            || self
+                .program
+                .classes
+                .family(class.index)
+                .all(|class| matches!(self.classes.lookup(class, name), Lookup::Instance))
+    }
+
+    // Read the attribute `name` of an instance of `class` at `receiver`.
     fn read_member(
         &mut self,
         node: &impl Ranged,
-        class: usize,
+        (receiver, class): (&TokenStream, &'static Class),
         name: &str,
-        receiver: Option<&TokenStream>,
         narrowed: RustType,
         consumption: Consumption,
     ) -> Result<Typed> {
-        let description = description(class);
-        let stored = match (self.classes.lookup(class, name), receiver) {
-            (Lookup::Instance, Some(receiver)) => {
-                let (id, storage) = self.attribute_storage(class, name, narrowed);
-                (quote!(#receiver.#id.get(&#description, #name)?), storage)
-            }
-            (Lookup::Value { owner, instance }, receiver) => {
-                let (path, storage) = self.class_value(owner, name, narrowed);
-                if let Some(receiver) = receiver.filter(|_| instance) {
-                    let (id, storage) = self.attribute_storage(class, name, storage);
-                    let (path, _) = self.class_value(owner, name, storage);
-                    (quote!(#receiver.#id.or_class(&#path)), storage)
+        if !self.uniform(class, name) {
+            let read =
+                self.dispatch(node.start(), receiver, class, |scope, concrete, object| {
+                    let RustType::Object(class) = scope.program.classes.exact(concrete) else {
+                        unreachable!("a class has objects");
+                    };
+                    scope.read_member(node, (&object, class), name, narrowed, Consumption::Tagged)
+                })?;
+            return narrow(read, narrowed, consumption);
+        }
+        let stored = match self.classes.lookup(class.index, name) {
+            Lookup::Instance => {
+                let (id, storage) = self.attribute_storage(class.index, name, narrowed);
+                let code = if class.extended {
+                    quote!(({ let object = &#receiver; object.#id().get(object.class(), #name)? }))
                 } else {
-                    (quote!(rt::Global::get(&#path)), storage)
-                }
+                    let description = description(class.index);
+                    quote!(#receiver.#id.get(&#description, #name)?)
+                };
+                (code, storage)
             }
-            (Lookup::Property { owner }, Some(receiver)) => {
-                let Some(sig) = self.method_signature(owner, name, Role::Getter) else {
+            Lookup::Value { owner, instance } => {
+                if !instance {
+                    return self.read_class_value(owner, name, narrowed, consumption);
+                }
+                let (_, storage) = self.class_value(owner, name, narrowed);
+                let (id, storage) = self.attribute_storage(class.index, name, storage);
+                let (path, _) = self.class_value(owner, name, storage);
+                (quote!(#receiver.#id.or_class(&#path)), storage)
+            }
+            Lookup::Property { owner } => {
+                let sig = self.method_signature(owner, class.index, name, Role::Getter);
+                let Some(sig) = sig else {
                     return self.undeclared_class(node, narrowed);
                 };
-                return self.accessor(node.start(), sig, receiver, class, None);
+                return self.accessor(node.start(), sig, receiver, class.index, None);
             }
             _ => return self.undeclared_class(node, narrowed),
         };
         narrow(stored, narrowed, consumption)
+    }
+
+    // Read the value that the body of the class `owner` gives `name`.
+    fn read_class_value(
+        &mut self,
+        owner: usize,
+        name: &str,
+        narrowed: RustType,
+        consumption: Consumption,
+    ) -> Result<Typed> {
+        let (path, storage) = self.class_value(owner, name, narrowed);
+        let read = (quote!(rt::Global::get(&#path)), storage);
+        narrow(read, narrowed, consumption)
+    }
+
+    // Read the attribute `name` of the class at `class` itself.
+    fn read_class(
+        &mut self,
+        node: &impl Ranged,
+        class: usize,
+        name: &str,
+        narrowed: RustType,
+        consumption: Consumption,
+    ) -> Result<Typed> {
+        match self.classes.lookup(class, name) {
+            Lookup::Value { owner, .. } => {
+                self.read_class_value(owner, name, narrowed, consumption)
+            }
+            _ => self.undeclared_class(node, narrowed),
+        }
     }
 
     // Call an accessor of a property with the instance at `receiver`.
@@ -408,7 +827,7 @@ impl Emitter<'_, '_> {
         } else {
             quote!(#receiver.clone())
         };
-        let object = (object, self.program.classes.object(class));
+        let object = (object, self.program.classes.exact(class));
         let arguments: Vec<_> = [Some(object), value]
             .into_iter()
             .flatten()
@@ -429,42 +848,38 @@ impl Emitter<'_, '_> {
         narrowed: RustType,
         consumption: Consumption,
     ) -> Result<Option<Typed>> {
+        if analysis::is_super(&self.model, &attr.value) {
+            return self.super_member(attr, narrowed, consumption).map(Some);
+        }
         let Some((class, on_class)) = self.class_of(&attr.value)? else {
             return Ok(None);
         };
-        let name = self.classes.mangled(self.class, &attr.attr);
+        let name = self.classes.mangled(self.defining, &attr.attr);
         if on_class {
             let ClassGuard::Declared(guard) = self.class_guard(&attr.value, "reading")? else {
                 return self.undeclared_class(attr, narrowed).map(Some);
             };
-            let read = self.read_member(attr, class, &name, None, narrowed, consumption)?;
+            let read = self.read_class(attr, class, &name, narrowed, consumption)?;
             return Ok(Some(imports::guarded(guard, read)));
         }
-        if let Lookup::Value {
-            instance: false, ..
-        } = self.classes.lookup(class, &name)
+        let (receiver, class) = self.object(&attr.value)?;
+        if !class.extended
+            && let Lookup::Value {
+                instance: false, ..
+            } = self.classes.lookup(class.index, &name)
         {
-            let effects = self.evaluated(&attr.value)?;
-            let read = self.read_member(attr, class, &name, None, narrowed, consumption)?;
+            let effects = (!self.stable(&attr.value)).then(|| quote!(#receiver;));
+            let read = self.read_class(attr, class.index, &name, narrowed, consumption)?;
             return Ok(Some(imports::guarded(effects, read)));
         }
-        let (receiver, _) = self.object(&attr.value)?;
-        self.read_member(attr, class, &name, Some(&receiver), narrowed, consumption)
+        self.read_member(attr, (&receiver, class), &name, narrowed, consumption)
             .map(Some)
     }
 
-    // Set the attribute `name` of an instance of `class` at `receiver`, or
-    // of the class itself without one.
-    fn write_member(
-        &mut self,
-        node: &impl Ranged,
-        class: usize,
-        name: &str,
-        receiver: Option<&TokenStream>,
-        value: Typed,
-    ) -> Result<()> {
+    // Reject a value that no attribute can store.
+    fn storable(node: &impl Ranged, ty: RustType) -> Result<()> {
         if matches!(
-            value.1,
+            ty,
             RustType::Callable(_) | RustType::Generator | RustType::Iterable
         ) {
             return Err(Unsupported::error(
@@ -474,62 +889,98 @@ impl Emitter<'_, '_> {
                 true,
             ));
         }
-        let mut lookup = self.classes.lookup(class, name);
-        // An instance's own value hides the one its class has.
-        if let (Lookup::Value { owner, .. }, Some(_)) = (&lookup, receiver) {
-            self.class_value(*owner, name, value.1);
-            lookup = Lookup::Instance;
-        }
-        let code = match (lookup, receiver) {
-            (Lookup::Instance, Some(receiver)) => {
-                let (id, storage) = self.attribute_storage(class, name, value.1);
-                let value = stmt::ungroup(self.converted(value, storage, node.start())?);
-                quote!(#receiver.#id.set(#value);)
-            }
-            (Lookup::Value { owner, .. }, None) => {
-                let (path, storage) = self.class_value(owner, name, value.1);
-                let value = stmt::ungroup(self.converted(value, storage, node.start())?);
-                quote!(rt::Global::store(&#path, #value);)
-            }
-            (Lookup::Property { owner }, Some(receiver)) => {
-                let Some(sig) = self.method_signature(owner, name, Role::Setter) else {
-                    self.undeclared_class(node, RustType::None)?;
-                    return Ok(());
-                };
-                let (code, _) = self.accessor(node.start(), sig, receiver, class, Some(value))?;
-                quote!(#code;)
-            }
-            _ => {
-                self.undeclared_class(node, RustType::None)?;
-                return Ok(());
-            }
-        };
-        self.push(code);
         Ok(())
     }
 
-    // The class and name an attribute target sets, and the instance, unless
-    // the target sets the class itself.
-    fn target(
+    // Set the attribute `name` of an instance of `class` at `receiver`.
+    fn write_member(
         &mut self,
-        attr: &ExprAttribute,
-    ) -> Result<Option<(usize, String, Option<TokenStream>)>> {
+        node: &impl Ranged,
+        (receiver, class): (&TokenStream, &'static Class),
+        name: &str,
+        value: Typed,
+    ) -> Result<()> {
+        Self::storable(node, value.1)?;
+        if let Lookup::Property { .. } = self.classes.lookup(class.index, name) {
+            let (code, _) =
+                self.dispatch(node.start(), receiver, class, |scope, concrete, object| {
+                    let Lookup::Property { owner } = scope.classes.lookup(concrete, name) else {
+                        return scope.undeclared_class(node, RustType::None);
+                    };
+                    let sig = scope.method_signature(owner, concrete, name, Role::Setter);
+                    let Some(sig) = sig else {
+                        return scope.undeclared_class(node, RustType::None);
+                    };
+                    scope.accessor(node.start(), sig, &object, concrete, Some(value.clone()))
+                })?;
+            let code = stmt::ungroup(code);
+            self.push(quote!(#code;));
+            return Ok(());
+        }
+        // An instance's own value hides the one its class has.
+        for class in self.program.classes.family(class.index).collect::<Vec<_>>() {
+            match self.classes.lookup(class, name) {
+                Lookup::Value { owner, .. } => {
+                    self.class_value(owner, name, value.1);
+                }
+                Lookup::Instance => {}
+                _ => {
+                    self.undeclared_class(node, RustType::None)?;
+                    return Ok(());
+                }
+            }
+        }
+        let (id, storage) = self.attribute_storage(class.index, name, value.1);
+        let value = stmt::ungroup(self.converted(value, storage, node.start())?);
+        let place = field(receiver, class, &id);
+        self.push(quote!(#place.set(#value);));
+        Ok(())
+    }
+
+    // Set the attribute `name` of the class at `class` itself.
+    fn write_class(
+        &mut self,
+        node: &impl Ranged,
+        class: usize,
+        name: &str,
+        value: Typed,
+    ) -> Result<()> {
+        Self::storable(node, value.1)?;
+        let Lookup::Value { owner, .. } = self.classes.lookup(class, name) else {
+            self.undeclared_class(node, RustType::None)?;
+            return Ok(());
+        };
+        let (path, storage) = self.class_value(owner, name, value.1);
+        let value = stmt::ungroup(self.converted(value, storage, node.start())?);
+        self.push(quote!(rt::Global::store(&#path, #value);));
+        Ok(())
+    }
+
+    // What an attribute target sets, unless its class did not declare.
+    fn target(&mut self, attr: &ExprAttribute) -> Result<Option<Target>> {
         let Some((class, on_class)) = self.class_of(&attr.value)? else {
             bail!(
                 "{}: unsupported assignment target",
                 self.location(attr.start())
             );
         };
-        let name = self.classes.mangled(self.class, &attr.attr);
         if on_class {
             let ClassGuard::Declared(guard) = self.class_guard(&attr.value, "reading")? else {
                 return Ok(None);
             };
             self.push(quote!(#guard));
-            return Ok(Some((class, name, None)));
+            return Ok(Some(Target::Class(class)));
         }
-        let (receiver, _) = self.object(&attr.value)?;
-        Ok(Some((class, name, Some(receiver))))
+        let (receiver, class) = self.object(&attr.value)?;
+        Ok(Some(Target::Object(receiver, class)))
+    }
+
+    fn write(&mut self, attr: &ExprAttribute, target: &Target, value: Typed) -> Result<()> {
+        let name = self.classes.mangled(self.defining, &attr.attr);
+        match target {
+            Target::Class(class) => self.write_class(attr, *class, &name, value),
+            Target::Object(object, class) => self.write_member(attr, (object, class), &name, value),
+        }
     }
 
     // Assign `value`, which the code before has evaluated, to an attribute.
@@ -543,10 +994,10 @@ impl Emitter<'_, '_> {
             Source::Typed(ty) => (value, ty),
             Source::Boxed => expr::unbox(value, self.ty(attr)?)?,
         };
-        let Some((class, name, receiver)) = self.target(attr)? else {
+        let Some(target) = self.target(attr)? else {
             return Ok(());
         };
-        self.write_member(attr, class, &name, receiver.as_ref(), value)
+        self.write(attr, &target, value)
     }
 
     // Python evaluates the object once, reads the attribute, then evaluates
@@ -557,41 +1008,49 @@ impl Emitter<'_, '_> {
         attr: &ExprAttribute,
     ) -> Result<()> {
         let block = self.capture(|scope| {
-            let Some((class, name, receiver)) = scope.target(attr)? else {
+            let Some(target) = scope.target(attr)? else {
                 return Ok(());
             };
-            let receiver = receiver.map(|object| {
-                let object = if scope.stable(&attr.value) {
-                    quote!(#object.clone())
-                } else {
-                    object
-                };
-                scope.push({
-                    let object = Operations::owned(object);
-                    quote!(let target = #object;)
-                });
-                quote!(target)
-            });
+            let name = scope.classes.mangled(scope.defining, &attr.attr);
             let narrowed = scope.ty(attr)?;
-            let place = receiver.as_ref();
-            let left =
-                scope.read_member(attr, class, &name, place, narrowed, Consumption::Typed)?;
+            let (target, left) = match target {
+                Target::Class(class) => {
+                    let left =
+                        scope.read_class(attr, class, &name, narrowed, Consumption::Typed)?;
+                    (Target::Class(class), left)
+                }
+                Target::Object(object, class) => {
+                    let object = if scope.stable(&attr.value) {
+                        quote!(#object.clone())
+                    } else {
+                        object
+                    };
+                    let object = Operations::owned(object);
+                    scope.push(quote!(let target = #object;));
+                    let place = quote!(target);
+                    let receiver = (&place, class);
+                    let left =
+                        scope.read_member(attr, receiver, &name, narrowed, Consumption::Typed)?;
+                    (Target::Object(place, class), left)
+                }
+            };
             let right = scope.expr(&assign.value)?;
             let (value, ty) =
                 scope.augmented([&assign.target, &assign.value], left, assign.op, right)?;
             let value = stmt::ungroup(value);
             scope.push(quote!(let value = #value;));
-            scope.write_member(attr, class, &name, place, (quote!(value), ty))
+            scope.write(attr, &target, (quote!(value), ty))
         })?;
         self.push(quote!({ #block }));
         Ok(())
     }
 
     pub(super) fn delete_attribute(&mut self, attr: &ExprAttribute) -> Result<()> {
-        let Some((class, name, receiver)) = self.target(attr)? else {
+        let Some(target) = self.target(attr)? else {
             return Ok(());
         };
-        let Some(receiver) = receiver else {
+        let name = self.classes.mangled(self.defining, &attr.attr);
+        let Target::Object(receiver, class) = target else {
             return Err(Unsupported::error(
                 attr,
                 "unsupported-operation",
@@ -599,20 +1058,30 @@ impl Emitter<'_, '_> {
                 false,
             ));
         };
-        let code = if let Lookup::Property { owner } = self.classes.lookup(class, &name) {
-            let Some(sig) = self.method_signature(owner, &name, Role::Deleter) else {
-                self.undeclared_class(attr, RustType::None)?;
-                return Ok(());
-            };
-            let (code, _) = self.accessor(attr.start(), sig, &receiver, class, None)?;
-            quote!(#code;)
+        if let Lookup::Property { .. } = self.classes.lookup(class.index, &name) {
+            let (code, _) =
+                self.dispatch(attr.start(), &receiver, class, |scope, concrete, object| {
+                    let Lookup::Property { owner } = scope.classes.lookup(concrete, &name) else {
+                        return scope.undeclared_class(attr, RustType::None);
+                    };
+                    let sig = scope.method_signature(owner, concrete, &name, Role::Deleter);
+                    let Some(sig) = sig else {
+                        return scope.undeclared_class(attr, RustType::None);
+                    };
+                    scope.accessor(attr.start(), sig, &object, concrete, None)
+                })?;
+            let code = stmt::ungroup(code);
+            self.push(quote!(#code;));
+            return Ok(());
+        }
+        let ty = self.ty(attr).unwrap_or(RustType::None);
+        let (id, _) = self.attribute_storage(class.index, &name, ty);
+        self.push(if class.extended {
+            quote!({ let object = &#receiver; object.#id().delete(object.class(), #name)?; })
         } else {
-            let ty = self.ty(attr).unwrap_or(RustType::None);
-            let (id, _) = self.attribute_storage(class, &name, ty);
-            let description = description(class);
+            let description = description(class.index);
             quote!(#receiver.#id.delete(&#description, #name)?;)
-        };
-        self.push(code);
+        });
         Ok(())
     }
 
@@ -649,7 +1118,7 @@ impl Emitter<'_, '_> {
             return Ok(None);
         };
         let key = self.classes.mangled(Some(class), &name.id);
-        let member = self.classes.classes[class]
+        let member = self.classes.entries[class]
             .members
             .iter()
             .filter(|member| member.name == key)
@@ -672,7 +1141,7 @@ impl Emitter<'_, '_> {
             ));
         }
         let narrowed = self.ty(name)?;
-        self.read_member(name, class, &key, None, narrowed, Consumption::Typed)
+        self.read_class(name, class, &key, narrowed, Consumption::Typed)
             .map(Some)
     }
 
@@ -680,12 +1149,19 @@ impl Emitter<'_, '_> {
     // name.
     pub(super) fn class_definition(&mut self, class: &StmtClassDef) -> Result<()> {
         let index = self.classes.defined_by(&self.model, class);
-        let outer = (self.class.replace(index), self.class_body.replace(index));
-        let result = class
-            .body
-            .iter()
-            .try_for_each(|stmt| self.class_statement(index, stmt));
-        (self.class, self.class_body) = outer;
+        for base in class.bases() {
+            if let Some((_, true)) = self.class_of(base)?
+                && let ClassGuard::Declared(Some(guard)) = self.class_guard(base, "reading")?
+            {
+                self.push(guard);
+            }
+        }
+        let outer = self.class_body.replace(index);
+        let result = self.in_class(index, index, |scope| {
+            let mut body = class.body.iter();
+            body.try_for_each(|stmt| scope.class_statement(index, stmt))
+        });
+        self.class_body = outer;
         result?;
         self.bind_import(&class.name);
         Ok(())
@@ -698,7 +1174,7 @@ impl Emitter<'_, '_> {
         let (target, value) = match stmt {
             Stmt::FunctionDef(def) => {
                 let (name, role) = self.classes.role_of(class, def);
-                let owner = &self.classes.classes[class].statement.name;
+                let owner = &self.classes.entries[class].statement.name;
                 return self.store_defaults(def, &method_key(owner, &name, role));
             }
             Stmt::Assign(assign) if let [target] = assign.targets.as_slice() => {
@@ -723,15 +1199,69 @@ impl Emitter<'_, '_> {
             return Ok(());
         }
         let value = self.expr(value)?;
-        self.write_member(name, class, &key, None, value)
+        self.write_class(name, class, &key, value)
     }
 
-    // Emit the body of a method with `Self` as its class.
-    pub(super) fn in_class<T>(&mut self, class: usize, emit: impl FnOnce(&mut Self) -> T) -> T {
-        let outer = self.class.replace(class);
+    // Emit code from the body of the class `defining` with `Self` as the class
+    // `concrete`, which inherits it.
+    pub(super) fn in_class<T>(
+        &mut self,
+        defining: usize,
+        concrete: usize,
+        emit: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let outer = (
+            self.class.replace(concrete),
+            self.defining.replace(defining),
+        );
         let result = emit(self);
-        self.class = outer;
+        (self.class, self.defining) = outer;
         result
+    }
+
+    // Emit the copies of a method that code calls for subclasses of the
+    // class `owner` that defines it.
+    pub(super) fn inherited(
+        &mut self,
+        owner: usize,
+        def: &StmtFunctionDef,
+        key: &str,
+    ) -> Result<TokenStream> {
+        let mut items = TokenStream::new();
+        for concrete in self.program.classes.family(owner).collect::<Vec<_>>() {
+            let key = copy_key(key.to_owned(), owner, concrete);
+            let called = self.shared.inherited.contains(&(self.module, key.clone()));
+            if concrete == owner || !called {
+                continue;
+            }
+            let copy = self.in_class(owner, concrete, |scope| {
+                module::emit_functions(scope, def, &key, &HashMap::new())
+            });
+            match copy {
+                Ok(copy) => items.extend(copy),
+                // ty checks the body only for the class that defines it.
+                Err(error) if error.is::<Mismatch>() && !self.shared.rejected() => {
+                    self.returns = None;
+                    self.function = None;
+                    self.finish_scope(0);
+                    let class = &self.classes.entries[concrete].statement.name;
+                    self.rejected.push(Unsupported {
+                        range: def.name.range(),
+                        code: "unsupported-operation",
+                        construct: syntax::Unsupported::new(
+                            format!(
+                                "inheriting `{}` in class `{class}`, which overrides what the \
+                                 method uses with other types,",
+                                def.name
+                            ),
+                            false,
+                        ),
+                    });
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(items)
     }
 
     // The functions to declare and emit for the class that `class` defines,
@@ -767,6 +1297,26 @@ impl Emitter<'_, '_> {
     }
 }
 
+// What an assignment to an attribute sets it on.
+enum Target {
+    Class(usize),
+    Object(TokenStream, &'static Class),
+}
+
+// The place of the field `id` of an object of `class`.
+fn field(receiver: &TokenStream, class: &'static Class, id: &Ident) -> TokenStream {
+    if class.extended {
+        quote!(#receiver.#id())
+    } else {
+        quote!(#receiver.#id)
+    }
+}
+
+// Report whether `code` uses the identifier `name`.
+fn mentions(code: &TokenStream, name: &str) -> bool {
+    identifiers(code).contains(name)
+}
+
 // A new object without attributes.
 pub(super) fn new(class: usize) -> TokenStream {
     let class = path(class);
@@ -779,7 +1329,7 @@ fn narrow((code, storage): Typed, narrowed: RustType, consumption: Consumption) 
     if storage.join(narrowed) == narrowed || matches!(consumption, Consumption::Tagged) {
         return Ok((code, storage));
     }
-    Ok(match (storage, narrowed) {
+    let value = match (storage, narrowed) {
         (RustType::Optional(_), RustType::None) => {
             (quote!(rt::object::absent(#code)?), RustType::None)
         }
@@ -787,5 +1337,15 @@ fn narrow((code, storage): Typed, narrowed: RustType, consumption: Consumption) 
         (RustType::Optional(inner), _) => (quote!(rt::object::present(#code)?), *inner),
         (RustType::Value, _) => expr::unbox(code, narrowed)?,
         _ => (code, storage),
-    })
+    };
+    expr::cast(value, narrowed)
+}
+
+fn without_object(call: &ExprCall) -> anyhow::Error {
+    Unsupported::error(
+        call,
+        "unsupported-operation",
+        "calling a method of a class without the object as the first positional argument",
+        false,
+    )
 }

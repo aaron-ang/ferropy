@@ -13,6 +13,7 @@ use std::{
     cell::{Cell, RefCell},
     fmt,
     ops::Deref,
+    ptr,
     rc::Rc,
     thread::LocalKey,
 };
@@ -26,6 +27,15 @@ pub struct Description {
     pub name: &'static str,
     /// The name of the module that defines the class.
     pub module: &'static str,
+    /// The rest of its method resolution order, without `object`.
+    pub bases: &'static [&'static Description],
+}
+
+impl Description {
+    /// Report whether instances of the class are instances of `other`.
+    pub(crate) fn inherits(&'static self, other: &'static Self) -> bool {
+        ptr::eq(self, other) || self.bases.iter().any(|base| ptr::eq(*base, other))
+    }
 }
 
 /// The attributes of an instance of one class.
@@ -52,6 +62,32 @@ pub trait Instance: Sized + 'static {
     fn finalize(object: &Object<Self>) -> Result<()> {
         let _ = object;
         Ok(())
+    }
+}
+
+/// A handle to an object of a class or, for a class with subclasses, of any
+/// of those.
+pub trait Handle: Sized {
+    /// The class.
+    const CLASS: &'static Description;
+
+    /// The object's own class.
+    fn class(&self) -> &'static Description;
+
+    /// The object as an instance of the class, or `None` for any other.
+    fn downcast(object: &AnyObject) -> Option<Self>;
+}
+
+impl<T: Instance> Handle for Object<T> {
+    const CLASS: &'static Description = T::CLASS;
+
+    fn class(&self) -> &'static Description {
+        T::CLASS
+    }
+
+    fn downcast(object: &AnyObject) -> Option<Self> {
+        let object: Rc<dyn Any> = Rc::clone(&object.0) as Rc<dyn Any>;
+        object.downcast().ok().map(Self)
     }
 }
 
@@ -171,12 +207,6 @@ impl AnyObject {
 
     pub(crate) fn id(&self) -> *const () {
         Rc::as_ptr(&self.0).cast()
-    }
-
-    /// The object as an instance of `T`, or `None` for another class.
-    pub(crate) fn downcast<T: Instance>(&self) -> Option<Object<T>> {
-        let object: Rc<dyn Any> = Rc::clone(&self.0) as Rc<dyn Any>;
-        object.downcast().ok().map(Object)
     }
 
     // If this is the last handle, finalize the object, and unless `__del__`

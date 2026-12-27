@@ -237,11 +237,12 @@ impl Emitter<'_, '_> {
 
 // Report whether both operands, of types `l` and `r`, are objects of one Rust
 // type. An attribute may hold another value than ty expects, which `tagged`
-// reads as it is.
+// reads as it is, and the emitted types of objects of a class with subclasses
+// can differ where ty's do not.
 pub(super) fn same_object(l: RustType, left: &Operand, r: RustType, right: &Operand) -> bool {
     let read =
         |operand: &Operand| matches!(operand, Operand::Expr(expr) if expr.is_attribute_expr());
-    l == r && matches!(l, RustType::Object(_)) && !read(left) && !read(right)
+    l == r && matches!(l, RustType::Object(class) if !class.extended) && !read(left) && !read(right)
 }
 
 // Negate `test` when `negated`.

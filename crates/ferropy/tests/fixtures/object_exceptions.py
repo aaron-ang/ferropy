@@ -282,3 +282,20 @@ try:
     s.hold(2)
 except ValueError:
     print("v", s.k)
+
+
+class Slotted:
+    __slots__ = ("x",)
+
+    def __init__(self) -> None:
+        self.x = 1
+
+    def change(self) -> None:
+        try:
+            self.x = 2
+            print("changed")
+        finally:
+            print(self.x)
+
+
+Slotted().change()

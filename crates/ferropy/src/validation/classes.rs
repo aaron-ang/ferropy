@@ -1,25 +1,28 @@
 //! Check class statements and the attributes of the program's classes.
 
-use std::mem;
+use std::{collections::HashSet, mem};
 
 use ruff_python_ast::{
-    Expr, ExprAttribute, ExprContext, Stmt, StmtClassDef,
+    Expr, ExprAttribute, ExprCall, ExprContext, Stmt, StmtClassDef,
     visitor::{self, Visitor},
 };
 use ruff_python_stdlib::identifiers;
-use ruff_text_size::Ranged;
-use ty_python_semantic::HasType;
+use ruff_text_size::{Ranged, TextRange};
+use ty_python_semantic::{
+    HasType, SemanticModel,
+    types::{Type, list_members},
+};
 
 use super::Validator;
 use crate::{
     analysis::{
         self,
-        classes::{Base, Lookup, MemberKind, Role, Scope},
+        classes::{Action, Base, Classes, Lookup, MemberKind, Role, Scope},
     },
     syntax::Unsupported,
 };
 
-impl<'a> Validator<'a, '_> {
+impl<'a, 'db> Validator<'a, 'db> {
     // Check a class statement and the code in its body.
     pub(super) fn class_definition(&mut self, class: &'a StmtClassDef) {
         let index = self.classes.defined_by(self.model, class);
@@ -42,7 +45,7 @@ impl<'a> Validator<'a, '_> {
     fn check_class(&mut self, index: usize, class: &'a StmtClassDef) {
         let name = class.name.range();
         let classes = self.classes;
-        let found = &classes.classes[index];
+        let found = &classes.entries[index];
         let place = match found.scope {
             Scope::Module => None,
             Scope::Block => Some("class defined in a block"),
@@ -72,15 +75,10 @@ impl<'a> Validator<'a, '_> {
             let construct = Unsupported::new("keyword argument of a class", true);
             self.unsupported(keyword.range(), &construct);
         }
-        for (base, expr) in found.bases.iter().zip(class.bases()) {
-            let object =
-                matches!(base, Base::External(_)) && analysis::builtin(self.model, expr, "object");
-            if !object {
-                let construct = Unsupported::new("class with a base class", true);
-                self.unsupported(expr.range(), &construct);
-            }
-        }
+        self.check_bases(index, class);
         self.check_members(index);
+        self.check_overrides(index);
+        self.check_values(index);
         self.check_slots(index);
         let mut private = PrivateNames {
             validator: self,
@@ -89,9 +87,188 @@ impl<'a> Validator<'a, '_> {
         private.visit_body(&class.body);
     }
 
+    fn check_bases(&mut self, index: usize, class: &'a StmtClassDef) {
+        let mut inherits = false;
+        for (base, expr) in self.classes.entries[index].bases.iter().zip(class.bases()) {
+            let construct = match base {
+                Base::Class(_) if inherits => "class with more than one base class",
+                Base::Class(_) if self.named_class(expr).is_none() => {
+                    "base class other than the name of a class"
+                }
+                Base::Class(_) => {
+                    inherits = true;
+                    continue;
+                }
+                Base::External(_) if analysis::builtin(self.model, expr, "object") => continue,
+                Base::External(_) => "base class from outside the program",
+                Base::Unknown => "base class that ty cannot determine",
+            };
+            self.unsupported(expr.range(), &Unsupported::new(construct, true));
+        }
+    }
+
+    // Code that uses an object of a base class also gets objects of its
+    // subclasses, so each name must mean the same kind of attribute on both.
+    fn check_overrides(&mut self, index: usize) {
+        let classes = self.classes;
+        let line = classes.line(index);
+        let slots = classes.slots(index).unwrap_or_default();
+        let own = classes.entries[index]
+            .members
+            .iter()
+            .find(|member| member.name == "__slots__");
+        for &base in &line[1..] {
+            let inherited = &classes.entries[base];
+            let of = &inherited.statement.name;
+            for (position, member) in classes.entries[index].members.iter().enumerate() {
+                let name = &member.name;
+                let earlier = &classes.entries[index].members[..position];
+                if special(name)
+                    || matches!(member.kind, MemberKind::Declaration)
+                    || earlier.iter().any(|earlier| earlier.name == *name)
+                {
+                    continue;
+                }
+                let kind = Kind::of(classes, index, name);
+                let other = Kind::of(classes, base, name);
+                let assigned = inherited.assignments.iter().any(|assignment| {
+                    assignment.name == *name
+                        && !assignment.on_class
+                        && assignment.action != Action::Declare
+                }) && !matches!(classes.lookup(base, name), Lookup::Property { .. });
+                let changed = match &other {
+                    Some(other) => kind.as_ref() != Some(other),
+                    None => assigned && kind != Some(Kind::Value),
+                };
+                let construct = if classes
+                    .slots(base)
+                    .is_some_and(|slots| slots.contains(name))
+                {
+                    format!("binding `{name}`, which `__slots__` of `{of}` lists,")
+                } else if changed {
+                    format!("overriding `{name}` of `{of}` with another kind of attribute")
+                } else if let Some(missing) = self.missing_accessor(index, base, name) {
+                    format!("overriding property `{name}` of `{of}` without its {missing}")
+                } else {
+                    continue;
+                };
+                self.unsupported(member.range, &Unsupported::new(construct, false));
+            }
+            for name in &slots {
+                if let Some(own) = own
+                    && Kind::of(classes, base, name).is_some()
+                {
+                    let construct =
+                        format!("`__slots__` with `{name}`, which the body of `{of}` binds,");
+                    self.unsupported(own.range, &Unsupported::new(construct, false));
+                }
+            }
+        }
+    }
+
+    // A method of a base class reads the value that the class gives an
+    // attribute with the type from the base class, and ty does not compare them.
+    fn check_values(&mut self, index: usize) {
+        let classes = self.classes;
+        let entry = &classes.entries[index];
+        // A value can suit a base class that an inherited annotation does not,
+        // and ty can give a value another type than the annotation it follows.
+        let bound = entry.members.iter().map(|member| {
+            let value = match member.kind {
+                MemberKind::Value(value) => value.inferred_type(self.model),
+                _ => None,
+            };
+            (&member.name, member.range, value)
+        });
+        let assigned = entry
+            .assignments
+            .iter()
+            .filter(|set| !set.on_class && set.module == entry.module)
+            .map(|set| {
+                let value = match set.action {
+                    Action::Bind => set.target.inferred_type(self.model),
+                    _ => None,
+                };
+                (&set.name, set.target.range(), value)
+            });
+        let mut reported = HashSet::new();
+        for (name, range, value) in bound.chain(assigned) {
+            if special(name) || reported.contains(name) {
+                continue;
+            }
+            let own = [value, self.stored_type(index, name)];
+            if own == [None, None] {
+                continue;
+            }
+            let differs = |base: &&usize| {
+                self.stored_type(**base, name).is_some_and(|ty| {
+                    let mut own = own.into_iter().flatten();
+                    !own.any(|own| self.assignable(own, ty))
+                })
+            };
+            if let Some(&base) = classes.line(index)[1..].iter().find(differs) {
+                reported.insert(name);
+                let of = &classes.entries[base].statement.name;
+                let construct =
+                    format!("overriding `{name}` of `{of}` with a value of another type");
+                self.unsupported(range, &Unsupported::new(construct, false));
+            }
+        }
+    }
+
+    fn assignable(&self, from: Type<'db>, to: Type<'db>) -> bool {
+        from.is_assignable_to(self.model.db(), &self.environment, to)
+    }
+
+    // The type of a value that the code of `class` declares or stores as
+    // `name`.
+    fn stored_type(&self, class: usize, name: &str) -> Option<Type<'db>> {
+        // Storing to a property runs its setter.
+        if matches!(self.classes.lookup(class, name), Lookup::Property { .. })
+            || !matches!(
+                Kind::of(self.classes, class, name),
+                None | Some(Kind::Value)
+            )
+        {
+            return None;
+        }
+        let entry = &self.classes.entries[class];
+        let set = entry
+            .assignments
+            .iter()
+            .find(|set| set.name == name && !set.on_class);
+        if let Some(set) = set {
+            let model = &self.program.modules[set.module].model;
+            return analysis::attribute_type(model, set.target);
+        }
+        if !entry.members.iter().any(|member| member.name == name) {
+            return None;
+        }
+        let model = &self.program.modules[entry.module].model;
+        let members = entry.statement.inferred_type(model)?;
+        list_members::all_members(self.model.db(), &self.environment, members)
+            .into_iter()
+            .find(|member| self.classes.mangled(Some(class), &member.name) == name)
+            .map(|member| member.ty)
+    }
+
+    // An accessor that a property of `base` has and its override in `class`
+    // lacks.
+    fn missing_accessor(&self, class: usize, base: usize, name: &str) -> Option<&'static str> {
+        let has = |class: usize, role: Role| {
+            self.classes.entries[class].members.iter().any(|member| {
+                member.name == name
+                    && matches!(member.kind, MemberKind::Function(_, found) if found == role)
+            })
+        };
+        [(Role::Setter, "setter"), (Role::Deleter, "deleter")]
+            .into_iter()
+            .find_map(|(role, label)| (has(base, role) && !has(class, role)).then_some(label))
+    }
+
     fn check_members(&mut self, index: usize) {
         let classes = self.classes;
-        let members = &classes.classes[index].members;
+        let members = &classes.entries[index].members;
         for (position, member) in members.iter().enumerate() {
             let accessor = |kind: &MemberKind| match kind {
                 MemberKind::Function(_, role @ (Role::Getter | Role::Setter | Role::Deleter)) => {
@@ -166,7 +343,7 @@ impl<'a> Validator<'a, '_> {
     // also give one of them a value.
     fn check_slots(&mut self, index: usize) {
         let classes = self.classes;
-        let Some(slots) = classes.classes[index]
+        let Some(slots) = classes.entries[index]
             .members
             .iter()
             .find(|member| member.name == "__slots__")
@@ -182,7 +359,7 @@ impl<'a> Validator<'a, '_> {
             if !identifiers::is_identifier(&name) {
                 let construct = format!("`__slots__` with `{name}`, which is not a name");
                 self.unsupported(slots.range, &Unsupported::new(construct, false));
-            } else if classes.classes[index].members.iter().any(|member| {
+            } else if classes.entries[index].members.iter().any(|member| {
                 member.name == name && !matches!(member.kind, MemberKind::Declaration)
             }) {
                 let construct = format!("`__slots__` with `{name}`, which the class body binds");
@@ -237,6 +414,20 @@ impl<'a> Validator<'a, '_> {
     // class, and report whether `expr` is such code. `called` tells whether
     // a call calls the attribute.
     pub(super) fn object_attribute(&mut self, attr: &'a ExprAttribute, called: bool) -> bool {
+        if let Expr::Call(call) = attr.value.as_ref()
+            && analysis::is_super(self.model, &attr.value)
+        {
+            let known = [attr.range(), call.range()];
+            if known.iter().any(|range| self.ty_errors.contains(range)) {
+                return true;
+            }
+            if let Some(construct) = self.super_error(attr, call, called) {
+                self.unsupported(attr.range(), &construct);
+            } else if !called {
+                self.check_attribute(attr);
+            }
+            return true;
+        }
         let Some(ty) = attr.value.inferred_type(self.model) else {
             return false;
         };
@@ -292,7 +483,9 @@ impl<'a> Validator<'a, '_> {
         name: &str,
         called: bool,
     ) -> Option<Unsupported> {
-        if special(name) {
+        // A base class's own version of a method that Python calls.
+        let base = called && on_class && matches!(name, "__init__" | "__del__");
+        if special(name) && !base {
             return Some(Unsupported::new(format!("attribute `{name}`"), true));
         }
         let lookup = self.classes.lookup(class, name);
@@ -302,6 +495,8 @@ impl<'a> Validator<'a, '_> {
                 (format!("method `{name}` as a value"), true)
             }
             (Lookup::Function { .. }, _) => (format!("replacing the method `{name}`"), true),
+            // `object.__init__` does nothing.
+            (Lookup::Instance, _) if base => return None,
             _ if called => (format!("calling the value of attribute `{name}`"), true),
             (Lookup::Other, _) => (format!("attribute `{name}`"), false),
             (Lookup::Property { .. }, _) if on_class => {
@@ -314,6 +509,14 @@ impl<'a> Validator<'a, '_> {
             (Lookup::Value { .. }, ExprContext::Del) if on_class => {
                 (format!("deleting the class attribute `{name}`"), false)
             }
+            (Lookup::Value { owner, .. }, ExprContext::Store)
+                if on_class && (*owner != class || self.subclassed(&attr.value, class)) =>
+            {
+                (
+                    format!("assigning attribute `{name}` of a class that can inherit it"),
+                    true,
+                )
+            }
             (Lookup::Instance | Lookup::Value { .. }, ExprContext::Store)
                 if !on_class && !self.classes.has_slot(class, name) =>
             {
@@ -325,6 +528,121 @@ impl<'a> Validator<'a, '_> {
             _ => return None,
         };
         Some(Unsupported::new(construct, planned))
+    }
+}
+
+impl Validator<'_, '_> {
+    // Report whether `expr` is a `cls` that can be a subclass of `class`.
+    fn subclassed(&self, expr: &Expr, class: usize) -> bool {
+        matches!(expr.inferred_type(self.model), Some(Type::SubclassOf(_)))
+            && self.program.classes.family(class).count() > 1
+    }
+
+    // The construct that keeps the emitter from using what `super()` finds.
+    fn super_error(
+        &self,
+        attr: &ExprAttribute,
+        call: &ExprCall,
+        called: bool,
+    ) -> Option<Unsupported> {
+        let unsupported = |construct: String, planned| Some(Unsupported::new(construct, planned));
+        if !call.arguments.is_empty() {
+            return unsupported("`super` with arguments".to_owned(), false);
+        }
+        let method = self.enclosing.first().map(|(def, _)| *def);
+        let (Some(class), Some(method), true) =
+            (self.class, method, self.supers.contains(&call.range()))
+        else {
+            let construct = "`super()` outside the statements of a method".to_owned();
+            return unsupported(construct, false);
+        };
+        if !attr.ctx.is_load() {
+            return unsupported("assigning through `super()`".to_owned(), false);
+        }
+        let name = self.classes.mangled(self.class, &attr.attr);
+        if special(&name) && !(called && matches!(name.as_str(), "__init__" | "__del__")) {
+            return unsupported(format!("attribute `{name}`"), true);
+        }
+        let on_class = self.classes.role_of(class, method).1 == Role::Class;
+        match self.classes.lookup_after(class, class, &name) {
+            Lookup::Function { role, .. } if called && !(on_class && role == Role::Method) => None,
+            Lookup::Function { .. } => unsupported(format!("method `{name}` as a value"), true),
+            Lookup::Instance if called && name == "__init__" && !on_class => None,
+            _ if called => unsupported(format!("calling the value of attribute `{name}`"), true),
+            Lookup::Property { .. } if on_class => {
+                unsupported(format!("property `{name}` as a value"), true)
+            }
+            Lookup::Value { .. } | Lookup::Property { .. } => None,
+            Lookup::Instance => unsupported(
+                format!("reading `{name}`, which no base class body binds, through `super()`"),
+                false,
+            ),
+            Lookup::Other => unsupported(format!("attribute `{name}`"), false),
+        }
+    }
+}
+
+// What the body of one class makes of a name.
+#[derive(PartialEq)]
+enum Kind {
+    Value,
+    Property,
+    Function(Role),
+    Other,
+}
+
+impl Kind {
+    fn of(classes: &Classes, class: usize, name: &str) -> Option<Self> {
+        let mut bindings = classes.entries[class].members.iter().filter(|member| {
+            member.name == name && !matches!(member.kind, MemberKind::Declaration)
+        });
+        bindings.next().map(|member| match member.kind {
+            MemberKind::Function(_, Role::Getter | Role::Setter | Role::Deleter) => Self::Property,
+            MemberKind::Function(_, role) => Self::Function(role),
+            MemberKind::Value(_) => Self::Value,
+            MemberKind::Declaration | MemberKind::Other => Self::Other,
+        })
+    }
+}
+
+// Finds the calls of `super` in the statements of a method, where it reads
+// the method's first parameter. A comprehension has a scope of its own on
+// some releases.
+pub(super) struct Supers<'m, 'db> {
+    model: &'m SemanticModel<'db>,
+    pub(super) found: Vec<TextRange>,
+}
+
+impl<'m, 'db> Supers<'m, 'db> {
+    pub(super) fn new(model: &'m SemanticModel<'db>) -> Self {
+        Self {
+            model,
+            found: Vec::new(),
+        }
+    }
+}
+
+impl<'a> Visitor<'a> for Supers<'_, '_> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        if !matches!(stmt, Stmt::FunctionDef(_) | Stmt::ClassDef(_)) {
+            visitor::walk_stmt(self, stmt);
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        if analysis::is_super(self.model, expr) {
+            self.found.push(expr.range());
+        }
+        if !matches!(
+            expr,
+            Expr::Lambda(_)
+                | Expr::ListComp(_)
+                | Expr::SetComp(_)
+                | Expr::DictComp(_)
+                | Expr::Generator(_)
+        ) {
+            visitor::walk_expr(self, expr);
+        }
     }
 }
 

@@ -1,7 +1,10 @@
 //! The classes a program defines: their bases and method resolution order,
 //! what their bodies bind, and every place that sets an attribute.
 
-use std::{collections::HashMap, mem, ptr, slice};
+use std::{
+    collections::{HashMap, HashSet},
+    mem, ptr, slice,
+};
 
 use ruff_db::files::File;
 use ruff_python_ast::{
@@ -18,14 +21,19 @@ use ty_python_semantic::{
 use crate::{
     analysis,
     program::Program,
-    rust_type::{self, ClassTable},
+    rust_type::{self, ClassTable, Declared},
 };
 
 /// Every class statement in the program that can run.
 pub(crate) struct Classes<'a, 'db> {
-    pub(crate) classes: Vec<Class<'a, 'db>>,
+    pub(crate) entries: Vec<Class<'a, 'db>>,
     // The position of a class by its file and where its name starts.
     index: HashMap<(File, TextSize), usize>,
+    // The method resolution order of each class.
+    orders: Vec<Option<Vec<Base<'db>>>>,
+    // For each attribute name, the classes that bind it or whose instances
+    // do, each with the class whose storage they share.
+    homes: HashMap<String, HashMap<usize, usize>>,
 }
 
 /// One class statement.
@@ -118,7 +126,7 @@ pub(crate) enum Role {
 }
 
 /// Code that sets, declares or deletes an attribute.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Assignment<'a> {
     /// The attribute's name, after private name mangling.
     pub(crate) name: String,
@@ -140,19 +148,27 @@ pub(crate) enum Action {
 impl<'a, 'db> Classes<'a, 'db> {
     /// Number the program's classes as [`Classes::classes`] does.
     pub(crate) fn table(program: &Program<'db>) -> ClassTable {
-        let mut table = ClassTable::default();
-        for class in Classes::find(program).classes {
-            let name = &class.statement.name;
-            let file = program.modules[class.module].model.file();
-            table.push(file, name.start(), name.to_string());
-        }
-        table
+        let found = Classes::collect(program);
+        let declared: Vec<_> = found
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(index, class)| Declared {
+                file: program.modules[class.module].model.file(),
+                position: class.statement.name.start(),
+                name: class.statement.name.to_string(),
+                bases: found.line(index)[1..].to_vec(),
+            })
+            .collect();
+        ClassTable::new(&declared)
     }
 
     fn find(program: &'a Program<'db>) -> Self {
         let mut found = Self {
-            classes: Vec::new(),
+            entries: Vec::new(),
             index: HashMap::new(),
+            orders: Vec::new(),
+            homes: HashMap::new(),
         };
         for (module, loaded) in program.modules.iter().enumerate() {
             let mut finder = Finder {
@@ -168,6 +184,7 @@ impl<'a, 'db> Classes<'a, 'db> {
 
     pub(crate) fn collect(program: &'a Program<'db>) -> Self {
         let mut found = Self::find(program);
+        let mut assigned = Vec::new();
         for (module, loaded) in program.modules.iter().enumerate() {
             let mut resolver = Resolver {
                 model: &loaded.model,
@@ -175,10 +192,87 @@ impl<'a, 'db> Classes<'a, 'db> {
                 enclosing: None,
                 action: None,
                 found: &mut found,
+                assigned: &mut assigned,
             };
             resolver.visit_body(loaded.parsed.suite());
         }
+        found.orders = (0..found.entries.len())
+            .map(|class| found.linearized(class))
+            .collect();
+        for assigned in assigned {
+            let model = &program.modules[assigned.assignment.module].model;
+            for (class, on_class) in found.assigned(model, assigned.object, assigned.enclosing) {
+                found.entries[class].assignments.push(Assignment {
+                    on_class,
+                    ..assigned.assignment.clone()
+                });
+            }
+        }
+        found.share_storage();
         found
+    }
+
+    // A class stores an attribute as its bases do, so that code reads it the
+    // same way from an object of any subclass.
+    fn share_storage(&mut self) {
+        let names: Vec<HashSet<String>> = self
+            .entries
+            .iter()
+            .map(|class| {
+                let bound = class.members.iter().map(|member| &member.name);
+                let assigned = class.assignments.iter().map(|assignment| &assignment.name);
+                bound.chain(assigned).cloned().collect()
+            })
+            .collect();
+        for class in 0..self.entries.len() {
+            let line = self.line(class);
+            for &owner in &line {
+                for name in &names[owner] {
+                    let homes = self.homes.entry(name.clone()).or_default();
+                    let known: Vec<_> = line
+                        .iter()
+                        .filter_map(|other| homes.get(other).copied())
+                        .collect();
+                    let home = known.iter().copied().min().unwrap_or(owner);
+                    homes.insert(owner, home);
+                    for other in homes.values_mut().filter(|other| known.contains(other)) {
+                        *other = home;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The class at `class` and the classes of the program that it inherits
+    /// from, in method resolution order when that is known.
+    pub(crate) fn line(&self, class: usize) -> Vec<usize> {
+        let Some(order) = self.resolution_order(class) else {
+            return vec![class];
+        };
+        order
+            .iter()
+            .filter_map(|base| match base {
+                Base::Class(class) => Some(*class),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The class whose storage holds the attribute `name` of the instances
+    /// of `class`.
+    pub(crate) fn home(&self, class: usize, name: &str) -> usize {
+        let line = self.line(class);
+        let homes = self.homes.get(name);
+        line.iter()
+            .find_map(|owner| homes?.get(owner).copied())
+            .unwrap_or(line[line.len() - 1])
+    }
+
+    /// The classes that share the storage of the attribute `name` of `class`.
+    pub(crate) fn sharing(&self, class: usize, name: &str) -> impl Iterator<Item = usize> + '_ {
+        let home = self.home(class, name);
+        let homes = self.homes.get(name).into_iter().flatten();
+        homes.filter_map(move |(&owner, &other)| (other == home).then_some(owner))
     }
 
     /// The order in which attribute lookup visits `class` and its bases,
@@ -189,7 +283,11 @@ impl<'a, 'db> Classes<'a, 'db> {
     /// ty reports, and when more than one base comes from outside the
     /// program: how those relate at run time is not known, because typeshed
     /// gives builtin classes bases that they lack.
-    pub(crate) fn resolution_order(&self, class: usize) -> Option<Vec<Base<'db>>> {
+    pub(crate) fn resolution_order(&self, class: usize) -> Option<&[Base<'db>]> {
+        self.orders[class].as_deref()
+    }
+
+    fn linearized(&self, class: usize) -> Option<Vec<Base<'db>>> {
         let order = self.linearize(class, &mut Vec::new())?;
         let external = order
             .iter()
@@ -205,7 +303,7 @@ impl<'a, 'db> Classes<'a, 'db> {
             return None;
         }
         visiting.push(class);
-        let bases = &self.classes[class].bases;
+        let bases = &self.entries[class].bases;
         let mut orders = Vec::new();
         for &base in bases {
             orders.push(match base {
@@ -242,11 +340,15 @@ impl<'a, 'db> Classes<'a, 'db> {
     /// Returns `None` when no such class exists, and when the order is
     /// unknown or a base from outside the program comes before it.
     pub(crate) fn member(&self, class: usize, name: &str) -> Option<(usize, Vec<&Member<'a>>)> {
-        for base in self.resolution_order(class)? {
+        self.member_of(self.resolution_order(class)?, name)
+    }
+
+    fn member_of(&self, order: &[Base<'db>], name: &str) -> Option<(usize, Vec<&Member<'a>>)> {
+        for &base in order {
             let Base::Class(owner) = base else {
                 return None;
             };
-            let bindings: Vec<_> = self.classes[owner]
+            let bindings: Vec<_> = self.entries[owner]
                 .members
                 .iter()
                 .filter(|member| {
@@ -262,7 +364,28 @@ impl<'a, 'db> Classes<'a, 'db> {
 
     /// Find what `name` names on `class` and its instances.
     pub(crate) fn lookup(&self, class: usize, name: &str) -> Lookup<'a> {
-        let Some((owner, members)) = self.member(class, name) else {
+        self.resolve(class, name, self.member(class, name))
+    }
+
+    /// Find what `super().name` names in the body of `defining` for an
+    /// instance of `class`.
+    pub(crate) fn lookup_after(&self, class: usize, defining: usize, name: &str) -> Lookup<'a> {
+        let member = self.resolution_order(class).and_then(|order| {
+            let position = order
+                .iter()
+                .position(|&base| base == Base::Class(defining))?;
+            self.member_of(&order[position + 1..], name)
+        });
+        self.resolve(class, name, member)
+    }
+
+    fn resolve(
+        &self,
+        class: usize,
+        name: &str,
+        member: Option<(usize, Vec<&Member<'a>>)>,
+    ) -> Lookup<'a> {
+        let Some((owner, members)) = member else {
             return Lookup::Instance;
         };
         let accessor = |member: &&Member| {
@@ -290,10 +413,12 @@ impl<'a, 'db> Classes<'a, 'db> {
                 },
             ] => Lookup::Value {
                 owner,
-                instance: self.classes[class].assignments.iter().any(|assignment| {
-                    assignment.name == name
-                        && !assignment.on_class
-                        && matches!(assignment.action, Action::Bind | Action::Augment)
+                instance: self.sharing(class, name).any(|other| {
+                    self.entries[other].assignments.iter().any(|assignment| {
+                        assignment.name == name
+                            && !assignment.on_class
+                            && matches!(assignment.action, Action::Bind | Action::Augment)
+                    })
                 }),
             },
             _ => Lookup::Other,
@@ -303,7 +428,7 @@ impl<'a, 'db> Classes<'a, 'db> {
     /// The names that the literal `__slots__` of `class` lists, or `None`
     /// when it has none or not a literal one.
     pub(crate) fn slots(&self, class: usize) -> Option<Vec<String>> {
-        let value = self.classes[class]
+        let value = self.entries[class]
             .members
             .iter()
             .find_map(|member| match member.kind {
@@ -326,14 +451,16 @@ impl<'a, 'db> Classes<'a, 'db> {
 
     /// Report whether instances of `class` can hold an attribute `name`.
     pub(crate) fn has_slot(&self, class: usize, name: &str) -> bool {
-        self.slots(class)
-            .is_none_or(|slots| slots.iter().any(|slot| slot == name || slot == "__dict__"))
+        self.line(class).into_iter().any(|class| {
+            self.slots(class)
+                .is_none_or(|slots| slots.iter().any(|slot| slot == name || slot == "__dict__"))
+        })
     }
 
     /// Report whether any class defines `__del__`, so that dropping a value
     /// can run the program's code.
     pub(crate) fn finalizes(&self) -> bool {
-        (0..self.classes.len()).any(|class| self.finalizer(class).is_some())
+        (0..self.entries.len()).any(|class| self.finalizer(class).is_some())
     }
 
     /// The `__del__` method of the class at `class`, with the class whose
@@ -398,17 +525,46 @@ impl<'a, 'db> Classes<'a, 'db> {
         }
     }
 
-    /// The one class of the program that `ty` is an instance of, or that is
-    /// `ty` itself when the returned flag is set.
+    /// The most derived class of the program that `ty` is an instance of, or
+    /// that is `ty` itself when the returned flag is set.
     pub(crate) fn exact(
         &self,
         model: &SemanticModel<'db>,
         ty: Type<'db>,
         enclosing: Option<usize>,
     ) -> Option<(usize, bool)> {
-        (!matches!(ty, Type::Union(_)))
-            .then(|| self.of_type(model, ty, enclosing).first().copied())
-            .flatten()
+        if matches!(ty, Type::Union(_)) {
+            return None;
+        }
+        let most = |found: &[(usize, bool)]| {
+            found.iter().copied().find(|&(class, _)| {
+                let line = self.line(class);
+                found.iter().all(|(other, _)| line.contains(other))
+            })
+        };
+        // A test for a class that `Self` does not inherit from fails.
+        most(&self.of_type(model, ty, enclosing)).or_else(|| most(&self.of_type(model, ty, None)))
+    }
+
+    // The classes whose attribute an assignment to an attribute of `ty` binds,
+    // each with whether it binds it on the class itself.
+    fn assigned(
+        &self,
+        model: &SemanticModel<'db>,
+        ty: Type<'db>,
+        enclosing: Option<usize>,
+    ) -> Vec<(usize, bool)> {
+        if let Type::Union(union) = ty {
+            return union
+                .elements(model.db())
+                .iter()
+                .flat_map(|&item| self.assigned(model, item, enclosing))
+                .collect();
+        }
+        match self.exact(model, ty, enclosing) {
+            Some(class) => vec![class],
+            None => self.of_type(model, ty, enclosing),
+        }
     }
 
     /// The class that the statement `class` in the module `model` defines.
@@ -418,7 +574,7 @@ impl<'a, 'db> Classes<'a, 'db> {
 
     /// The attribute name and role of a function in the body of `class`.
     pub(crate) fn role_of(&self, class: usize, def: &StmtFunctionDef) -> (String, Role) {
-        self.classes[class]
+        self.entries[class]
             .members
             .iter()
             .find_map(|member| match member.kind {
@@ -434,7 +590,7 @@ impl<'a, 'db> Classes<'a, 'db> {
     /// `name`.
     pub(crate) fn mangled(&self, enclosing: Option<usize>, name: &str) -> String {
         match enclosing {
-            Some(class) => mangle(&self.classes[class].statement.name, name),
+            Some(class) => mangle(&self.entries[class].statement.name, name),
             None => name.to_owned(),
         }
     }
@@ -460,11 +616,11 @@ impl<'a> Visitor<'a> for Finder<'_, 'a, '_> {
         let scope = self.scope;
         match stmt {
             Stmt::ClassDef(class) => {
-                let position = self.found.classes.len();
+                let position = self.found.entries.len();
                 self.found
                     .index
                     .insert((self.model.file(), class.name.start()), position);
-                self.found.classes.push(Class {
+                self.found.entries.push(Class {
                     module: self.module,
                     statement: class,
                     scope,
@@ -486,6 +642,14 @@ impl<'a> Visitor<'a> for Finder<'_, 'a, '_> {
     fn visit_expr(&mut self, _: &'a Expr) {}
 }
 
+// An assignment to an attribute of `object`, in the body of `enclosing`. The
+// class it belongs to depends on how the classes of the program inherit.
+struct Assigned<'a, 'db> {
+    object: Type<'db>,
+    enclosing: Option<usize>,
+    assignment: Assignment<'a>,
+}
+
 struct Resolver<'f, 'a, 'db> {
     model: &'f SemanticModel<'db>,
     module: usize,
@@ -495,6 +659,7 @@ struct Resolver<'f, 'a, 'db> {
     // does not tell.
     action: Option<Action>,
     found: &'f mut Classes<'a, 'db>,
+    assigned: &'f mut Vec<Assigned<'a, 'db>>,
 }
 
 impl<'db> Resolver<'_, '_, 'db> {
@@ -559,7 +724,7 @@ impl<'a> Visitor<'a> for Resolver<'_, 'a, '_> {
                 };
                 body.visit_body(&class.body);
                 let members = body.members;
-                let found = &mut self.found.classes[position];
+                let found = &mut self.found.entries[position];
                 (found.bases, found.members) = (bases, members);
                 self.visit_body(&class.body);
                 self.enclosing = enclosing;
@@ -590,16 +755,18 @@ impl<'a> Visitor<'a> for Resolver<'_, 'a, '_> {
             }
             && let Some(ty) = target.value.inferred_type(self.model)
         {
-            for (class, on_class) in self.found.of_type(self.model, ty, self.enclosing) {
-                let assignment = Assignment {
-                    name: self.mangled(&target.attr),
-                    module: self.module,
-                    target,
-                    on_class,
-                    action,
-                };
-                self.found.classes[class].assignments.push(assignment);
-            }
+            let assignment = Assignment {
+                name: self.mangled(&target.attr),
+                module: self.module,
+                target,
+                on_class: false,
+                action,
+            };
+            self.assigned.push(Assigned {
+                object: ty,
+                enclosing: self.enclosing,
+                assignment,
+            });
         }
         visitor::walk_expr(self, expr);
     }

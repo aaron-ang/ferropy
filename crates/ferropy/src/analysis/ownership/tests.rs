@@ -86,6 +86,18 @@ fn follows_branch_joins_and_short_circuit_paths() {
             false,
         ),
         (quote!(condition || consume(#read);), true),
+        (
+            quote!(match &ys { E::A(object) => f(object, #read), E::B(_) => g(#read), }),
+            true,
+        ),
+        (
+            quote!(match &ys { E::A(_) => f(#read), E::B(_) => 1, } rt::println!("{}", xs);),
+            false,
+        ),
+        (
+            quote!(match &ys { E::A(_) => f(#read), E::B(_) => rt::println!("{}", xs), }),
+            true,
+        ),
     ] {
         let body = inspect(tokens.clone(), &reads);
         assert_eq!(Analysis::body(&body).can_move(range(0)), moved, "{tokens}");

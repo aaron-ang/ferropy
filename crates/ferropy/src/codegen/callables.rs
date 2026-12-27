@@ -11,7 +11,7 @@ use super::expr::{self, Typed};
 use super::functions::{self, boundary};
 use super::operands::Operand;
 use super::state::Kind;
-use super::{Emitter, Signature, Unsupported, projection::Consumption};
+use super::{Emitter, Mismatch, Signature, Unsupported, projection::Consumption};
 use crate::analysis;
 use crate::rust_type::{Callable, RustType};
 
@@ -277,7 +277,10 @@ impl Emitter<'_, '_> {
             _ => None,
         };
         let Some((sig, guard)) = found else {
-            bail!("{}: expected a function", self.location(function.start()));
+            return Err(Mismatch::error(format!(
+                "{}: expected a function",
+                self.location(function.start())
+            )));
         };
         Ok(Body {
             setup: guard.unwrap_or_default(),
@@ -294,7 +297,10 @@ impl Emitter<'_, '_> {
                 parameters.iter_non_variadic_params().collect()
             });
         if parameters.len() != args.len() {
-            bail!("{}: invalid lambda", self.location(lambda.start()));
+            return Err(Mismatch::error(format!(
+                "{}: invalid lambda",
+                self.location(lambda.start())
+            )));
         }
         // Python evaluates every default where the lambda is. ty types a
         // parameter that only its default sets as `Unknown`, so every
@@ -346,7 +352,10 @@ impl Emitter<'_, '_> {
             let items = quote!(PyTuple::new(vec![#(#rest),*]));
             arguments[index] = Some((at, (items, RustType::Tuple)));
         } else if !rest.is_empty() {
-            bail!("{}: too many arguments", self.location(at));
+            return Err(Mismatch::error(format!(
+                "{}: too many arguments",
+                self.location(at)
+            )));
         }
         if let Some(index) = sig.variadic(Kind::Keywords) {
             arguments[index] = Some((at, (quote!(PyDict::new()), RustType::Dict)));

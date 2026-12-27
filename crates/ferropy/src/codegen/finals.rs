@@ -113,8 +113,7 @@ impl Emitter<'_, '_> {
         let path = if module == self.module {
             quote!(#id)
         } else {
-            let module = format_ident!("m{module}");
-            quote!(crate::#module::#id)
+            self.shared.path(module, &id)
         };
         let value = match constant.ty {
             RustType::Int => quote!(PyInt::from(#path)),

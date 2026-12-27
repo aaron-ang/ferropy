@@ -58,9 +58,8 @@ fn class_statements() {
             pass
     "});
     insta::assert_snapshot!(errors, @"
-    input.py:5:15: error[unsupported-syntax] class with a base class is not supported yet
-    input.py:9:15: error[unsupported-syntax] class with a base class is not supported yet
-    input.py:13:12: error[unsupported-syntax] class with a base class is not supported yet
+    input.py:9:15: error[unsupported-syntax] base class from outside the program is not supported yet
+    input.py:13:12: error[unsupported-syntax] base class from outside the program is not supported yet
     input.py:17:16: error[unsupported-syntax] keyword argument of a class is not supported yet
     input.py:21:15: error[unsupported-syntax] type parameter list is not supported
     input.py:25:13: error[unsupported-type] `type` has type type
@@ -750,4 +749,342 @@ fn a_global_that_a_method_binds_to_self() {
         current = None
     "});
     insta::assert_snapshot!(errors, @"input.py:9:16: error[unsupported-syntax] reading `current` as the `Self` of the method that assigns it is not supported");
+}
+
+#[test]
+fn base_classes() {
+    let errors = report(indoc! {"
+        import collections
+
+
+        class A:
+            pass
+
+
+        class B:
+            pass
+
+
+        class Object(A, object):
+            pass
+
+
+        class Several(A, B):
+            pass
+
+
+        class External(collections.UserDict[str, int]):
+            pass
+
+
+        def pick() -> type[A]:
+            return A
+
+
+        class Computed(pick()):
+            pass
+
+
+        def common(value: Object | B) -> None:
+            print(value.missing)
+    "});
+    insta::assert_snapshot!(errors, @"
+    input.py:1:8: error[unsupported-syntax] importing `collections` from outside the source root is not supported yet
+    input.py:16:18: error[unsupported-syntax] class with more than one base class is not supported yet
+    input.py:20:16: error[unsupported-syntax] base class from outside the program is not supported yet
+    input.py:24:15: error[unsupported-type] `type[A]` has type type[A]
+    input.py:25:12: error[unsupported-type] `A` has type <class 'A'>
+    input.py:28:16: warning[unsupported-base] Unsupported class base with type `type[A]`
+    input.py:28:16: error[unsupported-syntax] base class other than the name of a class is not supported yet
+    input.py:33:11: error[unsupported-union] `value` has union type Object | B where it needs one type
+    input.py:33:11: error[missing-attribute] Object of type `Object | B` has no attribute `missing`
+    ");
+}
+
+#[test]
+fn overrides_of_another_kind() {
+    let errors = report(indoc! {"
+        class Base:
+            limit = 1
+
+            def __init__(self) -> None:
+                self.size = 1
+
+            def go(self) -> int:
+                return 1
+
+            @staticmethod
+            def helper() -> int:
+                return 1
+
+            @property
+            def level(self) -> int:
+                return 1
+
+            @level.setter
+            def level(self, value: int) -> None:
+                pass
+
+
+        class Derived(Base):
+            go = 1
+
+            def limit(self) -> int:
+                return 1
+
+            @property
+            def size(self) -> int:
+                return 1
+
+            def helper(self) -> int:
+                return 1
+
+            @property
+            def level(self) -> int:
+                return 2
+
+
+        class Slots:
+            __slots__ = ('a',)
+            b = 1
+
+
+        class MoreSlots(Slots):
+            __slots__ = ('b',)
+            a = 1
+    "});
+    insta::assert_snapshot!(errors, @"
+    input.py:24:5: error[unsupported-syntax] overriding `go` of `Base` with another kind of attribute is not supported
+    input.py:26:9: error[unsupported-syntax] overriding `limit` of `Base` with another kind of attribute is not supported
+    input.py:30:9: error[unsupported-syntax] overriding `size` of `Base` with another kind of attribute is not supported
+    input.py:33:9: error[unsupported-syntax] overriding `helper` of `Base` with another kind of attribute is not supported
+    input.py:37:9: error[incompatible-property-override] Invalid override of attribute `level`: Read-only attribute overrides a writable attribute
+    input.py:37:9: error[unsupported-syntax] overriding property `level` of `Base` without its setter is not supported
+    input.py:47:5: error[unsupported-syntax] `__slots__` with `b`, which the body of `Slots` binds, is not supported
+    input.py:48:5: error[unsupported-syntax] binding `a`, which `__slots__` of `Slots` lists, is not supported
+    ");
+}
+
+#[test]
+fn a_rejected_override_that_a_call_through_the_base_class_reaches() {
+    let errors = report(indoc! {"
+        class Base:
+            @property
+            def level(self) -> int:
+                return 1
+
+            @level.setter
+            def level(self, value: int, /) -> None:
+                pass
+
+
+        class Derived(Base):
+            @property
+            def level(self) -> int:
+                return 2
+
+            @level.setter
+            def level(self, *values: int) -> None:
+                pass
+
+
+        def use(value: Base) -> int:
+            value.level = 3
+            value.level += 1
+            return value.level
+    "});
+    insta::assert_snapshot!(errors, @"input.py:17:9: error[unsupported-syntax] `level` with parameters other than the 2 that Python passes by position is not supported");
+}
+
+#[test]
+fn values_of_another_type_than_in_a_base_class() {
+    let errors = report(indoc! {"
+        class Base:
+            limit = 1
+
+            def __init__(self) -> None:
+                self.size = 1
+                self.name = 'a'
+
+            def label(self) -> str:
+                return self.name
+
+
+        class Derived(Base):
+            limit = 'b'
+            size: str
+
+            def __init__(self) -> None:
+                super().__init__()
+                self.name = 2
+
+
+        class Slots:
+            __slots__ = ('size',)
+
+            def __init__(self) -> None:
+                self.size = 1
+
+
+        class Text(Slots):
+            def __init__(self) -> None:
+                super().__init__()
+                self.size = 'a'
+
+
+        # Values that the types in `Base` cover.
+        class Same(Base):
+            limit = 2
+
+            def __init__(self) -> None:
+                super().__init__()
+                self.name = 'b'
+    "});
+    insta::assert_snapshot!(errors, @"
+    input.py:13:5: error[unsupported-syntax] overriding `limit` of `Base` with a value of another type is not supported
+    input.py:14:5: error[unsupported-syntax] overriding `size` of `Base` with a value of another type is not supported
+    input.py:18:9: error[unsupported-syntax] overriding `name` of `Base` with a value of another type is not supported
+    input.py:31:9: error[unsupported-syntax] overriding `size` of `Slots` with a value of another type is not supported
+    ");
+}
+
+#[test]
+fn super_calls() {
+    let errors = report(indoc! {"
+        class Base:
+            limit = 1
+
+            def __init__(self) -> None:
+                self.size = 1
+
+            def go(self) -> int:
+                return 1
+
+            @property
+            def level(self) -> int:
+                return 1
+
+
+        class Derived(Base):
+            def go(self) -> int:
+                super().limit = 2
+                print(super().size, super().go, super())
+                print([super().go() for _ in range(2)])
+                return super(Derived, self).go()
+
+            @classmethod
+            def make(cls) -> None:
+                print(super().level)
+                cls.limit = 3
+
+            @staticmethod
+            def plain() -> int:
+                return super().go()
+
+
+        Derived.limit = 2
+
+
+        class Last(Derived):
+            pass
+
+
+        def outside() -> None:
+            super().go()
+    "});
+    insta::assert_snapshot!(errors, @"
+    input.py:17:9: error[invalid-assignment] Cannot assign to attribute `limit` on type `<super: <class 'Derived'>, Self@go>`
+    input.py:18:15: error[missing-attribute] Object of type `<super: <class 'Derived'>, Self@go>` has no attribute `size`
+    input.py:18:29: error[unsupported-syntax] method `go` as a value is not supported yet
+    input.py:18:41: error[unsupported-type] `super()` has type <super: <class 'Derived'>, Self@go>
+    input.py:19:16: error[unavailable-implicit-super-arguments] Cannot determine implicit arguments for 'super()' in this context
+    input.py:20:16: error[unsupported-syntax] `super` with arguments is not supported
+    input.py:24:15: error[unsupported-syntax] property `level` as a value is not supported yet
+    input.py:25:9: error[unsupported-syntax] assigning attribute `limit` of a class that can inherit it is not supported yet
+    input.py:29:16: error[unavailable-implicit-super-arguments] Cannot determine implicit arguments for 'super()' in this context
+    input.py:32:1: error[unsupported-syntax] assigning attribute `limit` of a class that can inherit it is not supported yet
+    input.py:40:5: error[unavailable-implicit-super-arguments] Cannot determine implicit arguments for 'super()' in this context
+    ");
+}
+
+#[test]
+fn inherited_method_with_other_types() {
+    let errors = report(indoc! {"
+        class Base:
+            def __init__(self, size: int) -> None:
+                self.size = size
+
+            @classmethod
+            def make(cls) -> 'Base':
+                return cls(1)
+
+
+        class Pair(Base):
+            def __init__(self, size: int, other: int) -> None:
+                super().__init__(size)
+                self.other = other
+
+
+        Base.make()
+        Pair.make()
+    "});
+    insta::assert_snapshot!(errors, @"input.py:6:9: error[unsupported-operation] inheriting `make` in class `Pair`, which overrides what the method uses with other types, is not supported");
+
+    let errors = report(indoc! {"
+        from collections.abc import Callable
+
+
+        def double(value: int) -> int:
+            return value * 2
+
+
+        class Base:
+            def __init__(self, change: Callable[[int], int]) -> None:
+                self.size = change(1)
+
+            @classmethod
+            def make(cls) -> 'Base':
+                return cls(double)
+
+
+        class Fixed(Base):
+            def __init__(self, size: int) -> None:
+                super().__init__(double)
+
+
+        Base.make()
+        Fixed.make()
+    "});
+    insta::assert_snapshot!(errors, @"input.py:13:9: error[unsupported-operation] inheriting `make` in class `Fixed`, which overrides what the method uses with other types, is not supported");
+}
+
+#[test]
+fn unpacking_in_a_call_of_several_methods() {
+    let errors = report(indoc! {"
+        class Base:
+            def go(self, size: int) -> int:
+                return size
+
+
+        class Derived(Base):
+            pass
+
+
+        def run(base: Base, options: dict[str, int]) -> int:
+            return base.go(**options)
+    "});
+    insta::assert_snapshot!(errors, @"input.py:11:12: error[unsupported-operation] argument unpacking in a call to `Base.go`, which can call several methods, is not supported");
+}
+
+#[test]
+fn method_call_with_the_object_by_keyword() {
+    let errors = report(indoc! {"
+        class Base:
+            def go(self) -> int:
+                return 1
+
+
+        Base.go(self=Base())
+    "});
+    insta::assert_snapshot!(errors, @"input.py:6:1: error[unsupported-operation] calling a method of a class without the object as the first positional argument is not supported");
 }

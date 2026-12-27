@@ -6,6 +6,7 @@ use crate::{Class, ExceptionKind, PyInt, PyList, Result, Value};
 static NODE: Description = Description {
     name: "Node",
     module: "chain",
+    bases: &[],
 };
 
 #[derive(Default)]
@@ -26,6 +27,7 @@ impl Instance for Node {
 static LOUD: Description = Description {
     name: "Loud",
     module: "chain",
+    bases: &[],
 };
 
 thread_local! {
@@ -192,8 +194,8 @@ fn objects_behave_as_values() {
     assert_eq!(value.type_name(), "Node");
     assert!(value.is_instance(&[Class::Program(Node::CLASS)]));
     assert!(!value.is_instance(&[Class::Program(Loud::CLASS)]));
-    assert_eq!(value.clone().object::<Node>(), Ok(object.clone()));
-    let error = value.clone().object::<Loud>().unwrap_err();
+    assert_eq!(value.clone().object::<Object<Node>>(), Ok(object.clone()));
+    let error = value.clone().object::<Object<Loud>>().unwrap_err();
     assert_eq!(error.kind(), ExceptionKind::TypeError);
     assert_eq!(value.equals(&object.clone().into()), Ok(true));
     let other = Value::from(Object::new(Node::default()));
@@ -222,4 +224,29 @@ fn a_stale_check_for_none_raises() {
     assert_eq!(filled.kind(), ExceptionKind::TypeError);
     let emptied = super::present(None::<PyInt>).unwrap_err();
     assert_eq!(emptied.kind(), ExceptionKind::TypeError);
+}
+
+static LEAF: Description = Description {
+    name: "Leaf",
+    module: "chain",
+    bases: &[&NODE],
+};
+
+#[derive(Default)]
+struct Leaf;
+
+impl Instance for Leaf {
+    const CLASS: &'static Description = &LEAF;
+}
+
+#[test]
+fn an_object_is_an_instance_of_the_bases_of_its_class() {
+    let leaf = Value::from(Object::new(Leaf));
+    assert!(leaf.is_instance(&[Class::Program(&LEAF)]));
+    assert!(leaf.is_instance(&[Class::Program(&NODE)]));
+    assert!(!leaf.is_instance(&[Class::Program(&LOUD)]));
+    let node = Value::from(Object::new(Node::default()));
+    assert!(!node.is_instance(&[Class::Program(&LEAF)]));
+    // A handle holds objects of its own class only.
+    assert!(leaf.object::<Object<Node>>().is_err());
 }
