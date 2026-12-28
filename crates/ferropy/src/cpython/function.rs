@@ -74,7 +74,7 @@ pub(super) fn emit(
     }
     let locals = locals(def)?;
     let super_attr = !names_super(program.modules[module].parsed.suite());
-    let mut emitter = Emitter::new(model, def, class.is_some(), super_attr);
+    let mut emitter = Emitter::new(model, def, class, super_attr);
     let params = emitter.params(def, implicit)?;
     emitter.lists = emitter.native_lists(def);
     emitter.targets = numbers::loop_targets(def, &emitter.lists);
@@ -277,10 +277,10 @@ fn first(def: &StmtFunctionDef) -> Option<String> {
 // A method's body runs as the class's code compiled it, which the emitter
 // does not reproduce where the compiler treats a class's code apart:
 // bindings of `__class__`, the cell that `super()` reads, or of `super`,
-// private names, which it mangles with the class's name, and the scope of
-// a generic class's type parameters, which its methods read as free
-// variables. `super()` reads the method's first argument, which therefore
-// stays bound.
+// private names that are not attributes, which CPython mangles with the
+// class's name, and the scope of a generic class's type parameters, which
+// its methods read as free variables. `super()` reads the method's first
+// argument, which therefore stays bound.
 fn method(def: &StmtFunctionDef, class: &StmtClassDef) -> Result<()> {
     struct Find {
         first: Option<String>,
@@ -322,7 +322,6 @@ fn method(def: &StmtFunctionDef, class: &StmtClassDef) -> Result<()> {
                     ExprContext::Del => self.binding(&name.id, name.range, true),
                     _ => self.binding(&name.id, name.range, false),
                 },
-                Expr::Attribute(attribute) => self.private(&attribute.attr, attribute.attr.range),
                 Expr::Call(call)
                     if call.arguments.is_empty()
                         && matches!(&*call.func, Expr::Name(name) if name.id == "super") =>
@@ -551,6 +550,9 @@ pub(super) struct Emitter<'a, 'db> {
     /// Whether the function is a method, whose closure holds the
     /// `__class__` cell first if its body reads `__class__` or `super`.
     pub(super) method: bool,
+    /// The name of the class that a method belongs to, which mangles its
+    /// private attributes.
+    pub(super) class: Option<String>,
     /// A method's first positional parameter, which `super()` passes.
     pub(super) first: Option<String>,
     /// Whether `CPython` compiles `super(...).attr` in the module to
@@ -574,14 +576,16 @@ pub(super) struct Label {
 }
 
 impl<'a, 'db> Emitter<'a, 'db> {
-    // The state before emitting `def`, a method if `method`, in a module
-    // where `super(...).attr` compiles to `LOAD_SUPER_ATTR` if `super_attr`.
+    // The state before emitting `def`, a method of `class` if it is one, in a
+    // module where `super(...).attr` compiles to `LOAD_SUPER_ATTR` if
+    // `super_attr`.
     fn new(
         model: &'a SemanticModel<'db>,
         def: &StmtFunctionDef,
-        method: bool,
+        class: Option<&StmtClassDef>,
         super_attr: bool,
     ) -> Self {
+        let method = class.is_some();
         Emitter {
             model,
             storage: BTreeMap::new(),
@@ -597,8 +601,18 @@ impl<'a, 'db> Emitter<'a, 'db> {
             next: 0,
             sites: Vec::new(),
             method,
+            class: class.map(|class| class.name.to_string()),
             first: if method { first(def) } else { None },
             super_attr,
+        }
+    }
+
+    // The name under which an attribute access in the body reads or stores
+    // `attr`, which a method mangles with its class's name if private.
+    pub(super) fn attr_name(&self, attr: &str) -> String {
+        match &self.class {
+            Some(class) => analysis::classes::mangle(class, attr),
+            None => attr.to_owned(),
         }
     }
 }

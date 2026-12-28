@@ -217,7 +217,7 @@ fn classes_like_cpython(python: &str) {
     let expected = if python == "3.11" {
         "so all 23 of its 23 units run from source in the embedded CPython interpreter"
     } else {
-        "so 3 of its 23 units run from source in the embedded CPython interpreter"
+        "so 1 of its 23 units run from source in the embedded CPython interpreter"
     };
     assert!(warning.contains(expected), "{warning}");
     same_output(&dir, &binary, &program, python);

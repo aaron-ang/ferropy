@@ -58,7 +58,7 @@ impl Emitter<'_, '_> {
             }
             _ => return Ok(None),
         };
-        let name = attribute.attr.as_str();
+        let name = self.attr_name(&attribute.attr);
         let get = site.on(&quote!(o.getattr(intern!(py, #name))));
         Ok(Some(Value::object(quote!({ let o = #object; #get }))))
     }

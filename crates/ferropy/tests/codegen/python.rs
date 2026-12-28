@@ -11,6 +11,7 @@ per_release!(
     standard_operations,
     classes,
     descriptors,
+    private_attributes,
     module_namespace,
     split_definitions,
 );
@@ -95,12 +96,8 @@ fn classes(python: &str) {
     imports_like_source(python, "python_extension_classes", "shapes.py");
 }
 
-fn module_namespace(python: &str) {
-    imports_like_source(python, "python_extension_namespace", "shapes.py");
-}
-
-fn split_definitions(python: &str) {
-    imports_like_source(python, "python_extension_split", "shapes.py");
+fn private_attributes(python: &str) {
+    imports_like_source(python, "python_extension_private", "shapes.py");
 }
 
 fn descriptors(python: &str) {
@@ -110,6 +107,14 @@ fn descriptors(python: &str) {
 // `typing.override` exists from 3.12, so this fixture runs there only.
 fn overrides(python: &str) {
     imports_like_source(python, "python_extension_overrides", "shapes.py");
+}
+
+fn module_namespace(python: &str) {
+    imports_like_source(python, "python_extension_namespace", "shapes.py");
+}
+
+fn split_definitions(python: &str) {
+    imports_like_source(python, "python_extension_split", "shapes.py");
 }
 
 fn keeps_captured_functions(python: &str) {
@@ -330,6 +335,32 @@ fn reports_nested_markers_and_captures() {
     input.py:11:14: error[unsupported-syntax] assigning `__init_subclass__` in a class body is not supported
     input.py:14:16: error[unsupported-syntax] assigning `__class_getitem__` in a class body is not supported
     input.py:17:17: error[unsupported-syntax] assigning `__new__` in a class body is not supported
+    ");
+}
+
+#[test]
+fn reports_private_names_in_methods() {
+    let error = support::rejection(
+        indoc! {"
+        class Locals:
+            def value(self) -> int:
+                __local = 1
+                return __local
+        class Parameter:
+            def value(self, __param: int) -> int:
+                return __param
+        def take(*, __key: int) -> int:
+            return __key
+        class Keyword:
+            def value(self) -> int:
+                return take(__key=1)
+    "},
+        &["--python", "--output-format", "concise"],
+    );
+    insta::assert_snapshot!(error, @"
+    input.py:3:9: error[unsupported-syntax] a private name in a method is not supported
+    input.py:6:21: error[unsupported-syntax] a private name in a method is not supported
+    input.py:12:21: error[unsupported-syntax] a private name in a method is not supported
     ");
 }
 

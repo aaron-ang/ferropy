@@ -1103,9 +1103,9 @@ pub(crate) fn role(model: &SemanticModel, def: &StmtFunctionDef) -> Role {
     }
 }
 
-// The name under which code in the body of `class` stores `name`. Python
-// adds the class's name to a private name.
-fn mangle(class: &str, name: &str) -> String {
+/// The name under which code in the body of `class` stores `name`. Python
+/// adds the class's name to a private name.
+pub(crate) fn mangle(class: &str, name: &str) -> String {
     let class = class.trim_start_matches('_');
     if class.is_empty() || !name.starts_with("__") || name.ends_with("__") {
         name.to_owned()

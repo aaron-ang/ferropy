@@ -128,8 +128,8 @@ fn places_methods() {
     __main__.Counter.boost: native
     __main__.Doubling.add: native
     __main__.Doubling.__repr__: native
-    __main__.Hidden.__init__: proven, a private name in a method
-    __main__.Hidden.reveal: proven, a private name in a method
+    __main__.Hidden.__init__: native
+    __main__.Hidden.reveal: native
     __main__.Child.__init__: native
     __main__.Child.add: native
     __main__.Child.name: native

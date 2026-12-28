@@ -135,7 +135,7 @@ impl Emitter<'_, '_> {
             Expr::Name(name) => self.bind(name.id.as_str(), value),
             Expr::Attribute(attribute) => {
                 let object = self.expr(&attribute.value)?.into_object();
-                let name = attribute.attr.as_str();
+                let name = self.attr_name(&attribute.attr);
                 let value = value.into_object();
                 let site = self.attribute_site(attribute.range, attribute, sites::STORE_ATTR);
                 let store = site.on(&quote!((#object).setattr(intern!(py, #name), #value)));
@@ -242,7 +242,7 @@ impl Emitter<'_, '_> {
             Expr::Attribute(attribute) => {
                 let native = Self::native_binary(shapes, op);
                 let object = self.expr(&attribute.value)?.into_object();
-                let name = attribute.attr.as_str();
+                let name = self.attr_name(&attribute.attr);
                 let load = self.attribute_site(attribute.range, attribute, sites::LOAD_ATTR);
                 let operand = self.expr(value)?;
                 let right = self.fresh("b");
