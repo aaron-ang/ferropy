@@ -469,6 +469,13 @@ fn library_errors_leave_their_thread() {
     compare_library("exception_library");
 }
 
+// The implementation of an overloaded function is the function a library
+// exports.
+#[test]
+fn overloads_in_a_library() {
+    compare_library("overload_library");
+}
+
 fn compare_library(fixture: &str) {
     for version in RELEASES {
         let dir = support::test_dir();
