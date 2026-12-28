@@ -190,8 +190,40 @@ impl Validator<'_, '_> {
                         return;
                     }
                 }
+                if attempts.last().is_none_or(|attempt| attempt.defers)
+                    && let Some(repeated) = self.repeated(operation, (left, a), (right, b))
+                    && result.join(repeated) != result
+                {
+                    let construct = format!(
+                        "{} that can repeat a sequence and get a type that the expression does not have",
+                        pair.subject
+                    );
+                    self.unsupported(range, &Unsupported::new(construct, false));
+                    return;
+                }
             }
         }
+    }
+
+    // The type of the sequence that `operation` repeats by an object when no
+    // method of the pair gives a value. Each operand is its static type and
+    // the class it has.
+    fn repeated(
+        &self,
+        operation: Operation,
+        left: (RustType, Option<usize>),
+        right: (RustType, Option<usize>),
+    ) -> Option<RustType> {
+        let exact = |(ty, class): (RustType, Option<usize>)| {
+            class.map_or(ty, |class| self.program.classes.exact(class))
+        };
+        let (left, right) = (exact(left), exact(right));
+        operation
+            .repeats(self.classes, left, right)
+            .map(|side| match side {
+                Side::Left => right,
+                Side::Right => left,
+            })
     }
 
     // The type of an operand, or `None` when ty gives it no Rust type.

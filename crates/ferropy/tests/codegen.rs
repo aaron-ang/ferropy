@@ -48,6 +48,8 @@ mod generics;
 mod handling;
 #[path = "codegen/imports.rs"]
 mod imports;
+#[path = "codegen/indexes.rs"]
+mod indexes;
 #[path = "codegen/items.rs"]
 mod items;
 #[path = "codegen/iterables.rs"]

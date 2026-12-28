@@ -268,17 +268,13 @@ fn bitwise(
     Some((code, RustType::Int))
 }
 
-fn is_sequence(ty: RustType) -> bool {
-    matches!(ty, List | Tuple | RustType::String | RustType::Bytes)
-}
-
 pub(super) fn is_count(ty: RustType) -> bool {
     matches!(ty, Bool | RustType::Int | RustType::Number)
 }
 
 // Repeat a sequence. Python evaluates the left operand first, so a count on
 // the left is evaluated before the sequence.
-fn repeat(sequence: Typed, count: Typed, count_first: bool) -> TokenStream {
+pub(super) fn repeat(sequence: Typed, count: Typed, count_first: bool) -> TokenStream {
     let string = sequence.1 == RustType::String;
     let sequence = sequence.0;
     let count = convert(count, RustType::Int).expect("a count converts to int");
@@ -859,10 +855,10 @@ impl Emitter<'_, '_> {
         {
             return Ok((code, l));
         }
-        if op == Mult && is_sequence(l) && is_count(r) {
+        if op == Mult && l.is_sequence() && is_count(r) {
             return Ok((repeat((a, l), (b, r), false), l));
         }
-        if op == Mult && is_count(l) && is_sequence(r) {
+        if op == Mult && is_count(l) && r.is_sequence() {
             return Ok((repeat((b, r), (a, l), true), r));
         }
         if is_count(l)

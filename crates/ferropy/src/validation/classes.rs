@@ -597,13 +597,13 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
     }
 
-    // The methods that the truth, `len` and `in` use return the type that
-    // the runtime tests or converts: a `bool` for `__bool__` and
-    // `__contains__`, and an `int` or a `bool` for `__len__`.
+    // The methods that the truth, `len`, `in` and an index use return the
+    // type that the runtime tests or converts: a `bool` for `__bool__` and
+    // `__contains__`, and an `int` or a `bool` for `__len__` and `__index__`.
     fn check_result_method(&mut self, def: &StmtFunctionDef, dunder: Dunder) {
         let name: &str = dunder.into();
         let (accepted, expected): (&[RustType], &str) = match dunder {
-            Dunder::Len => (&[RustType::Int, RustType::Bool], "int"),
+            Dunder::Len | Dunder::Index => (&[RustType::Int, RustType::Bool], "int"),
             _ => (&[RustType::Bool], "bool"),
         };
         if let Some(returns) = def.returns.as_deref()
@@ -691,8 +691,9 @@ impl<'a, 'db> Validator<'a, 'db> {
                     ) = member.dunder
                     {
                         self.check_comparison_method(def, dunder);
-                    } else if let Some(dunder @ (Dunder::Bool | Dunder::Len | Dunder::Contains)) =
-                        member.dunder
+                    } else if let Some(
+                        dunder @ (Dunder::Bool | Dunder::Len | Dunder::Contains | Dunder::Index),
+                    ) = member.dunder
                         && role == Role::Method
                     {
                         self.check_result_method(def, dunder);

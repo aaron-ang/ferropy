@@ -117,6 +117,8 @@ pub(crate) enum Dunder {
     Bool,
     #[strum(serialize = "__len__")]
     Len,
+    #[strum(serialize = "__index__")]
+    Index,
     #[strum(serialize = "__contains__")]
     Contains,
     #[strum(serialize = "__getitem__")]
@@ -155,6 +157,9 @@ enum Kind {
     /// `__getitem__`, `__setitem__` and `__delitem__`, which an item access
     /// calls with the key, and `__setitem__` also with the value.
     Item,
+    /// `__index__`, which an index, a slice bound or a repeat count calls to
+    /// take an object as an integer.
+    Index,
 }
 
 impl Dunder {
@@ -208,6 +213,7 @@ impl Dunder {
             Self::Neg | Self::Pos | Self::Invert | Self::Abs => Kind::Unary,
             Self::Bool | Self::Len => Kind::Truth,
             Self::Contains => Kind::Contains,
+            Self::Index => Kind::Index,
             Self::GetItem | Self::SetItem | Self::DelItem => Kind::Item,
         }
     }
@@ -226,7 +232,8 @@ impl Dunder {
             | Kind::Unary
             | Kind::Truth
             | Kind::Contains
-            | Kind::Item => false,
+            | Kind::Item
+            | Kind::Index => false,
         }
     }
 
@@ -242,7 +249,8 @@ impl Dunder {
             | Kind::Unary
             | Kind::Truth
             | Kind::Contains
-            | Kind::Item => false,
+            | Kind::Item
+            | Kind::Index => false,
         }
     }
 
@@ -255,7 +263,8 @@ impl Dunder {
             | Kind::InPlace
             | Kind::Unary
             | Kind::Contains
-            | Kind::Item => false,
+            | Kind::Item
+            | Kind::Index => false,
         }
     }
 
@@ -267,7 +276,9 @@ impl Dunder {
         }
         match self.kind() {
             Kind::Init => None,
-            Kind::Del | Kind::Text | Kind::Hash | Kind::Unary | Kind::Truth => Some(1),
+            Kind::Del | Kind::Text | Kind::Hash | Kind::Unary | Kind::Truth | Kind::Index => {
+                Some(1)
+            }
             Kind::Eq
             | Kind::Ordering
             | Kind::Binary

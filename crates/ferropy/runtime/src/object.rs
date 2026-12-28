@@ -567,6 +567,18 @@ pub fn no_length<T>(class: &str) -> Result<T> {
     Err(raise!(TypeError, "object of type '{class}' has no len()"))
 }
 
+/// The `TypeError` for an index of an object whose class has no `__index__`.
+///
+/// # Errors
+///
+/// Always returns the `TypeError`.
+pub fn no_index<T>(class: &str) -> Result<T> {
+    Err(raise!(
+        TypeError,
+        "'{class}' object cannot be interpreted as an integer"
+    ))
+}
+
 /// The `TypeError` for an item access, assignment or deletion on an object
 /// whose class does not define the method for it.
 ///

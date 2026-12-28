@@ -292,6 +292,36 @@ impl Emitter<'_, '_> {
         )
     }
 
+    // Convert an object to the integer that an index, a slice bound or a
+    // repeat count takes, by calling its `__index__`. A class without one
+    // raises `TypeError`.
+    pub(super) fn object_index(
+        &mut self,
+        range: TextRange,
+        (code, ty): Typed,
+    ) -> Result<TokenStream> {
+        let RustType::Object(class) = ty else {
+            unreachable!("only an object has an `__index__` to call")
+        };
+        let (value, _) =
+            self.dispatch(range.start(), &code, class, |scope, concrete, handle| {
+                if scope.classes.defined(concrete, Dunder::Index).is_none() {
+                    let name = scope.classes.entries[concrete].statement.name.as_str();
+                    let code = quote!(rt::object::no_index::<PyInt>(#name)?);
+                    return Ok((code, RustType::Int));
+                }
+                let Some(called) =
+                    scope.method_call(range, Dunder::Index, concrete, &handle, Vec::new())?
+                else {
+                    return scope.undeclared_class(&range, RustType::Int);
+                };
+                // A method annotated `int` can return a `bool`, which converts too.
+                let number = scope.converted(called, RustType::Number, range.start())?;
+                Ok((quote!(#number.integer()?), RustType::Int))
+            })?;
+        Ok(value)
+    }
+
     // The statement that calls the class's `dunder` on the object bound to
     // `target`, with `arguments`. Python ignores its result. A class without
     // the method raises `TypeError`.

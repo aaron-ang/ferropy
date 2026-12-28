@@ -308,6 +308,15 @@ impl RustType {
         )
     }
 
+    /// Report whether the type is a sequence that `*` repeats.
+    #[must_use]
+    pub fn is_sequence(self) -> bool {
+        matches!(
+            self,
+            RustType::List | RustType::Tuple | RustType::String | RustType::Bytes
+        )
+    }
+
     /// Report whether the type is a `set` or `frozenset`.
     #[must_use]
     pub fn is_set(self) -> bool {

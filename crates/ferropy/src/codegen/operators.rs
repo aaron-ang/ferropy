@@ -9,7 +9,11 @@ use quote::quote;
 use ruff_python_ast::{CmpOp, Expr};
 use ruff_text_size::TextRange;
 
-use super::{Emitter, expr::Typed, functions};
+use super::{
+    Emitter,
+    expr::{self, Typed},
+    functions,
+};
 use crate::{
     analysis::{classes::Role, dunder::Dunder, operators},
     rust_type::RustType,
@@ -227,7 +231,10 @@ impl Emitter<'_, '_> {
             )?;
             calls.push((called, attempt.defers));
         }
-        let mut rest = Self::operator_error(operation, left, right, result);
+        let mut rest = match self.repetition(operation, left, right, result)? {
+            Some(repeated) => repeated,
+            None => Self::operator_error(operation, left, right, result),
+        };
         for ((code, ty), defers) in calls.into_iter().rev() {
             rest = match ty {
                 RustType::Optional(inner) if defers => {
@@ -238,6 +245,38 @@ impl Emitter<'_, '_> {
             };
         }
         Ok(rest)
+    }
+
+    // Repeat a sequence by an object, whose `__index__` gives the count, or
+    // return `None` for any other pair. `*=` repeats a list in place.
+    fn repetition(
+        &mut self,
+        operation: Operation,
+        left: &Operand,
+        right: &Operand,
+        result: RustType,
+    ) -> Result<Option<TokenStream>> {
+        let Some(side) = operation.kind.repeats(self.classes, left.ty, right.ty) else {
+            return Ok(None);
+        };
+        let (sequence, count) = match side {
+            operators::Side::Left => (right, left),
+            operators::Side::Right => (left, right),
+        };
+        let index = self.object_index(operation.range, (count.code.clone(), count.ty))?;
+        let code = &sequence.code;
+        let in_place = matches!(operation.kind, operators::Operation::Augmented(_))
+            && side == operators::Side::Right
+            && sequence.ty == RustType::List;
+        let repeated = if in_place {
+            quote!({ #code.repeat_in_place(&#index)?; #code.clone() })
+        } else {
+            let sequence = (code.clone(), sequence.ty);
+            expr::repeat(sequence, (index, RustType::Int), false)
+        };
+        let value = (repeated, sequence.ty);
+        self.converted(value, result, operation.range.start())
+            .map(Some)
     }
 
     // The `TypeError` for when no method gives a value.

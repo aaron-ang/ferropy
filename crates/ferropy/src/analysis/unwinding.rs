@@ -321,10 +321,20 @@ impl<'db> Scope<'_, 'db> {
     }
 
     // Report whether evaluating `expr` can run a method of an object of the
-    // program: `expr` is such an object, or an item of one.
+    // program: `expr` is such an object, an item of one, or an item whose
+    // index or slice bound is one, which runs its `__index__`.
     fn runs_method(&self, expr: &Expr) -> bool {
+        let Expr::Subscript(subscript) = expr else {
+            return self.object(expr);
+        };
         self.object(expr)
-            || matches!(expr, Expr::Subscript(subscript) if self.object(&subscript.value))
+            || self.object(&subscript.value)
+            || self.object(&subscript.slice)
+            || matches!(subscript.slice.as_ref(), Expr::Slice(slice)
+                if [&slice.lower, &slice.upper, &slice.step]
+                    .into_iter()
+                    .flatten()
+                    .any(|bound| self.object(bound)))
     }
 
     fn place(&mut self, key: Key) -> &mut Place<'db> {

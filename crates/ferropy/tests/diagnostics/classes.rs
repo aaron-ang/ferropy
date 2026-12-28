@@ -1644,6 +1644,22 @@ fn unary_methods() {
 }
 
 #[test]
+fn a_repetition_must_have_the_type_of_the_expression() {
+    let errors = report(indoc! {"
+        class Count:
+            def __index__(self) -> int:
+                return 2
+
+            def __mul__(self, other: list[int]) -> str:
+                return NotImplemented
+
+
+        print(Count() * [1])
+    "});
+    insta::assert_snapshot!(errors, @"input.py:9:7: error[unsupported-syntax] a `*` that can repeat a sequence and get a type that the expression does not have is not supported");
+}
+
+#[test]
 fn protocol_methods() {
     let errors = report(indoc! {"
         class Size:
@@ -1828,5 +1844,38 @@ fn unpacking_elements_of_an_iterable_reports_objects() {
     input.py:12:5: error[unsupported-syntax] unpacking an object is not supported
     input.py:17:12: error[unsupported-syntax] unpacking an object is not supported
     input.py:24:27: error[unsupported-syntax] unpacking an object is not supported
+    "#);
+}
+
+#[test]
+fn index_methods() {
+    let errors = report(indoc! {"
+        class Plain:
+            pass
+
+
+        class Fraction:
+            def __index__(self) -> float:
+                return 1.0
+
+
+        class Named:
+            def __index__(self) -> int:
+                return 1
+
+
+        def check(xs: list[int], plain: Plain, fraction: Fraction, named: Named) -> None:
+            print(xs[plain], xs[fraction], xs[named.__index__()])
+
+
+        check([1, 2], Plain(), Fraction(), Named())
+    "});
+    insta::assert_snapshot!(errors, @r#"
+    input.py:6:28: error[unsupported-syntax] `__index__` that returns a type other than `int` is not supported
+    input.py:16:11: error[invalid-argument-type] Method `__getitem__` of type `Overload[(i: SupportsIndex, /) -> int, (s: slice[SupportsIndex | None, SupportsIndex | None, SupportsIndex | None], /) -> list[int]]` cannot be called with key of type `Plain` on object of type `list[int]`
+    input.py:16:11: error[dynamic-type] `xs[plain]` has type Unknown
+    input.py:16:22: error[invalid-argument-type] Method `__getitem__` of type `Overload[(i: SupportsIndex, /) -> int, (s: slice[SupportsIndex | None, SupportsIndex | None, SupportsIndex | None], /) -> list[int]]` cannot be called with key of type `Fraction` on object of type `list[int]`
+    input.py:16:22: error[dynamic-type] `xs[fraction]` has type Unknown
+    input.py:16:39: error[unsupported-syntax] attribute `__index__` is not supported yet
     "#);
 }
