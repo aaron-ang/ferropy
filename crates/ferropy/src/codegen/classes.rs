@@ -30,6 +30,7 @@ use super::{
     operands::Operand,
     projection::Consumption,
     stmt::{self, Source},
+    stored,
 };
 use crate::analysis::{
     self,
@@ -1837,6 +1838,7 @@ impl Emitter<'_, '_> {
             let Some(sig) = self.method_signature(class, concrete, name, Role::Decorated) else {
                 return Ok(());
             };
+            stored::check_storable(&sig, &def.name)?;
             copies.push((concrete, sig));
         }
         let RustType::Object(object) = self.program.classes.object(class) else {

@@ -310,6 +310,41 @@ fn rejects_decorators_on_functions_with_generators() {
 }
 
 #[test]
+fn rejects_decorators_on_methods_with_generators() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import Callable, Iterable, Iterator
+
+
+        def one(a: 'A') -> int:
+            return 1
+
+
+        def returning(f: Callable[['A'], Iterable[int]]) -> Callable[['A'], int]:
+            return one
+
+
+        def taking(f: Callable[['A', Iterator[int]], int]) -> Callable[['A'], int]:
+            return one
+
+
+        class A:
+            @returning
+            def values(self) -> Iterable[int]:
+                return [1]
+
+            @taking
+            def total(self, xs: Iterator[int]) -> int:
+                return 1
+
+
+        print(A().values(), A().total())
+    "}), @"
+    input.py:18:9: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
+    input.py:22:9: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
+    ");
+}
+
+#[test]
 fn decorated_functions_take_iterables() {
     differential::compare(indoc! {"
         from typing import Callable, Iterable
