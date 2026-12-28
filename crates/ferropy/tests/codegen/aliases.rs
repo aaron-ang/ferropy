@@ -683,8 +683,82 @@ fn annotated_metadata_that_only_names_values() {
         def f(a: A, b: B, d: D, l: L, m: M, u: U) -> None:
             print(a, b, d, l, m, u)
         f(1, [2], {"a": 1}, 3, "a", None)
+        class Hashed:
+            def __hash__(self) -> int:
+                return 1
+        class Plain:
+            pass
+        plain, table, pair = Plain(), {"a": 1}, (1, [2])
+        maybe: int | None = 1
+        E = Annotated[int, table, pair]
+        F = E | Annotated[int, table, pair, maybe]
+        G = Annotated[int, plain, Plain, Hashed, f, len, list[Plain]]
+        def g(e: E, f: F, g: G) -> None:
+            print(e, f, g)
+        g(1, 2, 3)
     "#},
     );
+}
+
+#[test]
+fn rejects_annotated_metadata_that_runs_code_to_compare() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        from typing import Annotated
+
+
+        class Base:
+            pass
+
+
+        class Hashed(Base):
+            def __hash__(self) -> int:
+                raise ValueError("hash")
+
+
+        class Derived(Hashed):
+            pass
+
+
+        class Equal:
+            def __eq__(self, other: object) -> bool:
+                raise ValueError("eq")
+
+
+        def base() -> Base:
+            return Hashed()
+
+
+        hashed = Hashed()
+        derived = Derived()
+        either = base()
+        pair = (1, hashed)
+        A = Annotated[int, hashed]
+        B = list[Annotated[int, 1, derived]]
+        C = Annotated[int, either]
+        D = Annotated[int, pair]
+        E = Annotated[int, (1, hashed)]
+        F = Annotated[int, 1, Hashed, list[Hashed]]
+        equal = Equal()
+        items = [equal]
+        G = Annotated[int, equal] | Annotated[int, items]
+
+
+        def anything() -> object:
+            return (1, hashed)
+
+
+        narrowed = anything()
+        assert isinstance(narrowed, tuple)
+        H = Annotated[int, narrowed]
+    "#}), @"
+    input.py:30:5: error[unsupported-syntax] type alias `A` whose value runs code is not supported
+    input.py:31:5: error[unsupported-syntax] type alias `B` whose value runs code is not supported
+    input.py:32:5: error[unsupported-syntax] type alias `C` whose value runs code is not supported
+    input.py:33:5: error[unsupported-syntax] type alias `D` whose value runs code is not supported
+    input.py:34:5: error[unsupported-syntax] type alias `E` whose value runs code is not supported
+    input.py:38:5: error[unsupported-syntax] type alias `G` whose value runs code is not supported
+    input.py:47:5: error[unsupported-syntax] type alias `H` whose value runs code is not supported
+    ");
 }
 
 #[test]

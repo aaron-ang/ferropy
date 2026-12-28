@@ -13,18 +13,27 @@ use crate::{
     analysis::{
         self,
         aliases::{self, InferredType, TypeName},
+        classes::Classes,
     },
     diagnostics::Report,
     program::Program,
+    rust_type::{self, Held},
     syntax::Unsupported,
 };
 
 /// Report each value that reads a type alias in `suite`, the body of
 /// `module`, and each alias whose own value does more than name types.
-pub(super) fn check(program: &Program, module: usize, suite: &[Stmt], report: &mut Report) {
+pub(super) fn check(
+    program: &Program,
+    classes: &Classes,
+    module: usize,
+    suite: &[Stmt],
+    report: &mut Report,
+) {
     let model = &program.modules[module].model;
     let mut reads = Reads {
         program,
+        classes,
         module,
         model,
         report,
@@ -34,6 +43,7 @@ pub(super) fn check(program: &Program, module: usize, suite: &[Stmt], report: &m
 
 struct Reads<'a, 'db> {
     program: &'a Program<'db>,
+    classes: &'a Classes<'a, 'db>,
     module: usize,
     model: &'a SemanticModel<'db>,
     report: &'a mut Report,
@@ -58,7 +68,7 @@ impl<'a> Visitor<'a> for Reads<'_, '_> {
                 name,
                 value: Some(value),
             }) => {
-                if !names_types(self.program, self.module, value) {
+                if !self.names_types(value) {
                     let construct = format!("type alias `{}` whose value runs code", name.id);
                     self.unsupported(value, construct);
                 }
@@ -82,63 +92,90 @@ impl<'a> Visitor<'a> for Reads<'_, '_> {
     }
 }
 
-// Report whether evaluating `value` only reads names, attributes and
-// literals and combines them into types.
-fn names_types(program: &Program, module: usize, value: &Expr) -> bool {
-    let names = |value: &Expr| names_types(program, module, value);
-    match value {
-        Expr::Name(_)
-        | Expr::StringLiteral(_)
-        | Expr::BytesLiteral(_)
-        | Expr::NumberLiteral(_)
-        | Expr::BooleanLiteral(_)
-        | Expr::NoneLiteral(_)
-        | Expr::EllipsisLiteral(_) => true,
-        Expr::Attribute(attr) => names(&attr.value),
-        Expr::Subscript(subscript) => {
-            let annotated = aliases::is_annotated(&program.modules[module].model, &subscript.value);
-            matches!(*subscript.value, Expr::Name(_) | Expr::Attribute(_))
-                && names(&subscript.value)
-                && match subscript.slice.as_ref() {
-                    Expr::Tuple(tuple) if annotated => {
-                        let mut arguments = tuple.iter();
-                        arguments.next().is_none_or(names)
-                            && arguments.all(|value| reads_metadata(program, module, value))
+impl Reads<'_, '_> {
+    // Report whether evaluating `value` only reads names, attributes and
+    // literals and combines them into types.
+    fn names_types(&self, value: &Expr) -> bool {
+        let names = |value: &Expr| self.names_types(value);
+        match value {
+            Expr::Name(_)
+            | Expr::StringLiteral(_)
+            | Expr::BytesLiteral(_)
+            | Expr::NumberLiteral(_)
+            | Expr::BooleanLiteral(_)
+            | Expr::NoneLiteral(_)
+            | Expr::EllipsisLiteral(_) => true,
+            Expr::Attribute(attr) => names(&attr.value),
+            Expr::Subscript(subscript) => {
+                let annotated = aliases::is_annotated(self.model, &subscript.value);
+                matches!(*subscript.value, Expr::Name(_) | Expr::Attribute(_))
+                    && names(&subscript.value)
+                    && match subscript.slice.as_ref() {
+                        Expr::Tuple(tuple) if annotated => {
+                            let mut arguments = tuple.iter();
+                            arguments.next().is_none_or(names)
+                                && arguments.all(|value| self.reads_metadata(value))
+                        }
+                        slice => names(slice),
                     }
-                    slice => names(slice),
-                }
+            }
+            Expr::BinOp(union) => {
+                union.op == Operator::BitOr && names(&union.left) && names(&union.right)
+            }
+            Expr::UnaryOp(unary) => unary.operand.is_number_literal_expr(),
+            Expr::Tuple(tuple) => tuple.iter().all(names),
+            Expr::List(list) => list.iter().all(names),
+            _ => false,
         }
-        Expr::BinOp(union) => {
-            union.op == Operator::BitOr && names(&union.left) && names(&union.right)
-        }
-        Expr::UnaryOp(unary) => unary.operand.is_number_literal_expr(),
-        Expr::Tuple(tuple) => tuple.iter().all(names),
-        Expr::List(list) => list.iter().all(names),
-        _ => false,
     }
-}
 
-// Report whether evaluating `value`, which `Annotated` attaches to a type, only
-// reads names and literals or combines them into types. ty does not check that
-// metadata is a type, so any other item or operator, or an attribute of an
-// object, runs code there.
-fn reads_metadata(program: &Program, module: usize, value: &Expr) -> bool {
-    match value {
-        Expr::Tuple(tuple) => {
-            let mut items = tuple.iter();
-            items.all(|item| reads_metadata(program, module, item))
+    // Report whether evaluating `value`, which `Annotated` attaches to a type,
+    // only reads names and literals or combines them into types. ty does not
+    // check that metadata is a type, so any other item or operator, or an
+    // attribute of an object, runs code there.
+    fn reads_metadata(&self, value: &Expr) -> bool {
+        match value {
+            Expr::Tuple(tuple) => {
+                let mut items = tuple.iter();
+                items.all(|item| self.reads_metadata(item))
+            }
+            Expr::List(list) => {
+                let mut items = list.iter();
+                items.all(|item| self.reads_metadata(item))
+            }
+            Expr::Name(_) => !self.compares_with_code(value),
+            Expr::Attribute(attr) => {
+                self.program.module_of(self.module, &attr.value).is_some()
+                    && !self.compares_with_code(value)
+            }
+            Expr::Subscript(_) | Expr::BinOp(_) => {
+                let ty = value.inferred_type(self.model);
+                ty.is_some_and(|ty| aliases::is_type_object(self.model, ty))
+                    && self.names_types(value)
+            }
+            value => self.names_types(value),
         }
-        Expr::List(list) => {
-            let mut items = list.iter();
-            items.all(|item| reads_metadata(program, module, item))
-        }
-        Expr::Attribute(attr) => program.module_of(module, &attr.value).is_some(),
-        Expr::Subscript(_) | Expr::BinOp(_) => {
-            let model = &program.modules[module].model;
-            let ty = value.inferred_type(model);
-            ty.is_some_and(|ty| aliases::is_type_object(model, ty))
-                && names_types(program, module, value)
-        }
-        value => names_types(program, module, value),
+    }
+
+    // `typing` hashes the metadata to cache the type, and compares it to
+    // remove duplicates from a union. Report whether that can run a method of
+    // the program.
+    fn compares_with_code(&self, value: &Expr) -> bool {
+        let Some(ty) = value.inferred_type(self.model) else {
+            return true;
+        };
+        let environment = self.model.program_environment();
+        let table = &self.program.classes;
+        let runs = |class| self.classes.compares_with_code(class);
+        rust_type::holds_matching(
+            self.model.db(),
+            &environment,
+            table.scope(None),
+            ty,
+            |held| match held {
+                Held::Object(class) => table.family(class.index).any(runs),
+                Held::Any | Held::Dynamic => (0..self.classes.entries.len()).any(runs),
+            },
+        )
     }
 }

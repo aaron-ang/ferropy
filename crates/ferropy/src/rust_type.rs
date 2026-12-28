@@ -766,16 +766,50 @@ pub(crate) fn holds_object<'db>(
     classes: ClassScope,
     ty: Type<'db>,
 ) -> bool {
+    holds_matching(db, environment, classes, ty, |held| {
+        !matches!(held, Held::Dynamic)
+    })
+}
+
+/// What a value can be or hold.
+#[derive(Clone, Copy)]
+pub(crate) enum Held {
+    /// An object of the class, or of one that inherits from it.
+    Object(&'static Class),
+    /// An exception, or a value of any type.
+    Any,
+    /// A value whose type ty does not know, such as an item of a tuple that a
+    /// test narrows from `object`.
+    Dynamic,
+}
+
+/// Report whether `matches` accepts something that a value of `ty` can be or
+/// hold.
+pub(crate) fn holds_matching<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    classes: ClassScope,
+    ty: Type<'db>,
+    matches: impl Fn(Held) -> bool,
+) -> bool {
+    let exception = KnownClass::BaseException.to_instance(db, environment);
     // A recursive alias repeats a type.
     let mut seen = HashSet::new();
     let mut pending = elements(db, ty);
     while let Some(ty) = pending.pop() {
-        let exception = KnownClass::BaseException.to_instance(db, environment);
-        if classes.instance(db, environment, ty).is_some()
-            || anything(db, environment, ty)
+        let held = if let Some(class) = classes.instance(db, environment, ty) {
+            Some(Held::Object(class))
+        } else if anything(db, environment, ty)
             || !matches!(ty, Type::Never | Type::Dynamic(_))
                 && ty.is_assignable_to(db, environment, exception)
         {
+            Some(Held::Any)
+        } else if contains_dynamic(db, ty) {
+            Some(Held::Dynamic)
+        } else {
+            None
+        };
+        if held.is_some_and(&matches) {
             return true;
         }
         if seen.insert(ty) {

@@ -237,7 +237,13 @@ fn validate_module(
     validator.check_rebound();
     named::check(model, parsed.suite(), &mut validator.report);
     type_checking::check(model, parsed, &mut validator.report);
-    aliases::check(program, module, parsed.suite(), &mut validator.report);
+    aliases::check(
+        program,
+        classes,
+        module,
+        parsed.suite(),
+        &mut validator.report,
+    );
     (validator.report, validator.tainted)
 }
 
