@@ -549,7 +549,7 @@ fn deep_ordering_has_no_limit() {
     let ordered = order::sorted([high.clone(), low.clone()], false).unwrap();
     let expected = PyList::new(vec![low.clone(), high.clone()]);
     assert_eq!(repr([Value::List(ordered)]), repr([Value::List(expected)]));
-    let largest = order::max([low, high.clone()]).unwrap();
+    let largest = order::max([low, high.clone()].map(Ok)).unwrap();
     assert_eq!(repr([largest]), repr([high]));
     let ordered = order::sorted(
         [nested_tuple(DEEP, int(2)), nested_tuple(DEEP, int(1))],

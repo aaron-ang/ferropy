@@ -304,7 +304,8 @@ impl Source {
     }
 
     // Iterate the evaluated iterable one fallible value at a time, as a
-    // `key` function that changes the iterable observes.
+    // comparison that raises or a `key` function that changes the iterable
+    // observes.
     fn items(&self, iterable: &TokenStream) -> TokenStream {
         match self {
             Self::Values => quote!(#iterable.into_iter().map(Ok)),
@@ -342,11 +343,7 @@ impl<'db> Emitter<'_, 'db> {
                 let (iterable, source, items) =
                     self.ordered_iterable(call, iterable, name, keyed)?;
                 let (setup, key) = self.key(call, keywords.key, name, items)?;
-                let values = if key.is_some() {
-                    source.items(&quote!(values))
-                } else {
-                    source.iterate(&quote!(values))
-                };
+                let values = source.items(&quote!(values));
                 let arguments = key.into_iter().collect::<Vec<_>>();
                 // CPython evaluates the default before it iterates.
                 if let Some(default) = keywords.default {
@@ -382,11 +379,7 @@ impl<'db> Emitter<'_, 'db> {
                 for arg in &call.arguments.args {
                     values.push(self.boxed(arg)?);
                 }
-                let values = if key.is_some() {
-                    quote!([#(#values),*].map(Ok))
-                } else {
-                    quote!([#(#values),*])
-                };
+                let values = quote!([#(#values),*].map(Ok));
                 let arguments = key.into_iter().collect::<Vec<_>>();
                 if setup.is_empty() {
                     quote!(rt::order::#function(#values, #(#arguments),*)?)
@@ -806,14 +799,16 @@ impl<'db> Emitter<'_, 'db> {
                 false,
             ));
         }
-        let values = if single {
-            quote!(rt::Source::from_value(#(#args)*)?.start()?.collect::<rt::Result<Vec<Value>>>()?)
-        } else {
-            quote!([#(#args),*])
-        };
         if name == "sorted" {
+            let values = quote!(rt::Source::from_value(#(#args)*)?.start()?);
+            let values = quote!(#values.collect::<rt::Result<Vec<Value>>>()?);
             return Ok((quote!(rt::order::sorted(#values, false)?), RustType::List));
         }
+        let values = if single {
+            quote!(rt::Source::from_value(#(#args)*)?.start()?)
+        } else {
+            quote!([#(#args),*].map(Ok))
+        };
         let order = format_ident!("{name}");
         Ok((quote!(rt::order::#order(#values)?), RustType::Value))
     }

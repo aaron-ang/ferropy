@@ -500,6 +500,53 @@ fn map_orders_items_with_min_max_and_sorted() {
 }
 
 #[test]
+fn max_leaves_the_items_after_one_that_does_not_compare() {
+    differential::compare(indoc! {"
+        items: list[int | str] = [1, 'x', 2, 3]
+        rest = iter(items)
+        try:
+            print(max(rest))
+        except TypeError:
+            print('TypeError')
+        print(list(rest))
+    "});
+}
+
+#[test]
+fn lazy_iterators_over_an_iterable_continue_after_an_error() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterable
+
+
+        class Shaky:
+            def __init__(self) -> None:
+                self.count = 0
+
+            def __iter__(self) -> 'Shaky':
+                return self
+
+            def __next__(self) -> int:
+                self.count += 1
+                if self.count == 2:
+                    raise ValueError
+                return self.count
+
+
+        def check(values: Iterable[int]) -> None:
+            pairs = enumerate(values)
+            print(next(pairs))
+            try:
+                next(pairs)
+            except ValueError:
+                print('ValueError')
+            print(next(pairs, None))
+
+
+        check(Shaky())
+    "});
+}
+
+#[test]
 fn rejects_map_that_orders_items_without_an_order() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         print(list(map(max, [[[1j]], [[2j]]])))
