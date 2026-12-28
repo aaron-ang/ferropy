@@ -1278,7 +1278,7 @@ fn rejects_export_markers_on_methods() {
 }
 
 #[test]
-fn rejects_uses_of_decorated_methods_other_than_calls_by_position() {
+fn rejects_uses_of_decorated_methods_other_than_calls() {
     insta::assert_snapshot!(differential::rejected(indoc! {r#"
         from typing import TypeVar
 
@@ -1301,19 +1301,72 @@ fn rejects_uses_of_decorated_methods_other_than_calls_by_position() {
 
 
         a = A()
-        print(a.plain(1, b=2))
-        print(a.plain(*[1, 2]))
-        print(a.plain(a=1))
         f = a.plain
         g = A.plain
     "#}), @"
     input.py:18:16: error[unsupported-syntax] method `plain` as a value is not supported yet
-    input.py:22:18: error[unsupported-syntax] keyword argument is not supported yet
-    input.py:23:15: error[unsupported-syntax] starred argument is not supported yet
-    input.py:24:15: error[unsupported-syntax] keyword argument is not supported yet
-    input.py:25:5: error[unsupported-syntax] method `plain` as a value is not supported yet
-    input.py:26:5: error[unsupported-syntax] method `plain` as a value is not supported yet
+    input.py:22:5: error[unsupported-syntax] method `plain` as a value is not supported yet
+    input.py:23:5: error[unsupported-syntax] method `plain` as a value is not supported yet
     ");
+}
+
+#[test]
+fn decorated_methods_take_keywords_and_unpacked_arguments() {
+    differential::compare(indoc! {r#"
+        from typing import TypeVar
+
+        F = TypeVar("F")
+
+
+        def same(function: F) -> F:
+            return function
+
+
+        class A:
+            @same
+            def plain(self, a: int, b: int = 1) -> int:
+                return a * 10 + b
+
+            @same
+            def kw(self, *, x: int, y: int = 2) -> int:
+                return x - y
+
+
+        class B(A):
+            @same
+            def plain(self, a: int, b: int = 5) -> int:
+                return a * 100 + b
+
+
+        @same
+        def twice(a: int, b: int = 1) -> int:
+            return 2 * (a + b)
+
+
+        def run() -> None:
+            a = A()
+            b = B()
+            print(a.plain(1, b=2), a.plain(*[3]), a.plain(a=5))
+            print(a.plain(**{"a": 4, "b": 6}), a.plain(*[7], **{"b": 8}))
+            print(b.plain(b=9, a=2), b.plain(*[2], **{"b": 8}))
+            print(A.plain(a, 4, b=3), A.plain(a, 4, **{"b": 2}))
+            print(a.kw(x=5), a.kw(y=1, x=5), a.kw(**{"x": 9}))
+            print(twice(1, b=2), twice(*[3]), twice(**{"a": 4}))
+            m: dict[str, int] = {"a": 2}
+            n: dict[str, int] = {"a": 3, "b": 1}
+            try:
+                print(a.plain(**m, **n))
+            except TypeError:
+                print("duplicate")
+            k: dict[str, int] = {"x": 2}
+            try:
+                print(a.kw(x=1, **k))
+            except TypeError:
+                print("duplicate keyword")
+
+
+        run()
+    "#});
 }
 
 #[test]
@@ -1375,4 +1428,92 @@ fn rejects_decorated_overrides_whose_types_ty_displays_alike() {
     input.py:31:9: error[unsupported-syntax] overriding method `f` of `A` with one that can have another type is not supported
     input.py:35:9: error[unsupported-syntax] overriding method `g` of `A` with one that can have another type is not supported
     ");
+}
+
+#[test]
+fn param_spec_decorators_forward_keywords_and_omitted_defaults() {
+    differential::compare_since(
+        "3.12",
+        indoc! {r#"
+        from collections.abc import Callable
+        from typing import Concatenate, ParamSpec, TypeVar
+
+        P = ParamSpec("P")
+        R = TypeVar("R")
+
+
+        def logged(f: Callable[P, R]) -> Callable[P, R]:
+            def inner(*args: P.args, **kwargs: P.kwargs) -> R:
+                print("log", len(args), sorted(kwargs))
+                return f(*args, **kwargs)
+
+            return inner
+
+
+        def with_self[**Q, T](f: Callable[Concatenate[T, Q], int]) -> Callable[Concatenate[T, Q], int]:
+            def inner(self: T, *args: Q.args, **kwargs: Q.kwargs) -> int:
+                return f(self, *args, **kwargs) + 100
+
+            return inner
+
+
+        class Box:
+            def __init__(self, n: int) -> None:
+                self.n = n
+
+            @logged
+            def get(self, step: int = 1, *, scale: int = 1) -> int:
+                return self.n * step * scale
+
+            @with_self
+            def bump(self, k: int) -> int:
+                return self.n + k
+
+
+        @logged
+        def add(x: int, y: int = 2) -> int:
+            return x + y
+
+
+        b = Box(5)
+        print(b.get(), b.get(step=2), b.get(scale=3, step=2))
+        print(b.bump(k=1), b.bump(2))
+        print(add(1), add(x=3), add(1, y=5))
+    "#},
+    );
+}
+
+#[test]
+fn param_spec_decorators_cache_by_arguments_and_recurse_through_the_name() {
+    differential::compare_since(
+        "3.12",
+        indoc! {"
+        from collections.abc import Callable
+
+        def memo[**P](f: Callable[P, int]) -> Callable[P, int]:
+            cache: dict[str, int] = {}
+
+            def inner(*args: P.args, **kwargs: P.kwargs) -> int:
+                key = str(args) + str(kwargs)
+                if key not in cache:
+                    cache[key] = f(*args, **kwargs)
+                return cache[key]
+
+            return inner
+
+
+        @memo
+        def fib(n: int) -> int:
+            return n if n < 2 else fib(n - 1) + fib(n - 2)
+
+
+        class A:
+            @memo
+            def m(self, k: int) -> int:
+                return k
+
+
+        print(fib(30), A().m(3), A().m(k=4))
+    "},
+    );
 }

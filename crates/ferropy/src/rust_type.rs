@@ -723,6 +723,17 @@ pub(crate) fn anything<'db>(
     }
 }
 
+/// Report whether `ty` is `P.args` or `P.kwargs` for a `ParamSpec` `P`.
+pub(crate) fn is_param_spec_attribute<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
+    match aliases::expand(db, ty) {
+        Type::TypeVar(variable) => matches!(
+            variable.typevar(db).kind(db),
+            TypeVarKind::LegacyParamSpec | TypeVarKind::Pep695ParamSpec
+        ),
+        _ => false,
+    }
+}
+
 /// Report whether `ty` is a type variable of a function, which can be narrowed.
 pub(crate) fn is_type_variable<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
     match aliases::expand(db, ty) {

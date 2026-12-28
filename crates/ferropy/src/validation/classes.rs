@@ -107,7 +107,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             .partition(|base| generic_base(self.model, base));
         for base in generic {
             if !declares_variables(self.model, base) {
-                let construct = "`ParamSpec` or `TypeVarTuple` type parameter";
+                let construct = "`TypeVarTuple` type parameter";
                 self.unsupported(base.range(), &Unsupported::new(construct, false));
             }
         }
@@ -565,9 +565,13 @@ impl<'a, 'db> Validator<'a, 'db> {
         let entry = &self.classes.entries[class];
         let model = &self.program.modules[entry.module].model;
         if let Some(parameters) = &entry.statement.type_params {
-            let variables = parameters.iter().filter_map(TypeParam::as_type_var);
-            return variables
-                .filter_map(|variable| variable.inferred_type(model))
+            return parameters
+                .iter()
+                .filter_map(|variable| match variable {
+                    TypeParam::TypeVar(variable) => variable.inferred_type(model),
+                    TypeParam::ParamSpec(variable) => variable.inferred_type(model),
+                    TypeParam::TypeVarTuple(_) => None,
+                })
                 .collect();
         }
         let bases = entry.statement.bases();
@@ -1599,14 +1603,15 @@ pub(super) fn special(name: &str) -> bool {
     name.len() > 4 && name.starts_with("__") && name.ends_with("__")
 }
 
-// Report whether every argument of `Generic[...]` is a `TypeVar`.
+// Report whether every argument of `Generic[...]` is a `TypeVar` or a
+// `ParamSpec`.
 fn declares_variables(model: &SemanticModel, base: &Expr) -> bool {
     let Expr::Subscript(subscript) = base else {
         return false;
     };
     let variable = |expr: &Expr| {
-        let ty = InferredType::inferred_type(expr, model);
-        ty.is_some_and(|ty| aliases::is_type_variable_object(model, ty))
+        InferredType::inferred_type(expr, model)
+            .is_some_and(|ty| aliases::is_type_variable(model, ty))
     };
     match subscript.slice.as_ref() {
         Expr::Tuple(tuple) => tuple.iter().all(variable),
@@ -1627,7 +1632,7 @@ impl Visitor<'_> for Variables<'_, '_> {
     fn visit_expr(&mut self, expr: &Expr) {
         let variable = match expr.inferred_type(self.0) {
             Some(Type::TypeVar(variable)) => Some(declaration(self.0, variable)),
-            ty => ty.filter(|&ty| aliases::is_type_variable_object(self.0, ty)),
+            ty => ty.filter(|&ty| aliases::is_type_variable(self.0, ty)),
         };
         if let Some(variable) = variable
             && !self.1.contains(&variable)

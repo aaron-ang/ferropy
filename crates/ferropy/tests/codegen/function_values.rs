@@ -1958,3 +1958,321 @@ fn direct_calls_of_generator_functions_stay_accepted() {
         print(total, go(ticks))
     "});
 }
+
+#[test]
+fn stored_functions_take_keywords_and_unpacked_arguments() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        def add(a: int, b: int = 10, *, c: int = 100) -> int:
+            return a + b + c
+
+
+        def pos(a: int, /, b: int, *, c: int = 3) -> int:
+            return a * 10 + b + c
+
+
+        def tag(*args: int, **kw: int) -> str:
+            return str(args) + str(sorted(kw.items()))
+
+
+        def fact(n: int, acc: int = 1) -> int:
+            if n <= 1:
+                return acc
+            return fact(n - 1, acc=acc * n)
+
+
+        def main() -> None:
+            f = add
+            print(f(1), f(1, c=3), f(b=2, a=1), f(a=1, c=2, b=0))
+            print(f(*[1, 2], c=5), f(**{"a": 4, "c": 1}), f(*[1], **{"b": 2}))
+            print(f(1, **{"c": 7}), f(*(1,), c=0))
+            p = pos
+            print(p(1, b=2), p(1, 2, c=9), p(*[4], b=5))
+            t = tag
+            print(t(1, 2, x=3, **{"y": 4}), t(*[1], **{"z": 5}), t(x=1))
+            g: Callable[..., int] = add
+            print(g(1, b=2), g(*[1], c=2))
+            r = fact
+            print(r(5), r(n=4), r(*[3], acc=2))
+
+
+        main()
+    "#});
+}
+
+#[test]
+fn keywords_and_unpacking_on_stored_functions_raise_type_errors() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        def add(a: int, b: int = 10, *, c: int = 100) -> int:
+            return a + b + c
+
+
+        def attempt(f: Callable[..., int], keywords: dict[str, int], positional: list[int]) -> None:
+            try:
+                print(f(*positional, **keywords))
+            except TypeError:
+                print("TypeError")
+
+
+        def main() -> None:
+            attempt(add, {"a": 1, "z": 2}, [])
+            attempt(add, {"a": 1, "b": 2}, [4])
+            attempt(add, {}, [])
+            attempt(add, {"b": 1}, [1, 2, 3])
+            attempt(add, {"c": 1}, [1])
+            attempt(add, {"c": 1}, [1, 2])
+            attempt(abs, {"x": -1}, [])
+            attempt(abs, {}, [-2])
+            attempt(abs, {}, [-2, 3])
+            m1: dict[str, int] = {"a": 1}
+            m2: dict[str, int] = {"a": 2}
+            f: Callable[..., int] = add
+            try:
+                print(f(**m1, **m2))
+            except TypeError:
+                print("duplicate")
+            print(f(1, **{"c": 2}))
+
+
+        main()
+    "#});
+}
+
+#[test]
+fn stored_calls_evaluate_the_callee_then_the_arguments_in_order() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        def trio(a: int, b: int, c: int = 0) -> str:
+            return str(a) + str(b) + str(c)
+
+
+        def trace(tag: str, value: int) -> int:
+            print("argument", tag)
+            return value
+
+
+        def pick(tag: str) -> int:
+            print("callee", tag)
+            return 0
+
+
+        def main() -> None:
+            table: list[Callable[..., str]] = [trio, trio]
+            print(table[pick("first")](b=trace("b", 2), a=trace("a", 1), c=trace("c", 3)))
+            print(table[pick("second")](*[trace("star", 1)], c=trace("c", 4), **{"b": trace("map", 5)}))
+            fs: dict[str, Callable[..., str]] = {"t": trio}
+            print(fs["t"](*[trace("x", 1), trace("y", 2)], **{"c": trace("z", 9)}))
+
+
+        main()
+    "#});
+}
+
+#[test]
+fn stored_functions_reject_duplicate_names_before_they_run() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        def pair(a: int, b: int) -> int:
+            print("ran")
+            return a + b
+
+
+        def main() -> None:
+            f: Callable[..., int] = pair
+            left: dict[str, int] = {"a": 1}
+            right: dict[str, int] = {"a": 2, "b": 3}
+            try:
+                print(f(b=0, **left, **right))
+            except TypeError:
+                print("TypeError")
+            print(f(*[1], **{"b": 2}))
+
+
+        main()
+    "#});
+}
+
+#[test]
+fn stored_builtins_take_no_keywords_except_str() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        def convert(f: Callable[..., str]) -> None:
+            print(repr(f(object=1)))
+            print(repr(f()))
+
+
+        def magnitude(f: Callable[..., int]) -> None:
+            try:
+                print(f(x=-3))
+            except TypeError:
+                print("TypeError")
+            print(f(-3))
+
+
+        convert(str)
+        magnitude(abs)
+    "#});
+}
+
+#[test]
+fn keyword_arguments_evaluate_after_the_positional_and_starred_ones() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        def say(t: str, x: int) -> int:
+            print(t)
+            return x
+
+
+        def saylist(t: str) -> list[int]:
+            print(t)
+            return [1, 2]
+
+
+        def mapping(t: str) -> dict[str, int]:
+            print(t)
+            return {"d": 5}
+
+
+        def base(a: int, b: int, c: int = 0, d: int = 9) -> str:
+            return f"{a}{b}{c}{d}"
+
+
+        f: Callable[..., str] = base
+        print(f(c=say("kw", 1), *saylist("star")))
+        print(base(c=say("kw", 1), *saylist("star"), d=say("kw2", 2)))
+        print(f(*saylist("star2"), c=say("k", 1), **mapping("map")))
+        print(base(*saylist("s1"), c=say("k", 1), **mapping("m2")))
+    "#});
+}
+
+#[test]
+fn callable_parameters_take_keywords_and_unpacked_arguments() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        def base(a: int, b: int = 1) -> str:
+            return f"base{a}{b}"
+
+
+        def use(g: Callable[[int, int], str], xs: tuple[int, int]) -> str:
+            return g(*xs)
+
+
+        def use_kw(g: Callable[..., str], n: int) -> str:
+            return g(n, b=2)
+
+
+        def unpack_list(h: Callable[[int, int], str], xs: list[int]) -> str:
+            return h(*xs)
+
+
+        print(use(base, (1, 2)), use(lambda a, b: "lam", (3, 4)), unpack_list(base, [1, 2]))
+        print(use_kw(base, 7))
+    "#});
+}
+
+#[test]
+fn unions_and_narrowed_globals_take_keywords_and_unpacked_arguments() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        def a(x: int, y: int = 2) -> int:
+            return x + y
+
+
+        def b(x: int, y: int = 3) -> int:
+            return x * y
+
+
+        def pick(n: int) -> int:
+            f = a if n else b
+            return f(x=3, y=4)
+
+
+        def base(a: int, b: int, c: int = 0, d: int = 9) -> str:
+            return f"{a}{b}{c}{d}"
+
+
+        f: Callable[..., str] = base
+        print(f(1, b=2), f(*[1, 2]), pick(1), pick(0))
+    "#});
+}
+
+#[test]
+fn calls_whose_arguments_rebind_or_reassign_the_callee_run() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        def base(a: int, b: int = 1) -> str:
+            return f"base{a}{b}"
+
+
+        def other(a: int, b: int = 1) -> str:
+            return f"other{a}{b}"
+
+
+        f: Callable[..., str] = base
+
+
+        def swap() -> int:
+            global f
+            f = other
+            return 1
+
+
+        def main() -> None:
+            g: Callable[..., str] = base
+            other_g: Callable[..., str] = other
+            print(g(*(g := other_g, 1)[1:]))
+            print(g(2, b=3))
+            print(f(swap(), b=2))
+            print(f(*[swap(), 5]))
+
+
+        main()
+    "#});
+}
+
+#[test]
+fn one_name_from_two_mappings_raises_type_error() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        def pair(a: int, b: int = 1) -> str:
+            return f"pair{a}{b}"
+
+
+        def main() -> None:
+            f: Callable[..., str] = pair
+            m1: dict[str, int] = {"b": 2}
+            m2: dict[str, int] = {"b": 3}
+            try:
+                print(f(1, **m1, **m2))
+            except TypeError:
+                print("TypeError")
+            try:
+                print(pair(1, **m1, **m2))
+            except TypeError:
+                print("TypeError")
+
+
+        main()
+    "#});
+}

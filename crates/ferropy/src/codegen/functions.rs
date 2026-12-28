@@ -34,7 +34,7 @@ use crate::analysis::{
     flow, rebinding,
 };
 use crate::exports;
-use crate::rust_type::{Class, RustType};
+use crate::rust_type::{self, Class, RustType};
 use crate::syntax;
 
 // The type that holds any argument an annotation admits, such as a `bool`
@@ -1131,10 +1131,11 @@ impl Emitter<'_, '_> {
         receiver: &Receiver,
     ) -> Result<Typed> {
         let captured = sig.captures.len() + usize::from(!matches!(receiver, Receiver::None));
-        let (bound, given) = self.bind_arguments(call, &sig, name, captured)?;
+        let binding = self.bind_arguments(call, &sig, name, captured)?;
         if unpacks(call) {
-            return self.invoke_unpacking(call, sig, &bound, &given, receiver);
+            return self.invoke_unpacking(call, sig, &binding, receiver, false);
         }
+        let (bound, given) = binding;
         // Arguments that run out of parameter order go to temporaries first,
         // unless they are stable.
         let ordered = bound
@@ -1231,24 +1232,32 @@ impl Emitter<'_, '_> {
         }
     }
 
-    // Bind the arguments to the parameters of every method in `targets`, or
-    // return `None` where the gate rejected a class that gives the methods of
-    // its bases different parameters.
+    // Bind the arguments to the parameters of every method in `targets`, the
+    // one at `general` among them. The binding is `None` for a class that
+    // fixes a `ParamSpec` to parameters that the call does not match, which the
+    // object has only where its type is `Base[...]`. Return `None` where the
+    // gate rejected a class that gives the methods of its bases different
+    // parameters.
     fn bind_targets<'c>(
         &self,
         call: &'c ExprCall,
         targets: &[(usize, Signature)],
         name: &str,
         captured: usize,
-    ) -> Result<Option<Vec<Binding<'c>>>> {
-        let bindings: Result<Vec<_>> = targets
-            .iter()
-            .map(|(_, sig)| self.bind_arguments(call, sig, name, captured))
-            .collect();
-        match bindings {
-            Err(error) if error.is::<Mismatch>() && self.shared.rejected() => Ok(None),
-            bindings => bindings.map(Some),
+        general: usize,
+    ) -> Result<Option<Vec<Option<Binding<'c>>>>> {
+        let collects = targets[general].1.variadic(Kind::Variadic).is_some();
+        let mut bindings = Vec::new();
+        for (position, (_, sig)) in targets.iter().enumerate() {
+            match self.bind_arguments(call, sig, name, captured) {
+                Ok(binding) => bindings.push(Some(binding)),
+                Err(error) if !error.is::<Mismatch>() => return Err(error),
+                Err(_) if self.shared.rejected() => return Ok(None),
+                Err(_) if collects && position != general => bindings.push(None),
+                Err(error) => return Err(error),
+            }
         }
+        Ok(Some(bindings))
     }
 
     // Call the method in `targets` for the class of `object`, which code
@@ -1261,18 +1270,9 @@ impl Emitter<'_, '_> {
         targets: &[(usize, Signature)],
         passed: Passed,
     ) -> Result<Typed> {
-        if unpacks(call) {
-            return Err(Unsupported::error(
-                call,
-                "unsupported-operation",
-                format!(
-                    "argument unpacking in a call to `{name}`, which can call several methods,"
-                ),
-                false,
-            ));
-        }
         let captured = usize::from(passed == Passed::Bound);
-        let Some(bindings) = self.bind_targets(call, targets, name, captured)? else {
+        let general = target_position(targets, class.index);
+        let Some(bindings) = self.bind_targets(call, targets, name, captured, general)? else {
             return Ok((quote!(unreachable!()), targets[0].1.returns));
         };
         let mut statements = Vec::new();
@@ -1283,15 +1283,20 @@ impl Emitter<'_, '_> {
             statements.push(quote!(let object = #value;));
             quote!(object)
         };
+        if unpacks(call) {
+            let (code, ty) =
+                self.unpack_dispatched(call, (&object, class), targets, &bindings, passed)?;
+            return Ok((quote!(({ #(#statements)* #code })), ty));
+        }
+        let general_bound = &bound_arguments(&bindings, general)?.0;
         let mut values = Vec::new();
         let given = usize::from(passed == Passed::Explicit);
-        for position in given..bindings[0].0.len() {
-            let (index, arg) = bindings[0].0[position];
+        for (position, &(index, arg)) in general_bound.iter().enumerate().skip(given) {
             if analysis::unreachable(&self.model, arg.range()) {
                 values.push((arg, false, (quote!(unreachable!()), RustType::None)));
                 continue;
             }
-            let sig = shared_parameter(targets, &bindings, position, name)?;
+            let sig = shared_parameter(targets, &bindings, (general, position), name)?;
             let (setup, mut value) = self.argument(&sig, index, arg)?;
             statements.push(setup);
             if !self.stable(arg) {
@@ -1304,10 +1309,11 @@ impl Emitter<'_, '_> {
         }
         let (code, ty) =
             self.dispatch(call.start(), &object, class, |scope, concrete, object| {
-                let general = target_position(targets, class.index);
                 let position = target_position(targets, concrete);
                 let sig = targets[position].1.clone();
-                let (bound, given) = &bindings[position];
+                let Some((bound, given)) = &bindings[position] else {
+                    return Ok(refused(targets[general].1.returns));
+                };
                 let mut arguments = vec![None; sig.params.len()];
                 let mut reachable = vec![true; sig.params.len()];
                 let mut sources = vec![None; sig.params.len()];
@@ -1322,7 +1328,7 @@ impl Emitter<'_, '_> {
                 }
                 let explicit = usize::from(passed == Passed::Explicit);
                 let (mut positional, mut keywords) = (Vec::new(), Vec::new());
-                let indices = bound.iter().zip(&bindings[general].0).skip(explicit);
+                let indices = bound.iter().zip(general_bound).skip(explicit);
                 for ((&(index, _), &(general_index, _)), (arg, runs, value)) in indices.zip(&values)
                 {
                     let value = value.clone();
@@ -1337,7 +1343,7 @@ impl Emitter<'_, '_> {
                         }
                         None => {}
                     }
-                    let general = targets[general].1.params[general_index];
+                    let general = targets[general].1.taken(general_index);
                     let value = match runs {
                         true => override_argument(&sig, index, value, general, *arg)?,
                         false => (value.0, sig.params[index]),
@@ -1360,6 +1366,78 @@ impl Emitter<'_, '_> {
         } else {
             (quote!(({ #(#statements)* #code })), ty)
         })
+    }
+
+    // Call the method in `targets` for the class of `object` with arguments
+    // that the call unpacks, which run in the arm for that class.
+    fn unpack_dispatched(
+        &mut self,
+        call: &ExprCall,
+        (object, class): (&TokenStream, &'static Class),
+        targets: &[(usize, Signature)],
+        bindings: &[Option<Binding>],
+        passed: Passed,
+    ) -> Result<Typed> {
+        if passed == Passed::Explicit {
+            return Err(Unsupported::error(
+                call,
+                "unsupported-operation",
+                "argument unpacking after an explicit object in a call that can run several methods",
+                false,
+            ));
+        }
+        let general = target_position(targets, class.index);
+        let general_bound = &bound_arguments(bindings, general)?.0;
+        let general = &targets[general].1;
+        let collects = general.variadic(Kind::Variadic).is_some();
+        self.dispatch(call.start(), object, class, |scope, concrete, object| {
+            let position = target_position(targets, concrete);
+            let sig = targets[position].1.clone();
+            let Some(binding) = &bindings[position] else {
+                return scope.refuse_unpacked(call, general, general_bound);
+            };
+            let receiver = if passed == Passed::Unused {
+                Receiver::None
+            } else {
+                let object = if sig.borrowed[0] {
+                    object
+                } else {
+                    quote!(#object.clone())
+                };
+                Receiver::This((object, scope.program.classes.exact(concrete)))
+            };
+            scope.invoke_unpacking(call, sig, binding, &receiver, collects)
+        })
+    }
+
+    // Evaluate the arguments of a call that the method of the object's class
+    // does not take, and raise `TypeError`. `bound` binds them to `sig`, the
+    // method that ty checks the call against.
+    fn refuse_unpacked(
+        &mut self,
+        call: &ExprCall,
+        sig: &Signature,
+        bound: &Bound,
+    ) -> Result<Typed> {
+        let function = classes::original(&sig.name);
+        let mut statements = Vec::new();
+        for step in steps(call, sig, bound) {
+            if let Step::Pass(_, arg) = step {
+                let (code, _) = self.expr(arg)?;
+                statements.push(quote!(let _ = #code;));
+            } else {
+                statements.extend(self.gather(step, &mut Items::default())?);
+            }
+        }
+        let (error, ty) = refused(sig.returns);
+        Ok((
+            quote!(({
+                let mut rest = rt::arguments::Arguments::new(#function);
+                #(#statements)*
+                #error
+            })),
+            ty,
+        ))
     }
 
     // A copy of the argument `arg` for the `args` of a new object of `class`,
@@ -1472,15 +1550,16 @@ impl Emitter<'_, '_> {
 
     // Call a first-party function with starred arguments or `**` unpacking.
     // The arguments run in order, and the ones the source does not match to
-    // a parameter merge as they run, as `CPython` merges them. They bind
-    // when the call runs.
+    // a parameter merge in the order of `steps`. They bind when the call
+    // runs. With `overrides`, the method can belong to a class
+    // that the object does not have, whose parameters take other types.
     fn invoke_unpacking(
         &mut self,
         call: &ExprCall,
         mut sig: Signature,
-        bound: &Bound,
-        given: &[bool],
+        (bound, given): &Binding,
         receiver: &Receiver,
+        overrides: bool,
     ) -> Result<Typed> {
         let mut statements = Vec::new();
         let mut arguments = self.capture_arguments(&mut sig, call.start())?;
@@ -1527,7 +1606,13 @@ impl Emitter<'_, '_> {
             if let &Receiver::New(class) = receiver {
                 passed.extend(self.kept(call, class, arg, &value)?);
             }
+            if overrides {
+                value = expr::specialized(value, RustType::Value, sig.params[index]);
+            }
             arguments[index] = Some((arg.start(), value));
+        }
+        if overrides {
+            items = Items::default();
         }
         // The object exists even when its `__init__` cannot take the arguments.
         if let &Receiver::New(class) = receiver {
@@ -1573,12 +1658,17 @@ impl Emitter<'_, '_> {
     ) -> Result<Option<TokenStream>> {
         let args = call.arguments.args.iter().skip(leading);
         let keywords = call.arguments.keywords.iter();
+        let delayed = delayed(call);
         let mut steps = Vec::new();
         for arg in args {
             let Expr::Starred(starred) = arg else {
                 return Ok(None);
             };
-            steps.push(Step::Extend(starred));
+            steps.push(if delayed.is_some() {
+                Step::Iterate(starred)
+            } else {
+                Step::Extend(starred)
+            });
         }
         for keyword in keywords {
             if keyword.arg.is_some() {
@@ -1586,6 +1676,7 @@ impl Emitter<'_, '_> {
             }
             steps.push(Step::Unpack(&keyword.value));
         }
+        steps.extend(delayed.map(|_| Step::Expand));
         let mut statements = Vec::new();
         for step in steps {
             statements.extend(self.gather(step, &mut Items::default())?);
@@ -1616,6 +1707,14 @@ impl Emitter<'_, '_> {
                 let iterable = self.starred(starred)?;
                 quote!(rest.extend(#iterable)?;)
             }
+            Step::Iterate(starred) => {
+                if let Some(item) = self.starred_item(&starred.value)? {
+                    items.positional(item);
+                }
+                let iterable = self.starred(starred)?;
+                quote!(let starred = #iterable;)
+            }
+            Step::Expand => quote!(rest.extend(starred)?;),
             Step::Hold(arg) => {
                 let value = self.collected(arg)?;
                 items.keyword(self.ty(arg)?);
@@ -1634,7 +1733,13 @@ impl Emitter<'_, '_> {
             }
             Step::Unpack(mapping) => {
                 let code = self.string_mapping(mapping)?;
-                items.keyword(self.mutable_item_type(mapping, RustType::Dict)?);
+                // ty checks the values of `P.kwargs` one by one.
+                let forwarded = mapping
+                    .inferred_type(&self.model)
+                    .is_some_and(|ty| rust_type::is_param_spec_attribute(self.model.db(), ty));
+                if !forwarded {
+                    items.keyword(self.mutable_item_type(mapping, RustType::Dict)?);
+                }
                 quote!(rest.unpack(&#code)?;)
             }
         };
@@ -1643,7 +1748,7 @@ impl Emitter<'_, '_> {
 
     // Borrow the dict that `**` unpacks. CPython checks its keys only once the
     // call runs.
-    fn string_mapping(&mut self, mapping: &Expr) -> Result<TokenStream> {
+    pub(super) fn string_mapping(&mut self, mapping: &Expr) -> Result<TokenStream> {
         let (code, ty) = self.borrowed(mapping)?;
         if ty != RustType::Dict {
             bail!(
@@ -1874,31 +1979,44 @@ fn created(class: usize) -> TokenStream {
     quote!(let object = #new;)
 }
 
+// Raise the `TypeError` of a call whose arguments do not fit, in place of a
+// result of type `ty`.
+fn refused(ty: RustType) -> Typed {
+    (quote!(Err::<#ty, _>(rt::Exception::MISMATCH)?), ty)
+}
+
 fn target_position(targets: &[(usize, Signature)], class: usize) -> usize {
     let position = targets.iter().position(|(target, _)| *target == class);
     position.expect("every class of the object has a target")
+}
+
+fn bound_arguments<'a, 'c>(
+    bindings: &'a [Option<Binding<'c>>],
+    general: usize,
+) -> Result<&'a Binding<'c>> {
+    bindings[general]
+        .as_ref()
+        .ok_or_else(|| anyhow!("a call does not match its own method"))
 }
 
 // The signature that evaluates the argument at `position` for every method in
 // `targets`.
 fn shared_parameter(
     targets: &[(usize, Signature)],
-    bindings: &[(Bound, Vec<bool>)],
-    position: usize,
+    bindings: &[Option<Binding>],
+    (general, position): (usize, usize),
     name: &str,
 ) -> Result<Signature> {
-    let (index, arg) = bindings[0].0[position];
+    let (index, arg) = bound_arguments(bindings, general)?.0[position];
     let params = || {
         let targets = targets.iter().zip(bindings);
-        targets.map(|((_, sig), (bound, _))| {
-            let index = bound[position].0;
-            match sig.collects(index) {
-                Some(_) => (RustType::Value, false),
-                None => (sig.params[index], sig.borrowed[index]),
-            }
+        targets.filter_map(|((_, sig), binding)| {
+            let index = binding.as_ref()?.0[position].0;
+            let borrowed = sig.collects(index).is_none() && sig.borrowed[index];
+            Some((sig.taken(index), borrowed))
         })
     };
-    let mut sig = targets[0].1.clone();
+    let mut sig = targets[general].1.clone();
     sig.borrowed[index] = params().all(|(_, borrowed)| borrowed);
     let first = params().next().map_or(RustType::Value, |(ty, _)| ty);
     sig.params[index] = first;
@@ -1915,7 +2033,7 @@ fn shared_parameter(
 }
 
 // Report whether a call unpacks an iterable or a mapping.
-fn unpacks(call: &ExprCall) -> bool {
+pub(super) fn unpacks(call: &ExprCall) -> bool {
     call.arguments.args.iter().any(Expr::is_starred_expr)
         || call
             .arguments
@@ -2105,6 +2223,10 @@ enum Step<'c> {
     Push(&'c Expr),
     // Add the items of a starred argument.
     Extend(&'c ExprStarred),
+    // Evaluate the starred argument that `delayed` returns.
+    Iterate(&'c ExprStarred),
+    // Add the items of that argument.
+    Expand,
     // Evaluate a keyword argument for `**kwargs`.
     Hold(&'c Expr),
     // Merge the names of a run of keyword arguments, with the values that
@@ -2114,11 +2236,22 @@ enum Step<'c> {
     Unpack(&'c Expr),
 }
 
+// The starred argument whose items `CPython` reads only when the call runs,
+// after it evaluates the keywords: one that is the only positional argument.
+pub(super) fn delayed(call: &ExprCall) -> Option<&ExprStarred> {
+    match &*call.arguments.args {
+        [Expr::Starred(starred)] if !call.arguments.keywords.is_empty() => Some(starred),
+        _ => None,
+    }
+}
+
 // The steps of a call that unpacks arguments, in the order `CPython` takes
 // them: the positional arguments, then the keywords, merging each run of
-// named keywords when a mapping or the end follows it.
+// named keywords when a mapping or the end follows it, then the items of a
+// `delayed` argument.
 fn steps<'c>(call: &'c ExprCall, sig: &Signature, bound: &Bound<'c>) -> Vec<Step<'c>> {
     let leading = leading(call);
+    let delayed = delayed(call);
     let mut steps: Vec<Step> = bound[..leading]
         .iter()
         .map(|&(index, arg)| match sig.names[index] {
@@ -2126,6 +2259,7 @@ fn steps<'c>(call: &'c ExprCall, sig: &Signature, bound: &Bound<'c>) -> Vec<Step
             _ => Step::Pass(index, arg),
         })
         .chain(call.arguments.args[leading..].iter().map(|arg| match arg {
+            Expr::Starred(starred) if delayed.is_some() => Step::Iterate(starred),
             Expr::Starred(starred) => Step::Extend(starred),
             _ => Step::Push(arg),
         }))
@@ -2148,6 +2282,7 @@ fn steps<'c>(call: &'c ExprCall, sig: &Signature, bound: &Bound<'c>) -> Vec<Step
         }
     }
     steps.push(Step::Named(named));
+    steps.extend(delayed.map(|_| Step::Expand));
     steps
 }
 

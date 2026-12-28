@@ -3,7 +3,7 @@
 
 use ruff_python_ast::{
     CmpOp, Comprehension, Expr, ExprGenerator, ExprList, ExprListComp, ExprSetComp, ExprTuple,
-    Keyword, Operator, Stmt, StmtFunctionDef, TypeParams, UnaryOp,
+    Keyword, Operator, Stmt, StmtFunctionDef, TypeParam, TypeParams, UnaryOp,
 };
 
 /// A construct the emitter does not translate.
@@ -60,6 +60,7 @@ pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
         }
         Stmt::For(stmt) if stmt.is_async => unsupported("`async for` loop", UNPLANNED),
         Stmt::FunctionDef(def) => function(def),
+        Stmt::TypeAlias(alias) => type_parameters(alias.type_params.as_deref()),
         _ => None,
     }
 }
@@ -75,12 +76,12 @@ pub(crate) fn function(def: &StmtFunctionDef) -> Option<Unsupported> {
     }
 }
 
-/// Name a type parameter that the emitter never translates.
+/// Name a `TypeVarTuple` type parameter, which the emitter never translates.
 pub(crate) fn type_parameters(parameters: Option<&TypeParams>) -> Option<Unsupported> {
     let mut variables = parameters.into_iter().flat_map(|list| list.iter());
     variables
-        .any(|variable| !variable.is_type_var())
-        .then(|| Unsupported::new("`ParamSpec` or `TypeVarTuple` type parameter", UNPLANNED))
+        .any(TypeParam::is_type_var_tuple)
+        .then(|| Unsupported::new("`TypeVarTuple` type parameter", UNPLANNED))
 }
 
 // A keyword argument the emitter does not pass, reported at the keyword

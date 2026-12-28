@@ -61,7 +61,7 @@ fn class_statements() {
     input.py:9:13: error[unsupported-syntax] base class from outside the program is not supported yet
     input.py:13:12: error[unsupported-syntax] base class from outside the program is not supported yet
     input.py:17:16: error[unsupported-syntax] keyword argument of a class is not supported yet
-    input.py:21:7: error[unsupported-syntax] `ParamSpec` or `TypeVarTuple` type parameter is not supported
+    input.py:21:7: error[unsupported-syntax] `TypeVarTuple` type parameter is not supported
     input.py:25:13: error[unsupported-type] `type` has type type
     input.py:25:22: error[unsupported-type] `type` has type type
     input.py:29:1: error[unsupported-syntax] class decorator is not supported yet
@@ -1177,9 +1177,9 @@ fn unpacking_in_a_call_of_several_methods() {
 
 
         def run(base: Base, options: dict[str, int]) -> int:
-            return base.go(**options)
+            return Base.go(base, **options)
     "});
-    insta::assert_snapshot!(errors, @"input.py:11:12: error[unsupported-operation] argument unpacking in a call to `Base.go`, which can call several methods, is not supported");
+    insta::assert_snapshot!(errors, @"input.py:11:12: error[unsupported-operation] argument unpacking after an explicit object in a call that can run several methods is not supported");
 }
 
 #[test]

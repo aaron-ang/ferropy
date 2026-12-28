@@ -103,6 +103,103 @@ fn calls_unpack_iterables_and_mappings() {
 }
 
 #[test]
+fn keywords_run_before_a_sole_starred_argument_expands() {
+    differential::compare(indoc! {"
+        from collections.abc import Callable
+
+        def keep(f: Callable[..., int]) -> Callable[..., int]:
+            return f
+
+        def change(items: list[int]) -> int:
+            print('change')
+            items.append(2)
+            return 0
+
+        def mapping(items: list[int]) -> dict[str, int]:
+            return {'y': change(items)}
+
+        def direct(*args: int, y: int) -> int:
+            print(args, y)
+            return 0
+
+        @keep
+        def stored(*args: int, y: int) -> int:
+            print(args, y)
+            return 0
+
+        class Base:
+            def __init__(self, *args: int, y: int) -> None:
+                print('init', args, y)
+
+            def method(self, *args: int, y: int) -> None:
+                print('base', args, y)
+
+        class Child(Base):
+            def method(self, *args: int, y: int) -> None:
+                print('child', args, y)
+
+        def dispatch(base: Base) -> None:
+            items = [1]
+            base.method(*items, y=change(items))
+            base.method(0, *items, y=change(items))
+            base.method(*items, **mapping(items))
+
+        a = [1]
+        direct(*a, y=change(a))
+        direct(0, *a, y=change(a))
+        direct(*a, *a, y=change(a))
+        direct(*a, **mapping(a))
+        b = [1]
+        stored(*b, y=change(b))
+        stored(0, *b, y=change(b))
+        stored(*b, *b, y=change(b))
+        stored(*b, **mapping(b))
+        c = [1]
+        Base(*c, y=change(c))
+        dispatch(Child(y=0))
+        dispatch(Base(y=0))
+    "});
+}
+
+#[test]
+fn keywords_run_before_their_names_merge() {
+    differential::compare(indoc! {"
+        from collections.abc import Callable
+
+        def keep(f: Callable[..., int]) -> Callable[..., int]:
+            return f
+
+        def trace(name: str) -> int:
+            print(name)
+            return 1
+
+        def direct(**named: int) -> int:
+            print(named)
+            return 0
+
+        @keep
+        def stored(**named: int) -> int:
+            print(named)
+            return 0
+
+        given = {'x': 1}
+        try:
+            direct(**given, x=trace('x'), y=trace('y'))
+        except TypeError:
+            print('TypeError')
+        try:
+            stored(**given, x=trace('x'), y=trace('y'))
+        except TypeError:
+            print('TypeError')
+        try:
+            stored(x=trace('x'), **given, y=trace('y'))
+        except TypeError:
+            print('TypeError')
+        stored(a=trace('a'), **given, y=trace('y'), z=trace('z'))
+    "});
+}
+
+#[test]
 fn functions_with_collected_arguments_nest_and_pass_as_values() {
     differential::compare([
         (
@@ -241,7 +338,6 @@ fn rejects_dynamic_and_unknown_collections() {
     input.py:4:12: error[missing-annotation] unannotated parameter `*args`
     input.py:4:20: error[missing-annotation] unannotated parameter `**named`
     input.py:7:20: error[dynamic-type] `Any` has type tuple[Any, ...]
-    input.py:14:13: error[unsupported-syntax] starred argument is not supported yet
     input.py:16:11: error[unsupported-syntax] starred argument is not supported yet
     input.py:17:10: error[invalid-argument-type] Argument expression after ** must be a mapping type: Found `list[tuple[int, int]]`
     ");

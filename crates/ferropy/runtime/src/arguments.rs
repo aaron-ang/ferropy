@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use crate::{Exception, PyDict, PyTuple, Result, Value, raise, strings};
+use crate::{Exception, PyDict, PyTuple, Result, Value, function::Passed, raise, strings};
 
 /// How a call can pass a parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +85,21 @@ impl Arguments {
     /// Add a positional argument.
     pub fn push(&mut self, value: Value) {
         self.positional.push(value);
+    }
+
+    /// Put a positional argument before the others, as the object of a
+    /// method call comes first.
+    pub fn prepend(&mut self, value: Value) {
+        self.positional.insert(0, value);
+    }
+
+    /// Call `code` with the arguments as a call passes them, the positional
+    /// values and then the keyword values, in the order they were merged.
+    pub fn passed<T>(self, code: impl FnOnce(Passed<'_>) -> T) -> T {
+        let (names, keyword_values): (Vec<String>, Vec<Value>) = self.keywords.into_iter().unzip();
+        let mut values: Vec<Value> = self.positional.into_iter().chain(keyword_values).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        code(Passed::new(&mut values, &names))
     }
 
     /// Add the items of a starred argument.

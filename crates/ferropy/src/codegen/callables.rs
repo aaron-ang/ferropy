@@ -8,7 +8,7 @@ use ruff_python_ast::{Expr, ExprCall, ExprLambda};
 use ruff_text_size::Ranged;
 
 use super::expr::{self, Typed};
-use super::functions::{self, boundary};
+use super::functions::{self, boundary, unpacks};
 use super::operands::Operand;
 use super::state::Kind;
 use super::{Emitter, Mismatch, Signature, Unsupported, bytes, projection::Consumption};
@@ -72,8 +72,17 @@ impl Emitter<'_, '_> {
         let Some((function, callable)) = self.function_local(&call.func)? else {
             return Ok(None);
         };
+        // A `Callable` parameter that a call passes by position is a Rust
+        // closure, which has no parameter names. A keyword or unpacked call
+        // holds the function instead.
+        if unpacks(call) || !call.arguments.keywords.is_empty() {
+            if let Expr::Name(name) = call.func.as_ref() {
+                self.widen(name.id.as_str(), name.range(), RustType::Function)?;
+            }
+            return Ok(None);
+        }
         let args = call.arguments.args.as_ref();
-        if !call.arguments.keywords.is_empty() || args.len() != callable.params.len() {
+        if args.len() != callable.params.len() {
             bail!(
                 "{}: invalid call of a function value",
                 self.location(call.start())

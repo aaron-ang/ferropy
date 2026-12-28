@@ -80,6 +80,10 @@ impl Emitter<'_, '_> {
         let ty = receiver
             .inferred_type(&self.model)
             .ok_or_else(|| anyhow!("{}: missing type", self.location(receiver.start())))?;
+        // `P.kwargs` has the bound `dict[str, Any]`, but its values are tagged.
+        if position == 1 && rust_type::is_param_spec_attribute(db, ty) {
+            return Ok(RustType::Value);
+        }
         let Some(specialization) = rust_type::specialization(db, &env, ty, class) else {
             return Ok(RustType::Value);
         };
