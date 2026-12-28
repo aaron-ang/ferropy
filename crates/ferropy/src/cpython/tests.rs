@@ -314,6 +314,43 @@ fn places_decorated_functions() {
     ");
 }
 
+// The parser replaces an escaped surrogate, so only the source keeps it.
+#[test]
+fn places_strings_that_escape_surrogates() {
+    let source = indoc! {r#"
+        def lone() -> str:
+            return "\ud800"
+
+
+        def replacement() -> str:
+            return "\ufffd"
+
+
+        def formatted(x: int) -> str:
+            return f"\udfff{x}"
+
+
+        def pair() -> str:
+            return "\U0001f600"
+
+
+        def untyped(x):
+            return x
+
+
+        print(ascii(lone()), replacement(), ascii(formatted(1)), pair())
+    "#};
+    let mixed = mixed(source, PythonVersion::PY314).unwrap();
+    insta::assert_snapshot!(modes(&mixed), @"
+    __main__.lone: proven, a string that escapes a surrogate or U+FFFD
+    __main__.replacement: proven, a string that escapes a surrogate or U+FFFD
+    __main__.formatted: proven, a string that escapes a surrogate or U+FFFD
+    __main__.pair: native
+    __main__.untyped: unproven, ty cannot prove its types
+    the top level of `__main__`: proven, a module's top level
+    ");
+}
+
 // A builtin that reads the frame would read the frame of the native body's
 // caller, whether the body calls it or another call does later.
 #[test]
