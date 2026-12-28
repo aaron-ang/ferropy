@@ -71,7 +71,7 @@ impl<'py> Frame<'py> {
     /// Returns an error if the code's constants cannot be read.
     #[inline]
     pub fn constant(&self, site: usize) -> PyResult<Option<Bound<'py, PyAny>>> {
-        let Some(index) = self.sites[site].constant else {
+        let Some(index) = self.sites[site].index else {
             return Ok(None);
         };
         let constants = if let Some(constants) = self.constants.get() {
@@ -86,8 +86,8 @@ impl<'py> Frame<'py> {
         constants.get_item(index).map(Some)
     }
 
-    /// The value of the free variable `name`, which the function's closure
-    /// holds at `index`, as `LOAD_DEREF` reads it.
+    /// The value of the free variable `name`, which the operation at `site`
+    /// reads from the function's closure as `LOAD_DEREF` does.
     ///
     /// # Errors
     ///
@@ -95,16 +95,17 @@ impl<'py> Frame<'py> {
     ///
     /// # Panics
     ///
-    /// Panics if the closure has no cell at `index`, which only code
+    /// Panics if the site names no cell of the closure, which only code
     /// without that free variable has.
-    pub fn free(&self, index: usize, name: &str) -> PyResult<Bound<'py, PyAny>> {
+    pub fn free(&self, site: usize, name: &str) -> PyResult<Bound<'py, PyAny>> {
         let py = self.globals.py();
         // The emitter reads a free variable only of code whose closure holds
         // it, and `FunctionType` gives such code a closure of cells.
         let cell = self
             .closure
             .as_ref()
-            .and_then(|closure| closure.get_item(index).ok())
+            .zip(self.sites[site].index)
+            .and_then(|(closure, index)| closure.get_item(index).ok())
             .expect("the closure holds the free variable's cell");
         // SAFETY: the GIL is held, and `cell` is a live cell. The call
         // returns a new reference, or null with no exception set.

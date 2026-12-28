@@ -32,7 +32,7 @@ impl Emitter<'_, '_> {
                     return Ok(None);
                 };
                 let global = self.name("super", call.func.range()).into_object();
-                let deref = self.site(call.range(), sites::DEREF).index();
+                let deref = self.free_site("__class__", call.range()).index();
                 let first = self.name(&first, call.range()).into_object();
                 let site = self.attribute_site(attribute.range, attribute, sites::SUPER_ATTR);
                 let index = site.index();

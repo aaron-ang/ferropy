@@ -14,7 +14,7 @@ use pyo3::{
 use crate::entry::Frame;
 
 /// `super()` in `super().attr`, in a method of a class whose `__class__`
-/// cell the closure holds first. `global` is the value of the global
+/// cell the closure holds. `global` is the value of the global
 /// `super`, and `first` the method's first argument. An error that reading
 /// the cell raises gets site `deref`, and others get `call`.
 ///
@@ -30,7 +30,7 @@ pub fn without_args<'py>(
     call: usize,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = global.py();
-    let class = frame.at(frame.free(0, "__class__"), deref)?;
+    let class = frame.at(frame.free(deref, "__class__"), deref)?;
     let result = if !global.is(PySuper::type_object(py)) {
         // Another `super` gets the call without arguments.
         global.call0()
