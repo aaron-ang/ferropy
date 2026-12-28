@@ -30,7 +30,7 @@ use ty_python_semantic::{
 };
 
 use crate::{
-    analysis::{self, aliases::InferredType, exceptions, flow},
+    analysis::{self, aliases::InferredType, exceptions, flow, rebinding::Rebound},
     rust_type::{self, ClassScope, RustType},
     syntax::Unsupported,
 };
@@ -40,6 +40,7 @@ use crate::{
 pub(crate) fn unproven(
     model: &SemanticModel,
     classes: ClassScope,
+    rebound: &Rebound,
     parameters: Option<&Parameters>,
     body: &[Stmt],
 ) -> Vec<(TextRange, Unsupported)> {
@@ -49,6 +50,7 @@ pub(crate) fn unproven(
     let mut scope = Scope {
         model,
         classes,
+        rebound,
         end,
         places: HashMap::new(),
         handlers: Vec::new(),
@@ -155,6 +157,7 @@ struct Entry {
 struct Scope<'a, 'db> {
     model: &'a SemanticModel<'db>,
     classes: ClassScope<'a>,
+    rebound: &'a Rebound,
     end: TextSize,
     places: HashMap<Key, Place<'db>>,
     // The variables of the `except` clauses around the code.
@@ -485,11 +488,14 @@ impl<'db> Scope<'_, 'db> {
             }
         }
         if let [first, .., last] | [first @ last] = &statement.handlers[..] {
-            let raises = Raises::within(self.model, self.classes, &statement.body);
+            let raises = Raises::within(self.model, self.classes, self.rebound, &statement.body);
             let mut ignored = false;
             for ExceptHandler::ExceptHandler(handler) in &statement.handlers {
+                let classes = handler.type_.as_deref();
                 if raises.any
-                    || raises.value_error && self.catches_value_error(handler.type_.as_deref())
+                    || raises.value_error && self.catches(classes, &["ValueError"])
+                    || raises.name_error
+                        && self.catches(classes, &["NameError", "UnboundLocalError"])
                 {
                     ignored = true;
                     if !flow::runs(self.model, &handler.body) {
@@ -540,11 +546,15 @@ impl<'db> Scope<'_, 'db> {
         }
     }
 
-    fn catches_value_error(&self, classes: Option<&Expr>) -> bool {
+    // Report whether a clause catches one of the built-in `errors`.
+    fn catches(&self, classes: Option<&Expr>, errors: &[&str]) -> bool {
         classes.is_none_or(|classes| {
             exceptions::named(classes).iter().any(|class| {
                 match exceptions::builtin_line(self.model, class) {
-                    Some(line) => matches!(line[0], "ValueError" | "Exception" | "BaseException"),
+                    Some(line) => {
+                        matches!(line[0], "Exception" | "BaseException")
+                            || errors.contains(&line[0])
+                    }
                     // A class of the program does not catch a built-in one.
                     None => !matches!(class.inferred_type(self.model), Some(Type::ClassLiteral(_))),
                 }
@@ -813,18 +823,29 @@ fn names(target: &Expr) -> Vec<&str> {
 struct Raises<'a, 'db> {
     model: &'a SemanticModel<'db>,
     classes: ClassScope<'a>,
+    rebound: &'a Rebound,
     any: bool,
     // Formatting a long `int` raises only `ValueError`.
     value_error: bool,
+    // A read or `del` of a name that a function deleted raises only
+    // `NameError` or its subclass `UnboundLocalError`.
+    name_error: bool,
 }
 
 impl<'a, 'db> Raises<'a, 'db> {
-    fn within(model: &'a SemanticModel<'db>, classes: ClassScope<'a>, body: &[Stmt]) -> Self {
+    fn within(
+        model: &'a SemanticModel<'db>,
+        classes: ClassScope<'a>,
+        rebound: &'a Rebound,
+        body: &[Stmt],
+    ) -> Self {
         let mut raises = Self {
             model,
             classes,
+            rebound,
             any: false,
             value_error: false,
+            name_error: false,
         };
         raises.visit_body(body);
         raises
@@ -848,6 +869,17 @@ impl<'a> Visitor<'a> for Raises<'_, '_> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
         // What raises in a `finally` clause raises on the ignored paths too.
         self.any |= matches!(stmt, Stmt::Try(clauses) if !clauses.finalbody.is_empty());
+        // Only a call runs the body of a function, and ty follows calls.
+        if let Stmt::FunctionDef(def) = stmt {
+            for decorator in &def.decorator_list {
+                self.visit_expr(&decorator.expression);
+            }
+            self.visit_parameters(&def.parameters);
+            if let Some(returns) = &def.returns {
+                self.visit_annotation(returns);
+            }
+            return;
+        }
         visitor::walk_stmt(self, stmt);
     }
 
@@ -869,6 +901,15 @@ impl<'a> Visitor<'a> for Raises<'_, '_> {
             Expr::Yield(_) | Expr::YieldFrom(_) => self.any = true,
             Expr::Set(set) => set.elts.iter().for_each(|key| self.hash(key)),
             Expr::Dict(dict) => dict.iter_keys().flatten().for_each(|key| self.hash(key)),
+            Expr::Lambda(lambda) => {
+                if let Some(parameters) = &lambda.parameters {
+                    self.visit_parameters(parameters);
+                }
+                return;
+            }
+            Expr::Name(name) if !name.ctx.is_store() => {
+                self.name_error |= self.rebound.can_be_deleted(self.model, name);
+            }
             _ => {}
         }
         visitor::walk_expr(self, expr);

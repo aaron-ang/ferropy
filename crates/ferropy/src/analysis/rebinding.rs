@@ -21,7 +21,11 @@ pub(crate) type Variable = (FileScopeId, String);
 
 /// The variables that a function rebinds from outside their scope, with the
 /// target of each of their bindings in every scope.
-pub(crate) struct Rebound(HashMap<Variable, Vec<TextRange>>);
+pub(crate) struct Rebound {
+    bindings: HashMap<Variable, Vec<TextRange>>,
+    // Those that a function deletes.
+    deleted: HashSet<Variable>,
+}
 
 impl Rebound {
     pub(crate) fn new(model: &SemanticModel, parsed: &ParsedModuleRef) -> Self {
@@ -41,7 +45,10 @@ impl Rebound {
             })
             .collect();
         if variables.is_empty() {
-            return Self(variables);
+            return Self {
+                bindings: variables,
+                deleted: HashSet::new(),
+            };
         }
         for scope in scopes() {
             for (_, definition, _) in index.use_def_map(db, scope).definitions_with_usage() {
@@ -65,13 +72,17 @@ impl Rebound {
                 }
             }
         }
-        Self(variables)
+        let deleted = deleted(model, parsed.suite());
+        Self {
+            bindings: variables,
+            deleted,
+        }
     }
 
     /// The variables, with the targets of their bindings, in source order.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&Variable, &[TextRange])> {
         let mut variables: Vec<_> = self
-            .0
+            .bindings
             .iter()
             .map(|(variable, bindings)| (variable, bindings.as_slice()))
             .collect();
@@ -83,7 +94,7 @@ impl Rebound {
 
     /// The names of the module-level variables.
     pub(crate) fn globals(&self) -> impl Iterator<Item = &str> {
-        self.0
+        self.bindings
             .keys()
             .filter(|(scope, _)| scope.is_global())
             .map(|(_, name)| name.as_str())
@@ -93,7 +104,7 @@ impl Rebound {
     /// function rebinds it.
     pub(crate) fn global(&self, name: &str) -> Option<&[TextRange]> {
         let variable = (FileScopeId::global(), name.to_owned());
-        self.0.get(&variable).map(Vec::as_slice)
+        self.bindings.get(&variable).map(Vec::as_slice)
     }
 
     /// The variable that `name` reads or binds, if a function rebinds it,
@@ -103,12 +114,20 @@ impl Rebound {
         model: &SemanticModel,
         name: &ExprName,
     ) -> Option<(Variable, &[TextRange])> {
-        if self.0.is_empty() {
+        if self.bindings.is_empty() {
             return None;
         }
         let variable = (variable_scope(model, name)?, name.id.to_string());
-        let bindings = self.0.get(&variable)?;
+        let bindings = self.bindings.get(&variable)?;
         Some((variable, bindings))
+    }
+
+    /// Report whether a function from inside the scope of the variable that
+    /// `name` reads or deletes can delete it.
+    pub(crate) fn can_be_deleted(&self, model: &SemanticModel, name: &ExprName) -> bool {
+        !self.deleted.is_empty()
+            && variable_scope(model, name)
+                .is_some_and(|scope| self.deleted.contains(&(scope, name.id.to_string())))
     }
 }
 
@@ -117,6 +136,32 @@ impl Rebound {
 pub(crate) fn is_nonlocal(model: &SemanticModel, name: &ExprName) -> bool {
     variable_scope(model, name)
         .is_some_and(|holder| !holder.is_global() && Some(holder) != model.scope(name.into()))
+}
+
+// The variables that a `del` outside their scope deletes.
+fn deleted(model: &SemanticModel, suite: &[Stmt]) -> HashSet<Variable> {
+    struct Deletions<'m, 'db> {
+        model: &'m SemanticModel<'db>,
+        found: HashSet<Variable>,
+    }
+    impl<'a> Visitor<'a> for Deletions<'_, '_> {
+        fn visit_expr(&mut self, expr: &'a Expr) {
+            if let Expr::Name(name) = expr
+                && name.ctx.is_del()
+                && let Some(holder) = variable_scope(self.model, name)
+                && Some(holder) != self.model.scope(name.into())
+            {
+                self.found.insert((holder, name.id.to_string()));
+            }
+            visitor::walk_expr(self, expr);
+        }
+    }
+    let mut deletions = Deletions {
+        model,
+        found: HashSet::new(),
+    };
+    deletions.visit_body(suite);
+    deletions.found
 }
 
 // The scope that holds the variable `name` reads or binds, or `None` for a
@@ -214,7 +259,7 @@ pub(crate) fn reads<'a>(
             visitor::walk_expr(self, expr);
         }
     }
-    if rebound.0.is_empty() {
+    if rebound.bindings.is_empty() {
         return Vec::new();
     }
     let mut reads = Reads {

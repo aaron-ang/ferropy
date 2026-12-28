@@ -90,6 +90,118 @@ fn deleted_globals_raise_name_error() {
 }
 
 #[test]
+fn deleted_globals_read_by_a_try_clause_raise_name_error() {
+    differential::compare(indoc! {r#"
+        total = 10
+
+
+        def drop_total() -> None:
+            global total
+            del total
+
+
+        drop_total()
+        try:
+            print(total)
+        except NameError:
+            print("gone")
+        total = 3
+        try:
+            drop_total()
+            del total
+        except NameError:
+            print("gone")
+        print("end")
+    "#});
+}
+
+#[test]
+fn rebound_globals_that_no_function_deletes_stay_readable_in_a_try_clause() {
+    differential::compare(indoc! {"
+        total = 1
+
+
+        def bump() -> None:
+            global total
+            total = 2
+
+
+        bump()
+        try:
+            seen = total
+        except NameError:
+            seen = 0
+        print(seen)
+    "});
+}
+
+#[test]
+fn clauses_that_a_deleted_global_cannot_reach_stay_accepted() {
+    differential::compare(indoc! {r#"
+        total = 10
+
+
+        def drop_total() -> None:
+            global total
+            del total
+
+
+        def set_total(value: int) -> None:
+            global total
+            total = value
+
+
+        set_total(3)
+        try:
+            total = 4
+        except NameError:
+            print("unbound")
+        try:
+            seen = total
+        except ValueError:
+            seen = 0
+        print(total, seen)
+    "#});
+    differential::compare(indoc! {r#"
+        total = 10
+
+
+        def drop_total() -> None:
+            global total
+            del total
+
+
+        try:
+            read = lambda: total
+        except NameError:
+            print("unbound")
+        print(read())
+    "#});
+}
+
+#[test]
+fn rejects_clauses_that_a_deleted_global_reaches() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        total = 10
+
+
+        def drop_total() -> None:
+            global total
+            del total
+
+
+        drop_total()
+        try:
+            del total
+        except NameError:
+            print("gone")
+        print("end")
+    "#}), @"
+    input.py:12:1: error[unsupported-syntax] `except` clause that ty reports as unreachable is not supported yet
+    ");
+}
+
+#[test]
 fn loops_delete_and_rebind_names() {
     differential::compare(indoc! {"
         def rebound() -> None:

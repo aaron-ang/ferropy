@@ -442,9 +442,13 @@ impl<'a, 'db> Validator<'a, 'db> {
     }
 
     fn unproven(&mut self, parameters: Option<&Parameters>, body: &[Stmt]) {
-        for (range, unsupported) in
-            unwinding::unproven(self.model, self.class_scope(), parameters, body)
-        {
+        for (range, unsupported) in unwinding::unproven(
+            self.model,
+            self.class_scope(),
+            &self.rebound[self.module],
+            parameters,
+            body,
+        ) {
             self.unsupported(range, &unsupported);
         }
     }
