@@ -1,3 +1,6 @@
+from collections.abc import Callable
+
+
 class Vector:
     def __init__(self, x: int) -> None:
         self.x = x
@@ -50,3 +53,10 @@ def keep(a: int) -> int:
 sign = Sign()
 kept = [-sign, ~sign]
 print(-sign, ~sign, keep(-sign), kept)
+
+
+def measure(function: Callable[[Vector], int], vector: Vector) -> int:
+    return function(vector)
+
+
+print(measure(abs, v), measure(abs, Shifted(5)))

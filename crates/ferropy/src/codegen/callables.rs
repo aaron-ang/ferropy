@@ -204,7 +204,11 @@ impl Emitter<'_, '_> {
             Expr::Name(name) if name.id.as_str() == "bytes" => {
                 self.bytes_constructor(function, operands.collect(), &[])
             }
-            Expr::Name(name) => self.builtin(function, &name.id, &operands.collect::<Vec<_>>()),
+            Expr::Name(name) => {
+                let args = operands.collect::<Vec<_>>();
+                // The caller converts the result to `returns`, as below.
+                self.builtin(function, &name.id, &args, RustType::Value)
+            }
             Expr::Attribute(attr) => {
                 let Some(Operand::Value((code, ty), _)) = operands.next() else {
                     return Err(Unsupported::error(

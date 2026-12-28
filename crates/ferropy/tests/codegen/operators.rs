@@ -178,3 +178,28 @@ fn methods_that_do_not_defer_give_none_and_union_results() {
 fn operators_accept_self_from_any_caller() {
     differential::compare(include_str!("../fixtures/arithmetic_self.py"));
 }
+
+#[test]
+fn abs_as_a_function_value_that_can_receive_any_object() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from collections.abc import Callable
+
+
+        class A:
+            def __abs__(self) -> int:
+                return 1
+
+
+        def call(function: Callable[[int | A], int], value: int | A) -> int:
+            return function(value)
+
+
+        print(call(abs, A()))
+        stored: Callable[[A], int] = abs
+        print(stored(A()), sorted([A()], key=abs))
+    "}), @"
+    input.py:13:12: error[unsupported-operation] `abs` as a function value that can receive an object with a `__abs__` is not supported
+    input.py:14:30: error[unsupported-operation] `abs` as a function value that can receive an object with a `__abs__` is not supported
+    input.py:15:20: error[unsupported-operation] ordering by the keys that `abs` returns with `sorted` is not supported
+    ");
+}
