@@ -19,7 +19,9 @@ pub fn stdout(command: &mut Command) -> String {
         .unwrap_or_else(|error| panic!("cannot run {command:?}: {error}"));
     assert!(
         output.status.success(),
-        "{command:?}: {}",
+        // MSVC reports its errors on stdout.
+        "{command:?}: {}{}",
+        String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).unwrap()
