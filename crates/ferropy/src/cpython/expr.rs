@@ -119,7 +119,7 @@ impl Emitter<'_, '_> {
                     return Ok(value);
                 }
                 let object = self.expr(&attribute.value)?.into_object();
-                let name = attribute.attr.as_str();
+                let name = self.attr_name(&attribute.attr);
                 let site = self.attribute_site(attribute.range, attribute, sites::LOAD_ATTR);
                 Value::object(site.on(&quote!((#object).getattr(intern!(py, #name)))))
             }

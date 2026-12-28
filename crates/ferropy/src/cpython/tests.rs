@@ -128,8 +128,8 @@ fn places_methods() {
     __main__.Counter.boost: native
     __main__.Doubling.add: native
     __main__.Doubling.__repr__: native
-    __main__.Hidden.__init__: proven, a private name in a method
-    __main__.Hidden.reveal: proven, a private name in a method
+    __main__.Hidden.__init__: native
+    __main__.Hidden.reveal: native
     __main__.Child.__init__: native
     __main__.Child.add: native
     __main__.Child.name: native
@@ -169,7 +169,7 @@ fn places_methods_of_generic_classes() {
     "};
     let mixed = mixed(source, PythonVersion::PY314).unwrap();
     insta::assert_snapshot!(modes(&mixed), @"
-    __main__.Box.kind: proven, a method of a generic class
+    __main__.Box.kind: proven, a method of a class with type parameters
     __main__.Plain.kind: native
     __main__.untyped: unproven, ty cannot prove its types
     the top level of `__main__`: proven, a module's top level
@@ -369,7 +369,7 @@ fn places_calls_of_unknown_callables() {
     __main__.getter: native
     __main__.bound: proven, a callable that may read the calling frame
     __main__.reference: native
-    __main__.Holder.callback: proven, a decorated function
+    __main__.Holder.callback: proven, a function that reads the calling frame
     __main__.held: proven, a callable that may read the calling frame
     __main__.aliased: proven, a function that reads the calling frame
     __main__.attribute: proven, a function that reads the calling frame

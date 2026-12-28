@@ -74,7 +74,7 @@ pub(super) fn emit(
     }
     let locals = locals(def)?;
     let super_attr = !names_super(program.modules[module].parsed.suite());
-    let mut emitter = Emitter::new(model, def, class.is_some(), super_attr);
+    let mut emitter = Emitter::new(model, def, class, super_attr);
     let params = emitter.params(def, implicit)?;
     emitter.lists = emitter.native_lists(def);
     emitter.targets = numbers::loop_targets(def, &emitter.lists);
@@ -177,9 +177,10 @@ fn reach_init(def: &StmtFunctionDef, class: Option<&StmtClassDef>) -> Option<Tok
 }
 
 // Every parameter but `*args` and `**kwargs` binds as the entry binds it.
-// A method may be a builtin `staticmethod` or `classmethod`, whose
-// descriptor calls the function as it is. Returns whether the function's
-// first parameter takes an implicit argument: a method's instance or class.
+// A method may stack the decorators that return the native function or a
+// descriptor that calls it as the function, such as `property`, `staticmethod`
+// and `classmethod`. Returns whether the function's first parameter takes an
+// implicit argument: a method's instance or class, unless it is static.
 fn signature(
     program: &Program,
     module: usize,
@@ -191,16 +192,14 @@ fn signature(
     let (decorated, implicit) = match (def.decorator_list.as_slice(), class) {
         ([], _) => (false, class.is_some()),
         ([_], None) if exports::marked(program, module, def) => (false, false),
-        ([decorator], Some(_))
-            if analysis::builtin(model, &decorator.expression, "staticmethod") =>
-        {
-            (false, false)
-        }
-        ([decorator], Some(_))
-            if analysis::builtin(model, &decorator.expression, "classmethod") =>
-        {
-            (false, true)
-        }
+        (decorators, Some(_)) => (
+            !decorators
+                .iter()
+                .all(|decorator| kept(model, &decorator.expression)),
+            !decorators
+                .iter()
+                .any(|decorator| analysis::builtin(model, &decorator.expression, "staticmethod")),
+        ),
         _ => (true, false),
     };
     let construct = if def.is_async {
@@ -220,6 +219,51 @@ fn signature(
     }
 }
 
+// Whether a method's decorator keeps the native function as the function's
+// own call: a builtin descriptor, a library decorator that returns the
+// function it is given, or an accessor of a property.
+fn kept(model: &SemanticModel, expr: &Expr) -> bool {
+    analysis::builtin(model, expr, "staticmethod")
+        || analysis::builtin(model, expr, "classmethod")
+        || library(model, expr, &["builtins"], "property")
+        || library(model, expr, &["abc"], "abstractmethod")
+        || library(model, expr, &["typing", "typing_extensions"], "final")
+        || library(model, expr, &["typing", "typing_extensions"], "override")
+        || library(model, expr, &["functools"], "cached_property")
+        || accessor(model, expr)
+}
+
+// Whether `expr` is the `setter`, `getter` or `deleter` method of a property.
+// ty types a property as a property instance rather than a class instance,
+// so the method is the check: builtins defines it on `property` alone.
+fn accessor(model: &SemanticModel, expr: &Expr) -> bool {
+    let Expr::Attribute(attribute) = expr else {
+        return false;
+    };
+    matches!(attribute.attr.as_str(), "setter" | "getter" | "deleter")
+        && library(model, expr, &["builtins"], attribute.attr.as_str())
+}
+
+// Whether ty resolves `expr` to the definition `name` of one of `modules`,
+// so that an alias or a re-export counts as the library's own.
+fn library(model: &SemanticModel, expr: &Expr, modules: &[&str], name: &str) -> bool {
+    let db = model.db();
+    let Some(definition) = expr
+        .inferred_type(model)
+        .and_then(|ty| ty.definition(db, &model.program_environment()))
+        .and_then(|definition| definition.definition())
+    else {
+        return false;
+    };
+    definition.name(db).as_deref() == Some(name)
+        && modules.iter().any(|module| {
+            model
+                .resolve_module(Some(module), 0)
+                .and_then(|resolved| resolved.file(db))
+                == Some(definition.file(db))
+        })
+}
+
 fn first(def: &StmtFunctionDef) -> Option<String> {
     let parameters = &def.parameters;
     parameters
@@ -233,10 +277,10 @@ fn first(def: &StmtFunctionDef) -> Option<String> {
 // A method's body runs as the class's code compiled it, which the emitter
 // does not reproduce where the compiler treats a class's code apart:
 // bindings of `__class__`, the cell that `super()` reads, or of `super`,
-// private names, which it mangles with the class's name, and the scope of
-// a generic class's type parameters, which its methods read as free
-// variables. `super()` reads the method's first argument, which therefore
-// stays bound.
+// private names that are not attributes, which CPython mangles with the
+// class's name, and the scope of a generic class's type parameters, which
+// its methods read as free variables. `super()` reads the method's first
+// argument, which therefore stays bound.
 fn method(def: &StmtFunctionDef, class: &StmtClassDef) -> Result<()> {
     struct Find {
         first: Option<String>,
@@ -278,7 +322,6 @@ fn method(def: &StmtFunctionDef, class: &StmtClassDef) -> Result<()> {
                     ExprContext::Del => self.binding(&name.id, name.range, true),
                     _ => self.binding(&name.id, name.range, false),
                 },
-                Expr::Attribute(attribute) => self.private(&attribute.attr, attribute.attr.range),
                 Expr::Call(call)
                     if call.arguments.is_empty()
                         && matches!(&*call.func, Expr::Name(name) if name.id == "super") =>
@@ -313,7 +356,7 @@ fn method(def: &StmtFunctionDef, class: &StmtClassDef) -> Result<()> {
     }
 
     if class.type_params.is_some() {
-        let construct = "a method of a generic class".to_owned();
+        let construct = "a method of a class with type parameters".to_owned();
         return Err(Blocked::Proven(def.name.range(), construct).into());
     }
     let mut find = Find {
@@ -507,6 +550,9 @@ pub(super) struct Emitter<'a, 'db> {
     /// Whether the function is a method, whose closure holds the
     /// `__class__` cell first if its body reads `__class__` or `super`.
     pub(super) method: bool,
+    /// The name of the class that a method belongs to, which mangles its
+    /// private attributes.
+    pub(super) class: Option<String>,
     /// A method's first positional parameter, which `super()` passes.
     pub(super) first: Option<String>,
     /// Whether `CPython` compiles `super(...).attr` in the module to
@@ -530,14 +576,16 @@ pub(super) struct Label {
 }
 
 impl<'a, 'db> Emitter<'a, 'db> {
-    // The state before emitting `def`, a method if `method`, in a module
-    // where `super(...).attr` compiles to `LOAD_SUPER_ATTR` if `super_attr`.
+    // The state before emitting `def`, a method of `class` if it is one, in a
+    // module where `super(...).attr` compiles to `LOAD_SUPER_ATTR` if
+    // `super_attr`.
     fn new(
         model: &'a SemanticModel<'db>,
         def: &StmtFunctionDef,
-        method: bool,
+        class: Option<&StmtClassDef>,
         super_attr: bool,
     ) -> Self {
+        let method = class.is_some();
         Emitter {
             model,
             storage: BTreeMap::new(),
@@ -553,8 +601,18 @@ impl<'a, 'db> Emitter<'a, 'db> {
             next: 0,
             sites: Vec::new(),
             method,
+            class: class.map(|class| class.name.to_string()),
             first: if method { first(def) } else { None },
             super_attr,
+        }
+    }
+
+    // The name under which an attribute access in the body reads or stores
+    // `attr`, which a method mangles with its class's name if private.
+    pub(super) fn attr_name(&self, attr: &str) -> String {
+        match &self.class {
+            Some(class) => analysis::classes::mangle(class, attr),
+            None => attr.to_owned(),
         }
     }
 }
