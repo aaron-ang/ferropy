@@ -248,6 +248,11 @@ fn sort_receivers_and_unions() {
 }
 
 #[test]
+fn sort_reports_a_change_that_leaves_the_list_empty() {
+    differential::compare(include_str!("../fixtures/sort_changes.py"));
+}
+
+#[test]
 fn sorted_reads_another_modules_function() {
     differential::compare([
         (

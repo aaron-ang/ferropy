@@ -133,7 +133,14 @@ impl PyList {
             return Ok(());
         }
         let values = repeat::repeat(&self.items(), count)?;
-        let removed = mem::replace(&mut *self.0.borrow_mut(), values);
+        let mut items = self.0.borrow_mut();
+        // An empty list keeps its storage, which `sort_with` tests.
+        let removed = if values.is_empty() {
+            items.drain(..).collect()
+        } else {
+            mem::replace(&mut *items, values)
+        };
+        drop(items);
         value::release(removed);
         Ok(())
     }
@@ -174,7 +181,7 @@ impl PyList {
                     kept.push(value);
                 }
             }
-            *values = kept;
+            values.extend(kept);
             removed
         };
         drop(values);
@@ -228,7 +235,8 @@ impl PyList {
     fn sort_with(&self, sort: impl FnOnce(&mut [Value]) -> Result<()>) -> Result<()> {
         let mut values = mem::take(&mut *self.0.borrow_mut());
         let sorted = sort(&mut values);
-        // CPython detects a change by the storage the list allocated since.
+        // CPython detects a change by the storage the list allocated since,
+        // which no later change gives back.
         let added = self.0.replace(values);
         sorted?;
         if added.capacity() != 0 {
