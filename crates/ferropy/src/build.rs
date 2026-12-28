@@ -144,7 +144,8 @@ pub struct Program {
 
 impl Program {
     /// Resolve the program at `input`, built as `target`. A file is named
-    /// after its stem, and a package after its directory.
+    /// after its stem, and a package after its directory. A Python extension
+    /// built from a package's `__init__.py` takes the package's name.
     ///
     /// # Errors
     ///
@@ -155,30 +156,59 @@ impl Program {
         if target != Target::Binary && input.as_std_path().is_dir() {
             bail!("a library is one module: pass a Python file instead of the directory {input}");
         }
-        let (entry, name, parent) = if input.as_std_path().is_dir() {
-            // `.` and `..` name their package only once resolved. Other
-            // names stay as given, even through a symbolic link.
-            let name = if let Some(name) = input
-                .file_name()
-                .filter(|name| !matches!(*name, "." | ".."))
-            {
-                name.to_owned()
+        let (entry, name, parent): (SystemPathBuf, String, PathBuf) =
+            if input.as_std_path().is_dir() {
+                // `.` and `..` name their package only once resolved. Other
+                // names stay as given, even through a symbolic link.
+                let name = if let Some(name) = input
+                    .file_name()
+                    .filter(|name| !matches!(*name, "." | ".."))
+                {
+                    name.to_owned()
+                } else {
+                    let dir = dunce::canonicalize(input.as_std_path())
+                        .with_context(|| format!("cannot resolve {input}"))?;
+                    let name = dir.file_name().unwrap_or_default();
+                    name.to_str()
+                        .with_context(|| format!("{} is not valid UTF-8", dir.display()))?
+                        .to_owned()
+                };
+                (
+                    input.join("__main__.py"),
+                    name,
+                    input.as_std_path().to_path_buf(),
+                )
+            } else if target == Target::PythonExtension && input.file_stem() == Some("__init__") {
+                // A package's `__init__.py` builds the package, named after its
+                // directory, with its build directory beside the package.
+                let directory = input
+                    .parent()
+                    .filter(|dir| !dir.as_str().is_empty())
+                    .unwrap_or(SystemPath::new("."));
+                let directory = if directory
+                    .file_name()
+                    .is_some_and(|name| !matches!(name, "." | ".."))
+                {
+                    directory.as_std_path().to_path_buf()
+                } else {
+                    dunce::canonicalize(directory.as_std_path())
+                        .with_context(|| format!("cannot resolve {directory}"))?
+                };
+                let name = directory
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .with_context(|| format!("{} has no UTF-8 name", directory.display()))?
+                    .to_owned();
+                let parent = directory.parent().unwrap_or(Path::new("")).to_path_buf();
+                (input.to_path_buf(), name, parent)
             } else {
-                let dir = dunce::canonicalize(input.as_std_path())
-                    .with_context(|| format!("cannot resolve {input}"))?;
-                let name = dir.file_name().unwrap_or_default();
-                name.to_str()
-                    .with_context(|| format!("{} is not valid UTF-8", dir.display()))?
-                    .to_owned()
+                let name = input.file_stem().unwrap_or_default().to_owned();
+                let parent = input
+                    .parent()
+                    .map_or(Path::new(""), SystemPath::as_std_path)
+                    .to_path_buf();
+                (input.to_path_buf(), name, parent)
             };
-            (input.join("__main__.py"), name, input.as_std_path())
-        } else {
-            let name = input.file_stem().unwrap_or_default().to_owned();
-            let parent = input
-                .parent()
-                .map_or(Path::new(""), SystemPath::as_std_path);
-            (input.to_path_buf(), name, parent)
-        };
         if name.is_empty() {
             bail!("{input} has no name");
         }

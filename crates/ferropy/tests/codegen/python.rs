@@ -15,6 +15,8 @@ per_release!(
     special_methods,
     module_namespace,
     split_definitions,
+    package,
+    rejects_other_names_for_packages,
 );
 per_release!(["3.12" python_3_12, "3.13" python_3_13, "3.14" python_3_14, "3.15" python_3_15]: overrides);
 per_release!(free_threaded_only: rejects_free_threaded);
@@ -95,6 +97,10 @@ fn standard_operations(python: &str) {
 
 fn classes(python: &str) {
     imports_like_source(python, "python_extension_classes", "shapes.py");
+}
+
+fn package(python: &str) {
+    imports_moved_like_source(python, "python_extension_package", "pkg/__init__.py", "pkg");
 }
 
 fn private_attributes(python: &str) {
@@ -180,6 +186,59 @@ fn imports_like_source(python: &str, fixture: &str, module: &str) {
     }
 }
 
+// `caller.py` prints the same with the extension built from `entry` as with
+// its source, at each optimization level. The extension and `caller.py` then
+// run from an otherwise empty directory, so the sources are not importable.
+fn imports_moved_like_source(python: &str, fixture: &str, entry: &str, name: &str) {
+    let dir = support::test_dir();
+    Program::fixture(fixture, entry).write(&dir);
+    let marker = Path::new(env!("CARGO_MANIFEST_DIR")).join("python");
+    let expected: Vec<_> = ["0", "1", "2"]
+        .map(|optimize| {
+            support::cpython(python)
+                .current_dir(&dir)
+                .env("PYTHONPATH", &marker)
+                .env("PYTHONOPTIMIZE", optimize)
+                .arg("caller.py")
+                .output()
+                .unwrap()
+        })
+        .into();
+    for output in &expected {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    support::lock(&dir, &format!("{name}.python"));
+    let executable =
+        support::stdout(support::cpython(python).args(["-c", "import sys; print(sys.executable)"]));
+    let out = dir.join("moved");
+    fs::create_dir(&out).unwrap();
+    support::stdout(
+        extension_command(&dir, python, entry, executable.trim())
+            .arg("-o")
+            .arg(&out),
+    );
+    fs::copy(dir.join("caller.py"), out.join("caller.py")).unwrap();
+    for (optimize, expected) in ["0", "1", "2"].into_iter().zip(expected) {
+        let actual = support::cpython(python)
+            .current_dir(&out)
+            .env_remove("PYTHONPATH")
+            .env("PYTHONOPTIMIZE", optimize)
+            .env("FERROPY_EXTENSION", "1")
+            .arg("caller.py")
+            .output()
+            .unwrap();
+        assert_eq!(
+            support::Outcome::of(&actual),
+            support::Outcome::of(&expected),
+            "{python}, optimize={optimize}"
+        );
+    }
+}
+
 fn rejects_cargo_override(dir: &Path, python: &str, executable: &str, artifact: &str) {
     let before = fs::read(dir.join(artifact.trim())).unwrap();
     let shim = dir.join(support::exe("python-probe"));
@@ -235,6 +294,27 @@ fn rejects_free_threaded(python: &str) {
     );
     insta::allow_duplicates! {
         insta::assert_snapshot!(error, @"input.py:1:1: error[unsupported-syntax] a native extension for free-threaded Python is not supported");
+    }
+}
+
+fn rejects_other_names_for_packages(python: &str) {
+    let dir = support::test_dir();
+    let executable =
+        support::stdout(support::cpython(python).args(["-c", "import sys; print(sys.executable)"]));
+    Program::from([("pkg/__init__.py", "X: int = 1\n")].as_slice()).write(&dir);
+    for output in ["pkg.so", "other/__init__.so", "pkg/__init__.pyi"] {
+        let result = extension_command(&dir, python, "pkg/__init__.py", executable.trim())
+            .args(["-o", output])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&result.stderr),
+            format!(
+                "Error: CPython does not import a package from {output}; pass an existing directory that will hold pkg with -o\n"
+            )
+        );
+        assert!(!dir.join(output).exists());
     }
 }
 

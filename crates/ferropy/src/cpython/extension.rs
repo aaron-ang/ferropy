@@ -23,11 +23,22 @@ pub(crate) struct Extension {
 
 pub(crate) fn emit(
     path: &SystemPath,
+    name: &str,
     requested: Option<Release>,
     format: OutputFormat,
 ) -> Result<Extension> {
-    let (db, file) = analysis::open(
-        path,
+    let absolute = analysis::absolute(path)?;
+    // A package's `__init__.py` is resolved against the directory that holds
+    // the package, so that its imports find the package's submodules.
+    let root = if absolute.file_stem() == Some("__init__") {
+        absolute.parent().and_then(|dir| dir.parent())
+    } else {
+        absolute.parent()
+    }
+    .context("the extension module has no source directory")?;
+    let (db, file) = analysis::open_in(
+        &absolute,
+        root,
         requested.map(|python| python.version),
         analysis::Purpose::Emit,
     )?;
@@ -40,8 +51,7 @@ pub(crate) fn emit(
         version: db.program().python_version(&db),
         free_threaded: codegen::free_threaded(requested, &entry, db.program().python_version(&db))?,
     };
-    let name = path.file_stem().unwrap_or_default();
-    let program = Program::load(&db, file, &entry, name, entry.parent());
+    let program = Program::load(&db, file, &entry, name, Some(root));
     let mut report = Report::from_ty_all(program.modules.iter().map(|module| &module.model));
     let reject = |report: &mut Report, range, construct: String| {
         report.add(
