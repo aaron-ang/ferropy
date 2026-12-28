@@ -102,10 +102,16 @@ impl<'a> Validator<'a, '_> {
         let decorated =
             matches!(call.func.as_ref(), Expr::Attribute(attr) if self.reads_decorated(attr));
         let forwards = own || passed || decorated;
-        // The emitter spreads starred arguments only into `print`, `zip`,
-        // exceptions and the functions that forward them.
+        // The emitter spreads starred arguments only into `print`, `zip`, the
+        // iterables of `map`, exceptions and the functions that forward them.
         let zip = analysis::builtin(self.model, &call.func, "zip");
-        if !forwards && !raisable && !zip && !analysis::builtin(self.model, &call.func, "print") {
+        let map = analysis::builtin(self.model, &call.func, "map");
+        if !forwards
+            && !raisable
+            && !zip
+            && !map
+            && !analysis::builtin(self.model, &call.func, "print")
+        {
             for arg in call
                 .arguments
                 .args
@@ -118,7 +124,7 @@ impl<'a> Validator<'a, '_> {
         // `iter` and `next` take a generator that a name holds, without
         // consuming its items in the call, and so do the lazy builtins, which
         // keep it.
-        let takes = ["iter", "next", "enumerate", "zip"]
+        let takes = ["iter", "next", "enumerate", "zip", "map", "filter"]
             .iter()
             .any(|name| analysis::builtin(self.model, &call.func, name));
         let ordering = ["min", "max", "sorted"]
@@ -128,7 +134,18 @@ impl<'a> Validator<'a, '_> {
             [iterable] if ordering => self.visit_ordered_iterable(iterable),
             _ if matches => {}
             args => {
+                let filter = analysis::builtin(self.model, &call.func, "filter");
+                // A builtin function takes one item of each iterable, and the
+                // emitter counts them, so it does not take starred ones.
+                if map && args.iter().any(Expr::is_starred_expr) && self.builtin_callee(&args[0]) {
+                    let construct = "a builtin function with starred iterables";
+                    self.unsupported(call.range(), &Unsupported::new(construct, false));
+                }
                 for (index, arg) in args.iter().enumerate() {
+                    if index == 0 && (map || filter) {
+                        self.visit_function_value(arg);
+                        continue;
+                    }
                     let consumes = self.consumes_argument(call, index);
                     if consumes || passed || takes {
                         self.holders.insert(arg.range());
@@ -166,6 +183,16 @@ impl<'a> Validator<'a, '_> {
         }
     }
 
+    // Report whether `callee` names a builtin function, class or method, which
+    // the emitter calls as a call of it does.
+    fn builtin_callee(&self, callee: &Expr) -> bool {
+        match callee {
+            Expr::Name(name) => analysis::builtin(self.model, callee, &name.id),
+            Expr::Attribute(attr) => analysis::builtin_class(self.model, &attr.value).is_some(),
+            _ => false,
+        }
+    }
+
     // The keyword arguments that the emitter accepts for a builtin function
     // or method callee.
     fn builtin_keywords(&self, callee: &Expr) -> &'static [&'static str] {
@@ -176,7 +203,7 @@ impl<'a> Validator<'a, '_> {
             &["reverse", "key"]
         } else if builtin("sum") || builtin("enumerate") {
             &["start"]
-        } else if builtin("zip") {
+        } else if builtin("zip") || builtin("map") {
             &["strict"]
         } else if builtin("bytes") {
             bytes::parameters(None, "bytes").unwrap_or_default()

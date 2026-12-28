@@ -1,6 +1,6 @@
-//! The builtins that yield items as the consumer asks for them: `enumerate`
-//! and `zip`. Their result is a generator that holds the passes over their
-//! iterables.
+//! The builtins that yield items as the consumer asks for them: `enumerate`,
+//! `zip`, `map` and `filter`. Their result is a generator that holds the
+//! passes over their iterables and the function that `map` and `filter` call.
 
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
@@ -8,16 +8,16 @@ use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprCall, Keyword};
 use ruff_text_size::Ranged;
 
-use super::expr::Typed;
+use super::expr::{self, Typed};
 use super::operands::Operand;
 use super::{Emitter, Unsupported};
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {
-    // Emit a call of `enumerate` or `zip`. Python evaluates the arguments, and
-    // then `zip` reads `strict`, and each builtin calls `iter` on its
-    // iterables in order. `enumerate` converts its start after the `iter`
-    // call, since an `__index__` can run code.
+    // Emit a call of one of the lazy builtins. Python evaluates the arguments,
+    // then the keywords, and then each builtin calls `iter` on its iterables
+    // in order. `enumerate` converts its start after the `iter` call, since an
+    // `__index__` can run code.
     pub(super) fn lazy_builtin(&mut self, call: &ExprCall, name: &str) -> Result<Typed> {
         let args = call.arguments.args.as_ref();
         let keywords = call.arguments.keywords.as_ref();
@@ -29,19 +29,44 @@ impl Emitter<'_, '_> {
                 false,
             )
         };
-        if name == "enumerate" {
-            let (iterable, start) = match (args, keywords) {
-                ([iterable], []) => (iterable, None),
-                ([iterable], [Keyword { arg, value, .. }])
-                    if arg.as_ref().is_some_and(|arg| arg.as_str() == "start") =>
-                {
-                    (iterable, Some(value))
-                }
-                ([iterable, start], []) => (iterable, Some(start)),
-                _ => return Err(unsupported()),
-            };
-            return self.enumerate(iterable, start);
+        match name {
+            "enumerate" => {
+                let (iterable, start) = match (args, keywords) {
+                    ([iterable], []) => (iterable, None),
+                    ([iterable], [Keyword { arg, value, .. }])
+                        if arg.as_ref().is_some_and(|arg| arg.as_str() == "start") =>
+                    {
+                        (iterable, Some(value))
+                    }
+                    ([iterable, start], []) => (iterable, Some(start)),
+                    _ => return Err(unsupported()),
+                };
+                self.enumerate(iterable, start)
+            }
+            "zip" => {
+                let strict = Self::strict_keyword(keywords, &unsupported)?;
+                self.zip(args, strict)
+            }
+            "map" => {
+                let strict = Self::strict_keyword(keywords, &unsupported)?;
+                let Some((function, iterables)) = args.split_first() else {
+                    return Err(unsupported());
+                };
+                self.map(function, iterables, strict)
+            }
+            "filter" => match (args, keywords) {
+                ([function, iterable], []) => self.filter(function, iterable),
+                _ => Err(unsupported()),
+            },
+            _ => Err(unsupported()),
         }
+    }
+
+    // The value of `strict`, the only keyword that `zip` and `map` take.
+    fn strict_keyword<'k>(
+        keywords: &'k [Keyword],
+        unsupported: &impl Fn() -> anyhow::Error,
+    ) -> Result<Option<&'k Expr>> {
         let mut strict = None;
         for keyword in keywords {
             match &keyword.arg {
@@ -51,7 +76,7 @@ impl Emitter<'_, '_> {
                 _ => return Err(unsupported()),
             }
         }
-        self.zip(args, strict)
+        Ok(strict)
     }
 
     // Emit `enumerate(iterable)` or `enumerate(iterable, start)`.
@@ -80,10 +105,67 @@ impl Emitter<'_, '_> {
         ))
     }
 
-    // Emit `zip(iterables..., strict=strict)`. Every argument is evaluated
-    // first, a starred one into its items, and then `iter` runs on each
-    // item in order.
+    // Emit `zip(iterables..., strict=strict)`.
     fn zip(&mut self, args: &[Expr], strict: Option<&Expr>) -> Result<Typed> {
+        let (binds, passes) = self.passes(args)?;
+        let (strict_bind, strict_read) = self.strict_read(strict)?;
+        Ok((
+            quote!({
+                #binds
+                #strict_bind
+                let strict = #strict_read;
+                let passes: Vec<rt::Generator> = #passes;
+                rt::lazy::zip(passes, strict)
+            }),
+            RustType::Generator,
+        ))
+    }
+
+    // Emit `map(function, *iterables, strict=strict)`, which evaluates the
+    // function before the iterables.
+    fn map(&mut self, function: &Expr, iterables: &[Expr], strict: Option<&Expr>) -> Result<Typed> {
+        let arity = iterables.len();
+        let function = self.callable(function, arity)?;
+        let (binds, passes) = self.passes(iterables)?;
+        let (strict_bind, strict_read) = self.strict_read(strict)?;
+        Ok((
+            quote!({
+                let function: rt::lazy::Callable = #function;
+                #binds
+                #strict_bind
+                let strict = #strict_read;
+                let passes: Vec<rt::Generator> = #passes;
+                rt::lazy::map(function, passes, strict)?
+            }),
+            RustType::Generator,
+        ))
+    }
+
+    // Emit `filter(function, iterable)`, where `None` keeps the true items.
+    fn filter(&mut self, function: &Expr, iterable: &Expr) -> Result<Typed> {
+        let function = if matches!(function, Expr::NoneLiteral(_)) {
+            quote!(None)
+        } else {
+            let callable = self.callable(function, 1)?;
+            quote!(Some(#callable))
+        };
+        let name = format_ident!("part0");
+        let (value, source) = self.iterable_source(iterable, &name, true)?;
+        Ok((
+            quote!({
+                let function: Option<rt::lazy::Callable> = #function;
+                let #name = #value;
+                let pass = #source.pass()?;
+                rt::lazy::filter(function, pass)
+            }),
+            RustType::Generator,
+        ))
+    }
+
+    // Emit the binds of the iterables that a call passes and the expression
+    // that makes their passes, which `iter` starts in order. A starred
+    // argument spreads into the items that it gives.
+    fn passes(&mut self, args: &[Expr]) -> Result<(TokenStream, TokenStream)> {
         let mut binds = Vec::new();
         let mut sources = Vec::new();
         for (index, arg) in args.iter().enumerate() {
@@ -98,25 +180,64 @@ impl Emitter<'_, '_> {
                 sources.push(quote!(passes.push(#source.pass()?);));
             }
         }
-        let (strict_bind, strict_read) = match strict {
+        Ok((
+            quote!(#(#binds)*),
+            quote!({
+                let mut passes = Vec::new();
+                #(#sources)*
+                passes
+            }),
+        ))
+    }
+
+    // Emit the bind and the read of the `strict` keyword's truth, which
+    // `zip` and `map` read before they call `iter`.
+    fn strict_read(&mut self, strict: Option<&Expr>) -> Result<(TokenStream, TokenStream)> {
+        Ok(match strict {
             Some(strict) => {
                 let (code, ty) = self.expr(strict)?;
                 let truth = self.truth_of(strict.range(), &quote!(strict_value), ty)?;
                 (quote!(let strict_value = #code;), truth)
             }
             None => (TokenStream::new(), quote!(false)),
+        })
+    }
+
+    // Emit the function that a `map` or `filter` call applies to items, as a
+    // boxed `Callable` over the items of its `arity` passes.
+    fn callable(&mut self, function: &Expr, arity: usize) -> Result<TokenStream> {
+        if self.builtin_function(function) {
+            if arity == 0 {
+                return Err(Unsupported::error(
+                    function,
+                    "unsupported-operation",
+                    "a builtin function that takes no iterable",
+                    false,
+                ));
+            }
+            let args = (0..arity)
+                .map(|index| (quote!(args[#index].clone()), RustType::Value))
+                .collect();
+            let value = self.builtin_value(function, args, RustType::Value)?;
+            let value = expr::boxed(value);
+            return Ok(quote!(Box::new(|args: &mut [Value]| -> rt::Result<Value> { Ok(#value) })));
+        }
+        let value = match self.function_value(function)? {
+            Some(value) => value,
+            None => self.expr(function)?,
         };
-        Ok((
-            quote!({
-                #(#binds)*
-                #strict_bind
-                let strict = #strict_read;
-                let mut passes: Vec<rt::Generator> = Vec::new();
-                #(#sources)*
-                rt::lazy::zip(passes, strict)
-            }),
-            RustType::Generator,
-        ))
+        let (code, RustType::Function) = value else {
+            return Err(Unsupported::error(
+                function,
+                "unsupported-operation",
+                "a function that is not a value the emitter can call",
+                false,
+            ));
+        };
+        Ok(quote!({
+            let function = (#code).clone();
+            Box::new(move |args: &mut [Value]| function.call(args))
+        }))
     }
 }
 

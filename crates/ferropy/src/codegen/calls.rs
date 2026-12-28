@@ -86,7 +86,7 @@ impl Emitter<'_, '_> {
             if name.id.as_str() == "sum" {
                 return self.sum(call);
             }
-            if matches!(name.id.as_str(), "enumerate" | "zip") {
+            if matches!(name.id.as_str(), "enumerate" | "zip" | "map" | "filter") {
                 return self.lazy_builtin(call, name.id.as_str());
             }
             self.check_no_keywords(call)?;

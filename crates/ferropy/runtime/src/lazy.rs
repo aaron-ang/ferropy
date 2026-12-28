@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 
-use crate::{Generator, PyInt, PyTuple, Result, Value, raise};
+use crate::{Generator, PyInt, PyTuple, Result, TryTruth, Value, raise};
 
 /// `enumerate(iterable, start)`, which pairs each item of `pass` with an
 /// index that starts at `start`. The index advances only after an item.
@@ -31,10 +31,37 @@ pub fn enumerate(pass: Generator, start: PyInt) -> Generator {
 /// passes before it. With `strict`, the other passes must end then too.
 #[must_use]
 pub fn zip(passes: Vec<Generator>, strict: bool) -> Generator {
-    Generator::lazy(move || zip_step(&passes, strict))
+    Generator::lazy(move || zip_row(&passes, strict).map(|row| Ok(PyTuple::new(row?).into())))
 }
 
-fn zip_step(passes: &[Generator], strict: bool) -> Option<Result<Value>> {
+/// `map(function, *iterables, strict=strict)`, which yields `function` called
+/// with an item of each pass, and ends as `zip` does. It needs at least one
+/// pass, as `CPython` does.
+///
+/// # Errors
+///
+/// Raises `TypeError` when `passes` is empty.
+pub fn map(function: Callable, passes: Vec<Generator>, strict: bool) -> Result<Generator> {
+    if passes.is_empty() {
+        return Err(raise!(TypeError, "map() must have at least two arguments."));
+    }
+    Ok(Generator::lazy(move || {
+        zip_row(&passes, strict).map(|row| function(&mut row?))
+    }))
+}
+
+/// `filter(function, iterable)`, which yields the items that `function` makes
+/// true, or the items that are true when `function` is `None`.
+#[must_use]
+pub fn filter(function: Option<Callable>, pass: Generator) -> Generator {
+    Generator::lazy(move || filter_step(function.as_ref(), &pass))
+}
+
+/// A function that a lazy builtin calls with the items of its passes.
+pub type Callable = Box<dyn Fn(&mut [Value]) -> Result<Value>>;
+
+// The next row of items, one from each pass, or `None` when `zip` ends.
+fn zip_row(passes: &[Generator], strict: bool) -> Option<Result<Vec<Value>>> {
     if passes.is_empty() {
         return None;
     }
@@ -46,13 +73,13 @@ fn zip_step(passes: &[Generator], strict: bool) -> Option<Result<Value>> {
             None => return ended(passes, index, strict),
         }
     }
-    Some(Ok(PyTuple::new(row).into()))
+    Some(Ok(row))
 }
 
 // The pass at `index` has ended. Without `strict` that ends `zip`. With it, the
 // passes after the first must end too, and the passes before this one must
 // not have ended.
-fn ended(passes: &[Generator], index: usize, strict: bool) -> Option<Result<Value>> {
+fn ended(passes: &[Generator], index: usize, strict: bool) -> Option<Result<Vec<Value>>> {
     if !strict {
         return None;
     }
@@ -77,6 +104,26 @@ fn ended(passes: &[Generator], index: usize, strict: bool) -> Option<Result<Valu
         }
     }
     None
+}
+
+// The next item that the test keeps, which is the item itself when there is
+// no function. The test runs with no borrow held.
+fn filter_step(function: Option<&Callable>, pass: &Generator) -> Option<Result<Value>> {
+    loop {
+        let item = match pass.clone().next() {
+            Some(Ok(item)) => item,
+            other => return other,
+        };
+        let verdict = match function {
+            Some(function) => function(&mut [item.clone()]).and_then(|value| value.try_truth()),
+            None => item.try_truth(),
+        };
+        match verdict {
+            Ok(true) => return Some(Ok(item)),
+            Ok(false) => {}
+            Err(error) => return Some(Err(error)),
+        }
+    }
 }
 
 #[cfg(test)]

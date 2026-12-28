@@ -392,3 +392,184 @@ fn rejects_a_zip_held_by_an_object() {
     input.py:6:22: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
     ");
 }
+
+#[test]
+fn map_applies_builtin_and_program_functions() {
+    differential::compare(indoc! {"
+        def square(value: int) -> int:
+            return value * value
+
+
+        def scaled(value: int) -> int:
+            return value * 3
+
+
+        words = ['a', 'bb', 'ccc']
+        print(list(map(str, [1, 2])))
+        print(list(map(bool, [0, 1])))
+        print(list(map(len, words)))
+        print(list(map(abs, [-1, 2])))
+        print(list(map(square, [1, 2, 3])))
+        print(list(map(scaled, range(3))))
+        print(list(map(list, ['ab', 'c'])))
+        print(list(map(tuple, [[1], [2, 3]])))
+        print(list(map(set, [[1, 1]])))
+        print(list(map(frozenset, [[2, 2]])))
+    "});
+}
+
+#[test]
+fn map_applies_lambdas_and_stops_at_the_shortest() {
+    differential::compare(indoc! {"
+        print(list(map(lambda value: value + 1, [1, 2])))
+        print(list(map(lambda a, b: a * b, [1, 2, 3], [4, 5])))
+        print(list(map(lambda a, b: a + b, *[[1, 2], [3, 4]])))
+    "});
+}
+
+#[test]
+fn map_and_filter_evaluate_the_function_before_the_iterables() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterator
+
+
+        def pick(label: str) -> bool:
+            print('pick', label)
+            return True
+
+
+        def items(label: str) -> list[int]:
+            print('items', label)
+            return [1, 2]
+
+
+        print(list(map(lambda value: value + 1, items('a'))))
+        print(list(filter(None, items('c'))))
+    "});
+}
+
+#[test]
+fn filter_keeps_true_items_and_truth_of_objects() {
+    differential::compare(indoc! {"
+        class Flag:
+            def __init__(self, on: bool) -> None:
+                self.on = on
+
+            def __bool__(self) -> bool:
+                print('bool', self.on)
+                return self.on
+
+
+        print(list(filter(None, [0, 1, '', 'x', [], [2]])))
+        print(list(filter(bool, [0, 2])))
+        print(len(list(filter(None, [Flag(True), Flag(False)]))))
+    "});
+}
+
+#[test]
+fn filter_and_map_stored_and_nested() {
+    differential::compare(indoc! {"
+        def keep(value: int) -> bool:
+            return value % 2 == 0
+
+
+        evens = filter(keep, range(6))
+        print(next(evens), list(evens), next(evens, None))
+        print(list(map(str, filter(None, [0, 3]))))
+        print(list(zip(map(abs, [-1]), filter(None, 'ab'))))
+    "});
+}
+
+#[test]
+fn map_zips_iterables_and_reads_items_that_raise() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterator
+
+
+        def broken() -> Iterator[int]:
+            yield 1
+            raise ValueError('broken')
+
+
+        def add(a: int, b: int) -> int:
+            return a + b
+
+
+        print(list(map(add, [1, 2], [10, 20, 30])))
+        try:
+            print(list(map(add, broken(), [1, 2])))
+        except ValueError as error:
+            print('caught', error)
+    "});
+}
+
+#[test]
+fn map_of_a_sorted_and_empty_iterable() {
+    differential::compare(indoc! {"
+        print(list(map(abs, [])))
+        print(list(filter(None, [])))
+        print(sum(map(abs, [-2, 3])))
+        print(list(map(str, sorted([3, 1]))))
+    "});
+}
+
+#[test]
+fn map_with_starred_iterables_in_any_position() {
+    differential::compare(indoc! {"
+        rows = [[1, 2], [3, 4]]
+        def total(a: int, b: int, c: int) -> int:
+            return a + b + c
+
+
+        print(list(map(total, *rows, [5, 6])))
+    "});
+}
+
+#[test]
+fn map_strict_on_newer_releases() {
+    differential::compare_since(
+        "3.14",
+        indoc! {"
+        def add(a: int, b: int) -> int:
+            return a + b
+
+
+        try:
+            print(list(map(add, [1, 2], [1], strict=True)))
+        except ValueError:
+            print('ValueError')
+        print(list(map(add, [1, 2], [1], strict=False)))
+    "},
+    );
+}
+
+#[test]
+fn rejects_filter_with_an_untyped_lambda() {
+    // ty types the lambda's parameter and result as `Unknown` when a filter
+    // passes it, so the gate reports the parameter. Once ty types it, this
+    // program should compile and match CPython, and this pin should move.
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        print(list(filter(lambda value: value > 1, [1, 2, 3])))
+    "}), @"
+    input.py:1:26: error[dynamic-type] `value` has type Unknown
+    ");
+}
+
+#[test]
+fn map_and_filter_take_function_variables_and_containers() {
+    differential::compare(indoc! {"
+        def double(value: int) -> int:
+            return value * 2
+
+
+        def odd(value: int) -> bool:
+            return value % 2 == 1
+
+
+        apply = double
+        print(list(map(apply, [1, 2])))
+        print(list(filter(odd, range(4))))
+        print(list(map(tuple, [[1], [2, 3]])))
+        print(sorted(['bb', 'a'], key=len))
+    "});
+}
