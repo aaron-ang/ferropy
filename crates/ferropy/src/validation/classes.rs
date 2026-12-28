@@ -10,7 +10,7 @@ use ruff_python_stdlib::identifiers;
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::{
     SemanticModel,
-    types::{BoundTypeVarInstance, KnownInstanceType, Type, list_members},
+    types::{BoundTypeVarInstance, KnownInstanceType, Type, TypeVarKind, list_members},
 };
 
 use super::Validator;
@@ -1082,6 +1082,53 @@ impl<'a, 'db> Validator<'a, 'db> {
             self.check_attribute(attr);
         }
         true
+    }
+
+    // In a class method, `cls` can be a class that inherits from the one that
+    // defines the method, and `cls.method(object)` runs that class's method. ty
+    // accepts an object of the defining class, which the method may not take.
+    pub(super) fn check_receiver(&mut self, call: &ExprCall) {
+        let Expr::Attribute(attr) = call.func.as_ref() else {
+            return;
+        };
+        let Some(ty @ Type::SubclassOf(_)) = attr.value.inferred_type(self.model) else {
+            return;
+        };
+        let Some((class, _)) = self.classes.exact(self.model, ty, self.class) else {
+            return;
+        };
+        let Some(Lookup::Function {
+            owner,
+            role: Role::Method | Role::Decorated,
+            ..
+        }) = self.found(attr)
+        else {
+            return;
+        };
+        let name = self.classes.mangled(self.class, &attr.attr);
+        let overridden = self.program.classes.family(class).any(|class| {
+            !matches!(self.classes.lookup(class, &name), Lookup::Function { owner: found, .. } if found == owner)
+        });
+        let db = self.model.db();
+        let is_self = |ty: Type| {
+            matches!(ty, Type::TypeVar(variable)
+                if matches!(variable.typevar(db).kind(db), TypeVarKind::TypingSelf { .. }))
+        };
+        let first = call.arguments.args.first();
+        let own = first
+            .and_then(|object| object.inferred_type(self.model))
+            .is_some_and(|ty| match ty {
+                // A test can narrow `Self`, which stays an object of its class.
+                Type::Intersection(narrowed) => narrowed.iter_positive(db).any(is_self),
+                ty => is_self(ty),
+            });
+        if overridden && !own {
+            let construct = format!(
+                "calling `{}` of `cls` without an object of type `Self` as the first argument",
+                attr.attr
+            );
+            self.unsupported(attr.range(), &Unsupported::new(construct, false));
+        }
     }
 
     // Report whether `attr` reads a function that an attribute of an object or

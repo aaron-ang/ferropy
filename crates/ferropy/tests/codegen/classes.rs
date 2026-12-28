@@ -1422,3 +1422,137 @@ fn rejects_decorators_that_run_on_methods_and_classes() {
                 return 2
     "#}), @"input.py:11:1: error[unsupported-syntax] class decorator is not supported yet");
 }
+
+#[test]
+fn class_methods_call_methods_with_instances_of_the_class() {
+    differential::compare(indoc! {"
+        from typing import Self
+
+
+        class A:
+            def m(self) -> int:
+                return 1
+
+            @classmethod
+            def make(cls) -> Self:
+                return cls()
+
+            @classmethod
+            def c(cls) -> int:
+                o = cls()
+                return cls.m(o) + cls.m(cls.make())
+
+            @classmethod
+            def d(cls, o: Self) -> int:
+                return cls.m(o)
+
+
+        class B(A):
+            def m(self) -> int:
+                return 2
+
+
+        print(A.c(), B.c(), B.d(B()))
+    "});
+}
+
+#[test]
+fn methods_of_cls_without_overrides_take_objects_of_any_class() {
+    differential::compare(indoc! {r#"
+        class A:
+            def __init__(self, n: int) -> None:
+                self.n = n
+
+            def m(self) -> int:
+                return self.n
+
+            @classmethod
+            def c(cls, o: "A") -> int:
+                return cls.m(o) + cls.m(B(10))
+
+
+        class B(A):
+            pass
+
+
+        print(A.c(A(1)), B.c(A(2)), B.c(B(3)))
+    "#});
+}
+
+#[test]
+fn methods_of_cls_take_objects_that_a_test_narrowed() {
+    differential::compare(indoc! {r"
+        from typing import Self
+
+
+        class A:
+            def m(self) -> int:
+                return 1
+
+            @classmethod
+            def truthy(cls, o: Self) -> int:
+                if o:
+                    return cls.m(o)
+                return 0
+
+            @classmethod
+            def made(cls) -> int:
+                o = cls()
+                if isinstance(o, C):
+                    return 10
+                return cls.m(o)
+
+
+        class B(A):
+            def m(self) -> int:
+                return 2
+
+
+        class C(A):
+            pass
+
+
+        print(A.truthy(A()), B.truthy(B()))
+        print(A.made(), B.made(), C.made())
+    "});
+}
+
+#[test]
+fn typing_decorators_in_a_class_that_binds_their_names_later() {
+    differential::compare(indoc! {r"
+        from typing import final
+
+
+        class B:
+            @final
+            def m(self) -> int:
+                return 1
+
+            def final(self) -> int:
+                return 2
+
+
+        print(B().m(), B().final())
+    "});
+}
+
+#[test]
+fn rejects_methods_of_cls_with_objects_of_a_base_class() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        class A:
+            def m(self) -> int:
+                return 1
+
+            @classmethod
+            def c(cls, o: "A") -> int:
+                return cls.m(o)
+
+
+        class B(A):
+            def m(self) -> int:
+                return 2
+
+
+        print(B.c(A()))
+    "#}), @"input.py:7:16: error[unsupported-syntax] calling `m` of `cls` without an object of type `Self` as the first argument is not supported");
+}

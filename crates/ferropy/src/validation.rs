@@ -2722,6 +2722,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             Expr::Subscript(_) if self.generic_class(expr).is_some() => {}
             Expr::Call(call) => {
                 self.visit_callee(&call.func);
+                self.check_receiver(call);
                 let print = analysis::builtin(self.model, &call.func, "print");
                 self.visit_call_arguments(call, print);
             }
