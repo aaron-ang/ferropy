@@ -179,6 +179,40 @@ fn decorator_that_raises_stops_the_module() {
 }
 
 #[test]
+fn decorator_that_catches_exception_groups() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        def guard(f: Callable[[int], int]) -> Callable[[int], int]:
+            def run(x: int) -> int:
+                try:
+                    return f(x)
+                except* ValueError as group:
+                    print("caught", group.message, group.exceptions)
+                return -1
+
+            return run
+
+
+        @guard
+        def value(x: int) -> int:
+            if x == 1:
+                raise ExceptionGroup("one", [ValueError(x), ValueError("b")])
+            if x == 2:
+                raise ExceptionGroup("two", [ValueError(x), TypeError("t")])
+            return x
+
+
+        print(value(0), value(1))
+        try:
+            value(2)
+        except* TypeError as rest:
+            print(rest.message, rest.exceptions)
+    "#});
+}
+
+#[test]
 fn decorated_function_imported_from_another_module() {
     differential::compare(Program::from([
         (
