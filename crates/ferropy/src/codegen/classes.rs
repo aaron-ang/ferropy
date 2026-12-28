@@ -1750,7 +1750,10 @@ impl Emitter<'_, '_> {
     // name.
     pub(super) fn class_definition(&mut self, class: &StmtClassDef) -> Result<()> {
         let index = self.classes.defined_by(&self.model, class);
-        self.check_markers(&class.decorator_list)?;
+        // Record each rejection and go on, so one run reports them all.
+        if let Err(error) = self.check_markers(&class.decorator_list) {
+            self.rejected.push(error.downcast()?);
+        }
         for base in class.bases() {
             if generic_base(&self.model, base) {
                 let checks = self.check_bound(base)?;
@@ -1763,8 +1766,12 @@ impl Emitter<'_, '_> {
         }
         let outer = self.class_body.replace(index);
         let result = self.in_class(index, index, |scope| {
-            let mut body = class.body.iter();
-            body.try_for_each(|stmt| scope.class_statement(index, stmt))
+            for stmt in &class.body {
+                if let Err(error) = scope.class_statement(index, stmt) {
+                    scope.rejected.push(error.downcast()?);
+                }
+            }
+            anyhow::Ok(())
         });
         self.class_body = outer;
         result?;

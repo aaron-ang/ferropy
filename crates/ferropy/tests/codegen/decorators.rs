@@ -747,23 +747,19 @@ fn rejects_typing_decorators_that_can_be_unbound() {
                 return 1
 
 
+        @final
         class Derived(Base):
             @typing.override
             def run(self) -> int:
                 return 2
 
 
-        @final
-        class Last:
-            pass
-
-
         print(show(1), Derived().run())
     "}), @"
     input.py:8:2: error[possibly-unbound] reading `overload` before every path assigns it is not supported
     input.py:10:2: error[possibly-unbound] reading `typing` before every path assigns it is not supported
-    input.py:22:6: error[possibly-unbound] reading `typing` before every path assigns it is not supported
-    input.py:27:2: error[possibly-unbound] reading `final` before every path assigns it is not supported
+    input.py:21:2: error[possibly-unbound] reading `final` before every path assigns it is not supported
+    input.py:23:6: error[possibly-unbound] reading `typing` before every path assigns it is not supported
     ");
 }
 
