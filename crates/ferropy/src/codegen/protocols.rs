@@ -1,7 +1,9 @@
 //! Calls of the methods that a protocol of Python runs on an object of a class
-//! of the program: `__bool__` and `__len__` for truth, `len` and `bool`, and
-//! `__contains__` for `in`, and `__getitem__`, `__setitem__` and `__delitem__`
-//! for items. Each method takes the object as its receiver, as
+//! of the program: `__bool__` and `__len__` for truth, `len` and `bool`,
+//! `__contains__` for `in`, `__getitem__`, `__setitem__` and `__delitem__` for
+//! items, `__index__` for indexes, `__int__`, `__float__` and `__round__` for
+//! `int`, `float` and `round`, and `__format__` for f-strings and `format`.
+//! Each method takes the object as its receiver, as
 //! [`operators`](super::operators) does.
 
 use anyhow::Result;
@@ -320,6 +322,131 @@ impl Emitter<'_, '_> {
                 Ok((quote!(#number.integer()?), RustType::Int))
             })?;
         Ok(value)
+    }
+
+    // Report whether the program has a class that defines `__format__`, so that
+    // an f-string field of an object or of a dynamic value calls it.
+    pub(super) fn program_defines_format(&self) -> bool {
+        (0..self.classes.entries.len())
+            .any(|class| self.classes.defined(class, Dunder::Format).is_some())
+    }
+
+    // Emit `int(object)`, which calls the class's `__int__`, else its `__index__`.
+    // A class with neither raises `TypeError`.
+    pub(super) fn object_int(&mut self, range: TextRange, (code, ty): Typed) -> Result<Typed> {
+        let RustType::Object(class) = ty else {
+            unreachable!("only an object has a conversion to call")
+        };
+        let (value, _) =
+            self.dispatch(range.start(), &code, class, |scope, concrete, handle| {
+                if scope.classes.defined(concrete, Dunder::Int).is_some() {
+                    let Some(called) =
+                        scope.method_call(range, Dunder::Int, concrete, &handle, Vec::new())?
+                    else {
+                        return scope.undeclared_class(&range, RustType::Int);
+                    };
+                    let number = scope.converted(called, RustType::Int, range.start())?;
+                    return Ok((number, RustType::Int));
+                }
+                if scope.classes.defined(concrete, Dunder::Index).is_some() {
+                    let Some(called) =
+                        scope.method_call(range, Dunder::Index, concrete, &handle, Vec::new())?
+                    else {
+                        return scope.undeclared_class(&range, RustType::Int);
+                    };
+                    let number = scope.converted(called, RustType::Number, range.start())?;
+                    return Ok((quote!(#number.integer()?), RustType::Int));
+                }
+                let name = scope.classes.entries[concrete].statement.name.as_str();
+                Ok((quote!(rt::object::no_int::<PyInt>(#name)?), RustType::Int))
+            })?;
+        Ok((value, RustType::Int))
+    }
+
+    // Emit `float(object)`, which calls the class's `__float__`, else its
+    // `__index__`, whose integer converts to a float. A class with neither
+    // raises `TypeError`.
+    pub(super) fn object_float(&mut self, range: TextRange, (code, ty): Typed) -> Result<Typed> {
+        let RustType::Object(class) = ty else {
+            unreachable!("only an object has a conversion to call")
+        };
+        let (value, _) =
+            self.dispatch(range.start(), &code, class, |scope, concrete, handle| {
+                if scope.classes.defined(concrete, Dunder::Float).is_some() {
+                    let Some(called) =
+                        scope.method_call(range, Dunder::Float, concrete, &handle, Vec::new())?
+                    else {
+                        return scope.undeclared_class(&range, RustType::Number);
+                    };
+                    let number = scope.converted(called, RustType::Number, range.start())?;
+                    return Ok((quote!(rt::object::float_result(#number)?), RustType::Number));
+                }
+                if scope.classes.defined(concrete, Dunder::Index).is_some() {
+                    let Some(called) =
+                        scope.method_call(range, Dunder::Index, concrete, &handle, Vec::new())?
+                    else {
+                        return scope.undeclared_class(&range, RustType::Number);
+                    };
+                    let number = scope.converted(called, RustType::Number, range.start())?;
+                    return Ok((quote!(PyNumber::Float(#number.float()?)), RustType::Number));
+                }
+                let name = scope.classes.entries[concrete].statement.name.as_str();
+                Ok((
+                    quote!(rt::object::no_float::<PyNumber>(#name)?),
+                    RustType::Number,
+                ))
+            })?;
+        Ok((value, RustType::Number))
+    }
+
+    // Emit `round(object)` or `round(object, digits)`, which calls the class's
+    // `__round__` with the digits that are given. Digits of `None` count as
+    // omitted, and the gate rejects digits that can be either. The result has
+    // the type that `inferred` gives the call. A class without `__round__`
+    // raises `TypeError`.
+    pub(super) fn object_round(
+        &mut self,
+        range: TextRange,
+        (code, ty): Typed,
+        digits: Option<&Typed>,
+        inferred: RustType,
+    ) -> Result<Typed> {
+        let result = functions::boundary(inferred);
+        let RustType::Object(class) = ty else {
+            unreachable!("only an object has a `__round__` to call")
+        };
+        let (omitted, given) = match digits {
+            Some((digits, RustType::None)) => (Some(digits), None),
+            given => (None, given),
+        };
+        // Digits of `None` can have side effects, which come after the object's.
+        let object = if omitted.is_some() {
+            quote!(object)
+        } else {
+            code.clone()
+        };
+        let (rounded, _) =
+            self.dispatch(range.start(), &object, class, |scope, concrete, handle| {
+                if scope.classes.defined(concrete, Dunder::Round).is_none() {
+                    let name = scope.classes.entries[concrete].statement.name.as_str();
+                    return Ok((quote!(rt::object::no_round::<#result>(#name)?), result));
+                }
+                let arguments = given.cloned().into_iter().collect();
+                let Some(called) =
+                    scope.method_call(range, Dunder::Round, concrete, &handle, arguments)?
+                else {
+                    return scope.undeclared_class(&range, result);
+                };
+                Ok((scope.converted(called, result, range.start())?, result))
+            })?;
+        let rounded = match omitted {
+            Some(digits) => {
+                let rounded = discard(digits, rounded);
+                quote!({ let object = #code; #rounded })
+            }
+            None => rounded,
+        };
+        Ok((rounded, result))
     }
 
     // The statement that calls the class's `dunder` on the object bound to

@@ -22,8 +22,8 @@ use std::{
 use num_traits::Zero;
 
 use crate::{
-    Exception, Global, Order, PyInt, Raisable, Result, Value, eprintln, error, function, hash,
-    key::Refusal, raise, repr, value,
+    Exception, Global, Order, PyInt, PyNumber, Raisable, Result, Value, eprintln, error, function,
+    hash, key::Refusal, raise, repr, value,
 };
 
 /// What the runtime knows about a class of the program.
@@ -108,6 +108,18 @@ pub trait Instance: Sized + 'static {
     /// but a string.
     fn to_str(object: &Object<Self>) -> Result<Option<String>> {
         let _ = object;
+        Ok(None)
+    }
+
+    /// The text that the class's `__format__` gives for `spec`, or `None` for a
+    /// class that inherits the one of `object`.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__format__` raises, and `TypeError` if it returns anything
+    /// but a string.
+    fn format(object: &Object<Self>, spec: &str) -> Result<Option<String>> {
+        let _ = (object, spec);
         Ok(None)
     }
 
@@ -320,6 +332,7 @@ trait Erased: Any {
     fn release(&self, values: &mut Vec<Value>);
     fn repr(self: Rc<Self>) -> Result<Option<String>>;
     fn to_str(self: Rc<Self>) -> Result<Option<String>>;
+    fn format(self: Rc<Self>, spec: &str) -> Result<Option<String>>;
     fn compares(&self) -> bool;
     fn equals(self: Rc<Self>, other: &Value) -> Result<Option<bool>>;
     fn not_equals(self: Rc<Self>, other: &Value) -> Result<Option<bool>>;
@@ -356,6 +369,10 @@ impl<T: Instance> Erased for Body<T> {
 
     fn to_str(self: Rc<Self>) -> Result<Option<String>> {
         T::to_str(&Object(self))
+    }
+
+    fn format(self: Rc<Self>, spec: &str) -> Result<Option<String>> {
+        T::format(&Object(self), spec)
     }
 
     fn compares(&self) -> bool {
@@ -410,6 +427,10 @@ impl AnyObject {
 
     pub(crate) fn own_str(&self) -> Result<Option<String>> {
         Rc::clone(&self.0).to_str()
+    }
+
+    pub(crate) fn own_format(&self, spec: &str) -> Result<Option<String>> {
+        Rc::clone(&self.0).format(spec)
     }
 
     // Report whether an `__eq__` decides which values the object equals.
@@ -565,6 +586,60 @@ pub fn unordered<T>(operator: &str, left: &str, right: &str) -> Result<T> {
 /// Always returns the `TypeError`.
 pub fn no_length<T>(class: &str) -> Result<T> {
     Err(raise!(TypeError, "object of type '{class}' has no len()"))
+}
+
+/// The `TypeError` for `int()` of an object whose class has neither `__int__`
+/// nor `__index__`.
+///
+/// # Errors
+///
+/// Always returns the `TypeError`.
+pub fn no_int<T>(class: &str) -> Result<T> {
+    Err(raise!(TypeError, "int() cannot convert '{class}' object"))
+}
+
+/// The `TypeError` for `float()` of an object whose class has neither
+/// `__float__` nor `__index__`.
+///
+/// # Errors
+///
+/// Always returns the `TypeError`.
+pub fn no_float<T>(class: &str) -> Result<T> {
+    Err(raise!(TypeError, "float() cannot convert '{class}' object"))
+}
+
+/// The `TypeError` for `round()` of an object whose class has no `__round__`.
+///
+/// # Errors
+///
+/// Always returns the `TypeError`.
+pub fn no_round<T>(class: &str) -> Result<T> {
+    Err(raise!(
+        TypeError,
+        "'{class}' object does not define __round__"
+    ))
+}
+
+/// Read the number that a `__float__` returned, which must be a float.
+///
+/// # Errors
+///
+/// Raises `TypeError` for an integer or a boolean.
+pub fn float_result(value: PyNumber) -> Result<PyNumber> {
+    match value {
+        PyNumber::Float(_) => Ok(value),
+        other => {
+            let name = match other {
+                PyNumber::Bool(_) => "bool",
+                PyNumber::Int(_) => "int",
+                _ => "complex",
+            };
+            Err(raise!(
+                TypeError,
+                "__float__ returned non-float (type {name})"
+            ))
+        }
+    }
 }
 
 /// The `TypeError` for an index of an object whose class has no `__index__`.

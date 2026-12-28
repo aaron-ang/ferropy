@@ -600,10 +600,19 @@ impl Value {
             | Self::Tuple(_)
             | Self::Set(_)
             | Self::FrozenSet(_)
-            | Self::Object(_)
             | Self::Function(_) => {
                 format::object(self.type_name(), spec)?;
                 self.to_str()
+            }
+            // An object formats with its class's `__format__`, which `object`
+            // gives only the empty spec, as `str`.
+            Self::Object(object) => {
+                if let Some(text) = object.own_format(spec)? {
+                    Ok(text)
+                } else {
+                    format::object(self.type_name(), spec)?;
+                    self.to_str()
+                }
             }
             Self::Bool(b) => format::boolean(*b, spec, python),
             Self::Int(n) => format::int(n, spec, python),

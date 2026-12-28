@@ -119,6 +119,14 @@ pub(crate) enum Dunder {
     Len,
     #[strum(serialize = "__index__")]
     Index,
+    #[strum(serialize = "__int__")]
+    Int,
+    #[strum(serialize = "__float__")]
+    Float,
+    #[strum(serialize = "__round__")]
+    Round,
+    #[strum(serialize = "__format__")]
+    Format,
     #[strum(serialize = "__contains__")]
     Contains,
     #[strum(serialize = "__getitem__")]
@@ -160,6 +168,13 @@ enum Kind {
     /// `__index__`, which an index, a slice bound or a repeat count calls to
     /// take an object as an integer.
     Index,
+    /// `__int__` and `__float__`, which `int()` and `float()` call on an object.
+    Convert,
+    /// `__round__`, which `round()` calls with the optional number of digits.
+    Round,
+    /// `__format__`, which an f-string field and `format()` call with the spec,
+    /// and which the runtime calls for an object it formats.
+    Format,
 }
 
 impl Dunder {
@@ -214,6 +229,9 @@ impl Dunder {
             Self::Bool | Self::Len => Kind::Truth,
             Self::Contains => Kind::Contains,
             Self::Index => Kind::Index,
+            Self::Int | Self::Float => Kind::Convert,
+            Self::Round => Kind::Round,
+            Self::Format => Kind::Format,
             Self::GetItem | Self::SetItem | Self::DelItem => Kind::Item,
         }
     }
@@ -233,7 +251,10 @@ impl Dunder {
             | Kind::Truth
             | Kind::Contains
             | Kind::Item
-            | Kind::Index => false,
+            | Kind::Index
+            | Kind::Convert
+            | Kind::Round
+            | Kind::Format => false,
         }
     }
 
@@ -250,21 +271,32 @@ impl Dunder {
             | Kind::Truth
             | Kind::Contains
             | Kind::Item
-            | Kind::Index => false,
+            | Kind::Index
+            | Kind::Convert
+            | Kind::Round
+            | Kind::Format => false,
         }
     }
 
     /// Report whether the runtime calls the method on an object.
     pub(crate) fn called_by_runtime(self) -> bool {
         match self.kind() {
-            Kind::Del | Kind::Text | Kind::Eq | Kind::Hash | Kind::Ordering | Kind::Truth => true,
+            Kind::Del
+            | Kind::Text
+            | Kind::Eq
+            | Kind::Hash
+            | Kind::Ordering
+            | Kind::Truth
+            | Kind::Format => true,
             Kind::Init
             | Kind::Binary
             | Kind::InPlace
             | Kind::Unary
             | Kind::Contains
             | Kind::Item
-            | Kind::Index => false,
+            | Kind::Index
+            | Kind::Convert
+            | Kind::Round => false,
         }
     }
 
@@ -275,16 +307,21 @@ impl Dunder {
             return Some(3);
         }
         match self.kind() {
-            Kind::Init => None,
-            Kind::Del | Kind::Text | Kind::Hash | Kind::Unary | Kind::Truth | Kind::Index => {
-                Some(1)
-            }
+            Kind::Init | Kind::Round => None,
+            Kind::Del
+            | Kind::Text
+            | Kind::Hash
+            | Kind::Unary
+            | Kind::Truth
+            | Kind::Index
+            | Kind::Convert => Some(1),
             Kind::Eq
             | Kind::Ordering
             | Kind::Binary
             | Kind::InPlace
             | Kind::Contains
-            | Kind::Item => Some(2),
+            | Kind::Item
+            | Kind::Format => Some(2),
         }
     }
 }

@@ -1879,3 +1879,33 @@ fn index_methods() {
     input.py:16:39: error[unsupported-syntax] attribute `__index__` is not supported yet
     "#);
 }
+
+#[test]
+fn conversion_methods_report_their_types() {
+    let errors = report(indoc! {"
+        class Text:
+            def __int__(self) -> str:
+                return 'one'
+
+
+        class Padded:
+            def __round__(self, digits: int = 0) -> int:
+                return digits
+
+
+        class Named:
+            def __format__(self, spec: str) -> int:
+                return 1
+
+
+        def convert(text: Text, padded: Padded, named: Named) -> None:
+            print(round(padded, 1), f'{named}')
+            print(int(text))
+    "});
+    insta::assert_snapshot!(errors, @r#"
+    input.py:2:26: error[unsupported-syntax] `__int__` that returns a type other than `int` is not supported
+    input.py:12:9: error[incompatible-method-override] Invalid override of method `__format__`: Definition is incompatible with `object.__format__`
+    input.py:12:40: error[unsupported-syntax] `__format__` that returns a type other than `str` is not supported
+    input.py:18:15: error[invalid-argument-type] Argument to constructor `int.__new__` is incorrect: Expected `str | Buffer | SupportsInt | SupportsIndex | SupportsTrunc`, found `Text`
+    "#);
+}

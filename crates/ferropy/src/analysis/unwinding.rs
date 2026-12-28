@@ -325,7 +325,7 @@ impl<'db> Scope<'_, 'db> {
     // index or slice bound is one, which runs its `__index__`.
     fn runs_method(&self, expr: &Expr) -> bool {
         let Expr::Subscript(subscript) = expr else {
-            return self.object(expr);
+            return self.object(expr) || self.converts_object(expr);
         };
         self.object(expr)
             || self.object(&subscript.value)
@@ -335,6 +335,30 @@ impl<'db> Scope<'_, 'db> {
                     .into_iter()
                     .flatten()
                     .any(|bound| self.object(bound)))
+    }
+
+    // Report whether `expr` runs a method of an object of the program as a
+    // conversion: `int`, `float`, `round` or `format` of an object, or an
+    // f-string that formats an object.
+    fn converts_object(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Call(call) => {
+                ["int", "float", "round", "format"]
+                    .iter()
+                    .any(|name| analysis::builtin(self.model, &call.func, name))
+                    && call
+                        .arguments
+                        .args
+                        .first()
+                        .is_some_and(|arg| self.object(arg))
+            }
+            Expr::FString(string) => string
+                .value
+                .elements()
+                .filter_map(|element| element.as_interpolation())
+                .any(|field| self.object(&field.expression)),
+            _ => false,
+        }
     }
 
     fn place(&mut self, key: Key) -> &mut Place<'db> {
@@ -653,12 +677,14 @@ impl<'a> Visitor<'a> for Scope<'_, '_> {
                 }
             }
             Expr::FString(string) if self.computed(expr) => {
-                let fields = string
+                let fields: Vec<_> = string
                     .value
                     .elements()
-                    .filter_map(|element| element.as_interpolation());
-                self.harmless
-                    .extend(fields.map(|field| field.expression.range()));
+                    .filter_map(|element| element.as_interpolation())
+                    .filter(|field| !self.runs_method(&field.expression))
+                    .map(|field| field.expression.range())
+                    .collect();
+                self.harmless.extend(fields);
             }
             _ => {}
         }

@@ -117,7 +117,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
             }
         });
         let finalizer = hook(classes, shared, index, Dunder::Del);
-        let texts = texts(classes, shared, index);
+        let texts = texts(classes, shared, index)?;
         let equality = equality(classes, shared, index);
         let truth = truth(classes, shared, index)?;
         let finalize = finalizer.map(|sig| {
@@ -221,7 +221,7 @@ fn run(sig: &Signature, shared: &Shared, other: Option<&Ident>) -> TokenStream {
 }
 
 // Emit the conversions to text that the class at `index` defines or inherits.
-fn texts(classes: &Classes, shared: &Shared, index: usize) -> TokenStream {
+fn texts(classes: &Classes, shared: &Shared, index: usize) -> Result<TokenStream> {
     let methods = [(Dunder::Repr, quote!(repr)), (Dunder::Str, quote!(to_str))];
     let methods = methods.into_iter().filter_map(|(name, id)| {
         let sig = hook(classes, shared, index, name)?;
@@ -237,7 +237,38 @@ fn texts(classes: &Classes, shared: &Shared, index: usize) -> TokenStream {
             }
         })
     });
-    methods.collect()
+    let methods: TokenStream = methods.collect();
+    let format = format_method(classes, shared, index)?;
+    Ok(quote!(#methods #format))
+}
+
+// Emit the `__format__` that the runtime calls with the spec for an object of
+// the class at `index`, when the class defines one.
+fn format_method(classes: &Classes, shared: &Shared, index: usize) -> Result<TokenStream> {
+    let Some(sig) = hook(classes, shared, index, Dunder::Format) else {
+        return Ok(TokenStream::new());
+    };
+    let id = shared.path(sig.module, &sig.id());
+    let object = if sig.borrowed[0] {
+        quote!(object)
+    } else {
+        quote!(object.clone())
+    };
+    let (declared, borrowed) = (sig.params[1], sig.borrowed[1]);
+    let text = (quote!(spec.to_owned()), RustType::String);
+    let Some(spec) = expr::convert(text, declared) else {
+        // ty rejects a parameter that does not take a `str`.
+        if shared.rejected() {
+            return Ok(TokenStream::new());
+        }
+        return Err(anyhow!("internal error: `__format__` takes {declared}"));
+    };
+    let spec = if borrowed { quote!(&#spec) } else { spec };
+    Ok(quote! {
+        fn format(object: &rt::Object<Self>, spec: &str) -> rt::Result<Option<String>> {
+            #id(#object, #spec).map(Some)
+        }
+    })
 }
 
 // Emit the comparison and the hash that the class at `index` defines or
@@ -1194,7 +1225,7 @@ impl Emitter<'_, '_> {
         sig: Signature,
         receiver: &TokenStream,
         class: usize,
-        values: Vec<Typed>,
+        mut values: Vec<Typed>,
     ) -> Result<Typed> {
         let object = if sig.borrowed[0] {
             receiver.clone()
@@ -1202,6 +1233,10 @@ impl Emitter<'_, '_> {
             quote!(#receiver.clone())
         };
         let object = (object, self.program.classes.exact(class));
+        // A call that gives no argument for a parameter passes its default.
+        for index in values.len() + 1..sig.params.len() {
+            values.push(self.fallback(&sig, index, at)?);
+        }
         let arguments: Vec<_> = iter::once(object)
             .chain(values)
             .map(|value| Some((at, value)))

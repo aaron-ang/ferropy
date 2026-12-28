@@ -22,6 +22,8 @@ mod comparisons;
 mod comprehensions;
 #[path = "codegen/control_flow.rs"]
 mod control_flow;
+#[path = "codegen/conversions.rs"]
+mod conversions;
 #[path = "codegen/cycles.rs"]
 mod cycles;
 #[path = "codegen/decorators.rs"]

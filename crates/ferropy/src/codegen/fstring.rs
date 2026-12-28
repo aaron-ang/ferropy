@@ -84,6 +84,13 @@ impl Emitter<'_, '_> {
         let value = &field.expression;
         let text = match field.format_spec.as_deref() {
             Some(spec) if !spec.elements.is_empty() => self.formatted(value, conversion, spec)?,
+            // Python formats an object with `__format__` and the empty spec, which
+            // `object` gives as `str`.
+            _ if conversion == ConversionFlag::None && self.formats_by_method(value)? => {
+                let (value, ty) = self.value(value, true)?;
+                let object = expr::boxed((value, ty));
+                quote!(#object.format("", PYTHON)?)
+            }
             _ => {
                 let typed = self.value(value, false)?;
                 converted(typed, conversion, false)?
@@ -114,6 +121,16 @@ impl Emitter<'_, '_> {
             }
             _ => self.borrowed(value),
         }
+    }
+
+    // Report whether a field without a spec calls a `__format__` of the program,
+    // which the value of `ty` may hold.
+    fn formats_by_method(&mut self, value: &Expr) -> Result<bool> {
+        Ok(self.program_defines_format()
+            && matches!(
+                self.ty(value)?,
+                RustType::Object(_) | RustType::Optional(_) | RustType::Value
+            ))
     }
 
     fn spec_template(&mut self, spec: &InterpolatedStringFormatSpec) -> Result<Template> {

@@ -411,6 +411,73 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
+    // Report whether an operand is an object, which a conversion builtin calls
+    // a method of.
+    fn object_operand(&self, arg: &Operand) -> bool {
+        matches!(self.operand_type(arg), Ok(RustType::Object(_)))
+    }
+
+    // Emit `format(object, spec)`, which evaluates the object, then the spec.
+    // An object formats with its class's `__format__`, or as `str` with the
+    // empty spec.
+    fn object_format(&mut self, arg: &Operand, spec: Option<&Operand>) -> Result<Typed> {
+        let object = self.boxed_operand(arg)?;
+        let spec = if let Some(spec) = spec {
+            self.expected_operand(spec, RustType::String)?
+        } else {
+            quote!("")
+        };
+        let code = quote!({ let value = #object; let spec = #spec; value.format(&spec, PYTHON)? });
+        Ok((code, RustType::String))
+    }
+
+    // Emit a call of a builtin that calls a method of the object that is its
+    // first argument, or return `None` for any other call.
+    fn object_builtin(
+        &mut self,
+        node: &impl Ranged,
+        name: &str,
+        args: &[Operand],
+        inferred: RustType,
+    ) -> Result<Option<Typed>> {
+        let [arg, rest @ ..] = args else {
+            return Ok(None);
+        };
+        if !self.object_operand(arg) {
+            return Ok(None);
+        }
+        let range = node.range();
+        Ok(Some(match (name, rest) {
+            ("len", []) => {
+                let value = self.value_operand(arg)?;
+                self.object_len(range, value)?
+            }
+            ("abs", []) => {
+                let value = self.value_operand(arg)?;
+                self.object_unary(range, Dunder::Abs, "abs()", value, inferred)?
+            }
+            ("round", [] | [_]) => {
+                let value = self.value_operand(arg)?;
+                // The digits keep their type, so a `bool` reaches `__round__` as a `bool`.
+                let digits = match rest.first() {
+                    Some(digits) => Some(self.value_operand(digits)?),
+                    None => None,
+                };
+                self.object_round(range, value, digits.as_ref(), inferred)?
+            }
+            ("int", []) => {
+                let value = self.value_operand(arg)?;
+                self.object_int(range, value)?
+            }
+            ("float", []) => {
+                let value = self.value_operand(arg)?;
+                self.object_float(range, value)?
+            }
+            ("format", [] | [_]) => self.object_format(arg, rest.first())?,
+            _ => return Ok(None),
+        }))
+    }
+
     // Emit a call of a builtin, whose result has the type `inferred` when a
     // method of an object gives it.
     pub(super) fn builtin(
@@ -420,11 +487,10 @@ impl Emitter<'_, '_> {
         args: &[Operand],
         inferred: RustType,
     ) -> Result<Typed> {
+        if let Some(called) = self.object_builtin(node, name, args, inferred)? {
+            return Ok(called);
+        }
         let result = match (name, args) {
-            ("len", [arg]) if matches!(self.operand_type(arg)?, RustType::Object(_)) => {
-                let value = self.value_operand(arg)?;
-                self.object_len(node.range(), value)?
-            }
             ("len", [arg]) => {
                 self.check_unknown_object(node, name, arg, Dunder::Len)?;
                 let (value, ty) = self.borrowed_operand(arg)?;
@@ -469,16 +535,13 @@ impl Emitter<'_, '_> {
                 let (a, b) = (self.numeric_operand(a)?, self.numeric_operand(b)?);
                 (quote!(#a.pair(&#b)?), Complex)
             }
-            ("abs", [arg]) if matches!(self.operand_type(arg)?, RustType::Object(_)) => {
-                let value = self.value_operand(arg)?;
-                self.object_unary(node.range(), Dunder::Abs, "abs()", value, inferred)?
-            }
             ("abs", [arg]) => {
                 self.check_unknown_object(node, name, arg, Dunder::Abs)?;
                 let value = self.numeric_operand(arg)?;
                 (quote!(#value.absolute()?), RustType::Number)
             }
             ("round", [arg] | [arg, _]) => {
+                self.check_unknown_object(node, name, arg, Dunder::Round)?;
                 let n = self.numeric_operand(arg)?;
                 let digits = if let Some(d) = args.get(1) {
                     let digits = self.expected_operand(d, RustType::Int)?;
