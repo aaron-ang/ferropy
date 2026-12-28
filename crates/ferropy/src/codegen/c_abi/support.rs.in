@@ -85,10 +85,56 @@ unsafe fn message(error: *mut AbiError, text: &str) {
     }
 }
 
-unsafe fn invoke<T>(
-    result: *mut T,
+/// Caller storage that receives the Python result.
+trait Output: Copy {
+    type Value;
+
+    /// Rejects storage the caller got wrong, before Python runs.
+    fn check(self) -> Result<(), &'static str>;
+
+    /// Stores the value after Python ran.
+    ///
+    /// # Safety
+    ///
+    /// The storage must have passed `check`.
+    unsafe fn write(self, value: Self::Value) -> Result<(), Failure>;
+}
+
+macro_rules! scalar_output {
+    ($($ty:ty),*) => {$(
+        impl Output for *mut $ty {
+            type Value = $ty;
+
+            fn check(self) -> Result<(), &'static str> {
+                if self.is_null() {
+                    Err("the result pointer must not be null")
+                } else {
+                    Ok(())
+                }
+            }
+
+            unsafe fn write(self, value: $ty) -> Result<(), Failure> {
+                unsafe { ptr::write(self, value) };
+                Ok(())
+            }
+        }
+    )*};
+}
+scalar_output!(f64, bool, i64);
+
+impl Failure {
+    fn report(self) -> (u32, String) {
+        match self {
+            Self::Python(exception) => (ABI_EXCEPTION, exception.to_string()),
+            Self::Conversion(text) => (ABI_CONVERSION_ERROR, text),
+        }
+    }
+}
+
+unsafe fn invoke<O: Output>(
+    output: O,
     error: *mut AbiError,
-    call: impl FnOnce() -> Result<T, Failure>,
+    call: impl FnOnce() -> Result<O::Value, Failure>,
 ) -> u32 {
     if !error.is_null() {
         let (buffer, capacity) = unsafe { ((*error).buffer, (*error).capacity) };
@@ -103,22 +149,19 @@ unsafe fn invoke<T>(
             unsafe { buffer.write(0) };
         }
     }
-    if result.is_null() {
-        unsafe { message(error, "the result pointer must not be null") };
+    if let Err(text) = output.check() {
+        unsafe { message(error, text) };
         return ABI_INVALID_ARGUMENT;
     }
-    match panic::catch_unwind(AssertUnwindSafe(call)) {
-        Ok(Ok(value)) => {
-            unsafe { result.write(value) };
-            ABI_OK
-        }
-        Ok(Err(Failure::Python(exception))) => {
-            unsafe { message(error, &exception.to_string()) };
-            ABI_EXCEPTION
-        }
-        Ok(Err(Failure::Conversion(text))) => {
+    let outcome = panic::catch_unwind(AssertUnwindSafe(|| -> Result<(), (u32, String)> {
+        let value = call().map_err(Failure::report)?;
+        unsafe { output.write(value) }.map_err(Failure::report)
+    }));
+    match outcome {
+        Ok(Ok(())) => ABI_OK,
+        Ok(Err((status, text))) => {
             unsafe { message(error, &text) };
-            ABI_CONVERSION_ERROR
+            status
         }
         Err(payload) => {
             let text = payload.downcast_ref::<String>().map(String::as_str)
