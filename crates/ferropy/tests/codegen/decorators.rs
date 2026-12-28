@@ -216,6 +216,22 @@ fn decorator_that_catches_exception_groups() {
 fn decorated_function_imported_from_another_module() {
     differential::compare(Program::from([
         (
+            "input.py",
+            indoc! {r"
+                from typing import Callable
+
+                from deco import helper
+
+
+                def use(f: Callable[[int], int]) -> int:
+                    return f(5)
+
+
+                print(helper(1))
+                print(use(helper))
+            "},
+        ),
+        (
             "deco.py",
             indoc! {r"
                 from typing import Callable
@@ -231,22 +247,6 @@ fn decorated_function_imported_from_another_module() {
                 @double
                 def helper(x: int) -> int:
                     return x + 1
-            "},
-        ),
-        (
-            "input.py",
-            indoc! {r"
-                from typing import Callable
-
-                from deco import helper
-
-
-                def use(f: Callable[[int], int]) -> int:
-                    return f(5)
-
-
-                print(helper(1))
-                print(use(helper))
             "},
         ),
     ]));
