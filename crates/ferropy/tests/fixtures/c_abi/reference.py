@@ -117,6 +117,7 @@ try:
 except Exception as error:
     text = f"{type(error).__name__}: division by zero"
 print(f"text_exception:1:{text}")
+show("reused", 0, text.encode())
 
 show("combine", 0, finance.combine("ab", "c", 1, 2).encode())
 show("reversed", 0, finance.reversed_order(7, "\u00e9").encode())

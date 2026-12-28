@@ -324,6 +324,19 @@ static void text_exception(void) {
     printf("text_exception:%u:%s\n", (unsigned)status, message);
 }
 
+static void argument_in_error_buffer(void) {
+    char buffer[64];
+    Ferropy_finance_String result = {buffer, sizeof(buffer), 0};
+    char message[128];
+    Ferropy_finance_Error error = {message, sizeof(message), 0};
+    uint32_t status = ferropy_finance_failing_text("", 0, &result, &error);
+    assert(status == FERROPY_FINANCE_EXCEPTION);
+    status = ferropy_finance_text_identity(message, error.required - 1, &result, &error);
+    assert(error.required == 0);
+    assert(message[0] == 0);
+    show_bytes("reused", status, (const unsigned char *)buffer, result.required - 1);
+}
+
 static void names(void) {
     char buffer[64];
     Ferropy_finance_String result = {buffer, sizeof(buffer), 0};
@@ -339,6 +352,7 @@ static void strings(void) {
     capacities();
     takes();
     text_exception();
+    argument_in_error_buffer();
     names();
     short_count(1);
 }

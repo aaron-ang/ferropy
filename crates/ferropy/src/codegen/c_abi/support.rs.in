@@ -144,6 +144,17 @@ unsafe fn message(error: *mut AbiError, text: &str) {
     }
 }
 
+unsafe fn clear(error: *mut AbiError) {
+    if error.is_null() {
+        return;
+    }
+    let (buffer, capacity) = unsafe { ((*error).buffer, (*error).capacity) };
+    unsafe { (*error).required = 0 };
+    if capacity > 0 {
+        unsafe { buffer.write(0) };
+    }
+}
+
 /// Caller storage that receives the Python result.
 trait Output: Copy {
     type Value;
@@ -233,15 +244,11 @@ unsafe fn invoke<O: Output>(
 ) -> u32 {
     if !error.is_null() {
         let (buffer, capacity) = unsafe { ((*error).buffer, (*error).capacity) };
-        unsafe { (*error).required = 0 };
         if capacity > 0 && buffer.is_null() {
             unsafe {
                 (*error).required = "the error buffer must not be null when capacity is nonzero".len() + 1;
             }
             return ABI_INVALID_ARGUMENT;
-        }
-        if capacity > 0 {
-            unsafe { buffer.write(0) };
         }
     }
     if let Err(text) = output.check() {
@@ -253,7 +260,11 @@ unsafe fn invoke<O: Output>(
         unsafe { output.write(value) }.map_err(Failure::report)
     }));
     match outcome {
-        Ok(Ok(())) => ABI_OK,
+        Ok(Ok(())) => {
+            // A string argument may point into the error buffer, so clear it last.
+            unsafe { clear(error) };
+            ABI_OK
+        }
         Ok(Err((status, text))) => {
             unsafe { message(error, &text) };
             status

@@ -99,11 +99,14 @@ fn take_string_clashes_only_with_a_str_result() {
             return value
 
         @export
-        def text(value: int) -> str:
+        def text(value: list[int]) -> str:
             return 'x'
     "})
     .unwrap_err();
-    insta::assert_snapshot!(error.to_string(), @"finance.py:4:5: error[unsupported-syntax] a C ABI export named `take_string` in a module that exports a `str` result is not supported");
+    insta::assert_snapshot!(error.to_string(), @"
+    finance.py:4:5: error[unsupported-syntax] a C ABI export named `take_string` in a module that exports a `str` result is not supported
+    finance.py:8:17: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
+    ");
     emit(indoc! {"
         from ferropy import export
 

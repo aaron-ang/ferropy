@@ -43,6 +43,7 @@ pub(super) fn check<'a>(program: &'a Program, report: &mut Report) -> Vec<Functi
     }
     let mut functions = Vec::new();
     let mut selected = false;
+    let mut strings = false;
     for definition in exports::functions(program) {
         selected = true;
         if !portable_name(&definition.name) {
@@ -78,6 +79,7 @@ pub(super) fn check<'a>(program: &'a Program, report: &mut Report) -> Vec<Functi
             .collect();
         let parameters: Option<Vec<_>> = parameters.into_iter().collect();
         let returns = definition.returns.as_deref().and_then(&mut scalar);
+        strings |= matches!(returns, Some(Type::Str));
         if let (Some(parameters), Some(returns)) = (parameters, returns) {
             functions.push(Function {
                 definition,
@@ -94,10 +96,7 @@ pub(super) fn check<'a>(program: &'a Program, report: &mut Report) -> Vec<Functi
             "a C ABI module without exported functions".into(),
         );
     }
-    if functions
-        .iter()
-        .any(|function| matches!(function.returns, Type::Str))
-    {
+    if strings {
         for definition in exports::functions(program) {
             if definition.name.as_str() == "take_string" {
                 reject(
