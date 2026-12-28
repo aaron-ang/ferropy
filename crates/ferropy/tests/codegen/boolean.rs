@@ -94,42 +94,42 @@ fn truth_contexts_preserve_short_circuit_order() {
 fn rejections_leave_out_conditions_that_only_test_an_operand() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         def f(xs: list[int], a: int, b: int) -> None:
-            while (a or b) and xs.clear():
+            while (a or b) and xs.__setitem__(0, 1):
                 pass
             if a:
                 pass
-            elif (a and b) or xs.clear():
+            elif (a and b) or xs.__setitem__(0, 1):
                 pass
-            print([x for x in xs if (x and a) or xs.clear()])
-            print(1 if (a and b) or xs.clear() else 2)
-            print(not ((a and b) or xs.clear()))
-            assert (a or b) or xs.clear(), (a and b)
+            print([x for x in xs if (x and a) or xs.__setitem__(0, 1)])
+            print(1 if (a and b) or xs.__setitem__(0, 1) else 2)
+            print(not ((a and b) or xs.__setitem__(0, 1)))
+            assert (a or b) or xs.__setitem__(0, 1), (a and b)
             match a:
-                case 1 if (a and b) or xs.clear():
+                case 1 if (a and b) or xs.__setitem__(0, 1):
                     pass
-            if xs.clear() or [a and b]:
+            if xs.__setitem__(0, 1) or [a and b]:
                 pass
 
 
         f([1], 1, 2)
     "}), @"
-    input.py:2:24: error[unsupported-operation] method `clear` of `list[int]` is not supported
-    input.py:2:24: warning[redundant-condition] Expression `xs.clear()` is always falsy (has type `None`)
-    input.py:6:23: error[unsupported-operation] method `clear` of `list[int]` is not supported
-    input.py:6:23: warning[redundant-condition] Expression `xs.clear()` is always falsy (has type `None`)
-    input.py:8:42: error[unsupported-operation] method `clear` of `list[int]` is not supported
-    input.py:8:42: warning[redundant-condition] Expression `xs.clear()` is always falsy (has type `None`)
-    input.py:9:29: error[unsupported-operation] method `clear` of `list[int]` is not supported
-    input.py:9:29: warning[redundant-condition] Expression `xs.clear()` is always falsy (has type `None`)
-    input.py:10:29: error[unsupported-operation] method `clear` of `list[int]` is not supported
-    input.py:10:29: warning[redundant-condition] Expression `xs.clear()` is always falsy (has type `None`)
-    input.py:11:24: error[unsupported-operation] method `clear` of `list[int]` is not supported
-    input.py:11:24: warning[redundant-condition] Expression `xs.clear()` is always falsy (has type `None`)
-    input.py:11:37: error[unsupported-operation] `and` with a result of type `int & ~AlwaysTruthy` instead of `bool` is not supported
-    input.py:13:32: error[unsupported-operation] method `clear` of `list[int]` is not supported
-    input.py:13:32: warning[redundant-condition] Expression `xs.clear()` is always falsy (has type `None`)
-    input.py:15:8: error[unsupported-operation] method `clear` of `list[int]` is not supported
-    input.py:15:8: warning[redundant-condition] Expression `xs.clear()` is always falsy (has type `None`)
-    input.py:15:23: error[unsupported-operation] `and` with a result of type `int` instead of `bool` is not supported
+    input.py:2:24: error[unsupported-operation] method `__setitem__` of `list[int]` is not supported
+    input.py:2:24: warning[redundant-condition] Expression `xs.__setitem__(0, 1)` is always falsy (has type `None`)
+    input.py:6:23: error[unsupported-operation] method `__setitem__` of `list[int]` is not supported
+    input.py:6:23: warning[redundant-condition] Expression `xs.__setitem__(0, 1)` is always falsy (has type `None`)
+    input.py:8:42: error[unsupported-operation] method `__setitem__` of `list[int]` is not supported
+    input.py:8:42: warning[redundant-condition] Expression `xs.__setitem__(0, 1)` is always falsy (has type `None`)
+    input.py:9:29: error[unsupported-operation] method `__setitem__` of `list[int]` is not supported
+    input.py:9:29: warning[redundant-condition] Expression `xs.__setitem__(0, 1)` is always falsy (has type `None`)
+    input.py:10:29: error[unsupported-operation] method `__setitem__` of `list[int]` is not supported
+    input.py:10:29: warning[redundant-condition] Expression `xs.__setitem__(0, 1)` is always falsy (has type `None`)
+    input.py:11:24: error[unsupported-operation] method `__setitem__` of `list[int]` is not supported
+    input.py:11:24: warning[redundant-condition] Expression `xs.__setitem__(0, 1)` is always falsy (has type `None`)
+    input.py:11:47: error[unsupported-operation] `and` with a result of type `int & ~AlwaysTruthy` instead of `bool` is not supported
+    input.py:13:32: error[unsupported-operation] method `__setitem__` of `list[int]` is not supported
+    input.py:13:32: warning[redundant-condition] Expression `xs.__setitem__(0, 1)` is always falsy (has type `None`)
+    input.py:15:8: error[unsupported-operation] method `__setitem__` of `list[int]` is not supported
+    input.py:15:8: warning[redundant-condition] Expression `xs.__setitem__(0, 1)` is always falsy (has type `None`)
+    input.py:15:33: error[unsupported-operation] `and` with a result of type `int` instead of `bool` is not supported
     ");
 }

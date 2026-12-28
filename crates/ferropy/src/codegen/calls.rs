@@ -320,6 +320,9 @@ impl Emitter<'_, '_> {
             return Ok((quote!(#value.conjugate()), RustType::Number));
         }
         let (value, _) = self.borrowed_operand(receiver)?;
+        if let Some(called) = self.container_method(&value, ty, name, args)? {
+            return Ok(called);
+        }
         let (code, available) = match (ty, name, args) {
             (List, "append", [item]) => {
                 let item = self.boxed_operand(item)?;

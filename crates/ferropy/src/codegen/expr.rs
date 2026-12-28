@@ -822,8 +822,9 @@ impl Emitter<'_, '_> {
         }
         let update = match op {
             Operator::Add if l == List => {
-                let values = boxed((b, r));
-                quote!(list.extend(#values)?;)
+                let python = Some(self.python_type(operands[1]));
+                let source = sets::typed_source((b, r), operands[1].range(), python)?;
+                quote!(list.extend(#source)?;)
             }
             Operator::Mult if l == List && is_count(r) => {
                 let count = convert((b, r), RustType::Int).expect("a count converts to int");

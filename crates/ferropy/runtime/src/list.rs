@@ -222,25 +222,67 @@ impl PyList {
         Ok(Self::new(values))
     }
 
-    /// Append the elements of an iterable, as `xs += values` does.
+    /// Append the items of an iterable, as `xs.extend(values)` and
+    /// `xs += values` do.
     ///
     /// # Errors
-    /// Raises a type error when `values` is not iterable.
-    pub fn extend(&self, values: Value) -> Result<()> {
-        // An object's items arrive one at a time, so an error keeps the items
-        // before it, and `__next__` sees them.
-        if let Value::Object(object) = values {
-            for item in object_items(&object)? {
-                self.append(item?);
+    /// Raises the errors of iterating `source`. The items before an error
+    /// stay in the list.
+    pub fn extend(&self, source: Source) -> Result<()> {
+        match source {
+            // A list is copied as it is when the call starts, so `xs.extend(xs)`
+            // doubles it.
+            Source::List(list) => {
+                let values = list.snapshot();
+                self.0.borrow_mut().extend(values);
             }
-            return Ok(());
+            Source::Tuple(tuple) => self.0.borrow_mut().extend(tuple.values().iter().cloned()),
+            // Other items arrive one at a time, so `__next__` and a generator
+            // see the list grow, and no borrow is held while an item is taken.
+            other => {
+                for item in other.start()? {
+                    self.append(item?);
+                }
+            }
         }
-        let type_name = values.type_name();
-        let values = values
-            .elements()
-            .ok_or_else(|| raise!(TypeError, "'{type_name}' object is not iterable"))?;
-        self.0.borrow_mut().extend(values);
         Ok(())
+    }
+
+    /// Remove every element, as `xs.clear()` does. The elements are released
+    /// after the borrow ends, since their `__del__` can use the list.
+    pub fn clear(&self) {
+        let removed = mem::take(&mut *self.0.borrow_mut());
+        value::release(removed);
+    }
+
+    /// Reverse the elements in place, as `xs.reverse()` does.
+    pub fn reverse(&self) {
+        self.0.borrow_mut().reverse();
+    }
+
+    /// Insert an element before `index`, as `xs.insert(index, value)` does.
+    /// A negative index counts from the end, and an index past either end
+    /// clamps to it.
+    ///
+    /// # Errors
+    /// Raises an overflow error for an index outside the index range.
+    pub fn insert(&self, index: &PyInt, value: Value) -> Result<()> {
+        let index = index.index()?;
+        let mut values = self.0.borrow_mut();
+        let len = values.len();
+        let at = if index < 0 {
+            len.saturating_sub(index.unsigned_abs())
+        } else {
+            index.unsigned_abs().min(len)
+        };
+        values.insert(at, value);
+        Ok(())
+    }
+
+    /// Copy the elements into a new list, as `xs.copy()` does.
+    #[must_use]
+    pub fn copy(&self) -> Self {
+        Self::new(self.snapshot())
     }
 
     /// Sort the list in place, as `list.sort` does. Equal elements keep

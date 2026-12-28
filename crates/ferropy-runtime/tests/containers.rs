@@ -2,7 +2,7 @@ use std::convert;
 
 use ferropy_runtime::{
     Complex64, ExceptionKind, Order, PyDict, PyInt, PyList, PyNumber, PyTuple, Python, Slice,
-    Value, View, fresh, order,
+    Source, Value, View, fresh, order,
 };
 
 fn int(n: i64) -> Value {
@@ -613,10 +613,13 @@ fn slice_assignment_reads_its_values_first() {
 #[test]
 fn lists_extend_in_place() {
     let list = PyList::new(vec![int(1)]);
-    list.extend(Value::List(list.clone())).unwrap();
-    list.extend(Value::Str("ab".into())).unwrap();
+    list.extend(Source::from(list.clone())).unwrap();
+    list.extend(Source::from_value(Value::Str("ab".into())).unwrap())
+        .unwrap();
     assert_eq!(list.to_str().unwrap(), "[1, 1, 'a', 'b']");
-    let error = list.extend(int(1)).unwrap_err();
+    let Err(error) = Source::from_value(int(1)) else {
+        panic!("an int is not iterable");
+    };
     assert_eq!(
         (error.kind(), error.message().as_str()),
         (ExceptionKind::TypeError, "'int' object is not iterable")

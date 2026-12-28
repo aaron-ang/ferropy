@@ -22,6 +22,8 @@ mod collections;
 mod comparisons;
 #[path = "codegen/comprehensions.rs"]
 mod comprehensions;
+#[path = "codegen/container_methods.rs"]
+mod container_methods;
 #[path = "codegen/control_flow.rs"]
 mod control_flow;
 #[path = "codegen/conversions.rs"]

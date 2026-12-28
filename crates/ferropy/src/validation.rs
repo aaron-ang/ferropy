@@ -29,8 +29,8 @@ use std::{collections::HashSet, ptr, slice};
 use ruff_db::{parsed::ParsedModuleRef, source};
 use ruff_python_ast::{
     CmpOp, Comprehension, Decorator, ExceptHandler, Expr, ExprContext, ExprList, ExprStarred,
-    ExprTuple, InterpolatedStringElement, Keyword, MatchCase, Parameter, Parameters, Pattern, Stmt,
-    StmtFunctionDef, StmtReturn, StmtWith,
+    ExprTuple, InterpolatedStringElement, Keyword, MatchCase, Operator, Parameter, Parameters,
+    Pattern, Stmt, StmtAugAssign, StmtFunctionDef, StmtReturn, StmtWith,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextLen, TextRange};
@@ -202,6 +202,21 @@ struct Validator<'a, 'db> {
 }
 
 impl<'a, 'db> Validator<'a, 'db> {
+    fn visit_augmented(&mut self, stmt: &'a Stmt, assign: &'a StmtAugAssign) {
+        self.check_augmented(assign);
+        if assign.op != Operator::Add || self.operand_type(&assign.target) != Some(RustType::List) {
+            return visitor::walk_stmt(self, stmt);
+        }
+        // A list takes the items of any iterable on `+=`, as `extend` does.
+        self.visit_expr(&assign.target);
+        self.holders.insert(assign.value.range());
+        match assign.value.as_ref() {
+            Expr::Generator(generator) => self.visit_consumed(&assign.value, generator),
+            value if self.visit_iterable_source(value) => {}
+            value => self.visit_expr(value),
+        }
+    }
+
     fn class_scope(&self) -> ClassScope<'a> {
         self.program.classes.scope(self.class)
     }
@@ -497,10 +512,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 value: Some(value), ..
             }) => self.visit_returned(value),
             Stmt::Expr(s) => self.visit_expression_statement(&s.value),
-            Stmt::AugAssign(assign) => {
-                self.check_augmented(assign);
-                visitor::walk_stmt(self, stmt);
-            }
+            Stmt::AugAssign(assign) => self.visit_augmented(stmt, assign),
             _ => visitor::walk_stmt(self, stmt),
         }
     }

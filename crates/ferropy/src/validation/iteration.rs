@@ -155,8 +155,8 @@ impl<'a> Validator<'a, '_> {
     }
 
     // Report whether a call iterates each positional argument where it is
-    // written: `set`, `frozenset`, `list`, `tuple`, `any`, `all` or a set method
-    // that takes iterables.
+    // written: `set`, `frozenset`, `list`, `tuple`, `any`, `all`, a set method
+    // that takes iterables, or `list.extend`.
     pub(super) fn consumes_arguments(&self, call: &ExprCall) -> bool {
         if !call.arguments.keywords.is_empty() {
             return false;
@@ -188,7 +188,8 @@ impl<'a> Validator<'a, '_> {
                 | "difference_update"
                 | "symmetric_difference_update"
         );
-        consumer && receiver.is_some_and(RustType::is_set)
+        let list_extend = attr.attr.as_str() == "extend" && receiver == Some(RustType::List);
+        list_extend || consumer && receiver.is_some_and(RustType::is_set)
     }
 
     pub(super) fn iterable_source(&self, value: &Expr) -> bool {

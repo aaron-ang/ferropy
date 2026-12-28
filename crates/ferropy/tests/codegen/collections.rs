@@ -643,8 +643,8 @@ fn rejects_too_many_targets_before_a_star() {
 fn rejects_unsupported_collections() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         xs = [1]
-        xs.reverse()
-    "}), @"input.py:2:1: error[unsupported-operation] method `reverse` of `list[int]` is not supported");
+        xs.__len__()
+    "}), @"input.py:2:1: error[unsupported-operation] method `__len__` of `list[int]` is not supported");
     insta::assert_snapshot!(differential::rejected(indoc! {"
         a, *b, *c = 1, 2, 3
         print(a, b, c)

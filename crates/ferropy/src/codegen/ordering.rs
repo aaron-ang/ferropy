@@ -712,7 +712,7 @@ impl<'db> Emitter<'_, 'db> {
         items: Option<Vec<Type<'db>>>,
     ) -> bool {
         let builtin = |name| analysis::builtin(&self.model, key, name);
-        let copies = builtin("list") || builtin("tuple");
+        let copies = builtin("list") || builtin("tuple") || self.copies_list(key);
         // The key of `sum`, `list` or `tuple` is made of what each value holds.
         let parts = if copies || builtin("sum") {
             items.and_then(|items| self.held_by_all(items))
@@ -738,6 +738,14 @@ impl<'db> Emitter<'_, 'db> {
             }),
             _ => copies && parts.is_some_and(|parts| self.unordered(&parts).is_none()),
         }
+    }
+
+    // Report whether `key` is `list.copy`, which returns a list of the items
+    // of the value it copies.
+    fn copies_list(&self, key: &Expr) -> bool {
+        matches!(key, Expr::Attribute(attr)
+            if attr.attr.as_str() == "copy"
+                && analysis::builtin_class(&self.model, &attr.value) == Some("List"))
     }
 
     // The types of the items of every value of `types`.

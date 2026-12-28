@@ -121,7 +121,7 @@ fn concatenate_lists(
             Some(list) => list,
             None => PyList::from_source(Source::from(start.clone()))?,
         };
-        list.extend(Value::List(other.clone()))?;
+        list.extend(Source::from(other.clone()))?;
         total = Some(list);
     }
     Ok(total.map_or(Value::List(start), Value::List))
