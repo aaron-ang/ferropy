@@ -8,6 +8,7 @@ use ruff_python_ast::{
     ExprCall, StmtAssert, StmtRaise, StmtTry,
 };
 use ruff_text_size::Ranged;
+use ty_python_semantic::HasType;
 
 use super::{
     Emitter,
@@ -25,6 +26,18 @@ use crate::analysis::{
     flow::{self, clauses_before_finally},
 };
 use crate::rust_type::{Class, RustType};
+
+// The names bound and poisoned around the clauses that handle an exception.
+struct Handling {
+    // Where a clause starts.
+    entry: HashSet<String>,
+    poisoned: HashSet<String>,
+    // Where the statement ends, or `None` while no path ends it.
+    after: Option<HashSet<String>>,
+    poisoned_after: HashSet<String>,
+    // Whether a clause reaches its end.
+    handled: bool,
+}
 
 impl Emitter<'_, '_> {
     // Python evaluates the exception and then its cause, and only then makes
@@ -125,7 +138,16 @@ impl Emitter<'_, '_> {
             return Ok(made);
         }
         let Some((class, true)) = self.class_of(expr)? else {
-            return self.expected(expr, RustType::Exception);
+            let made = self.expected(expr, RustType::Exception)?;
+            // A group that a value names needs a new mark, which
+            // `raised_anew` gives it. A value of a class of the program is
+            // never a group, and an unknown type may be one.
+            let program = matches!(self.ty(expr)?, RustType::Object(_));
+            let ty = expr.inferred_type(&self.model);
+            if !program && ty.is_none_or(|ty| exceptions::may_be_group(&self.model, ty)) {
+                return Ok(quote!(#made.raised_anew()));
+            }
+            return Ok(made);
         };
         let ClassGuard::Declared(guard) = self.class_guard(expr, "calling")? else {
             return Ok(quote!(unreachable!()));
@@ -164,9 +186,12 @@ impl Emitter<'_, '_> {
             let values = values.collect::<Result<Vec<_>>>()?;
             quote!([#(#values),*])
         };
-        Ok(Some(
-            quote!(rt::Exception::raised(rt::ExceptionKind::#kind, #arguments)),
-        ))
+        // Creating a group checks its arguments, which can raise.
+        Ok(Some(if exceptions::is_group(line[0]) {
+            quote!(rt::Exception::group(rt::ExceptionKind::#kind, #arguments)?)
+        } else {
+            quote!(rt::Exception::raised(rt::ExceptionKind::#kind, #arguments))
+        }))
     }
 
     // An object of `class`, a class of the program that takes the arguments of
@@ -263,12 +288,12 @@ impl Emitter<'_, '_> {
         quote!(object.raisable.set_args(PyTuple::new(#given));)
     }
 
-    // What the exception that `attr` reads an attribute of holds, when a
-    // built-in class defines the attribute.
+    // The exception that `attr` reads an attribute of, with the attribute,
+    // when a built-in class defines the attribute.
     pub(super) fn exception_attribute(
         &mut self,
         attr: &ExprAttribute,
-    ) -> Result<Option<(TokenStream, Attribute)>> {
+    ) -> Result<Option<(Typed, Attribute)>> {
         let Some(attribute) = Attribute::named(&attr.attr) else {
             return Ok(None);
         };
@@ -283,13 +308,10 @@ impl Emitter<'_, '_> {
                 )
         };
         Ok(match self.ty(attr.value.as_ref()) {
-            Ok(RustType::Exception) => {
-                let exception = self.borrowed(&attr.value)?;
-                Some((state(&exception), attribute))
-            }
+            Ok(RustType::Exception) => Some((self.borrowed(&attr.value)?, attribute)),
             Ok(RustType::Object(class)) if defines(class) => {
                 let (object, class) = self.object(&attr.value)?;
-                Some((state(&(object, RustType::Object(class))), attribute))
+                Some(((object, RustType::Object(class)), attribute))
             }
             _ => None,
         })
@@ -299,7 +321,7 @@ impl Emitter<'_, '_> {
     pub(super) fn write_exception(
         &mut self,
         attr: &ExprAttribute,
-        state: &TokenStream,
+        exception: &Typed,
         attribute: Attribute,
         value: Typed,
     ) -> Result<()> {
@@ -307,7 +329,15 @@ impl Emitter<'_, '_> {
             Attribute::Args => (quote!(set_args), RustType::Tuple),
             Attribute::Cause => (quote!(set_cause), RustType::Exception.optional()),
             Attribute::Code => (quote!(set_code), RustType::Value),
+            // ty rejects assignments to the attributes of a group.
+            Attribute::Message | Attribute::Exceptions => {
+                bail!(
+                    "{}: assignment to a group attribute",
+                    self.location(attr.start())
+                )
+            }
         };
+        let state = state(exception);
         let value = self.converted(value, ty, attr.start())?;
         self.push(quote!(#state.#setter(#value);));
         Ok(())
@@ -315,6 +345,21 @@ impl Emitter<'_, '_> {
 
     // Test whether an `except` clause for `classes` catches `exception`.
     pub(super) fn catches(&mut self, exception: &Ident, classes: &Expr) -> Result<TokenStream> {
+        let (guards, test) = self.exception_test(exception, classes)?;
+        Ok(if guards.is_empty() {
+            test
+        } else {
+            quote!(({ #guards #test }))
+        })
+    }
+
+    // The statements that the test for `classes` needs, and the test itself,
+    // which reads `exception`.
+    fn exception_test(
+        &mut self,
+        exception: &Ident,
+        classes: &Expr,
+    ) -> Result<(TokenStream, TokenStream)> {
         let mut guards = TokenStream::new();
         let mut tests = Vec::new();
         for name in exceptions::named(classes) {
@@ -336,17 +381,44 @@ impl Emitter<'_, '_> {
             [] => quote!(false),
             tests => quote!((#(#tests)||*)),
         };
-        Ok(if guards.is_empty() {
-            test
+        Ok((guards, test))
+    }
+
+    // Emit `split`, `subgroup` or `derive` on the exception group `attr`
+    // reads a method of. Python evaluates the receiver before the argument.
+    pub(super) fn group_method(&mut self, attr: &ExprAttribute, args: &[Expr]) -> Result<Typed> {
+        let [arg] = args else {
+            bail!(
+                "{}: `{}` with other than one argument",
+                self.location(attr.start()),
+                attr.attr
+            );
+        };
+        let (receiver, _) = self.borrowed(&attr.value)?;
+        if attr.attr.as_str() == "derive" {
+            let sequence = self.boxed(arg)?;
+            let code = quote!({
+                let group = &#receiver;
+                group.derive(#sequence)?
+            });
+            return Ok((code, RustType::Exception));
+        }
+        let error = format_ident!("error");
+        let (guards, test) = self.exception_test(&error, arg)?;
+        let (method, ty) = if attr.attr.as_str() == "split" {
+            (quote!(split), RustType::Tuple)
         } else {
-            quote!(({ #guards #test }))
-        })
+            (quote!(subgroup), RustType::Exception.optional())
+        };
+        let code = quote!({
+            let group = &#receiver;
+            #guards
+            group.#method(|#error| #test)?
+        });
+        Ok((code, ty))
     }
 
     pub(super) fn try_statement(&mut self, clauses: &StmtTry) -> Result<()> {
-        if clauses.is_star {
-            bail!("{}: `except*` clause", self.location(clauses.start()));
-        }
         if clauses.finalbody.is_empty() {
             self.handled(clauses)?;
         } else {
@@ -378,43 +450,24 @@ impl Emitter<'_, '_> {
         poisoned.extend(self.poisoned.iter().cloned());
         let orelse = self.block(&clauses.orelse)?;
         let completes = !flow::diverges(&self.model, &clauses.body);
-        let mut after = (completes && !flow::diverges(&self.model, &clauses.orelse))
+        let after = (completes && !flow::diverges(&self.model, &clauses.orelse))
             .then(|| self.bound.clone());
-        let mut poisoned_after = self.poisoned.clone();
 
         let id = format_ident!("error{number}");
-        let mut handlers = TokenStream::new();
-        let mut exhaustive = false;
-        let mut handled = false;
-        for ExceptHandler::ExceptHandler(handler) in &clauses.handlers {
-            self.bound.clone_from(&entry);
-            self.poisoned.clone_from(&poisoned);
-            let runs = flow::runs(&self.model, &handler.body);
-            let body = if runs {
-                self.handler(handler, &id)?
-            } else {
-                quote!(unreachable!();)
-            };
-            poisoned_after.extend(self.poisoned.drain());
-            if runs && !flow::diverges(&self.model, &handler.body) {
-                handled = true;
-                after
-                    .get_or_insert_with(|| self.bound.clone())
-                    .retain(|name| self.bound.contains(name));
-            }
-            if let Some(classes) = &handler.type_ {
-                let test = self.catches(&id, classes)?;
-                handlers.extend(quote!(if #test { #body } else));
-            } else {
-                exhaustive = true;
-                handlers.extend(quote!({ #body }));
-            }
-        }
-        if !exhaustive {
-            handlers.extend(quote!({ return Err(#id); }));
-        }
-        self.bound = after.unwrap_or(before);
-        self.poisoned = poisoned_after;
+        let mut state = Handling {
+            entry,
+            poisoned,
+            after,
+            poisoned_after: self.poisoned.clone(),
+            handled: false,
+        };
+        let handlers = if clauses.is_star {
+            self.star_clauses(clauses, number, &mut state)?
+        } else {
+            self.clauses(clauses, &id, &mut state)?
+        };
+        self.bound = state.after.unwrap_or(before);
+        self.poisoned = state.poisoned_after;
 
         let attempt = unwind::try_label(number);
         let done = unwind::label("done", number);
@@ -430,10 +483,118 @@ impl Emitter<'_, '_> {
         self.push(if orelse.is_empty() {
             quote!(#done: { #caught })
         } else {
-            let skip = handled.then(|| quote!(break #done;));
+            let skip = state.handled.then(|| quote!(break #done;));
             quote!(#done: { #otherwise: { #caught #skip } #orelse })
         });
         Ok(())
+    }
+
+    // Emit `except` clauses, of which the first that matches runs.
+    fn clauses(
+        &mut self,
+        clauses: &StmtTry,
+        id: &Ident,
+        state: &mut Handling,
+    ) -> Result<TokenStream> {
+        let mut handlers = TokenStream::new();
+        for ExceptHandler::ExceptHandler(handler) in &clauses.handlers {
+            let body = self.clause(handler, id, state)?;
+            let Some(caught) = &handler.type_ else {
+                handlers.extend(quote!({ #body }));
+                return Ok(handlers);
+            };
+            let test = self.catches(id, caught)?;
+            handlers.extend(quote!(if #test { #body } else));
+        }
+        handlers.extend(quote!({ return Err(#id); }));
+        Ok(handlers)
+    }
+
+    // Emit `except*` clauses, which run one after another. Each takes the part
+    // of the exception that it matches, and what they leave or raise is raised
+    // after the last one.
+    fn star_clauses(
+        &mut self,
+        clauses: &StmtTry,
+        number: usize,
+        state: &mut Handling,
+    ) -> Result<TokenStream> {
+        let exception = format_ident!("error{number}");
+        let left = format_ident!("left{number}");
+        let unbound = state.entry.clone();
+        let mut handlers = quote!(let mut #left = rt::Unhandled::new(#exception););
+        for ExceptHandler::ExceptHandler(handler) in &clauses.handlers {
+            let number = self.tries;
+            self.tries += 1;
+            let id = format_ident!("error{number}");
+            let body = self.clause(handler, &id, state)?;
+            let ends = !flow::diverges(&self.model, &handler.body);
+            // An earlier clause can run before a later one does.
+            for name in deletions::within(&handler.body) {
+                state.entry.remove(name);
+            }
+            if let Some(name) = &handler.name {
+                state.entry.remove(name.as_str());
+            }
+            state.poisoned.extend(state.poisoned_after.iter().cloned());
+
+            let caught = handler
+                .type_
+                .as_ref()
+                .context("internal error: an `except*` clause without a class")?;
+            let error = format_ident!("error");
+            let (guards, test) = self.exception_test(&error, caught)?;
+            let attempt = unwind::try_label(number);
+            let next = unwind::label("next", number);
+            let leave = ends.then(|| quote!(break #next;));
+            handlers.extend(quote!({
+                #guards
+                if let Some(#id) = #left.matched(|#error| #test)? {
+                    #next: {
+                        let raised: rt::Exception = #attempt: { #body #leave };
+                        #left.raised(raised);
+                    }
+                }
+            }));
+        }
+        handlers.extend(quote!(#left.finish()?;));
+        if state.handled {
+            // Rust cannot tell that a clause ran where `finish` returns.
+            for name in state.after.iter().flatten() {
+                if !unbound.contains(name) {
+                    self.retry |= self.cells.insert(name.clone());
+                }
+            }
+        } else {
+            handlers.extend(quote!(unreachable!();));
+        }
+        Ok(handlers)
+    }
+
+    // Emit the body of a clause and add how it ends to `state`.
+    fn clause(
+        &mut self,
+        handler: &ExceptHandlerExceptHandler,
+        id: &Ident,
+        state: &mut Handling,
+    ) -> Result<TokenStream> {
+        self.bound.clone_from(&state.entry);
+        self.poisoned.clone_from(&state.poisoned);
+        let runs = flow::runs(&self.model, &handler.body);
+        let body = if runs {
+            self.handler(handler, id)?
+        } else {
+            quote!(unreachable!();)
+        };
+        state.poisoned_after.extend(self.poisoned.drain());
+        if runs && !flow::diverges(&self.model, &handler.body) {
+            state.handled = true;
+            state
+                .after
+                .get_or_insert_with(|| self.bound.clone())
+                .retain(|name| self.bound.contains(name));
+        }
+        Ok(body)
     }
 
     fn handler(
@@ -563,14 +724,18 @@ fn state((exception, ty): &Typed) -> TokenStream {
 // Read the attribute `name` of `exception`, which a built-in class defines.
 pub(super) fn inherited(exception: &Typed, name: &str) -> Result<Typed> {
     let attribute = Attribute::named(name).context("not an attribute of an exception")?;
-    Ok(read(&state(exception), attribute))
+    Ok(read(exception, attribute))
 }
 
-// Read an attribute that a built-in class defines.
-pub(super) fn read(state: &TokenStream, attribute: Attribute) -> Typed {
+// Read an attribute that a built-in class defines, of `exception`.
+pub(super) fn read(exception: &Typed, attribute: Attribute) -> Typed {
+    let state = state(exception);
+    let (code, _) = exception;
     match attribute {
         Attribute::Args => (quote!(#state.args()), RustType::Tuple),
         Attribute::Cause => (quote!(#state.cause()), RustType::Exception.optional()),
         Attribute::Code => (quote!(#state.code()), RustType::Value),
+        Attribute::Message => (quote!(#code.group_message()?), RustType::String),
+        Attribute::Exceptions => (quote!(#code.exceptions()?), RustType::Tuple),
     }
 }

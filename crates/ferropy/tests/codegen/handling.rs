@@ -1,6 +1,9 @@
 use indoc::indoc;
 
-use crate::differential::{self, assert_translation};
+use crate::{
+    differential::{self, assert_translation},
+    support::RELEASES,
+};
 
 #[test]
 fn runs_every_clause() {
@@ -20,6 +23,16 @@ fn nests_clauses_loops_and_scopes() {
 #[test]
 fn narrows_names_after_an_early_exit() {
     differential::compare(include_str!("../fixtures/try_narrowing.py"));
+}
+
+#[test]
+fn except_star_clauses_run_and_bind_names() {
+    differential::compare(include_str!("../fixtures/except_star.py"));
+}
+
+#[test]
+fn except_star_clauses_bind_names_on_every_path() {
+    differential::compare(include_str!("../fixtures/except_star_names.py"));
 }
 
 #[test]
@@ -161,6 +174,9 @@ fn try_translation() {
 #[test]
 fn rejects_what_try_cannot_translate() {
     insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        class Subgroup(ExceptionGroup[ValueError]):
+            pass
+
         def fail(kind: int, classes: type[ValueError]) -> str:
             try:
                 raise ValueError(kind)
@@ -168,28 +184,171 @@ fn rejects_what_try_cannot_translate() {
                 pass
             except KeyboardInterrupt:
                 pass
-            except (UnicodeTranslateError, KeyError, ExceptionGroup):
+            except (UnicodeTranslateError, KeyError):
                 pass
             except classes:
                 pass
             except ValueError:
                 pass
-            try:
-                pass
-            except* TypeError:
-                pass
             return ""
 
         fail(1, ValueError)
     "#}), @"
-    input.py:1:30: error[unsupported-type] `type[ValueError]` has type type[ValueError]
-    input.py:4:12: error[unsupported-syntax] matching an exception with `StopIteration` is not supported yet
-    input.py:6:12: error[unsupported-syntax] matching an exception with `KeyboardInterrupt` is not supported
-    input.py:8:13: error[unsupported-syntax] matching an exception with `UnicodeTranslateError` is not supported yet
-    input.py:8:46: error[unsupported-syntax] matching an exception with `ExceptionGroup` is not supported yet
-    input.py:10:12: error[unsupported-syntax] matching an exception with a value other than the name of a class is not supported yet
-    input.py:14:5: error[unsupported-syntax] `except*` clause is not supported yet
+    input.py:1:16: error[unsupported-syntax] class that inherits from `ExceptionGroup` is not supported yet
+    input.py:4:30: error[unsupported-type] `type[ValueError]` has type type[ValueError]
+    input.py:7:12: error[unsupported-syntax] matching an exception with `StopIteration` is not supported yet
+    input.py:9:12: error[unsupported-syntax] matching an exception with `KeyboardInterrupt` is not supported
+    input.py:11:13: error[unsupported-syntax] matching an exception with `UnicodeTranslateError` is not supported yet
+    input.py:13:12: error[unsupported-syntax] matching an exception with a value other than the name of a class is not supported yet
     ");
+}
+
+#[test]
+fn rejects_what_except_star_cannot_translate() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        def groups() -> None:
+            try:
+                raise ExceptionGroup("g", [ValueError(1)])
+            except* ExceptionGroup:
+                pass
+            except* (ValueError, BaseExceptionGroup):
+                pass
+
+        def deletes(name: str) -> None:
+            try:
+                raise ExceptionGroup("g", [ValueError(1), TypeError(2)])
+            except* ValueError:
+                del name
+            except* TypeError:
+                print(name)
+
+        def unbinds() -> None:
+            e: Exception = KeyError(1)
+            try:
+                raise ExceptionGroup("g", [ValueError(1), TypeError(2)])
+            except* ValueError as e:
+                print(e)
+            except* TypeError:
+                print(e)
+
+        groups()
+        deletes("a")
+        unbinds()
+    "#}), @"
+    input.py:4:13: error[unsupported-syntax] `except*` clause that catches `ExceptionGroup` is not supported
+    input.py:6:26: error[unsupported-syntax] `except*` clause that catches `BaseExceptionGroup` is not supported
+    input.py:15:15: error[possibly-unbound] reading `name` before every path assigns it is not supported
+    input.py:24:15: error[possibly-unbound] reading `e` before every path assigns it is not supported
+    ");
+}
+
+#[test]
+fn except_star_clauses_read_what_they_store() {
+    differential::compare(indoc! {r#"
+        def main(log: list[str]) -> None:
+            try:
+                raise ExceptionGroup("g", [ValueError(1), TypeError(2)])
+            except* ValueError as group:
+                text = "value"
+                log.append(text)
+                for error in group.exceptions:
+                    log.append(repr(error))
+            except* TypeError as group:
+                text = "type"
+                if group.message:
+                    first, second = text, 1
+                    log.append(first * second)
+                for error in group.exceptions:
+                    log.append(repr(error))
+            print(log)
+
+        main([])
+    "#});
+}
+
+#[test]
+fn rejects_reads_that_an_earlier_except_star_clause_changes() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        def flags(count: int) -> None:
+            flag = False
+            try:
+                raise ExceptionGroup("g", [ValueError(1), TypeError(2)])
+            except* ValueError:
+                flag = True
+            except* TypeError:
+                if flag:
+                    print("both")
+                print(flag)
+                count += 1
+
+        def narrows(text: str | None) -> None:
+            if text is None:
+                return
+            try:
+                raise ExceptionGroup("g", [ValueError(1), TypeError(2)])
+            except* ValueError:
+                text = None
+            except* TypeError:
+                print(len(text))
+
+        def loops(words: list[str]) -> None:
+            value: str | int | None = None
+            try:
+                raise ExceptionGroup("g", [ValueError(1), TypeError(2)])
+            except* ValueError:
+                value = 1
+            except* TypeError:
+                for value in words:
+                    print(value + "!")
+                if value:
+                    print("some")
+
+        flags(1)
+        narrows("a")
+        loops(["a"])
+    "#}), @"
+    input.py:8:12: error[unsupported-syntax] reading `flag` where an earlier `except*` clause can leave another type is not supported yet
+    input.py:21:19: error[unsupported-syntax] reading `text` where an earlier `except*` clause can leave another type is not supported yet
+    input.py:32:12: error[unsupported-syntax] reading `value` where an earlier `except*` clause can leave another type is not supported yet
+    ");
+}
+
+// ty narrows one operand by the literal type of the other.
+#[test]
+fn rejects_comparisons_with_a_type_that_ignores_an_early_exit() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        def finishes(want: bool, count: int) -> None:
+            done = False
+            try:
+                print(1 // count)
+                done = True
+            finally:
+                if want == done:
+                    print("yes" if want else "no")
+                print(done < count)
+
+        finishes(True, 1)
+    "#}), @"input.py:7:20: error[unsupported-syntax] reading `done` where a `try` statement that ends early can leave another type is not supported yet");
+}
+
+#[test]
+fn clauses_change_the_items_of_a_dict() {
+    differential::compare(indoc! {r#"
+        def main(counts: dict[str, int], count: int) -> None:
+            try:
+                counts["a"] += 1
+                print(1 // count)
+                counts["a"] += 1
+            finally:
+                counts["a"] += 10
+                print(counts["a"])
+
+        main({"a": 0}, 1)
+        try:
+            main({"a": 0}, 0)
+        except ZeroDivisionError:
+            print("zero")
+    "#});
 }
 
 #[test]
@@ -592,14 +751,6 @@ fn rejects_reads_that_ty_cannot_show_to_be_safe() {
             finally:
                 print(len(name))
 
-        def items(numbers: list[int]) -> None:
-            counts = {"done": 0}
-            try:
-                for number in numbers:
-                    counts["done"] += 6 // number
-            finally:
-                print(counts["done"])
-
         def replaces(count: int) -> None:
             for index in range(3):
                 try:
@@ -623,15 +774,13 @@ fn rejects_reads_that_ty_cannot_show_to_be_safe() {
                         print("six", number)
 
         rebinds("a", 1)
-        items([1, 0])
         replaces(1)
         compares(8)
     "#}), @"
     input.py:8:19: error[unsupported-syntax] reading `name` where a `try` statement that ends early can leave another type is not supported yet
-    input.py:16:15: error[unsupported-syntax] reading `counts` where a `try` statement that ends early can leave another type is not supported yet
-    input.py:28:15: error[unsupported-syntax] reading `state` where a `try` statement that ends early can leave another type is not supported yet
-    input.py:38:30: error[unsupported-syntax] reading `number` where a `try` statement that ends early can leave another type is not supported yet
-    input.py:38:30: error[unsupported-type] `number` has type Never
+    input.py:20:15: error[unsupported-syntax] reading `state` where a `try` statement that ends early can leave another type is not supported yet
+    input.py:30:30: error[unsupported-syntax] reading `number` where a `try` statement that ends early can leave another type is not supported yet
+    input.py:30:30: error[unsupported-type] `number` has type Never
     ");
 }
 
@@ -671,6 +820,31 @@ fn rejects_clauses_that_ty_finds_unreachable() {
     input.py:15:5: error[unsupported-syntax] `except` clause that ty reports as unreachable is not supported yet
     input.py:25:9: error[unsupported-syntax] `finally` clause that only an exception reaches is not supported yet
     ");
+}
+
+#[test]
+fn an_uncaught_group_from_an_except_star_clause_prints_its_nested_exceptions() {
+    for python in RELEASES {
+        differential::native_stderr(
+            indoc! {r#"
+                def main() -> None:
+                    print("start")
+                    try:
+                        raise ExceptionGroup("outer", [ValueError("a"), TypeError("b")])
+                    except* ValueError:
+                        raise KeyError("k")
+
+                main()
+            "#},
+            python,
+            indoc! {"
+                ExceptionGroup:  (2 sub-exceptions)
+                  KeyError: 'k'
+                  ExceptionGroup: outer (1 sub-exception)
+                    TypeError: b
+            "},
+        );
+    }
 }
 
 #[test]

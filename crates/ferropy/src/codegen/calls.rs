@@ -261,6 +261,9 @@ impl Emitter<'_, '_> {
         if receiver.is_set() {
             return self.set_method(attr, args, receiver, inferred);
         }
+        if receiver == RustType::Exception && exceptions::is_group_method(&attr.attr) {
+            return self.group_method(attr, args);
+        }
         let receiver = if receiver.is_numeric() {
             Operand::Expr(&attr.value)
         } else {

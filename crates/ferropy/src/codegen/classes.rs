@@ -1104,8 +1104,8 @@ impl Emitter<'_, '_> {
         if analysis::is_super(&self.model, &attr.value) {
             return self.super_member(attr, narrowed, consumption).map(Some);
         }
-        if let Some((state, attribute)) = self.exception_attribute(attr)? {
-            let read = exceptions::read(&state, attribute);
+        if let Some((exception, attribute)) = self.exception_attribute(attr)? {
+            let read = exceptions::read(&exception, attribute);
             return narrow(read, narrowed, consumption).map(Some);
         }
         let Some((class, on_class)) = self.class_of(&attr.value)? else {
@@ -1215,8 +1215,8 @@ impl Emitter<'_, '_> {
 
     // What an attribute target sets, unless its class did not declare.
     fn target(&mut self, attr: &ExprAttribute) -> Result<Option<Target>> {
-        if let Some((state, attribute)) = self.exception_attribute(attr)? {
-            return Ok(Some(Target::Exception(state, attribute)));
+        if let Some((exception, attribute)) = self.exception_attribute(attr)? {
+            return Ok(Some(Target::Exception(exception, attribute)));
         }
         let Some((class, on_class)) = self.class_of(&attr.value)? else {
             bail!(
@@ -1240,8 +1240,8 @@ impl Emitter<'_, '_> {
         match target {
             Target::Class(class) => self.write_class(attr, *class, &name, value),
             Target::Object(object, class) => self.write_member(attr, (object, class), &name, value),
-            Target::Exception(state, attribute) => {
-                self.write_exception(attr, state, *attribute, value)
+            Target::Exception(exception, attribute) => {
+                self.write_exception(attr, exception, *attribute, value)
             }
         }
     }
@@ -1282,20 +1282,14 @@ impl Emitter<'_, '_> {
                         scope.read_class(attr, class, &name, narrowed, Consumption::Typed)?;
                     (Target::Class(class), left)
                 }
-                Target::Exception(state, attribute) => {
-                    let read = exceptions::read(&state, attribute);
+                Target::Exception((object, ty), attribute) => {
+                    let exception = (scope.bind_target(&attr.value, object), ty);
+                    let read = exceptions::read(&exception, attribute);
                     let left = narrow(read, narrowed, Consumption::Typed)?;
-                    (Target::Exception(state, attribute), left)
+                    (Target::Exception(exception, attribute), left)
                 }
                 Target::Object(object, class) => {
-                    let object = if scope.stable(&attr.value) {
-                        quote!(#object.clone())
-                    } else {
-                        object
-                    };
-                    let object = Operations::owned(object);
-                    scope.push(quote!(let target = #object;));
-                    let place = quote!(target);
+                    let place = scope.bind_target(&attr.value, object);
                     let receiver = (&place, class);
                     let left =
                         scope.read_member(attr, receiver, &name, narrowed, Consumption::Typed)?;
@@ -1311,6 +1305,19 @@ impl Emitter<'_, '_> {
         })?;
         self.push(quote!({ #block }));
         Ok(())
+    }
+
+    // Bind the object that `expr` gives, which `code` reads, so that the right
+    // side cannot change what the target is.
+    fn bind_target(&mut self, expr: &Expr, code: TokenStream) -> TokenStream {
+        let object = if self.stable(expr) {
+            quote!(#code.clone())
+        } else {
+            code
+        };
+        let object = Operations::owned(object);
+        self.push(quote!(let target = #object;));
+        quote!(target)
     }
 
     pub(super) fn delete_attribute(&mut self, attr: &ExprAttribute) -> Result<()> {
@@ -1571,9 +1578,8 @@ impl Emitter<'_, '_> {
 enum Target {
     Class(usize),
     Object(TokenStream, &'static Class),
-    // What an exception holds, with the attribute that a built-in class
-    // defines.
-    Exception(TokenStream, Attribute),
+    // The exception, with the attribute that a built-in class defines.
+    Exception(Typed, Attribute),
 }
 
 // The place of the field `id` of an object of `class`.

@@ -136,3 +136,19 @@ fn a_try_statement_that_only_continues_deletes_what_its_clauses_do() {
     assert_eq!(repeated, ["a", "e"]);
     assert_eq!(broken, Vec::<String>::new());
 }
+
+#[test]
+fn an_except_star_clause_deletes_for_the_next_iteration() {
+    let (repeated, broken) = deleted(indoc! {"
+        while c:
+            try:
+                print(a)
+            except* ValueError:
+                del a
+                raise
+            except* TypeError:
+                print(c)
+    "});
+    assert_eq!(repeated, ["a"]);
+    assert_eq!(broken, Vec::<String>::new());
+}

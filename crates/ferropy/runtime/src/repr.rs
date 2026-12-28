@@ -8,7 +8,7 @@
 
 use std::{cell::RefCell, collections::HashSet, fmt::Write as _, result};
 
-use crate::{AnyObject, PyDict, PyList, PyTuple, Result, Value, raise, strings};
+use crate::{AnyObject, PyDict, PyList, PyTuple, Result, Value, error::Group, raise, strings};
 
 // A shared handle and the position of its next child. A dict alternates
 // between keys and values, so a tuple key can itself suspend the walk. A set
@@ -19,6 +19,15 @@ enum Frame {
     List(PyList, usize),
     Tuple(PyTuple, usize),
     Exception(AnyObject, Value, usize),
+    // The exceptions of a group, in a list or a tuple as its arguments have.
+    // The list is new each time, but the tuple is the one the group stores, so
+    // it is a container that can hold itself.
+    Group {
+        object: AnyObject,
+        exceptions: PyTuple,
+        index: usize,
+        list: bool,
+    },
     Dict(PyDict, Entries),
     Set(Vec<Value>, usize, Kind, *const ()),
 }
@@ -54,7 +63,12 @@ impl Frame {
         match self {
             Self::List(list, _) => list.id(),
             Self::Tuple(tuple, _) => tuple.id(),
-            Self::Exception(object, ..) => object.id(),
+            Self::Group {
+                exceptions,
+                list: false,
+                ..
+            } => exceptions.id(),
+            Self::Exception(object, ..) | Self::Group { object, .. } => object.id(),
             Self::Dict(dict, _) => dict.id(),
             Self::Set(.., id) => *id,
         }
@@ -64,9 +78,15 @@ impl Frame {
         match self {
             Self::List(..) => ("[", "]"),
             Self::Tuple(..) | Self::Exception(..) => ("(", ")"),
+            Self::Group { list: false, .. } => ("(", "))"),
+            Self::Group { list: true, .. } => ("[", "])"),
             Self::Dict(..) | Self::Set(_, _, Kind::Set, _) => ("{", "}"),
             Self::Set(_, _, Kind::FrozenSet, _) => ("frozenset({", "})"),
         }
+    }
+
+    fn is_exception(&self) -> bool {
+        matches!(self, Self::Exception(..) | Self::Group { list: true, .. })
     }
 
     // What stands for a container inside itself, as in CPython.
@@ -90,11 +110,14 @@ impl Frame {
             Self::List(list, index) => (index, list.len()),
             Self::Tuple(tuple, index) => (index, tuple.values().len()),
             Self::Exception(.., index) => (index, 1),
+            Self::Group {
+                exceptions, index, ..
+            } => (index, exceptions.values().len()),
             Self::Set(keys, index, ..) => (index, keys.len()),
         };
         let i = *index;
         if i >= len {
-            if i == 1 && matches!(self, Self::Tuple(..)) {
+            if i == 1 && matches!(self, Self::Tuple(..) | Self::Group { list: false, .. }) {
                 out.push(',');
             }
             out.push_str(self.brackets().1);
@@ -109,6 +132,7 @@ impl Frame {
             Self::Tuple(tuple, _) => write(&tuple.values()[i], out),
             Self::Set(keys, ..) => write(&keys[i], out),
             Self::Exception(_, argument, _) => write(argument, out),
+            Self::Group { exceptions, .. } => write(&exceptions.values()[i], out),
             Self::Dict(..) => unreachable!("dicts step through their entries"),
         }
     }
@@ -184,9 +208,7 @@ struct Active(Frame);
 impl Active {
     // Start to format a container, unless the thread is formatting it.
     fn enter(frame: Frame) -> result::Result<Self, Frame> {
-        if matches!(frame, Frame::Exception(..))
-            || ACTIVE.with_borrow_mut(|active| active.insert(frame.id()))
-        {
+        if frame.is_exception() || ACTIVE.with_borrow_mut(|active| active.insert(frame.id())) {
             Ok(Self(frame))
         } else {
             Err(frame)
@@ -196,7 +218,7 @@ impl Active {
 
 impl Drop for Active {
     fn drop(&mut self) {
-        if !matches!(self.0, Frame::Exception(..)) {
+        if !self.0.is_exception() {
             ACTIVE.with_borrow_mut(|active| active.remove(&self.0.id()));
         }
     }
@@ -226,6 +248,17 @@ fn describe(object: &AnyObject, out: &mut String) -> Step {
         return Step::Scalar(Ok(()));
     };
     out.push_str(class.name);
+    if let Some(group) = Group::of(object) {
+        out.push('(');
+        out.push_str(&strings::repr(group.message()));
+        out.push_str(", ");
+        return Step::Enter(Frame::Group {
+            object: object.clone(),
+            exceptions: group.children(),
+            index: 0,
+            list: group.shows_list(),
+        });
+    }
     let args = raisable.args();
     Step::Enter(match args.values() {
         [only] => Frame::Exception(object.clone(), only.clone(), 0),
@@ -242,10 +275,10 @@ fn walk(mut step: Step, mut out: String) -> Result<String> {
         match step {
             Step::Enter(frame) => {
                 // Only a container ends the cycle that an exception is in.
-                if matches!(frame, Frame::Exception(..)) && !exceptions.insert(frame.id()) {
+                if frame.is_exception() && !exceptions.insert(frame.id()) {
                     let inner = stack.iter().rev().map(|Active(other)| other);
                     let mut cycle = inner.take_while(|other| other.id() != frame.id());
-                    if cycle.all(|other| matches!(other, Frame::Exception(..))) {
+                    if cycle.all(Frame::is_exception) {
                         return Err(raise!(RecursionError, "maximum recursion depth exceeded"));
                     }
                 }
@@ -267,7 +300,9 @@ fn walk(mut step: Step, mut out: String) -> Result<String> {
             }
             Step::Scalar(written) => written?,
             Step::Done => {
-                if let Some(Active(frame @ Frame::Exception(..))) = stack.pop().as_ref() {
+                if let Some(Active(frame)) = stack.pop().as_ref()
+                    && frame.is_exception()
+                {
                     exceptions.remove(&frame.id());
                 }
             }

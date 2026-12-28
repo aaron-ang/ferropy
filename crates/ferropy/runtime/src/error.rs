@@ -46,6 +46,7 @@ kinds! {
     AssertionError: Exception BaseException;
     AttributeError: Exception BaseException;
     BaseException:;
+    BaseExceptionGroup: BaseException;
     BlockingIOError: OSError Exception BaseException;
     BrokenPipeError: ConnectionError OSError Exception BaseException;
     BufferError: Exception BaseException;
@@ -59,6 +60,7 @@ kinds! {
     EOFError: Exception BaseException;
     EncodingWarning: Warning Exception BaseException;
     Exception: BaseException;
+    ExceptionGroup: BaseExceptionGroup Exception BaseException;
     FileExistsError: OSError Exception BaseException;
     FileNotFoundError: OSError Exception BaseException;
     FloatingPointError: ArithmeticError Exception BaseException;
@@ -523,6 +525,9 @@ pub(crate) fn inherited(object: &AnyObject) -> Result<String> {
         if !seen.insert(object.id()) {
             return Err(raise!(RecursionError, "maximum recursion depth exceeded"));
         }
+        if let Some(group) = Group::of(&object) {
+            return Ok(group.summary());
+        }
         let shown = match (formatter(object.class()), state.args().values()) {
             (
                 Some(
@@ -604,20 +609,30 @@ fn exit_status(status: &PyInt) -> i32 {
 }
 
 // The last line that CPython prints for an uncaught exception.
-fn line(f: &mut fmt::Formatter<'_>, class: &'static Description, message: &str) -> fmt::Result {
+fn line(class: &'static Description, message: &str) -> String {
+    let mut text = String::new();
     if !matches!(class.module, "builtins" | "__main__") {
-        write!(f, "{}.", class.module)?;
+        text.push_str(class.module);
+        text.push('.');
     }
-    f.write_str(class.name)?;
-    if message.is_empty() {
-        return Ok(());
+    text.push_str(class.name);
+    if !message.is_empty() {
+        text.push_str(": ");
+        text.push_str(message);
     }
-    write!(f, ": {message}")
+    text
 }
 
 impl fmt::Display for Exception {
+    // The line that CPython prints, then the exceptions nested in a group.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        line(f, self.class(), &self.message())
+        f.write_str(&line(self.class(), &self.message()))?;
+        if let Repr::Object(object) = &self.0
+            && let Some(group) = Group::of(object)
+        {
+            group.write_nested(f)?;
+        }
+        Ok(())
     }
 }
 
@@ -665,7 +680,7 @@ impl From<Exception> for Error {
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        line(f, self.class, &self.message)
+        f.write_str(&line(self.class, &self.message))
     }
 }
 
@@ -686,6 +701,12 @@ pub enum Exit<T> {
 
 /// A value or an exception propagated to the generated entry point.
 pub type Result<T> = result::Result<T, Exception>;
+
+mod group;
+mod unhandled;
+
+pub(crate) use group::Group;
+pub use unhandled::Unhandled;
 
 #[cfg(test)]
 mod tests;

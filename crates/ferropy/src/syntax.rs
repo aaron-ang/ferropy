@@ -35,7 +35,6 @@ const UNPLANNED: bool = false;
 pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
     let unsupported = |construct: &str, planned| Some(Unsupported::new(construct, planned));
     match stmt {
-        Stmt::Try(clauses) if clauses.is_star => unsupported("`except*` clause", PLANNED),
         Stmt::With(_) => unsupported("`with` statement", PLANNED),
         Stmt::TypeAlias(_) => unsupported("`type` alias", UNPLANNED),
         Stmt::ImportFrom(import) if import.names.iter().any(|alias| &alias.name == "*") => {

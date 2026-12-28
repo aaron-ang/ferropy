@@ -85,14 +85,25 @@ exits with status 3 where CPython 3.13 exits with 0. A class of the program
 that comes after `ValueError` and before `BaseException` in the method
 resolution order runs its own `__init__` too.
 
+## `repr` of an exception group in older Python releases
+
+In CPython 3.11, 3.12 and some early patch releases of later versions, the
+`repr` of an exception group shows its current `args`, and writes
+`ExceptionGroup(...)` for a group that contains itself. Native code follows
+newer releases on every version: it shows the exceptions that the group was
+created with. For a group that contains itself through exceptions alone, it
+raises `RecursionError` if every group in the cycle shows a list. Otherwise it
+writes `(...)` where a tuple of exceptions contains itself.
+
 ## Uncaught exceptions in native code
 
 Native code reports an uncaught exception with only the last line of
-CPython's traceback, such as `ValueError: text`. It prints no source lines
-and no exceptions that the reported one was raised from. The exit status is
-the same. It reports an exception that leaves a generator in the same way
-when the program drops the generator before its last item, which runs its
-`finally` clauses.
+CPython's traceback, such as `ValueError: text`. For an exception group, it
+prints that line and then one line per nested exception, indented two spaces
+per level. Native code prints no source lines and no exceptions that the
+reported one was raised from. The exit status is the same. It reports an
+exception that leaves a generator in the same way when the program drops the
+generator before its last item, which runs its `finally` clauses.
 
 Native code closes a generator when the last variable that holds it goes
 away: at a `del`, or when the function returns. A `del` of a parameter has
