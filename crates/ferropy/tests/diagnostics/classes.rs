@@ -127,7 +127,6 @@ fn class_bodies() {
             return value.v
     "#});
     insta::assert_snapshot!(errors, @"
-    input.py:5:9: error[unsupported-syntax] method `__call__` is not supported yet
     input.py:8:5: error[unsupported-syntax] binding `__hash__` in a class body is not supported yet
     input.py:13:5: error[unsupported-syntax] binding `a` twice in a class body is not supported
     input.py:18:9: error[unsupported-syntax] binding `g` twice in a class body is not supported

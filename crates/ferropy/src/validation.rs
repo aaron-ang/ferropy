@@ -2075,6 +2075,9 @@ impl<'a, 'db> Validator<'a, 'db> {
     // Report whether a callee is a method of an object or a class of the
     // program.
     fn own_method(&self, callee: &Expr) -> bool {
+        if self.is_object_instance(callee) {
+            return true;
+        }
         let Expr::Attribute(attr) = callee else {
             return false;
         };
@@ -2086,6 +2089,17 @@ impl<'a, 'db> Validator<'a, 'db> {
                 .value
                 .inferred_type(self.model)
                 .is_some_and(|ty| self.classes.exact(self.model, ty, self.class).is_some())
+    }
+
+    // Reject an object assigned where a `Callable` annotation declares the
+    // name, as the emitter has no function that holds an object.
+    fn callable_assignment(&mut self, annotation: &Expr, value: &Expr) {
+        if analysis::callable_annotation(self.model, annotation).is_some()
+            && self.is_object_instance(value)
+        {
+            let construct = "an object where a `Callable` is expected";
+            self.unsupported(value.range(), &Unsupported::new(construct, false));
+        }
     }
 
     // Report whether a callee names, directly or through its module, a
@@ -2561,6 +2575,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             Stmt::AnnAssign(s) => {
                 if let Some(value) = &s.value {
                     self.visit_assigned(slice::from_ref(&s.target), value);
+                    self.callable_assignment(&s.annotation, value);
                 }
                 // ty declares a `Final` name with the type of its value or
                 // of the qualifier's argument, which reads of it check.

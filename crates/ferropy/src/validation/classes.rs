@@ -1079,7 +1079,7 @@ impl<'a, 'db> Validator<'a, 'db> {
     // a call calls the attribute.
     pub(super) fn object_attribute(&mut self, attr: &'a ExprAttribute, called: bool) -> bool {
         // A call of a function that an attribute holds reads it first.
-        let called = called && !self.holds_function(attr);
+        let called = called && !self.holds_function(attr) && !self.is_object_instance(attr);
         if let Expr::Call(call) = attr.value.as_ref()
             && analysis::is_super(self.model, &attr.value)
         {
@@ -1189,6 +1189,17 @@ impl<'a, 'db> Validator<'a, 'db> {
             && attr
                 .inferred_type(self.model)
                 .is_some_and(|ty| rust_type::is_function(self.model.db(), ty))
+    }
+
+    // Report whether `expr` is an object of the program's classes. A call
+    // of an object calls its `__call__`.
+    pub(super) fn is_object_instance(&self, expr: &impl InferredType) -> bool {
+        expr.inferred_type(self.model).is_some_and(|ty| {
+            matches!(
+                self.classes.exact(self.model, ty, self.class),
+                Some((_, false))
+            )
+        })
     }
 
     // Report whether `attr` reads a method that a decorator returned.

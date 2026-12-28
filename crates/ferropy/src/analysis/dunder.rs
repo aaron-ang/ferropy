@@ -139,6 +139,8 @@ pub(crate) enum Dunder {
     Iter,
     #[strum(serialize = "__next__")]
     Next,
+    #[strum(serialize = "__call__")]
+    Call,
 }
 
 /// What a method does, which the predicates of [`Dunder`] answer for.
@@ -182,6 +184,8 @@ enum Kind {
     /// `__iter__` and `__next__`, which a loop, a conversion or the runtime
     /// calls to take the items of an object.
     Iteration,
+    /// `__call__`, which a call of an object calls with the arguments of the call.
+    Call,
 }
 
 impl Dunder {
@@ -241,6 +245,7 @@ impl Dunder {
             Self::Format => Kind::Format,
             Self::GetItem | Self::SetItem | Self::DelItem => Kind::Item,
             Self::Iter | Self::Next => Kind::Iteration,
+            Self::Call => Kind::Call,
         }
     }
 
@@ -263,7 +268,8 @@ impl Dunder {
             | Kind::Convert
             | Kind::Round
             | Kind::Format
-            | Kind::Iteration => false,
+            | Kind::Iteration
+            | Kind::Call => false,
         }
     }
 
@@ -284,7 +290,8 @@ impl Dunder {
             | Kind::Convert
             | Kind::Round
             | Kind::Format
-            | Kind::Iteration => false,
+            | Kind::Iteration
+            | Kind::Call => false,
         }
     }
 
@@ -307,7 +314,8 @@ impl Dunder {
             | Kind::Contains
             | Kind::Item
             | Kind::Convert
-            | Kind::Round => false,
+            | Kind::Round
+            | Kind::Call => false,
         }
     }
 
@@ -318,7 +326,7 @@ impl Dunder {
             return Some(3);
         }
         match self.kind() {
-            Kind::Init | Kind::Round => None,
+            Kind::Init | Kind::Round | Kind::Call => None,
             Kind::Del
             | Kind::Text
             | Kind::Hash
