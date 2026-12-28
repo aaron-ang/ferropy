@@ -353,6 +353,11 @@ fn operands_that_change_the_set_while_a_method_reads_them() {
 }
 
 #[test]
+fn set_methods_release_their_operands_before_the_expression_continues() {
+    differential::compare(include_str!("../fixtures/set_operand_finalizers.py"));
+}
+
+#[test]
 fn methods_start_each_operand_when_they_reach_it() {
     differential::compare(indoc! {"
         from collections.abc import Iterable

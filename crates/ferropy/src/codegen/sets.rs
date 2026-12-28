@@ -56,6 +56,12 @@ fn call(receiver: &TokenStream, method: &str, single: bool, other: &TokenStream)
     quote!(#receiver.#method(#other)?)
 }
 
+// Release the operands of `call` before the rest of the expression runs, since
+// an object among them can have a `__del__`.
+fn consumed(call: &TokenStream) -> TokenStream {
+    quote!({ let result = #call; result })
+}
+
 impl Emitter<'_, '_> {
     pub(super) fn set_display(&mut self, set: &ExprSet) -> Result<TokenStream> {
         let elements = self.elements(&set.elts)?;
@@ -108,7 +114,7 @@ impl Emitter<'_, '_> {
         Ok(match (name, args) {
             ("union" | "difference" | "intersection", _) => {
                 let sources = self.sources(args)?;
-                (quote!(#value.#method(#sources)?), receiver)
+                (consumed(&quote!(#value.#method(#sources)?)), receiver)
             }
             ("symmetric_difference", [other]) => {
                 let other = self.source(other)?;
@@ -125,7 +131,7 @@ impl Emitter<'_, '_> {
             }
             ("update" | "difference_update" | "intersection_update", _) if !frozen => {
                 let sources = self.sources(args)?;
-                (quote!(#value.#method(#sources)?), RustType::None)
+                (consumed(&quote!(#value.#method(#sources)?)), RustType::None)
             }
             ("symmetric_difference_update", [other]) if !frozen => {
                 let other = self.source(other)?;
