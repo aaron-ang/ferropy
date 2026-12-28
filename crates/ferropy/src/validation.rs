@@ -427,11 +427,19 @@ impl<'a, 'db> Validator<'a, 'db> {
     // exception again for a `raise` without one, which the emitter does not.
     fn visit_try(&mut self, clauses: &'a StmtTry) {
         self.visit_body(&clauses.body);
-        for handler in &clauses.handlers {
+        let last = clauses.handlers.len().saturating_sub(1);
+        for (index, handler) in clauses.handlers.iter().enumerate() {
             // Python raises `TypeError` where an `except*` clause names one.
             let ExceptHandler::ExceptHandler(clause) = handler;
             if let Some(classes) = clause.type_.as_deref().filter(|_| clauses.is_star) {
                 self.check_no_groups(classes, "`except*` clause that catches");
+            }
+            // CPython raises `SyntaxError` for a bare `except:` that another clause follows.
+            if clause.type_.is_none() && index < last {
+                self.unsupported(
+                    clause.range,
+                    &Unsupported::new("a bare `except:` clause before another clause", false),
+                );
             }
             self.visit_except_handler(handler);
         }

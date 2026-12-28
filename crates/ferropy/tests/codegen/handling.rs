@@ -204,6 +204,25 @@ fn rejects_what_try_cannot_translate() {
 }
 
 #[test]
+fn rejects_a_bare_except_before_another_clause() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r"
+        def fail(kind: int) -> int:
+            try:
+                if kind:
+                    raise ValueError(kind)
+                return kind
+            except:
+                return 0
+            except ValueError:
+                return 1
+
+        print(fail(1))
+    "}), @"
+    input.py:6:5: error[unsupported-syntax] a bare `except:` clause before another clause is not supported
+    ");
+}
+
+#[test]
 fn rejects_what_except_star_cannot_translate() {
     insta::assert_snapshot!(differential::rejected(indoc! {r#"
         def groups() -> None:
