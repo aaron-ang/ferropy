@@ -35,7 +35,9 @@ use crate::{
         aliases::{InferredType, TypeName},
         classes::{Classes, Lookup, Role},
         closure::{self, Binding},
-        decorators, exceptions,
+        decorators,
+        dunder::Dunder,
+        exceptions,
         literals::Uses,
         narrowing,
         rebinding::{self, Rebound},
@@ -528,10 +530,22 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
     }
 
+    // Report whether `iter` is an object whose class, or a subclass, lacks an
+    // `__iter__`, which the emitter cannot iterate.
+    fn uniterable_object(&self, iter: &Expr) -> bool {
+        let Some(RustType::Object(class)) = self.operand_type(iter) else {
+            return false;
+        };
+        self.program
+            .classes
+            .family(class.index)
+            .any(|concrete| self.classes.defined(concrete, Dunder::Iter).is_none())
+    }
+
     fn visit_iteration(&mut self, iter: &'a Expr, target: &'a Expr) {
         // ty takes an object with `__getitem__` for an iterable, but the emitter
-        // iterates only the builtin types.
-        if matches!(self.operand_type(iter), Some(RustType::Object(_))) {
+        // iterates an object only through its `__iter__`.
+        if self.uniterable_object(iter) {
             self.unsupported(
                 iter.range(),
                 &Unsupported::new("iterating over an object", false),
@@ -1841,10 +1855,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                 }
             }
             Expr::YieldFrom(delegation) => {
-                if matches!(
-                    self.operand_type(&delegation.value),
-                    Some(RustType::Object(_))
-                ) {
+                if self.uniterable_object(&delegation.value) {
                     self.unsupported(
                         delegation.value.range(),
                         &Unsupported::new("iterating over an object", false),

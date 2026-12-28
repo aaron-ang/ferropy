@@ -1,12 +1,19 @@
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::{iter, rc::Rc};
 
-use crate::{Exception, ExceptionKind, Iterable, Result, Value, raise};
+use crate::{
+    AnyObject, Description, Exception, ExceptionKind, Instance, Iterable, Object, Result, Value,
+    raise,
+};
 
 use super::{Generator, Yields, chained, generate, skipped, yielded};
 
 fn int(n: i64) -> Value {
     Value::Int(n.into())
+}
+
+fn is_int(item: Option<Result<Value>>, n: i64) -> bool {
+    matches!(item, Some(Ok(Value::Int(value))) if value == n.into())
 }
 
 #[test]
@@ -208,4 +215,149 @@ fn closing_closes_the_generator_that_the_body_delegates_to() {
     outer.close().expect("both bodies let the exception out");
     assert_eq!(*log.borrow(), [ExceptionKind::GeneratorExit]);
     assert!(kept.next().is_none());
+}
+
+static FEED: Description = Description {
+    name: "Feed",
+    module: "chain",
+    bases: &[],
+};
+
+// An iterator that gives `left` items, and raises ValueError once when `fail`
+// is set.
+struct Feed {
+    left: Cell<i64>,
+    fail: Cell<bool>,
+}
+
+impl Instance for Feed {
+    const CLASS: &'static Description = &FEED;
+
+    fn next(object: &Object<Self>) -> Result<Option<Value>> {
+        if object.fail.replace(false) {
+            return Err(raise!(ValueError, "feed failed"));
+        }
+        if object.left.get() == 0 {
+            return Err(raise!(StopIteration, "done"));
+        }
+        object.left.set(object.left.get() - 1);
+        Ok(Some(int(object.left.get())))
+    }
+}
+
+fn feed(left: i64) -> (Object<Feed>, Generator) {
+    let object = Object::new(Feed {
+        left: Cell::new(left),
+        fail: Cell::new(false),
+    });
+    let generator = Generator::stepping(AnyObject::from(object.clone()));
+    (object, generator)
+}
+
+#[test]
+fn stepping_takes_items_until_next_stops() {
+    let (_, items) = feed(3);
+    assert_eq!(items.count(), 3);
+}
+
+#[test]
+fn an_error_from_next_leaves_the_generator_open() {
+    let (object, mut items) = feed(2);
+    object.fail.set(true);
+    assert!(items.next().is_some_and(|item| item.is_err()));
+    assert!(items.next().is_some_and(|item| item.is_ok()));
+    assert_eq!(items.count(), 1);
+}
+
+static RESTARTS: Description = Description {
+    name: "Restarts",
+    module: "chain",
+    bases: &[],
+};
+
+// An iterator whose `__iter__` counts the passes that start over it. Each pass
+// yields the count, and `__next__` is never called.
+struct Restarts {
+    passes: Cell<i64>,
+}
+
+impl Instance for Restarts {
+    const CLASS: &'static Description = &RESTARTS;
+
+    fn iter(object: &Object<Self>) -> Result<Option<Generator>> {
+        object.passes.set(object.passes.get() + 1);
+        Ok(Some(Generator::new(iter::once(Ok(int(object
+            .passes
+            .get()))))))
+    }
+
+    fn next(_: &Object<Self>) -> Result<Option<Value>> {
+        Err(raise!(StopIteration, "done"))
+    }
+}
+
+#[test]
+fn restart_starts_a_pass_over_a_stepping_generator_with_iter() {
+    let object = Object::new(Restarts {
+        passes: Cell::new(0),
+    });
+    let generator = Generator::stepping(AnyObject::from(object.clone()));
+    let mut first = generator.restart().unwrap();
+    assert_eq!(object.passes.get(), 1);
+    assert!(is_int(first.next(), 1));
+    let mut second = generator.restart().unwrap();
+    assert_eq!(object.passes.get(), 2);
+    assert!(is_int(second.next(), 2));
+}
+
+#[test]
+fn restart_of_other_generators_is_the_same_generator() {
+    let generator = Generator::new([Ok(int(1)), Ok(int(2))].into_iter());
+    let mut first = generator.restart().unwrap();
+    assert!(is_int(first.next(), 1));
+    let mut second = generator.restart().unwrap();
+    assert!(is_int(second.next(), 2));
+    assert!(generator.clone().next().is_none());
+}
+
+// An iterator whose `__next__` pulls from the generator that steps it, a
+// given number of times.
+struct Reentry {
+    generator: RefCell<Option<Generator>>,
+    left: Cell<i64>,
+}
+
+static REENTRY: Description = Description {
+    name: "Reentry",
+    module: "chain",
+    bases: &[],
+};
+
+impl Instance for Reentry {
+    const CLASS: &'static Description = &REENTRY;
+
+    fn next(object: &Object<Self>) -> Result<Option<Value>> {
+        if object.left.get() == 0 {
+            return Err(raise!(StopIteration, "done"));
+        }
+        object.left.set(object.left.get() - 1);
+        let mut generator = object.generator.borrow().clone().expect("set before use");
+        match generator.next() {
+            Some(item) => item.map(Some),
+            None => Err(raise!(StopIteration, "done")),
+        }
+    }
+}
+
+#[test]
+fn next_of_a_stepping_generator_can_reach_the_generator_again() {
+    let object = Object::new(Reentry {
+        generator: RefCell::new(None),
+        left: Cell::new(3),
+    });
+    let generator = Generator::stepping(AnyObject::from(object.clone()));
+    *object.generator.borrow_mut() = Some(generator.clone());
+    let mut items = generator;
+    assert!(items.next().is_none());
+    assert_eq!(object.left.get(), 0);
 }

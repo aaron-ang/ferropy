@@ -1,10 +1,11 @@
 //! Check the tuple and list targets that unpack a value. Unpacking an object
 //! whose class defines `__getitem__` runs that method through the old sequence
 //! protocol, which the emitter does not run, so such an object is rejected. A
-//! program without any `__getitem__` skips the check. A literal value is checked
-//! element by element. Any other value is checked by the types that ty gives it
-//! and its elements, at each depth of the target. An iterable whose element types
-//! ty does not give is rejected too, since it may hold such objects.
+//! program in which every class with a `__getitem__` also has an `__iter__` skips
+//! the check. A literal value is checked element by element. Any other value is
+//! checked by the types that ty gives it and its elements, at each depth of the
+//! target. An iterable whose element types ty does not give is rejected too, since
+//! it may hold such objects.
 
 use ruff_python_ast::Expr;
 use ruff_text_size::{Ranged, TextRange};
@@ -21,7 +22,7 @@ impl<'db> Validator<'_, 'db> {
     // Check the targets that a `for` loop or a comprehension unpacks from its
     // iterable. A literal iterable gives each element to the target.
     pub(super) fn check_iterated_unpacking(&mut self, target: &Expr, iter: &Expr) {
-        if sequence_elements(target).is_none() || !self.program_defines_getitem() {
+        if sequence_elements(target).is_none() || !self.program_unpacks_by_index() {
             return;
         }
         if let Some(elements) = sequence_elements(iter) {
@@ -76,7 +77,7 @@ impl<'db> Validator<'_, 'db> {
         let Some(targets) = sequence_elements(target) else {
             return;
         };
-        if !self.program_defines_getitem() {
+        if !self.program_unpacks_by_index() {
             return;
         }
         if let Some(values) = sequence_elements(value)
@@ -147,15 +148,20 @@ impl<'db> Validator<'_, 'db> {
         }
     }
 
-    // Report whether the program has a class that defines `__getitem__`, which
-    // is what makes unpacking an object a use of the feature.
-    fn program_defines_getitem(&self) -> bool {
-        (0..self.classes.entries.len())
-            .any(|class| self.classes.defined(class, Dunder::GetItem).is_some())
+    // Report whether unpacking an object of the class at `class` reads it by
+    // index: it defines `__getitem__` but not `__iter__`.
+    fn unpacks_by_index(&self, class: usize) -> bool {
+        self.classes.defined(class, Dunder::GetItem).is_some()
+            && self.classes.defined(class, Dunder::Iter).is_none()
     }
 
-    // Report whether `ty` is an object whose class or a subclass defines
-    // `__getitem__`.
+    // Report whether the program has a class whose objects unpack by index.
+    fn program_unpacks_by_index(&self) -> bool {
+        (0..self.classes.entries.len()).any(|class| self.unpacks_by_index(class))
+    }
+
+    // Report whether `ty` is an object with a class in its family that unpacks
+    // by index.
     fn indexable_object(&self, ty: Type<'db>) -> bool {
         let Ok(RustType::Object(class)) = self.rust_type(ty) else {
             return false;
@@ -163,14 +169,14 @@ impl<'db> Validator<'_, 'db> {
         self.program
             .classes
             .family(class.index)
-            .any(|concrete| self.classes.defined(concrete, Dunder::GetItem).is_some())
+            .any(|concrete| self.unpacks_by_index(concrete))
     }
 
     // The types of the elements that iterating the values of `ty` gives, or
     // `None` when ty does not give them. A dict gives its keys. A tuple gives all
     // of its type arguments, since ty gives no type per position. A dynamic or
-    // unmapped type already has an error, and a scalar, a string, bytes, an object
-    // or a callable gives no elements that the gate needs to see.
+    // unmapped type already has an error, and a scalar, a string, bytes or a
+    // callable gives no elements that the gate needs to see.
     fn elements_of(&self, ty: Type<'db>) -> Option<Vec<Type<'db>>> {
         let db = self.model.db();
         let environment = self.model.program_environment();
@@ -198,6 +204,9 @@ impl<'db> Validator<'_, 'db> {
                 items.extend(specialization.types(db).iter().copied());
             } else {
                 match self.rust_type(member) {
+                    Ok(RustType::Object(class)) => {
+                        items.extend(self.object_elements(class.index)?);
+                    }
                     // An unmapped type has its own error.
                     Err(_)
                     | Ok(
@@ -211,11 +220,36 @@ impl<'db> Validator<'_, 'db> {
                         | RustType::Bytes
                         | RustType::Function
                         | RustType::Callable(_)
-                        | RustType::Exception
-                        | RustType::Object(_),
+                        | RustType::Exception,
                     ) => {}
                     _ => return None,
                 }
+            }
+        }
+        Some(items)
+    }
+
+    // The types of the items that objects of the class at `class` and of its
+    // subclasses give: those of the generator that `__iter__` returns, or the
+    // result of `__next__` of the object that it returns. A method without a
+    // return annotation has its own error.
+    fn object_elements(&self, class: usize) -> Option<Vec<Type<'db>>> {
+        let returned = |concrete, dunder| {
+            let method = self.special_method(concrete, dunder)?;
+            let ty = self.annotated(method, method.def.returns.as_deref()?)?;
+            Some((ty, self.return_type(method)))
+        };
+        let mut items = Vec::new();
+        for concrete in self.program.classes.family(class) {
+            match returned(concrete, Dunder::Iter) {
+                Some((_, Some(RustType::Object(iterator)))) => items.extend(
+                    self.program
+                        .classes
+                        .family(iterator.index)
+                        .filter_map(|iterator| Some(returned(iterator, Dunder::Next)?.0)),
+                ),
+                Some((iterator, _)) => items.extend(self.elements_of(iterator)?),
+                None => {}
             }
         }
         Some(items)

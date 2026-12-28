@@ -294,10 +294,18 @@ impl Emitter<'_, '_> {
                 target,
             });
         }
-        let (iterable, ty) = self.expr(iter)?;
+        let (iterable, ty) = expr::started(self.expr(iter)?, self.shared.next_method);
         match ty {
             List | Tuple => {}
             RustType::Set | RustType::FrozenSet | RustType::Generator => {
+                return Ok(Head {
+                    iterable,
+                    binding: Binding::Fallible,
+                    target,
+                });
+            }
+            RustType::Object(_) => {
+                let iterable = self.object_items(iter.range(), (iterable, ty))?;
                 return Ok(Head {
                     iterable,
                     binding: Binding::Fallible,

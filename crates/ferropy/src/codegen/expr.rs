@@ -173,6 +173,17 @@ pub(super) fn mismatch() -> TokenStream {
     quote!({ return Err(rt::Exception::MISMATCH) })
 }
 
+// Start a pass over a generator. A generator that steps an iterator object
+// calls the object's `__iter__` again, which only a program with a `__next__`
+// can observe, so other programs keep the generator as it is.
+pub(super) fn started((code, ty): Typed, next_method: bool) -> Typed {
+    if ty == RustType::Generator && next_method {
+        (quote!(#code.restart()?), ty)
+    } else {
+        (code, ty)
+    }
+}
+
 // Convert a value to a representation that holds it, or return `None` when
 // the emitter has no conversion.
 pub(super) fn convert((code, ty): Typed, target: RustType) -> Option<TokenStream> {
@@ -184,6 +195,8 @@ pub(super) fn convert((code, ty): Typed, target: RustType) -> Option<TokenStream
             quote!(#number.integer()?)
         }
         (_, RustType::Value) => boxed((code, ty)),
+        (RustType::Value, RustType::Generator) => quote!(rt::object::stepping(#code)),
+        (RustType::Value, RustType::Iterable) => quote!(rt::Iterable::object(#code)),
         (RustType::Value, _) => {
             let unboxed = unbox(code, target).ok()?;
             convert(unboxed, target)?
@@ -203,6 +216,14 @@ pub(super) fn convert((code, ty): Typed, target: RustType) -> Option<TokenStream
             quote!(rt::Iterable::from(#code))
         }
         (RustType::Iterable, RustType::Generator) => quote!(#code.iter()),
+        (RustType::Object(_), RustType::Generator) => {
+            let value = boxed((code, ty));
+            quote!(rt::object::stepping(#value))
+        }
+        (RustType::Object(_), RustType::Iterable) => {
+            let value = boxed((code, ty));
+            quote!(rt::Iterable::object(#value))
+        }
         (RustType::None, RustType::Optional(_)) => discard(&code, quote!(None)),
         (RustType::Optional(inner), RustType::Optional(RustType::Number)) if inner.is_numeric() => {
             quote!(#code.map(PyNumber::from))

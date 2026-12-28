@@ -43,6 +43,9 @@ pub(super) struct Shared {
     // Whether a module names the built-in `StopIteration`. Only then can a
     // program raise it, so a loop over a generator expression stores it.
     pub(super) stop_iteration: bool,
+    // Whether a class defines `__next__`. Only then can a generator step an
+    // iterator object, whose `__iter__` a new pass over the generator calls.
+    pub(super) next_method: bool,
     pub(super) kind: Crate,
 }
 

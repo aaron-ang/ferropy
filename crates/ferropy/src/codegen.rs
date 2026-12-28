@@ -55,7 +55,7 @@ use ty_module_resolver::{ImportingFile, ModuleName};
 pub(crate) use self::expr::signed_literal;
 use self::module::{declare_globals, emit_module, identifiers, runtime_imports};
 use self::state::{Emitter, Shared, Signature};
-use crate::analysis::{classes::Classes, ownership::Operations};
+use crate::analysis::{classes::Classes, dunder::Dunder, ownership::Operations};
 use crate::db::TranspilerDb;
 use crate::diagnostics::{OutputFormat, Rejection, Report};
 use crate::program::{self, Module, Program, Root};
@@ -813,6 +813,8 @@ fn emit<'db>(
         stop_iteration: program.modules.iter().any(|module| {
             analysis::exceptions::names_stop_iteration(&module.model, module.parsed.suite())
         }),
+        next_method: (0..classes.entries.len())
+            .any(|class| classes.defined(class, Dunder::Next).is_some()),
         kind,
     };
     for index in 0..program.modules.len() {

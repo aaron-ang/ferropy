@@ -63,6 +63,12 @@ or in what order. Native code can make a different number of them than
 CPython, and an inconsistent `__lt__` can leave the values in another order.
 Sorting never loses or repeats a value.
 
+## Starred unpacking of an object
+
+For `a, *rest = x`, Python does not specify how often it calls `__iter__`.
+CPython calls the `__iter__` of the iterator once more before it collects the
+rest. Native code collects every item in one pass.
+
 ## `list.index` before Python 3.14
 
 When `list.index` finds nothing, CPython 3.11 to 3.13 call the `__repr__` of
@@ -128,9 +134,9 @@ In a program built without CPython, `except` and `finally` do not run when
 the stack overflows, when the allocator runs out of memory, when Ctrl-C
 interrupts the program, or when `print` cannot write its output. The program
 ends instead. A sequence repetition whose result does not fit in memory
-raises `MemoryError`, which they do handle. Generators that iterate over
-each other share the stack, so a chain of 20,000 can overflow it where
-CPython has no such limit.
+raises `MemoryError`, which they do handle. Generators and objects with a
+`__next__` share the stack when one iterates over another, so a chain of
+20,000 of them can overflow it where CPython has no such limit.
 
 ## Functions as values in native code
 

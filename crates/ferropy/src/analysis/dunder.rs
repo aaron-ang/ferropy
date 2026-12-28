@@ -135,6 +135,10 @@ pub(crate) enum Dunder {
     SetItem,
     #[strum(serialize = "__delitem__")]
     DelItem,
+    #[strum(serialize = "__iter__")]
+    Iter,
+    #[strum(serialize = "__next__")]
+    Next,
 }
 
 /// What a method does, which the predicates of [`Dunder`] answer for.
@@ -175,6 +179,9 @@ enum Kind {
     /// `__format__`, which an f-string field and `format()` call with the spec,
     /// and which the runtime calls for an object it formats.
     Format,
+    /// `__iter__` and `__next__`, which a loop, a conversion or the runtime
+    /// calls to take the items of an object.
+    Iteration,
 }
 
 impl Dunder {
@@ -233,6 +240,7 @@ impl Dunder {
             Self::Round => Kind::Round,
             Self::Format => Kind::Format,
             Self::GetItem | Self::SetItem | Self::DelItem => Kind::Item,
+            Self::Iter | Self::Next => Kind::Iteration,
         }
     }
 
@@ -254,7 +262,8 @@ impl Dunder {
             | Kind::Index
             | Kind::Convert
             | Kind::Round
-            | Kind::Format => false,
+            | Kind::Format
+            | Kind::Iteration => false,
         }
     }
 
@@ -274,7 +283,8 @@ impl Dunder {
             | Kind::Index
             | Kind::Convert
             | Kind::Round
-            | Kind::Format => false,
+            | Kind::Format
+            | Kind::Iteration => false,
         }
     }
 
@@ -288,7 +298,8 @@ impl Dunder {
             | Kind::Ordering
             | Kind::Truth
             | Kind::Index
-            | Kind::Format => true,
+            | Kind::Format
+            | Kind::Iteration => true,
             Kind::Init
             | Kind::Binary
             | Kind::InPlace
@@ -314,7 +325,8 @@ impl Dunder {
             | Kind::Unary
             | Kind::Truth
             | Kind::Index
-            | Kind::Convert => Some(1),
+            | Kind::Convert
+            | Kind::Iteration => Some(1),
             Kind::Eq
             | Kind::Ordering
             | Kind::Binary

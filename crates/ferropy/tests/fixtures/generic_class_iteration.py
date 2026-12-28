@@ -78,3 +78,21 @@ if b is not None:
 w: Linked[float] = Linked([1, 2.5])
 print([x * 2 for x in w.walk()])
 print("end")
+
+
+class Stack(Generic[T]):
+    def __init__(self, items: list[T]) -> None:
+        self.items = items
+
+    def __getitem__(self, index: int) -> T:
+        return self.items[index]
+
+    def __iter__(self) -> Iterator[T]:
+        yield from self.items
+
+
+stack = Stack([(1, 2), (3, 4)])
+for left, right in stack:
+    print(left, right)
+((low, high), last) = stack
+print(low, high, last, stack[0])

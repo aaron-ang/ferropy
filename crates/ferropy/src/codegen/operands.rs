@@ -184,6 +184,7 @@ impl Emitter<'_, '_> {
             Operand::Expr(expr) => self.source(expr),
             Operand::Read(_, expr) | Operand::Held(_, expr) => {
                 let value = self.value_operand(operand)?;
+                let value = expr::started(value, self.shared.next_method);
                 sets::typed_source(value, expr.range(), Some(self.python_type(expr)))
             }
             Operand::Value(value, at) => {

@@ -1,10 +1,10 @@
 //! Values that a parameter annotated `Iterable[T]` receives.
 
-use std::rc::Rc;
+use std::{iter, rc::Rc};
 
 use crate::{
     Generator, PyBytes, PyDict, PyFrozenSet, PyList, PySet, PyTuple, Range, Result, Source, Value,
-    View, strings,
+    View, object::iterate, strings,
 };
 
 /// An iterable that a function receives. Each pass over a container starts
@@ -25,6 +25,13 @@ enum Kind {
 impl Iterable {
     fn new(iter: impl Fn() -> Generator + 'static) -> Self {
         Self(Kind::Other(Rc::new(iter)))
+    }
+
+    /// Iterate over an object or another value, which starts a pass with
+    /// `__iter__` each time, as [`iterate`] does.
+    #[must_use]
+    pub fn object(value: Value) -> Self {
+        Self::new(move || started(iterate(value.clone())))
     }
 
     /// Iterate over one view of a dict's entries.
@@ -56,7 +63,7 @@ impl IntoIterator for &Iterable {
 
 impl From<Generator> for Iterable {
     fn from(generator: Generator) -> Self {
-        Self::new(move || generator.clone())
+        Self::new(move || started(generator.restart()))
     }
 }
 
@@ -121,6 +128,11 @@ impl From<Iterable> for Source {
             Kind::Other(_) => Self::Iterable(iterable),
         }
     }
+}
+
+// The pass that a result starts, where an error becomes the only item.
+fn started(pass: Result<Generator>) -> Generator {
+    pass.unwrap_or_else(|error| Generator::new(iter::once(Err(error))))
 }
 
 #[cfg(test)]

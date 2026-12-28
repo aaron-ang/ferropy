@@ -249,6 +249,7 @@ impl Emitter<'_, '_> {
                 | Dict
                 | RustType::Set
                 | RustType::FrozenSet
+                | RustType::Object(_)
                 | RustType::Value
         ) {
             return Err(Unsupported::error(
