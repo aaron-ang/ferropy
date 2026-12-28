@@ -79,7 +79,7 @@ fn rejects_unsupported_chained_comparisons() {
             print(1 < y < 3)
             print(y == 1 < 3)
     "}), @r#"
-    input.py:2:11: error[unsupported-syntax] identity comparison with a value other than `None` is not supported yet
+    input.py:2:11: error[unsupported-syntax] identity comparison where neither operand is known to be an object or `None` is not supported yet
     input.py:4:11: error[dynamic-type] `1 < 2 < 'a'` has type Unknown
     input.py:4:15: error[unsupported-operator] Operator `<` is not supported between objects of type `Literal[2]` and `Literal["a"]`
     input.py:5:11: error[unsupported-operator] Operator `<` is not supported between objects of type `Literal[1]` and `int | None`

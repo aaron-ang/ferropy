@@ -174,7 +174,7 @@ pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
                 }) =>
         {
             unsupported(
-                "identity comparison with a value other than `None`",
+                "identity comparison where neither operand is known to be an object or `None`",
                 PLANNED,
             )
         }
