@@ -523,6 +523,97 @@ fn overload_signatures_read_the_names_in_their_defaults() {
 }
 
 #[test]
+fn overload_defaults_read_locals_that_share_a_deleted_name() {
+    differential::compare(indoc! {"
+        from typing import overload
+
+        limit = 7
+
+
+        def clear() -> None:
+            global limit
+            del limit
+
+
+        def run(limit: int) -> None:
+            @overload
+            def show(x: int = limit) -> int: ...
+            @overload
+            def show(x: str) -> str: ...
+            def show(x: int | str = 1) -> int | str:
+                return x
+
+            print(show(2), show('a'))
+
+
+        clear()
+        run(1)
+    "});
+}
+
+#[test]
+fn overload_defaults_read_a_deleted_module_name() {
+    differential::compare_error(indoc! {"
+        from typing import overload
+
+        limit = 7
+
+
+        def clear() -> None:
+            global limit
+            del limit
+
+
+        def run() -> None:
+            @overload
+            def show(x: int = limit) -> int: ...
+            @overload
+            def show(x: str) -> str: ...
+            def show(x: int | str = 1) -> int | str:
+                return x
+
+            print(show(2), show('a'))
+
+
+        run()
+        clear()
+        run()
+    "});
+}
+
+#[test]
+fn overload_defaults_read_a_deleted_name_that_the_function_assigned() {
+    differential::compare_error(indoc! {"
+        from typing import overload
+
+        limit = 7
+
+
+        def clear() -> None:
+            global limit
+            del limit
+
+
+        def run() -> None:
+            global limit
+            limit = 2
+            clear()
+
+            @overload
+            def show(x: int = limit) -> int: ...
+            @overload
+            def show(x: str) -> str: ...
+            def show(x: int | str = 1) -> int | str:
+                return x
+
+            print(show(2), show('a'))
+
+
+        run()
+    "});
+}
+
+#[test]
 fn rejects_overload_signatures_that_run_code() {
     insta::assert_snapshot!(differential::rejected(indoc! {r#"
         from collections.abc import Callable
