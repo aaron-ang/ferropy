@@ -817,3 +817,15 @@ fn rejects_reading_an_alias_that_can_be_a_function_through_an_object() {
     input.py:28:37: error[unsupported-syntax] reading `maybe`, which a class can set to a function, through an object is not supported yet
     ");
 }
+
+#[test]
+fn rejects_alias_of_a_name_that_a_module_binds_in_a_block() {
+    insta::assert_snapshot!(differential::rejected([
+        ("input.py", "import lib\nX = lib.C\nY = lib.N\ntype Z = lib.C\nx: Y = 1\nprint(x)\n"),
+        ("lib.py", "import other\nif other.flag():\n    from other import C, N\n"),
+        ("other.py", "class C: pass\nN = int\ndef flag() -> bool:\n    return False\n"),
+    ]), @"
+    input.py:2:5: error[unsupported-operation] reading `C`, which `lib` binds in a block is not supported
+    input.py:3:5: error[unsupported-operation] reading `N`, which `lib` binds in a block is not supported
+    ");
+}

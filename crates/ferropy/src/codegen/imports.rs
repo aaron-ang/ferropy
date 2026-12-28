@@ -218,13 +218,21 @@ impl Emitter<'_, '_> {
             Expr::Attribute(attr) => {
                 let guard = self.guard_module(&attr.value)?;
                 self.push(quote!(#guard));
-                if let Some(module) = self.program.module_of(self.module, &attr.value)
-                    && self.program.modules[module].cyclic
-                {
+                if let Some(module) = self.program.module_of(self.module, &attr.value) {
                     let name = attr.attr.as_str();
-                    let (check, _) =
-                        self.read_global(module, name, RustType::None, Access::Attribute)?;
-                    self.push(quote!(#check;));
+                    if self.program.modules[module].cyclic {
+                        let (check, _) =
+                            self.read_global(module, name, RustType::None, Access::Attribute)?;
+                        self.push(quote!(#check;));
+                    } else if let Binding::Block(owner) = self.program.binding(module, name) {
+                        let owner = &self.program.modules[owner].name;
+                        return Err(Unsupported::error(
+                            attr,
+                            "unsupported-operation",
+                            format!("reading `{name}`, which `{owner}` binds in a block"),
+                            false,
+                        ));
+                    }
                 }
             }
             Expr::Subscript(subscript) => {
