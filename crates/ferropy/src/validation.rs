@@ -19,7 +19,7 @@ use ruff_python_ast::{
     ExprContext, ExprGenerator, ExprLambda, ExprList, ExprName, ExprStarred, ExprTuple,
     InterpolatedStringElement, Keyword, MatchCase, Operator, Parameter, Parameters, Pattern, Stmt,
     StmtAugAssign, StmtFor, StmtFunctionDef, StmtImportFrom, StmtRaise, StmtReturn, StmtTry,
-    StmtWith, UnaryOp,
+    StmtWhile, StmtWith, UnaryOp,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextLen, TextRange};
@@ -440,6 +440,15 @@ impl<'a, 'db> Validator<'a, 'db> {
                     clause.range,
                     &Unsupported::new("a bare `except:` clause before another clause", false),
                 );
+            }
+            // CPython raises `SyntaxError` for a jump that leaves an `except*` clause.
+            if clauses.is_star {
+                for (range, keyword) in leaving_jumps(&clause.body) {
+                    self.unsupported(
+                        range,
+                        &Unsupported::new(format!("`{keyword}` in an `except*` clause"), false),
+                    );
+                }
             }
             self.visit_except_handler(handler);
         }
@@ -2324,6 +2333,39 @@ impl<'a, 'db> Validator<'a, 'db> {
             }
         }
     }
+}
+
+// The `break`, `continue` and `return` statements in `body` that leave it. A
+// loop or a function in `body` takes the jumps of its own.
+fn leaving_jumps(body: &[Stmt]) -> Vec<(TextRange, &'static str)> {
+    struct Jumps {
+        found: Vec<(TextRange, &'static str)>,
+        loops: usize,
+    }
+    impl<'a> Visitor<'a> for Jumps {
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            match stmt {
+                Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
+                Stmt::For(StmtFor { body, orelse, .. })
+                | Stmt::While(StmtWhile { body, orelse, .. }) => {
+                    self.loops += 1;
+                    self.visit_body(body);
+                    self.loops -= 1;
+                    self.visit_body(orelse);
+                }
+                Stmt::Break(_) if self.loops == 0 => self.found.push((stmt.range(), "break")),
+                Stmt::Continue(_) if self.loops == 0 => self.found.push((stmt.range(), "continue")),
+                Stmt::Return(_) => self.found.push((stmt.range(), "return")),
+                _ => visitor::walk_stmt(self, stmt),
+            }
+        }
+    }
+    let mut jumps = Jumps {
+        found: Vec::new(),
+        loops: 0,
+    };
+    jumps.visit_body(body);
+    jumps.found
 }
 
 // Report whether a lambda takes only positional parameters.

@@ -223,6 +223,57 @@ fn rejects_a_bare_except_before_another_clause() {
 }
 
 #[test]
+fn rejects_jumps_out_of_an_except_star_clause() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        def leaves() -> int:
+            for i in range(3):
+                try:
+                    raise ExceptionGroup("g", [ValueError(i)])
+                except* ValueError:
+                    if i == 1:
+                        break
+                    continue
+            return 0
+
+        def returns() -> int:
+            try:
+                raise ExceptionGroup("g", [ValueError(1)])
+            except* ValueError:
+                return 1
+            return 0
+
+        print(leaves(), returns())
+    "#}), @"
+    input.py:7:17: error[unsupported-syntax] `break` in an `except*` clause is not supported
+    input.py:8:13: error[unsupported-syntax] `continue` in an `except*` clause is not supported
+    input.py:15:9: error[unsupported-syntax] `return` in an `except*` clause is not supported
+    ");
+}
+
+#[test]
+fn except_star_clauses_run_jumps_of_loops_and_functions_they_contain() {
+    differential::compare(indoc! {r#"
+        def loops() -> int:
+            result = 0
+            try:
+                raise ExceptionGroup("g", [ValueError(1)])
+            except* ValueError:
+                total = 0
+                for i in range(5):
+                    if i == 3:
+                        break
+                    total += i
+                    continue
+                def inner() -> int:
+                    return total
+                result = inner()
+            return result
+
+        print(loops())
+    "#});
+}
+
+#[test]
 fn rejects_what_except_star_cannot_translate() {
     insta::assert_snapshot!(differential::rejected(indoc! {r#"
         def groups() -> None:
