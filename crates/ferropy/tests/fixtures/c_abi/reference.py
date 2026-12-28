@@ -31,6 +31,8 @@ for value in [-(2**63), -(2**63) + 1, -1, 0, 1, 2**63 - 2, 2**63 - 1]:
 print(f"successor:0:{finance.successor(41)}")
 print(f"predecessor:0:{finance.predecessor(41)}")
 print(f"square_quotient:0:{finance.square_quotient(2**63 - 1)}")
+print(f"integer_names:0:{finance.integer_names(*range(1, 12))}")
+print(f"float_name:0:{bits(finance.float_name(2.5)):016x}")
 print("null:3")
 print(f"bool_calls:0:{finance.bool_calls()}")
 finance.count_bool_result()

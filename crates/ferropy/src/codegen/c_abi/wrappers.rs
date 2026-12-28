@@ -23,8 +23,8 @@ pub(super) fn function(function: &Function) -> TokenStream {
     let call = quote!(super::#inner(#(#values),*).map_err(Failure::Python));
     let call = match function.returns {
         Scalar::Bool => call,
-        Scalar::Float => quote!(#call.and_then(float)),
-        Scalar::Int => quote!(#call.and_then(integer)),
+        Scalar::Float => quote!(#call.and_then(self::float)),
+        Scalar::Int => quote!(#call.and_then(self::integer)),
     };
     let doc = format!(
         " Call the selected Python function `{}`.",
@@ -101,6 +101,16 @@ fn parameters(function: &Function) -> Vec<Ident> {
                     | "or_eq"
                     | "xor"
                     | "xor_eq"
+                    | "asm"
+                    | "typeof"
+                    | "typeof_unqual"
+                    | "concept"
+                    | "requires"
+                    | "constinit"
+                    | "co_await"
+                    | "co_return"
+                    | "co_yield"
+                    | "int64_t"
             ) {
                 base.push('2');
             }

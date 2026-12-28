@@ -82,6 +82,19 @@ def bool_calls() -> int:
     return _bool_calls
 
 
+@export
+def float_name(float: float) -> float:
+    return float
+
+
+@export
+def integer_names(integer: int, int64_t: int, asm: int, typeof: int, typeof_unqual: int,
+                  concept: int, requires: int, constinit: int, co_await: int,
+                  co_return: int, co_yield: int) -> int:
+    return (integer + int64_t + asm + typeof + typeof_unqual + concept + requires
+            + constinit + co_await + co_return + co_yield)
+
+
 def unselected(value: int) -> int:
     return value + 1
 

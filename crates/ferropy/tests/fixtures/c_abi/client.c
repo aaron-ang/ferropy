@@ -84,6 +84,12 @@ static void integer_results(void) {
     status = ferropy_finance_square_quotient(INT64_MAX, &value, NULL);
     integer_status("square_quotient", status, value);
 
+    status = ferropy_finance_integer_names(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, &value, NULL);
+    integer_status("integer_names", status, value);
+    double named = 0.0;
+    status = ferropy_finance_float_name(2.5, &named, NULL);
+    number("float_name", status, named);
+
     status = ferropy_finance_count_bool_result(NULL, NULL);
     printf("null:%u\n", (unsigned)status);
     status = ferropy_finance_bool_calls(&value, NULL);
