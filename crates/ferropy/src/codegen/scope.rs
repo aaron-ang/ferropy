@@ -644,7 +644,13 @@ impl Emitter<'_, '_> {
                 self.location(node.start())
             );
         }
-        if local.parameter {
+        // A method takes `self` as an object of one class, while another object
+        // of type `Self` can have any subclass.
+        let object = matches!(
+            (local.ty, joined),
+            (RustType::Object(_), RustType::Object(_))
+        );
+        if local.parameter && !(object && local.storage != Storage::Handed) {
             // Parameters take the first slots, in order.
             if let Some(storage) = self.widen_parameter(local.slot, ty) {
                 self.locals.get_mut(key).expect("local exists").ty = storage;

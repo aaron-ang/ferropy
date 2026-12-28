@@ -931,7 +931,9 @@ impl Emitter<'_, '_> {
         let dunder = name.parse::<Dunder>().ok();
         let called = match self.classes.lookup(class, name) {
             Lookup::Function {
-                role: Role::Method, ..
+                owner,
+                role: Role::Method,
+                ..
             } => {
                 let Some(object) = call.arguments.args.first() else {
                     return Err(without_object(call));
@@ -940,11 +942,26 @@ impl Emitter<'_, '_> {
                     return Err(without_object(call));
                 }
                 let (value, own) = self.object(object)?;
+                // `Self` of a class method names an object of the class that
+                // defines it, and `cls` can be a class that inherits from that.
+                let own = RustType::Object(own);
+                let base = self.program.classes.object(owner);
+                let narrows = expr::casts(own, base);
+                let value = if narrows {
+                    quote!((#value).clone())
+                } else {
+                    value
+                };
+                let (value, RustType::Object(own)) = expr::cast((value, own), base)? else {
+                    unreachable!("an object stays one")
+                };
                 let Some(targets) = self.targets(own, name, |_| class) else {
                     return self.undeclared_class(call, inferred);
                 };
                 let label = original(&targets[0].1.name).to_owned();
-                if let [(_, sig)] = targets.as_slice() {
+                if let [(_, sig)] = targets.as_slice()
+                    && !narrows
+                {
                     return Ok(imports::guarded(
                         guard,
                         self.invoke(call, sig.clone(), &label)?,

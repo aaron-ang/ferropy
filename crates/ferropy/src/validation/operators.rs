@@ -53,17 +53,23 @@ impl<'a> Validator<'a, '_> {
     // annotation that has a Rust type.
     pub(super) fn parameter_type(&self, method: Method, index: usize) -> Option<RustType> {
         let mut parameters = method.def.parameters.iter_non_variadic_params();
-        self.annotated_type(method, parameters.nth(index)?.annotation()?)
+        // The method takes every object that the class with its body allows.
+        self.annotated_type(method, method.owner, parameters.nth(index)?.annotation()?)
     }
 
     pub(super) fn return_type(&self, method: Method) -> Option<RustType> {
-        self.annotated_type(method, method.def.returns.as_deref()?)
+        self.annotated_type(method, method.concrete, method.def.returns.as_deref()?)
     }
 
-    fn annotated_type(&self, method: Method, annotation: &Expr) -> Option<RustType> {
+    fn annotated_type(
+        &self,
+        method: Method,
+        enclosing: usize,
+        annotation: &Expr,
+    ) -> Option<RustType> {
         let owner = &self.program.modules[self.classes.entries[method.owner].module].model;
         let ty = annotation.inferred_type(owner)?;
-        self.type_for(method.concrete, ty).ok()
+        self.type_for(enclosing, ty).ok()
     }
 
     // Report whether the method that ty checks a call against takes a type

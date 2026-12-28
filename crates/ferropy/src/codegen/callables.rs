@@ -276,7 +276,7 @@ impl Emitter<'_, '_> {
         if let Some((code, callable)) = self.function_local(function)? {
             let mut values = Vec::new();
             for (arg, &ty) in args.into_iter().zip(&callable.params) {
-                values.push(self.converted(arg, ty, function.start())?);
+                values.push(self.converted(received(arg, ty, function)?, ty, function.start())?);
             }
             return Ok(Body {
                 setup: TokenStream::new(),
@@ -413,10 +413,11 @@ impl Emitter<'_, '_> {
 }
 
 // Give an argument that a generic function passes as a tagged value the
-// representation of the parameter that receives it.
+// representation of the parameter that receives it. A method that a subclass
+// inherits passes an object of type `Self` as one of its own class.
 fn received((code, ty): Typed, target: RustType, at: &impl Ranged) -> Result<Typed> {
     match target {
-        _ if ty != RustType::Value => Ok((code, ty)),
+        _ if ty != RustType::Value => expr::cast((code, ty), target),
         RustType::Callable(_) => expr::unbox(code, RustType::Function),
         RustType::Generator => Err(functions::unrepresented(at)),
         _ => expr::unbox(code, target),

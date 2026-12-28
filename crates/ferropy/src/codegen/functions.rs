@@ -716,24 +716,7 @@ impl Emitter<'_, '_> {
         params: &[RustType],
         returns: RustType,
     ) -> Result<TokenStream> {
-        // A capture the body does not read only passes through to sibling
-        // calls, so it must not shadow the body's own names.
-        let names = sig
-            .captures
-            .iter()
-            .map(|capture| {
-                if capture.direct {
-                    capture.local.clone()
-                } else {
-                    inherited_key(&capture.id)
-                }
-            })
-            .chain(
-                parameters(def)
-                    .skip(usize::from(self.implicit_parameter(def) == Implicit::Class))
-                    .map(|param| param.name.to_string()),
-            )
-            .collect::<Vec<_>>();
+        let names = self.parameter_names(def, sig);
         // The function keeps in cells the variables that nested functions
         // capture and that may change or be unbound when they read them.
         let prefix = format!("{}.<locals>.", sig.name);
@@ -765,6 +748,7 @@ impl Emitter<'_, '_> {
         let yields = analysis::yields(def);
         self.returns = Some(if yields { RustType::None } else { returns });
         self.declared = rebinding::declared_globals(def);
+        let widened = self.widen_objects(&names);
         let cells = self.share_parameters(&names);
         let mut body = self.block(&def.body)?;
         body = quote!(#(#cells)* #body);
@@ -785,7 +769,23 @@ impl Emitter<'_, '_> {
         let args = names
             .iter()
             .zip(&borrowed)
-            .map(|(name, &borrowed)| self.locals[name.as_str()].argument(borrowed))
+            .zip(params)
+            .map(|((name, &borrowed), ty)| {
+                let local = &self.locals[name.as_str()];
+                if self.widened.contains_key(name) {
+                    let id = local.id();
+                    quote!(#id: #ty)
+                } else {
+                    local.argument(borrowed)
+                }
+            })
+            .collect::<Vec<_>>();
+        let widened = widened
+            .into_iter()
+            .map(|(name, value)| {
+                let declaration = self.locals[name.as_str()].declaration();
+                quote!(let #declaration = #value;)
+            })
             .collect::<Vec<_>>();
         // Other modules call a module's functions, and a library's root calls
         // its entry module's.
@@ -808,9 +808,47 @@ impl Emitter<'_, '_> {
         }
         Ok(quote! {
             #visibility fn #id(#(#args),*) -> rt::Result<#returns> {
+                #(#widened)*
                 #body
             }
         })
+    }
+
+    // The names of the locals that the parameters of a function start with.
+    fn parameter_names(&self, def: &StmtFunctionDef, sig: &Signature) -> Vec<String> {
+        // A capture the body does not read only passes through to sibling
+        // calls, so it must not shadow the body's own names.
+        sig.captures
+            .iter()
+            .map(|capture| {
+                if capture.direct {
+                    capture.local.clone()
+                } else {
+                    inherited_key(&capture.id)
+                }
+            })
+            .chain(
+                parameters(def)
+                    .skip(usize::from(self.implicit_parameter(def) == Implicit::Class))
+                    .map(|param| param.name.to_string()),
+            )
+            .collect()
+    }
+
+    // Store each parameter that an earlier pass widened at its new type, and
+    // return it with its first value.
+    fn widen_objects(&mut self, names: &[String]) -> Vec<(String, TokenStream)> {
+        names
+            .iter()
+            .filter_map(|name| {
+                let widened = *self.widened.get(name)?;
+                let local = self.locals.get_mut(name)?;
+                let id = local.id();
+                let value = expr::convert((quote!(#id), local.ty), widened)?;
+                local.ty = widened;
+                Some((name.clone(), value))
+            })
+            .collect()
     }
 
     // Move each parameter that a stored generator shares into its cell.

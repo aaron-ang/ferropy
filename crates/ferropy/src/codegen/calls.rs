@@ -653,12 +653,13 @@ impl Emitter<'_, '_> {
 
 // Give the result of a call the type that the arguments make of it. A generic
 // function returns a tagged value where its return annotation names a type
-// variable.
+// variable, and a method that a subclass inherits returns the type that `Self`
+// has in the class that defines it.
 pub(super) fn specialized((code, ty): Typed, inferred: RustType) -> Result<Typed> {
     if ty == RustType::Value {
         expr::unbox(code, inferred)
     } else {
-        Ok((code, ty))
+        expr::cast((code, ty), inferred)
     }
 }
 

@@ -1556,3 +1556,13 @@ fn rejects_methods_of_cls_with_objects_of_a_base_class() {
         print(B.c(A()))
     "#}), @"input.py:7:16: error[unsupported-syntax] calling `m` of `cls` without an object of type `Self` as the first argument is not supported");
 }
+
+#[test]
+fn self_types_hold_objects_of_every_subclass() {
+    differential::compare(include_str!("../fixtures/self_types.py"));
+}
+
+#[test]
+fn methods_rebind_self_and_pass_it_to_functions() {
+    differential::compare(include_str!("../fixtures/self_types_rebound.py"));
+}
