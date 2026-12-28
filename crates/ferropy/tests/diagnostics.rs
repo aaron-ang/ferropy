@@ -352,7 +352,19 @@ fn comprehension_reported_as_construct() {
         def f(n: int) -> int:
             return sum(i for i in range(n) if n)
     "});
-    insta::assert_snapshot!(errors, @"input.py:2:16: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet");
+    insta::assert_snapshot!(errors, @"input.py:2:16: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method, the iterable of `min()`, `max()` or `sorted()`, or an argument of `iter()` or `next()` is not supported yet");
+}
+
+#[test]
+fn iter_with_sentinel_is_rejected_by_name() {
+    let errors = report(indoc! {"
+        def tick() -> int:
+            return 1
+        def main() -> None:
+            for v in iter(tick, 1):
+                print(v)
+    "});
+    insta::assert_snapshot!(errors, @"input.py:4:14: error[unsupported-operation] `iter` with a sentinel is not supported");
 }
 
 #[test]

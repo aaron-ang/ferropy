@@ -518,18 +518,23 @@ impl AnyObject {
         Rc::clone(&self.0).iterate()
     }
 
-    // Call the class's `__next__`. Its `StopIteration` gives `None`, the end of
-    // the items, and a class without `__next__` raises `TypeError`.
-    pub(crate) fn advance(&self) -> Result<Option<Value>> {
-        match Rc::clone(&self.0).next_item() {
-            Ok(Some(item)) => Ok(Some(item)),
-            Ok(None) => Err(raise!(
+    // Call the class's `__next__`. A class without one raises `TypeError`.
+    pub(crate) fn next_item(&self) -> Result<Value> {
+        Rc::clone(&self.0).next_item()?.ok_or_else(|| {
+            raise!(
                 TypeError,
                 "'{}' object is not an iterator",
                 self.class().name
-            )),
+            )
+        })
+    }
+
+    // Call the class's `__next__`, whose `StopIteration` gives `None`, the end
+    // of the items.
+    pub(crate) fn advance(&self) -> Result<Option<Value>> {
+        match self.next_item() {
             Err(error) if error.is(ExceptionKind::StopIteration) => Ok(None),
-            Err(error) => Err(error),
+            item => item.map(Some),
         }
     }
 

@@ -79,8 +79,8 @@ impl Generator {
         Self::from(State::Body(Suspended::new(body)))
     }
 
-    /// A generator that steps the iterator object `iterator`. Its errors do
-    /// not finish the generator, as they do not finish an iterator object.
+    /// A generator that steps the iterator object `iterator`. Neither an error
+    /// nor the end finishes it, since a new pass calls the object's `__iter__`.
     pub(crate) fn stepping(iterator: AnyObject) -> Self {
         Self::from(State::Stepping(iterator))
     }
@@ -94,16 +94,53 @@ impl Generator {
     /// Raises what `__iter__` raises, and `ValueError` if the generator is
     /// running.
     pub fn restart(&self) -> Result<Self> {
-        let stepping = {
-            let state = self.0.try_borrow().map_err(|_| executing())?;
-            match &*state {
-                State::Stepping(iterator) => Some(iterator.clone()),
-                _ => None,
-            }
-        };
-        match stepping {
+        match self.iterator()? {
             Some(iterator) => iterate(Value::Object(iterator)),
             None => Ok(self.clone()),
+        }
+    }
+
+    // The iterator object that the generator steps, if it steps one.
+    fn iterator(&self) -> Result<Option<AnyObject>> {
+        let state = self.0.try_borrow().map_err(|_| executing())?;
+        Ok(match &*state {
+            State::Stepping(iterator) => Some(iterator.clone()),
+            _ => None,
+        })
+    }
+
+    /// Take the next item, as the built-in `next` does. The generator stays
+    /// usable for the next pass over it. An iterator object raises its own
+    /// `StopIteration`, which can have arguments.
+    ///
+    /// # Errors
+    ///
+    /// Raises `StopIteration` at the end, what the generator raises, and
+    /// `ValueError` if the generator is running.
+    pub fn next_item(&self) -> Result<Value> {
+        if let Some(iterator) = self.iterator()? {
+            return iterator.next_item();
+        }
+        self.next_or_else(|| Err(Exception::new(ExceptionKind::StopIteration, "")))
+    }
+
+    /// Take the next item, or `default` at the end, as `next` with a default
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// Raises what the generator raises, and `ValueError` if the generator is
+    /// running.
+    pub fn next_or(&self, default: Value) -> Result<Value> {
+        self.next_or_else(|| Ok(default))
+    }
+
+    fn next_or_else(&self, end: impl FnOnce() -> Result<Value>) -> Result<Value> {
+        // The item is taken from a handle, so no borrow of the state is held
+        // while the generator runs.
+        match self.clone().next() {
+            Some(item) => item,
+            None => end(),
         }
     }
 
@@ -154,7 +191,7 @@ impl Iterator for Generator {
                 // The iterator's `__next__` can reach this generator again.
                 let iterator = iterator.clone();
                 drop(state);
-                return self.step(&iterator);
+                return iterator.advance().transpose();
             }
             State::Finished => return None,
         };
@@ -164,25 +201,6 @@ impl Iterator for Generator {
             drop(finished);
         }
         item
-    }
-}
-
-impl Generator {
-    // Advance the iterator without holding the state, so that its `__next__`
-    // can reach this generator again.
-    fn step(&self, iterator: &AnyObject) -> Option<Result<Value>> {
-        match iterator.advance() {
-            Ok(Some(item)) => Some(Ok(item)),
-            Ok(None) => {
-                let finished = match self.0.try_borrow_mut() {
-                    Ok(mut state) => mem::replace(&mut *state, State::Finished),
-                    Err(_) => return None,
-                };
-                drop(finished);
-                None
-            }
-            Err(error) => Some(Err(error)),
-        }
     }
 }
 

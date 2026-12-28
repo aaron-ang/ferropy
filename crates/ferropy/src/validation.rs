@@ -1727,6 +1727,11 @@ impl<'a, 'db> Validator<'a, 'db> {
             }
         }
         let consumes = self.consumes_arguments(call);
+        // `iter` and `next` take a generator that a name holds, without
+        // consuming its items in the call.
+        let takes = ["iter", "next"]
+            .iter()
+            .any(|name| analysis::builtin(self.model, &call.func, name));
         let ordering = ["min", "max", "sorted"]
             .iter()
             .any(|name| analysis::builtin(self.model, &call.func, name));
@@ -1735,7 +1740,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             _ if matches => {}
             args => {
                 for arg in args {
-                    if consumes || passed {
+                    if consumes || passed || takes {
                         self.holders.insert(arg.range());
                     }
                     match arg {

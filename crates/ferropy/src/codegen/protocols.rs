@@ -14,7 +14,7 @@ use ruff_text_size::{Ranged, TextRange};
 
 use super::operands::Operand;
 use super::{
-    Emitter,
+    Emitter, Unsupported,
     expr::{self, Typed, discard},
     functions, stmt,
 };
@@ -358,15 +358,7 @@ impl Emitter<'_, '_> {
             let value = expr::boxed((code, ty));
             return Ok(quote!(rt::object::iterate(#value)?));
         }
-        let (iterator, iterator_ty) =
-            self.dispatch(range.start(), &code, class, |scope, concrete, handle| {
-                let Some(called) =
-                    scope.method_call(range, Dunder::Iter, concrete, &handle, Vec::new())?
-                else {
-                    return scope.undeclared_class(&range, RustType::Generator);
-                };
-                Ok(called)
-            })?;
+        let (iterator, iterator_ty) = self.object_iterator(range, (code, ty))?;
         match iterator_ty {
             RustType::Generator => Ok(quote!({ #iterator })),
             RustType::Object(next) => {
@@ -397,6 +389,53 @@ impl Emitter<'_, '_> {
             // Validation rejects an `__iter__` that returns anything else.
             _ => Ok(self.undeclared_class(&range, RustType::Generator)?.0),
         }
+    }
+
+    // Call the `__iter__` of an object, which gives its iterator: a generator,
+    // or an object with a `__next__`. Every class of the object's family must
+    // return the same type, which one emitted call needs.
+    pub(super) fn object_iterator(&mut self, range: TextRange, (code, ty): Typed) -> Result<Typed> {
+        let RustType::Object(class) = ty else {
+            unreachable!("only an object has an `__iter__` to call")
+        };
+        if !self.iterators_agree(class.index) {
+            return Err(Unsupported::error(
+                &range,
+                "unsupported-operation",
+                "`iter` of an object whose classes return different iterators from `__iter__`",
+                false,
+            ));
+        }
+        self.dispatch(range.start(), &code, class, |scope, concrete, handle| {
+            let Some(called) =
+                scope.method_call(range, Dunder::Iter, concrete, &handle, Vec::new())?
+            else {
+                return scope.undeclared_class(&range, RustType::Generator);
+            };
+            Ok(called)
+        })
+    }
+
+    // Call the `__next__` of an iterator object, which lets its exceptions
+    // through, and convert its result to `inferred`.
+    pub(super) fn object_next(
+        &mut self,
+        range: TextRange,
+        (code, ty): Typed,
+        inferred: RustType,
+    ) -> Result<Typed> {
+        let result = functions::boundary(inferred);
+        let RustType::Object(class) = ty else {
+            unreachable!("only an object has a `__next__` to call")
+        };
+        self.dispatch(range.start(), &code, class, |scope, concrete, handle| {
+            let Some(called) =
+                scope.method_call(range, Dunder::Next, concrete, &handle, Vec::new())?
+            else {
+                return scope.undeclared_class(&range, result);
+            };
+            Ok((scope.converted(called, result, range.start())?, result))
+        })
     }
 
     // Report whether every class of the family at `index` returns the same

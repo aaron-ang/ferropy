@@ -289,7 +289,7 @@ impl Emitter<'_, '_> {
         if self.ty(iter).is_ok_and(|ty| ty == RustType::Iterable) {
             let (iterable, _) = self.borrowed(iter)?;
             return Ok(Head {
-                iterable: quote!(#iterable.iter()),
+                iterable: quote!(#iterable.start()?),
                 binding: Binding::Fallible,
                 target,
             });

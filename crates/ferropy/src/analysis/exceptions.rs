@@ -239,7 +239,8 @@ pub(crate) fn builtin_line(model: &SemanticModel, expr: &Expr) -> Option<Vec<&'s
     Some(iter::successors(Some(found), |name| known[name].base).collect())
 }
 
-/// Report whether `suite` names the built-in `StopIteration`. Only then can
+/// Report whether `suite` names the built-in `StopIteration` or calls the
+/// built-in `next`, which raises it at the end of a generator. Only then can
 /// a program raise it, so the emitter keeps the generators that it can
 /// interrupt apart from the loops that it cannot.
 pub(crate) fn names_stop_iteration(model: &SemanticModel, suite: &[Stmt]) -> bool {
@@ -249,7 +250,8 @@ pub(crate) fn names_stop_iteration(model: &SemanticModel, suite: &[Stmt]) -> boo
     }
     impl<'a> Visitor<'a> for Names<'_, '_> {
         fn visit_expr(&mut self, expr: &'a Expr) {
-            self.found |= analysis::builtin(self.model, expr, "StopIteration");
+            self.found |= analysis::builtin(self.model, expr, "StopIteration")
+                || analysis::builtin(self.model, expr, "next");
             visitor::walk_expr(self, expr);
         }
     }

@@ -2,7 +2,6 @@ from collections.abc import Iterable, Iterator
 
 
 class Flaky:
-
     def __init__(self, n: int) -> None:
         self.n = n
         self.i = 0
@@ -28,7 +27,6 @@ class Broken:
 
 
 class Stops:
-
     def __init__(self) -> None:
         self.i = 0
 
@@ -43,7 +41,6 @@ class Stops:
 
 
 class Wrapper:
-
     def __init__(self) -> None:
         self.flaky = Flaky(4)
 
@@ -111,9 +108,6 @@ def main() -> None:
     print("star", [*Stops()])
 
 
-main()
-
-
 class Failing:
     def __init__(self) -> None:
         self.i = 0
@@ -156,4 +150,63 @@ def extra_errors() -> None:
         print("max", err, g.i)
 
 
+def advance(it: Iterator[int]) -> None:
+    try:
+        while True:
+            print("advance", next(it))
+    except StopIteration as err:
+        print("end", err.args)
+
+
+class Empty:
+    def __iter__(self) -> "Empty":
+        print("pass")
+        return self
+
+    def __next__(self) -> int:
+        raise StopIteration
+
+
+def restart(it: Iterator[int]) -> None:
+    print("empty", next(it, 0))
+    for value in it:
+        print("never", value)
+
+
+def start(values: Iterable[int]) -> None:
+    try:
+        it = iter(values)
+        print("never", next(it))
+    except KeyError as err:
+        print("start", err)
+    try:
+        items = (value + 1 for value in values)
+        print("never")
+        print("never", next(items))
+    except KeyError as err:
+        print("start items", err)
+
+
+def builtin_errors() -> None:
+    restart(Empty())
+    start(Broken())
+    advance(Stops())
+    advance(iter([1]))
+    f = Failing()
+    print("next", next(f), next(f))
+    try:
+        next(f)
+    except ValueError as err:
+        print("next raised", err, f.i)
+    print("after", next(f, -1), f.i)
+    g = Failing()
+    print("pair", next(g, 0), next(g, 0))
+    try:
+        print(next(g, 0))
+    except ValueError as err:
+        print("default raised", err, g.i)
+
+
+main()
 extra_errors()
+builtin_errors()

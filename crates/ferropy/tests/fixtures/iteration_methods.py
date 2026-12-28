@@ -2,7 +2,6 @@ from collections.abc import Iterable, Iterator
 
 
 class Count:
-
     def __init__(self, n: int) -> None:
         self.n = n
         self.i = 0
@@ -18,7 +17,6 @@ class Count:
 
 
 class Cursor:
-
     def __init__(self, words: list[str]) -> None:
         self.words = words
         self.pos = 0
@@ -78,7 +76,6 @@ class Shifted(Base):
 
 
 class Skipper:
-
     def __init__(self, n: int) -> None:
         self.n = n
         self.i = 0
@@ -230,7 +227,6 @@ def main() -> None:
             print("pair", i, j)
 
 
-
 class Starts:
     def __init__(self, n: int) -> None:
         self.n = n
@@ -355,5 +351,69 @@ def extra() -> None:
     print("end", [*Ticker()])
 
 
+class Ones:
+    def __init__(self, n: int) -> None:
+        self.n = n
+        self.i = 0
+
+    def __iter__(self) -> "Ones":
+        return self
+
+    def __next__(self) -> int:
+        if self.i >= self.n:
+            raise StopIteration
+        self.i += 1
+        return self.i
+
+
+class Items:
+    def __init__(self) -> None:
+        self.items = [1, 2, 3]
+
+    def values(self) -> Iterator[int]:
+        return iter(self.items)
+
+
+def upto(n: int) -> Iterator[int]:
+    for i in range(n):
+        yield i
+
+
+def builtin_iteration() -> None:
+    o = Ones(3)
+    print("next", next(o), next(o, -1), next(o, -1), next(o, -1))
+    it = iter(Ones(2))
+    print("iter", next(it), next(it, 0), next(it, 0))
+    values = Items().values()
+    print("values", next(values), next(values, 0))
+    for v in values:
+        print("rest", v)
+    g = (x * x for x in [2, 3, 4])
+    print("gen", next(g), next(g, 0))
+    for v in g:
+        print("gen rest", v)
+    u = upto(2)
+    print("upto", next(u), next(u, 0), next(u, 0))
+    total = 0
+    for v in iter([4, 5, 6]):
+        total += v
+    print("total", total)
+    pair = iter((1, 2))
+    print("pair", next(pair) + next(pair, 0))
+    print("dict", next(iter({"a": 1})), next(iter("ab")), next(iter(b"cd")))
+    ratio: float = next(iter([1.5]))
+    print("numbers", ratio + 1, next(iter([True])), next(iter([False]), None))
+    print("default", next(upto(0), 2.5), next(iter([None, 4]), 1))
+    try:
+        next(Ones(0))
+    except StopIteration:
+        print("stop")
+    try:
+        next(upto(0))
+    except StopIteration:
+        print("gen stop")
+
+
 main()
 extra()
+builtin_iteration()

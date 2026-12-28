@@ -439,7 +439,7 @@ fn rejects_decorated_generators() {
         print(list(count(2)))
     "}), @"
     input.py:10:1: error[unsupported-syntax] decorator on a generator function is not supported
-    input.py:15:12: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
+    input.py:15:12: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method, the iterable of `min()`, `max()` or `sorted()`, or an argument of `iter()` or `next()` is not supported yet
     ");
 }
 

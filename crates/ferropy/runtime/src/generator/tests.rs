@@ -361,3 +361,29 @@ fn next_of_a_stepping_generator_can_reach_the_generator_again() {
     assert!(items.next().is_none());
     assert_eq!(object.left.get(), 0);
 }
+
+#[test]
+fn next_item_takes_items_then_raises_stop_iteration() {
+    let generator = Generator::new(vec![Ok(int(1))].into_iter());
+    assert!(matches!(generator.next_item(), Ok(Value::Int(n)) if n == 1.into()));
+    assert!(matches!(
+        generator.next_item(),
+        Err(error) if error.is(ExceptionKind::StopIteration)
+    ));
+}
+
+#[test]
+fn next_or_returns_the_default_only_at_the_end() {
+    let generator = Generator::new(vec![Ok(int(1))].into_iter());
+    assert!(matches!(generator.next_or(int(9)), Ok(Value::Int(n)) if n == 1.into()));
+    assert!(matches!(generator.next_or(int(9)), Ok(Value::Int(n)) if n == 9.into()));
+}
+
+#[test]
+fn next_or_passes_other_errors() {
+    let generator = Generator::new(vec![Err(raise!(ValueError, "bad"))].into_iter());
+    assert!(matches!(
+        generator.next_or(int(9)),
+        Err(error) if error.is(ExceptionKind::ValueError)
+    ));
+}
