@@ -8,7 +8,8 @@ int main(void) {
     double tax = 0.0;
     bool eligible = false;
 
-    if (ferropy_finance_calculate_tax(125.0, 0.2, &tax, &error) != FERROPY_FINANCE_OK) {
+    /* A false given_rate uses the default rate from Python. */
+    if (ferropy_finance_calculate_tax(125.0, false, 0.0, &tax, &error) != FERROPY_FINANCE_OK) {
         fprintf(stderr, "%s\n", message);
         return 1;
     }

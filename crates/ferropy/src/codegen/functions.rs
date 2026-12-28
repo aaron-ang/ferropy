@@ -10,7 +10,7 @@ use ruff_text_size::Ranged;
 
 use ty_python_semantic::types::Type;
 
-use super::{Crate, Emitter, Signature, expr, scope::Storage, state::Kind};
+use super::{Emitter, Signature, expr, scope::Storage, state::Kind};
 use crate::analysis::{
     self, aliases::InferredType, classes::Role, closure, decorators, dunder::Dunder, flow,
     rebinding,
@@ -279,7 +279,7 @@ impl Emitter<'_, '_> {
         // Other modules call a module's functions, and a library's root calls
         // its entry module's.
         let visibility =
-            (self.module != 0 || self.shared.kind == Crate::Library).then(|| quote!(pub(crate)));
+            (self.module != 0 || self.shared.kind.is_library()).then(|| quote!(pub(crate)));
         let places = names
             .iter()
             .map(|name| self.locals[name.as_str()].id())

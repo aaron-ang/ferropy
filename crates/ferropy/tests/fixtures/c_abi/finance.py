@@ -284,3 +284,112 @@ def optional_restrict(restrict: int | None) -> int | None:
 def mixed(small: bool | None, count: int, ratio: float | None, text: str | None,
           last: int) -> str:
     return f"{small!r}|{count}|{ratio!r}|{text!r}|{last}"
+
+
+_next = 0
+GLOBAL_VALUE = 1
+NO_VALUE = None
+
+
+def next_id() -> int:
+    global _next
+    _next += 1
+    return _next
+
+
+@export
+def id_counter() -> int:
+    return _next
+
+
+@export
+def defaulted_bool(flag: bool = True) -> bool:
+    return flag
+
+
+@export
+def defaulted_float(value: float = 0.5) -> float:
+    return value
+
+
+@export
+def defaulted_integer(value: int = 7) -> int:
+    return value
+
+
+@export
+def defaulted_text(text: str = "default") -> str:
+    return text
+
+
+@export
+def optional_default_integer(value: int | None = 3) -> int:
+    return -1 if value is None else value
+
+
+@export
+def optional_default_float(value: float | None = 0.25) -> float:
+    return -1.0 if value is None else value
+
+
+@export
+def optional_default_bool(value: bool | None = True) -> str:
+    return repr(value)
+
+
+@export
+def optional_default_text(value: str | None = "dflt") -> str:
+    return "none" if value is None else value
+
+
+@export
+def optional_none_default(value: int | None = None) -> int:
+    return -1 if value is None else value
+
+
+@export
+def expression_none_default(value: int | None = NO_VALUE) -> str:
+    return repr(value)
+
+
+@export
+def float_default(e: float = 2) -> str:
+    return repr(e)
+
+
+@export
+def integer_default(n: int = True) -> str:
+    return repr(n)
+
+
+@export
+def big_default(n: int = 10**30) -> str:
+    return str(n)
+
+
+@export
+def counted_default(value: int = next_id()) -> int:
+    return value
+
+
+@export
+def rebound_default(value: int = GLOBAL_VALUE) -> int:
+    return value
+
+
+GLOBAL_VALUE = 2
+
+
+@export
+def mixed_defaults(required: int, defaulted: int = 2, /, keyword: int = 3, *, kwonly: int = 4, last: int) -> str:
+    return f"{required}:{defaulted}:{keyword}:{kwonly}:{last}"
+
+
+@export
+def names_default(x: int = 1, given_x: int = 2, has_x: int | None = 3) -> str:
+    return f"{x}:{given_x}:{has_x}"
+
+
+@export
+def tagged(text: str, tag: str = "tag") -> str:
+    return f"{tag}:{text}"

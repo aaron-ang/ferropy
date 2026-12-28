@@ -4,6 +4,7 @@ use ty_python_semantic::SemanticModel;
 use ty_python_semantic::types::{SpecialFormType, Type as InferredKind};
 
 use crate::analysis::aliases::InferredType;
+use crate::codegen::defaults::takes_given;
 use crate::diagnostics::Report;
 use crate::program::Program;
 use crate::{analysis, exports, syntax};
@@ -26,7 +27,11 @@ pub(super) struct Type {
 pub(super) struct Function<'a> {
     pub(super) definition: &'a StmtFunctionDef,
     pub(super) symbol: String,
+    /// The position among the exports, which names the functions that read its defaults.
+    pub(super) position: usize,
     pub(super) parameters: Vec<Type>,
+    /// Whether each parameter has a flag that says if the caller gives it.
+    pub(super) given: Vec<bool>,
     pub(super) returns: Type,
 }
 
@@ -53,7 +58,7 @@ pub(super) fn check<'a>(program: &'a Program, report: &mut Report) -> Vec<Functi
     let mut functions = Vec::new();
     let mut selected = false;
     let mut strings = false;
-    for definition in exports::functions(program) {
+    for (position, definition) in exports::functions(program).enumerate() {
         selected = true;
         if !portable_name(&definition.name) {
             reject(
@@ -90,10 +95,18 @@ pub(super) fn check<'a>(program: &'a Program, report: &mut Report) -> Vec<Functi
         let returns = definition.returns.as_deref().and_then(&mut scalar);
         strings |= returns.is_some_and(|ty: Type| ty.scalar == Scalar::Str);
         if let (Some(parameters), Some(returns)) = (parameters, returns) {
+            let given = definition
+                .parameters
+                .iter_non_variadic_params()
+                .zip(&parameters)
+                .map(|(parameter, ty)| takes_given(parameter.default.as_deref(), ty.optional))
+                .collect();
             functions.push(Function {
                 definition,
                 symbol: format!("ferropy_{}_{}", module.name, definition.name),
+                position,
                 parameters,
+                given,
                 returns,
             });
         }

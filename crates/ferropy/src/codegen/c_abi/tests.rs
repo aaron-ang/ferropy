@@ -139,3 +139,71 @@ fn rejects_other_optional_spellings() {
     finance.py:6:60: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None` is not supported
     ");
 }
+
+#[test]
+fn omitted_arguments_read_their_defaults_after_conversion() {
+    let code = emit(indoc! {"
+        from ferropy import export
+
+        @export
+        def label(text: str = \"hi\", count: int = 2) -> str:
+            return text * count
+    "})
+    .unwrap();
+    let wrapper = code.split_once("fn ferropy_finance_label(").unwrap().1;
+    insta::assert_snapshot!(wrapper.split("\n    }\n").next().unwrap(), @r#"
+            r#given_text: bool,
+            r#text: *const ::std::ffi::c_char,
+            r#text_length: usize,
+            r#given_count: bool,
+            r#count: i64,
+            result: *mut AbiString,
+            error: *mut AbiError,
+        ) -> u32 {
+            self::discard();
+            unsafe {
+                self::invoke(
+                    result,
+                    error,
+                    || -> Result<String, Failure> {
+                        let __value0 = if r#given_text {
+                            Some(unsafe { self::text("text", r#text, r#text_length) }?)
+                        } else {
+                            None
+                        };
+                        super::r#label(
+                                match __value0 {
+                                    Some(present) => present,
+                                    None => super::m0::default_0_0().map_err(Failure::Python)?,
+                                },
+                                if r#given_count {
+                                    super::rt::PyNumber::Int(super::rt::PyInt::from(r#count))
+                                } else {
+                                    super::m0::default_0_1().map_err(Failure::Python)?
+                                },
+                            )
+                            .map_err(Failure::Python)
+                    },
+                )
+            }
+    "#);
+}
+
+#[test]
+fn rejects_redefined_function_with_other_defaults() {
+    let error = emit(indoc! {"
+        def name() -> str:
+            return ''
+
+        def total(first: str = name()) -> int:
+            return 1
+
+        def total(first: int | None = None, second: str | None = 'q') -> int:
+            return 2
+    "})
+    .unwrap_err();
+    insta::assert_snapshot!(error.to_string(), @"
+    finance.py:7:5: error[unsupported-syntax] redefinition of function `total` is not supported
+    finance.py:7:5: info[fallback] `total` needs the interpreter: it has an error
+    ");
+}

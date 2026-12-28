@@ -2,17 +2,21 @@
 
 use anyhow::{Result, anyhow};
 
-use quote::quote;
+use proc_macro2::TokenStream;
+use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextSize};
 
 use super::{
     Emitter, Mismatch, Signature,
     expr::Typed,
+    library,
     state::{Capture, Fallback},
 };
 
 use super::functions::{Implicit, boundary};
+use crate::exports;
+use crate::program::Program;
 use crate::rust_type::RustType;
 use crate::syntax;
 
@@ -81,6 +85,40 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
+    // The functions that C ABI wrappers call for an argument they are not
+    // given. Each runs the module's code first, as the root wrapper does, and
+    // returns the value in the type the root wrapper takes.
+    pub(super) fn c_abi_defaults(&mut self, program: &Program) -> Result<TokenStream> {
+        let mut items = TokenStream::new();
+        for (position, def) in exports::functions(program).enumerate() {
+            let Some(sig) = self.functions.get(def.name.as_str()).cloned() else {
+                continue;
+            };
+            for (index, param) in def.parameters.iter_non_variadic_params().enumerate() {
+                let Some(default) = param.default.as_deref() else {
+                    continue;
+                };
+                let optional = matches!(sig.annotated[index], RustType::Optional(_));
+                if !takes_given(Some(default), optional) {
+                    continue;
+                }
+                let at = default.range().start();
+                let wide = boundary(sig.params[index]);
+                let fallback = self.fallback(&sig, index, at)?;
+                let value = self.converted(fallback, wide, at)?;
+                let id = format_ident!("default_{position}_{index}");
+                let ty = library::qualified(&wide);
+                items.extend(quote! {
+                    pub(crate) fn #id() -> Result<#ty, rt::Error> {
+                        enter()?;
+                        Ok(#value)
+                    }
+                });
+            }
+        }
+        Ok(items)
+    }
+
     // The default a call passes for parameter `index`, which it gives no
     // argument.
     pub(super) fn fallback(
@@ -106,6 +144,13 @@ impl Emitter<'_, '_> {
             }
         })
     }
+}
+
+// Whether a C ABI call takes a flag that says whether it gives the argument.
+// An optional parameter that defaults to `None` needs none: its `has_` flag
+// alone already means None.
+pub(super) fn takes_given(default: Option<&Expr>, optional: bool) -> bool {
+    default.is_some_and(|default| !(optional && matches!(default, Expr::NoneLiteral(_))))
 }
 
 // The module state or local that holds the default a def evaluated for a

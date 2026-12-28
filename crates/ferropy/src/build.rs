@@ -126,7 +126,8 @@ impl Target {
     fn crate_kind(self) -> Crate {
         match self {
             Self::Binary => Crate::Binary,
-            Self::RustLibrary | Self::PythonExtension | Self::CAbi => Crate::Library,
+            Self::RustLibrary | Self::PythonExtension => Crate::Library,
+            Self::CAbi => Crate::CLibrary,
         }
     }
 }

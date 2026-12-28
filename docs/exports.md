@@ -66,8 +66,8 @@ the implementation's ownership requirements. A `Callable` parameter accepts a
 reference to a Rust closure. The parameter is the runtime's `Function` instead if
 the function keeps it beyond the call, such as in a container or a returned
 function, if it has a Python default, or if its type is `Callable[..., R]`.
-Python defaults remain explicit arguments in Rust and C. Python function
-docstrings appear in generated API documentation.
+Python defaults remain explicit arguments in Rust. Python function docstrings
+appear in generated API documentation.
 
 ## Python extensions
 
@@ -171,8 +171,8 @@ The initial interface accepts builtin annotations on all parameters and returns:
 | `str`             | `const char *` and `size_t` byte length | `struct Ferropy_<module>_String` buffer |
 | `X \| None`       | `bool` flag, then `X`'s parameter | `bool *has_result`, then `X`'s result |
 
-Defaults still require an argument from C. Names must use portable ASCII
-identifiers. Container, class and ownership interfaces are not supported yet.
+Names must use portable ASCII identifiers. Containers, class instances and other
+runtime-owned values are not supported.
 
 A `str` parameter is a UTF-8 pointer and byte length. The bytes need no NUL, and
 embedded NULs are allowed. A null pointer is the empty string when its length is
@@ -208,6 +208,29 @@ pointer with length zero is a present empty string, not `None`.
 An optional result is a `bool *has_result` followed by the result pointer. Both
 pointers must be non-null; a null one is status 3 before Python runs.
 Status 0 with a false `*has_result` means `None` and leaves the result untouched.
+
+A parameter with a default in Python has a `bool given_<name>` flag before its
+other C parameters. A false flag makes the call use the default that Python
+evaluated once, when it defined the function. The default keeps its Python value
+and is not converted to a C type. The argument's other C parameters are then
+ignored and not checked. An optional parameter whose default is
+written as `None` has no `given_` flag, because a false `has_` flag already means
+`None`. Any other
+optional default has both flags: `given_` false uses the default, and `given_`
+true with `has_` false passes `None`. Parameters without a default are required.
+For `def f(x: int, n: int = 1, s: str | None = None) -> int` in a module `m`,
+the header declares:
+
+```c
+uint32_t ferropy_m_f(int64_t x,
+                     bool given_n,
+                     int64_t n,
+                     bool has_s,
+                     const char *s,
+                     size_t s_length,
+                     int64_t *result,
+                     struct Ferropy_m_Error *error);
+```
 
 For `calculate_tax(amount: float) -> float` in `finance.py`, the header declares:
 

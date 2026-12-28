@@ -17,7 +17,7 @@ pub(crate) fn emit(
     path: &SystemPath,
     format: OutputFormat,
 ) -> Result<String> {
-    let (code, mut report) = match super::check(program, db, Crate::Library)? {
+    let (code, mut report) = match super::check(program, db, Crate::CLibrary)? {
         Checked::Accepted(code) => (
             Some(code),
             Report::from_ty_all(program.modules.iter().map(|module| &module.model)),
