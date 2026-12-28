@@ -1,5 +1,6 @@
 //! Emit a Rust program linked with ferropy-runtime from ty's typed syntax tree.
 
+mod arguments;
 pub(crate) mod bytes;
 pub(crate) mod c_abi;
 mod call_free;

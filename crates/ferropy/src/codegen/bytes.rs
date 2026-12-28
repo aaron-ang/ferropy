@@ -7,9 +7,9 @@ use ruff_python_ast::{Expr, ExprAttribute, ExprCall, Keyword};
 use ruff_text_size::Ranged;
 use ty_python_semantic::SemanticModel;
 
+use super::arguments::{Arguments, unsupported};
 use super::expr::{self, Typed};
-use super::sequence::Sequence;
-use super::{Emitter, Unsupported, operands::Operand};
+use super::{Emitter, operands::Operand};
 use crate::analysis;
 use crate::rust_type::RustType;
 
@@ -46,20 +46,6 @@ pub(crate) fn class_method(model: &SemanticModel, callee: &Expr) -> bool {
         matches!(attr.attr.as_str(), "fromhex" | "maketrans")
             && analysis::builtin(model, &attr.value, "bytes")
     })
-}
-
-// The arguments of a call, by the position of the parameter each fills.
-struct Arguments<'e> {
-    slots: Vec<Option<Operand<'e>>>,
-    // The statements that evaluate the receiver and the arguments first,
-    // where a call names its arguments out of order.
-    setup: Sequence,
-}
-
-impl<'e> Arguments<'e> {
-    fn get(&self, index: usize) -> Option<&Operand<'e>> {
-        self.slots.get(index)?.as_ref()
-    }
 }
 
 impl Emitter<'_, '_> {
@@ -330,69 +316,6 @@ impl Emitter<'_, '_> {
         }))
     }
 
-    // Match a call's arguments to the parameters. Python evaluates them, and
-    // `receiver` before them, in the order the call has them. An object is an
-    // integer argument, which its `__index__` gives once all are evaluated.
-    fn arguments<'e>(
-        &mut self,
-        names: &[&str],
-        args: Vec<Operand<'e>>,
-        keywords: &'e [Keyword],
-        receiver: Option<&mut TokenStream>,
-    ) -> Result<Arguments<'e>> {
-        let mut given = args.into_iter().enumerate().collect::<Vec<_>>();
-        for keyword in keywords {
-            let index = names
-                .iter()
-                .position(|&name| keyword.arg.as_deref() == Some(name));
-            let Some(index) = index else {
-                bail!("{}: keyword argument", self.location(keyword.start()));
-            };
-            given.push((index, Operand::Expr(&keyword.value)));
-        }
-        let mut setup = Sequence::default();
-        let mut objects = Vec::new();
-        for (index, operand) in &given {
-            if matches!(self.operand_type(operand), Ok(ty) if self.has_index(ty)) {
-                objects.push(*index);
-            }
-        }
-        if !objects.is_empty() || !given.is_sorted_by_key(|&(index, _)| index) {
-            if let Some(receiver) = receiver {
-                *receiver = setup.bind("receiver", quote!(&#receiver));
-            }
-            for (index, operand) in &mut given {
-                // An encoding must stay a literal.
-                if let Operand::Expr(expr) = *operand
-                    && !expr.is_literal_expr()
-                {
-                    let (code, ty) = self.expr(expr)?;
-                    let held = setup.bind(&format!("argument{index}"), code);
-                    *operand = Operand::Held((held, ty), expr);
-                }
-            }
-        }
-        let count = given.iter().map(|&(index, _)| index + 1).max();
-        let mut slots = Vec::new();
-        slots.resize_with(count.unwrap_or(0), || None);
-        for (index, operand) in given {
-            slots[index] = Some(operand);
-        }
-        // `CPython` converts the bounds of a search before the byte to find,
-        // and no other call takes two integers.
-        objects.sort_by_key(|&index| (index == 0, index));
-        for index in objects {
-            if let Some(operand) = &mut slots[index]
-                && let range = operand.range()
-                && let Operand::Held(value, _) | Operand::Value(value, _) = operand
-            {
-                let code = self.object_index(range, value.clone())?;
-                *value = (setup.bind(&format!("argument{index}"), code), RustType::Int);
-            }
-        }
-        Ok(Arguments { slots, setup })
-    }
-
     fn bytes_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
         let (value, ty) = self.borrowed_operand(operand)?;
         match ty {
@@ -414,13 +337,6 @@ impl Emitter<'_, '_> {
             RustType::None => expr::discard(&value, quote!(None)),
             _ => bail!("{}: expected bytes", self.location(operand.start())),
         })
-    }
-
-    fn count_operand(&mut self, operand: Option<&Operand>, default: i64) -> Result<TokenStream> {
-        match operand {
-            Some(operand) => self.index_operand(operand),
-            None => Ok(quote!(&PyInt::from(#default))),
-        }
     }
 }
 
@@ -466,8 +382,4 @@ fn literal<'e>(
             format!("an `{parameter}` argument that is not a string literal"),
         )),
     }
-}
-
-fn unsupported(node: &impl Ranged, construct: String) -> anyhow::Error {
-    Unsupported::operation(node, construct)
 }
