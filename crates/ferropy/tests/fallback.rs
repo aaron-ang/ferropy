@@ -16,6 +16,8 @@ mod imports;
 mod mixed;
 #[path = "fallback/packages.rs"]
 mod packages;
+#[path = "fallback/prepare.rs"]
+mod prepare;
 #[path = "fallback/processes.rs"]
 mod processes;
 #[path = "fallback/resources.rs"]

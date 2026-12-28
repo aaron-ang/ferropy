@@ -163,7 +163,7 @@ fn next_run_removes_the_files_of_a_killed_run(release: &str) {
     .unwrap();
     let run = || {
         let mut command = support::ferropy(&dir);
-        command.env("FERROPY_CACHE_DIR", support::cache()).args([
+        command.args([
             "run",
             "--backend",
             "source",
@@ -185,6 +185,8 @@ fn next_run_removes_the_files_of_a_killed_run(release: &str) {
     stdout.read_line(&mut executable).unwrap();
     let executable = Path::new(executable.trim_end());
     let lock = executable.parent().unwrap().with_extension("lock");
+    // Any other run may remove the file once the program exits.
+    let held = fs::File::open(&lock).unwrap();
     // Waiting closes the child's stdin, which the program still reads.
     let stdin = killed.stdin.take();
     killed.kill().unwrap();
@@ -197,7 +199,8 @@ fn next_run_removes_the_files_of_a_killed_run(release: &str) {
     drop(stdin);
     stdout.read_to_string(&mut String::new()).unwrap();
     // The program closes its output before the lock as it exits.
-    fs::File::open(&lock).unwrap().lock().unwrap();
+    held.lock().unwrap();
+    drop(held);
     let output = run().stdin(Stdio::null()).output().unwrap();
     assert!(output.status.success(), "{output:?}");
     assert!(!executable.parent().unwrap().exists());

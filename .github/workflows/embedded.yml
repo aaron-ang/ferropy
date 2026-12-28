@@ -65,12 +65,20 @@ jobs:
           path: ${{ env.FERROPY_TEST_ROOT }}/target/ferropy
           key: host-${{ runner.os }}-${{ runner.arch }}-${{ inputs.python }}-${{ steps.rust.outputs.cache-key }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution/**', 'Cargo.lock') }}-${{ hashFiles('crates/ferropy/host/**', 'crates/ferropy/src/build/**') }}
           restore-keys: host-${{ runner.os }}-${{ runner.arch }}-${{ inputs.python }}-${{ steps.rust.outputs.cache-key }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution/**', 'Cargo.lock') }}-
+      # Each build has its own step, so that test times leave it out.
+      - name: Build the tests
+        run: cargo nextest run -p ferropy --locked --all-features --test codegen --test fallback --test python_version --no-run
+      - name: Prepare the shared builds
+        run: cargo nextest run -p ferropy --locked --all-features --test codegen --test fallback prepare
       - name: Run the embedded interpreter's tests
         run: cargo nextest run -p ferropy --locked --all-features --test fallback
       - name: Run the selected Python release's library and interpreter tests
         run: cargo nextest run -p ferropy --locked --all-features --test codegen --test python_version -E 'test(::python_3_)'
       # PyO3 builds against each release's object layouts. Only programs
       # that fall back run on the free-threaded builds.
+      - name: Build the CPython layer's tests
+        if: ${{ !endsWith(inputs.python, 't') }}
+        run: cargo nextest run -p ferropy-cpython --locked --all-features --no-run
       - name: Run the CPython layer's tests
         if: ${{ !endsWith(inputs.python, 't') }}
         run: cargo nextest run -p ferropy-cpython --locked --all-features
