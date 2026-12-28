@@ -35,6 +35,7 @@ per_release!(global_lifetime_like_cpython);
 per_release!(native_lists_like_cpython);
 per_release!(boolean_boundaries_like_cpython);
 per_release!(mutable_projections_like_cpython);
+per_release!(["3.12" python_3_12, "3.13" python_3_13, "3.14" python_3_14, "3.15" python_3_15]: generics_like_cpython);
 per_release!(["3.14t" python_3_14t]: runs_free_threaded_from_source);
 per_release!(emits_native_sources);
 per_release!(includes_like_cpython);
@@ -389,6 +390,18 @@ fn decorators_like_cpython(python: &str) {
     } else {
         "so 27 of its 72 units run from source in the embedded CPython interpreter"
     };
+    assert!(warning.contains(expected), "{warning}");
+    same_output(&dir, &binary, &program, python);
+}
+
+// Generic functions and methods of generic classes run natively and read
+// their type parameters from their closure, whose cells the program also
+// changes and empties. 3.12 introduced type parameters.
+fn generics_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::from(include_str!("../fixtures/generic_mixed.py"));
+    let (binary, warning) = build(&dir, &program, python);
+    let expected = "so 6 of its 33 units run from source in the embedded CPython interpreter";
     assert!(warning.contains(expected), "{warning}");
     same_output(&dir, &binary, &program, python);
 }

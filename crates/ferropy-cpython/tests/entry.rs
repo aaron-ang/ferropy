@@ -134,7 +134,7 @@ unsafe extern "C" fn drops(
 static RAISES_SITES: [Site; 1] = [Site {
     lasti: 4,
     line: 2,
-    constant: None,
+    index: None,
 }];
 
 // The body raises at its one site.

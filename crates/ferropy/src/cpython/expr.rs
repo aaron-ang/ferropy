@@ -282,13 +282,6 @@ impl Emitter<'_, '_> {
     }
 
     pub(super) fn name(&mut self, name: &str, range: TextRange) -> Value {
-        if self.method && name == "__class__" {
-            // A method never binds `__class__`, and its only free variable
-            // is the class's cell, as nested scopes and generic classes
-            // run from source.
-            let site = self.site(range, sites::DEREF);
-            return Value::object(site.on(&quote!(frame.free(0, "__class__"))));
-        }
         if let Some(&repr) = self.storage.get(name) {
             let local = local_ident(name);
             let site = self.site(range, sites::LOCAL);
@@ -319,6 +312,11 @@ impl Emitter<'_, '_> {
                 return value.resharing(Reshare::local(name, local.into_token_stream()));
             }
             return value;
+        }
+        if self.free.contains(name) {
+            let site = self.free_site(name, range);
+            let index = site.index();
+            return Value::object(site.on(&quote!(frame.free(#index, #name))));
         }
         self.globals.insert(name.to_owned());
         let global = global_ident(name);

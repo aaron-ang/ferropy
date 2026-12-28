@@ -146,31 +146,41 @@ fn places_methods() {
     ");
 }
 
-// A generic class's methods read its type parameters from a scope of
-// their own, which native code does not have.
+// Generic functions and methods of generic classes read their type
+// parameters from their closure. The bound of a parameter with its function's
+// name has code that looks like the function's, so that function runs from
+// source.
 #[test]
-fn places_methods_of_generic_classes() {
+fn places_generic_functions_and_methods() {
     let source = indoc! {"
         class Box[T]:
             def kind(self) -> object:
                 return T
 
-
-        class Plain:
-            def kind(self) -> int:
-                return 1
+            def both[U](self, other: U) -> object:
+                return (T, U)
 
 
-        def untyped(x):
+        def param[T](x: T) -> object:
+            return T
+
+
+        def own[own: int](x: own) -> object:
             return x
 
 
-        print(Box().kind(), Plain().kind())
+        def untyped[T](x):
+            return x
+
+
+        print(Box().kind(), Box().both(1), param(1), own(1))
     "};
     let mixed = mixed(source, PythonVersion::PY314).unwrap();
     insta::assert_snapshot!(modes(&mixed), @"
-    __main__.Box.kind: proven, a method of a class with type parameters
-    __main__.Plain.kind: native
+    __main__.Box.kind: native
+    __main__.Box.both: native
+    __main__.param: native
+    __main__.own: proven, a type parameter with its function's name
     __main__.untyped: unproven, ty cannot prove its types
     the top level of `__main__`: proven, a module's top level
     ");

@@ -44,7 +44,7 @@ per_release!(
     rejects_other_names_for_packages,
     bundled_marked_names,
 );
-per_release!(["3.12" python_3_12, "3.13" python_3_13, "3.14" python_3_14, "3.15" python_3_15]: overrides);
+per_release!(["3.12" python_3_12, "3.13" python_3_13, "3.14" python_3_14, "3.15" python_3_15]: overrides, generics);
 per_release!(free_threaded_only: rejects_free_threaded);
 
 fn imports_without_source(python: &str) {
@@ -179,6 +179,11 @@ fn descriptors(python: &str) {
 // `typing.override` exists from 3.12, so this fixture runs there only.
 fn overrides(python: &str) {
     imports_like_source(python, "python_extension_overrides", "shapes.py");
+}
+
+// 3.12 introduced type parameters.
+fn generics(python: &str) {
+    imports_like_source(python, "python_extension_generics", "boxes.py");
 }
 
 fn module_namespace(python: &str) {
@@ -522,9 +527,6 @@ fn reports_unsupported_special_methods() {
 
         def same(f: Callable[..., int]) -> Callable[..., int]:
             return f
-        class Box[T]:
-            def __init__(self, value: T) -> None:
-                self.value = value
         class Items:
             def __iter__(self) -> Iterator[int]:
                 yield 1
@@ -541,11 +543,10 @@ fn reports_unsupported_special_methods() {
         &["--python", "--output-format", "concise"],
     );
     insta::assert_snapshot!(error, @"
-    input.py:7:9: error[unsupported-syntax] a method of a class with type parameters is not supported
-    input.py:11:9: error[unsupported-syntax] a generator or coroutine is not supported
+    input.py:8:9: error[unsupported-syntax] a generator or coroutine is not supported
+    input.py:10:9: error[unsupported-syntax] a decorated function is not supported
     input.py:13:9: error[unsupported-syntax] a decorated function is not supported
-    input.py:16:9: error[unsupported-syntax] a decorated function is not supported
-    input.py:18:9: error[unsupported-syntax] a decorated function is not supported
+    input.py:15:9: error[unsupported-syntax] a decorated function is not supported
     ");
 }
 
@@ -558,9 +559,6 @@ fn reports_unsupported_methods() {
                 return other
         class Variadic:
             def value(self, *args: int) -> int:
-                return 1
-        class Generic[T]:
-            def value(self) -> int:
                 return 1
         class Unbinds:
             def value(self) -> int:
@@ -576,9 +574,8 @@ fn reports_unsupported_methods() {
     insta::assert_snapshot!(error, @"
     input.py:2:21: error[unsupported-type] a value without a proven type is not supported
     input.py:5:9: error[unsupported-syntax] a function with `*args` or `**kwargs` is not supported
-    input.py:8:9: error[unsupported-syntax] a method of a class with type parameters is not supported
-    input.py:12:13: error[unsupported-syntax] unbinding the first parameter of a method that calls `super()` is not supported
-    input.py:16:13: error[unsupported-syntax] a function that reads the calling frame is not supported
+    input.py:9:13: error[unsupported-syntax] unbinding the first parameter of a method that calls `super()` is not supported
+    input.py:13:13: error[unsupported-syntax] a function that reads the calling frame is not supported
     ");
 }
 

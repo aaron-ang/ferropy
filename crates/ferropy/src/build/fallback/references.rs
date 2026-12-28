@@ -24,7 +24,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
-    cpython::{Candidate, ConstantUse, Module, Reference, Site, Span},
+    cpython::{Candidate, ConstantUse, Module, Operand, Reference, Site, Span},
     python_version::Release,
 };
 
@@ -96,11 +96,14 @@ def place(code, sites):
             enclosing = [i for i in instructions if encloses(i, fallback)]
             if enclosing:
                 found = max(enclosing, key=lambda i: (positions(i)[:2], [-x for x in positions(i)[2:]]))
-        constant = constant_index(instructions, fallback, usage)
-        if found is None:
-            placed.append([-1, fallback[0], constant])
+        if usage and usage[0] == 'free':
+            index = code.co_freevars.index(usage[1])
         else:
-            placed.append([found.offset, found.positions.lineno, constant])
+            index = constant_index(instructions, fallback, usage)
+        if found is None:
+            placed.append([-1, fallback[0], index])
+        else:
+            placed.append([found.offset, found.positions.lineno, index])
     return placed
 
 def codes(code):
@@ -276,14 +279,15 @@ fn site(site: &Site) -> Value {
             Candidate::BackEdge { first, last } => json!(["back", first, last]),
         })
         .collect();
-    let constant = site.constant.as_ref().map(|usage| match usage {
-        ConstantUse::Value => json!(["value"]),
-        ConstantUse::List => json!(["list"]),
-        ConstantUse::Set => json!(["set"]),
-        ConstantUse::DictKeys(count) => json!(["keys", count]),
-        ConstantUse::Text(text) => json!(["text", text]),
+    let operand = site.operand.as_ref().map(|usage| match usage {
+        Operand::Constant(ConstantUse::Value) => json!(["value"]),
+        Operand::Constant(ConstantUse::List) => json!(["list"]),
+        Operand::Constant(ConstantUse::Set) => json!(["set"]),
+        Operand::Constant(ConstantUse::DictKeys(count)) => json!(["keys", count]),
+        Operand::Free(name) => json!(["free", name]),
+        Operand::Constant(ConstantUse::Text(text)) => json!(["text", text]),
     });
-    json!([candidates, span_value(site.fallback), constant])
+    json!([candidates, span_value(site.fallback), operand])
 }
 
 fn span_value(span: Span) -> Value {
@@ -292,10 +296,10 @@ fn span_value(span: Span) -> Value {
 
 fn array(places: &[(i32, i32, Option<usize>)]) -> String {
     let mut array = String::from("[");
-    for (lasti, line, constant) in places {
+    for (lasti, line, index) in places {
         write!(
             array,
-            "Site {{ lasti: {lasti}, line: {line}, constant: {constant:?} }}, "
+            "Site {{ lasti: {lasti}, line: {line}, index: {index:?} }}, "
         )
         .expect("a `String` takes any write");
     }

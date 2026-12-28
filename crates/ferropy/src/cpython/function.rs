@@ -10,7 +10,7 @@ use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
     ExceptHandler, Expr, ExprContext, Keyword, Parameter, PythonVersion, Stmt, StmtClassDef,
-    StmtFunctionDef,
+    StmtFunctionDef, TypeParams,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
@@ -66,8 +66,8 @@ pub(super) fn emit(
 ) -> Result<Code> {
     let model = &program.modules[module].model;
     let implicit = signature(model, def, class)?;
-    if let Some(class) = class {
-        method(def, class)?;
+    if class.is_some() {
+        method(def)?;
     }
     let locals = locals(def)?;
     let super_attr = !names_super(program.modules[module].parsed.suite());
@@ -186,8 +186,8 @@ fn signature(
     let parameters = &def.parameters;
     let construct = if def.is_async {
         Some("an `async` function")
-    } else if def.type_params.is_some() {
-        Some("a generic function")
+    } else if own_name(def) {
+        Some("a type parameter with its function's name")
     } else if parameters.vararg.is_some() || parameters.kwarg.is_some() {
         Some("a function with `*args` or `**kwargs`")
     } else {
@@ -200,6 +200,19 @@ fn signature(
     Ok(class.is_some()
         && !decorators
             .any(|decorator| analysis::builtin(model, &decorator.expression, "staticmethod")))
+}
+
+// Whether a type parameter of `def` has its name. The code that evaluates
+// the parameter's bound then looks like the function's own code.
+fn own_name(def: &StmtFunctionDef) -> bool {
+    type_params(def.type_params.as_deref()).any(|name| name == def.name.as_str())
+}
+
+fn type_params(params: Option<&TypeParams>) -> impl Iterator<Item = &str> {
+    params
+        .into_iter()
+        .flatten()
+        .map(|param| param.name().as_str())
 }
 
 fn first(def: &StmtFunctionDef) -> Option<String> {
@@ -215,11 +228,10 @@ fn first(def: &StmtFunctionDef) -> Option<String> {
 // A method's body runs as the class's code compiled it, which the emitter
 // does not reproduce where the compiler treats a class's code apart:
 // bindings of `__class__`, the cell that `super()` reads, or of `super`,
-// private names that are not attributes, which CPython mangles with the
-// class's name, and the scope of a generic class's type parameters, which
-// its methods read as free variables. `super()` reads the method's first
+// and private names that are not attributes, which CPython mangles with the
+// class's name. `super()` reads the method's first
 // argument, which therefore stays bound.
-fn method(def: &StmtFunctionDef, class: &StmtClassDef) -> Result<()> {
+fn method(def: &StmtFunctionDef) -> Result<()> {
     struct Find {
         first: Option<String>,
         blocked: Option<Blocked>,
@@ -293,10 +305,6 @@ fn method(def: &StmtFunctionDef, class: &StmtClassDef) -> Result<()> {
         }
     }
 
-    if class.type_params.is_some() {
-        let construct = "a method of a class with type parameters".to_owned();
-        return Err(Blocked::Proven(def.name.range(), construct).into());
-    }
     let mut find = Find {
         first: first(def),
         blocked: None,
@@ -485,9 +493,10 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) next: usize,
     /// Where each operation emitted so far is in the function's code.
     pub(super) sites: Vec<Site>,
-    /// Whether the function is a method, whose closure holds the
-    /// `__class__` cell first if its body reads `__class__` or `super`.
-    pub(super) method: bool,
+    /// The names that the body reads from its closure if it does not bind
+    /// them: the type parameters of the function and of its class, and
+    /// `__class__` in a method.
+    pub(super) free: BTreeSet<String>,
     /// The name of the class that a method belongs to, which mangles its
     /// private attributes.
     pub(super) class: Option<String>,
@@ -524,6 +533,17 @@ impl<'a, 'db> Emitter<'a, 'db> {
         super_attr: bool,
     ) -> Self {
         let method = class.is_some();
+        let params = [
+            Some(def.type_params.as_deref()),
+            class.map(|class| class.type_params.as_deref()),
+        ];
+        let free = params
+            .into_iter()
+            .flatten()
+            .flat_map(type_params)
+            .chain(method.then_some("__class__"))
+            .map(str::to_owned)
+            .collect();
         Emitter {
             model,
             storage: BTreeMap::new(),
@@ -538,7 +558,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             handling: 0,
             next: 0,
             sites: Vec::new(),
-            method,
+            free,
             class: class.map(|class| class.name.to_string()),
             first: if method { first(def) } else { None },
             super_attr,

@@ -37,8 +37,8 @@ pub(super) const SUBSCRIPT: &[&str] = &["BINARY_SUBSCR", "BINARY_SLICE", "BINARY
 pub(super) const STORE_SUBSCRIPT: &[&str] = &["STORE_SUBSCR", "STORE_SLICE"];
 pub(super) const SLICE: &[&str] = &["BUILD_SLICE"];
 pub(super) const GLOBAL: &[&str] = &["LOAD_GLOBAL"];
-/// A free variable, such as a method's `__class__`.
-pub(super) const DEREF: &[&str] = &["LOAD_DEREF"];
+/// A free variable, such as a method's `__class__` or a type parameter.
+const DEREF: &[&str] = &["LOAD_DEREF"];
 /// The attribute of `super()` or `super(class, instance)`, which also runs
 /// the call.
 pub(super) const SUPER_ATTR: &[&str] = &["LOAD_SUPER_ATTR"];
@@ -79,7 +79,17 @@ pub(super) const JUMP_BACK: &[&str] = &["JUMP_BACKWARD"];
 pub(crate) struct Site {
     pub(crate) candidates: Vec<Candidate>,
     pub(crate) fallback: Span,
-    pub(crate) constant: Option<ConstantUse>,
+    /// What the operation loads by an index, if it does.
+    pub(crate) operand: Option<Operand>,
+}
+
+/// What an operation loads by an index that only its code tells.
+#[derive(Clone, Debug)]
+pub(crate) enum Operand {
+    /// A constant, by its index in `co_consts`.
+    Constant(ConstantUse),
+    /// The free variable named, by its index in `co_freevars`.
+    Free(String),
 }
 
 #[derive(Clone, Debug)]
@@ -138,7 +148,14 @@ impl Check {
 impl Emitter<'_, '_> {
     pub(super) fn constant_site(&mut self, range: TextRange, usage: ConstantUse) -> Check {
         let site = self.site(range, CONSTANT);
-        self.sites[site.index()].constant = Some(usage);
+        self.sites[site.index()].operand = Some(Operand::Constant(usage));
+        site
+    }
+
+    /// The site of the read at `range` of the free variable `name`.
+    pub(super) fn free_site(&mut self, name: &str, range: TextRange) -> Check {
+        let site = self.site(range, DEREF);
+        self.sites[site.index()].operand = Some(Operand::Free(name.to_owned()));
         site
     }
 
@@ -175,7 +192,7 @@ impl Emitter<'_, '_> {
         self.sites.push(Site {
             candidates,
             fallback,
-            constant: None,
+            operand: None,
         });
         Check(self.sites.len() - 1)
     }

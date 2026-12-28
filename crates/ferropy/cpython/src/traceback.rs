@@ -24,8 +24,9 @@ pub struct Site {
     pub lasti: i32,
     /// The instruction's line.
     pub line: i32,
-    /// The index of the constant this site loads from `co_consts`, if any.
-    pub constant: Option<usize>,
+    /// The index of what this site loads, if it loads a constant from
+    /// `co_consts` or a free variable that `co_freevars` names.
+    pub index: Option<usize>,
 }
 
 /// `err` with a traceback entry for `site` of the function that `frame`

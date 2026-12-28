@@ -40,7 +40,7 @@ use ruff_db::{source, system::SystemPathBuf};
 use ruff_python_ast::{PythonVersion, Stmt, StmtFunctionDef};
 use ruff_text_size::{Ranged as _, TextRange, TextSize};
 
-pub(crate) use self::sites::{Candidate, ConstantUse, Site, Span};
+pub(crate) use self::sites::{Candidate, ConstantUse, Operand, Site, Span};
 use crate::Release;
 use crate::diagnostics::{Report, effects as effect_diagnostics};
 use crate::program::Program;
