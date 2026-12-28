@@ -1,3 +1,4 @@
+mod decorators;
 mod generate;
 mod source;
 
@@ -90,7 +91,10 @@ pub(crate) fn emit(
             .map_err(|report| report.render(&db, file, path, format))?;
         anyhow::bail!("internal error: invalid syntax has no diagnostic");
     }
-    let (emitted, dynamic, blocked) = functions(&program)?;
+    let (emitted, dynamic, mut blocked) = functions(&program)?;
+    for (module, range) in decorators::unsupported(&program) {
+        blocked.push((module, range, "a decorated function".to_owned()));
+    }
     for (module, range) in dynamic {
         report.add(
             program.modules[module].model.file(),

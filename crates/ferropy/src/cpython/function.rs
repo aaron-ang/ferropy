@@ -21,11 +21,8 @@ use super::sites::{Check, Site};
 use super::values::{self, Item, Repr, Shape, Value};
 use super::{Blocked, ident, order};
 use crate::analysis::dunder::Dunder;
+use crate::analysis::{self, aliases::InferredType};
 use crate::program::Program;
-use crate::{
-    analysis::{self, aliases::InferredType},
-    exports,
-};
 
 /// A native function's code.
 pub(super) struct Code {
@@ -68,7 +65,7 @@ pub(super) fn emit(
     earlier: usize,
 ) -> Result<Code> {
     let model = &program.modules[module].model;
-    let implicit = signature(program, module, def, class)?;
+    let implicit = signature(model, def, class)?;
     if let Some(class) = class {
         method(def, class)?;
     }
@@ -177,35 +174,18 @@ fn reach_init(def: &StmtFunctionDef, class: Option<&StmtClassDef>) -> Option<Tok
 }
 
 // Every parameter but `*args` and `**kwargs` binds as the entry binds it.
-// A method may stack the decorators that return the native function or a
-// descriptor that calls it as the function, such as `property`, `staticmethod`
-// and `classmethod`. Returns whether the function's first parameter takes an
-// implicit argument: a method's instance or class, unless it is static.
+// Decorators run from source and get the function that the entry belongs to,
+// so whatever calls it reaches the native body. Returns whether the
+// function's first parameter takes an implicit argument: a method's instance
+// or class, unless it is static.
 fn signature(
-    program: &Program,
-    module: usize,
+    model: &SemanticModel,
     def: &StmtFunctionDef,
     class: Option<&StmtClassDef>,
 ) -> Result<bool> {
-    let model = &program.modules[module].model;
     let parameters = &def.parameters;
-    let (decorated, implicit) = match (def.decorator_list.as_slice(), class) {
-        ([], _) => (false, class.is_some()),
-        ([_], None) if exports::marked(program, module, def) => (false, false),
-        (decorators, Some(_)) => (
-            !decorators
-                .iter()
-                .all(|decorator| kept(model, &decorator.expression)),
-            !decorators
-                .iter()
-                .any(|decorator| analysis::builtin(model, &decorator.expression, "staticmethod")),
-        ),
-        _ => (true, false),
-    };
     let construct = if def.is_async {
         Some("an `async` function")
-    } else if decorated {
-        Some("a decorated function")
     } else if def.type_params.is_some() {
         Some("a generic function")
     } else if parameters.vararg.is_some() || parameters.kwarg.is_some() {
@@ -213,55 +193,13 @@ fn signature(
     } else {
         None
     };
-    match construct {
-        Some(construct) => Err(Blocked::Proven(def.name.range(), construct.to_owned()).into()),
-        None => Ok(implicit),
+    if let Some(construct) = construct {
+        return Err(Blocked::Proven(def.name.range(), construct.to_owned()).into());
     }
-}
-
-// Whether a method's decorator keeps the native function as the function's
-// own call: a builtin descriptor, a library decorator that returns the
-// function it is given, or an accessor of a property.
-fn kept(model: &SemanticModel, expr: &Expr) -> bool {
-    analysis::builtin(model, expr, "staticmethod")
-        || analysis::builtin(model, expr, "classmethod")
-        || library(model, expr, &["builtins"], "property")
-        || library(model, expr, &["abc"], "abstractmethod")
-        || library(model, expr, &["typing", "typing_extensions"], "final")
-        || library(model, expr, &["typing", "typing_extensions"], "override")
-        || library(model, expr, &["functools"], "cached_property")
-        || accessor(model, expr)
-}
-
-// Whether `expr` is the `setter`, `getter` or `deleter` method of a property.
-// ty types a property as a property instance rather than a class instance,
-// so the method is the check: builtins defines it on `property` alone.
-fn accessor(model: &SemanticModel, expr: &Expr) -> bool {
-    let Expr::Attribute(attribute) = expr else {
-        return false;
-    };
-    matches!(attribute.attr.as_str(), "setter" | "getter" | "deleter")
-        && library(model, expr, &["builtins"], attribute.attr.as_str())
-}
-
-// Whether ty resolves `expr` to the definition `name` of one of `modules`,
-// so that an alias or a re-export counts as the library's own.
-fn library(model: &SemanticModel, expr: &Expr, modules: &[&str], name: &str) -> bool {
-    let db = model.db();
-    let Some(definition) = expr
-        .inferred_type(model)
-        .and_then(|ty| ty.definition(db, &model.program_environment()))
-        .and_then(|definition| definition.definition())
-    else {
-        return false;
-    };
-    definition.name(db).as_deref() == Some(name)
-        && modules.iter().any(|module| {
-            model
-                .resolve_module(Some(module), 0)
-                .and_then(|resolved| resolved.file(db))
-                == Some(definition.file(db))
-        })
+    let mut decorators = def.decorator_list.iter();
+    Ok(class.is_some()
+        && !decorators
+            .any(|decorator| analysis::builtin(model, &decorator.expression, "staticmethod")))
 }
 
 fn first(def: &StmtFunctionDef) -> Option<String> {

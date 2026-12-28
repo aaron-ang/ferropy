@@ -37,7 +37,7 @@ use anyhow::{Context as _, Result};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_db::{source, system::SystemPathBuf};
-use ruff_python_ast::{PythonVersion, Stmt};
+use ruff_python_ast::{PythonVersion, Stmt, StmtFunctionDef};
 use ruff_text_size::{Ranged as _, TextRange, TextSize};
 
 pub(crate) use self::sites::{Candidate, ConstantUse, Site, Span};
@@ -184,7 +184,7 @@ pub(crate) fn emit(
         };
         let module_model = &program.modules[placement.module].model;
         let line = source::line_index(module_model.db(), module_model.file())
-            .line_index(def.start())
+            .line_index(first_line(def))
             .get();
         let line = u32::try_from(line).context("internal error: a line number overflows")?;
         let args = def.parameters.posonlyargs.len() + def.parameters.args.len();
@@ -235,6 +235,14 @@ pub(crate) fn emit(
         modules: sources,
         references,
     }))
+}
+
+// Where the line that `CPython` gives the code of `def` first starts: its
+// first decorator's expression, which can be on a later line than its `@`.
+fn first_line(def: &StmtFunctionDef) -> TextSize {
+    def.decorator_list
+        .first()
+        .map_or(def.start(), |decorator| decorator.expression.start())
 }
 
 fn runtime_imports() -> TokenStream {

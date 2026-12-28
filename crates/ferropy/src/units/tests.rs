@@ -1089,6 +1089,60 @@ fn mixed_units_run_natively_unless_unproven_or_blocked() {
     );
 }
 
+// A function under an unproven decorator runs natively, but code that uses
+// its name needs the interpreter with the decorator. A decorated function
+// whose body calls an unproven function needs the interpreter with that call.
+#[test]
+fn mixed_decorated_units_fall_back_for_their_own_reasons() {
+    let source = indoc! {"
+        def untyped_deco(f):
+            return f
+
+
+        @untyped_deco
+        def decorated(x: int) -> int:
+            return x + 1
+
+
+        def caller() -> int:
+            return decorated(1)
+
+
+        def unproven(n):
+            return n
+
+
+        @untyped_deco
+        def calls_unproven(x: int) -> int:
+            return unproven(x)
+
+
+        def ping(n: int) -> int:
+            return pong(n - 1) if n else 0
+
+
+        @untyped_deco
+        def pong(n: int) -> int:
+            return ping(n)
+
+
+        print(caller(), calls_unproven(1), ping(2))
+    "};
+    assert_eq!(
+        modes(source, &[], &[]),
+        [
+            "untyped_deco: unproven: ty cannot prove its types",
+            "decorated: native",
+            "caller: unproven: it calls `decorated`, whose decorator needs the interpreter",
+            "unproven: unproven: ty cannot prove its types",
+            "calls_unproven: unproven: it calls `unproven`, which needs the interpreter",
+            "ping: unproven: it calls `pong`, whose decorator needs the interpreter",
+            "pong: unproven: it calls `ping`, which needs the interpreter",
+            "<top>: unproven: it calls `caller`, which needs the interpreter",
+        ]
+    );
+}
+
 // A global that unproven code binds is still read from the live dict, so
 // reading it keeps native code native.
 #[test]

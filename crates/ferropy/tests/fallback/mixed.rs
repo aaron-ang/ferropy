@@ -198,7 +198,7 @@ fn frames_like_cpython(python: &str) {
     let expected = if python == "3.11" {
         "so all 70 of its 70 units run from source in the embedded CPython interpreter"
     } else {
-        "so 34 of its 70 units run from source in the embedded CPython interpreter"
+        "so 32 of its 70 units run from source in the embedded CPython interpreter"
     };
     assert!(warning.contains(expected), "{warning}");
     same_output(&dir, &binary, &program, python);
@@ -372,38 +372,24 @@ fn runs_free_threaded_from_source(python: &str) {
     );
 }
 
-// A module with a decorated function and a function that the strict gate
-// rejects falls back as a whole, and its output matches CPython. The
-// decorator's wrapper and the calls through the decorated name run from
-// source with the rest of the module.
+// Decorators run from source, and the functions they decorate run
+// natively, so a wrapper that calls one reaches native code. A function
+// under an unproven decorator runs natively too. The fixture covers
+// `functools` caches, untyped decorators that return or replace their
+// function, stacked and parenthesized decorators, methods, properties, and
+// tracebacks through wrappers, and ends with an uncaught error from a native
+// function under `functools.wraps`, so this compares the whole stdout and
+// stderr. 3.11 runs everything from source.
 fn decorators_like_cpython(python: &str) {
     let dir = support::test_dir();
-    let program = Program::from(indoc! {"
-        from typing import Callable
-
-
-        def twice(f: Callable[[int], int]) -> Callable[[int], int]:
-            def inner(x: int) -> int:
-                return f(x) * 2
-
-            return inner
-
-
-        @twice
-        def add(x: int) -> int:
-            return x + 1
-
-
-        def untyped(x: int) -> int:
-            values = range(3)
-            return add(x) + len(values)
-
-
-        print(add(3))
-        print(untyped(4))
-    "});
+    let program = Program::from(include_str!("../fixtures/decorated_mixed.py"));
     let (binary, warning) = build(&dir, &program, python);
-    assert!(warning.contains("run from source"), "{warning}");
+    let expected = if python == "3.11" {
+        "so all 72 of its 72 units run from source in the embedded CPython interpreter"
+    } else {
+        "so 27 of its 72 units run from source in the embedded CPython interpreter"
+    };
+    assert!(warning.contains(expected), "{warning}");
     same_output(&dir, &binary, &program, python);
 }
 
