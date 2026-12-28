@@ -1,0 +1,53 @@
+---
+source: crates/ferropy/tests/codegen/classes.rs
+expression: translation
+---
+mod classes {
+    use ferropy_runtime::{self as rt};
+    pub(crate) static D0: rt::Description = rt::Description {
+        name: "Base",
+        module: "__main__",
+        bases: &[],
+    };
+    /// `__main__.Base`
+    #[derive(Default)]
+    pub(crate) struct C0 {}
+    impl rt::Instance for C0 {
+        const CLASS: &'static rt::Description = &D0;
+    }
+    pub(crate) static D1: rt::Description = rt::Description {
+        name: "Two",
+        module: "__main__",
+        bases: &[],
+    };
+    /// `__main__.Two`
+    #[derive(Default)]
+    pub(crate) struct C1 {}
+    impl rt::Instance for C1 {
+        const CLASS: &'static rt::Description = &D1;
+    }
+}
+fn f1(v0: &rt::Object<crate::classes::C0>, v1: PyInt) -> rt::Result<PyInt> {
+    return Ok(v1);
+}
+fn f3(v0: &rt::Object<crate::classes::C1>, v1: PyInt) -> rt::Result<PyInt> {
+    return Ok((v1 * PyInt::from(2i64)));
+}
+fn f4(v0: &Value) -> rt::Result<PyInt> {
+    return Ok({
+        let tagged = &(*v0);
+        if let Some(object) = tagged.downcast::<rt::Object<crate::classes::C0>>() {
+            f1(&object, PyInt::from(1i64))?
+        } else if let Some(object) = tagged.downcast::<rt::Object<crate::classes::C1>>()
+        {
+            f3(&object, PyInt::from(2i64))?
+        } else {
+            return Err(rt::Exception::MISMATCH)
+        }
+    });
+}
+fn run() -> rt::Result<()> {
+    f4(&Value::from(rt::Object::new(crate::classes::C0::default())))?;
+    f4(&Value::from(rt::Object::new(crate::classes::C1::default())))?;
+    Ok(())
+}
