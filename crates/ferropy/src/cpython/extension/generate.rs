@@ -4,7 +4,7 @@ use anyhow::{Context as _, Result};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use ruff_db::source;
-use ruff_python_ast::{Stmt, StmtClassDef, StmtFunctionDef};
+use ruff_python_ast::{PythonVersion, Stmt, StmtClassDef, StmtFunctionDef};
 use ruff_text_size::{Ranged as _, TextSize};
 use ty_python_semantic::SemanticModel;
 
@@ -19,23 +19,35 @@ use crate::{
 #[derive(Default)]
 struct Emitter {
     references: Vec<Reference>,
-    bodies: [Vec<TokenStream>; 3],
-    globals: BTreeSet<String>,
+    modules: Vec<Body>,
     wrappers: Vec<TokenStream>,
     exports: Vec<String>,
     classes: Vec<String>,
-    // Each function's `def` line and index, which the module's decorators bind.
-    lines: Vec<(usize, usize)>,
+    // Each module's `def` lines and their indices, which the module's decorators bind.
+    lines: Vec<Vec<(usize, usize)>>,
 }
 
-pub(super) fn emit(program: &Program, functions: Emitted) -> Result<(String, Vec<Reference>)> {
-    let mut emitter = Emitter::default();
+// One module's Rust module: its bodies by optimization level, and its globals.
+#[derive(Default)]
+struct Body {
+    bodies: [Vec<TokenStream>; 3],
+    globals: BTreeSet<String>,
+}
+
+pub(super) fn emit(
+    program: &Program,
+    functions: Emitted,
+    python: PythonVersion,
+) -> Result<(String, Vec<Reference>)> {
+    let count = program.modules.len();
+    let mut emitter = Emitter {
+        modules: (0..count).map(|_| Body::default()).collect(),
+        lines: vec![Vec::new(); count],
+        ..Emitter::default()
+    };
     for ((module, offset), code) in functions {
-        if module != 0 {
-            continue;
-        }
-        let (def, class) = definition(program, offset)?;
-        emitter.function(program, def, class, code)?;
+        let (def, class) = definition(program, module, offset)?;
+        emitter.function(program, module, def, class, code)?;
     }
     for stmt in program.modules[0].parsed.suite() {
         if let Stmt::ClassDef(class) = stmt
@@ -48,8 +60,36 @@ pub(super) fn emit(program: &Program, functions: Emitted) -> Result<(String, Vec
             emitter.classes.push(class.name.to_string());
         }
     }
-    let source = embedded::embedded(program, &emitter.lines);
-    emitter.finish(&program.modules[0].name, &source)
+    let package = program.modules[0].path.file_stem() == Some("__init__");
+    let entry = embedded::embedded(program, 0, &emitter.lines[0]);
+    let runners: Vec<_> = (1..count)
+        .map(|module| {
+            let source = embedded::embedded(program, module, &emitter.lines[module]);
+            let run = format_ident!("run{module}");
+            quote! {
+                fn #run(module: &Bound<'_, PyModule>) -> PyResult<()> {
+                    let py = module.py();
+                    let optimize = py.import("sys")?.getattr("flags")?.getattr("optimize")?.extract::<usize>()?.min(2);
+                    let globals = module.dict();
+                    #source
+                    Ok(())
+                }
+            }
+        })
+        .collect();
+    let bundle = bundle(program);
+    // `early_bundle!` explains why these releases start the bundle early.
+    let early = python < PythonVersion::PY313;
+    let finder = finder(&bundle, &program.modules[0].name, package, early);
+    let imported = exports::public_imports(program);
+    emitter.finish(
+        &program.modules[0].name,
+        package,
+        &entry,
+        &runners,
+        finder,
+        &imported,
+    )
 }
 
 // The line of the `def` keyword, which Python records as the definition's
@@ -65,13 +105,14 @@ fn keyword_line(model: &SemanticModel, def: &StmtFunctionDef) -> Result<usize> {
         .get())
 }
 
-// The function or method that starts at `offset`, with its class if it is a
-// method.
+// The function or method that starts at `offset` in `module`, with its class
+// if it is a method.
 fn definition<'a>(
     program: &'a Program,
+    module: usize,
     offset: TextSize,
 ) -> Result<(&'a StmtFunctionDef, Option<&'a StmtClassDef>)> {
-    program.modules[0]
+    program.modules[module]
         .parsed
         .suite()
         .iter()
@@ -85,10 +126,136 @@ fn definition<'a>(
         .context("internal error: a native extension function has no definition")
 }
 
+// The modules that the extension bundles, as the table the runtime installs:
+// each bundled module with its runner, and each directory that holds bundled
+// modules but has no `__init__.py`. Returns nothing when the entry is alone.
+fn bundle(program: &Program) -> Vec<TokenStream> {
+    let entry = program.modules[0].name.as_str();
+    let names: BTreeSet<&str> = program
+        .modules
+        .iter()
+        .map(|module| module.name.as_str())
+        .collect();
+    let mut table = Vec::new();
+    let mut directories = BTreeSet::new();
+    for (module, source) in program.modules.iter().enumerate().skip(1) {
+        let name = source.name.as_str();
+        let mut ancestor = name;
+        while let Some((parent, _)) = ancestor.rsplit_once('.') {
+            if parent != entry && !names.contains(parent) {
+                directories.insert(parent);
+            }
+            ancestor = parent;
+        }
+        let run = format_ident!("run{module}");
+        let (kind, rel) = if source.path.file_name() == Some("__init__.py") {
+            (
+                quote!(ferropy_cpython::bundle::Kind::Package(#run)),
+                format!("{}/__init__.py", name.replace('.', "/")),
+            )
+        } else {
+            (
+                quote!(ferropy_cpython::bundle::Kind::Module(#run)),
+                format!("{}.py", name.replace('.', "/")),
+            )
+        };
+        let text = source::source_text(source.model.db(), source.model.file()).to_string();
+        table.push(quote! {
+            ferropy_cpython::bundle::Module { name: #name, path: #rel, kind: #kind, source: #text }
+        });
+    }
+    for directory in directories {
+        let rel = directory.replace('.', "/");
+        table.push(quote! {
+            ferropy_cpython::bundle::Module { name: #directory, path: #rel, kind: ferropy_cpython::bundle::Kind::Namespace, source: "" }
+        });
+    }
+    table
+}
+
+// The bodies of every module, each optimization level in its own Rust module.
+fn module_bodies(modules: Vec<Body>) -> impl Iterator<Item = TokenStream> {
+    modules
+        .into_iter()
+        .enumerate()
+        .flat_map(|(module, Body { bodies, globals })| {
+            let globals: Vec<String> = globals.into_iter().collect();
+            bodies
+                .into_iter()
+                .enumerate()
+                .map(move |(optimize, bodies)| {
+                    let name = format_ident!("m{module}o{optimize}");
+                    let globals = globals.iter().map(|name| {
+                        let ident = global_ident(name);
+                        quote!(static #ident: Global = Global::new(#name);)
+                    });
+                    quote!(mod #name { use super::*; #(#globals)* #(#bodies)* })
+                })
+        })
+}
+
+// The code that serves the bundled modules.
+struct Finder {
+    // Items that start the bundle when CPython creates the entry's module.
+    items: TokenStream,
+    // The statements that make the private namespace and install the finder.
+    install: TokenStream,
+    // The statement that publishes submodules once the entry's top level has run.
+    publish: TokenStream,
+}
+
+// A package entry names itself, so that the finder can accept submodules of
+// its private namespace.
+fn finder(bundle: &[TokenStream], name: &str, package: bool, early: bool) -> Finder {
+    let private = quote!(let private = PyModule::new(py, module.name()?.to_str()?)?;);
+    if bundle.is_empty() {
+        return Finder {
+            items: TokenStream::new(),
+            install: private,
+            publish: TokenStream::new(),
+        };
+    }
+    let package = if package {
+        quote!(Some(#name))
+    } else {
+        quote!(None)
+    };
+    let install = quote! {
+        #private
+        let finder = ferropy_cpython::bundle::install(module, &private, #package, &[#(#bundle),*])?;
+    };
+    let publish = quote!(ferropy_cpython::bundle::publish(&finder)?;);
+    if !early {
+        return Finder {
+            items: TokenStream::new(),
+            install,
+            publish,
+        };
+    }
+    let symbol = format!("PyInit_{name}");
+    Finder {
+        items: quote! {
+            fn start(module: &Bound<'_, PyModule>) -> PyResult<()> {
+                let py = module.py();
+                check_version(py)?;
+                #install
+                drop(finder);
+                Ok(())
+            }
+            ferropy_cpython::early_bundle!(#symbol, module_init, start);
+        },
+        install: quote! {
+            let (private, finder) = ferropy_cpython::bundle::started(module)?;
+        },
+        publish,
+    }
+}
+
 impl Emitter {
     fn function(
         &mut self,
         program: &Program,
+        module: usize,
         def: &StmtFunctionDef,
         class: Option<&StmtClassDef>,
         code: Code,
@@ -96,40 +263,46 @@ impl Emitter {
         let index = self.references.len();
         let places = &code.places;
         let count = code.sites.len();
-        for (optimize, bodies) in self.bodies.iter_mut().enumerate() {
+        let body = &mut self.modules[module];
+        for (optimize, bodies) in body.bodies.iter_mut().enumerate() {
             let path = format!("sites/{optimize}/{index}");
             bodies.push(code.body.clone());
             bodies.push(quote!(static #places: [Site; #count] = include!(#path);));
         }
-        self.globals.extend(code.globals);
+        body.globals.extend(code.globals);
         let name = def.name.as_str();
         let entry = code.entry;
-        if class.is_none() && exports::selected(program, def) {
+        if module == 0 && class.is_none() && exports::selected(program, def) {
             self.exports.push(name.to_owned());
         }
         let paths: Vec<_> = (0..3)
             .map(|optimize| format!("references/{optimize}/{index}"))
             .collect();
         let references = paths.iter().map(|path| quote!(include_bytes!(#path)));
+        let entries = (0..3).map(|optimize| {
+            let ident = format_ident!("m{module}o{optimize}");
+            quote!(#ident::#entry)
+        });
         self.wrappers.push(quote! {
             #index => {
                 let references: [&[u8]; 3] = [#(#references),*];
-                let entries: [extension::Entry; 3] = [o0::#entry, o1::#entry, o2::#entry];
+                let entries: [extension::Entry; 3] = [#(#entries),*];
                 // SAFETY: the entry implements this compiler-owned reference for the target interpreter.
                 unsafe { extension::wrap(function, references[optimize], entries[optimize]) }
             }
         });
-        let model = &program.modules[0].model;
+        let model = &program.modules[module].model;
         let line = source::line_index(model.db(), model.file())
             .line_index(def.start())
             .get();
-        self.lines.push((keyword_line(model, def)?, index));
+        let def_line = keyword_line(&program.modules[module].model, def)?;
+        self.lines[module].push((def_line, index));
         let qualname = match class {
             Some(class) => format!("{}.{}", class.name, def.name),
             None => def.name.to_string(),
         };
         self.references.push(Reference {
-            module: 0,
+            module,
             qualname,
             line: u32::try_from(line)?,
             sites: code.sites,
@@ -137,10 +310,17 @@ impl Emitter {
         Ok(())
     }
 
-    fn finish(self, name: &str, source: &TokenStream) -> Result<(String, Vec<Reference>)> {
+    fn finish(
+        self,
+        name: &str,
+        package: bool,
+        entry: &TokenStream,
+        runners: &[TokenStream],
+        finder: Finder,
+        imported: &[String],
+    ) -> Result<(String, Vec<Reference>)> {
         let Self {
-            bodies,
-            globals,
+            modules,
             wrappers,
             exports,
             classes,
@@ -149,36 +329,53 @@ impl Emitter {
         } = self;
         let function_count = exports.len();
         let class_count = classes.len();
-        let modules = bodies.into_iter().enumerate().map(|(index, bodies)| {
-            let name = format_ident!("o{index}");
-            let globals = globals.iter().map(|name| {
-                let ident = global_ident(name);
-                quote!(static #ident: Global = Global::new(#name);)
-            });
-            quote!(mod #name { use super::*; #(#globals)* #(#bodies)* })
-        });
+        let imported_count = imported.len();
+        let modules = module_bodies(modules);
         let imports = cpython::runtime_imports();
+        let Finder {
+            items,
+            install,
+            publish,
+        } = finder;
+        // The entry can replace its `__path__`, as `pkgutil.extend_path` does.
+        let path = package.then(|| {
+            quote! {
+                if let Some(path) = globals.get_item("__path__")? { module.setattr("__path__", path)?; }
+            }
+        });
+        // `early_bundle!` exports the module's own symbol.
+        let symbol = if items.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{name}_module")
+        };
         let code = quote! {
             #imports
             use ferropy_cpython::extension;
             use pyo3::{Py, types::{PyCFunction, PyModule, PyModuleMethods as _, PyStringMethods as _}};
             #(#modules)*
+            #(#runners)*
             fn native(optimize: usize, index: usize, function: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
                 match index {
                     #(#wrappers)*
                     _ => unreachable!("each binding names a compiled function"),
                 }
             }
-            #[pyo3::pymodule(name = #name)]
-            fn module_init(module: &Bound<'_, PyModule>) -> PyResult<()> {
-                let py = module.py();
+            fn check_version(py: Python<'_>) -> PyResult<()> {
                 let expected: (u8, u8, u16, &str, u16) = include!("version.rs");
                 if !py.import("sys")?.getattr("version_info")?.eq(expected)? {
                     return Err(pyo3::exceptions::PyImportError::new_err("this extension targets another CPython build; rebuild it for the current interpreter"));
                 }
+                Ok(())
+            }
+            #items
+            #[pyo3::pymodule(name = #symbol)]
+            fn module_init(module: &Bound<'_, PyModule>) -> PyResult<()> {
+                let py = module.py();
+                check_version(py)?;
                 let optimize = py.import("sys")?.getattr("flags")?.getattr("optimize")?.extract::<usize>()?.min(2);
                 let name = module.name()?;
-                let private = PyModule::new(py, name.to_str()?)?;
+                #install
                 for (key, value) in module.dict() {
                     if !key.eq("__doc__")? {
                         private.dict().set_item(key, value)?;
@@ -186,27 +383,36 @@ impl Emitter {
                 }
                 let modules = py.import("sys")?.getattr("modules")?;
                 modules.set_item(&name, &private)?;
-                let outcome = (|| -> PyResult<()> {
-                    let globals = private.dict();
-                    #source
+                let globals = private.dict();
+                let initialize = || -> PyResult<()> {
+                    #entry
+                    #path
+                    #publish
+                    let functions: [&str; #function_count] = [#(#exports),*];
+                    for name in functions {
+                        let function = globals.get_item(name)?.ok_or_else(|| pyo3::exceptions::PyImportError::new_err(format!("missing function {name}")))?;
+                        module.add(name, function)?;
+                    }
+                    let imported: [&str; #imported_count] = [#(#imported),*];
+                    for name in imported {
+                        if let Some(value) = globals.get_item(name)? {
+                            module.add(name, value)?;
+                        }
+                    }
+                    let classes: [&str; #class_count] = [#(#classes),*];
+                    for name in classes {
+                        if let Some(class) = globals.get_item(name)? {
+                            module.add(name, class)?;
+                        }
+                    }
+                    if let Some(doc) = globals.get_item("__doc__")? { module.add("__doc__", doc)?; }
                     Ok(())
-                })();
+                };
+                let result = initialize();
                 if modules.get_item(&name).is_ok_and(|current| current.is(&private)) {
                     modules.set_item(&name, module)?;
                 }
-                outcome?;
-                let globals = private.dict();
-                let functions: [&str; #function_count] = [#(#exports),*];
-                for name in functions {
-                    let function = globals.get_item(name)?.ok_or_else(|| pyo3::exceptions::PyImportError::new_err(format!("missing function {name}")))?;
-                    module.add(name, function)?;
-                }
-                let classes: [&str; #class_count] = [#(#classes),*];
-                for name in classes {
-                    if let Some(class) = globals.get_item(name)? {
-                        module.add(name, class)?;
-                    }
-                }
+                result?;
                 module.setattr("__doc__", globals.get_item("__doc__")?)?;
                 Ok(())
             }

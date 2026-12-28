@@ -52,6 +52,7 @@ pub(crate) fn emit(
         free_threaded: codegen::free_threaded(requested, &entry, db.program().python_version(&db))?,
     };
     let program = Program::load(&db, file, &entry, name, Some(root));
+    check_real_name(&program, &entry, name)?;
     let mut report = Report::from_ty_all(program.modules.iter().map(|module| &module.model));
     let reject = |report: &mut Report, range, construct: String| {
         report.add(
@@ -109,15 +110,38 @@ pub(crate) fn emit(
     report
         .check()
         .map_err(|report| report.render(&db, file, path, format))?;
-    let (code, references) = generate::emit(&program, emitted)?;
-    let code_source = db_source::source_text(&db, file).to_string();
+    let (code, references) = generate::emit(&program, emitted, python.version)?;
+    let modules = program
+        .modules
+        .iter()
+        .map(|module| Module {
+            path: module.path.clone(),
+            source: db_source::source_text(module.model.db(), module.model.file()).to_string(),
+        })
+        .collect();
     Ok(Extension {
         code,
-        modules: vec![Module {
-            path: entry,
-            source: code_source,
-        }],
+        modules,
         references,
         python,
     })
+}
+
+/// Rejects a package whose submodules take another name from its real directory.
+fn check_real_name(program: &Program, entry: &SystemPath, name: &str) -> Result<()> {
+    if entry.file_stem() == Some("__init__")
+        && let Some(real) = entry.parent().and_then(SystemPath::file_name)
+        && real != name
+        && program.modules[1..].iter().any(|module| {
+            module
+                .name
+                .strip_prefix(real)
+                .is_some_and(|rest| rest.starts_with('.'))
+        })
+    {
+        anyhow::bail!(
+            "the package {name} resolves to {entry}, whose modules belong to {real}; build that file instead"
+        );
+    }
+    Ok(())
 }

@@ -4,6 +4,8 @@
 #![warn(missing_docs)]
 
 mod boxing;
+#[cfg(feature = "extension")]
+pub mod bundle;
 #[cfg(any(Py_3_12, feature = "extension"))]
 mod capi;
 pub mod classes;

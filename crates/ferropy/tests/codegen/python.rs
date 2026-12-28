@@ -1,4 +1,8 @@
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
 
 use indoc::indoc;
 
@@ -16,7 +20,29 @@ per_release!(
     module_namespace,
     split_definitions,
     package,
+    bundled_flat,
+    bundled_subpackage,
+    bundled_cycle,
+    bundled_classes,
+    bundled_raising,
+    bundled_reload,
+    bundled_namespace,
+    bundled_import_order,
+    bundled_resources,
+    bundled_shared,
+    bundled_same_name,
+    bundled_retry,
+    bundled_fallback,
+    bundled_reimport,
+    bundled_rebind,
+    bundled_submodules,
+    bundled_foreign_parents,
+    builds_packages_in_place,
+    builds_nested_packages,
+    loads_packages_by_path,
+    loads_packages_past_links,
     rejects_other_names_for_packages,
+    bundled_marked_names,
 );
 per_release!(["3.12" python_3_12, "3.13" python_3_13, "3.14" python_3_14, "3.15" python_3_15]: overrides);
 per_release!(free_threaded_only: rejects_free_threaded);
@@ -101,6 +127,41 @@ fn classes(python: &str) {
 
 fn package(python: &str) {
     imports_moved_like_source(python, "python_extension_package", "pkg/__init__.py", "pkg");
+}
+
+// Modules that the entry imports sit beside it in one file. The caller runs
+// with the extension alone in its directory.
+fn bundled_flat(python: &str) {
+    imports_moved_like_source(python, "python_extension_flat", "app.py", "app");
+}
+
+fn bundled_subpackage(python: &str) {
+    imports_moved_like_source(
+        python,
+        "python_extension_subpackage",
+        "pkg/__init__.py",
+        "pkg",
+    );
+}
+
+fn bundled_cycle(python: &str) {
+    imports_moved_like_source(python, "python_extension_cycle", "app.py", "app");
+}
+
+fn bundled_classes(python: &str) {
+    imports_moved_like_source(python, "python_extension_bundled_classes", "app.py", "app");
+}
+
+fn bundled_raising(python: &str) {
+    imports_moved_like_source(python, "python_extension_raising", "app.py", "app");
+}
+
+fn bundled_reload(python: &str) {
+    imports_moved_like_source(python, "python_extension_reload", "app.py", "app");
+}
+
+fn bundled_namespace(python: &str) {
+    imports_moved_like_source(python, "python_extension_namespace_bundle", "app.py", "app");
 }
 
 fn private_attributes(python: &str) {
@@ -190,8 +251,22 @@ fn imports_like_source(python: &str, fixture: &str, module: &str) {
 // its source, at each optimization level. The extension and `caller.py` then
 // run from an otherwise empty directory, so the sources are not importable.
 fn imports_moved_like_source(python: &str, fixture: &str, entry: &str, name: &str) {
+    moved_like_source(python, fixture, entry, name, &[]);
+}
+
+// Like `imports_moved_like_source`, and copies the `data` files of the fixture
+// beside the sources and beside the extension.
+fn moved_like_source(python: &str, fixture: &str, entry: &str, name: &str, data: &[&str]) {
     let dir = support::test_dir();
     Program::fixture(fixture, entry).write(&dir);
+    let copy = |to: &Path| {
+        for file in data {
+            let target = to.join(file);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::copy(support::fixture(&format!("{fixture}/{file}")), target).unwrap();
+        }
+    };
+    copy(&dir);
     let marker = Path::new(env!("CARGO_MANIFEST_DIR")).join("python");
     let expected: Vec<_> = ["0", "1", "2"]
         .map(|optimize| {
@@ -222,6 +297,7 @@ fn imports_moved_like_source(python: &str, fixture: &str, entry: &str, name: &st
             .arg(&out),
     );
     fs::copy(dir.join("caller.py"), out.join("caller.py")).unwrap();
+    copy(&out);
     for (optimize, expected) in ["0", "1", "2"].into_iter().zip(expected) {
         let actual = support::cpython(python)
             .current_dir(&out)
@@ -294,27 +370,6 @@ fn rejects_free_threaded(python: &str) {
     );
     insta::allow_duplicates! {
         insta::assert_snapshot!(error, @"input.py:1:1: error[unsupported-syntax] a native extension for free-threaded Python is not supported");
-    }
-}
-
-fn rejects_other_names_for_packages(python: &str) {
-    let dir = support::test_dir();
-    let executable =
-        support::stdout(support::cpython(python).args(["-c", "import sys; print(sys.executable)"]));
-    Program::from([("pkg/__init__.py", "X: int = 1\n")].as_slice()).write(&dir);
-    for output in ["pkg.so", "other/__init__.so", "pkg/__init__.pyi"] {
-        let result = extension_command(&dir, python, "pkg/__init__.py", executable.trim())
-            .args(["-o", output])
-            .output()
-            .unwrap();
-        assert!(!result.status.success());
-        assert_eq!(
-            String::from_utf8_lossy(&result.stderr),
-            format!(
-                "Error: CPython does not import a package from {output}; pass an existing directory that will hold pkg with -o\n"
-            )
-        );
-        assert!(!dir.join(output).exists());
     }
 }
 
@@ -421,6 +476,15 @@ fn reports_nested_markers_and_captures() {
     input.py:14:16: error[unsupported-syntax] assigning `__class_getitem__` in a class body is not supported
     input.py:17:17: error[unsupported-syntax] assigning `__new__` in a class body is not supported
     ");
+    let error = support::rejection(
+        [
+            ("app.py", "import helpers\nfrom ferropy import export\n@export\ndef run() -> int:\n    return helpers.f()\n"),
+            ("helpers.py", "from ferropy import export\nclass Outer:\n    @export\n    class Nested:\n        pass\ndef f() -> int:\n    return 1\n"),
+        ]
+        .as_slice(),
+        &["--python", "--output-format", "concise"],
+    );
+    insta::assert_snapshot!(error, @"helpers.py:3:5: error[unsupported-syntax] export marker on a nested class is not supported");
 }
 
 #[test]
@@ -533,4 +597,599 @@ fn rejects_external_build_configuration() {
             .contains("unset it and select the interpreter with PYO3_PYTHON")
     );
     assert!(!dir.join(".ferropy").exists());
+}
+
+#[test]
+fn reports_bundled_modules() {
+    let args = ["--python", "--output-format", "concise"];
+    let error = support::rejection(
+        [(
+            "app.py",
+            "import app\nfrom ferropy import export\n@export\ndef run() -> int:\n    return 1\n",
+        )]
+        .as_slice(),
+        &args,
+    );
+    insta::assert_snapshot!(error, @"app.py:1:1: error[unsupported-syntax] importing the entry module is not supported");
+    let error = support::rejection(
+        [
+            ("app.py", "import helpers\nfrom ferropy import export\n@export\ndef run() -> int:\n    return helpers.f()\n"),
+            ("helpers.py", "def f() -> int:\n    return 1\n"),
+            ("helpers.pyi", "def f() -> int: ...\n"),
+        ]
+        .as_slice(),
+        &args,
+    );
+    insta::assert_snapshot!(error, @"app.py:1:1: error[unsupported-syntax] importing `helpers` from a stub file is not supported");
+    let error = support::rejection(
+        [
+            ("app.py", "import helpers\nfrom ferropy import export\n@export\ndef run() -> int:\n    return helpers.f(1)\n"),
+            ("helpers.py", "def f(x):\n    return x\n"),
+        ]
+        .as_slice(),
+        &args,
+    );
+    insta::assert_snapshot!(error, @"helpers.py:1:7: error[unsupported-type] a value without a proven type is not supported");
+    let error = support::rejection(
+        [
+            ("app.py", "import broken\nfrom ferropy import export\n@export\ndef run() -> int:\n    return 1\n"),
+            ("broken.py", "def (:\n"),
+        ]
+        .as_slice(),
+        &args,
+    );
+    insta::assert_snapshot!(error, @"
+    app.py:1:1: error[unsupported-syntax] importing `broken`, which does not parse, is not supported
+    broken.py:1:5: error[invalid-syntax] Expected an identifier
+    broken.py:1:6: error[invalid-syntax] Expected a parameter or the end of the parameter list
+    broken.py:2:1: error[invalid-syntax] unexpected EOF while parsing
+");
+    let error = support::rejection(
+        [
+            ("pkg/__init__.py", "import pkg.b\nfrom ferropy import export\nX: int = 1\n@export\ndef run() -> int:\n    return pkg.X\n"),
+            ("pkg/b.py", "V: int = 1\n"),
+        ]
+        .as_slice(),
+        &args,
+    );
+    insta::assert_snapshot!(error, @"pkg/__init__.py:6:12: error[unsupported-syntax] using the entry module's attribute `X` is not supported");
+    let error = support::rejection(
+        [
+            ("app.py", "from . import helpers\nfrom ferropy import export\n@export\ndef run() -> int:\n    return helpers.f()\n"),
+            ("helpers.py", "def f() -> int:\n    return 1\n"),
+        ]
+        .as_slice(),
+        &args,
+    );
+    insta::assert_snapshot!(error, @"
+    app.py:1:1: error[import-not-found] Cannot resolve imported module `.`
+    app.py:5:12: error[unsupported-type] a value without a proven type is not supported
+");
+    let error = support::rejection(
+        [
+            ("app.py", "from ferropy import export\n@export\ndef run() -> int:\n    import helpers\n    return helpers.f()\n"),
+            ("helpers.py", "def f() -> int:\n    return 1\n"),
+        ]
+        .as_slice(),
+        &args,
+    );
+    insta::assert_snapshot!(error, @"app.py:4:5: error[unsupported-syntax] an import in a function is not supported");
+}
+
+// A bundled module is found only when nothing else serves its name first, so
+// a caller that imports it before the entry sees what the entry would see
+// beside the extension: nothing, unless its source is on disk.
+fn bundled_resources(python: &str) {
+    moved_like_source(
+        python,
+        "python_extension_resources",
+        "pkg/__init__.py",
+        "pkg",
+        &["pkg/data.txt", "pkg/sub/data.txt"],
+    );
+}
+
+// Two extensions in one process bundle different submodules of a namespace
+// package and of a regular package that they share.
+fn bundled_shared(python: &str) {
+    let dir = support::test_dir();
+    Program::fixture("python_extension_shared", "appa.py").write(&dir);
+    let expected = source_runs(python, &dir);
+    let out = dir.join("moved");
+    fs::create_dir(&out).unwrap();
+    build_into(
+        &dir,
+        python,
+        &out,
+        &[
+            ("appa.py", "appa"),
+            ("appb.py", "appb"),
+            ("appc.py", "appc"),
+            ("appd.py", "appd"),
+        ],
+    );
+    fs::copy(dir.join("caller.py"), out.join("caller.py")).unwrap();
+    assert_extension_runs(python, &out, &expected);
+}
+
+// Two extensions bundle a module of the same name from different sources. The
+// one imported first supplies it to both.
+fn bundled_same_name(python: &str) {
+    let root = support::test_dir();
+    let first = root.join("first");
+    Program::from(
+        [
+            ("appa.py", "import helpers\nfrom ferropy import export\n@export\ndef run() -> str:\n    return helpers.NAME\n"),
+            ("helpers.py", "NAME: str = 'a'\n"),
+        ]
+        .as_slice(),
+    )
+    .write(&first);
+    let second = root.join("second");
+    Program::from(
+        [
+            ("appb.py", "import helpers\nfrom ferropy import export\n@export\ndef run() -> str:\n    return helpers.NAME\n"),
+            ("helpers.py", "NAME: str = 'b'\n"),
+        ]
+        .as_slice(),
+    )
+    .write(&second);
+    let out = root.join("out");
+    fs::create_dir(&out).unwrap();
+    build_into(&first, python, &out, &[("appa.py", "appa")]);
+    build_into(&second, python, &out, &[("appb.py", "appb")]);
+    fs::write(
+        out.join("caller.py"),
+        "import appa\nimport appb\nprint(appa.run(), appb.run())\n",
+    )
+    .unwrap();
+    for optimize in ["0", "1", "2"] {
+        let actual = support::cpython(python)
+            .current_dir(&out)
+            .env_remove("PYTHONPATH")
+            .env("PYTHONOPTIMIZE", optimize)
+            .env("FERROPY_EXTENSION", "1")
+            .arg("caller.py")
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&actual.stdout).trim_end(),
+            "a a",
+            "{python}, optimize={optimize}"
+        );
+    }
+}
+
+// The entry fails with an uncaught exception, then succeeds once a condition
+// changes, and imports a further namespace submodule.
+fn bundled_retry(python: &str) {
+    imports_moved_like_source(python, "python_extension_retry", "app.py", "app");
+}
+
+// The caller gives up on an entry that failed, and imports another module of
+// the same name as a bundled one from elsewhere.
+fn bundled_fallback(python: &str) {
+    let dir = support::test_dir();
+    Program::from(
+        [
+            ("app.py", "import helpers\nimport lib.h\nif len(helpers.NAME + lib.h.NAME) > 0:\n    raise ImportError('failed')\n"),
+            ("helpers.py", "NAME: str = 'bundled'\n"),
+            ("lib/h.py", "NAME: str = 'bundled'\n"),
+            ("slow/helpers.py", "NAME = 'fallback'\n"),
+            ("slow/lib/h.py", "NAME = 'fallback'\n"),
+            ("caller.py", "import sys\ntry:\n    import app\nexcept ImportError as error:\n    print(error)\nroot = sys.path.pop(0)\nsys.path.append(root + '/slow')\nfor name in ['helpers', 'lib.h', 'lib']:\n    del sys.modules[name]\nimport helpers\nimport lib.h\nprint(helpers.NAME, lib.h.NAME)\n"),
+        ]
+        .as_slice(),
+    )
+    .write(&dir);
+    let expected = source_runs(python, &dir);
+    let out = dir.join("moved");
+    fs::create_dir_all(out.join("slow/lib")).unwrap();
+    build_into(&dir, python, &out, &[("app.py", "app")]);
+    for file in ["caller.py", "slow/helpers.py", "slow/lib/h.py"] {
+        fs::copy(dir.join(file), out.join(file)).unwrap();
+    }
+    assert_extension_runs(python, &out, &expected);
+}
+
+// A package entry is imported again after `del sys.modules`, then imports a
+// submodule that was not loaded before.
+fn bundled_reimport(python: &str) {
+    imports_moved_like_source(
+        python,
+        "python_extension_reimport",
+        "pkg/__init__.py",
+        "pkg",
+    );
+}
+
+// A submodule that the entry binds by name is reloaded, and the entry keeps
+// its function of that name.
+fn bundled_rebind(python: &str) {
+    imports_moved_like_source(python, "python_extension_rebind", "pkg/__init__.py", "pkg");
+}
+
+// A submodule that replaces itself in `sys.modules`, a namespace subpackage
+// of the entry, a submodule first imported after initialization, and one on
+// disk that the entry imports by a computed name.
+fn bundled_submodules(python: &str) {
+    moved_like_source(
+        python,
+        "python_extension_submodules",
+        "pkg/__init__.py",
+        "pkg",
+        &["pkg/extra.py"],
+    );
+}
+
+// One extension bundles a submodule of a package that is another extension's
+// entry, and one of a namespace package that Python loaded from elsewhere.
+fn bundled_foreign_parents(python: &str) {
+    let dir = support::test_dir();
+    Program::from(
+        [
+            ("app.py", "from ferropy import export\nfrom lib.b import B\nfrom pkg.other import OTHER\n@export\ndef run() -> str:\n    return B + OTHER\n"),
+            ("pkg/__init__.py", "from .core import CORE\nfrom ferropy import export\n@export\ndef run() -> str:\n    return CORE\n"),
+            ("pkg/core.py", "CORE: str = 'core'\n"),
+            ("pkg/other.py", "OTHER: str = 'other'\n"),
+            ("lib/b.py", "B: str = 'b'\n"),
+            ("elsewhere/lib/x.py", "X: str = 'x'\n"),
+            ("caller.py", "import os\nimport sys\nsys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'elsewhere'))\nimport lib.x\nimport pkg\nimport app\nprint(lib.x.X, pkg.run(), app.run())\nimport importlib\nloader = type(pkg.__spec__.loader)\nprint(type(importlib.reload(pkg).__spec__.loader) is loader, pkg.run())\n"),
+        ]
+        .as_slice(),
+    )
+    .write(&dir);
+    let expected = source_runs(python, &dir);
+    let out = dir.join("moved");
+    fs::create_dir_all(out.join("elsewhere/lib")).unwrap();
+    build_into(
+        &dir,
+        python,
+        &out,
+        &[("app.py", "app"), ("pkg/__init__.py", "pkg")],
+    );
+    for file in ["caller.py", "elsewhere/lib/x.py"] {
+        fs::copy(dir.join(file), out.join(file)).unwrap();
+    }
+    assert_extension_runs(python, &out, &expected);
+}
+
+// Imports a submodule between the moment CPython publishes the entry and the
+// moment it initializes it, as another thread can before 3.13. Later releases
+// make that import wait for the entry.
+const EARLY_IMPORT: &str = r#"
+import importlib
+import sys
+from importlib.machinery import ExtensionFileLoader
+
+run = ExtensionFileLoader.exec_module
+
+
+def exec_module(self, module):
+    if module.__name__ == "pkg" and sys.version_info < (3, 13):
+        importlib.import_module("pkg.core")
+    run(self, module)
+
+
+ExtensionFileLoader.exec_module = exec_module
+import pkg
+
+pkg.run(1)
+core = sys.modules["pkg.core"]
+print(core.__name__, core.__spec__.loader_state)
+"#;
+
+// By default a package builds to `pkg/__init__<suffix>` in the current
+// directory, here the source package. CPython prefers it to `__init__.py`, and
+// the bundled modules win over their sources, which raise if they run. The
+// rest of the directory still comes from disk.
+fn builds_packages_in_place(python: &str) {
+    let dir = support::test_dir();
+    let fixture = "python_extension_in_place";
+    Program::fixture(fixture, "pkg/__init__.py").write(&dir);
+    let unbundled = ["pkg/__main__.py", "pkg/plugin.py", "pkg/data.txt"];
+    for file in unbundled {
+        fs::copy(
+            support::fixture(&format!("{fixture}/{file}")),
+            dir.join(file),
+        )
+        .unwrap();
+    }
+    let expected = source_runs(python, &dir);
+    support::lock(&dir, "pkg.python");
+    let executable =
+        support::stdout(support::cpython(python).args(["-c", "import sys; print(sys.executable)"]));
+    support::stdout(&mut extension_command(
+        &dir,
+        python,
+        "pkg/__init__.py",
+        executable.trim(),
+    ));
+    for file in unbundled {
+        assert!(dir.join(file).exists(), "{file}");
+    }
+    for source in [
+        "helpers.py",
+        "pkg/__init__.py",
+        "pkg/core.py",
+        "pkg/sub/__init__.py",
+        "pkg/sub/mod.py",
+        "pkg/ns/deep.py",
+    ] {
+        fs::write(dir.join(source), "raise RuntimeError(__file__)\n").unwrap();
+    }
+    assert_extension_runs(python, &dir, &expected);
+    fs::write(dir.join("caller.py"), EARLY_IMPORT).unwrap();
+    let output = support::stdout(support::cpython(python).current_dir(&dir).arg("caller.py"));
+    assert_eq!(output.trim_end(), "pkg.core ferropy bundle", "{python}");
+}
+
+// The package's directory has another name than the package, which a caller
+// loads by its path, and the entry extends its own `__path__`.
+fn loads_packages_by_path(python: &str) {
+    let dir = support::test_dir();
+    Program::from(
+        [
+            ("pkg/__init__.py", "__path__ = [*__path__, 'extra']\nfrom .core import value\n"),
+            ("pkg/core.py", "def value() -> int:\n    return 7\n"),
+            ("caller.py", "import sys\nfrom importlib.util import module_from_spec, spec_from_file_location\nfrom pathlib import Path\nhome = Path(__file__).resolve().parent / 'pkg-1.2'\nspec = spec_from_file_location('pkg', next(home.glob('__init__.*')), submodule_search_locations=[str(home)])\npkg = module_from_spec(spec)\nsys.modules['pkg'] = pkg\nspec.loader.exec_module(pkg)\nprint(pkg.value(), Path(sys.modules['pkg.core'].__file__).parent.name, pkg.__path__[1:])\n"),
+        ]
+        .as_slice(),
+    )
+    .write(&dir);
+    let out = dir.join("moved");
+    fs::create_dir(&out).unwrap();
+    build_into(&dir, python, &out, &[("pkg/__init__.py", "pkg")]);
+    fs::copy(dir.join("caller.py"), out.join("caller.py")).unwrap();
+    for package in [dir.join("pkg"), out.join("pkg")] {
+        fs::rename(&package, package.with_file_name("pkg-1.2")).unwrap();
+    }
+    let expected = source_runs(python, &dir);
+    assert_extension_runs(python, &out, &expected);
+}
+
+// `..` on `sys.path` leaves the target of the link before it, not the directory
+// that holds the link.
+fn loads_packages_past_links(python: &str) {
+    let dir = support::test_dir();
+    Program::from(
+        [
+            ("root/pkg/__init__.py", "import helpers\nfrom .core import value\n\ndef total() -> int:\n    return value() + helpers.ONE\n"),
+            ("root/pkg/core.py", "def value() -> int:\n    return 7\n"),
+            ("root/helpers.py", "ONE: int = 1\n"),
+            ("root/deep/empty.txt", ""),
+            ("caller.py", "import os\nimport sys\nhome = 'root'\nif os.name == 'posix':\n    os.makedirs('far', exist_ok=True)\n    if not os.path.lexists('far/up'):\n        os.symlink('../root/deep', 'far/up')\n    home = 'far/up/..'\nsys.path.insert(0, os.path.abspath('.') + '/' + home)\nimport pkg\nprint(pkg.total())\nfor name in ('helpers', 'pkg.core'):\n    print(os.path.relpath(os.path.realpath(sys.modules[name].__file__)))\n"),
+        ]
+        .as_slice(),
+    )
+    .write(&dir);
+    let expected = source_runs(python, &dir);
+    let root = dir.join("root");
+    build_into(&root, python, &root, &[("pkg/__init__.py", "pkg")]);
+    for source in ["helpers.py", "pkg/core.py"] {
+        fs::write(root.join(source), "raise RuntimeError(__file__)\n").unwrap();
+    }
+    assert_extension_runs(python, &dir, &expected);
+}
+
+// The extension of a package that lies in another package.
+fn builds_nested_packages(python: &str) {
+    let dir = support::test_dir();
+    Program::from(
+        [
+            ("outer/pkg/__init__.py", "from .core import value\n"),
+            ("outer/pkg/core.py", "def value() -> int:\n    return 7\n"),
+            ("outer/__init__.py", "NAME = 'outer'\n"),
+            ("caller.py", "import importlib\nimport outer.pkg\nfrom outer.pkg import core\nprint(outer.pkg.value(), core.__name__, core.__package__, outer.pkg.__package__)\nprint(importlib.reload(outer.pkg).__package__, outer.pkg.core is core)\n"),
+        ]
+        .as_slice(),
+    )
+    .write(&dir);
+    let expected = source_runs(python, &dir);
+    let outer = dir.join("outer");
+    build_into(&outer, python, &outer, &[("pkg/__init__.py", "pkg")]);
+    assert_extension_runs(python, &dir, &expected);
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_packages_linked_under_another_name() {
+    use std::os::unix;
+
+    let dir = support::test_dir();
+    Program::from(
+        [
+            ("pkg/__init__.py", "from .core import X\n"),
+            ("pkg/core.py", "X: int = 1\n"),
+        ]
+        .as_slice(),
+    )
+    .write(&dir);
+    unix::fs::symlink("pkg", dir.join("alias")).unwrap();
+    let output = support::ferropy(&dir)
+        .args(["build", "--python", "alias/__init__.py"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("the package alias resolves to ")
+            && error.contains("whose modules belong to pkg; build that file instead"),
+        "{error}"
+    );
+}
+
+fn rejects_other_names_for_packages(python: &str) {
+    let dir = support::test_dir();
+    let executable =
+        support::stdout(support::cpython(python).args(["-c", "import sys; print(sys.executable)"]));
+    Program::from([("pkg/__init__.py", "X: int = 1\n")].as_slice()).write(&dir);
+    for output in ["pkg.so", "other/__init__.so", "pkg/__init__.pyi"] {
+        let result = extension_command(&dir, python, "pkg/__init__.py", executable.trim())
+            .args(["-o", output])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&result.stderr),
+            format!(
+                "Error: CPython does not import a package from {output}; pass an existing directory that will hold pkg with -o\n"
+            )
+        );
+        assert!(!dir.join(output).exists());
+    }
+}
+
+// A marked entry does not export a function that it imports from a bundled
+// module, so `pkg.size` is absent, where the source binds the function.
+fn bundled_marked_names(python: &str) {
+    let dir = support::test_dir();
+    Program::fixture("python_extension_marked_names", "pkg/__init__.py").write(&dir);
+    let out = dir.join("moved");
+    fs::create_dir(&out).unwrap();
+    build_into(&dir, python, &out, &[("pkg/__init__.py", "pkg")]);
+    fs::copy(dir.join("caller.py"), out.join("caller.py")).unwrap();
+    for optimize in ["0", "1", "2"] {
+        let actual = support::cpython(python)
+            .current_dir(&out)
+            .env_remove("PYTHONPATH")
+            .env("PYTHONOPTIMIZE", optimize)
+            .env("FERROPY_EXTENSION", "1")
+            .arg("caller.py")
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&actual.stdout).trim_end(),
+            "3 False",
+            "{python}, optimize={optimize}"
+        );
+    }
+}
+
+// The extensions built from `entries`, each a `(file, name)` pair, beside one
+// another in `out`.
+fn build_into(dir: &Path, python: &str, out: &Path, entries: &[(&str, &str)]) {
+    let executable =
+        support::stdout(support::cpython(python).args(["-c", "import sys; print(sys.executable)"]));
+    for (entry, name) in entries {
+        support::lock(dir, &format!("{name}.python"));
+        support::stdout(
+            extension_command(dir, python, entry, executable.trim())
+                .arg("-o")
+                .arg(out),
+        );
+    }
+}
+
+// `caller.py` run from the sources in `dir` at each optimization level.
+fn source_runs(python: &str, dir: &Path) -> Vec<Output> {
+    let marker = Path::new(env!("CARGO_MANIFEST_DIR")).join("python");
+    ["0", "1", "2"]
+        .map(|optimize| {
+            let output = support::cpython(python)
+                .current_dir(dir)
+                .env("PYTHONPATH", &marker)
+                .env("PYTHONOPTIMIZE", optimize)
+                .arg("caller.py")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            output
+        })
+        .into()
+}
+
+// `caller.py` run in `dir` with the extensions beside it, at each optimization
+// level, must give the outcomes of `expected`.
+fn assert_extension_runs(python: &str, dir: &Path, expected: &[Output]) {
+    for (optimize, expected) in ["0", "1", "2"].into_iter().zip(expected) {
+        let actual = support::cpython(python)
+            .current_dir(dir)
+            .env_remove("PYTHONPATH")
+            .env("PYTHONOPTIMIZE", optimize)
+            .env("FERROPY_EXTENSION", "1")
+            .arg("caller.py")
+            .output()
+            .unwrap();
+        assert_eq!(
+            support::Outcome::of(&actual),
+            support::Outcome::of(expected),
+            "{python}, optimize={optimize}"
+        );
+    }
+}
+
+fn bundled_import_order(python: &str) {
+    let dir = support::test_dir();
+    Program::from(
+        [
+            ("app.py", "import helpers\nfrom ferropy import export\n@export\ndef run() -> int:\n    return helpers.f()\n"),
+            ("helpers.py", "MARK: str = 'bundled'\ndef f() -> int:\n    return 1\n"),
+        ]
+        .as_slice(),
+    )
+    .write(&dir);
+    support::lock(&dir, "app.python");
+    let executable =
+        support::stdout(support::cpython(python).args(["-c", "import sys; print(sys.executable)"]));
+    let out = dir.join("moved");
+    fs::create_dir(&out).unwrap();
+    support::stdout(
+        extension_command(&dir, python, "app.py", executable.trim())
+            .arg("-o")
+            .arg(&out),
+    );
+    let run = |caller: &str| {
+        fs::write(out.join(format!("{caller}.py")), caller_source(caller)).unwrap();
+        let output = support::cpython(python)
+            .current_dir(&out)
+            .env_remove("PYTHONPATH")
+            .env("FERROPY_EXTENSION", "1")
+            .arg(format!("{caller}.py"))
+            .output()
+            .unwrap();
+        // Python ends lines with `\r\n` on Windows.
+        (String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr))
+            .replace("\r\n", "\n")
+    };
+    let missing = run("missing");
+    fs::write(
+        out.join("helpers.py"),
+        "MARK: str = 'disk'\ndef f() -> int:\n    return 2\n",
+    )
+    .unwrap();
+    let disk = run("disk");
+    fs::remove_file(out.join("helpers.py")).unwrap();
+    fs::create_dir(out.join("other")).unwrap();
+    fs::write(
+        out.join("other/helpers.py"),
+        "MARK: str = 'other'\ndef f() -> int:\n    return 3\n",
+    )
+    .unwrap();
+    let earlier = run("earlier");
+    insta::assert_snapshot!(missing, @"
+    before entry helpers
+    1 bundled
+    bundled True
+    ");
+    insta::assert_snapshot!(disk, @"2 disk True");
+    insta::assert_snapshot!(earlier, @"3 other");
+}
+
+fn caller_source(name: &str) -> &'static str {
+    match name {
+        "missing" => {
+            "import sys\ntry:\n    import helpers\nexcept ModuleNotFoundError as error:\n    print('before entry', error.name)\nimport app\nprint(app.run(), sys.modules['helpers'].MARK)\nimport helpers\nprint(helpers.MARK, sys.modules['helpers'] is helpers)\n"
+        }
+        "disk" => {
+            "import sys\nimport helpers\nimport app\nprint(app.run(), sys.modules['helpers'].MARK, sys.modules['helpers'] is helpers)\n"
+        }
+        _ => {
+            "import os\nimport sys\nsys.path.insert(0, os.path.join(os.path.dirname(__file__), 'other'))\nimport app\nprint(app.run(), sys.modules['helpers'].MARK)\n"
+        }
+    }
 }

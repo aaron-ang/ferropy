@@ -1,8 +1,11 @@
 mod runtime;
 
+use std::collections::HashSet;
+
 use ruff_db::system::SystemPathBuf;
 use ruff_python_ast::{Expr, Stmt, StmtClassDef, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextSize};
+use ty_python_core::definition::DefinitionKind;
 use ty_python_semantic::{SemanticModel, types::Type};
 
 use crate::analysis::{self, aliases::InferredType, decorators};
@@ -77,6 +80,62 @@ pub(crate) fn functions<'a>(program: &'a Program) -> impl Iterator<Item = &'a St
         };
         (selected(program, def) && !analysis::unreachable(&module.model, stmt.range()))
             .then_some(def)
+    })
+}
+
+/// The names that an unmarked entry makes public because they bind a function
+/// or class of a bundled module, by an import, with or without `as` or `*`.
+/// The underscore rule applies to the name the entry binds. Sorted.
+pub(crate) fn public_imports(program: &Program) -> Vec<String> {
+    if !program.explicit_exports.is_empty() {
+        return Vec::new();
+    }
+    let model = &program.modules[0].model;
+    let db = model.db();
+    let scope = ty_python_core::global_scope(db, model.program_file());
+    let mut names: Vec<String> = ty_python_core::place_table(db, scope)
+        .symbols()
+        .map(|symbol| symbol.name().to_string())
+        .filter(|name| !name.starts_with('_'))
+        .filter(|name| reaches_item(program, 0, name, &mut HashSet::new()))
+        .collect();
+    names.sort();
+    names
+}
+
+// Report whether `name`, in `module`, can bind a function or class of a bundled
+// module. The entry's own functions and classes do not count: `selected` picks
+// them. The imports in `seen` are followed once, which stops a cycle.
+fn reaches_item(
+    program: &Program,
+    module: usize,
+    name: &str,
+    seen: &mut HashSet<(usize, String)>,
+) -> bool {
+    if !seen.insert((module, name.to_string())) {
+        return false;
+    }
+    let Some(resolution) = program.module_definitions(module, name) else {
+        return false;
+    };
+    let db = program.modules[0].model.db();
+    resolution.definitions().iter().any(|&definition| {
+        let Some(owner) = program.module_index(definition.file(db)) else {
+            return false;
+        };
+        let parsed = &program.modules[owner].parsed;
+        match definition.kind(db) {
+            DefinitionKind::Function(_) | DefinitionKind::Class(_) => owner != 0,
+            DefinitionKind::ImportFrom(import) => program
+                .source_index(owner, import.import(parsed))
+                .is_some_and(|source| {
+                    reaches_item(program, source, &import.alias(parsed).name, seen)
+                }),
+            DefinitionKind::StarImport(import) => program
+                .source_index(owner, import.import(parsed))
+                .is_some_and(|source| reaches_item(program, source, name, seen)),
+            _ => false,
+        }
     })
 }
 
