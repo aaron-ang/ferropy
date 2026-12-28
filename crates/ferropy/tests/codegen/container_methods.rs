@@ -316,3 +316,218 @@ fn list_clear_and_extend_run_user_code_safely() {
         print('done', len(holder))
     "});
 }
+
+#[test]
+fn dict_constructor_forms() {
+    differential::compare(indoc! {"
+        def build(pairs: list[tuple[str, int]]) -> dict[str, int]:
+            return dict(pairs, c=3)
+
+        pairs = [('a', 1), ('b', 2)]
+        print(dict(), dict({'x': 1}), dict(pairs), build(pairs))
+        print(dict(pairs, a=7), dict({'a': 0}, a=1, b=2), dict(x=1, y=2))
+        print(dict(**{'k': 'v'}, z='w'), dict((k, v * 2) for k, v in pairs))
+    "});
+}
+
+#[test]
+fn dict_update_takes_pairs_mappings_and_keywords() {
+    differential::compare(indoc! {"
+        d = {'a': 1}
+        d.update([('b', 2)], c=3)
+        d.update({'a': 9}, d=4)
+        d.update(e=5)
+        d.update()
+        d.update(d)
+        d.update(**{'f': 6})
+        print(d)
+        other = {'g': 7}
+        d.update(other, other=8)
+        print(d, other)
+        d.update(sorted([('h', 0)]))
+        print(d)
+    "});
+}
+
+#[test]
+fn dict_update_rejects_a_repeated_keyword() {
+    differential::compare(indoc! {"
+        d: dict[str, int] = {'a': 1}
+        try:
+            d.update(**{'a': 2}, a=3)
+        except TypeError:
+            print('repeated', d)
+        print(dict(**{'x': 1}, y=2))
+    "});
+}
+
+#[test]
+fn dict_methods_on_aliases_copies_and_empty_dicts() {
+    differential::compare(indoc! {"
+        d = {'a': 1, 'b': 2}
+        e = d
+        d.clear()
+        print(e, d.copy(), {}.copy(), {}.clear())
+        f = {'k': 1}
+        g = f.copy()
+        f['k'] = 2
+        print(f, g)
+        print(f.pop('k'), f.pop('missing', 'dflt'), f)
+        n: dict[str, int] = {}
+        n.update(n)
+        n.clear()
+        print(n, n.copy())
+        fresh: dict[str, int | None] = {}
+        print(fresh.setdefault('a'), fresh.setdefault('b', 2), fresh)
+    "});
+}
+
+#[test]
+fn dict_popitem_takes_the_last_entry_first() {
+    differential::compare(indoc! {"
+        def drain(d: dict[str, int]) -> list[tuple[str, int]]:
+            out = []
+            while d:
+                out.append(d.popitem())
+            return out
+
+        d = {'a': 1, 'b': 2, 'c': 3}
+        k, v = d.popitem()
+        print(k, v, d)
+        print(drain(d), d)
+        strings: dict[str, str] = {'x': 'y'}
+        print(strings.popitem())
+    "});
+    differential::compare_error(indoc! {"
+        empty: dict[int, int] = {}
+        empty.popitem()
+    "});
+}
+
+#[test]
+fn dict_pop_and_setdefault_on_empty_dicts_follow_cpython() {
+    differential::compare(indoc! {"
+        empty: dict[list[int], int] = {}
+        key = [1]
+        print(empty.pop(key, None), empty.pop(key, 0))
+        try:
+            empty.pop(key)
+        except KeyError:
+            print('missing', empty)
+        try:
+            empty.setdefault(key, 3)
+        except TypeError:
+            print('unhashable', empty)
+    "});
+}
+
+#[test]
+fn dict_fromkeys_takes_any_iterable_and_a_value() {
+    differential::compare(indoc! {"
+        def keys() -> list[int]:
+            return [3, 1, 3]
+
+        print(dict.fromkeys('aab', 1), dict.fromkeys(range(3)))
+        print(dict.fromkeys((k for k in 'xy'), 'v'), dict.fromkeys(keys(), 0))
+        shared: dict[str, list[int]] = dict.fromkeys(['a', 'b'], [])
+        print(shared)
+    "});
+    differential::compare_error(indoc! {"
+        print(dict.fromkeys([[1]]))
+    "});
+}
+
+#[test]
+fn dict_methods_run_user_code_safely() {
+    differential::compare(indoc! {"
+        class Key:
+            def __init__(self, n: int) -> None:
+                self.n = n
+
+            def __hash__(self) -> int:
+                return 1
+
+            def __eq__(self, other: object) -> bool:
+                d.clear()
+                return isinstance(other, Key) and other.n == self.n
+
+        class Noisy:
+            def __del__(self) -> None:
+                d.clear()
+
+        d: dict[Key, int] = {}
+        d[Key(1)] = 1
+        print(d.setdefault(Key(2), 5), len(d))
+
+        values: dict[int, Noisy] = {1: Noisy(), 2: Noisy()}
+        values.clear()
+        print(len(values))
+    "});
+}
+
+#[test]
+fn dict_methods_change_receivers_and_items() {
+    differential::compare(indoc! {"
+        class Box:
+            def __init__(self) -> None:
+                self.items: dict[str, int] = {}
+
+        def fill(d: dict[str, int], **extra: int) -> dict[str, int]:
+            d.update(extra)
+            return d
+
+        box = Box()
+        box.items.update(a=1)
+        boxes = [Box()]
+        boxes[0].items.update([('b', 2)])
+        print(fill(box.items, c=3), boxes[0].items.pop('b'), boxes[0].items)
+        nested: dict[str, dict[str, int]] = {'outer': {}}
+        nested['outer'].update(x=1)
+        print(nested['outer'].setdefault('y', 2), nested)
+    "});
+}
+
+#[test]
+fn dict_iteration_stops_at_a_clear() {
+    differential::compare(indoc! {"
+        d = {1: 'a', 2: 'b'}
+        try:
+            for k in d:
+                d.clear()
+        except RuntimeError:
+            print('changed', d)
+    "});
+}
+
+#[test]
+fn container_methods_see_program_names_not_their_own_bindings() {
+    differential::compare(indoc! {"
+        receiver = [1]
+        index = 7
+        item = 'x'
+        receiver.insert(0, index)
+        receiver.insert(1, item)
+        print(receiver, index)
+        positional = {'p': 1}
+        keywords = {'k': 2}
+        target: dict[str, int] = {}
+        target.update(positional, k=keywords['k'])
+        target.update([('q', index)], k=keywords['k'] + 1)
+        print(target, positional, keywords)
+        print(dict(positional, z=index), dict(keywords, p=index))
+    "});
+}
+
+#[test]
+fn dict_rejects_an_object_mapping() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        class Table:
+            def keys(self) -> list[str]:
+                return ['a']
+
+            def __getitem__(self, key: str) -> int:
+                return 1
+
+        print(dict(Table()))
+    "}), @"input.py:8:12: error[unsupported-syntax] a dict built from an object is not supported");
+}

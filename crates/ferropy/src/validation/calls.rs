@@ -9,7 +9,7 @@ use super::Validator;
 use super::function_values::simple_parameters;
 use crate::{
     analysis::{self, aliases::InferredType, exceptions, narrowing},
-    codegen::bytes,
+    codegen::{bytes, containers},
     program::FunctionRead,
     rust_type::RustType,
     syntax::{self, Unsupported},
@@ -72,12 +72,31 @@ impl<'a> Validator<'a, '_> {
                         attr.value.inferred_type(self.model),
                         Some(Type::ModuleLiteral(_))
                     );
-                if !qualifier && !bytes::class_method(self.model, callee) {
+                if !qualifier
+                    && !bytes::class_method(self.model, callee)
+                    && !containers::dict_class_method(self.model, callee)
+                {
                     self.visit_expr(&attr.value);
                 }
             }
             other => self.visit_expr(other),
         }
+    }
+
+    // Report whether a call takes a generator or a range that it keeps, as the
+    // lazy builtins do, or the `iter` and `next` builtins.
+    fn takes_lazily(&self, call: &ExprCall) -> bool {
+        [
+            "iter",
+            "next",
+            "enumerate",
+            "zip",
+            "map",
+            "filter",
+            "reversed",
+        ]
+        .iter()
+        .any(|name| analysis::builtin(self.model, &call.func, name))
     }
 
     // Visit a call's arguments. The emitter passes keyword arguments and
@@ -124,17 +143,8 @@ impl<'a> Validator<'a, '_> {
         // `iter` and `next` take a generator that a name holds, without
         // consuming its items in the call, and so do the lazy builtins, which
         // keep it.
-        let takes = [
-            "iter",
-            "next",
-            "enumerate",
-            "zip",
-            "map",
-            "filter",
-            "reversed",
-        ]
-        .iter()
-        .any(|name| analysis::builtin(self.model, &call.func, name));
+        let takes = self.takes_lazily(call);
+        self.check_mapping_argument(call);
         let ordering = ["min", "max", "sorted"]
             .iter()
             .any(|name| analysis::builtin(self.model, &call.func, name));
@@ -180,6 +190,10 @@ impl<'a> Validator<'a, '_> {
                 Some(name) if print => matches!(name.as_str(), "sep" | "end" | "flush"),
                 Some(name) if builtin.contains(&name.as_str()) => {
                     self.visit_builtin_keyword(name, &keyword.value);
+                    continue;
+                }
+                _ if self.takes_keywords(call) => {
+                    self.visit_expr(&keyword.value);
                     continue;
                 }
                 _ => forwards,

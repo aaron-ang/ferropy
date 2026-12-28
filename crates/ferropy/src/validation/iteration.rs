@@ -4,6 +4,7 @@ use ruff_python_ast::{Expr, ExprCall, ExprContext, ExprGenerator, StmtFor, visit
 use ruff_text_size::Ranged;
 
 use super::{Validator, names};
+use crate::codegen::containers;
 use crate::{
     analysis::{self, aliases::InferredType, dunder::Dunder},
     rust_type::RustType,
@@ -154,16 +155,34 @@ impl<'a> Validator<'a, '_> {
         self.consumes_arguments(call)
     }
 
+    // Report whether a call takes keyword arguments that name any key, which
+    // are the arguments of `dict` and of `dict.update`.
+    pub(super) fn takes_keywords(&self, call: &ExprCall) -> bool {
+        analysis::builtin(self.model, &call.func, "dict")
+            || matches!(call.func.as_ref(), Expr::Attribute(attr)
+                if attr.attr.as_str() == "update" && self.receiver(attr) == Some(RustType::Dict))
+    }
+
     // Report whether a call iterates each positional argument where it is
-    // written: `set`, `frozenset`, `list`, `tuple`, `any`, `all`, a set method
-    // that takes iterables, or `list.extend`.
+    // written: `set`, `frozenset`, `dict`, `list`, `tuple`, `any`, `all`, a set
+    // method that takes iterables, `list.extend`, `dict.update`, or
+    // `dict.fromkeys`.
     pub(super) fn consumes_arguments(&self, call: &ExprCall) -> bool {
-        if !call.arguments.keywords.is_empty() {
+        if !call.arguments.keywords.is_empty() && !self.takes_keywords(call) {
             return false;
         }
-        if ["set", "frozenset", "list", "tuple", "any", "all", "bytes"]
-            .iter()
-            .any(|name| analysis::builtin(self.model, &call.func, name))
+        if [
+            "set",
+            "frozenset",
+            "dict",
+            "list",
+            "tuple",
+            "any",
+            "all",
+            "bytes",
+        ]
+        .iter()
+        .any(|name| analysis::builtin(self.model, &call.func, name))
         {
             return true;
         }
@@ -189,7 +208,33 @@ impl<'a> Validator<'a, '_> {
                 | "symmetric_difference_update"
         );
         let list_extend = attr.attr.as_str() == "extend" && receiver == Some(RustType::List);
-        list_extend || consumer && receiver.is_some_and(RustType::is_set)
+        let dict_update = attr.attr.as_str() == "update" && receiver == Some(RustType::Dict);
+        let dict_fromkeys = containers::dict_class_method(self.model, &call.func);
+        list_extend
+            || dict_update
+            || dict_fromkeys
+            || consumer && receiver.is_some_and(RustType::is_set)
+    }
+
+    // Report a positional argument of `dict` or `dict.update` that is an
+    // object. The emitter reads it as a dict or an iterable of pairs, but an
+    // object with `keys` and `__getitem__` is a mapping too.
+    pub(super) fn check_mapping_argument(&mut self, call: &'a ExprCall) {
+        let Some(arg) = call.arguments.args.first() else {
+            return;
+        };
+        if !self.takes_keywords(call) {
+            return;
+        }
+        let object = arg
+            .inferred_type(self.model)
+            .is_some_and(|ty| matches!(self.rust_type(ty), Ok(RustType::Object(_))));
+        if object {
+            self.unsupported(
+                arg.range(),
+                &Unsupported::new("a dict built from an object", false),
+            );
+        }
     }
 
     pub(super) fn iterable_source(&self, value: &Expr) -> bool {

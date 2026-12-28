@@ -3,11 +3,23 @@
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
+use ruff_python_ast::{Expr, ExprAttribute, ExprCall, Keyword};
+use ty_python_semantic::SemanticModel;
 
-use super::Emitter;
-use super::expr::Typed;
+use super::expr::{self, Typed};
 use super::operands::Operand;
-use crate::rust_type::RustType::{self, List};
+use super::{Emitter, Unsupported};
+use crate::analysis;
+use crate::rust_type::RustType::{self, Dict, List};
+
+/// Report whether `callee` is `dict.fromkeys`, which the emitter calls on the
+/// builtin class.
+pub(crate) fn dict_class_method(model: &SemanticModel, callee: &Expr) -> bool {
+    callee.as_attribute_expr().is_some_and(|attr| {
+        attr.attr.as_str() == "fromkeys"
+            && analysis::builtin_class(model, &attr.value) == Some("Dict")
+    })
+}
 
 impl Emitter<'_, '_> {
     // Emit a method that changes or copies a list, whose receiver `value` has
@@ -21,9 +33,10 @@ impl Emitter<'_, '_> {
         args: &[Operand],
     ) -> Result<Option<Typed>> {
         Ok(Some(match (ty, name, args) {
-            (List, "clear", []) => (quote!(#value.clear()), RustType::None),
+            (List | Dict, "clear", []) => (quote!(#value.clear()), RustType::None),
             (List, "copy", []) => (quote!(#value.copy()), List),
             (List, "reverse", []) => (quote!(#value.reverse()), RustType::None),
+            (Dict, "copy", []) => (quote!(#value.copy()?), Dict),
             (List, "extend", [iterable]) => {
                 let source = self.source_operand(iterable)?;
                 (quote!(#value.extend(#source)?), RustType::None)
@@ -31,7 +44,8 @@ impl Emitter<'_, '_> {
             (List, "insert", [index, item]) => {
                 let index_ty = self.operand_type(index)?;
                 // Python evaluates the index and the item before `__index__`
-                // converts the index.
+                // converts the index. One `let` evaluates them before any of
+                // the names that the block binds exist.
                 let (index_code, convert) = if self.has_index(index_ty) {
                     let (object, _) = self.value_operand(index)?;
                     let convert = self.object_index(index.range(), (quote!(index), index_ty))?;
@@ -41,9 +55,7 @@ impl Emitter<'_, '_> {
                 };
                 let item = self.boxed_operand(item)?;
                 let code = quote!({
-                    let receiver = &#value;
-                    let index = #index_code;
-                    let item = #item;
+                    let (receiver, index, item) = (&#value, #index_code, #item);
                     let index = #convert;
                     receiver.insert(&index, item)?;
                 });
@@ -51,5 +63,187 @@ impl Emitter<'_, '_> {
             }
             _ => return Ok(None),
         }))
+    }
+
+    // Emit a `pop`, `setdefault` or `popitem` method of a dict, whose receiver
+    // `value` has the type `ty`. Return the code and the type of its result,
+    // which the caller projects as it does for `get`. Return `None` for any
+    // other method.
+    pub(super) fn dict_item_method(
+        &mut self,
+        receiver: &Operand,
+        value: &TokenStream,
+        ty: RustType,
+        name: &str,
+        args: &[Operand],
+        inferred: RustType,
+    ) -> Result<Option<(TokenStream, RustType)>> {
+        if ty != Dict {
+            return Ok(None);
+        }
+        Ok(Some(match (name, args) {
+            ("pop", [key]) => {
+                let key = self.boxed_operand(key)?;
+                (
+                    quote!(#value.pop(#key, None)?),
+                    self.item_operand_type(receiver, Dict)?,
+                )
+            }
+            ("pop", [key, default]) => {
+                let (key, default, available) = self.dict_default(receiver, key, default)?;
+                (quote!(#value.pop(#key, Some(#default))?), available)
+            }
+            ("setdefault", [key]) => {
+                let key = self.boxed_operand(key)?;
+                let available = self.item_operand_type(receiver, Dict)?.optional();
+                (quote!(#value.setdefault(#key, Value::None)?), available)
+            }
+            ("setdefault", [key, default]) => {
+                let (key, default, available) = self.dict_default(receiver, key, default)?;
+                (quote!(#value.setdefault(#key, #default)?), available)
+            }
+            ("popitem", []) => (quote!(#value.popitem()?), inferred),
+            _ => return Ok(None),
+        }))
+    }
+
+    // The key and the default of a dict method, and the type that the result
+    // can have: the type of an item or of the default.
+    fn dict_default(
+        &mut self,
+        receiver: &Operand,
+        key: &Operand,
+        default: &Operand,
+    ) -> Result<(TokenStream, TokenStream, RustType)> {
+        let key = self.boxed_operand(key)?;
+        let default = self.value_operand(default)?;
+        let available = self.item_operand_type(receiver, Dict)?.join(default.1);
+        Ok((key, expr::boxed(default), available))
+    }
+
+    // Emit `dict.update` with its positional and keyword arguments.
+    pub(super) fn dict_update(&mut self, call: &ExprCall, attr: &ExprAttribute) -> Result<Typed> {
+        let (value, _) = self.borrowed(&attr.value)?;
+        let positional = Self::positional_argument(call)?;
+        if positional.is_none() && call.arguments.keywords.is_empty() {
+            return Ok((quote!({ let _ = &#value; }), RustType::None));
+        }
+        let code = self.dict_block(quote!(&#value), positional, &call.arguments.keywords)?;
+        Ok((quote!({ #code }), RustType::None))
+    }
+
+    // Emit the `dict` constructor, which takes at most one positional argument
+    // and any keyword arguments.
+    pub(super) fn dict_constructor(&mut self, call: &ExprCall) -> Result<Typed> {
+        let positional = Self::positional_argument(call)?;
+        if positional.is_none() && call.arguments.keywords.is_empty() {
+            return Ok((quote!(PyDict::new()), Dict));
+        }
+        let code = self.dict_block(quote!(PyDict::new()), positional, &call.arguments.keywords)?;
+        Ok((quote!({ #code receiver }), Dict))
+    }
+
+    // Emit `dict.fromkeys` with its iterable of keys and its value, which is
+    // `None` when the call gives none.
+    pub(super) fn dict_from_keys(&mut self, call: &ExprCall, args: &[Operand]) -> Result<Typed> {
+        let (keys, value) = match args {
+            [keys] => (self.source_operand(keys)?, quote!(Value::None)),
+            [keys, value] => (self.source_operand(keys)?, self.boxed_operand(value)?),
+            _ => {
+                return Err(Unsupported::error(
+                    call,
+                    "unsupported-operation",
+                    "`dict.fromkeys` with other arguments".to_owned(),
+                    false,
+                ));
+            }
+        };
+        Ok((quote!(PyDict::from_keys(#keys, &#value)?), Dict))
+    }
+
+    // The one positional argument of a `dict` call or `dict.update`, if any.
+    fn positional_argument(call: &ExprCall) -> Result<Option<&Expr>> {
+        match call.arguments.args.as_ref() {
+            [] => Ok(None),
+            [arg] if !arg.is_starred_expr() => Ok(Some(arg)),
+            _ => Err(Unsupported::error(
+                call,
+                "unsupported-operation",
+                "a dict call with other positional arguments".to_owned(),
+                false,
+            )),
+        }
+    }
+
+    // Emit the statements that add the arguments of a dict call to the dict
+    // `target`, which is evaluated first. One `let` binds every argument, so
+    // the argument code sees only the names of the program, and each argument
+    // is evaluated once, before any update runs.
+    fn dict_block(
+        &mut self,
+        target: TokenStream,
+        positional: Option<&Expr>,
+        keywords: &[Keyword],
+    ) -> Result<TokenStream> {
+        let mut pattern = vec![quote!(receiver)];
+        let mut values = vec![target];
+        let mut apply = TokenStream::new();
+        let mapping = positional.map(|arg| self.ty(arg).map(|ty| (arg, ty)));
+        match mapping.transpose()? {
+            Some((arg, Dict)) => {
+                let (other, _) = self.borrowed(arg)?;
+                values.push(quote!(&#other));
+                apply.extend(quote!(receiver.update(positional)?;));
+                pattern.push(quote!(positional));
+            }
+            Some((arg, _)) => {
+                values.push(self.source(arg)?);
+                apply.extend(quote!(receiver.update_pairs(positional)?;));
+                pattern.push(quote!(positional));
+            }
+            None => {
+                values.push(quote!(()));
+                pattern.push(quote!(_));
+            }
+        }
+        if keywords.is_empty() {
+            values.push(quote!(()));
+            pattern.push(quote!(_));
+        } else {
+            values.push(self.keyword_pairs(keywords)?);
+            apply.extend(quote!(receiver.update_keywords(keywords)?;));
+            pattern.push(quote!(keywords));
+        }
+        Ok(quote!(let (#(#pattern),*) = (#(#values),*); #apply))
+    }
+
+    // Emit the `(name, value)` pairs of keyword arguments in order, where a
+    // `**` argument contributes the pairs of its dict.
+    fn keyword_pairs(&mut self, keywords: &[Keyword]) -> Result<TokenStream> {
+        let mut segments = Vec::new();
+        for keyword in keywords {
+            if let Some(name) = &keyword.arg {
+                let name = name.as_str();
+                let value = self.boxed(&keyword.value)?;
+                segments.push(quote!(vec![(Value::Str(#name.to_owned()), #value)]));
+            } else {
+                if self.ty(&keyword.value)? != Dict {
+                    return Err(Unsupported::error(
+                        keyword,
+                        "unsupported-operation",
+                        "`**` of a value that is not a dict".to_owned(),
+                        false,
+                    ));
+                }
+                let (mapping, _) = self.borrowed(&keyword.value)?;
+                segments.push(quote!((#mapping).pairs()));
+            }
+        }
+        Ok(quote!(
+            vec![#(#segments),*]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+        ))
     }
 }

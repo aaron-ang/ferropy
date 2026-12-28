@@ -808,3 +808,35 @@ fn ordering_continues_from_the_first_unequal_pair() {
         )
     );
 }
+
+#[test]
+fn dict_update_pairs_stop_at_a_bad_item_and_keep_the_entries_before() {
+    let dict = PyDict::new();
+    let good = Value::Tuple(PyTuple::new(vec![int(1), int(2)]));
+    let long = Value::Tuple(PyTuple::new(vec![int(3), int(4), int(5)]));
+    let error = dict
+        .update_pairs(Source::values(vec![good.clone(), long]))
+        .unwrap_err();
+    assert_eq!(error.kind(), ExceptionKind::ValueError);
+    assert_eq!(dict.length().to_string(), "1");
+
+    let error = dict
+        .update_pairs(Source::values(vec![good, int(6)]))
+        .unwrap_err();
+    assert_eq!(error.kind(), ExceptionKind::TypeError);
+    assert_eq!(dict.length().to_string(), "1");
+}
+
+#[test]
+fn dict_update_keywords_reject_repeated_and_non_string_names() {
+    let dict = PyDict::new();
+    let repeated = vec![
+        (Value::Str("a".into()), int(1)),
+        (Value::Str("a".into()), int(2)),
+    ];
+    let error = dict.update_keywords(repeated).unwrap_err();
+    assert_eq!(error.kind(), ExceptionKind::TypeError);
+    let error = dict.update_keywords(vec![(int(1), int(2))]).unwrap_err();
+    assert_eq!(error.kind(), ExceptionKind::TypeError);
+    assert_eq!(dict.length().to_string(), "0");
+}
