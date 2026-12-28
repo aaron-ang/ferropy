@@ -161,6 +161,15 @@ impl Signature {
         }
     }
 
+    // The type that an argument for the parameter at `index` takes, which is a
+    // tagged value where the parameter collects it.
+    pub(super) fn taken(&self, index: usize) -> RustType {
+        match self.collects(index) {
+            Some(_) => RustType::Value,
+            None => self.params[index],
+        }
+    }
+
     // The index after the last parameter that takes a positional argument.
     pub(super) fn positions(&self) -> usize {
         self.names

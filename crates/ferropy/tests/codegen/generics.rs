@@ -1188,6 +1188,44 @@ fn param_spec_classes() {
 }
 
 #[test]
+fn overrides_take_forwarded_and_unpacked_arguments() {
+    differential::compare(include_str!("../fixtures/param_spec_overrides.py"));
+}
+
+#[test]
+fn param_specs_of_another_module_forward_their_arguments() {
+    differential::compare([
+        (
+            "names.py",
+            indoc! {r#"
+                from typing import ParamSpec
+
+                P = ParamSpec("P")
+            "#},
+        ),
+        (
+            "input.py",
+            indoc! {"
+                from collections.abc import Callable
+
+                from names import P
+
+
+                def same(f: Callable[P, int]) -> Callable[P, int]:
+                    return f
+
+
+                def double(x: int) -> int:
+                    return x * 2
+
+
+                print(same(double)(x=2))
+            "},
+        ),
+    ]);
+}
+
+#[test]
 fn param_spec_classes_with_type_parameters() {
     differential::compare_since(
         "3.12",
