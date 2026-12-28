@@ -422,7 +422,8 @@ impl Emitter<'_, '_> {
     }
 
     // Emit a call of a builtin that calls a method of the object that is its
-    // first argument, or return `None` for any other call.
+    // first argument, or `iter` or `next` of another value. Return `None` for
+    // any other call.
     fn object_builtin(
         &mut self,
         node: &impl Ranged,
@@ -434,7 +435,11 @@ impl Emitter<'_, '_> {
             return Ok(None);
         };
         if !self.object_operand(arg) {
-            return Ok(None);
+            // `iter` and `next` also take a generator, or an `Iterable`.
+            let iterates = matches!(name, "iter" | "next");
+            return iterates
+                .then(|| self.iteration(node, name, args, inferred))
+                .transpose();
         }
         let range = node.range();
         Ok(Some(match (name, rest) {
@@ -464,6 +469,20 @@ impl Emitter<'_, '_> {
                 self.object_float(range, value)?
             }
             ("format", [] | [_]) => self.object_format(arg, rest.first())?,
+            ("iter", []) => {
+                let value = self.value_operand(arg)?;
+                self.object_iterator(range, value)?
+            }
+            ("next", []) => {
+                let value = self.value_operand(arg)?;
+                self.object_next(range, value, inferred)?
+            }
+            ("next", [default]) => {
+                let object = self.boxed_operand(arg)?;
+                let default = self.boxed_operand(default)?;
+                let next = quote!(rt::object::stepping(#object).next_or(#default)?);
+                expr::unbox(next, inferred)?
+            }
             _ => return Ok(None),
         }))
     }
@@ -497,6 +516,63 @@ impl Emitter<'_, '_> {
                 quote!(#value.complex()?)
             }
         })
+    }
+
+    // Emit `iter` or `next` of a value that is not an object, which the
+    // object's methods serve in `object_builtin`.
+    fn iteration(
+        &mut self,
+        node: &impl Ranged,
+        name: &str,
+        args: &[Operand],
+        inferred: RustType,
+    ) -> Result<Typed> {
+        match (name, args) {
+            ("iter", [_, _]) => Err(Unsupported::error(
+                node,
+                "unsupported-operation",
+                "`iter` with a sentinel",
+                false,
+            )),
+            ("iter", [arg]) => {
+                let value = self.value_operand(arg)?;
+                let Some(iterable) = expr::convert(value, RustType::Iterable) else {
+                    bail!("{}: unsupported iter argument", self.location(arg.start()));
+                };
+                Ok((quote!(#iterable.start()?), RustType::Generator))
+            }
+            ("next", [arg, default @ ..]) if default.len() <= 1 => {
+                self.next_of_generator(arg, default.first(), inferred)
+            }
+            _ => bail!("{}: unsupported {name} call", self.location(node.start())),
+        }
+    }
+
+    // Emit `next(generator)` or `next(generator, default)`, which takes one
+    // item and leaves the generator usable for the next pass.
+    fn next_of_generator(
+        &mut self,
+        arg: &Operand,
+        default: Option<&Operand>,
+        inferred: RustType,
+    ) -> Result<Typed> {
+        let (generator, ty) = self.borrowed_operand(arg)?;
+        if ty != RustType::Generator {
+            return Err(Unsupported::error(
+                &arg.range(),
+                "unsupported-operation",
+                "`next` of a value that is neither a generator nor an object",
+                false,
+            ));
+        }
+        let item = match default {
+            None => quote!(#generator.next_item()?),
+            Some(default) => {
+                let default = self.boxed_operand(default)?;
+                quote!(#generator.next_or(#default)?)
+            }
+        };
+        expr::unbox(item, inferred)
     }
 
     // Emit a call of a builtin, whose result has the type `inferred` when a

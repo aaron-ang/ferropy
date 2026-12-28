@@ -504,7 +504,12 @@ impl<'db> Emitter<'_, 'db> {
             let items = if view == "Items" { None } else { types };
             return Ok((quote!(&#code), Source::View(view), items));
         }
-        let (mut values, ty) = self.expr(iterable)?;
+        let (values, ty) = self.expr(iterable)?;
+        let (mut values, ty) = if let RustType::Object(_) = ty {
+            (self.object_items(iterable.range(), (values, ty))?, ty)
+        } else {
+            expr::started((values, ty), self.shared.next_method)
+        };
         let classes: &[KnownClass] = match ty {
             RustType::Set | RustType::FrozenSet => &[KnownClass::Set, KnownClass::FrozenSet],
             RustType::Generator => &[
@@ -512,12 +517,22 @@ impl<'db> Emitter<'_, 'db> {
                 KnownClass::Generator,
                 KnownClass::Iterator,
             ],
-            RustType::Iterable => &[KnownClass::Iterable],
+            RustType::Object(_) | RustType::Iterable => &[KnownClass::Iterable],
             _ => &[KnownClass::List, KnownClass::Tuple],
         };
         let types = match ty {
             RustType::String => Some(vec![KnownClass::Str.to_instance(db, &environment)]),
             RustType::Bytes => Some(vec![KnownClass::Int.to_instance(db, &environment)]),
+            // ty solves the `Iterable` protocol of an object only in a call, so
+            // the call's type gives the items: the list of `sorted`, or the
+            // result of `min` and `max`.
+            RustType::Object(_) => call.inferred_type(&self.model).and_then(|ty| {
+                if name == "sorted" {
+                    arguments(db, &environment, ty, &[KnownClass::List], 0)
+                } else {
+                    Some(vec![ty])
+                }
+            }),
             _ => iterable
                 .inferred_type(&self.model)
                 .and_then(|ty| arguments(db, &environment, ty, classes, 0)),
@@ -529,7 +544,7 @@ impl<'db> Emitter<'_, 'db> {
             RustType::String => Source::Characters,
             RustType::Bytes => Source::Bytes,
             RustType::Set | RustType::FrozenSet => Source::Set,
-            RustType::Generator => Source::Generator,
+            RustType::Generator | RustType::Object(_) => Source::Generator,
             RustType::Iterable => {
                 values = quote!(#values.iter());
                 Source::Generator

@@ -1768,10 +1768,11 @@ impl Emitter<'_, '_> {
     }
 
     // The type of the items that a starred argument passes, or `None` for a
-    // tuple, whose items ty checks one by one.
+    // tuple, whose items ty checks one by one, and for an object, whose methods
+    // return items of the type that ty checks.
     fn starred_item(&self, iterable: &Expr) -> Result<Option<RustType>> {
         let class = match self.ty(iterable)? {
-            RustType::Tuple => return Ok(None),
+            RustType::Tuple | RustType::Object(_) => return Ok(None),
             RustType::String => return Ok(Some(RustType::String)),
             RustType::Bytes => return Ok(Some(RustType::Int)),
             RustType::List => KnownClass::List,

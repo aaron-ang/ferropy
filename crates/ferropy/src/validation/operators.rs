@@ -7,7 +7,7 @@ use ruff_python_ast::{
     StmtFunctionDef,
 };
 use ruff_text_size::{Ranged, TextRange};
-use ty_python_semantic::{HasDefinition, ResolvedDefinition};
+use ty_python_semantic::{HasDefinition, ResolvedDefinition, types::Type};
 
 use super::{Validator, items::Access};
 use crate::{
@@ -39,7 +39,7 @@ impl<'a> From<&Attempt<'a>> for Method<'a> {
     }
 }
 
-impl<'a> Validator<'a, '_> {
+impl<'a, 'db> Validator<'a, 'db> {
     pub(super) fn special_method(&self, concrete: usize, dunder: Dunder) -> Option<Method<'a>> {
         let (owner, def) = self.classes.defined(concrete, dunder)?;
         Some(Method {
@@ -67,9 +67,14 @@ impl<'a> Validator<'a, '_> {
         enclosing: usize,
         annotation: &Expr,
     ) -> Option<RustType> {
-        let owner = &self.program.modules[self.classes.entries[method.owner].module].model;
-        let ty = annotation.inferred_type(owner)?;
+        let ty = self.annotated(method, annotation)?;
         self.type_for(enclosing, ty).ok()
+    }
+
+    // The type that ty gives `annotation`, which the def of `method` holds.
+    pub(super) fn annotated(&self, method: Method, annotation: &Expr) -> Option<Type<'db>> {
+        let owner = &self.program.modules[self.classes.entries[method.owner].module].model;
+        annotation.inferred_type(owner)
     }
 
     // Report whether the method that ty checks a call against takes a type
@@ -133,7 +138,8 @@ impl<'a> Validator<'a, '_> {
     }
 
     // Check the `__contains__` that `in` calls on an object of each class of
-    // the haystack, which must exist and accept each class of the needle.
+    // the haystack, which must accept each class of the needle. A class without
+    // one must define `__iter__`, whose items `in` searches.
     pub(super) fn check_membership(&mut self, compare: &ExprCompare) {
         for (index, &op) in compare.ops.iter().enumerate() {
             if !matches!(op, CmpOp::In | CmpOp::NotIn) {
@@ -382,9 +388,13 @@ impl<'a> Validator<'a, '_> {
         }
         for concrete in self.program.classes.family(class) {
             let Some(method) = self.special_method(concrete, Dunder::Contains) else {
+                // Without `__contains__`, `in` searches the items of `__iter__`.
+                if self.classes.defined(concrete, Dunder::Iter).is_some() {
+                    continue;
+                }
                 let name = self.classes.entries[concrete].statement.name.as_str();
                 return Some(format!(
-                    "`in` on an object of `{name}`, which has no `__contains__`"
+                    "`in` on an object of `{name}`, which has no `__contains__` or `__iter__`"
                 ));
             };
             let parameter = self.parameter_type(method, 1);

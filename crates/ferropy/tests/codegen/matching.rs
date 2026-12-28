@@ -332,7 +332,7 @@ fn rejects_unreadable_subjects() {
         bind(['x'])
         print(last)
     "}), @"
-    input.py:9:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
+    input.py:9:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method, the iterable of `min()`, `max()` or `sorted()`, or an argument of `iter()` or `next()` is not supported yet
     input.py:22:7: error[unsupported-syntax] narrowing `last`, which a function can rebind, instead of a local variable is not supported
     ");
 }

@@ -13,6 +13,7 @@ use num_bigint::BigInt;
 use crate::{
     PyInt, Result, Slice, Value,
     compare::{self, Order, Step},
+    object::object_items,
     order, raise, repeat, slice,
     value::{self, position},
 };
@@ -80,14 +81,22 @@ impl PyList {
     /// Raises a value error when an extended slice and `values` differ in
     /// length, and a type error when `values` is not iterable.
     pub fn assign_slice(&self, slice: Slice, values: Value) -> Result<()> {
-        let indices = slice.indices(self.len());
-        let values = values.elements().ok_or_else(|| {
-            if indices.step == 1 {
-                raise!(TypeError, "can only assign an iterable")
-            } else {
-                raise!(TypeError, "must assign iterable to extended slice")
+        // CPython reads every item of an iterable before it computes the
+        // indices, which an `__next__` can change.
+        let values = match values {
+            Value::Object(object) => object_items(&object)?.collect::<Result<Vec<_>>>()?,
+            other => {
+                let step = slice.indices(self.len()).step;
+                other.elements().ok_or_else(|| {
+                    if step == 1 {
+                        raise!(TypeError, "can only assign an iterable")
+                    } else {
+                        raise!(TypeError, "must assign iterable to extended slice")
+                    }
+                })?
             }
-        })?;
+        };
+        let indices = slice.indices(self.len());
         let mut items = self.0.borrow_mut();
         let removed: Vec<Value> = if indices.step == 1 {
             let start = indices.first.unsigned_abs();
@@ -199,6 +208,14 @@ impl PyList {
     /// # Errors
     /// Raises a type error when `values` is not iterable.
     pub fn extend(&self, values: Value) -> Result<()> {
+        // An object's items arrive one at a time, so an error keeps the items
+        // before it, and `__next__` sees them.
+        if let Value::Object(object) = values {
+            for item in object_items(&object)? {
+                self.append(item?);
+            }
+            return Ok(());
+        }
         let type_name = values.type_name();
         let values = values
             .elements()

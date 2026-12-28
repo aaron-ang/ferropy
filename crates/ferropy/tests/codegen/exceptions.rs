@@ -22,6 +22,8 @@ fn raises_built_in_exceptions() {
         "MemoryError",
         "RecursionError",
         "GeneratorExit",
+        "StopIteration",
+        r#"StopIteration("text")"#,
     ] {
         differential::compare_error(&format!("raise {exception}\n"));
     }
@@ -225,7 +227,6 @@ fn rejects_what_raise_cannot_translate() {
             raise
     "#}), @"
     input.py:17:32: error[unsupported-syntax] keyword argument of a built-in exception is not supported yet
-    input.py:21:15: error[unsupported-syntax] raising `StopIteration` is not supported yet
     input.py:23:15: error[unsupported-syntax] raising `KeyboardInterrupt` is not supported
     input.py:25:57: error[unsupported-syntax] `split` with a function is not supported yet
     input.py:27:15: error[unsupported-syntax] raising `UnicodeDecodeError` is not supported yet
@@ -700,7 +701,6 @@ fn rejects_exception_classes_it_cannot_translate() {
         class Conflict(OSError, SystemExit):
             pass
     "#}), @"
-    input.py:1:12: error[unsupported-syntax] class that inherits from `StopIteration` is not supported yet
     input.py:4:13: error[unsupported-syntax] class that inherits from `ExceptionGroup` is not supported yet
     input.py:7:16: error[unsupported-syntax] class that inherits from `ExceptionGroup` is not supported yet
     input.py:11:17: error[unsupported-syntax] class that inherits from `KeyboardInterrupt` is not supported

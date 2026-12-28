@@ -196,7 +196,6 @@ fn rejects_what_try_cannot_translate() {
     "#}), @"
     input.py:1:16: error[unsupported-syntax] class that inherits from `ExceptionGroup` is not supported yet
     input.py:4:30: error[unsupported-type] `type[ValueError]` has type type[ValueError]
-    input.py:7:12: error[unsupported-syntax] matching an exception with `StopIteration` is not supported yet
     input.py:9:12: error[unsupported-syntax] matching an exception with `KeyboardInterrupt` is not supported
     input.py:11:13: error[unsupported-syntax] matching an exception with `UnicodeTranslateError` is not supported yet
     input.py:13:12: error[unsupported-syntax] matching an exception with a value other than the name of a class is not supported yet

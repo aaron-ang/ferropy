@@ -1707,11 +1707,11 @@ fn protocol_methods() {
     input.py:32:11: error[unsupported-operator] Operator `in` is not supported between objects of type `Literal[1]` and `Narrow`
     input.py:32:11: error[unsupported-syntax] `in` that can call `Narrow.__contains__` with a type that it does not accept is not supported
     input.py:32:24: error[unsupported-operator] Operator `in` is not supported between objects of type `Literal[1]` and `Empty`
-    input.py:32:24: error[unsupported-syntax] `in` on an object of `Empty`, which has no `__contains__` is not supported
+    input.py:32:24: error[unsupported-syntax] `in` on an object of `Empty`, which has no `__contains__` or `__iter__` is not supported
     input.py:32:36: error[unsupported-syntax] attribute `__len__` is not supported yet
     input.py:32:53: error[unsupported-syntax] attribute `__len__` is not supported yet
     input.py:33:11: error[unsupported-operator] Operator `in` is not supported between objects of type `Literal[2]` and `Calls`
-    input.py:33:11: error[unsupported-syntax] `in` on an object of `Calls`, which has no `__contains__` is not supported
+    input.py:33:11: error[unsupported-syntax] `in` on an object of `Calls`, which has no `__contains__` or `__iter__` is not supported
     "#);
 }
 
@@ -1804,11 +1804,80 @@ fn item_iteration_and_unpacking() {
     input.py:14:17: error[unsupported-syntax] iterating over an object is not supported
     input.py:16:21: error[unsupported-syntax] unpacking an object is not supported
     input.py:17:23: error[unsupported-syntax] iterating over an object is not supported
-    input.py:17:29: error[unsupported-syntax] `in` on an object of `Box`, which has no `__contains__` is not supported
+    input.py:17:29: error[unsupported-syntax] `in` on an object of `Box`, which has no `__contains__` or `__iter__` is not supported
     input.py:18:20: error[unsupported-syntax] unpacking an object is not supported
     input.py:20:17: error[unsupported-syntax] unpacking an object is not supported
     input.py:21:26: error[unsupported-syntax] unpacking an object is not supported
     "#);
+}
+
+#[test]
+fn unpacking_items_of_an_object_reports_objects() {
+    let errors = report(indoc! {"
+        from collections.abc import Iterator
+        from typing import Generic, TypeVar
+
+        T = TypeVar('T')
+
+
+        class Box:
+            def __getitem__(self, key: int) -> int:
+                return key
+
+
+        class Boxes:
+            def __iter__(self) -> Iterator[Box]:
+                yield Box()
+
+
+        class Steps:
+            def __iter__(self) -> 'Steps':
+                return self
+
+            def __next__(self) -> Box:
+                return Box()
+
+
+        class Wrapped(Generic[T]):
+            def __init__(self, item: T) -> None:
+                self.item = item
+
+            def __iter__(self) -> Iterator[T]:
+                yield self.item
+
+
+        class Pairs:
+            def __iter__(self) -> Iterator[tuple[int, int]]:
+                yield (1, 2)
+
+
+        class MorePairs(Pairs):
+            pass
+
+
+        def check(boxes: Boxes, steps: Steps, wrapped: Wrapped[Box]) -> None:
+            ((a, b),) = boxes
+            for a, b in boxes:
+                print(a, b)
+            for a, b in steps:
+                print(a, b)
+            for a, b in wrapped:
+                print(a, b)
+
+
+        def accepted(pairs: Pairs, more: MorePairs, boxes: Boxes) -> None:
+            ((a, b),) = pairs
+            for a, b in more:
+                print(a, b)
+            (box,) = boxes
+            print(box[0])
+    "});
+    insta::assert_snapshot!(errors, @"
+    input.py:43:6: error[unsupported-syntax] unpacking an object is not supported
+    input.py:44:17: error[unsupported-syntax] unpacking an object is not supported
+    input.py:46:17: error[unsupported-syntax] unpacking an object is not supported
+    input.py:48:17: error[unsupported-syntax] unpacking an iterable whose elements ty does not give is not supported
+    ");
 }
 
 #[test]

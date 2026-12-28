@@ -123,6 +123,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
         let equality = equality(classes, shared, index);
         let truth = truth(classes, shared, index)?;
         let conversion = conversion(classes, shared, index)?;
+        let iteration = iteration(classes, shared, index);
         let finalize = finalizer.map(|sig| {
             let finalize = run(sig, shared, None);
             quote! {
@@ -165,6 +166,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
                 #equality
                 #truth
                 #conversion
+                #iteration
             }
         });
         if let RustType::Object(class) = program.classes.object(index)
@@ -386,6 +388,36 @@ fn integer(
         ));
     };
     Ok(Some(value))
+}
+
+// Emit the iterator and the item that the runtime takes from an object of the
+// class at `index`, when the class defines `__iter__` or `__next__`. An iterator
+// that is an object steps through its own `__next__`.
+fn iteration(classes: &Classes, shared: &Shared, index: usize) -> TokenStream {
+    let iter = hook(classes, shared, index, Dunder::Iter).map(|sig| {
+        let call = run(sig, shared, None);
+        let iterator = if sig.returns == RustType::Generator {
+            quote!(#call.map(Some))
+        } else {
+            let object = expr::boxed((quote!(iterator), sig.returns));
+            quote!(#call.map(|iterator| Some(rt::object::stepping(#object))))
+        };
+        quote! {
+            fn iter(object: &rt::Object<Self>) -> rt::Result<Option<rt::Generator>> {
+                #iterator
+            }
+        }
+    });
+    let next = hook(classes, shared, index, Dunder::Next).map(|sig| {
+        let call = run(sig, shared, None);
+        let item = expr::boxed((quote!(#call?), sig.returns));
+        quote! {
+            fn next(object: &rt::Object<Self>) -> rt::Result<Option<Value>> {
+                Ok(Some(#item))
+            }
+        }
+    });
+    quote!(#iter #next)
 }
 
 // Emit the method that the runtime calls for an ordering operator on an object

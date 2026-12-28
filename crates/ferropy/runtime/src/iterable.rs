@@ -1,10 +1,10 @@
 //! Values that a parameter annotated `Iterable[T]` receives.
 
-use std::rc::Rc;
+use std::{iter, rc::Rc};
 
 use crate::{
     Generator, PyBytes, PyDict, PyFrozenSet, PyList, PySet, PyTuple, Range, Result, Source, Value,
-    View, strings,
+    View, object::iterate, strings,
 };
 
 /// An iterable that a function receives. Each pass over a container starts
@@ -19,12 +19,23 @@ enum Kind {
     Set(PySet),
     FrozenSet(PyFrozenSet),
     Dict(PyDict),
-    Other(Rc<dyn Fn() -> Generator>),
+    Other(Rc<dyn Fn() -> Result<Generator>>),
 }
 
 impl Iterable {
     fn new(iter: impl Fn() -> Generator + 'static) -> Self {
+        Self::fallible(move || Ok(iter()))
+    }
+
+    fn fallible(iter: impl Fn() -> Result<Generator> + 'static) -> Self {
         Self(Kind::Other(Rc::new(iter)))
+    }
+
+    /// Iterate over an object or another value, which starts a pass with
+    /// `__iter__` each time, as [`iterate`] does.
+    #[must_use]
+    pub fn object(value: Value) -> Self {
+        Self::fallible(move || iterate(value.clone()))
     }
 
     /// Iterate over one view of a dict's entries.
@@ -33,15 +44,26 @@ impl Iterable {
         Self::new(move || Generator::new(dict.view(view)))
     }
 
-    /// Start a pass over the items.
+    /// Start a pass over the items. An error of an object's `__iter__` is the
+    /// only item of the pass.
     #[must_use]
     pub fn iter(&self) -> Generator {
-        match &self.0 {
+        self.start()
+            .unwrap_or_else(|error| Generator::new(iter::once(Err(error))))
+    }
+
+    /// Start a pass over the items, as the built-in `iter` does.
+    ///
+    /// # Errors
+    ///
+    /// Raises what an object's `__iter__` raises.
+    pub fn start(&self) -> Result<Generator> {
+        Ok(match &self.0 {
             Kind::Set(set) => Generator::new(set.clone().into_iter()),
             Kind::FrozenSet(set) => Generator::new(set.clone().into_iter()),
             Kind::Dict(dict) => Generator::new(dict.view(View::Keys)),
-            Kind::Other(iter) => iter(),
-        }
+            Kind::Other(iter) => return iter(),
+        })
     }
 }
 
@@ -56,7 +78,7 @@ impl IntoIterator for &Iterable {
 
 impl From<Generator> for Iterable {
     fn from(generator: Generator) -> Self {
-        Self::new(move || generator.clone())
+        Self::fallible(move || generator.restart())
     }
 }
 

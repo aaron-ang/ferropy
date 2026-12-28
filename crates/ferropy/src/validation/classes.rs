@@ -798,6 +798,28 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
     }
 
+    // `__iter__` returns the iterator that the loops and conversions take items
+    // from: a generator, or an object of a class with a `__next__`.
+    fn check_iterator_method(&mut self, def: &StmtFunctionDef) {
+        let Some(returns) = def.returns.as_deref() else {
+            return;
+        };
+        let Some(ty) = returns.inferred_type(self.model) else {
+            return;
+        };
+        let iterator = match self.rust_type(ty) {
+            Ok(RustType::Generator) => true,
+            Ok(RustType::Object(class)) => {
+                self.classes.defined(class.index, Dunder::Next).is_some()
+            }
+            _ => false,
+        };
+        if !iterator {
+            let construct = "`__iter__` that returns a type other than an iterator";
+            self.unsupported(returns.range(), &Unsupported::new(construct, false));
+        }
+    }
+
     // `__round__` takes the instance, and one number of digits when `round` is
     // given digits. The digits can have a default, which `round` without digits
     // passes. ty rejects a `round` call that leaves out a required digits argument.
@@ -906,6 +928,8 @@ impl<'a, 'db> Validator<'a, 'db> {
             && role == Role::Method
         {
             self.check_result_method(def, dunder);
+        } else if member.dunder == Some(Dunder::Iter) && role == Role::Method {
+            self.check_iterator_method(def);
         } else if role == Role::Method
             && let Some(returns) = def.returns.as_deref()
             && self.confuses_deferral(class, def, member.dunder, returns)
@@ -916,7 +940,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             );
             self.unsupported(returns.range(), &Unsupported::new(construct, false));
         } else if role == Role::Method
-            && member.dunder != Some(Dunder::Del)
+            && !matches!(member.dunder, Some(Dunder::Del | Dunder::Iter))
             && let Some(returns) = def.returns.as_deref()
             && self.handle(returns).is_some()
         {

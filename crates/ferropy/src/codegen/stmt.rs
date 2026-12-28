@@ -844,7 +844,8 @@ impl Emitter<'_, '_> {
                     | RustType::Bytes
                     | RustType::Dict
                     | RustType::Set
-                    | RustType::FrozenSet => {
+                    | RustType::FrozenSet
+                    | RustType::Object(_) => {
                         quote!(Value::from(#code))
                     }
                     _ => bail!(

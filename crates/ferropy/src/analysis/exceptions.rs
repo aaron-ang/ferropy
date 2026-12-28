@@ -7,7 +7,10 @@ use std::{
 };
 
 use ruff_db::parsed;
-use ruff_python_ast::{Expr, Keyword};
+use ruff_python_ast::{
+    Expr, Keyword, Stmt,
+    visitor::{self, Visitor},
+};
 use ruff_python_stdlib::builtins;
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::definition::DefinitionKind;
@@ -236,14 +239,38 @@ pub(crate) fn builtin_line(model: &SemanticModel, expr: &Expr) -> Option<Vec<&'s
     Some(iter::successors(Some(found), |name| known[name].base).collect())
 }
 
+/// Report whether `suite` names the built-in `StopIteration` or calls the
+/// built-in `next`, which raises it at the end of a generator. Only then can
+/// a program raise it, so the emitter keeps the generators that it can
+/// interrupt apart from the loops that it cannot.
+pub(crate) fn names_stop_iteration(model: &SemanticModel, suite: &[Stmt]) -> bool {
+    struct Names<'m, 'db> {
+        model: &'m SemanticModel<'db>,
+        found: bool,
+    }
+    impl<'a> Visitor<'a> for Names<'_, '_> {
+        fn visit_expr(&mut self, expr: &'a Expr) {
+            self.found |= analysis::builtin(self.model, expr, "StopIteration")
+                || analysis::builtin(self.model, expr, "next");
+            visitor::walk_expr(self, expr);
+        }
+    }
+    let mut names = Names {
+        model,
+        found: false,
+    };
+    for stmt in suite {
+        visitor::walk_stmt(&mut names, stmt);
+    }
+    names.found
+}
+
 /// Report whether support is planned for a class that `rt::ExceptionKind`
 /// lacks, or return `None` for one it has.
 pub(crate) fn missing(class: &str) -> Option<bool> {
     match class {
-        // Generators and iterators give it a meaning of its own.
-        "StopIteration"
         // It has attributes that its constructor requires.
-        | "UnicodeTranslateError" => Some(true),
+        "UnicodeTranslateError" => Some(true),
         // CPython raises it for a signal, which ends a native program.
         "KeyboardInterrupt" => Some(false),
         _ => None,

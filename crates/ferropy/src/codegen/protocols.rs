@@ -14,7 +14,7 @@ use ruff_text_size::{Ranged, TextRange};
 
 use super::operands::Operand;
 use super::{
-    Emitter,
+    Emitter, Unsupported,
     expr::{self, Typed, discard},
     functions, stmt,
 };
@@ -136,7 +136,8 @@ impl Emitter<'_, '_> {
     }
 
     // Emit `needle in haystack` where the haystack is an object: its class's
-    // `__contains__` receives the needle. The needle is evaluated first.
+    // `__contains__` receives the needle, or a class without one is searched
+    // by iteration. The needle is evaluated first.
     pub(super) fn object_contains(
         &mut self,
         range: TextRange,
@@ -152,6 +153,14 @@ impl Emitter<'_, '_> {
             &quote!(haystack),
             class,
             |scope, concrete, handle| {
+                if scope.classes.defined(concrete, Dunder::Contains).is_none() {
+                    let needle = expr::boxed((quote!(needle), needle_ty));
+                    let haystack = quote!(Value::from(#handle.clone()));
+                    return Ok((
+                        quote!(rt::object::contains(#haystack, &#needle)?),
+                        RustType::Bool,
+                    ));
+                }
                 let argument = (quote!(needle), needle_ty);
                 let Some(called) = scope.method_call(
                     range,
@@ -331,6 +340,117 @@ impl Emitter<'_, '_> {
                 Ok((quote!(#number.integer()?), RustType::Int))
             })?;
         Ok(value)
+    }
+
+    // Emit the iterator of a loop, comprehension or generator expression over an
+    // object: its class's `__iter__`, which a generator serves as it is. An
+    // iterator that is an object yields items through its `__next__`, and
+    // `StopIteration` ends them.
+    pub(super) fn object_items(
+        &mut self,
+        range: TextRange,
+        (code, ty): Typed,
+    ) -> Result<TokenStream> {
+        let RustType::Object(class) = ty else {
+            unreachable!("only an object has an `__iter__` to call")
+        };
+        if !self.iterators_agree(class.index) {
+            let value = expr::boxed((code, ty));
+            return Ok(quote!(rt::object::iterate(#value)?));
+        }
+        let (iterator, iterator_ty) = self.object_iterator(range, (code, ty))?;
+        match iterator_ty {
+            RustType::Generator => Ok(quote!({ #iterator })),
+            RustType::Object(next) => {
+                let (item, item_ty) = self.dispatch(
+                    range.start(),
+                    &quote!(iterator),
+                    next,
+                    |scope, concrete, handle| {
+                        let Some(called) = scope.method_call(
+                            range,
+                            Dunder::Next,
+                            concrete,
+                            &handle,
+                            Vec::new(),
+                        )?
+                        else {
+                            return scope.undeclared_class(&range, RustType::Value);
+                        };
+                        Ok(called)
+                    },
+                )?;
+                let item = expr::boxed((item, item_ty));
+                Ok(quote!({
+                    let iterator = #iterator;
+                    rt::object::items(move || Ok(#item))
+                }))
+            }
+            // Validation rejects an `__iter__` that returns anything else.
+            _ => Ok(self.undeclared_class(&range, RustType::Generator)?.0),
+        }
+    }
+
+    // Call the `__iter__` of an object, which gives its iterator: a generator,
+    // or an object with a `__next__`. Every class of the object's family must
+    // return the same type, which one emitted call needs.
+    pub(super) fn object_iterator(&mut self, range: TextRange, (code, ty): Typed) -> Result<Typed> {
+        let RustType::Object(class) = ty else {
+            unreachable!("only an object has an `__iter__` to call")
+        };
+        if !self.iterators_agree(class.index) {
+            return Err(Unsupported::error(
+                &range,
+                "unsupported-operation",
+                "`iter` of an object whose classes return different iterators from `__iter__`",
+                false,
+            ));
+        }
+        self.dispatch(range.start(), &code, class, |scope, concrete, handle| {
+            let Some(called) =
+                scope.method_call(range, Dunder::Iter, concrete, &handle, Vec::new())?
+            else {
+                return scope.undeclared_class(&range, RustType::Generator);
+            };
+            Ok(called)
+        })
+    }
+
+    // Call the `__next__` of an iterator object, which lets its exceptions
+    // through, and convert its result to `inferred`.
+    pub(super) fn object_next(
+        &mut self,
+        range: TextRange,
+        (code, ty): Typed,
+        inferred: RustType,
+    ) -> Result<Typed> {
+        let result = functions::boundary(inferred);
+        let RustType::Object(class) = ty else {
+            unreachable!("only an object has a `__next__` to call")
+        };
+        self.dispatch(range.start(), &code, class, |scope, concrete, handle| {
+            let Some(called) =
+                scope.method_call(range, Dunder::Next, concrete, &handle, Vec::new())?
+            else {
+                return scope.undeclared_class(&range, result);
+            };
+            Ok((scope.converted(called, result, range.start())?, result))
+        })
+    }
+
+    // Report whether every class of the family at `index` returns the same
+    // iterator type from `__iter__`, so that one emitted call serves all of them.
+    fn iterators_agree(&mut self, index: usize) -> bool {
+        let family: Vec<usize> = self.program.classes.family(index).collect();
+        let mut returns = family.into_iter().map(|concrete| {
+            let (owner, _) = self.classes.defined(concrete, Dunder::Iter)?;
+            self.method_signature(owner, concrete, "__iter__", Role::Method)
+                .map(|sig| sig.returns)
+        });
+        let Some(Some(first)) = returns.next() else {
+            return false;
+        };
+        returns.all(|ty| ty.as_ref() == Some(&first))
     }
 
     // Report whether the program has a class that defines `__format__`, so that

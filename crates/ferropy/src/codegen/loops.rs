@@ -220,10 +220,20 @@ impl Emitter<'_, '_> {
         if stmt.is_async {
             bail!("{}: async for is unsupported", self.location(stmt.start()));
         }
-        if let Expr::Generator(generator) = stmt.iter.as_ref() {
-            return self.for_generator(stmt, generator);
-        }
-        let head = self.head(&stmt.iter, &stmt.target)?;
+        let head = match stmt.iter.as_ref() {
+            Expr::Generator(generator) if !self.shared.stop_iteration => {
+                return self.for_generator(stmt, generator);
+            }
+            // An inlined loop lets a `StopIteration` from the element pass
+            // unchanged, where Python makes it a `RuntimeError`. A stored
+            // generator converts it.
+            Expr::Generator(generator) => Head {
+                iterable: self.stored_generator(generator)?,
+                binding: Binding::Fallible,
+                target: &stmt.target,
+            },
+            iter => self.head(iter, &stmt.target)?,
+        };
         let mut exits = self.exits(&stmt.body, &stmt.orelse, 1);
         self.forget_deleted(&stmt.body);
         let body = self.loop_body(&stmt.body, &mut exits, |scope| scope.bind_head(&head))?;
@@ -279,15 +289,23 @@ impl Emitter<'_, '_> {
         if self.ty(iter).is_ok_and(|ty| ty == RustType::Iterable) {
             let (iterable, _) = self.borrowed(iter)?;
             return Ok(Head {
-                iterable: quote!(#iterable.iter()),
+                iterable: quote!(#iterable.start()?),
                 binding: Binding::Fallible,
                 target,
             });
         }
-        let (iterable, ty) = self.expr(iter)?;
+        let (iterable, ty) = expr::started(self.expr(iter)?, self.shared.next_method);
         match ty {
             List | Tuple => {}
             RustType::Set | RustType::FrozenSet | RustType::Generator => {
+                return Ok(Head {
+                    iterable,
+                    binding: Binding::Fallible,
+                    target,
+                });
+            }
+            RustType::Object(_) => {
+                let iterable = self.object_items(iter.range(), (iterable, ty))?;
                 return Ok(Head {
                     iterable,
                     binding: Binding::Fallible,

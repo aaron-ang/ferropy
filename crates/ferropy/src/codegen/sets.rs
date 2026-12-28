@@ -6,7 +6,7 @@ use quote::{format_ident, quote};
 use ruff_python_ast::{CmpOp, Expr, ExprAttribute, ExprSet, Operator};
 use ruff_text_size::{Ranged, TextRange};
 
-use super::expr::{Typed, unbox};
+use super::expr::{self, Typed, unbox};
 use super::{Emitter, Unsupported, operands::Operand, stmt};
 use crate::rust_type::RustType;
 
@@ -81,6 +81,7 @@ impl Emitter<'_, '_> {
         } else {
             self.iterable(expr)?
         };
+        let value = expr::started(value, self.shared.next_method);
         typed_source(value, expr.range(), Some(self.python_type(expr)))
     }
 
@@ -196,6 +197,10 @@ pub(super) fn typed_source(
         | RustType::Iterable => Ok(quote!(Source::from(#code))),
         RustType::Tuple => Ok(quote!(Source::values(#code))),
         RustType::Generator => Ok(quote!(Source::fallible(#code))),
+        RustType::Object(_) => {
+            let value = expr::boxed((code, ty));
+            Ok(quote!(Source::fallible(rt::object::iterate(#value)?)))
+        }
         RustType::String => Ok(quote!(Source::values(
             rt::strings::characters(#code).map(Value::from)
         ))),

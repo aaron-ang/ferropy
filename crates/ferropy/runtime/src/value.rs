@@ -2,7 +2,7 @@
 
 use std::{array, mem};
 
-use crate::object::no_length;
+use crate::object::{no_length, object_items};
 use crate::{
     AnyObject, Complex64, Description, Exception, Function, Handle, Iterable, ListIter, PyBytes,
     PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python, Result, Truth, TupleIter,
@@ -414,6 +414,7 @@ impl Value {
             Self::Tuple(tuple) => tuple.into(),
             Self::Set(set) => set.into(),
             Self::FrozenSet(set) => set.into(),
+            Self::Object(object) => Iterable::object(Self::Object(object)),
             other => return Err(other.mismatch("an iterable")),
         })
     }
@@ -466,6 +467,13 @@ impl Value {
             Self::FrozenSet(set) => unpack(&set.keys(), false),
             Self::Str(s) => unpack(&characters(&s), false),
             Self::Bytes(bytes) => unpack(&bytes.elements(), false),
+            // One item more than `N` shows that there are too many.
+            Self::Object(object) => unpack(
+                &object_items(&object)?
+                    .take(N + 1)
+                    .collect::<Result<Vec<_>>>()?,
+                false,
+            ),
             other => Err(other.not_iterable()),
         }
     }
@@ -504,6 +512,9 @@ impl Value {
             Self::FrozenSet(set) => unpack_starred(set.keys()),
             Self::Str(s) => unpack_starred(characters(&s)),
             Self::Bytes(bytes) => unpack_starred(bytes.elements()),
+            Self::Object(object) => {
+                unpack_starred(object_items(&object)?.collect::<Result<Vec<_>>>()?)
+            }
             other => Err(other.not_iterable()),
         }
     }
@@ -514,6 +525,9 @@ impl Value {
     /// # Errors
     /// Raises a type error for a value that is not iterable.
     pub fn starred(self) -> Result<Vec<Value>> {
+        if let Self::Object(object) = self {
+            return object_items(&object)?.collect();
+        }
         let type_name = self.type_name();
         self.elements().ok_or_else(|| {
             raise!(

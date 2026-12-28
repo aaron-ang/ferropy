@@ -11,7 +11,7 @@
 use std::{
     any::Any,
     cell::{Cell, RefCell},
-    fmt,
+    fmt, iter,
     ops::Deref,
     ptr,
     rc::Rc,
@@ -22,8 +22,8 @@ use std::{
 use num_traits::Zero;
 
 use crate::{
-    Exception, Global, Order, PyInt, PyNumber, Raisable, Result, Value, eprintln, error, function,
-    hash, key::Refusal, raise, repr, value,
+    Exception, ExceptionKind, Generator, Global, Order, PyInt, PyNumber, Raisable, Result, Value,
+    compare, eprintln, error, function, hash, key::Refusal, raise, repr, value,
 };
 
 /// What the runtime knows about a class of the program.
@@ -156,6 +156,30 @@ pub trait Instance: Sized + 'static {
     /// Raises what the method raises.
     fn order(object: &Object<Self>, other: &Value, op: Order) -> Result<Option<bool>> {
         let _ = (object, other, op);
+        Ok(None)
+    }
+
+    /// Call the class's `__iter__`, which `None` answers for a class without
+    /// one. The iterator is a generator, or an object of a class with a
+    /// `__next__`, which [`stepping`] steps.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__iter__` raises.
+    fn iter(object: &Object<Self>) -> Result<Option<Generator>> {
+        let _ = object;
+        Ok(None)
+    }
+
+    /// Call the class's `__next__`, which `None` answers for a class without
+    /// one. A `StopIteration` that it raises is the end of the items, and the
+    /// caller decides that.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__next__` raises.
+    fn next(object: &Object<Self>) -> Result<Option<Value>> {
+        let _ = object;
         Ok(None)
     }
 
@@ -352,6 +376,8 @@ trait Erased: Any {
     fn truth(self: Rc<Self>) -> Result<bool>;
     fn length(self: Rc<Self>) -> Result<Option<PyInt>>;
     fn index(self: Rc<Self>) -> Result<Option<PyInt>>;
+    fn iterate(self: Rc<Self>) -> Result<Option<Generator>>;
+    fn next_item(self: Rc<Self>) -> Result<Option<Value>>;
 }
 
 impl<T: Instance> Erased for Body<T> {
@@ -418,6 +444,14 @@ impl<T: Instance> Erased for Body<T> {
     fn index(self: Rc<Self>) -> Result<Option<PyInt>> {
         T::index(&Object(self))
     }
+
+    fn iterate(self: Rc<Self>) -> Result<Option<Generator>> {
+        T::iter(&Object(self))
+    }
+
+    fn next_item(self: Rc<Self>) -> Result<Option<Value>> {
+        T::next(&Object(self))
+    }
 }
 
 impl AnyObject {
@@ -477,6 +511,31 @@ impl AnyObject {
 
     pub(crate) fn index(&self) -> Result<Option<PyInt>> {
         Rc::clone(&self.0).index()
+    }
+
+    // Call the class's `__iter__`, or return `None` for a class without one.
+    pub(crate) fn iterate(&self) -> Result<Option<Generator>> {
+        Rc::clone(&self.0).iterate()
+    }
+
+    // Call the class's `__next__`. A class without one raises `TypeError`.
+    pub(crate) fn next_item(&self) -> Result<Value> {
+        Rc::clone(&self.0).next_item()?.ok_or_else(|| {
+            raise!(
+                TypeError,
+                "'{}' object is not an iterator",
+                self.class().name
+            )
+        })
+    }
+
+    // Call the class's `__next__`, whose `StopIteration` gives `None`, the end
+    // of the items.
+    pub(crate) fn advance(&self) -> Result<Option<Value>> {
+        match self.next_item() {
+            Err(error) if error.is(ExceptionKind::StopIteration) => Ok(None),
+            item => item.map(Some),
+        }
     }
 
     pub(crate) fn hash(&self) -> result::Result<i64, Refusal> {
@@ -673,6 +732,77 @@ pub fn no_item<T>(class: &str, operation: &str) -> Result<T> {
         TypeError,
         "'{class}' object does not support {operation}"
     ))
+}
+
+/// Iterate over the items that `next` gives, as the iterator of a loop over an
+/// object. `StopIteration` from `next` ends them, and other errors pass
+/// through.
+pub fn items(mut next: impl FnMut() -> Result<Value> + 'static) -> Generator {
+    Generator::new(iter::from_fn(move || match next() {
+        Err(error) if error.is(ExceptionKind::StopIteration) => None,
+        item => Some(item),
+    }))
+}
+
+/// Start a pass over `value`: an object calls its `__iter__`, and any other
+/// value iterates as it does in a container.
+///
+/// # Errors
+///
+/// Raises what `__iter__` raises, and `TypeError` for an object without one.
+pub fn iterate(value: Value) -> Result<Generator> {
+    match value {
+        Value::Object(object) => object_items(&object),
+        other => Ok(other.iterable()?.iter()),
+    }
+}
+
+/// Start a pass over an object, the one place that knows how an object
+/// iterates: its `__iter__` gives the items, or it is not iterable.
+///
+/// # Errors
+///
+/// Raises what `__iter__` raises, and `TypeError` for an object without one.
+pub(crate) fn object_items(object: &AnyObject) -> Result<Generator> {
+    match object.iterate()? {
+        Some(generator) => Ok(generator),
+        None => Err(raise!(
+            TypeError,
+            "'{}' object is not iterable",
+            object.class().name
+        )),
+    }
+}
+
+/// Search the items of `haystack` for `needle`, as `in` does for an object
+/// without `__contains__`. Each item is compared with `needle` in turn, and the
+/// search stops at the first match.
+///
+/// # Errors
+///
+/// Raises what iterating `haystack` raises, and what an item's comparison raises.
+pub fn contains(haystack: Value, needle: &Value) -> Result<bool> {
+    for item in iterate(haystack)? {
+        if compare::matches(&item?, needle)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Iterate over the items of an iterator object, which `__next__` gives. An
+/// error leaves the generator open, as it leaves an iterator object.
+///
+/// # Panics
+///
+/// Panics if `iterator` is not an object. An iterator type that ty accepts
+/// holds only objects, since no other value has a `__next__`.
+#[must_use]
+pub fn stepping(iterator: Value) -> Generator {
+    let Value::Object(iterator) = iterator else {
+        unreachable!("an iterator of an object is an object")
+    };
+    Generator::stepping(iterator)
 }
 
 /// Check the value that `__len__` returned, as `CPython` checks it: it must be
