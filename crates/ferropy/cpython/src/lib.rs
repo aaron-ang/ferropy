@@ -21,6 +21,8 @@ mod float;
 mod flow;
 pub mod functions;
 mod globals;
+#[cfg(Py_3_12)]
+pub mod groups;
 mod guard;
 mod int;
 pub mod iter;

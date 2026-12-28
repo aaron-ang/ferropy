@@ -12,15 +12,17 @@
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{ExceptHandler, Stmt, StmtTry};
+use ruff_python_ast::{ExceptHandler, ExceptHandlerExceptHandler, PythonVersion, Stmt, StmtTry};
 
 use super::function::{Emitter, local_ident};
 use super::sites;
 use super::values::Value;
+use crate::validation;
 
 impl Emitter<'_, '_> {
     pub(super) fn try_stmt(&mut self, stmt: &StmtTry) -> Result<TokenStream> {
-        if stmt.is_star {
+        if stmt.is_star && self.version() < PythonVersion::PY312 {
+            // 3.11 exports no function that builds what the clauses raise.
             return Err(Self::block(stmt.range, "an `except*` clause"));
         }
         let body = self.closure(&stmt.body)?;
@@ -34,19 +36,33 @@ impl Emitter<'_, '_> {
         } else {
             let mut clauses = TokenStream::new();
             for handler in &stmt.handlers {
-                clauses.extend(self.clause(handler)?);
+                clauses.extend(if stmt.is_star {
+                    self.star_clause(handler)?
+                } else {
+                    self.clause(handler)?
+                });
             }
-            // An exception that no clause matches propagates unchanged.
-            quote! {{
-                let err = errors::normalize(py, err);
-                errors::handling(py, &err, || {
-                    (|| -> PyResult<Flow<'py>> {
+            if stmt.is_star {
+                quote! {
+                    ferropy_cpython::groups::handle(&frame, err, |groups| {
                         #clauses
-                        Err(err.clone_ref(py))
-                    })()
-                    .map_err(|err| errors::normalize(py, err))
-                })
-            }}
+                        Ok(())
+                    })
+                    .map(|()| Flow::Next)
+                }
+            } else {
+                // An exception that no clause matches propagates unchanged.
+                quote! {{
+                    let err = errors::normalize(py, err);
+                    errors::handling(py, &err, || {
+                        (|| -> PyResult<Flow<'py>> {
+                            #clauses
+                            Err(err.clone_ref(py))
+                        })()
+                        .map_err(|err| errors::normalize(py, err))
+                    })
+                }}
+            }
         };
         let pending = quote! {
             match #body {
@@ -112,14 +128,56 @@ impl Emitter<'_, '_> {
         } else {
             quote!(true)
         };
+        let run = self.run(handler, quote!(err.value(py).clone().into_any()))?;
+        Ok(quote! {
+            if #matched {
+                #run
+                return result;
+            }
+        })
+    }
+
+    /// The `except*` clause `handler`, which runs for the part of the
+    /// exception that it matches. What it raises waits until every clause
+    /// has run.
+    fn star_clause(&mut self, handler: &ExceptHandler) -> Result<TokenStream> {
+        let ExceptHandler::ExceptHandler(handler) = handler;
+        // CPython raises `SyntaxError` for one.
+        if let Some(&(range, keyword)) = validation::leaving_jumps(&handler.body).first() {
+            let construct = format!("`{keyword}` in an `except*` clause");
+            return Err(Self::block(range, &construct));
+        }
+        let class = handler
+            .type_
+            .as_ref()
+            .expect("the parser requires the class of an `except*` clause");
+        let class = self.expr(class)?.into_object();
+        let site = self.site(handler.range, sites::MATCH).index();
+        let run = self.run(handler, quote!(group.clone()))?;
+        Ok(quote! {
+            if let Some(group) = groups.take(&frame, &(#class), #site)? {
+                #run
+                if let Err(err) = result {
+                    groups.raised(py, err)?;
+                }
+            }
+        })
+    }
+
+    // Statements that run the clause's body while its name holds `exc`, and
+    // leave how the body ended in `result`.
+    fn run(
+        &mut self,
+        handler: &ExceptHandlerExceptHandler,
+        exc: TokenStream,
+    ) -> Result<TokenStream> {
         let body = self.handler(&handler.body)?;
         // `except E as name` binds the exception and unbinds the name when
         // the clause ends, however it ends.
         let (bind, unbind) = match &handler.name {
             Some(name) => {
-                let exc = Value::object(quote!(err.value(py).clone().into_any()));
                 let target = name.as_str();
-                let bind = self.bind(target, exc);
+                let bind = self.bind(target, Value::object(exc));
                 let local = local_ident(target);
                 (bind, quote!(#local = None;))
             }
@@ -133,14 +191,11 @@ impl Emitter<'_, '_> {
             quote!(frame.release();)
         };
         Ok(quote! {
-            if #matched {
-                #bind
-                #save
-                let result = (#body)();
-                #unbind
-                #release
-                return result;
-            }
+            #bind
+            #save
+            let result = (#body)();
+            #unbind
+            #release
         })
     }
 

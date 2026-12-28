@@ -40,6 +40,8 @@ use ty_python_semantic::{
     types::{ProgramEnvironment, Type},
 };
 
+pub(crate) use self::exceptions::leaving_jumps;
+
 use self::exceptions::Clause;
 use self::functions::ParameterKind;
 use self::imports::imported;

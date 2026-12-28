@@ -601,9 +601,7 @@ impl Emitter<'_, '_> {
         let locals = self.storage.keys().map(String::as_str);
         let rest: Vec<_> = locals.filter(|name| !names.contains(name)).collect();
         names.extend(rest);
-        let db = self.model.db();
-        let version = self.model.program_file().program(db).python_version(db);
-        if version < PythonVersion::PY314 {
+        if self.version() < PythonVersion::PY314 {
             names.reverse();
         }
         let locals = names
@@ -751,6 +749,12 @@ impl Emitter<'_, '_> {
             back,
         });
         (exit, repeat)
+    }
+
+    /// The release that the function's code is compiled for.
+    pub(super) fn version(&self) -> PythonVersion {
+        let db = self.model.db();
+        self.model.program_file().program(db).python_version(db)
     }
 
     pub(super) fn block(range: TextRange, construct: &str) -> anyhow::Error {

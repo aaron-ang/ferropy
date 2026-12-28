@@ -50,10 +50,12 @@ fn places_units() {
 
 
         def handles() -> int:
+            result = 0
             try:
-                return native(1)
+                result = native(1)
             except* ValueError:
-                return 0
+                result = 1
+            return result
 
 
         def nested() -> int:
@@ -75,7 +77,7 @@ fn places_units() {
     let mixed = mixed(source, PythonVersion::PY312).unwrap();
     insta::assert_snapshot!(modes(&mixed), @"
     __main__.native: native
-    __main__.handles: proven, an `except*` clause
+    __main__.handles: native
     __main__.nested: proven, a nested function
     __main__.untyped: unproven, ty cannot prove its types
     __main__.calls_untyped: unproven, it calls `untyped`, which needs the interpreter

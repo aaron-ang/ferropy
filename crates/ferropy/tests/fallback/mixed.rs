@@ -31,6 +31,7 @@ per_release!(drop_order_like_cpython);
 per_release!(drops_in_handlers_like_cpython);
 per_release!(identity_like_cpython);
 per_release!(decorators_like_cpython);
+per_release!(except_star_like_cpython);
 per_release!(global_lifetime_like_cpython);
 per_release!(native_lists_like_cpython);
 per_release!(boolean_boundaries_like_cpython);
@@ -340,13 +341,16 @@ fn files(traceback: &str, entry: &str) -> String {
     traceback
         .lines()
         .map(|line| {
-            let Some(rest) = line.strip_prefix("  File \"") else {
+            // The traceback of a group indents its entries behind a bar.
+            let start = line.trim_start_matches([' ', '|']);
+            let Some(rest) = start.strip_prefix("File \"") else {
                 return line.to_owned();
             };
+            let margin = &line[..line.len() - start.len()];
             let (path, rest) = rest.split_once('"').unwrap();
             let name = path.rsplit(['/', '\\']).next().unwrap();
             let name = if name == "__main__.py" { entry } else { name };
-            format!("  File \"{name}\"{rest}")
+            format!("{margin}File \"{name}\"{rest}")
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -402,6 +406,23 @@ fn generics_like_cpython(python: &str) {
     let program = Program::from(include_str!("../fixtures/generic_mixed.py"));
     let (binary, warning) = build(&dir, &program, python);
     let expected = "so 6 of its 33 units run from source in the embedded CPython interpreter";
+    assert!(warning.contains(expected), "{warning}");
+    same_output(&dir, &binary, &program, python);
+}
+
+// `except*` clauses run natively: they split groups, wrap exceptions that are
+// not groups, and raise together what they raised and what none matched. The
+// program ends with an uncaught group, so this compares the whole stdout and
+// stderr. 3.11 runs everything from source.
+fn except_star_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::from(include_str!("../fixtures/except_star_mixed.py"));
+    let (binary, warning) = build(&dir, &program, python);
+    let expected = if python == "3.11" {
+        "so all 40 of its 40 units run from source in the embedded CPython interpreter"
+    } else {
+        "so 8 of its 40 units run from source in the embedded CPython interpreter"
+    };
     assert!(warning.contains(expected), "{warning}");
     same_output(&dir, &binary, &program, python);
 }
