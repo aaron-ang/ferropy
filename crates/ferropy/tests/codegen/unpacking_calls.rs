@@ -103,6 +103,44 @@ fn calls_unpack_iterables_and_mappings() {
 }
 
 #[test]
+fn keywords_run_before_their_names_merge() {
+    differential::compare(indoc! {"
+        from collections.abc import Callable
+
+        def keep(f: Callable[..., int]) -> Callable[..., int]:
+            return f
+
+        def trace(name: str) -> int:
+            print(name)
+            return 1
+
+        def direct(**named: int) -> int:
+            print(named)
+            return 0
+
+        @keep
+        def stored(**named: int) -> int:
+            print(named)
+            return 0
+
+        given = {'x': 1}
+        try:
+            direct(**given, x=trace('x'), y=trace('y'))
+        except TypeError:
+            print('TypeError')
+        try:
+            stored(**given, x=trace('x'), y=trace('y'))
+        except TypeError:
+            print('TypeError')
+        try:
+            stored(x=trace('x'), **given, y=trace('y'))
+        except TypeError:
+            print('TypeError')
+        stored(a=trace('a'), **given, y=trace('y'), z=trace('z'))
+    "});
+}
+
+#[test]
 fn functions_with_collected_arguments_nest_and_pass_as_values() {
     differential::compare([
         (

@@ -9,7 +9,7 @@ use std::{
 use anyhow::Result;
 use proc_macro2::{Ident, Literal, Span, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprCall, ExprLambda, Keyword, StmtFunctionDef};
+use ruff_python_ast::{Expr, ExprCall, ExprLambda, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextSize};
 use ty_python_semantic::types::Type;
 
@@ -48,12 +48,6 @@ pub(super) enum Passing {
     // The arguments of a call that unpacks, which the statements merge into
     // `rest` in source order before the call.
     Merged(Vec<TokenStream>),
-}
-
-// An argument of a call that unpacks, or a keyword that names one.
-enum Item<'a> {
-    Argument(&'a Expr),
-    Keyword(&'a Keyword),
 }
 
 impl Passing {
@@ -705,39 +699,33 @@ impl Emitter<'_, '_> {
     // which the statements declare before them.
     fn merged(&mut self, call: &ExprCall) -> Result<Vec<TokenStream>> {
         // CPython evaluates the positional and starred arguments first, then
-        // the keywords and `**` mappings, each group in source order.
-        let items = call
-            .arguments
-            .args
-            .iter()
-            .map(Item::Argument)
-            .chain(call.arguments.keywords.iter().map(Item::Keyword));
+        // the keywords and `**` mappings, each group in source order. It
+        // evaluates a run of named keywords before it merges their names.
         let mut statements = Vec::new();
-        for item in items {
-            statements.push(match item {
-                Item::Argument(Expr::Starred(starred)) => {
-                    let iterable = self.starred(starred)?;
-                    quote!(rest.extend(#iterable)?;)
-                }
-                Item::Argument(arg) => {
-                    let value = self.tagged_value(arg)?;
-                    quote!(rest.push(#value);)
-                }
-                Item::Keyword(Keyword {
-                    arg: Some(name),
-                    value,
-                    ..
-                }) => {
-                    let name = name.as_str();
-                    let value = self.tagged_value(value)?;
-                    quote!(rest.keyword(#name, #value)?;)
-                }
-                Item::Keyword(keyword) => {
-                    let mapping = self.string_mapping(&keyword.value)?;
-                    quote!(rest.unpack(&#mapping)?;)
-                }
+        for arg in &call.arguments.args {
+            statements.push(if let Expr::Starred(starred) = arg {
+                let iterable = self.starred(starred)?;
+                quote!(rest.extend(#iterable)?;)
+            } else {
+                let value = self.tagged_value(arg)?;
+                quote!(rest.push(#value);)
             });
         }
+        let mut names = Vec::new();
+        for (index, keyword) in call.arguments.keywords.iter().enumerate() {
+            if let Some(name) = &keyword.arg {
+                let name = name.as_str();
+                let id = format_ident!("named{index}");
+                let value = self.tagged_value(&keyword.value)?;
+                statements.push(quote!(let #id = #value;));
+                names.push(quote!(rest.keyword(#name, #id)?;));
+            } else {
+                statements.append(&mut names);
+                let mapping = self.string_mapping(&keyword.value)?;
+                statements.push(quote!(rest.unpack(&#mapping)?;));
+            }
+        }
+        statements.append(&mut names);
         Ok(statements)
     }
 
