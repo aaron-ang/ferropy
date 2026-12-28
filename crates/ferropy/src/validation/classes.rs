@@ -547,6 +547,29 @@ impl<'a, 'db> Validator<'a, 'db> {
         })
     }
 
+    // Report whether `def`, a method in the body of `class`, can return
+    // `NotImplemented` and has a result of the type `returns` that does not
+    // leave a `None` to stand for it.
+    fn confuses_deferral(
+        &self,
+        class: usize,
+        def: &StmtFunctionDef,
+        dunder: Option<Dunder>,
+        returns: &Expr,
+    ) -> bool {
+        if !dunder.is_some_and(Dunder::can_defer) {
+            return false;
+        }
+        let distinct = returns
+            .inferred_type(self.model)
+            .and_then(|ty| self.rust_type(ty).ok())
+            .is_none_or(|ty| matches!(ty.optional(), RustType::Optional(inner) if *inner == ty));
+        !distinct
+            && self.program.classes.family(class).any(|concrete| {
+                analysis::classes::defers(self.program, self.classes, concrete, class, def)
+            })
+    }
+
     // The parameter of `__eq__` and `__ne__` is any value, since any value can
     // be compared with an object. The result of a comparison is a `bool`.
     fn check_comparison_method(&mut self, def: &StmtFunctionDef, dunder: Dunder) {
@@ -650,6 +673,15 @@ impl<'a, 'db> Validator<'a, 'db> {
                     ) = member.dunder
                     {
                         self.check_comparison_method(def, dunder);
+                    } else if role == Role::Method
+                        && let Some(returns) = def.returns.as_deref()
+                        && self.confuses_deferral(index, def, member.dunder, returns)
+                    {
+                        let construct = format!(
+                            "`{}` that can return `NotImplemented` and whose other results can be `None` or have no single type",
+                            member.name
+                        );
+                        self.unsupported(returns.range(), &Unsupported::new(construct, false));
                     } else if role == Role::Method
                         && member.dunder != Some(Dunder::Del)
                         && let Some(returns) = def.returns.as_deref()
@@ -1031,8 +1063,7 @@ impl Validator<'_, '_> {
             && self.program.classes.family(class).any(|concrete| {
                 match self.classes.lookup_after(concrete, class, &name) {
                     Lookup::Function { owner, def, .. } => {
-                        let module = self.classes.entries[owner].module;
-                        analysis::classes::defers(&self.program.modules[module].model, def)
+                        analysis::classes::defers(self.program, self.classes, concrete, owner, def)
                     }
                     _ => false,
                 }

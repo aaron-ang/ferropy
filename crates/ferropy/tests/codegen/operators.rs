@@ -170,6 +170,11 @@ fn ordering_methods_order_objects_whose_class_the_type_does_not_name() {
 }
 
 #[test]
+fn methods_that_do_not_defer_give_none_and_union_results() {
+    differential::compare(include_str!("../fixtures/arithmetic_deferral.py"));
+}
+
+#[test]
 fn operators_accept_self_from_any_caller() {
     differential::compare(include_str!("../fixtures/arithmetic_self.py"));
 }

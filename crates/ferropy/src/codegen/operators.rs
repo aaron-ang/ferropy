@@ -218,18 +218,19 @@ impl Emitter<'_, '_> {
             };
             let other_code = &other.code;
             let argument = (quote!(#other_code.clone()), other.ty);
-            calls.push(self.accessor(
+            let called = self.accessor(
                 range.start(),
                 sig,
                 &receiver.code,
                 attempt.concrete,
                 Some(argument),
-            )?);
+            )?;
+            calls.push((called, attempt.defers));
         }
         let mut rest = Self::operator_error(operation, left, right, result);
-        for (code, ty) in calls.into_iter().rev() {
+        for ((code, ty), defers) in calls.into_iter().rev() {
             rest = match ty {
-                RustType::Optional(inner) => {
+                RustType::Optional(inner) if defers => {
                     let value = self.converted((quote!(value), *inner), result, range.start())?;
                     quote!(match #code { Some(value) => #value, None => #rest })
                 }

@@ -1429,7 +1429,7 @@ fn ordering_methods() {
     input.py:26:40: error[unsupported-syntax] `__gt__` that returns a type other than `bool` is not supported
     input.py:30:7: error[unsupported-operator] Operator `<` is not supported between two objects of type `Narrow`
     input.py:30:7: error[unsupported-syntax] a `<` that can call `Narrow.__lt__` with a type that it does not accept is not supported
-    input.py:30:28: error[unsupported-syntax] `__gt__` that returns `NotImplemented` and also `None` or an optional value is not supported
+    input.py:30:28: error[unsupported-syntax] a `>` that can call `Pair.__gt__` and get a type that the expression does not have is not supported
     input.py:31:21: error[unsupported-operator] Operator `<` is not supported between objects of type `Literal[1]` and `Narrow`
     input.py:35:9: error[unsupported-syntax] `__lt__` with parameters other than the 2 that Python passes by position is not supported
     input.py:41:9: error[unsupported-syntax] decorator on `__le__` is not supported
@@ -1553,6 +1553,11 @@ fn binary_methods() {
             def __add__(self, other: 'Named') -> int:
                 return 1
 
+            def __sub__(self, other: int) -> int | str:
+                if other == 1:
+                    return 'one'
+                return NotImplemented
+
 
         def h(a: Left, b: Left) -> int:
             return a + b
@@ -1566,12 +1571,13 @@ fn binary_methods() {
         print(Named().__add__, Nothing() + Nothing())
     "});
     insta::assert_snapshot!(errors, @"
-    input.py:32:12: error[unsupported-syntax] a `+` that can call `Right.__radd__` with a type that it does not accept is not supported
-    input.py:36:12: error[unsupported-syntax] a `+` that can call `Sub.__radd__` and get a type that the expression does not have is not supported
-    input.py:39:7: error[unsupported-syntax] attribute `__add__` is not supported yet
-    input.py:39:33: error[unsupported-syntax] attribute `__add__` is not supported yet
-    input.py:40:7: error[unsupported-syntax] attribute `__add__` is not supported yet
-    input.py:40:24: error[unsupported-syntax] `__add__` that returns `NotImplemented` and also `None` or an optional value is not supported
+    input.py:22:44: error[unsupported-syntax] `__add__` that can return `NotImplemented` and whose other results can be `None` or have no single type is not supported
+    input.py:30:38: error[unsupported-syntax] `__sub__` that can return `NotImplemented` and whose other results can be `None` or have no single type is not supported
+    input.py:37:12: error[unsupported-syntax] a `+` that can call `Right.__radd__` with a type that it does not accept is not supported
+    input.py:41:12: error[unsupported-syntax] a `+` that can call `Sub.__radd__` and get a type that the expression does not have is not supported
+    input.py:44:7: error[unsupported-syntax] attribute `__add__` is not supported yet
+    input.py:44:33: error[unsupported-syntax] attribute `__add__` is not supported yet
+    input.py:45:7: error[unsupported-syntax] attribute `__add__` is not supported yet
     ");
 }
 

@@ -23,7 +23,8 @@ pub(crate) fn formats_text(op: Operator, left: RustType) -> bool {
 /// Report whether a parameter of type `param` takes an argument of type
 /// `other`, as a call passes it: a `bool` for an `int`, too.
 pub(crate) fn accepts(param: RustType, other: RustType) -> bool {
-    param.join(other) == param || (param == RustType::Int && other == RustType::Bool)
+    let int = matches!(param, RustType::Int | RustType::Optional(RustType::Int));
+    param.join(other) == param || (int && other == RustType::Bool)
 }
 
 /// The operand whose method an attempt calls.
@@ -161,8 +162,7 @@ fn augmented_attempts<'a, 'db>(
         && let Some(concrete) = left
         && let Some((owner, def)) = classes.defined(concrete, dunder)
     {
-        let module = classes.entries[owner].module;
-        let defers = classes::defers(&program.modules[module].model, def);
+        let defers = classes::defers(program, classes, concrete, owner, def);
         list.push(Attempt {
             side: Side::Left,
             dunder,
@@ -194,8 +194,7 @@ fn sequence<'a, 'db>(
         let Some((owner, def)) = classes.defined(concrete, dunder) else {
             continue;
         };
-        let module = classes.entries[owner].module;
-        let defers = classes::defers(&program.modules[module].model, def);
+        let defers = classes::defers(program, classes, concrete, owner, def);
         let other = match side {
             Side::Left => right,
             Side::Right => left,
@@ -251,8 +250,7 @@ pub(crate) fn unary_attempt<'a, 'db>(
     concrete: usize,
 ) -> Option<Attempt<'a>> {
     let (owner, def) = classes.defined(concrete, dunder)?;
-    let module = classes.entries[owner].module;
-    let defers = classes::defers(&program.modules[module].model, def);
+    let defers = classes::defers(program, classes, concrete, owner, def);
     Some(Attempt {
         side: Side::Left,
         dunder,

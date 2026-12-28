@@ -616,13 +616,14 @@ impl Emitter<'_, '_> {
         let returns = self.return_type(annotation)?;
         let deferrable =
             role == Some(Role::Method) && Dunder::from_str(&def.name).is_ok_and(Dunder::can_defer);
-        Ok(
-            if deferrable && analysis::classes::defers(&self.model, def) {
-                returns.optional()
-            } else {
-                returns
-            },
-        )
+        let defers = deferrable
+            && self
+                .class
+                .zip(self.defining)
+                .is_some_and(|(concrete, owner)| {
+                    analysis::classes::defers(self.program, self.classes, concrete, owner, def)
+                });
+        Ok(if defers { returns.optional() } else { returns })
     }
 
     fn implicit_parameter(&self, def: &StmtFunctionDef) -> Implicit {

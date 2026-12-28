@@ -223,12 +223,6 @@ impl Validator<'_, '_> {
                 "{caller} and get a type that the expression does not have"
             ));
         };
-        if attempt.defers && matches!(returned, RustType::None | RustType::Optional(_)) {
-            return Some(format!(
-                "`{}` that returns `NotImplemented` and also `None` or an optional value",
-                attempt.dunder
-            ));
-        }
         (pair.result.join(returned) != pair.result)
             .then(|| format!("{caller} and get a type that the expression does not have"))
     }

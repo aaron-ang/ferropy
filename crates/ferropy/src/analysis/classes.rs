@@ -32,9 +32,17 @@ use crate::{
     rust_type::{self, ClassTable, Declared},
 };
 
-/// Report whether `def`, a method that can defer, can return
-/// `NotImplemented`, itself or from the method it overrides.
-pub(crate) fn defers(model: &SemanticModel, def: &StmtFunctionDef) -> bool {
+/// Report whether `def`, a method in the body of `owner` that can defer, can
+/// return `NotImplemented` for an object of the class `concrete`, itself or
+/// from the method that `super()` finds.
+pub(crate) fn defers(
+    program: &Program,
+    classes: &Classes,
+    concrete: usize,
+    owner: usize,
+    def: &StmtFunctionDef,
+) -> bool {
+    let model = &program.modules[classes.entries[owner].module].model;
     let mut returns = ReturnStatementVisitor::default();
     returns.visit_body(&def.body);
     let mut values = returns
@@ -42,7 +50,17 @@ pub(crate) fn defers(model: &SemanticModel, def: &StmtFunctionDef) -> bool {
         .iter()
         .filter_map(|ret| ret.value.as_deref());
     values.any(|value| {
-        analysis::builtin(model, value, "NotImplemented") || overridden(model, value).is_some()
+        if analysis::builtin(model, value, "NotImplemented") {
+            return true;
+        }
+        let Some(function) = overridden(model, value) else {
+            return false;
+        };
+        match classes.lookup_after(concrete, owner, &function.attr) {
+            Lookup::Function { owner, def, .. } => defers(program, classes, concrete, owner, def),
+            // The methods of `object` return `NotImplemented`.
+            _ => true,
+        }
     })
 }
 
