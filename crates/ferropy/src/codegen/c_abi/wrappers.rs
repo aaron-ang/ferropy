@@ -17,25 +17,14 @@ pub(super) fn function(function: &Function) -> TokenStream {
         .map(|(name, scalar)| match scalar {
             Scalar::Float => quote!(super::rt::PyNumber::Float(#name)),
             Scalar::Bool => quote!(#name),
+            Scalar::Int => quote!(super::rt::PyNumber::Int(super::rt::PyInt::from(#name))),
         });
     let returns = function.returns.ty();
     let call = quote!(super::#inner(#(#values),*).map_err(Failure::Python));
     let call = match function.returns {
         Scalar::Bool => call,
-        Scalar::Float => quote! {
-            #call.and_then(|value| match value {
-                super::rt::PyNumber::Float(value) => Ok(value),
-                super::rt::PyNumber::Int(_) => Err(Failure::Conversion(
-                    "the C ABI requires a float result; Python returned int"
-                )),
-                super::rt::PyNumber::Bool(_) => Err(Failure::Conversion(
-                    "the C ABI requires a float result; Python returned bool"
-                )),
-                super::rt::PyNumber::Complex(_) => Err(Failure::Conversion(
-                    "the C ABI requires a float result; Python returned complex"
-                )),
-            })
-        },
+        Scalar::Float => quote!(#call.and_then(float)),
+        Scalar::Int => quote!(#call.and_then(integer)),
     };
     let doc = format!(
         " Call the selected Python function `{}`.",
@@ -78,6 +67,7 @@ impl Scalar {
         match self {
             Self::Float => quote!(f64),
             Self::Bool => quote!(bool),
+            Self::Int => quote!(i64),
         }
     }
 }

@@ -4,7 +4,8 @@ expression: header
 ---
 /* finance: native C ABI, without CPython.
 * Symbols are ferropy_finance_<Python function name>.
-* double is Python float; bool is Python bool. All arguments are required.
+* double is Python float; bool is Python bool; int64_t is Python int.
+* All arguments are required.
 * The first calling thread owns the module. Other threads receive
 * FERROPY_FINANCE_EXCEPTION with RuntimeError, even after that thread exits.
 * Keep the library loaded while its calling threads remain alive.
@@ -15,7 +16,8 @@ expression: header
 * On failure, required includes the trailing NUL; short buffers receive a UTF-8
 * prefix without splitting characters. No allocation or runtime value is transferred.
 * Only OK writes the result. Conversion errors occur after Python executes,
-* including side effects; integers and booleans are never coerced to float.
+* including side effects. A result outside int64_t is never truncated.
+* Integers and booleans are never converted to one another or to float.
 */
 
 #ifndef FERROPY_finance_H
@@ -48,7 +50,7 @@ expression: header
 #define FERROPY_FINANCE_INVALID_ARGUMENT 3
 
 /**
- * Python returned a value the ABI cannot represent without changing its kind.
+ * Python returned a value that the declared C type cannot represent exactly: another kind, or an integer outside int64_t.
  */
 #define FERROPY_FINANCE_CONVERSION_ERROR 4
 
@@ -113,6 +115,54 @@ uint32_t ferropy_finance_huge_integer_result(double *result,
  */
 uint32_t ferropy_finance_boolean_result(double *result,
                                         struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `integer_identity`.
+ */
+uint32_t ferropy_finance_integer_identity(int64_t value,
+                                          int64_t *result,
+                                          struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `successor`.
+ */
+uint32_t ferropy_finance_successor(int64_t value,
+                                   int64_t *result,
+                                   struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `predecessor`.
+ */
+uint32_t ferropy_finance_predecessor(int64_t value,
+                                     int64_t *result,
+                                     struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `square_quotient`.
+ */
+uint32_t ferropy_finance_square_quotient(int64_t value,
+                                         int64_t *result,
+                                         struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `integer_divide`.
+ */
+uint32_t ferropy_finance_integer_divide(int64_t value,
+                                        int64_t divisor,
+                                        int64_t *result,
+                                        struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `count_bool_result`.
+ */
+uint32_t ferropy_finance_count_bool_result(int64_t *result,
+                                           struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `bool_calls`.
+ */
+uint32_t ferropy_finance_bool_calls(int64_t *result,
+                                    struct Ferropy_finance_Error *error);
 
 /**
  * Call the selected Python function `parameter_names`.

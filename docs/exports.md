@@ -161,10 +161,17 @@ native linkers can locate it.
 The C ABI uses the same export selection as `--lib`, requires native compilation,
 and never includes CPython or an interpreter fallback.
 
-The initial interface accepts builtin `float` and `bool` annotations on all
-parameters and returns. They map to C `double` and `bool`; defaults still require
-an argument from C. Names must use portable ASCII identifiers. Integer, string,
-container, optional and ownership interfaces are not supported yet.
+The initial interface accepts builtin annotations on all parameters and returns:
+
+| Python annotation | C parameter | C result  |
+| ----------------- | ----------- | --------- |
+| `float`           | `double`    | `double`  |
+| `bool`            | `bool`      | `bool`    |
+| `int`             | `int64_t`   | `int64_t` |
+
+Defaults still require an argument from C. Names must use portable ASCII
+identifiers. String, container, optional, class and ownership interfaces are not
+supported yet.
 
 For `calculate_tax(amount: float) -> float` in `finance.py`, the header declares:
 
@@ -178,10 +185,10 @@ uint32_t ferropy_finance_calculate_tax(
 
 Status zero writes `result`. Other statuses leave it untouched: 1 reports a
 Python exception, 2 a caught Rust panic, 3 an invalid
-null output or error buffer, and 4 a return kind incompatible with the declared
-ABI. Python permits a float-annotated function to return an integer or boolean;
-Ferropy reports status 4 instead of coercing or narrowing that value. Function
-side effects may already have happened when a call fails.
+null output or error buffer, and 4 a result the declared C type cannot represent
+exactly. Ferropy reports status 4 instead of coercing or narrowing such a value:
+another kind, or an integer outside `int64_t`. Function side effects may already
+have happened when a call fails.
 
 The optional error structure accepts a caller-owned UTF-8 buffer and its byte
 capacity. Its `required` output gives the full message size including the final

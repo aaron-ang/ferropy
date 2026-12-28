@@ -39,6 +39,10 @@ fn accepts_scalar_functions_and_numeric_unions() {
         def negate(value: bool) -> bool:
             return not value
 
+        @export
+        def integer_identity(value: int) -> int:
+            return value
+
         def helper(value: int) -> int:
             return value
     "})
@@ -48,14 +52,21 @@ fn accepts_scalar_functions_and_numeric_unions() {
 #[test]
 fn reports_every_unsupported_boundary() {
     let error = emit(indoc! {"
-        def unsupported(first: int, second: str) -> int:
-            return first
+        class Point:
+            pass
+
+        def unsupported(text: str, values: list[int], point: Point, optional: int | None) -> None:
+            return None
     "})
     .unwrap_err();
     insta::assert_snapshot!(error.to_string(), @"
-    finance.py:1:24: error[unsupported-syntax] a C ABI signature with annotations other than builtin `float` or `bool` is not supported
-    finance.py:1:37: error[unsupported-syntax] a C ABI signature with annotations other than builtin `float` or `bool` is not supported
-    finance.py:1:45: error[unsupported-syntax] a C ABI signature with annotations other than builtin `float` or `bool` is not supported
+    finance.py:4:23: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float` or `int` is not supported
+    finance.py:4:36: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float` or `int` is not supported
+    finance.py:4:54: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float` or `int` is not supported
+    finance.py:4:54: error[unsupported-type] an object in the signature of a library function is not supported yet
+    finance.py:4:71: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float` or `int` is not supported
+    finance.py:4:86: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float` or `int` is not supported
+    finance.py:4:5: info[fallback] `unsupported` needs the interpreter: it has an error
     ");
 }
 

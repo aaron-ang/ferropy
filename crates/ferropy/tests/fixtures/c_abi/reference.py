@@ -26,6 +26,25 @@ for function in [
     value = function()
     print(f"conversion:4:the C ABI requires a float result; Python returned {type(value).__name__}")
 
+for value in [-(2**63), -(2**63) + 1, -1, 0, 1, 2**63 - 2, 2**63 - 1]:
+    print(f"integer:0:{finance.integer_identity(value)}")
+print(f"successor:0:{finance.successor(41)}")
+print(f"predecessor:0:{finance.predecessor(41)}")
+print(f"square_quotient:0:{finance.square_quotient(2**63 - 1)}")
+print("null:3")
+print(f"bool_calls:0:{finance.bool_calls()}")
+finance.count_bool_result()
+print("conversion:4:the C ABI requires an int result; Python returned bool")
+print(f"bool_calls:0:{finance.bool_calls()}")
+print("conversion:4:the C ABI requires an int result that fits in int64_t")
+print("conversion:4:the C ABI requires an int result that fits in int64_t")
+
+try:
+    finance.integer_divide(7, 0)
+except Exception as error:
+    text = f"{type(error).__name__}: division by zero"
+print(f"integer_division:1:{text}")
+
 # Native code words the message the same way on every release, so only the
 # exception type comes from CPython.
 try:

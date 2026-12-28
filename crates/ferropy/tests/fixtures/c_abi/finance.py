@@ -42,6 +42,46 @@ def boolean_result() -> float:
     return True
 
 
+_bool_calls = 0
+
+
+@export
+def integer_identity(value: int) -> int:
+    return value
+
+
+@export
+def successor(value: int) -> int:
+    return value + 1
+
+
+@export
+def predecessor(value: int) -> int:
+    return value - 1
+
+
+@export
+def square_quotient(value: int) -> int:
+    return value * value // value
+
+
+@export
+def integer_divide(value: int, divisor: int) -> int:
+    return value // divisor
+
+
+@export
+def count_bool_result() -> int:
+    global _bool_calls
+    _bool_calls += 1
+    return True
+
+
+@export
+def bool_calls() -> int:
+    return _bool_calls
+
+
 def unselected(value: int) -> int:
     return value + 1
 
