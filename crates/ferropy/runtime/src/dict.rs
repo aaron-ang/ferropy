@@ -13,7 +13,7 @@ use hashbrown::HashTable;
 use num_bigint::BigInt;
 
 use crate::{
-    Exception, ExceptionKind, PyInt, PyTuple, Result, Source, Value, compare,
+    Exception, ExceptionKind, PyInt, PyList, PyTuple, Result, Source, Value, compare,
     key::{self, Candidates, Key, Undecided},
     raise, value,
 };
@@ -415,16 +415,6 @@ impl PyDict {
         Ok(())
     }
 
-    /// Create a dict from the items of `source`, as `dict(iterable)` does.
-    ///
-    /// # Errors
-    /// Raises what [`update_pairs`](Self::update_pairs) raises.
-    pub fn from_source(source: Source) -> Result<Self> {
-        let dict = Self::new();
-        dict.update_pairs(source)?;
-        Ok(dict)
-    }
-
     /// Create a dict with the items of `keys` as its keys, all with `value`, as
     /// `dict.fromkeys` does.
     ///
@@ -432,6 +422,12 @@ impl PyDict {
     /// Raises what the iterable raises, and a type error for an unhashable key.
     pub fn from_keys(keys: Source, value: &Value) -> Result<Self> {
         let dict = Self::new();
+        if let Some(keys) = keys.hashed_keys() {
+            for key in keys {
+                dict.store(key, value.clone())?;
+            }
+            return Ok(dict);
+        }
         for key in keys.start()? {
             dict.set(key?, value.clone())?;
         }
@@ -467,43 +463,21 @@ impl PyDict {
     }
 
     /// Insert or replace the entries of an object with a `keys` method, as
-    /// `dict.update` does. `item` calls the object's `__getitem__`, once `keys`
-    /// has given every key.
+    /// `dict.update` does. `item` calls the object's `__getitem__` for each key
+    /// of `keys`, which can change meanwhile.
     ///
     /// # Errors
-    /// Raises what `keys` and `item` raise, and a type error for an unhashable
+    /// Raises what `item` raises, and a type error for an unhashable
     /// key. The entries before an error stay.
     pub fn update_mapping(
         &self,
-        keys: Source,
+        keys: PyList,
         item: impl Fn(Value) -> Result<Value>,
     ) -> Result<()> {
-        for key in keys.start()?.collect::<Result<Vec<_>>>()? {
+        for key in keys {
             self.set(key.clone(), item(key)?)?;
         }
         Ok(())
-    }
-
-    /// Insert or replace the entries given by keyword arguments, as a call with
-    /// `name=value` and `**mapping` arguments does.
-    ///
-    /// # Errors
-    /// Raises a type error for a name that is not a string or that repeats.
-    pub fn update_keywords(&self, keywords: Vec<(Value, Value)>) -> Result<()> {
-        let names = Self::new();
-        for (name, value) in keywords {
-            if !matches!(name, Value::Str(_)) {
-                return Err(raise!(TypeError, "keywords must be strings"));
-            }
-            if names.contains(&name)? {
-                return Err(raise!(
-                    TypeError,
-                    "got multiple values for keyword argument"
-                ));
-            }
-            names.set(name, value)?;
-        }
-        self.update(&names)
     }
 
     /// Remove every entry, as `dict.clear` does. The removed entries drop after
@@ -582,10 +556,10 @@ impl PyDict {
     /// Raises a type error for an unhashable key, and what an `__eq__` raises.
     pub fn setdefault(&self, key: Value, default: Value) -> Result<Value> {
         let key = key_of(key)?;
-        if let Some(value) = self.value_of(&key)? {
-            return Ok(value);
+        if let Some(position) = self.position(&key)? {
+            return Ok(self.entries().entry(position).value.clone());
         }
-        self.store(key, default.clone())?;
+        self.0.entries.borrow_mut().insert(key, default.clone());
         Ok(default)
     }
 

@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use crate::{Exception, PyDict, PyTuple, Result, Value, function::Passed, raise, strings};
+use crate::{Exception, PyDict, PyList, PyTuple, Result, Value, function::Passed, raise, strings};
 
 /// How a call can pass a parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,6 +147,36 @@ impl Arguments {
             self.keywords.push((name, value));
         }
         Ok(())
+    }
+
+    /// Merge the entries of a `**` object with a `keys` method. `item` calls
+    /// the object's `__getitem__` for each key of `keys`, which can change
+    /// meanwhile.
+    ///
+    /// # Errors
+    /// Raises what `item` raises, and a type error when a key is not
+    /// a string or the call already passed it.
+    pub fn unpack_object(
+        &mut self,
+        keys: PyList,
+        item: impl Fn(Value) -> Result<Value>,
+    ) -> Result<()> {
+        for key in keys {
+            let Value::Str(name) = &key else {
+                return Err(raise!(TypeError, "keywords must be strings"));
+            };
+            let name = name.clone();
+            self.merge(&name)?;
+            self.keywords.push((name, item(key)?));
+        }
+        Ok(())
+    }
+
+    /// The keyword arguments, as `(name, value)` entries of a dict.
+    pub fn into_keywords(self) -> impl Iterator<Item = (Value, Value)> {
+        self.keywords
+            .into_iter()
+            .map(|(name, value)| (name.into(), value))
     }
 
     fn merge(&mut self, name: &str) -> Result<()> {

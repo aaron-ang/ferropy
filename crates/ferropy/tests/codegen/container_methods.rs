@@ -575,6 +575,149 @@ fn dict_takes_the_entries_of_an_object_with_keys() {
 }
 
 #[test]
+fn dict_reads_the_keys_of_an_object_one_at_a_time() {
+    differential::compare(indoc! {"
+        class Mapping:
+            def __init__(self) -> None:
+                self.names = ['a', 'b']
+            def keys(self) -> list[str]:
+                return self.names
+            def __getitem__(self, key: str) -> int:
+                self.names.clear()
+                return 1
+        print(dict(Mapping()))
+        d: dict[str, int] = {}
+        d |= Mapping()
+        print(d)
+        print(dict(**Mapping()))
+        class Twice:
+            def keys(self) -> list[str]:
+                return ['x', 'x']
+            def __getitem__(self, key: str) -> int:
+                print('get')
+                return 1
+        try:
+            print(dict(**Twice()))
+        except TypeError:
+            print('TypeError')
+        def tell() -> int:
+            print('tell')
+            return 1
+        try:
+            print(dict(**{'a': 1}, a=tell(), **{'a': tell()}))
+        except TypeError:
+            print('TypeError')
+    "});
+}
+
+#[test]
+fn dict_setdefault_compares_each_key_once() {
+    differential::compare(indoc! {"
+        class Key:
+            def __hash__(self) -> int:
+                return 0
+            def __eq__(self, other: object) -> bool:
+                print('eq')
+                return False
+        d = {Key(): 1}
+        d.setdefault(Key(), 2)
+        print(len(d))
+    "});
+}
+
+#[test]
+fn dict_merges_keywords_before_it_adds_entries() {
+    differential::compare(indoc! {"
+        e: dict[str, int] = {}
+        try:
+            e.update([('x', 1)], **{'a': 2}, a=3)
+        except TypeError:
+            print(e)
+        print(dict([('x', 1)], a=2, **{'b': 3}, c=4, **{'d': 5}))
+    "});
+}
+
+#[test]
+fn container_methods_keep_a_receiver_that_an_argument_rebinds() {
+    differential::compare(indoc! {"
+        def update() -> None:
+            d = {'k': 1}
+            e = d
+            d.update(a=(d := {'n': 2})['n'])
+            print(d, e)
+        update()
+
+        def insert() -> None:
+            xs = [1]
+            ys = xs
+            xs.insert(0, (xs := [5])[0])
+            print(xs, ys)
+        insert()
+
+        def extend() -> None:
+            xs = [1]
+            ys = xs
+            xs.extend((xs := [5]))
+            print(xs, ys)
+            d = {'a': 1}
+            e = d
+            print(d.pop('b', (d := {'b': 2})['b']), d.setdefault('q', (d := {'c': 3})['c']))
+            print(d, e)
+        extend()
+    "});
+}
+
+#[test]
+fn dict_takes_every_key_of_a_generator_before_the_first_item() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterator
+
+
+        class Broken:
+            def keys(self) -> Iterator[str]:
+                yield 'x'
+                raise ValueError('keys')
+
+            def __getitem__(self, key: str) -> int:
+                print('get', key)
+                return 1
+
+
+        d: dict[str, int] = {}
+        try:
+            d.update(Broken())
+        except ValueError:
+            print(d)
+    "});
+}
+
+#[test]
+fn dict_fromkeys_keeps_the_hashes_of_a_dict_or_set() {
+    differential::compare(indoc! {"
+        class Key:
+            def __init__(self, n: int) -> None:
+                self.n = n
+                self.calls = 0
+
+            def __hash__(self) -> int:
+                self.calls += 1
+                return 1
+
+            def __eq__(self, other: object) -> bool:
+                return isinstance(other, Key) and self.n == other.n
+
+
+        key = Key(1)
+        print(len(dict.fromkeys({key: 1})), key.calls)
+        print(len(dict.fromkeys({key})), key.calls)
+        other = Key(2)
+        both = {key: 1, other: 2}
+        other.n = 1
+        print(len(both), len(dict.fromkeys(both)))
+    "});
+}
+
+#[test]
 fn dict_takes_the_pairs_of_an_object_without_keys() {
     differential::compare(indoc! {"
         from collections.abc import Iterator

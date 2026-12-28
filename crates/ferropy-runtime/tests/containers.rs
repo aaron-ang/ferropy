@@ -826,17 +826,3 @@ fn dict_update_pairs_stop_at_a_bad_item_and_keep_the_entries_before() {
     assert_eq!(error.kind(), ExceptionKind::TypeError);
     assert_eq!(dict.length().to_string(), "1");
 }
-
-#[test]
-fn dict_update_keywords_reject_repeated_and_non_string_names() {
-    let dict = PyDict::new();
-    let repeated = vec![
-        (Value::Str("a".into()), int(1)),
-        (Value::Str("a".into()), int(2)),
-    ];
-    let error = dict.update_keywords(repeated).unwrap_err();
-    assert_eq!(error.kind(), ExceptionKind::TypeError);
-    let error = dict.update_keywords(vec![(int(1), int(2))]).unwrap_err();
-    assert_eq!(error.kind(), ExceptionKind::TypeError);
-    assert_eq!(dict.length().to_string(), "0");
-}

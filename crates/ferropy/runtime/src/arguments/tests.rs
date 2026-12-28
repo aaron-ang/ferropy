@@ -1,4 +1,4 @@
-use crate::{Exception, PyDict, PyInt, PyTuple, Value, raise};
+use crate::{Exception, ExceptionKind, PyDict, PyInt, PyList, PyTuple, Value, raise};
 
 use super::{Arguments, Bound, Kind, Parameter};
 
@@ -135,4 +135,15 @@ fn collects_what_no_parameter_takes() {
     assert_eq!(shown(&mut bound, 1).as_deref(), Some("()"));
     assert_eq!(shown(&mut bound, 2), None);
     assert_eq!(shown(&mut bound, 3).as_deref(), Some("{}"));
+}
+
+#[test]
+fn an_object_with_repeated_or_non_string_keys_raises() {
+    let repeated = vec![Value::Str("a".into()), Value::Str("a".into())];
+    for keys in [repeated, vec![int(1)]] {
+        let error = Arguments::new("m.f")
+            .unpack_object(PyList::new(keys), Ok)
+            .unwrap_err();
+        assert_eq!(error.kind(), ExceptionKind::TypeError);
+    }
 }

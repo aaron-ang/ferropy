@@ -138,7 +138,7 @@ impl Emitter<'_, '_> {
         if positional.is_none() && call.arguments.keywords.is_empty() {
             return Ok((quote!({ let _ = &#value; }), RustType::None));
         }
-        let code = self.dict_block(quote!(&#value), positional, &call.arguments.keywords)?;
+        let code = self.dict_block(&quote!(&#value), positional, &call.arguments.keywords)?;
         Ok((quote!({ #code }), RustType::None))
     }
 
@@ -149,7 +149,7 @@ impl Emitter<'_, '_> {
         if positional.is_none() && call.arguments.keywords.is_empty() {
             return Ok((quote!(PyDict::new()), Dict));
         }
-        let code = self.dict_block(quote!(PyDict::new()), positional, &call.arguments.keywords)?;
+        let code = self.dict_block(&quote!(PyDict::new()), positional, &call.arguments.keywords)?;
         Ok((quote!({ #code receiver }), Dict))
     }
 
@@ -164,34 +164,36 @@ impl Emitter<'_, '_> {
         }
     }
 
-    // Emit the statement that adds the entries of the object bound to `target`
-    // to `dict`, with the `keys` and `__getitem__` methods of its class.
-    fn update_mapping(
+    // Emit the keys of the object bound to `target` and the function that gives
+    // the value of one, with the `keys` and `__getitem__` methods of its class.
+    fn mapping_entries(
         &mut self,
         range: TextRange,
-        dict: &TokenStream,
         class: &'static Class,
-    ) -> Result<TokenStream> {
+    ) -> Result<(TokenStream, TokenStream)> {
         let (keys, _) = self.dispatch(
             range.start(),
             &quote!(target),
             class,
             |scope, concrete, handle| {
-                let Lookup::Function { owner, .. } = scope.classes.lookup(concrete, "keys") else {
+                let signature = match scope.classes.lookup(concrete, "keys") {
+                    Lookup::Function { owner, .. } => {
+                        scope.method_signature(owner, concrete, "keys", Role::Method)
+                    }
+                    _ => None,
+                };
+                let Some(signature) = signature else {
                     return scope.undeclared_class(&range, List);
                 };
-                let Some(sig) = scope.method_signature(owner, concrete, "keys", Role::Method)
-                else {
-                    return scope.undeclared_class(&range, List);
-                };
-                let keys = scope.accessor(range.start(), sig, &handle, concrete, Vec::new())?;
+                let keys =
+                    scope.accessor(range.start(), signature, &handle, concrete, Vec::new())?;
                 let source = sets::typed_source(keys, range, None)?;
-                Ok((quote!(PyList::from_source(#source)?), List))
+                Ok((quote!(#source.into_list()?), List))
             },
         )?;
         let key = (quote!(key), RustType::Value);
         let item = expr::boxed(self.object_get(range, class, &key, RustType::Value)?);
-        Ok(quote!(#dict.update_mapping(Source::from(#keys), |key| Ok(#item))?;))
+        Ok((keys, quote!(|key| Ok(#item))))
     }
 
     // Emit `dict |= other`, which updates the dict `target` in place with the
@@ -206,8 +208,8 @@ impl Emitter<'_, '_> {
         let code = if r == Dict {
             quote!({ let (dict, other) = (#target, &#b); dict.update(other)?; dict })
         } else if let Some(class) = self.mapping_class(r) {
-            let update = self.update_mapping(right.range(), &quote!(dict), class)?;
-            quote!({ let (dict, target) = (#target, #b); #update dict })
+            let (keys, item) = self.mapping_entries(right.range(), class)?;
+            quote!({ let (dict, target) = (#target, #b); dict.update_mapping(#keys, #item)?; dict })
         } else {
             let python = Some(self.python_type(right));
             let source = sets::typed_source((b, r), right.range(), python)?;
@@ -248,93 +250,98 @@ impl Emitter<'_, '_> {
         }
     }
 
-    // Emit the statements that add the arguments of a dict call to the dict
-    // `target`, which is evaluated first. One `let` binds every argument, so
-    // the argument code sees only the names of the program, and each argument
-    // is evaluated once, before any update runs.
+    // Emit the statements that bind `receiver` to the dict `target` and add the
+    // arguments of a dict call to it. Python evaluates every argument, and
+    // merges the keyword arguments, before the call adds any entry.
     fn dict_block(
         &mut self,
-        target: TokenStream,
+        target: &TokenStream,
         positional: Option<&Expr>,
         keywords: &[Keyword],
     ) -> Result<TokenStream> {
-        let mut pattern = vec![quote!(receiver)];
-        let mut values = vec![target];
+        let mut code = quote!(let receiver = #target;);
         let mut apply = TokenStream::new();
-        let mapping = positional.map(|arg| self.ty(arg).map(|ty| (arg, ty)));
-        match mapping.transpose()? {
-            Some((arg, Dict)) => {
-                let (other, _) = self.borrowed(arg)?;
-                values.push(quote!(&#other));
-                apply.extend(quote!(receiver.update(positional)?;));
-                pattern.push(quote!(positional));
-            }
-            Some((arg, ty)) if self.mapping_class(ty).is_some() => {
+        if let Some(arg) = positional {
+            let ty = self.ty(arg)?;
+            if ty == Dict {
+                let (other, _) = self.expr(arg)?;
+                code.extend(quote!(let other = #other;));
+                apply.extend(quote!(receiver.update(&other)?;));
+            } else if self.mapping_class(ty).is_some() {
                 let (object, class) = self.object(arg)?;
-                values.push(quote!(#object.clone()));
-                apply.extend(self.update_mapping(arg.range(), &quote!(receiver), class)?);
-                pattern.push(quote!(target));
-            }
-            Some((arg, _)) => {
-                values.push(self.source(arg)?);
-                apply.extend(quote!(receiver.update_pairs(positional)?;));
-                pattern.push(quote!(positional));
-            }
-            None => {
-                values.push(quote!(()));
-                pattern.push(quote!(_));
+                code.extend(quote!(let target = #object.clone();));
+                let (keys, item) = self.mapping_entries(arg.range(), class)?;
+                apply.extend(quote!(receiver.update_mapping(#keys, #item)?;));
+            } else {
+                let source = self.source(arg)?;
+                code.extend(quote!(let source = #source;));
+                apply.extend(quote!(receiver.update_pairs(source)?;));
             }
         }
-        if keywords.is_empty() {
-            values.push(quote!(()));
-            pattern.push(quote!(_));
-        } else {
-            values.push(self.keyword_pairs(keywords)?);
-            apply.extend(quote!(receiver.update_keywords(keywords)?;));
-            pattern.push(quote!(keywords));
+        if !keywords.is_empty() {
+            let pairs = self.keyword_pairs(keywords)?;
+            code.extend(quote!(let keywords = #pairs;));
+            apply.extend(quote!(receiver.extend(keywords)?;));
         }
-        Ok(quote!(let (#(#pattern),*) = (#(#values),*); #apply))
+        Ok(quote!(#code #apply))
     }
 
-    // Emit the `(name, value)` pairs of keyword arguments in order, where a
-    // `**` argument contributes the entries of its dict or mapping.
+    // The names and values of keyword arguments, or `None` when one of them is a
+    // `**` argument.
+    fn named_values(&mut self, keywords: &[Keyword]) -> Result<Option<Vec<(String, TokenStream)>>> {
+        keywords
+            .iter()
+            .map(|keyword| {
+                let name = keyword.arg.as_ref().map(ToString::to_string);
+                name.map(|name| Ok((name, self.boxed(&keyword.value)?)))
+                    .transpose()
+            })
+            .collect()
+    }
+
+    // Emit the `(name, value)` pairs of keyword arguments. The names that a call
+    // writes out differ, so only a `**` argument can repeat one.
     fn keyword_pairs(&mut self, keywords: &[Keyword]) -> Result<TokenStream> {
-        let mut segments = Vec::new();
-        for keyword in keywords {
-            if let Some(name) = &keyword.arg {
-                let name = name.as_str();
-                let value = self.boxed(&keyword.value)?;
-                segments.push(quote!(vec![(Value::Str(#name.to_owned()), #value)]));
+        if let Some(named) = self.named_values(keywords)? {
+            let (names, values): (Vec<_>, Vec<_>) = named.into_iter().unzip();
+            return Ok(quote!([#((Value::Str(#names.to_owned()), #values)),*]));
+        }
+        let mut merges = TokenStream::new();
+        for run in keywords.chunk_by(|a, b| a.arg.is_some() && b.arg.is_some()) {
+            if let Some(named) = self.named_values(run)? {
+                let (names, values): (Vec<_>, Vec<_>) = named.into_iter().unzip();
+                merges.extend(quote!(
+                    for (name, value) in [#((#names, #values)),*] {
+                        rest.keyword(name, value)?;
+                    }
+                ));
+                continue;
+            }
+            let mapping = &run[0].value;
+            let ty = self.ty(mapping)?;
+            if self.mapping_class(ty).is_some() {
+                let (object, class) = self.object(mapping)?;
+                let (keys, item) = self.mapping_entries(mapping.range(), class)?;
+                merges.extend(quote!({
+                    let target = #object.clone();
+                    rest.unpack_object(#keys, #item)?;
+                }));
+            } else if ty == Dict {
+                let (dict, _) = self.borrowed(mapping)?;
+                merges.extend(quote!(rest.unpack(&#dict)?;));
             } else {
-                let ty = self.ty(&keyword.value)?;
-                if self.mapping_class(ty).is_some() {
-                    let (object, class) = self.object(&keyword.value)?;
-                    let dict = quote!(entries);
-                    let update = self.update_mapping(keyword.range(), &dict, class)?;
-                    segments.push(quote!({
-                        let (entries, target) = (PyDict::new(), #object.clone());
-                        #update
-                        entries.pairs()
-                    }));
-                    continue;
-                }
-                if ty != Dict {
-                    return Err(Unsupported::error(
-                        keyword,
-                        "unsupported-operation",
-                        "`**` of a value that is not a dict or an object",
-                        false,
-                    ));
-                }
-                let (mapping, _) = self.borrowed(&keyword.value)?;
-                segments.push(quote!((#mapping).pairs()));
+                return Err(Unsupported::error(
+                    mapping,
+                    "unsupported-operation",
+                    "`**` of a value that is not a dict or an object",
+                    false,
+                ));
             }
         }
-        Ok(quote!(
-            vec![#(#segments),*]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-        ))
+        Ok(quote!({
+            let mut rest = rt::arguments::Arguments::new("dict");
+            #merges
+            rest.into_keywords()
+        }))
     }
 }
