@@ -63,6 +63,9 @@ pub enum RustType {
     Iterable,
     /// An object of a class that the program defines.
     Object(&'static Class),
+    /// An object of one of several classes of the program, stored as a tagged
+    /// value.
+    Union(&'static Union),
     /// An exception whose class only the running program knows, or a built-in
     /// one.
     Exception,
@@ -89,6 +92,76 @@ impl Class {
     pub(crate) fn holds(&'static self, other: &'static Class) -> bool {
         self == other || other.bases.contains(&self)
     }
+}
+
+/// Several classes of the program that a value can be an object of, sorted by
+/// index. No member holds another member, so each one is a distinct family.
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub struct Union {
+    /// The members, in index order.
+    pub members: Vec<&'static Class>,
+}
+
+impl Union {
+    /// Return the one shared copy of a union, so that equal unions compare
+    /// equal as references too.
+    #[must_use]
+    pub fn intern(members: Vec<&'static Class>) -> &'static Union {
+        static UNIONS: Interned<Union> = LazyLock::new(Mutex::default);
+        intern(&UNIONS, Union { members })
+    }
+
+    /// Return the member that covers the other type, or the join of the two
+    /// when neither covers the other.
+    #[must_use]
+    pub fn join(&'static self, other: RustType) -> RustType {
+        let holds = |class: &'static Class| self.members.iter().any(|member| member.holds(class));
+        match other {
+            RustType::Object(class) if holds(class) => RustType::Union(self),
+            RustType::Object(class) if self.members.iter().all(|member| class.holds(member)) => {
+                other
+            }
+            RustType::Union(union) if union.members.iter().all(|&class| holds(class)) => {
+                RustType::Union(self)
+            }
+            RustType::Union(union)
+                if self
+                    .members
+                    .iter()
+                    .all(|member| union.members.iter().any(|class| class.holds(member))) =>
+            {
+                other
+            }
+            _ => {
+                let classes = match other {
+                    RustType::Union(union) => union.members.clone(),
+                    _ => Vec::new(),
+                };
+                let members = self
+                    .members
+                    .iter()
+                    .chain(&classes)
+                    .map(|&class| RustType::Object(class));
+                let others = match other {
+                    RustType::Union(_) => None,
+                    other => Some(other),
+                };
+                members
+                    .chain(others)
+                    .reduce(RustType::join)
+                    .unwrap_or(RustType::Value)
+            }
+        }
+    }
+}
+
+/// The classes whose objects a value of a type can be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Receivers {
+    /// One class, whose objects are those of the class and its subclasses.
+    Class(&'static Class),
+    /// Several classes, each with its own family of subclasses.
+    Union(&'static Union),
 }
 
 /// A class to add to a [`ClassTable`].
@@ -323,6 +396,13 @@ impl RustType {
         matches!(self, RustType::Set | RustType::FrozenSet)
     }
 
+    /// Report whether the type is stored as a tagged [`RustType::Value`] or a
+    /// [`RustType::Union`] of classes, which can hold any of several objects.
+    #[must_use]
+    pub fn is_tagged(self) -> bool {
+        matches!(self, RustType::Value | RustType::Union(_))
+    }
+
     /// Report whether generated code can copy the value instead of cloning it.
     #[must_use]
     pub fn is_copy(self) -> bool {
@@ -359,6 +439,7 @@ impl RustType {
             RustType::Function => &RustType::Function,
             // These already hold `None`.
             RustType::None | RustType::Optional(_) | RustType::Value => return self,
+            RustType::Union(_) => return RustType::Value,
             // A borrowed function, a generator or an iterable joins nothing else.
             // Code that converts one to this tagged value fails, since no
             // conversion exists.
@@ -383,6 +464,7 @@ impl RustType {
             (RustType::Optional(inner), other) | (other, RustType::Optional(inner)) => {
                 inner.join(other).optional()
             }
+            (RustType::Union(union), other) | (other, RustType::Union(union)) => union.join(other),
             _ if self.is_numeric() && other.is_numeric() => RustType::Number,
             // The class that both inherit from, unless several unrelated
             // ones hold both.
@@ -432,7 +514,7 @@ impl fmt::Display for RustType {
             RustType::FrozenSet => f.write_str("PyFrozenSet"),
             RustType::None => f.write_str("()"),
             RustType::Optional(inner) => write!(f, "Option<{inner}>"),
-            RustType::Value => f.write_str("Value"),
+            RustType::Value | RustType::Union(_) => f.write_str("Value"),
             RustType::Callable(callable) => {
                 let params = callable.params.iter().map(ToString::to_string);
                 write!(
@@ -468,7 +550,7 @@ impl ToTokens for RustType {
             RustType::FrozenSet => quote!(PyFrozenSet),
             RustType::None => quote!(()),
             RustType::Optional(inner) => quote!(Option<#inner>),
-            RustType::Value => quote!(Value),
+            RustType::Value | RustType::Union(_) => quote!(Value),
             // A parameter borrows the function, which can be a closure or,
             // in a call that could recurse, a trait object.
             RustType::Callable(callable) => {
@@ -668,6 +750,9 @@ fn join_union<'db>(
     classes: ClassScope,
     union: UnionType<'db>,
 ) -> Option<RustType> {
+    if let Some(members) = union_of_classes(db, environment, classes, union) {
+        return Some(members);
+    }
     let elements = union.elements(db).iter();
     let types = elements.map(|&element| {
         // No tagged value holds a generator or an iterable.
@@ -679,6 +764,37 @@ fn join_union<'db>(
         .collect::<Option<Vec<_>>>()?
         .into_iter()
         .reduce(RustType::join)
+}
+
+// The representation of a union whose elements are all instances of the
+// program's classes: the one class when they are all instances of it, or a
+// union of the classes that no other one holds.
+fn union_of_classes<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    classes: ClassScope,
+    union: UnionType<'db>,
+) -> Option<RustType> {
+    let mut found = union
+        .elements(db)
+        .iter()
+        .map(|&element| classes.instance(db, environment, element))
+        .collect::<Option<Vec<_>>>()?;
+    found.sort_by_key(|class| class.index);
+    found.dedup();
+    let top: Vec<_> = found
+        .iter()
+        .copied()
+        .filter(|&class| {
+            !found
+                .iter()
+                .any(|&other| other != class && other.holds(class))
+        })
+        .collect();
+    Some(match top.as_slice() {
+        &[class] => RustType::Object(class),
+        _ => RustType::Union(Union::intern(top)),
+    })
 }
 
 /// Report whether `ty` is that of a function or a `Callable`, which can be
@@ -965,4 +1081,80 @@ pub(crate) fn hashable<'db>(
     .map(|class| class.to_instance(db, environment));
     let values = UnionType::from_elements(db, environment, leaves);
     ty.is_assignable_to(db, environment, values)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Class, RustType, Union};
+
+    fn class(index: usize, bases: Vec<&'static Class>) -> &'static Class {
+        Box::leak(Box::new(Class {
+            index,
+            name: format!("C{index}"),
+            bases,
+            extended: false,
+            exception: false,
+        }))
+    }
+
+    #[test]
+    fn union_covers_a_member_and_its_subclasses() {
+        let base = class(0, vec![]);
+        let child = class(1, vec![base]);
+        let other = class(2, vec![]);
+        let union = Union::intern(vec![base, other]);
+        assert_eq!(
+            RustType::Union(union).join(RustType::Object(child)),
+            RustType::Union(union)
+        );
+        assert_eq!(
+            RustType::Object(child).join(RustType::Union(union)),
+            RustType::Union(union)
+        );
+    }
+
+    #[test]
+    fn class_covers_a_union_of_its_subclasses() {
+        let base = class(0, vec![]);
+        let left = class(1, vec![base]);
+        let right = class(2, vec![base]);
+        let union = Union::intern(vec![left, right]);
+        assert_eq!(
+            RustType::Object(base).join(RustType::Union(union)),
+            RustType::Object(base)
+        );
+        assert_eq!(
+            RustType::Union(union).join(RustType::Object(base)),
+            RustType::Object(base)
+        );
+    }
+
+    #[test]
+    fn union_joins_unrelated_classes_to_value() {
+        let left = class(0, vec![]);
+        let right = class(1, vec![]);
+        let other = class(2, vec![]);
+        let union = Union::intern(vec![left, right]);
+        assert_eq!(
+            RustType::Union(union).join(RustType::Object(other)),
+            RustType::Value
+        );
+    }
+
+    #[test]
+    fn unions_cover_each_other() {
+        let base = class(0, vec![]);
+        let left = class(1, vec![base]);
+        let right = class(2, vec![base]);
+        let small = Union::intern(vec![left]);
+        let large = Union::intern(vec![left, right]);
+        assert_eq!(
+            RustType::Union(small).join(RustType::Union(large)),
+            RustType::Union(large)
+        );
+        assert_eq!(
+            RustType::Union(large).join(RustType::Union(small)),
+            RustType::Union(large)
+        );
+    }
 }

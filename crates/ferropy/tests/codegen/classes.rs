@@ -1640,3 +1640,66 @@ fn rejects_a_call_through_a_base_with_another_kind_of_method() {
     input.py:12:7: error[incompatible-method-override] Base classes for class `C` define method `f` incompatibly: `A.f` is incompatible with `B.f`
     ");
 }
+
+#[test]
+fn union_attributes_read_write_and_delete() {
+    differential::compare(indoc! {r#"
+        class Plain:
+            def __init__(self, x: int) -> None:
+                self.x = x
+                self.label = "plain"
+
+
+        class Named:
+            def __init__(self, x: int) -> None:
+                self.raw = x
+
+            @property
+            def x(self) -> int:
+                return self.raw * 10
+
+            @x.setter
+            def x(self, value: int) -> None:
+                self.raw = value + 1
+
+
+        class Text:
+            def __init__(self, x: str) -> None:
+                self.x = x
+
+
+        def bump(value: Plain | Named) -> None:
+            value.x += 1
+
+
+        def show(value: Plain | Named | Text) -> str:
+            return f"{value.x!r}"
+
+
+        def main() -> None:
+            plain = Plain(1)
+            bump(plain)
+            print(show(plain), plain.label)
+            named = Named(2)
+            bump(named)
+            print(show(named))
+            chosen: Plain | Named = Named(4)
+            chosen.x = 9
+            print(show(chosen))
+            del plain.x
+            text: Plain | Text = Text("t")
+            print(show(text))
+            del text.x
+            try:
+                print(show(text))
+            except AttributeError:
+                print("missing")
+            values: list[Plain | Named] = [Plain(7), Named(8)]
+            for value in values:
+                value.x = value.x * 2
+                print(show(value))
+
+
+        main()
+    "#});
+}

@@ -229,7 +229,7 @@ fn attributes() {
     input.py:19:1: error[unsupported-syntax] attribute `y` of a class whose body does not assign it is not supported yet
     input.py:20:6: error[unsupported-syntax] method `m` as a value is not supported yet
     input.py:21:1: error[invalid-assignment] Cannot assign to read-only property `p` on object of type `Base`: Attempted assignment to `Base.p` here
-    input.py:33:12: error[unsupported-union] `v` has union type Base | Two where it needs one type
+    input.py:33:12: error[unsupported-operation] method `m` of `Base | Two` is not supported
     input.py:37:12: error[unsupported-union] `v` has union type Base | None where it needs one type
     input.py:37:12: error[missing-union-attribute] Attribute `m` is not defined on `None` in union `Base | None`
     input.py:40:7: error[unsupported-type] `type(b)` has type type[Base]
@@ -790,7 +790,6 @@ fn base_classes() {
     input.py:25:12: error[unsupported-type] `A` has type <class 'A'>
     input.py:28:16: warning[unsupported-base] Unsupported class base with type `type[A]`
     input.py:28:16: error[unsupported-syntax] base class other than the name of a class is not supported yet
-    input.py:33:11: error[unsupported-union] `value` has union type Object | B where it needs one type
     input.py:33:11: error[missing-attribute] Object of type `Object | B` has no attribute `missing`
     ");
 }

@@ -21,7 +21,7 @@ use super::unpacking::{self, unpacks};
 use super::{Emitter, Signature, Unsupported, classes, comprehensions, imports};
 use crate::analysis::{self, aliases::InferredType, closure, decorators};
 use crate::program::FunctionRead;
-use crate::rust_type::{Class, RustType};
+use crate::rust_type::{Class, Receivers, RustType};
 
 // The builtins that take one argument of any type and can be stored. Only
 // `str` can also be called without one.
@@ -347,11 +347,16 @@ impl Emitter<'_, '_> {
         parameters[0].ty = RustType::Object(class);
         let (bindings, mut values) = self.received(&name, &parameters, at)?;
         let (object, _) = values.remove(0);
-        let result = self.dispatch(at, &quote!(object), class, |scope, concrete, object| {
-            let sig = copies.iter().find(|(copy, _)| *copy == concrete);
-            let sig = sig.expect("every subclass has a copy").1.clone();
-            scope.call_method(sig, object, concrete, values.clone(), at)
-        })?;
+        let result = self.dispatch(
+            at,
+            &quote!(object),
+            Receivers::Class(class),
+            |scope, concrete, object| {
+                let sig = copies.iter().find(|(copy, _)| *copy == concrete);
+                let sig = sig.expect("every subclass has a copy").1.clone();
+                scope.call_method(sig, object, concrete, values.clone(), at)
+            },
+        )?;
         let result = expr::boxed(result);
         Ok(quote!({
             #setup

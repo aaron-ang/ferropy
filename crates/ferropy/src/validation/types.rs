@@ -107,6 +107,15 @@ impl<'db> Validator<'_, 'db> {
     // arithmetic, ordering, indexing, methods and iteration do not accept.
     // ty narrows a union before most such uses, so this reports the rest.
     pub(super) fn check_union(&mut self, expr: &Expr) {
+        self.check_union_of(expr, false);
+    }
+
+    // Check the object of an attribute, which a union of classes accepts.
+    pub(super) fn check_attribute_union(&mut self, expr: &Expr) {
+        self.check_union_of(expr, true);
+    }
+
+    fn check_union_of(&mut self, expr: &Expr, classes: bool) {
         if !self.typed {
             return;
         }
@@ -116,6 +125,7 @@ impl<'db> Validator<'_, 'db> {
         };
         let several = match self.rust_type(ty) {
             Ok(RustType::Optional(_) | RustType::Value) => true,
+            Ok(RustType::Union(_)) => !classes,
             // A union of classes with a common base.
             Ok(RustType::Object(_)) => matches!(ty, Type::Union(_)),
             _ => false,
@@ -162,7 +172,7 @@ impl<'db> Validator<'_, 'db> {
                 self.check_membership(compare);
             }
             Expr::Subscript(subscript) => self.check_union(&subscript.value),
-            Expr::Attribute(attribute) => self.check_union(&attribute.value),
+            Expr::Attribute(attribute) => self.check_attribute_union(&attribute.value),
             Expr::Call(call)
                 if ["len", "abs", "round", "complex"]
                     .iter()

@@ -101,7 +101,7 @@ impl<'db> Emitter<'_, 'db> {
             Ok(RustType::Object(_)) => self.orderable(op, both),
             // A value of these types can be an object of any class, which can
             // meet any other value of the type.
-            Ok(RustType::Value | RustType::Exception) => {
+            Ok(RustType::Value | RustType::Union(_) | RustType::Exception) => {
                 self.accept(op, 0..self.classes.entries.len(), &leaves)
             }
             _ => true,
@@ -545,7 +545,7 @@ impl<'db> Emitter<'_, 'db> {
                 values = quote!(#values.iter());
                 Source::Generator
             }
-            RustType::Value if types.is_some() => Source::Boxed,
+            RustType::Value | RustType::Union(_) if types.is_some() => Source::Boxed,
             _ => {
                 return Err(Unsupported::error(
                     iterable,

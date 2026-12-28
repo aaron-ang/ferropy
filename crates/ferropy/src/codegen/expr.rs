@@ -34,7 +34,7 @@ pub(super) fn number((code, ty): Typed) -> TokenStream {
 
 pub(super) fn boxed((code, ty): Typed) -> TokenStream {
     match ty {
-        RustType::Value => code,
+        RustType::Value | RustType::Union(_) => code,
         RustType::None if is_unit(&code) => quote!(Value::None),
         _ => {
             let code = stmt::ungroup(code);
@@ -54,7 +54,13 @@ pub(super) fn displayed((value, ty): Typed) -> Result<TokenStream> {
             quote!(PyNumber::from(#value))
         }
         RustType::Int | RustType::Number => quote!(#value.to_str()?),
-        List | Dict | Tuple | RustType::Set | RustType::FrozenSet | RustType::Value => {
+        List
+        | Dict
+        | Tuple
+        | RustType::Set
+        | RustType::FrozenSet
+        | RustType::Value
+        | RustType::Union(_) => {
             quote!(#value.to_str()?)
         }
         RustType::Object(_) | RustType::Exception => {
@@ -99,7 +105,9 @@ pub(super) fn unbox(code: TokenStream, ty: RustType) -> Result<Typed> {
             RustType::FrozenSet => ("frozenset", ty),
             RustType::Function => ("function", ty),
             RustType::None => ("unit", ty),
-            RustType::Optional(_) | RustType::Value => unreachable!("unions have no accessor"),
+            RustType::Optional(_) | RustType::Value | RustType::Union(_) => {
+                unreachable!("unions have no accessor")
+            }
             RustType::Callable(_) => unreachable!("no value holds a function"),
             RustType::Generator => bail!("no value holds a generator"),
             RustType::Iterable => ("iterable", ty),
@@ -110,7 +118,7 @@ pub(super) fn unbox(code: TokenStream, ty: RustType) -> Result<Typed> {
         Ok((quote!(#name), ty))
     };
     Ok(match ty {
-        RustType::Value => (code, ty),
+        RustType::Value | RustType::Union(_) => (code, ty),
         RustType::Optional(inner) => {
             let (method, inner) = accessor(*inner)?;
             (quote!(#code.optional(Value::#method)?), inner.optional())
@@ -130,7 +138,7 @@ pub(super) fn casts(storage: RustType, narrowed: RustType) -> bool {
         (RustType::Optional(storage), narrowed) => casts(*storage, narrowed),
         (storage, RustType::Optional(narrowed)) => casts(storage, *narrowed),
         (RustType::Object(storage), RustType::Object(narrowed)) => !narrowed.holds(storage),
-        (RustType::Exception, RustType::Object(_)) => true,
+        (RustType::Exception, RustType::Object(_) | RustType::Union(_)) => true,
         _ => false,
     }
 }
@@ -194,10 +202,14 @@ pub(super) fn convert((code, ty): Typed, target: RustType) -> Option<TokenStream
             let number = number((code, ty));
             quote!(#number.integer()?)
         }
-        (_, RustType::Value) => boxed((code, ty)),
-        (RustType::Value, RustType::Generator) => quote!(rt::object::stepping(#code)),
-        (RustType::Value, RustType::Iterable) => quote!(rt::Iterable::object(#code)),
-        (RustType::Value, _) => {
+        (_, RustType::Value | RustType::Union(_)) => boxed((code, ty)),
+        (RustType::Value | RustType::Union(_), RustType::Generator) => {
+            quote!(rt::object::stepping(#code))
+        }
+        (RustType::Value | RustType::Union(_), RustType::Iterable) => {
+            quote!(rt::Iterable::object(#code))
+        }
+        (RustType::Value | RustType::Union(_), _) => {
             let unboxed = unbox(code, target).ok()?;
             convert(unboxed, target)?
         }
@@ -336,7 +348,7 @@ pub(super) fn repeat(sequence: Typed, count: Typed, count_first: bool) -> TokenS
 // Report whether the emitter translates an equality or ordering comparison
 // between operands of these types. Unions only test equality.
 pub(super) fn supports_comparison(op: CmpOp, left: RustType, right: RustType) -> bool {
-    let union = |ty| matches!(ty, RustType::Optional(_) | RustType::Value);
+    let union = |ty| matches!(ty, RustType::Optional(_)) || ty.is_tagged();
     let numeric = left.is_numeric() && right.is_numeric();
     if matches!(op, CmpOp::Eq | CmpOp::NotEq) {
         return union(left) || union(right) || left == right || numeric;
@@ -427,7 +439,7 @@ impl Emitter<'_, '_> {
         at: TextSize,
     ) -> Result<TokenStream> {
         let found = value.1;
-        if target == RustType::Value && matches!(found, RustType::Generator | RustType::Iterable) {
+        if target.is_tagged() && matches!(found, RustType::Generator | RustType::Iterable) {
             return Err(Unsupported::error(
                 &TextRange::empty(at),
                 "unsupported-operation",
@@ -486,11 +498,12 @@ impl Emitter<'_, '_> {
     // Produce a tagged value for a runtime test, borrowing a tagged local.
     pub(super) fn tagged(&mut self, expr: &Expr) -> Result<TokenStream> {
         if let Expr::Name(name) = expr
-            && let Some((place, RustType::Value)) = self.stored(name)
+            && let Some((place, stored)) = self.stored(name)
+            && stored.is_tagged()
         {
             return Ok(place);
         }
-        if self.ty(expr)? == RustType::Value {
+        if self.ty(expr)?.is_tagged() {
             Ok(self.borrowed(expr)?.0)
         } else {
             Ok(boxed(self.observed(expr)?))

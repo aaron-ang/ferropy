@@ -154,7 +154,7 @@ fn load(
             };
             Ok((value, *inner))
         }
-        RustType::Value if narrowed != RustType::Value => {
+        RustType::Value | RustType::Union(_) if narrowed != storage => {
             expr::unbox(if owned { value } else { read(true) }, narrowed)
         }
         RustType::Iterable if narrowed == RustType::Generator => {
@@ -621,7 +621,9 @@ impl Emitter<'_, '_> {
             RustType::Optional(inner) if !matches!(narrowed, RustType::Optional(_)) => {
                 (quote!(#load.unwrap()), *inner)
             }
-            RustType::Value if narrowed != RustType::Value => expr::unbox(load, narrowed)?,
+            RustType::Value | RustType::Union(_) if narrowed != storage => {
+                expr::unbox(load, narrowed)?
+            }
             // An iterable that holds a generator passes over its items.
             RustType::Iterable if narrowed == RustType::Generator => {
                 (quote!(#load.iter()), RustType::Generator)

@@ -629,7 +629,7 @@ impl Emitter<'_, '_> {
                     RustType::Bytes | List | Dict | Tuple | RustType::Set | RustType::FrozenSet => {
                         quote!(#value.length())
                     }
-                    RustType::Value => quote!(#value.length()?),
+                    RustType::Value | RustType::Union(_) => quote!(#value.length()?),
                     _ => bail!("{}: unsupported len argument", self.location(arg.start())),
                 };
                 (code, RustType::Int)
@@ -759,7 +759,7 @@ impl Emitter<'_, '_> {
 // variable, and a method that a subclass inherits returns the type that `Self`
 // has in the class that defines it.
 pub(super) fn specialized((code, ty): Typed, inferred: RustType) -> Result<Typed> {
-    if ty == RustType::Value {
+    if ty.is_tagged() {
         expr::unbox(code, inferred)
     } else {
         expr::cast((code, ty), inferred)

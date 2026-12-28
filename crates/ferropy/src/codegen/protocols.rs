@@ -19,6 +19,7 @@ use super::{
     expr::{self, Typed, discard},
     functions, stmt,
 };
+use crate::rust_type::Receivers;
 use crate::{
     analysis::{classes::Role, dunder::Dunder},
     rust_type::{Class, RustType},
@@ -27,7 +28,7 @@ use crate::{
 // Report whether a value of `ty` can hold an object whose methods can raise.
 fn fallible(ty: RustType) -> bool {
     match ty {
-        RustType::Value | RustType::Exception => true,
+        RustType::Value | RustType::Union(_) | RustType::Exception => true,
         RustType::Optional(inner) => fallible(*inner),
         _ => false,
     }
@@ -44,13 +45,16 @@ impl Emitter<'_, '_> {
         ty: RustType,
     ) -> Result<TokenStream> {
         Ok(match ty {
-            RustType::Object(class) if self.family_defines_truth(class.index) => {
-                self.object_truth(range, code, class)?
+            RustType::Object(class) if self.family_defines_truth(Receivers::Class(class)) => {
+                self.object_truth(range, code, Receivers::Class(class))?
+            }
+            RustType::Union(union) if self.family_defines_truth(Receivers::Union(union)) => {
+                self.object_truth(range, code, Receivers::Union(union))?
             }
             RustType::Optional(&RustType::Object(class))
-                if self.family_defines_truth(class.index) =>
+                if self.family_defines_truth(Receivers::Class(class)) =>
             {
-                let test = self.object_truth(range, &quote!(object), class)?;
+                let test = self.object_truth(range, &quote!(object), Receivers::Class(class))?;
                 quote!(match &#code { Some(object) => #test, None => false })
             }
             _ if fallible(ty) && self.program_defines_truth() => {
@@ -60,13 +64,20 @@ impl Emitter<'_, '_> {
         })
     }
 
-    // Report whether the class at `index` or one of its subclasses defines
-    // `__bool__` or `__len__`.
-    fn family_defines_truth(&self, index: usize) -> bool {
-        self.program
-            .classes
-            .family(index)
-            .any(|class| self.defines_truth(class))
+    // Report whether a class that `receivers` hold, or one of its subclasses,
+    // defines `__bool__` or `__len__`.
+    fn family_defines_truth(&self, receivers: Receivers) -> bool {
+        match receivers {
+            Receivers::Class(class) => self
+                .program
+                .classes
+                .family(class.index)
+                .any(|class| self.defines_truth(class)),
+            Receivers::Union(union) => union
+                .members
+                .iter()
+                .any(|&member| self.family_defines_truth(Receivers::Class(member))),
+        }
     }
 
     // Report whether any class of the program defines `__bool__` or `__len__`.
@@ -85,10 +96,13 @@ impl Emitter<'_, '_> {
         &mut self,
         range: TextRange,
         object: &TokenStream,
-        class: &'static Class,
+        receivers: Receivers,
     ) -> Result<TokenStream> {
-        let (value, _) =
-            self.dispatch(range.start(), object, class, |scope, concrete, handle| {
+        let (value, _) = self.dispatch(
+            range.start(),
+            object,
+            receivers,
+            |scope, concrete, handle| {
                 let test = if scope.classes.defined(concrete, Dunder::Bool).is_some() {
                     let Some(called) =
                         scope.method_call(range, Dunder::Bool, concrete, &handle, Vec::new())?
@@ -108,7 +122,8 @@ impl Emitter<'_, '_> {
                     discard(&handle, quote!(true))
                 };
                 Ok((test, RustType::Bool))
-            })?;
+            },
+        )?;
         Ok(value)
     }
 
@@ -118,8 +133,11 @@ impl Emitter<'_, '_> {
         let RustType::Object(class) = ty else {
             unreachable!("only an object has a `__len__` to call")
         };
-        let (value, _) =
-            self.dispatch(range.start(), &code, class, |scope, concrete, handle| {
+        let (value, _) = self.dispatch(
+            range.start(),
+            &code,
+            Receivers::Class(class),
+            |scope, concrete, handle| {
                 if scope.classes.defined(concrete, Dunder::Len).is_none() {
                     let name = scope.classes.entries[concrete].statement.name.as_str();
                     let code = quote!(rt::object::no_length::<PyInt>(#name)?);
@@ -132,7 +150,8 @@ impl Emitter<'_, '_> {
                 };
                 let length = scope.converted(called, RustType::Int, range.start())?;
                 Ok((quote!(rt::object::sized(#length)?), RustType::Int))
-            })?;
+            },
+        )?;
         Ok((value, RustType::Int))
     }
 
@@ -152,7 +171,7 @@ impl Emitter<'_, '_> {
         let (value, _) = self.dispatch(
             range.start(),
             &quote!(haystack),
-            class,
+            Receivers::Class(class),
             |scope, concrete, handle| {
                 if scope.classes.defined(concrete, Dunder::Contains).is_none() {
                     let needle = expr::boxed((quote!(needle), needle_ty));
@@ -284,7 +303,7 @@ impl Emitter<'_, '_> {
         self.dispatch(
             range.start(),
             &quote!(target),
-            class,
+            Receivers::Class(class),
             |scope, concrete, handle| {
                 if scope.classes.defined(concrete, Dunder::GetItem).is_none() {
                     let name = scope.classes.entries[concrete].statement.name.as_str();
@@ -324,8 +343,11 @@ impl Emitter<'_, '_> {
         let RustType::Object(class) = ty else {
             unreachable!("only an object has an `__index__` to call")
         };
-        let (value, _) =
-            self.dispatch(range.start(), &code, class, |scope, concrete, handle| {
+        let (value, _) = self.dispatch(
+            range.start(),
+            &code,
+            Receivers::Class(class),
+            |scope, concrete, handle| {
                 if scope.classes.defined(concrete, Dunder::Index).is_none() {
                     let name = scope.classes.entries[concrete].statement.name.as_str();
                     let code = quote!(rt::object::no_index::<PyInt>(#name)?);
@@ -339,7 +361,8 @@ impl Emitter<'_, '_> {
                 // A method annotated `int` can return a `bool`, which converts too.
                 let number = scope.converted(called, RustType::Number, range.start())?;
                 Ok((quote!(#number.integer()?), RustType::Int))
-            })?;
+            },
+        )?;
         Ok(value)
     }
 
@@ -366,7 +389,7 @@ impl Emitter<'_, '_> {
                 let (item, item_ty) = self.dispatch(
                     range.start(),
                     &quote!(iterator),
-                    next,
+                    Receivers::Class(next),
                     |scope, concrete, handle| {
                         let Some(called) = scope.method_call(
                             range,
@@ -407,14 +430,19 @@ impl Emitter<'_, '_> {
                 false,
             ));
         }
-        self.dispatch(range.start(), &code, class, |scope, concrete, handle| {
-            let Some(called) =
-                scope.method_call(range, Dunder::Iter, concrete, &handle, Vec::new())?
-            else {
-                return scope.undeclared_class(&range, RustType::Generator);
-            };
-            Ok(called)
-        })
+        self.dispatch(
+            range.start(),
+            &code,
+            Receivers::Class(class),
+            |scope, concrete, handle| {
+                let Some(called) =
+                    scope.method_call(range, Dunder::Iter, concrete, &handle, Vec::new())?
+                else {
+                    return scope.undeclared_class(&range, RustType::Generator);
+                };
+                Ok(called)
+            },
+        )
     }
 
     // Call the `__next__` of an iterator object, which lets its exceptions
@@ -429,14 +457,19 @@ impl Emitter<'_, '_> {
         let RustType::Object(class) = ty else {
             unreachable!("only an object has a `__next__` to call")
         };
-        self.dispatch(range.start(), &code, class, |scope, concrete, handle| {
-            let Some(called) =
-                scope.method_call(range, Dunder::Next, concrete, &handle, Vec::new())?
-            else {
-                return scope.undeclared_class(&range, result);
-            };
-            Ok((scope.converted(called, result, range.start())?, result))
-        })
+        self.dispatch(
+            range.start(),
+            &code,
+            Receivers::Class(class),
+            |scope, concrete, handle| {
+                let Some(called) =
+                    scope.method_call(range, Dunder::Next, concrete, &handle, Vec::new())?
+                else {
+                    return scope.undeclared_class(&range, result);
+                };
+                Ok((scope.converted(called, result, range.start())?, result))
+            },
+        )
     }
 
     // Call the `__enter__` of the manager at `object`, which gives the value
@@ -447,14 +480,19 @@ impl Emitter<'_, '_> {
         let RustType::Object(class) = ty else {
             unreachable!("only an object has an `__enter__` to call")
         };
-        self.dispatch(range.start(), &code, class, |scope, concrete, handle| {
-            let Some(called) =
-                scope.method_call(range, Dunder::Enter, concrete, &handle, Vec::new())?
-            else {
-                return scope.undeclared_class(&range, result);
-            };
-            Ok((scope.converted(called, result, range.start())?, result))
-        })
+        self.dispatch(
+            range.start(),
+            &code,
+            Receivers::Class(class),
+            |scope, concrete, handle| {
+                let Some(called) =
+                    scope.method_call(range, Dunder::Enter, concrete, &handle, Vec::new())?
+                else {
+                    return scope.undeclared_class(&range, result);
+                };
+                Ok((scope.converted(called, result, range.start())?, result))
+            },
+        )
     }
 
     // Call the `__exit__` of the manager at `object` with `arguments`, and
@@ -469,19 +507,29 @@ impl Emitter<'_, '_> {
         let RustType::Object(class) = ty else {
             unreachable!("only an object has an `__exit__` to call")
         };
-        self.dispatch(range.start(), &code, class, |scope, concrete, handle| {
-            let Some(called) =
-                scope.method_call(range, Dunder::Exit, concrete, &handle, arguments.to_vec())?
-            else {
-                return scope.undeclared_class(&range, RustType::Bool);
-            };
-            let suppresses = if called.1 == RustType::None {
-                discard(&called.0, quote!(false))
-            } else {
-                scope.converted(called, RustType::Bool, range.start())?
-            };
-            Ok((suppresses, RustType::Bool))
-        })
+        self.dispatch(
+            range.start(),
+            &code,
+            Receivers::Class(class),
+            |scope, concrete, handle| {
+                let Some(called) = scope.method_call(
+                    range,
+                    Dunder::Exit,
+                    concrete,
+                    &handle,
+                    arguments.to_vec(),
+                )?
+                else {
+                    return scope.undeclared_class(&range, RustType::Bool);
+                };
+                let suppresses = if called.1 == RustType::None {
+                    discard(&called.0, quote!(false))
+                } else {
+                    scope.converted(called, RustType::Bool, range.start())?
+                };
+                Ok((suppresses, RustType::Bool))
+            },
+        )
     }
 
     // Report whether every class of the family at `index` returns the same
@@ -512,8 +560,11 @@ impl Emitter<'_, '_> {
         let RustType::Object(class) = ty else {
             unreachable!("only an object has a conversion to call")
         };
-        let (value, _) =
-            self.dispatch(range.start(), &code, class, |scope, concrete, handle| {
+        let (value, _) = self.dispatch(
+            range.start(),
+            &code,
+            Receivers::Class(class),
+            |scope, concrete, handle| {
                 if scope.classes.defined(concrete, Dunder::Int).is_some() {
                     let Some(called) =
                         scope.method_call(range, Dunder::Int, concrete, &handle, Vec::new())?
@@ -534,7 +585,8 @@ impl Emitter<'_, '_> {
                 }
                 let name = scope.classes.entries[concrete].statement.name.as_str();
                 Ok((quote!(rt::object::no_int::<PyInt>(#name)?), RustType::Int))
-            })?;
+            },
+        )?;
         Ok((value, RustType::Int))
     }
 
@@ -545,8 +597,11 @@ impl Emitter<'_, '_> {
         let RustType::Object(class) = ty else {
             unreachable!("only an object has a conversion to call")
         };
-        let (value, _) =
-            self.dispatch(range.start(), &code, class, |scope, concrete, handle| {
+        let (value, _) = self.dispatch(
+            range.start(),
+            &code,
+            Receivers::Class(class),
+            |scope, concrete, handle| {
                 if scope.classes.defined(concrete, Dunder::Float).is_some() {
                     let Some(called) =
                         scope.method_call(range, Dunder::Float, concrete, &handle, Vec::new())?
@@ -570,7 +625,8 @@ impl Emitter<'_, '_> {
                     quote!(rt::object::no_float::<PyNumber>(#name)?),
                     RustType::Number,
                 ))
-            })?;
+            },
+        )?;
         Ok((value, RustType::Number))
     }
 
@@ -624,8 +680,11 @@ impl Emitter<'_, '_> {
         } else {
             code.clone()
         };
-        let (rounded, _) =
-            self.dispatch(range.start(), &object, class, |scope, concrete, handle| {
+        let (rounded, _) = self.dispatch(
+            range.start(),
+            &object,
+            Receivers::Class(class),
+            |scope, concrete, handle| {
                 let arguments = given.cloned().into_iter().collect();
                 let Some(called) =
                     scope.method_call(range, Dunder::Round, concrete, &handle, arguments)?
@@ -633,7 +692,8 @@ impl Emitter<'_, '_> {
                     return scope.undeclared_class(&range, result);
                 };
                 Ok((scope.converted(called, result, range.start())?, result))
-            })?;
+            },
+        )?;
         let rounded = match omitted {
             Some(digits) => {
                 let rounded = discard(digits, rounded);
@@ -658,7 +718,7 @@ impl Emitter<'_, '_> {
         let (update, _) = self.dispatch(
             range.start(),
             &quote!(target),
-            class,
+            Receivers::Class(class),
             |scope, concrete, handle| {
                 if scope.classes.defined(concrete, dunder).is_none() {
                     let name = scope.classes.entries[concrete].statement.name.as_str();

@@ -14,6 +14,7 @@ use super::{
     expr::{self, Typed},
     functions,
 };
+use crate::rust_type::Receivers;
 use crate::{
     analysis::{classes::Role, dunder::Dunder, operators},
     rust_type::RustType,
@@ -107,25 +108,30 @@ impl Emitter<'_, '_> {
         let RustType::Object(class) = ty else {
             unreachable!("only an object has a method to call")
         };
-        self.dispatch(range.start(), &code, class, |scope, concrete, handle| {
-            let Some(attempt) =
-                operators::unary_attempt(scope.program, scope.classes, dunder, concrete)
-            else {
-                let name = scope.classes.entries[concrete].statement.name.as_str();
-                return Ok((
-                    quote!(rt::object::bad_operand::<#result>(#label, #name)?),
-                    result,
-                ));
-            };
-            let name: &str = dunder.into();
-            let Some(sig) = scope.method_signature(attempt.owner, concrete, name, Role::Method)
-            else {
-                return scope.undeclared_class(&range, result);
-            };
-            let called = scope.accessor(range.start(), sig, &handle, concrete, Vec::new())?;
-            let called = expr::specialized(called, RustType::Value, result);
-            Ok((scope.converted(called, result, range.start())?, result))
-        })
+        self.dispatch(
+            range.start(),
+            &code,
+            Receivers::Class(class),
+            |scope, concrete, handle| {
+                let Some(attempt) =
+                    operators::unary_attempt(scope.program, scope.classes, dunder, concrete)
+                else {
+                    let name = scope.classes.entries[concrete].statement.name.as_str();
+                    return Ok((
+                        quote!(rt::object::bad_operand::<#result>(#label, #name)?),
+                        result,
+                    ));
+                };
+                let name: &str = dunder.into();
+                let Some(sig) = scope.method_signature(attempt.owner, concrete, name, Role::Method)
+                else {
+                    return scope.undeclared_class(&range, result);
+                };
+                let called = scope.accessor(range.start(), sig, &handle, concrete, Vec::new())?;
+                let called = expr::specialized(called, RustType::Value, result);
+                Ok((scope.converted(called, result, range.start())?, result))
+            },
+        )
     }
 
     // Dispatch on the left operand, then on the right one.
@@ -143,7 +149,7 @@ impl Emitter<'_, '_> {
         let (value, _) = self.dispatch(
             operation.range.start(),
             &left.code,
-            class,
+            Receivers::Class(class),
             |scope, concrete, handle| {
                 // The right operand's arms bind `object` again, so keep this one.
                 let (code, bind) = if extended {
@@ -177,7 +183,7 @@ impl Emitter<'_, '_> {
         let (value, _) = self.dispatch(
             operation.range.start(),
             &right.code,
-            class,
+            Receivers::Class(class),
             |scope, concrete, handle| {
                 let right = Operand {
                     code: handle,

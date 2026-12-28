@@ -856,7 +856,7 @@ impl Emitter<'_, '_> {
             _ => {
                 let (code, ty) = self.expr(value)?;
                 let code = match ty {
-                    RustType::Tuple | RustType::Value => code,
+                    RustType::Tuple | RustType::Value | RustType::Union(_) => code,
                     RustType::List
                     | RustType::String
                     | RustType::Bytes

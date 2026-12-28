@@ -251,6 +251,7 @@ impl Emitter<'_, '_> {
                 | RustType::FrozenSet
                 | RustType::Object(_)
                 | RustType::Value
+                | RustType::Union(_)
         ) {
             return Err(Unsupported::error(
                 starred.value.as_ref(),

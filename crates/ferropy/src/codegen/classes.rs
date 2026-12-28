@@ -45,7 +45,7 @@ use crate::analysis::{
     ownership::Operations,
 };
 use crate::program::Program;
-use crate::rust_type::{self, Class, RustType};
+use crate::rust_type::{self, Class, Receivers, RustType, Union};
 use crate::syntax;
 
 // The path of the struct that holds the attributes of a class's instances.
@@ -530,7 +530,7 @@ fn ordering(classes: &Classes, shared: &Shared, index: usize) -> Option<TokenStr
 // runtime passes for the other operand.
 fn takes_objects(ty: RustType) -> bool {
     match ty {
-        RustType::Value | RustType::Object(_) | RustType::Exception => true,
+        RustType::Value | RustType::Union(_) | RustType::Object(_) | RustType::Exception => true,
         RustType::Optional(inner) => takes_objects(*inner),
         _ => false,
     }
@@ -803,8 +803,67 @@ impl Emitter<'_, '_> {
             .collect()
     }
 
-    // Emit `emit` for the class of `object`, given the class and the handle.
+    // Emit `emit` for the class of `object`, given the receivers and the handle.
     pub(super) fn dispatch(
+        &mut self,
+        at: TextSize,
+        object: &TokenStream,
+        receivers: Receivers,
+        emit: impl FnMut(&mut Self, usize, TokenStream) -> Result<Typed>,
+    ) -> Result<Typed> {
+        match receivers {
+            Receivers::Class(class) => self.dispatch_class(at, object, class, emit),
+            Receivers::Union(union) => self.dispatch_union(at, object, union, emit),
+        }
+    }
+
+    // Emit `emit` for each class of the families of the members of `union`,
+    // testing the object's class in index order. A value of none of them
+    // raises a type error.
+    fn dispatch_union(
+        &mut self,
+        at: TextSize,
+        object: &TokenStream,
+        union: &'static Union,
+        mut emit: impl FnMut(&mut Self, usize, TokenStream) -> Result<Typed>,
+    ) -> Result<Typed> {
+        let mut concrete: Vec<usize> = union
+            .members
+            .iter()
+            .flat_map(|member| self.program.classes.family(member.index))
+            .collect();
+        concrete.sort_unstable();
+        concrete.dedup();
+        let mut arms = Vec::new();
+        for index in concrete {
+            arms.push((index, emit(self, index, quote!(object))?));
+        }
+        let ty = arms
+            .iter()
+            .map(|(_, (_, ty))| *ty)
+            .reduce(RustType::join)
+            .expect("a union has members");
+        let mut chain = TokenStream::new();
+        for (index, value) in arms {
+            let binding = if mentions(&value.0, "object") {
+                quote!(object)
+            } else {
+                quote!(_)
+            };
+            let class = format_ident!("C{index}");
+            let value = stmt::ungroup(self.converted(value, ty, at)?);
+            chain.extend(quote! {
+                if let Some(#binding) = tagged.downcast::<rt::Object<crate::classes::#class>>() {
+                    #value
+                } else
+            });
+        }
+        let mismatch = expr::mismatch();
+        Ok((quote!({ let tagged = &#object; #chain #mismatch }), ty))
+    }
+
+    // Emit `emit` for the class of `object`, given the class and the handle.
+    fn dispatch_class(
         &mut self,
         at: TextSize,
         object: &TokenStream,
@@ -1003,8 +1062,11 @@ impl Emitter<'_, '_> {
             }
         };
         let at = call.start();
-        let called = self.dispatch(at, &object, class, |scope, concrete, object| {
-            match scope.classes.lookup(concrete, name) {
+        let called = self.dispatch(
+            at,
+            &object,
+            Receivers::Class(class),
+            |scope, concrete, object| match scope.classes.lookup(concrete, name) {
                 Lookup::Function {
                     owner,
                     role: Role::Decorated,
@@ -1028,8 +1090,8 @@ impl Emitter<'_, '_> {
                     scope.call_tagged(sig, object, concrete, &passing, at)
                 }
                 _ => scope.undeclared_class(call, inferred),
-            }
-        })?;
+            },
+        )?;
         let (code, ty) = expr::checked(expr::boxed(called), inferred)?;
         Ok((quote!(({ #(#statements)* #code })), ty))
     }
@@ -1125,9 +1187,12 @@ impl Emitter<'_, '_> {
                             && matches!(self.ty(object)?, RustType::Object(_)) =>
                     {
                         let (value, own) = self.object(object)?;
-                        self.dispatch(call.start(), &value, own, |_, _, object| {
-                            Ok(default_text(&object, text))
-                        })?
+                        self.dispatch(
+                            call.start(),
+                            &value,
+                            Receivers::Class(own),
+                            |_, _, object| Ok(default_text(&object, text)),
+                        )?
                     }
                     _ => return Err(without_object(call)),
                 }
@@ -1145,16 +1210,22 @@ impl Emitter<'_, '_> {
         class: &'static Class,
         name: Dunder,
     ) -> Result<Typed> {
-        self.dispatch(call.start(), receiver, class, |scope, concrete, object| {
-            let Lookup::Function { owner, .. } = scope.classes.lookup(concrete, name.into()) else {
-                return Ok(default_text(&object, name));
-            };
-            let sig = scope.method_signature(owner, concrete, name.into(), Role::Method);
-            let Some(sig) = sig else {
-                return scope.undeclared_class(call, RustType::String);
-            };
-            scope.accessor(call.start(), sig, &object, concrete, Vec::new())
-        })
+        self.dispatch(
+            call.start(),
+            receiver,
+            Receivers::Class(class),
+            |scope, concrete, object| {
+                let Lookup::Function { owner, .. } = scope.classes.lookup(concrete, name.into())
+                else {
+                    return Ok(default_text(&object, name));
+                };
+                let sig = scope.method_signature(owner, concrete, name.into(), Role::Method);
+                let Some(sig) = sig else {
+                    return scope.undeclared_class(call, RustType::String);
+                };
+                scope.accessor(call.start(), sig, &object, concrete, Vec::new())
+            },
+        )
     }
 
     // The object that the method being emitted runs for, which `super()`
@@ -1410,12 +1481,17 @@ impl Emitter<'_, '_> {
             return exceptions::inherited(&(receiver.clone(), RustType::Object(class)), name);
         }
         if !self.uniform(class, name) {
-            return self.dispatch(node.start(), receiver, class, |scope, concrete, object| {
-                let RustType::Object(class) = scope.program.classes.exact(concrete) else {
-                    unreachable!("a class has objects");
-                };
-                scope.pattern_attribute(node, &object, class, name)
-            });
+            return self.dispatch(
+                node.start(),
+                receiver,
+                Receivers::Class(class),
+                |scope, concrete, object| {
+                    let RustType::Object(class) = scope.program.classes.exact(concrete) else {
+                        unreachable!("a class has objects");
+                    };
+                    scope.pattern_attribute(node, &object, class, name)
+                },
+            );
         }
         let ty = class_patterns::attribute_type(self.program, self.classes, class.index, name);
         let Some(ty) = ty else {
@@ -1442,13 +1518,17 @@ impl Emitter<'_, '_> {
         consumption: Consumption,
     ) -> Result<Typed> {
         if !self.uniform(class, name) {
-            let read =
-                self.dispatch(node.start(), receiver, class, |scope, concrete, object| {
+            let read = self.dispatch(
+                node.start(),
+                receiver,
+                Receivers::Class(class),
+                |scope, concrete, object| {
                     let RustType::Object(class) = scope.program.classes.exact(concrete) else {
                         unreachable!("a class has objects");
                     };
                     scope.read_member(node, (&object, class), name, narrowed, Consumption::Tagged)
-                })?;
+                },
+            )?;
             return narrow(read, narrowed, consumption);
         }
         let stored = match self.classes.lookup(class.index, name) {
@@ -1481,6 +1561,57 @@ impl Emitter<'_, '_> {
             _ => return self.undeclared_class(node, narrowed),
         };
         narrow(stored, narrowed, consumption)
+    }
+
+    // The union that the object of `expr` is one of, when its type is a union
+    // of classes.
+    pub(super) fn union_of(&self, expr: &Expr) -> Option<&'static Union> {
+        match self.ty(expr) {
+            Ok(RustType::Union(union)) => Some(union),
+            _ => None,
+        }
+    }
+
+    // The tagged value of an object whose type is a union, which a local can
+    // store as one of its classes, cloning the handle of a stored place.
+    fn union_receiver(&mut self, expr: &Expr) -> Result<TokenStream> {
+        let (code, ty) = self.borrowed(expr)?;
+        Ok(match ty {
+            ty if ty.is_tagged() => code,
+            RustType::Optional(inner) => expr::boxed((quote!(#code.clone().unwrap()), *inner)),
+            _ => expr::boxed((quote!(#code.clone()), ty)),
+        })
+    }
+
+    // Read the attribute `name` of an object that one of several classes
+    // defines, each with its own attribute.
+    fn read_union(
+        &mut self,
+        node: &impl Ranged,
+        union: &'static Union,
+        receiver: &TokenStream,
+        name: &str,
+        narrowed: RustType,
+        consumption: Consumption,
+    ) -> Result<Typed> {
+        let read = self.dispatch(
+            node.start(),
+            receiver,
+            Receivers::Union(union),
+            |scope, concrete, object| {
+                let RustType::Object(class) = scope.program.classes.exact(concrete) else {
+                    unreachable!("a class has objects");
+                };
+                // A built-in exception class defines the attribute for its subclasses.
+                if let Lookup::Exception(_) = scope.classes.lookup(concrete, name) {
+                    let exception = (object, RustType::Object(class));
+                    let read = exceptions::inherited(&exception, name)?;
+                    return Ok(read);
+                }
+                scope.read_member(node, (&object, class), name, narrowed, Consumption::Tagged)
+            },
+        )?;
+        narrow(read, narrowed, consumption)
     }
 
     // Read the value that the body of the class `owner` gives `name`.
@@ -1558,6 +1689,13 @@ impl Emitter<'_, '_> {
             let read = exceptions::read(&exception, attribute);
             return narrow(read, narrowed, consumption).map(Some);
         }
+        if let Some(union) = self.union_of(&attr.value) {
+            let name = self.classes.mangled(self.defining, &attr.attr);
+            let receiver = self.union_receiver(&attr.value)?;
+            return self
+                .read_union(attr, union, &receiver, &name, narrowed, consumption)
+                .map(Some);
+        }
         let Some((class, on_class)) = self.class_of(&attr.value)? else {
             return Ok(None);
         };
@@ -1609,8 +1747,11 @@ impl Emitter<'_, '_> {
     ) -> Result<()> {
         Self::storable(node, value.1)?;
         if let Lookup::Property { .. } = self.classes.lookup(class.index, name) {
-            let (code, _) =
-                self.dispatch(node.start(), receiver, class, |scope, concrete, object| {
+            let (code, _) = self.dispatch(
+                node.start(),
+                receiver,
+                Receivers::Class(class),
+                |scope, concrete, object| {
                     let Lookup::Property { owner } = scope.classes.lookup(concrete, name) else {
                         return scope.undeclared_class(node, RustType::None);
                     };
@@ -1628,7 +1769,8 @@ impl Emitter<'_, '_> {
                     let general = general.map_or(RustType::None, |sig| sig.params[1]);
                     let value = dispatch::override_argument(&sig, 1, value.clone(), general, node)?;
                     scope.accessor(node.start(), sig, &object, concrete, vec![value])
-                })?;
+                },
+            )?;
             let code = stmt::ungroup(code);
             self.push(quote!(#code;));
             return Ok(());
@@ -1650,6 +1792,39 @@ impl Emitter<'_, '_> {
         let value = stmt::ungroup(self.converted(value, storage, node.start())?);
         let place = field(receiver, class, &id);
         self.push(quote!(#place.set(#value);));
+        Ok(())
+    }
+
+    // Set the attribute `name` of an object of one of several classes. The
+    // value is evaluated once, before the class of the object is tested.
+    fn write_union(
+        &mut self,
+        node: &ExprAttribute,
+        receiver: &TokenStream,
+        union: &'static Union,
+        name: &str,
+        value: Typed,
+    ) -> Result<()> {
+        Self::storable(node, value.1)?;
+        let ty = value.1;
+        let (code, _) = self.dispatch(
+            node.start(),
+            receiver,
+            Receivers::Union(union),
+            |scope, concrete, object| {
+                let RustType::Object(class) = scope.program.classes.exact(concrete) else {
+                    unreachable!("a class has objects");
+                };
+                let block = scope.capture(|scope| {
+                    let written = (quote!(written.clone()), ty);
+                    scope.write_member(node, (&object, class), name, written)
+                })?;
+                Ok((quote!({ #block }), RustType::None))
+            },
+        )?;
+        let (value, _) = value;
+        let code = stmt::ungroup(code);
+        self.push(quote!({ let written = #value; #code; }));
         Ok(())
     }
 
@@ -1677,6 +1852,10 @@ impl Emitter<'_, '_> {
         if let Some((exception, attribute)) = self.exception_attribute(attr)? {
             return Ok(Some(Target::Exception(exception, attribute)));
         }
+        if let Some(union) = self.union_of(&attr.value) {
+            let receiver = self.union_receiver(&attr.value)?;
+            return Ok(Some(Target::Union(receiver, union)));
+        }
         let Some((class, on_class)) = self.class_of(&attr.value)? else {
             bail!(
                 "{}: unsupported assignment target",
@@ -1699,6 +1878,7 @@ impl Emitter<'_, '_> {
         match target {
             Target::Class(class) => self.write_class(attr, *class, &name, value),
             Target::Object(object, class) => self.write_member(attr, (object, class), &name, value),
+            Target::Union(object, union) => self.write_union(attr, object, union, &name, value),
             Target::Exception(exception, attribute) => {
                 self.write_exception(attr, exception, *attribute, value)
             }
@@ -1754,6 +1934,18 @@ impl Emitter<'_, '_> {
                         scope.read_member(attr, receiver, &name, narrowed, Consumption::Typed)?;
                     (Target::Object(place, class), left)
                 }
+                Target::Union(object, union) => {
+                    let place = scope.bind_target(&attr.value, object);
+                    let left = scope.read_union(
+                        attr,
+                        union,
+                        &place,
+                        &name,
+                        narrowed,
+                        Consumption::Typed,
+                    )?;
+                    (Target::Union(place, union), left)
+                }
             };
             let right = scope.augmented_right(&assign.value, assign.op, left.1)?;
             let (value, ty) =
@@ -1784,32 +1976,73 @@ impl Emitter<'_, '_> {
             return Ok(());
         };
         let name = self.classes.mangled(self.defining, &attr.attr);
-        let Target::Object(receiver, class) = target else {
-            return Err(Unsupported::error(
+        match target {
+            Target::Object(receiver, class) => self.delete_member(attr, &receiver, class, &name),
+            Target::Union(receiver, union) => self.delete_union(attr, &receiver, union, &name),
+            _ => Err(Unsupported::error(
                 attr,
                 "unsupported-operation",
                 format!("deleting the class attribute `{name}`"),
                 false,
-            ));
-        };
-        if let Lookup::Property { .. } = self.classes.lookup(class.index, &name) {
-            let (code, _) =
-                self.dispatch(attr.start(), &receiver, class, |scope, concrete, object| {
-                    let Lookup::Property { owner } = scope.classes.lookup(concrete, &name) else {
-                        return scope.undeclared_class(attr, RustType::None);
+            )),
+        }
+    }
+
+    // Delete the attribute `name` of an object of one of several classes.
+    fn delete_union(
+        &mut self,
+        node: &ExprAttribute,
+        receiver: &TokenStream,
+        union: &'static Union,
+        name: &str,
+    ) -> Result<()> {
+        let (code, _) = self.dispatch(
+            node.start(),
+            receiver,
+            Receivers::Union(union),
+            |scope, concrete, object| {
+                let RustType::Object(class) = scope.program.classes.exact(concrete) else {
+                    unreachable!("a class has objects");
+                };
+                let block =
+                    scope.capture(|scope| scope.delete_member(node, &object, class, name))?;
+                Ok((quote!({ #block }), RustType::None))
+            },
+        )?;
+        self.push(quote!(#code;));
+        Ok(())
+    }
+
+    // Delete the attribute `name` of an object of `class` at `receiver`.
+    fn delete_member(
+        &mut self,
+        node: &ExprAttribute,
+        receiver: &TokenStream,
+        class: &'static Class,
+        name: &str,
+    ) -> Result<()> {
+        if let Lookup::Property { .. } = self.classes.lookup(class.index, name) {
+            let (code, _) = self.dispatch(
+                node.start(),
+                receiver,
+                Receivers::Class(class),
+                |scope, concrete, object| {
+                    let Lookup::Property { owner } = scope.classes.lookup(concrete, name) else {
+                        return scope.undeclared_class(node, RustType::None);
                     };
-                    let sig = scope.method_signature(owner, concrete, &name, Role::Deleter);
+                    let sig = scope.method_signature(owner, concrete, name, Role::Deleter);
                     let Some(sig) = sig else {
-                        return scope.undeclared_class(attr, RustType::None);
+                        return scope.undeclared_class(node, RustType::None);
                     };
-                    scope.accessor(attr.start(), sig, &object, concrete, Vec::new())
-                })?;
+                    scope.accessor(node.start(), sig, &object, concrete, Vec::new())
+                },
+            )?;
             let code = stmt::ungroup(code);
             self.push(quote!(#code;));
             return Ok(());
         }
-        let ty = self.ty(attr).unwrap_or(RustType::None);
-        let (id, _) = self.attribute_storage(class.index, &name, ty);
+        let ty = self.ty(node).unwrap_or(RustType::None);
+        let (id, _) = self.attribute_storage(class.index, name, ty);
         self.push(if class.extended {
             quote!({ let object = &#receiver; object.#id().delete(object.class(), #name)?; })
         } else {
@@ -2087,6 +2320,8 @@ impl Emitter<'_, '_> {
 enum Target {
     Class(usize),
     Object(TokenStream, &'static Class),
+    // An object of one of several classes, which each define the attribute.
+    Union(TokenStream, &'static Union),
     // The exception, with the attribute that a built-in class defines.
     Exception(Typed, Attribute),
 }
@@ -2134,7 +2369,7 @@ fn narrow((code, storage): Typed, narrowed: RustType, consumption: Consumption) 
         }
         (RustType::Optional(_), RustType::Optional(_)) => (code, storage),
         (RustType::Optional(inner), _) => (quote!(rt::object::present(#code)?), *inner),
-        (RustType::Value, _) => expr::unbox(code, narrowed)?,
+        (RustType::Value | RustType::Union(_), _) => expr::unbox(code, narrowed)?,
         _ => (code, storage),
     };
     expr::cast(value, narrowed)

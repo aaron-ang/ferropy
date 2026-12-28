@@ -16,7 +16,7 @@ use crate::analysis;
 
 use super::invocation::{Binding, Bound, Receiver, collect, keyword_item};
 use super::unpacking::{Items, Step, steps, unpacks};
-use crate::rust_type::{Class, RustType};
+use crate::rust_type::{Class, Receivers, RustType};
 
 impl Emitter<'_, '_> {
     // Bind the arguments to the parameters of every method in `targets`, the
@@ -94,8 +94,11 @@ impl Emitter<'_, '_> {
             }
             values.push((arg, true, value));
         }
-        let (code, ty) =
-            self.dispatch(call.start(), &object, class, |scope, concrete, object| {
+        let (code, ty) = self.dispatch(
+            call.start(),
+            &object,
+            Receivers::Class(class),
+            |scope, concrete, object| {
                 let position = target_position(targets, concrete);
                 let sig = targets[position].1.clone();
                 let Some((bound, given)) = &bindings[position] else {
@@ -147,7 +150,8 @@ impl Emitter<'_, '_> {
                     }
                 }
                 scope.call_copy(sig, arguments, &reachable, &sources)
-            })?;
+            },
+        )?;
         Ok(if statements.iter().all(TokenStream::is_empty) {
             (code, ty)
         } else {
@@ -177,24 +181,29 @@ impl Emitter<'_, '_> {
         let general_bound = &bound_arguments(bindings, general)?.0;
         let general = &targets[general].1;
         let collects = general.variadic(Kind::Variadic).is_some();
-        self.dispatch(call.start(), object, class, |scope, concrete, object| {
-            let position = target_position(targets, concrete);
-            let sig = targets[position].1.clone();
-            let Some(binding) = &bindings[position] else {
-                return scope.refuse_unpacked(call, general, general_bound);
-            };
-            let receiver = if passed == Passed::Unused {
-                Receiver::None
-            } else {
-                let object = if sig.borrowed[0] {
-                    object
-                } else {
-                    quote!(#object.clone())
+        self.dispatch(
+            call.start(),
+            object,
+            Receivers::Class(class),
+            |scope, concrete, object| {
+                let position = target_position(targets, concrete);
+                let sig = targets[position].1.clone();
+                let Some(binding) = &bindings[position] else {
+                    return scope.refuse_unpacked(call, general, general_bound);
                 };
-                Receiver::This((object, scope.program.classes.exact(concrete)))
-            };
-            scope.invoke_unpacking(call, sig, binding, &receiver, collects)
-        })
+                let receiver = if passed == Passed::Unused {
+                    Receiver::None
+                } else {
+                    let object = if sig.borrowed[0] {
+                        object
+                    } else {
+                        quote!(#object.clone())
+                    };
+                    Receiver::This((object, scope.program.classes.exact(concrete)))
+                };
+                scope.invoke_unpacking(call, sig, binding, &receiver, collects)
+            },
+        )
     }
 
     // Evaluate the arguments of a call that the method of the object's class

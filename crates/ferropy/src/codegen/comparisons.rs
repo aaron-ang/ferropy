@@ -100,8 +100,8 @@ impl Emitter<'_, '_> {
         let union = |ty| {
             matches!(
                 ty,
-                RustType::Optional(_) | RustType::Value | RustType::Object(_) | RustType::Exception
-            )
+                RustType::Optional(_) | RustType::Object(_) | RustType::Exception
+            ) || ty.is_tagged()
         };
         let (l, r) = (self.operand_type(left)?, self.operand_type(right)?);
         if ordering && (matches!(l, RustType::Object(_)) || matches!(r, RustType::Object(_))) {
@@ -215,7 +215,8 @@ impl Emitter<'_, '_> {
             )
         };
         if let Operand::Expr(Expr::Name(name)) = operand
-            && let Some((place, RustType::Optional(_) | RustType::Value)) = self.stored(name)
+            && let Some((place, storage)) = self.stored(name)
+            && (matches!(storage, RustType::Optional(_)) || storage.is_tagged())
         {
             return Ok(quote!(#place.is_none()));
         }
@@ -226,7 +227,9 @@ impl Emitter<'_, '_> {
             _ => self.borrowed_operand(operand)?,
         };
         Ok(match ty {
-            RustType::Optional(_) | RustType::Value => quote!(#code.is_none()),
+            ty if matches!(ty, RustType::Optional(_)) || ty.is_tagged() => {
+                quote!(#code.is_none())
+            }
             RustType::None => discard(&code, quote!(true)),
             // Reading a local has no effect; a global read can raise.
             _ if matches!(operand, Operand::Held(..))

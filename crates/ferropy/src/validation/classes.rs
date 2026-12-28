@@ -27,7 +27,7 @@ use crate::{
         managers,
     },
     exports,
-    rust_type::{self, RustType},
+    rust_type::{self, RustType, Union},
     syntax::{self, Unsupported},
 };
 
@@ -1184,7 +1184,11 @@ impl<'a, 'db> Validator<'a, 'db> {
             self.visit_expr(&attr.value);
         }
         let Some((class, on_class)) = self.classes.exact(self.model, ty, self.class) else {
-            self.check_union(&attr.value);
+            if let Ok(RustType::Union(union)) = self.rust_type(ty) {
+                self.union_attribute(attr, union, called);
+            } else {
+                self.check_union(&attr.value);
+            }
             return true;
         };
         if on_class && named.is_none() {
@@ -1318,6 +1322,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                     && attribute.is_some_and(|attribute| attribute != Attribute::Code)
                     && self.classes.exact(self.model, ty, self.class).is_none()
             }
+            Ok(RustType::Union(union)) => union.members.iter().all(|class| class.exception),
             _ => false,
         };
         if !named && !several {
@@ -1357,6 +1362,20 @@ impl<'a, 'db> Validator<'a, 'db> {
     // Check the type of the value an attribute holds. Native code that works
     // on the interpreter's objects checks it as it runs, so an unknown type
     // stops only the emitter.
+    // Check an attribute of a union of classes with the check for each member.
+    fn union_attribute(&mut self, attr: &ExprAttribute, union: &Union, called: bool) {
+        let name = self.classes.mangled(self.class, &attr.attr);
+        let error = union
+            .members
+            .iter()
+            .find_map(|class| self.attribute_error(attr, class.index, false, &name, called));
+        if let Some(construct) = error {
+            self.unsupported(attr.range(), &construct);
+        } else if attr.ctx.is_load() && !called {
+            self.check_attribute(attr);
+        }
+    }
+
     fn check_attribute(&mut self, attr: &ExprAttribute) {
         if self.typed
             && let Some((_, reason)) = self.type_error_of(attr.inferred_type(self.model))
