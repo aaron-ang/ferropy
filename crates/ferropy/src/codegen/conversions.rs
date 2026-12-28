@@ -25,6 +25,20 @@ impl Emitter<'_, '_> {
         };
         int_of(node, value, base)
     }
+
+    // Emit `float()` or `float(value)` as an `f64`.
+    pub(super) fn float_call(
+        &mut self,
+        node: &impl Ranged,
+        args: &[Operand],
+    ) -> Result<TokenStream> {
+        let value = match args {
+            [] => return Ok(quote!(0.0_f64)),
+            [arg] => self.borrowed_operand(arg)?,
+            _ => return Err(unsupported(node, "`float` with more than one argument")),
+        };
+        float_of(node, value)
+    }
 }
 
 // Emit the conversion of `value` to a `PyInt`, with `base` as the radix when
@@ -53,6 +67,24 @@ fn int_of(
             return Err(unsupported(
                 node,
                 "`int` of a value that is not known to be a number, `str` or `bytes`",
+            ));
+        }
+    })
+}
+
+// Emit the conversion of `value` to an `f64`.
+fn float_of(node: &impl Ranged, (value, ty): Typed) -> Result<TokenStream> {
+    Ok(match ty {
+        RustType::Bool => quote!(f64::from(u8::from(#value))),
+        RustType::Int => quote!(PyNumber::from(#value.clone()).float()?),
+        RustType::Number => quote!(#value.float()?),
+        RustType::F64 => value,
+        RustType::String => quote!(rt::parse::float(&#value)?),
+        RustType::Bytes => quote!(rt::parse::float_bytes(&#value)?),
+        _ => {
+            return Err(unsupported(
+                node,
+                "`float` of a value that is not known to be a number, `str` or `bytes`",
             ));
         }
     })

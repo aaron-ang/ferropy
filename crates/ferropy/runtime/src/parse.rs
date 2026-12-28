@@ -1,4 +1,4 @@
-//! Parse the text that `int` accepts, as `CPython` does.
+//! Parse the text that `int` and `float` accept, as `CPython` does.
 
 use std::str;
 
@@ -58,6 +58,26 @@ pub fn int(text: &str, base: &PyInt) -> Result<PyInt> {
 /// Raises the errors of [`int`].
 pub fn int_bytes(bytes: &PyBytes, base: &PyInt) -> Result<PyInt> {
     int(ascii(bytes), base)
+}
+
+/// Parse `text` as `float(text)` does, so that `1e400` is infinite.
+///
+/// # Errors
+/// Raises `ValueError` for text that is not a number.
+pub fn float(text: &str) -> Result<f64> {
+    // Rust reads `inf`, `infinity` and `nan` in any case, with a sign, and it
+    // rounds a decimal to the nearest binary64 as Python does.
+    without_underscores(&canonical(text), 10)
+        .and_then(|digits| digits.parse().ok())
+        .ok_or_else(|| raise!(ValueError, "could not convert string to float"))
+}
+
+/// Parse `bytes` as `float(bytes)` does.
+///
+/// # Errors
+/// Raises `ValueError` for bytes that are not a number.
+pub fn float_bytes(bytes: &PyBytes) -> Result<f64> {
+    float(ascii(bytes))
 }
 
 // The text of `bytes`, or an empty one, which is no number either, if a byte

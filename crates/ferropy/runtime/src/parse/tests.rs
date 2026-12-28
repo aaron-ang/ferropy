@@ -1,4 +1,4 @@
-use super::{int, int_bytes};
+use super::{float, float_bytes, int, int_bytes};
 use crate::{PyBytes, PyInt};
 
 fn parsed(text: &str, base: i64) -> Option<String> {
@@ -68,4 +68,57 @@ fn bytes_use_ascii_whitespace_and_digits() {
     assert_eq!(parse(b"\t7\n").as_deref(), Some("7"));
     assert_eq!(parse(b"\x1c1"), None);
     assert_eq!(parse("\u{661}".as_bytes()), None);
+}
+
+fn parsed_float(text: &str) -> Option<f64> {
+    float(text).ok()
+}
+
+#[test]
+fn float_text_reads_signs_points_and_exponents() {
+    assert_eq!(parsed_float(".5"), Some(0.5));
+    assert_eq!(parsed_float("5."), Some(5.0));
+    assert_eq!(parsed_float("1.e5"), Some(1e5));
+    assert_eq!(parsed_float("+.5"), Some(0.5));
+    assert_eq!(parsed_float("1E+5"), Some(1e5));
+    assert_eq!(parsed_float("1e400"), Some(f64::INFINITY));
+    assert_eq!(
+        parsed_float("-0.0").map(f64::to_bits),
+        Some((-0.0_f64).to_bits())
+    );
+    assert_eq!(parsed_float(" 2.5 "), Some(2.5));
+}
+
+#[test]
+fn float_text_reads_special_values_in_any_case() {
+    assert!(parsed_float("nan").is_some_and(f64::is_nan));
+    assert!(parsed_float("-nan").is_some_and(f64::is_nan));
+    assert_eq!(parsed_float("inf"), Some(f64::INFINITY));
+    assert_eq!(parsed_float("-Infinity"), Some(f64::NEG_INFINITY));
+}
+
+#[test]
+fn float_underscores_stand_between_digits() {
+    assert_eq!(parsed_float("1_0.5"), Some(10.5));
+    assert_eq!(parsed_float("1_0.0_1"), Some(10.01));
+    assert_eq!(parsed_float("1e1_0"), Some(1e10));
+    assert_eq!(parsed_float("1_e5"), None);
+    assert_eq!(parsed_float("1e_5"), None);
+    assert_eq!(parsed_float("1__0"), None);
+}
+
+#[test]
+fn float_rejects_text_that_is_not_a_number() {
+    for text in ["", "+", ".", "e5", "1 2", "0x10", "1\u{0}", "--1", "nan(1)"] {
+        assert_eq!(parsed_float(text), None, "{text:?}");
+    }
+}
+
+#[test]
+fn float_bytes_read_ascii_whitespace_and_digits() {
+    let bytes = |text: &[u8]| float_bytes(&PyBytes::new(text)).ok();
+    assert_eq!(bytes(b"1.5"), Some(1.5));
+    assert_eq!(bytes(b"\t1_0.5\n"), Some(10.5));
+    assert_eq!(bytes("\u{661}".as_bytes()), None);
+    assert_eq!(bytes(b"\x1c1"), None);
 }

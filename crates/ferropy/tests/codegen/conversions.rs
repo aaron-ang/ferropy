@@ -19,3 +19,13 @@ fn int_converts_text_bytes_and_numbers() {
 fn int_raise_what_their_text_raises() {
     differential::compare_error(include_str!("../fixtures/int_of_text_raises.py"));
 }
+
+#[test]
+fn float_converts_text_bytes_and_numbers() {
+    differential::compare(include_str!("../fixtures/float_of_text.py"));
+}
+
+#[test]
+fn float_raises_what_its_text_raises() {
+    differential::compare_error(include_str!("../fixtures/float_of_text_raises.py"));
+}
