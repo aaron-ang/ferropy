@@ -213,6 +213,15 @@ impl Emitter<'_, '_> {
                 if !builtin && !self.poisoned.contains(name.id.as_str()) {
                     let guard = self.guard(name)?;
                     self.push(quote!(#guard));
+                    let key = name.id.as_str();
+                    // A call may have run a function that deletes the name.
+                    if self.rebound.contains(key)
+                        && (self.declared.contains(key)
+                            || analysis::module_level(&self.model, name))
+                    {
+                        let (path, _) = self.global(self.module, key, RustType::None);
+                        self.push(quote!(rt::Global::name(&#path, #key)?;));
+                    }
                 }
             }
             Expr::Attribute(attr) => {

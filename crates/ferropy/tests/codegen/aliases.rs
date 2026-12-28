@@ -762,6 +762,64 @@ fn rejects_annotated_metadata_that_runs_code_to_compare() {
 }
 
 #[test]
+fn alias_reads_metadata_that_a_function_deleted() {
+    differential::compare_error(indoc! {"
+        from typing import Annotated
+
+        kept = 1
+        meta = 1
+
+
+        def change() -> None:
+            global kept, meta
+            kept = 2
+            del meta
+
+
+        A = Annotated[int, kept, meta]
+        change()
+        B = Annotated[int, kept]
+
+
+        def add(a: A, b: B) -> int:
+            return a + b + kept
+
+
+        print(add(1, 2))
+        C = Annotated[int, meta]
+        print('not reached')
+    "});
+}
+
+#[test]
+fn rejects_alias_that_reads_metadata_another_module_deletes() {
+    insta::assert_snapshot!(differential::rejected([
+        (
+            "input.py",
+            indoc! {"
+                from typing import Annotated
+
+                import lib
+
+                lib.clear()
+                A = Annotated[int, lib.meta]
+            "},
+        ),
+        (
+            "lib.py",
+            indoc! {"
+                meta = 1
+
+
+                def clear() -> None:
+                    global meta
+                    del meta
+            "},
+        ),
+    ]), @"input.py:6:20: error[unsupported-operation] reading `meta`, which `lib` binds in a block is not supported");
+}
+
+#[test]
 fn rejects_annotated_metadata_that_runs_code() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         from typing import Annotated
