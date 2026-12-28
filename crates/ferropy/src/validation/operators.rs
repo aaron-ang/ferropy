@@ -209,7 +209,7 @@ impl Validator<'_, '_> {
         let accepts = |param: RustType| operators::accepts(param, other);
         if let Some(annotation) = parameter
             && let Some(ty) = annotation.inferred_type(owner)
-            && !self.rust_type(ty).is_ok_and(accepts)
+            && !self.type_for(attempt.concrete, ty).is_ok_and(accepts)
         {
             return Some(format!("{caller} with a type that it does not accept"));
         }
@@ -218,7 +218,7 @@ impl Validator<'_, '_> {
             .returns
             .as_deref()
             .and_then(|returns| returns.inferred_type(owner))?;
-        let Ok(returned) = self.rust_type(ty) else {
+        let Ok(returned) = self.type_for(attempt.concrete, ty) else {
             return Some(format!(
                 "{caller} and get a type that the expression does not have"
             ));

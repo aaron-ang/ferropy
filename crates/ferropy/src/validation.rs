@@ -322,6 +322,13 @@ impl<'a, 'db> Validator<'a, 'db> {
         rust_type::to_rust_type(db, &self.environment, self.class_scope(), ty)
     }
 
+    // The type that an annotation of a method has for an object of `class`,
+    // which `Self` stands for.
+    fn type_for(&self, class: usize, ty: Type<'db>) -> Result<RustType, UnsupportedType> {
+        let scope = self.program.classes.scope(Some(class));
+        rust_type::to_rust_type(self.model.db(), &self.environment, scope, ty)
+    }
+
     // Check the classes that an `except` clause matches, or that `method` of
     // an exception group matches, which takes a function too.
     fn visit_caught_classes(&mut self, classes: &Expr, method: Option<&str>) {

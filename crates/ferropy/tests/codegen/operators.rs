@@ -168,3 +168,8 @@ fn ordering_methods_compare_containers_of_objects_as_python_does() {
 fn ordering_methods_order_objects_whose_class_the_type_does_not_name() {
     differential::compare(include_str!("../fixtures/ordering_erased.py"));
 }
+
+#[test]
+fn operators_accept_self_from_any_caller() {
+    differential::compare(include_str!("../fixtures/arithmetic_self.py"));
+}
