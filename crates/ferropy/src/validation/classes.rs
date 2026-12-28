@@ -622,14 +622,31 @@ impl<'a, 'db> Validator<'a, 'db> {
         else {
             return false;
         };
-        match (own, inherited) {
-            (MethodType::Function(_), MethodType::Function(_)) => false,
-            (MethodType::Function(own), MethodType::Callable(inherited)) => {
-                !own.contains(&inherited)
-            }
-            (MethodType::Callable(own), MethodType::Function(inherited)) => inherited != [own],
-            (MethodType::Callable(own), MethodType::Callable(inherited)) => own != inherited,
-        }
+        let (own, inherited) = match (own, inherited) {
+            (MethodType::Function(_), MethodType::Function(_)) => return false,
+            (MethodType::Function(own), MethodType::Callable(inherited)) => (own, inherited),
+            (MethodType::Callable(own), MethodType::Function(inherited)) => match &inherited[..] {
+                [inherited] => (vec![own], inherited.clone()),
+                _ => return true,
+            },
+            (MethodType::Callable(own), MethodType::Callable(inherited)) => (vec![own], inherited),
+        };
+        !own.contains(&inherited) || self.ambiguous(&inherited)
+    }
+
+    // Report whether types that differ can have the text `ty`. ty shortens long
+    // unions, and names a class without its module.
+    fn ambiguous(&self, ty: &str) -> bool {
+        ty.contains("... omitted")
+            || ty
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .any(|name| {
+                    let entries = self.classes.entries.iter();
+                    entries
+                        .filter(|entry| entry.statement.name == *name)
+                        .nth(1)
+                        .is_some()
+                })
     }
 
     fn method_type(&self, class: usize, name: &str) -> Option<MethodType> {

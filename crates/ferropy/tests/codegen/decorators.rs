@@ -1284,3 +1284,64 @@ fn rejects_uses_of_decorated_methods_other_than_calls_by_position() {
     input.py:26:5: error[unsupported-syntax] method `plain` as a value is not supported yet
     ");
 }
+
+#[test]
+fn rejects_decorated_overrides_whose_types_ty_displays_alike() {
+    insta::assert_snapshot!(differential::rejected([
+        (
+            "input.py",
+            indoc! {r#"
+                from collections.abc import Callable
+                from typing import TypeVar
+
+                import other
+
+                S = TypeVar("S")
+                R = TypeVar("R")
+
+
+                def log(f: Callable[[S], R]) -> Callable[[S], R]:
+                    return f
+
+
+                class P:
+                    def __init__(self) -> None:
+                        self.n = "here"
+
+
+                class A:
+                    @log
+                    def f(self) -> P:
+                        return P()
+
+                    @log
+                    def g(self) -> int | str | None | float | bytes | list[int] | dict[str, int] | tuple[int, int]:
+                        return 1
+
+
+                class B(A):
+                    @log
+                    def f(self) -> other.P:
+                        return other.P()
+
+                    @log
+                    def g(self) -> int | str | None | float | bytes | list[int] | dict[str, int] | list[str]:
+                        return ["z"]
+
+
+                print(B().f().n)
+            "#},
+        ),
+        (
+            "other.py",
+            indoc! {r#"
+                class P:
+                    def __init__(self) -> None:
+                        self.n = "other"
+            "#},
+        ),
+    ]), @"
+    input.py:31:9: error[unsupported-syntax] overriding method `f` of `A` with one that can have another type is not supported
+    input.py:35:9: error[unsupported-syntax] overriding method `g` of `A` with one that can have another type is not supported
+    ");
+}
