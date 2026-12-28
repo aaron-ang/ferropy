@@ -79,6 +79,44 @@ fn a_generator_that_advances_itself_raises() {
     slot.borrow_mut().take();
 }
 
+#[test]
+fn stop_iteration_from_a_step_becomes_runtime_error() {
+    let mut items = generate(|| Err(raise!(StopIteration, "done")));
+    let error = items.next().expect("an item").unwrap_err();
+    assert_eq!(
+        error,
+        raise!(RuntimeError, "generator raised StopIteration")
+    );
+    let cause = error.raisable().expect("an object").cause();
+    assert_eq!(cause, Some(raise!(StopIteration, "done")));
+    assert!(items.next().is_none());
+}
+
+#[test]
+fn stop_iteration_from_a_body_becomes_runtime_error() {
+    let mut generator = Generator::suspended(|_yields: Yields| async {
+        Err::<(), _>(raise!(StopIteration, "done"))
+    });
+    let error = generator.next().expect("an item").unwrap_err();
+    assert_eq!(
+        error,
+        raise!(RuntimeError, "generator raised StopIteration")
+    );
+    assert_eq!(
+        error.raisable().expect("an object").cause(),
+        Some(raise!(StopIteration, "done"))
+    );
+    assert!(generator.next().is_none());
+}
+
+#[test]
+fn other_errors_from_a_body_pass_unchanged() {
+    let mut generator =
+        Generator::suspended(|_yields: Yields| async { Err::<(), _>(raise!(ValueError, "boom")) });
+    let error = generator.next().expect("an item").unwrap_err();
+    assert_eq!(error, raise!(ValueError, "boom"));
+}
+
 // Yield 1 and 2, and log the exception that leaves a `yield`.
 async fn logged(yields: &Yields, log: &RefCell<Vec<ExceptionKind>>) -> Result<()> {
     for n in 1..3 {

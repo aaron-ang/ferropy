@@ -810,6 +810,9 @@ fn emit<'db>(
         undeclared: Vec::new(),
         attributes: HashMap::new(),
         inherited: HashSet::new(),
+        stop_iteration: program.modules.iter().any(|module| {
+            analysis::exceptions::names_stop_iteration(&module.model, module.parsed.suite())
+        }),
         kind,
     };
     for index in 0..program.modules.len() {

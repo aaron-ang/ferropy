@@ -14,6 +14,23 @@ fn bodies_suspend_in_every_statement() {
 }
 
 #[test]
+fn stop_iteration_leaves_a_generator_as_runtime_error() {
+    differential::compare(include_str!("../fixtures/stop_iteration.py"));
+    differential::compare_error(indoc! {r#"
+        from collections.abc import Iterator
+
+
+        def leak() -> Iterator[int]:
+            yield 1
+            raise StopIteration("end")
+
+
+        for item in leak():
+            print(item)
+    "#});
+}
+
+#[test]
 fn consumers_change_what_a_suspended_body_reads() {
     differential::compare(include_str!("../fixtures/generator_interleaving.py"));
 }

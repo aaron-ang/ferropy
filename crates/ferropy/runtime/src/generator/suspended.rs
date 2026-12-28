@@ -96,7 +96,7 @@ impl Suspended {
             Poll::Pending => self.slot.item.take().map(Ok),
             Poll::Ready(result) => {
                 self.body = None;
-                result.err().map(Err)
+                result.err().map(|error| Err(super::leaked(error)))
             }
         }
     }

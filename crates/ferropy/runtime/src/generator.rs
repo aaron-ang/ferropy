@@ -13,14 +13,24 @@ use std::{cell::RefCell, iter, mem, rc::Rc};
 
 use self::suspended::Suspended;
 pub use self::suspended::Yields;
-use crate::{Exception, Result, Value, raise};
+use crate::{Exception, ExceptionKind, Result, Value, raise};
 
 /// The items that one step of a generator expression yields.
 pub type Items = Box<dyn Iterator<Item = Result<Value>>>;
 
 /// Run one step of a generator expression, yielding its error as the last item.
 pub fn generate(step: impl FnOnce() -> Result<Items>) -> Items {
-    step().unwrap_or_else(|error| Box::new(iter::once(Err(error))))
+    step().unwrap_or_else(|error| Box::new(iter::once(Err(leaked(error)))))
+}
+
+// The error that a generator raises when its body lets `StopIteration` out:
+// Python turns it into `RuntimeError`, which keeps the original as its cause.
+fn leaked(error: Exception) -> Exception {
+    if error.is(ExceptionKind::StopIteration) {
+        raise!(RuntimeError, "generator raised StopIteration").caused_by(Some(error))
+    } else {
+        error
+    }
 }
 
 /// The single element of a step that reaches the generator's element.

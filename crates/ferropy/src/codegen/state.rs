@@ -40,6 +40,9 @@ pub(super) struct Shared {
     pub(super) attributes: HashMap<(usize, String), (usize, RustType)>,
     // The copies of inherited methods that code calls, by module and key.
     pub(super) inherited: HashSet<(usize, String)>,
+    // Whether a module names the built-in `StopIteration`. Only then can a
+    // program raise it, so a loop over a generator expression stores it.
+    pub(super) stop_iteration: bool,
     pub(super) kind: Crate,
 }
 

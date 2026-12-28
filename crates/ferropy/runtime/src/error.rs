@@ -92,6 +92,7 @@ kinds! {
     RuntimeError: Exception BaseException;
     RuntimeWarning: Warning Exception BaseException;
     StopAsyncIteration: Exception BaseException;
+    StopIteration: Exception BaseException;
     SyntaxError: Exception BaseException;
     SyntaxWarning: Warning Exception BaseException;
     SystemError: Exception BaseException;

@@ -220,10 +220,20 @@ impl Emitter<'_, '_> {
         if stmt.is_async {
             bail!("{}: async for is unsupported", self.location(stmt.start()));
         }
-        if let Expr::Generator(generator) = stmt.iter.as_ref() {
-            return self.for_generator(stmt, generator);
-        }
-        let head = self.head(&stmt.iter, &stmt.target)?;
+        let head = match stmt.iter.as_ref() {
+            Expr::Generator(generator) if !self.shared.stop_iteration => {
+                return self.for_generator(stmt, generator);
+            }
+            // An inlined loop lets a `StopIteration` from the element pass
+            // unchanged, where Python makes it a `RuntimeError`. A stored
+            // generator converts it.
+            Expr::Generator(generator) => Head {
+                iterable: self.stored_generator(generator)?,
+                binding: Binding::Fallible,
+                target: &stmt.target,
+            },
+            iter => self.head(iter, &stmt.target)?,
+        };
         let mut exits = self.exits(&stmt.body, &stmt.orelse, 1);
         self.forget_deleted(&stmt.body);
         let body = self.loop_body(&stmt.body, &mut exits, |scope| scope.bind_head(&head))?;
