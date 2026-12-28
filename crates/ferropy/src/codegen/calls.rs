@@ -542,7 +542,10 @@ impl Emitter<'_, '_> {
                 false,
             )),
             ("iter", [arg]) => {
-                let value = self.value_operand(arg)?;
+                let value = match arg {
+                    Operand::Expr(expr) => self.iterable_value(expr)?,
+                    _ => self.value_operand(arg)?,
+                };
                 let Some(iterable) = expr::convert(value, RustType::Iterable) else {
                     bail!("{}: unsupported iter argument", self.location(arg.start()));
                 };

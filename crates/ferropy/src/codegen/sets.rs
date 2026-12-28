@@ -225,12 +225,12 @@ pub(super) fn typed_source(
         | RustType::Dict
         | RustType::List
         | RustType::Tuple
-        | RustType::Iterable => Ok(quote!(Source::from(#code))),
+        | RustType::Iterable
+        | RustType::Generator => Ok(quote!(Source::from(#code))),
         RustType::Value => Ok(quote!(Source::from_value(#code)?)),
-        RustType::Generator => Ok(quote!(Source::fallible(#code))),
         RustType::Object(_) => {
             let value = expr::boxed((code, ty));
-            Ok(quote!(Source::fallible(rt::object::iterate(#value)?)))
+            Ok(quote!(Source::from(rt::object::iterate(#value)?)))
         }
         RustType::String => Ok(quote!(Source::values(
             rt::strings::characters(#code).map(Value::from)

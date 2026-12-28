@@ -138,7 +138,7 @@ impl<'a> Validator<'a, '_> {
                         _ if passed || raisable && self.function_value(arg) => {
                             self.visit_own_argument(arg);
                         }
-                        _ if consumes && self.visit_iterable_source(arg) => {}
+                        _ if (consumes || takes) && self.visit_iterable_source(arg) => {}
                         _ => self.visit_expr(arg),
                     }
                 }

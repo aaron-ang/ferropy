@@ -2,7 +2,7 @@
 //! `all` and `sum`.
 
 use anyhow::{Result, bail};
-use proc_macro2::TokenStream;
+use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprCall, Operator};
 use ruff_text_size::Ranged;
@@ -143,7 +143,7 @@ impl Emitter<'_, '_> {
             _ => return Err(unsupported()),
         };
         let (start_code, start_ty) = self.sum_start(start)?;
-        let (value, source) = self.sum_iterable(iterable)?;
+        let (value, source) = self.sum_iterable(iterable, &format_ident!("iterable"))?;
         let start_value = expr::boxed((quote!(start), start_ty));
         let (result, ty) = sum_result(quote!(total), target)?;
         Ok((
@@ -171,7 +171,7 @@ impl Emitter<'_, '_> {
         let name = self.classes.entries[class.index].statement.name.to_string();
         let (start_code, start_ty) = self.sum_start(start)?;
         let start_name = start.map_or_else(|| "int".to_owned(), |start| self.python_type(start));
-        let (value, source) = self.sum_iterable(iterable)?;
+        let (value, source) = self.sum_iterable(iterable, &format_ident!("iterable"))?;
         let operation = Operation {
             range: call.range(),
             kind: analysis::operators::Operation::Binary(Operator::Add),
@@ -237,15 +237,21 @@ impl Emitter<'_, '_> {
         }
     }
 
-    // The value of the iterable of a `sum`, and the source that starts its pass
-    // from the variable `iterable`, once the start is evaluated.
-    fn sum_iterable(&mut self, iterable: &Expr) -> Result<(TokenStream, TokenStream)> {
+    // The value of an iterable, and the source that starts its pass from the
+    // variable `name`, which the caller binds to the value. Python evaluates
+    // the start before it calls `iter` on the iterable, so the caller makes
+    // the source after it.
+    fn sum_iterable(
+        &mut self,
+        iterable: &Expr,
+        name: &Ident,
+    ) -> Result<(TokenStream, TokenStream)> {
         if let Expr::Generator(generator) = iterable {
             let items = self.generator_items(generator)?;
-            return Ok((items, quote!(Source::fallible(iterable))));
+            return Ok((items, quote!(Source::fallible(#name))));
         }
         let (value, ty) = self.iterable_value(iterable)?;
-        let started = expr::started((quote!(iterable), ty), self.shared.next_method);
+        let started = expr::started((quote!(#name), ty), self.shared.next_method);
         let python = Some(self.python_type(iterable));
         let source = sets::typed_source(started, iterable.range(), python)?;
         Ok((value, source))

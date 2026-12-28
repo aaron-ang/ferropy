@@ -252,7 +252,7 @@ fn generator_expressions_stay_lazy() {
 fn rejects_unsupported_comprehensions() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         print((x for x in range(3)))
-        print(enumerate(x for x in range(3)))
+        print(x for x in range(3))
         print([x for x in (y for y in range(3))])
         k = 1
         for y in (w for w in (z * k for z in range(3))):
@@ -262,8 +262,7 @@ fn rejects_unsupported_comprehensions() {
             pass
     "}), @"
     input.py:1:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
-    input.py:2:7: error[unsupported-type] `enumerate(x for x in range(3))` has type enumerate[int]
-    input.py:2:17: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
+    input.py:2:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
     input.py:5:22: error[unsupported-syntax] generator expression in a `for` statement's generator that reads a variable the loop assigns is not supported yet
     input.py:8:40: error[unsupported-syntax] generator expression in a `for` statement's generator that reads a variable the loop assigns is not supported yet
     ");

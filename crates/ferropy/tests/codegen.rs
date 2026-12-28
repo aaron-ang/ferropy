@@ -56,6 +56,8 @@ mod indexes;
 mod items;
 #[path = "codegen/iterables.rs"]
 mod iterables;
+#[path = "codegen/lazy_builtins.rs"]
+mod lazy_builtins;
 #[path = "codegen/library.rs"]
 mod library;
 #[path = "codegen/matching.rs"]
