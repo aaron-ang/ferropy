@@ -95,6 +95,7 @@ impl<'a, 'db> Validator<'a, 'db> {
     fn check_bases(&mut self, index: usize, class: &'a StmtClassDef) {
         for (base, expr) in self.classes.entries[index].bases.iter().zip(class.bases()) {
             let construct = match base {
+                Base::Exception(_) | Base::External(_) if self.reads_alias(expr) => continue,
                 Base::Class(_) if self.named_class(expr).is_none() => {
                     "base class other than the name of a class"
                 }
@@ -113,11 +114,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                         None => "base class other than the name of a class",
                     }
                 }
-                Base::External(_)
-                    if analysis::builtin(self.model, expr, "object") || self.reads_alias(expr) =>
-                {
-                    continue;
-                }
+                Base::External(_) if analysis::builtin(self.model, expr, "object") => continue,
                 Base::External(_) => "base class from outside the program",
                 Base::Unknown => "base class that ty cannot determine",
             };

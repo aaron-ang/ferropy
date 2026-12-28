@@ -650,10 +650,18 @@ fn rejects_alias_that_an_exception_group_matches() {
             raise group
         except* Err:
             print("caught")
+
+
+        Group = ExceptionGroup
+
+
+        class Errors(Group):
+            pass
     "#}), @"
     input.py:3:19: error[unsupported-syntax] a type alias used as a value is not supported
     input.py:3:41: error[unsupported-syntax] a type alias used as a value is not supported
     input.py:6:9: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:13:14: error[unsupported-syntax] a type alias used as a value is not supported
     ");
 }
 
