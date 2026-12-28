@@ -19,11 +19,12 @@ use crate::{
 struct Markers<'a, 'db> {
     report: &'a mut Report,
     program: &'a Program<'db>,
+    module: usize,
 }
 
 impl<'a> Visitor<'a> for Markers<'_, '_> {
     fn visit_expr(&mut self, expr: &'a Expr) {
-        let model = &self.program.modules[0].model;
+        let model = &self.program.modules[self.module].model;
         if let Expr::Attribute(attr) = expr
             && !attr.ctx.is_load()
             && exports::module(self.program, model, &attr.value)
@@ -58,6 +59,7 @@ const DECORATE: &str = include_str!("decorate.py");
 struct Scope<'a> {
     report: &'a mut Report,
     program: &'a Program<'a>,
+    module: usize,
     file: File,
     enclosing: Vec<Enclosing>,
     functions: HashSet<&'a str>,
@@ -115,7 +117,7 @@ impl<'a> Visitor<'a> for Scope<'_> {
                     return;
                 }
                 if self.parent() != Enclosing::Module
-                    && exports::marked_class(self.program, 0, class)
+                    && exports::marked_class(self.program, self.module, class)
                 {
                     self.reject(stmt.range(), "export marker on a nested class");
                 }
@@ -234,8 +236,19 @@ impl<'a> Visitor<'a> for Scope<'_> {
 }
 
 pub(super) fn validate(program: &Program, report: &mut Report) {
-    let module = &program.modules[0];
-    Markers { report, program }.visit_body(module.parsed.suite());
+    for module in 0..program.modules.len() {
+        validate_module(program, module, report);
+    }
+}
+
+fn validate_module(program: &Program, index: usize, report: &mut Report) {
+    let module = &program.modules[index];
+    Markers {
+        report,
+        program,
+        module: index,
+    }
+    .visit_body(module.parsed.suite());
     let mut functions = HashSet::new();
     for stmt in module.parsed.suite() {
         if let Stmt::FunctionDef(def) = stmt
@@ -252,11 +265,66 @@ pub(super) fn validate(program: &Program, report: &mut Report) {
     Scope {
         report,
         program,
+        module: index,
         file: module.model.file(),
         enclosing: vec![Enclosing::Module],
         functions,
     }
     .visit_body(module.parsed.suite());
+    Entries {
+        report,
+        program,
+        module: index,
+    }
+    .visit_body(module.parsed.suite());
+    imports(program, index, report);
+}
+
+// Attributes of the entry module's object, which has only its public names.
+// A submodule is one of them, because importing the submodule binds it.
+struct Entries<'a, 'db> {
+    report: &'a mut Report,
+    program: &'a Program<'db>,
+    module: usize,
+}
+
+impl<'a> Visitor<'a> for Entries<'_, '_> {
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        if let Expr::Attribute(attr) = expr
+            && self.program.module_of(self.module, &attr.value) == Some(0)
+            && !is_submodule(self.program, attr.attr.as_str())
+        {
+            let construct = format!("using the entry module's attribute `{}`", attr.attr);
+            self.report.add(
+                self.program.modules[self.module].model.file(),
+                expr.range(),
+                "unsupported-syntax",
+                Unsupported::new(construct, false).message(),
+            );
+        }
+        visitor::walk_expr(self, expr);
+    }
+}
+
+// Whether the entry is a package with a submodule named `name`.
+fn is_submodule(program: &Program, name: &str) -> bool {
+    let entry = program.modules[0].name.as_str();
+    program.modules.iter().any(|module| {
+        module
+            .name
+            .strip_prefix(entry)
+            .and_then(|rest| rest.strip_prefix('.'))
+            == Some(name)
+    })
+}
+
+// Imports of first-party modules. The entry module is not imported, except
+// for submodules named by `from` of a package.
+fn imports(program: &Program, index: usize, report: &mut Report) {
+    let module = &program.modules[index];
+    let model = &module.model;
+    let db = model.db();
+    let package = program.modules[0].path.file_stem() == Some("__init__");
     for (stmt, _) in program::runtime_imports(module.parsed.suite(), &module.dead) {
         let names = match stmt {
             Stmt::Import(import) => import
@@ -268,23 +336,52 @@ pub(super) fn validate(program: &Program, report: &mut Report) {
             _ => Vec::new(),
         };
         for (name, level) in names {
-            if matches!(
-                program.source(0, name, level),
-                Source::FirstParty | Source::Entry | Source::Stub(_) | Source::Skipped(_)
-            ) {
-                let construct = format!(
-                    "a first-party import in a native extension: `{}`",
-                    name.unwrap_or(".")
-                );
-                report.add(
-                    module.model.file(),
-                    stmt.range(),
-                    "unsupported-syntax",
-                    Unsupported::new(construct, false).message(),
-                );
-            }
+            let construct = match program.source(index, name, level) {
+                Source::Entry => {
+                    let submodules = match stmt {
+                        Stmt::ImportFrom(import) => {
+                            package
+                                && import
+                                    .names
+                                    .iter()
+                                    .all(|alias| is_submodule(program, alias.name.as_str()))
+                        }
+                        _ => false,
+                    };
+                    if submodules {
+                        continue;
+                    }
+                    "importing the entry module".to_owned()
+                }
+                Source::Stub(name) => format!("importing `{name}` from a stub file"),
+                Source::Skipped(name) => unparsable(&name),
+                Source::FirstParty => {
+                    let target = model
+                        .resolve_module(name, level)
+                        .and_then(|resolved| resolved.file(db))
+                        .and_then(|file| program.module_index(file));
+                    match target {
+                        Some(target) if !program.modules[target].parsed.has_valid_syntax() => {
+                            unparsable(program.modules[target].name.as_str())
+                        }
+                        _ => continue,
+                    }
+                }
+                Source::Inert | Source::External(_) | Source::Unresolved => continue,
+            };
+            report.add(
+                model.file(),
+                stmt.range(),
+                "unsupported-syntax",
+                Unsupported::new(construct, false).message(),
+            );
         }
     }
+}
+
+// The message that `validation` gives an import of a module that does not parse.
+fn unparsable(name: &str) -> String {
+    format!("importing `{name}`, which does not parse,")
 }
 
 /// Run the module's source, where each function and method that
@@ -292,19 +389,31 @@ pub(super) fn validate(program: &Program, report: &mut Report) {
 /// decorator that binds it to its native function as Python creates it.
 /// What the module then stores elsewhere, such as an alias, a default or an
 /// item of a container, is the object that callers get.
-pub(super) fn embedded(program: &Program, functions: &[(usize, usize)]) -> TokenStream {
-    let module = &program.modules[0];
+pub(super) fn embedded(
+    program: &Program,
+    module: usize,
+    functions: &[(usize, usize)],
+) -> TokenStream {
+    let bundled = &program.modules[module];
     let marker = exports::SOURCE;
-    let (text, key) = without_marker(program);
+    let (text, key) = without_marker(program, module);
     let indices = functions
         .iter()
         .map(|(line, index)| quote!(indices.set_item(#line, #index)?;));
-    let filename = module.path.as_str();
-    let original = source::source_text(module.model.db(), module.model.file());
+    // The entry runs under its build path. A bundled module runs under the
+    // file its spec names, beside the extension.
+    let filename = if module == 0 {
+        let path = bundled.path.as_str();
+        quote!(let filename = #path.to_owned();)
+    } else {
+        quote!(let filename: String = module.getattr("__file__")?.extract()?;)
+    };
+    let original = source::source_text(bundled.model.db(), bundled.model.file());
     let size = original.len();
     let lines: Vec<_> = original.lines().map(|line| format!("{line}\n")).collect();
     quote! {
-        py.import("linecache")?.getattr("cache")?.set_item(#filename, (#size, py.None(), vec![#(#lines),*], #filename))?;
+        #filename
+        py.import("linecache")?.getattr("cache")?.set_item(&filename, (#size, py.None(), vec![#(#lines),*], &filename))?;
         let builtins = py.import("builtins")?;
         let marker = PyModule::new(py, "ferropy")?;
         let flags = PyDict::new(py);
@@ -326,7 +435,7 @@ pub(super) fn embedded(program: &Program, functions: &[(usize, usize)]) -> Token
         let parse = PyDict::new(py);
         parse.set_item("dont_inherit", true)?;
         parse.set_item("flags", py.import("_ast")?.getattr("PyCF_ONLY_AST")?)?;
-        let tree = builtins.getattr("compile")?.call((#text, #filename, "exec"), Some(&parse))?;
+        let tree = builtins.getattr("compile")?.call((#text, &filename, "exec"), Some(&parse))?;
         let indices = PyDict::new(py);
         #(#indices)*
         let helper = PyDict::new(py);
@@ -334,7 +443,7 @@ pub(super) fn embedded(program: &Program, functions: &[(usize, usize)]) -> Token
         builtins.getattr("exec")?.call1((decorate, &helper))?;
         helper.as_any().get_item("install")?.call1((&marker, bind))?;
         let tree = helper.as_any().get_item("decorate")?.call1((tree, indices, #key))?;
-        let code = builtins.getattr("compile")?.call((tree, #filename, "exec"), Some(&flags))?;
+        let code = builtins.getattr("compile")?.call((tree, &filename, "exec"), Some(&flags))?;
         builtins.getattr("exec")?.call1((code, &globals))?;
         globals.del_item(#key)?;
     }
@@ -342,8 +451,8 @@ pub(super) fn embedded(program: &Program, functions: &[(usize, usize)]) -> Token
 
 // The module's text with its uses of the marker package replaced by the
 // second string, a name that the module does not use.
-fn without_marker(program: &Program) -> (String, String) {
-    let module = &program.modules[0];
+fn without_marker(program: &Program, index: usize) -> (String, String) {
+    let module = &program.modules[index];
     let mut text = source::source_text(module.model.db(), module.model.file()).to_string();
     let mut key = "__ferropy_marker__".to_owned();
     while text.contains(&key) {

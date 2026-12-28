@@ -54,22 +54,38 @@ pub(crate) fn open(
     requested: Option<PythonVersion>,
     purpose: Purpose,
 ) -> Result<(TranspilerDb, File)> {
-    let absolute = dunce::canonicalize(path).with_context(|| format!("Cannot open {path}"))?;
-    let path = SystemPathBuf::from_path_buf(absolute)
-        .map_err(|path| anyhow!("Path is not valid UTF-8: {}", path.display()))?;
-    let src_root = path
+    let path = absolute(path)?;
+    let root = path
         .parent()
         .context("Python file must have a parent directory")?
         .to_path_buf();
-    let target = python_version::resolve(&path, requested)?;
+    open_in(&path, &root, requested, purpose)
+}
+
+/// Open the absolute file `path` with `root` as the source root, the
+/// directory whose modules ty resolves the file's imports against.
+pub(crate) fn open_in(
+    path: &SystemPath,
+    root: &SystemPath,
+    requested: Option<PythonVersion>,
+    purpose: Purpose,
+) -> Result<(TranspilerDb, File)> {
+    let target = python_version::resolve(path, requested)?;
     let python = match purpose {
         Purpose::Inspect => target.python,
         Purpose::Emit => target.supported()?,
     };
-    let db = TranspilerDb::new(src_root, python)?;
+    let db = TranspilerDb::new(root.to_path_buf(), python)?;
     let file =
-        files::system_path_to_file(&db, &path).with_context(|| format!("Cannot open {path}"))?;
+        files::system_path_to_file(&db, path).with_context(|| format!("Cannot open {path}"))?;
     Ok((db, file))
+}
+
+/// Return `path` made absolute, with symbolic links resolved.
+pub(crate) fn absolute(path: &SystemPath) -> Result<SystemPathBuf> {
+    let absolute = dunce::canonicalize(path).with_context(|| format!("Cannot open {path}"))?;
+    SystemPathBuf::from_path_buf(absolute)
+        .map_err(|path| anyhow!("Path is not valid UTF-8: {}", path.display()))
 }
 
 pub(crate) fn builtin(model: &SemanticModel, expr: &Expr, expected: &str) -> bool {

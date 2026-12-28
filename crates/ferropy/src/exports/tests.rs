@@ -351,3 +351,73 @@ fn unmarked_classes_follow_the_function_defaults() {
     "};
     assert_eq!(class_names(source), Vec::<String>::new());
 }
+
+fn imported(source: &str, other: &[(&str, &str)]) -> Vec<String> {
+    with_program(source, other, super::public_imports)
+}
+
+const HELPERS: &str =
+    "def a() -> int:\n    return 1\ndef b() -> int:\n    return 2\n_p = 3\nK = 4\n";
+
+#[test]
+fn imports_of_functions_are_public_by_their_bound_name() {
+    let other = [("helpers.py", HELPERS)];
+    assert_eq!(
+        imported("from helpers import *\nfrom helpers import a\n", &other),
+        ["a", "b"]
+    );
+    let source = indoc! {"
+        try:
+            from helpers import a
+        except ImportError:
+            a = None
+    "};
+    assert_eq!(imported(source, &other), ["a"]);
+    assert_eq!(
+        imported("from helpers import a as renamed\n", &other),
+        ["renamed"]
+    );
+}
+
+#[test]
+fn reexports_follow_a_chain_of_imports() {
+    let other = [
+        ("helpers.py", HELPERS),
+        ("middle.py", "from helpers import a\n"),
+    ];
+    assert_eq!(imported("from middle import a\n", &other), ["a"]);
+}
+
+#[test]
+fn underscore_and_constant_names_are_not_public() {
+    let other = [("helpers.py", HELPERS)];
+    assert_eq!(
+        imported("from helpers import _p\n", &other),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        imported("from helpers import K\n", &other),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn import_cycles_terminate_without_a_public_name() {
+    let other = [("a.py", "from b import f\n"), ("b.py", "from a import f\n")];
+    assert_eq!(imported("from a import f\n", &other), Vec::<String>::new());
+}
+
+#[test]
+fn entry_with_markers_makes_no_import_public() {
+    let source = indoc! {"
+        from ferropy import export
+        from helpers import a
+        @export
+        def main() -> int:
+            return a()
+    "};
+    assert_eq!(
+        imported(source, &[("helpers.py", HELPERS)]),
+        Vec::<String>::new()
+    );
+}

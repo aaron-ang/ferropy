@@ -2,7 +2,7 @@ mod interpreter;
 
 use std::{
     fs::{self, File},
-    path::{Path, PathBuf},
+    path::{self, Path, PathBuf},
 };
 
 use anyhow::{Context as _, Result, bail};
@@ -26,11 +26,27 @@ pub(super) fn build(
     output: Option<&Path>,
     options: &Options,
 ) -> Result<PathBuf> {
+    // CPython imports a compiled package from `__init__<suffix>` in the
+    // package's directory.
+    let package = program.entry.file_stem() == Some("__init__");
     let prepared = prepare(program, options)?;
+    let file = if package {
+        Path::new(&program.name).join(format!("__init__{}", prepared.suffix))
+    } else {
+        PathBuf::from(format!("{}{}", program.name, prepared.suffix))
+    };
     let output = match output {
-        Some(dir) if dir.is_dir() => dir.join(format!("{}{}", program.name, prepared.suffix)),
-        Some(path) => path.to_owned(),
-        None => PathBuf::from(format!("{}{}", program.name, prepared.suffix)),
+        Some(path) if !path.is_dir() => {
+            if package && !path::absolute(path)?.ends_with(&file) {
+                bail!(
+                    "CPython does not import a package from {}; pass an existing directory that will hold {} with -o",
+                    path.display(),
+                    program.name
+                );
+            }
+            path.to_owned()
+        }
+        dir => dir.unwrap_or(Path::new("")).join(file),
     };
     if super::replaces_input(program, &output) {
         bail!(
@@ -45,13 +61,21 @@ pub(super) fn build(
         &[("PYO3_PYTHON", prepared.interpreter.as_os_str())],
     )?;
     drop(library.import_library);
+    if let Some(dir) = output.parent().filter(|_| package) {
+        fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    }
     replace::copy(&library.library, &output)
         .with_context(|| format!("cannot write the extension {}", output.display()))?;
     Ok(output)
 }
 
 fn prepare(program: &Program, options: &Options) -> Result<Prepared> {
-    let extension = extension::emit(&program.entry, options.python, options.format)?;
+    let extension = extension::emit(
+        &program.entry,
+        &program.name,
+        options.python,
+        options.format,
+    )?;
     let target = cargo::target_dir()?;
     let parent = target.join("ferropy");
     fs::create_dir_all(&parent).with_context(|| format!("cannot create {}", parent.display()))?;

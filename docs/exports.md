@@ -99,7 +99,9 @@ which also runs each class statement as Python. While it runs, `sys.modules`
 holds that namespace under the module's name, and `typing.get_type_hints` on a
 class with string annotations can fail for names that are not public.
 On 3.11 and 3.12, a thread that imports the module while another thread is
-initializing it can keep the private namespace instead of the public module.
+initializing it can keep the private namespace instead of the public module, and
+an import of a package beside one of its bundled submodules in another thread can
+raise importlib's `_DeadlockError`. Import the module before starting threads.
 Only selected functions and classes become public; the functions' `__globals__`
 refer to that private namespace.
 A name that an assignment or a `type` statement binds, such as `Alias = A`, is not
@@ -110,8 +112,44 @@ Reassigning a public module attribute changes the public binding without
 rebinding another function's private global. Once anything is marked, an
 unmarked class that a selected function returns stays private, so pickling its
 instances fails. Classes in blocks, methods of classes nested in classes,
-export markers on nested classes, first-party module imports and
-free-threaded CPython are currently rejected.
+export markers on nested classes and free-threaded CPython are currently
+rejected.
+
+First-party modules that the entry imports, found from its import statements,
+compile into the same file and keep their names: `from helpers import f` runs
+`helpers` from the extension, in its own `__dict__`. A module that cannot
+compile rejects the build. A module imported only by a computed name, such as
+`importlib.import_module`, is not included. A sibling such as `helpers` cannot
+be imported before the entry module unless its source is on disk, because the
+extension serves it only after the entry's import starts. A source of the same
+name in a directory earlier on `sys.path` wins over a bundled top-level module.
+Otherwise the extension imported first supplies a module that two extensions
+bundle, whatever the order of their directories. If a package extension is loaded
+first, another extension's bundled submodules of that package see only its public
+names. Importing the entry module back is rejected. `importlib.reload` of the
+entry does not run it again. Inside a package entry, `from . import b` names a
+submodule, and reading an attribute of the entry module object (`pkg.X`) is
+rejected unless `X` is a submodule, because the public module has only public
+names.
+
+To build a package, pass its `__init__.py`: `ferropy build --python pkg/__init__.py`
+writes `pkg/__init__<suffix>` in the current directory, or in the directory that
+`-o` names, and leaves the other files in `pkg/` alone. This is CPython's layout for
+a compiled package: `__file__` is the extension, `__path__` is its directory, and
+data files belong beside it. When `pkg/` is also the source package, CPython prefers
+the extension to `__init__.py`, and the bundled modules take precedence over their
+sources, so changes to those sources need a rebuild. Submodules that the entry does
+not import still load from `pkg/`. One that is imported after the entry has run is
+bound on the public package only, so the entry's functions do not see it as a
+global.
+
+Without markers, a function or class that the entry imports from a bundled module
+is public under its bound name, by the same underscore rule. The public module has
+no `__all__`, so `from pkg import *` does not use the entry's `__all__`.
+`pkgutil.iter_modules` lists no bundled modules. `python -m pkg` needs
+`pkg/__main__.py` on disk, and `python -m pkg.core` runs the bundled source as Python, which needs the
+`ferropy` package if that source imports the export marker. A bundled submodule of
+a namespace package takes precedence over a source of the same name on `sys.path`.
 Other unsupported functions and signatures produce strict-gate diagnostics.
 Wheel distribution is not included.
 
