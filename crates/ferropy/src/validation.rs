@@ -213,6 +213,9 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
         // A list takes the items of any iterable on `+=`, as `extend` does, and
         // a dict takes the pairs of an iterable on `|=`, as `update` does.
+        if assign.op == Operator::BitOr {
+            self.check_entries(&assign.value);
+        }
         self.visit_expr(&assign.target);
         self.holders.insert(assign.value.range());
         match assign.value.as_ref() {

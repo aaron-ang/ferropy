@@ -216,25 +216,35 @@ impl<'a> Validator<'a, '_> {
             || consumer && receiver.is_some_and(RustType::is_set)
     }
 
-    // Report a positional argument of `dict` or `dict.update` that is an
-    // object. The emitter reads it as a dict or an iterable of pairs, but an
-    // object with `keys` and `__getitem__` is a mapping too.
-    pub(super) fn check_mapping_argument(&mut self, call: &'a ExprCall) {
-        let Some(arg) = call.arguments.args.first() else {
-            return;
+    // Check a value whose entries `dict`, `dict.update` or `|=` adds to a dict.
+    // An object with a `keys` method is a mapping, and any other gives pairs.
+    // The emitter picks one of the two for the type of the value.
+    pub(super) fn check_entries(&mut self, value: &Expr) {
+        let construct = match self.operand_type(value) {
+            Some(RustType::Object(class)) => {
+                let mapping = self.classes.mapping(class.index);
+                let same = mapping.is_some()
+                    && self
+                        .program
+                        .classes
+                        .family(class.index)
+                        .all(|concrete| self.classes.mapping(concrete) == mapping);
+                if same {
+                    return;
+                }
+                "a dict built from an object whose class or subclass sets `keys` in another way"
+            }
+            Some(RustType::Value | RustType::Iterable) => {
+                let pairs = (0..self.classes.entries.len())
+                    .all(|class| self.classes.mapping(class) == Some(false));
+                if pairs {
+                    return;
+                }
+                "a dict built from a value that can be an object with `keys`"
+            }
+            _ => return,
         };
-        if !self.takes_keywords(call) {
-            return;
-        }
-        let object = arg
-            .inferred_type(self.model)
-            .is_some_and(|ty| matches!(self.rust_type(ty), Ok(RustType::Object(_))));
-        if object {
-            self.unsupported(
-                arg.range(),
-                &Unsupported::new("a dict built from an object", false),
-            );
-        }
+        self.unsupported(value.range(), &Unsupported::new(construct, false));
     }
 
     pub(super) fn iterable_source(&self, value: &Expr) -> bool {

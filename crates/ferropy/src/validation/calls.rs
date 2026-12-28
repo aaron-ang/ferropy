@@ -144,7 +144,14 @@ impl<'a> Validator<'a, '_> {
         // consuming its items in the call, and so do the lazy builtins, which
         // keep it.
         let takes = self.takes_lazily(call);
-        self.check_mapping_argument(call);
+        if self.takes_keywords(call) {
+            let mappings = call.arguments.keywords.iter();
+            let mappings = mappings.filter(|keyword| keyword.arg.is_none());
+            let mappings = mappings.map(|keyword| &keyword.value);
+            for value in call.arguments.args.iter().chain(mappings) {
+                self.check_entries(value);
+            }
+        }
         let ordering = ["min", "max", "sorted"]
             .iter()
             .any(|name| analysis::builtin(self.model, &call.func, name));

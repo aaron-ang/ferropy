@@ -519,17 +519,138 @@ fn container_methods_see_program_names_not_their_own_bindings() {
 }
 
 #[test]
-fn dict_rejects_an_object_mapping() {
+fn dict_takes_the_entries_of_an_object_with_keys() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterator
+
+
+        class Table:
+            def __init__(self, names: list[str]) -> None:
+                self.names = names
+
+            def keys(self) -> list[str]:
+                print('keys')
+                return self.names
+
+            def __getitem__(self, key: str) -> int:
+                print('get', key)
+                if key == 'bad':
+                    raise ValueError(key)
+                return len(key)
+
+
+        class Fixed(Table):
+            def keys(self) -> list[str]:
+                return ['fixed']
+
+            def __getitem__(self, key: str) -> int:
+                return -1
+
+
+        class Numbers:
+            def keys(self) -> Iterator[float]:
+                yield 1
+                yield 2.5
+
+            def __getitem__(self, key: float) -> str:
+                return str(key)
+
+
+        def build(table: Table) -> dict[str, int]:
+            return dict(table, extra=9)
+
+
+        print(build(Table(['x', 'yy'])), build(Fixed([])), dict(Numbers()))
+        d = {'q': 0}
+        d.update(Table(['x']))
+        d |= Table(['zz'])
+        d.update(Fixed([]), k=1)
+        d.update(Table(['one']), **Fixed([]))
+        print(d, dict(**Table(['kw']), other=2))
+        try:
+            d.update(Table(['fresh', 'bad', 'never']))
+        except ValueError:
+            print('caught', d)
+    "});
+}
+
+#[test]
+fn dict_takes_the_pairs_of_an_object_without_keys() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterator
+
+
+        class Pairs:
+            def __iter__(self) -> Iterator[tuple[str, int]]:
+                yield ('a', 1)
+                yield ('b', 2)
+
+
+        d = dict(Pairs(), z=3)
+        d.update(Pairs())
+        d |= Pairs()
+        print(d)
+    "});
+}
+
+#[test]
+fn dict_takes_the_entries_of_a_dict_behind_another_type() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterable
+
+
+        def either(m: dict[str, int] | list[tuple[str, int]]) -> dict[str, int]:
+            d = dict(m)
+            d.update(m)
+            d |= m
+            return d
+
+
+        def pairs(m: Iterable[tuple[int, int]]) -> dict[int, int]:
+            d = dict(m)
+            d.update(m)
+            d |= m
+            return d
+
+
+        print(either({'ab': 1}), either([('x', 2)]))
+        print(pairs([(1, 2)]), pairs({(1, 2): 3}.keys()))
+        print(len(pairs({(1, 2): 3})), pairs({(3, 4)}))
+    "});
+}
+
+#[test]
+fn dict_rejects_an_object_with_another_kind_of_keys() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
+        class Base:
+            def __init__(self) -> None:
+                self.keys = 1
+
+        class Pairs(Base):
+            def __iter__(self) -> 'Pairs':
+                return self
+
+            def __next__(self) -> tuple[str, int]:
+                raise StopIteration
+
+        print(dict(Pairs()))
+    "}), @"input.py:12:12: error[unsupported-syntax] a dict built from an object whose class or subclass sets `keys` in another way is not supported");
+}
+
+#[test]
+fn dict_rejects_a_value_that_can_be_an_object_with_keys() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from collections.abc import Iterable
+
         class Table:
             def keys(self) -> list[str]:
                 return ['a']
 
-            def __getitem__(self, key: str) -> int:
-                return 1
+        def build(pairs: Iterable[tuple[str, int]]) -> dict[str, int]:
+            return dict(pairs)
 
-        print(dict(Table()))
-    "}), @"input.py:8:12: error[unsupported-syntax] a dict built from an object is not supported");
+        print(build([('a', 1)]))
+    "}), @"input.py:8:17: error[unsupported-syntax] a dict built from a value that can be an object with `keys` is not supported");
 }
 
 #[test]

@@ -4,15 +4,23 @@ use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
 use ruff_python_ast::{Expr, ExprAttribute, ExprCall, Keyword};
-use ruff_text_size::Ranged;
+use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::SemanticModel;
 
 use super::expr::{self, Typed};
 use super::operands::Operand;
 use super::{Emitter, Unsupported, sets};
-use crate::analysis;
-use crate::analysis::ownership::Operations;
-use crate::rust_type::RustType::{self, Dict, List};
+use crate::{
+    analysis::{
+        self,
+        classes::{Lookup, Role},
+        ownership::Operations,
+    },
+    rust_type::{
+        Class,
+        RustType::{self, Dict, List},
+    },
+};
 
 /// Report whether `callee` is `dict.fromkeys`, which the emitter calls on the
 /// builtin class.
@@ -145,8 +153,49 @@ impl Emitter<'_, '_> {
         Ok((quote!({ #code receiver }), Dict))
     }
 
+    // The class of an object that `dict` reads as a mapping, or `None` for a
+    // value that gives its entries another way.
+    fn mapping_class(&self, ty: RustType) -> Option<&'static Class> {
+        match ty {
+            RustType::Object(class) if self.classes.mapping(class.index) == Some(true) => {
+                Some(class)
+            }
+            _ => None,
+        }
+    }
+
+    // Emit the statement that adds the entries of the object bound to `target`
+    // to `dict`, with the `keys` and `__getitem__` methods of its class.
+    fn update_mapping(
+        &mut self,
+        range: TextRange,
+        dict: &TokenStream,
+        class: &'static Class,
+    ) -> Result<TokenStream> {
+        let (keys, _) = self.dispatch(
+            range.start(),
+            &quote!(target),
+            class,
+            |scope, concrete, handle| {
+                let Lookup::Function { owner, .. } = scope.classes.lookup(concrete, "keys") else {
+                    return scope.undeclared_class(&range, List);
+                };
+                let Some(sig) = scope.method_signature(owner, concrete, "keys", Role::Method)
+                else {
+                    return scope.undeclared_class(&range, List);
+                };
+                let keys = scope.accessor(range.start(), sig, &handle, concrete, Vec::new())?;
+                let source = sets::typed_source(keys, range, None)?;
+                Ok((quote!(PyList::from_source(#source)?), List))
+            },
+        )?;
+        let key = (quote!(key), RustType::Value);
+        let item = expr::boxed(self.object_get(range, class, &key, RustType::Value)?);
+        Ok(quote!(#dict.update_mapping(Source::from(#keys), |key| Ok(#item))?;))
+    }
+
     // Emit `dict |= other`, which updates the dict `target` in place with the
-    // entries of a dict or of an iterable of pairs, and yields the dict.
+    // entries of a dict, a mapping or an iterable of pairs, and yields the dict.
     pub(super) fn dict_augmented_union(
         &mut self,
         right: &Expr,
@@ -156,6 +205,9 @@ impl Emitter<'_, '_> {
         let target = Operations::owned(target);
         let code = if r == Dict {
             quote!({ let (dict, other) = (#target, &#b); dict.update(other)?; dict })
+        } else if let Some(class) = self.mapping_class(r) {
+            let update = self.update_mapping(right.range(), &quote!(dict), class)?;
+            quote!({ let (dict, target) = (#target, #b); #update dict })
         } else {
             let python = Some(self.python_type(right));
             let source = sets::typed_source((b, r), right.range(), python)?;
@@ -174,7 +226,7 @@ impl Emitter<'_, '_> {
                 return Err(Unsupported::error(
                     call,
                     "unsupported-operation",
-                    "`dict.fromkeys` with other arguments".to_owned(),
+                    "`dict.fromkeys` with other arguments",
                     false,
                 ));
             }
@@ -190,7 +242,7 @@ impl Emitter<'_, '_> {
             _ => Err(Unsupported::error(
                 call,
                 "unsupported-operation",
-                "a dict call with other positional arguments".to_owned(),
+                "a dict call with other positional arguments",
                 false,
             )),
         }
@@ -217,6 +269,12 @@ impl Emitter<'_, '_> {
                 apply.extend(quote!(receiver.update(positional)?;));
                 pattern.push(quote!(positional));
             }
+            Some((arg, ty)) if self.mapping_class(ty).is_some() => {
+                let (object, class) = self.object(arg)?;
+                values.push(quote!(#object.clone()));
+                apply.extend(self.update_mapping(arg.range(), &quote!(receiver), class)?);
+                pattern.push(quote!(target));
+            }
             Some((arg, _)) => {
                 values.push(self.source(arg)?);
                 apply.extend(quote!(receiver.update_pairs(positional)?;));
@@ -239,7 +297,7 @@ impl Emitter<'_, '_> {
     }
 
     // Emit the `(name, value)` pairs of keyword arguments in order, where a
-    // `**` argument contributes the pairs of its dict.
+    // `**` argument contributes the entries of its dict or mapping.
     fn keyword_pairs(&mut self, keywords: &[Keyword]) -> Result<TokenStream> {
         let mut segments = Vec::new();
         for keyword in keywords {
@@ -248,11 +306,23 @@ impl Emitter<'_, '_> {
                 let value = self.boxed(&keyword.value)?;
                 segments.push(quote!(vec![(Value::Str(#name.to_owned()), #value)]));
             } else {
-                if self.ty(&keyword.value)? != Dict {
+                let ty = self.ty(&keyword.value)?;
+                if self.mapping_class(ty).is_some() {
+                    let (object, class) = self.object(&keyword.value)?;
+                    let dict = quote!(entries);
+                    let update = self.update_mapping(keyword.range(), &dict, class)?;
+                    segments.push(quote!({
+                        let (entries, target) = (PyDict::new(), #object.clone());
+                        #update
+                        entries.pairs()
+                    }));
+                    continue;
+                }
+                if ty != Dict {
                     return Err(Unsupported::error(
                         keyword,
                         "unsupported-operation",
-                        "`**` of a value that is not a dict".to_owned(),
+                        "`**` of a value that is not a dict or an object",
                         false,
                     ));
                 }

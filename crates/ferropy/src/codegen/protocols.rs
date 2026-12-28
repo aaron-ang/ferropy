@@ -272,7 +272,7 @@ impl Emitter<'_, '_> {
 
     // Call the class's `__getitem__` on the object bound to `target`, with the
     // key. A class without one raises `TypeError`.
-    fn object_get(
+    pub(super) fn object_get(
         &mut self,
         range: TextRange,
         class: &'static Class,

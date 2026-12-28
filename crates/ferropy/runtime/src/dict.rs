@@ -439,13 +439,17 @@ impl PyDict {
     }
 
     /// Insert or replace the entries given as `(key, value)` pairs from an
-    /// iterable, in order, as `dict.update` does for an iterable.
+    /// iterable, in order, as `dict.update` does for an iterable. A dict gives
+    /// its own entries.
     ///
     /// # Errors
     /// Raises a value error for an item that is not a pair, a type error for an
     /// item that is not iterable, and what the iterable and the keys raise. The
     /// entries before a bad item stay.
     pub fn update_pairs(&self, source: Source) -> Result<()> {
+        if let Source::Dict(other) = &source {
+            return self.update(other);
+        }
         for (index, item) in source.start()?.enumerate() {
             let items = Source::from_value(item?)?
                 .start()?
@@ -458,6 +462,24 @@ impl PyDict {
                 )
             })?;
             self.set(key, value)?;
+        }
+        Ok(())
+    }
+
+    /// Insert or replace the entries of an object with a `keys` method, as
+    /// `dict.update` does. `item` calls the object's `__getitem__`, once `keys`
+    /// has given every key.
+    ///
+    /// # Errors
+    /// Raises what `keys` and `item` raise, and a type error for an unhashable
+    /// key. The entries before an error stay.
+    pub fn update_mapping(
+        &self,
+        keys: Source,
+        item: impl Fn(Value) -> Result<Value>,
+    ) -> Result<()> {
+        for key in keys.start()?.collect::<Result<Vec<_>>>()? {
+            self.set(key.clone(), item(key)?)?;
         }
         Ok(())
     }
