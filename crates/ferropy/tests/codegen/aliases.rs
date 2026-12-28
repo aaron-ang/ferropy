@@ -1555,3 +1555,103 @@ fn rejects_type_variables_that_run_code() {
     input.py:9:23: error[unsupported-syntax] a type variable whose bound, constraint or default runs code is not supported
     ");
 }
+
+// Before 3.14 a `def` hashes the metadata of its annotations.
+const ANNOTATED_PARAMETERS: &str = indoc! {r#"
+    from typing import Annotated
+
+
+    class Marker:
+        def __init__(self, n: int) -> None:
+            self.n = n
+
+
+    class Hashed(Marker):
+        def __hash__(self) -> int:
+            raise ValueError("hash")
+
+
+    hashed = Hashed(1)
+    plain = [1]
+
+
+    def accepted(a: Annotated[int, 1, "a", plain], b: list[Annotated[int, len]]) -> int:
+        local: Annotated[int, hashed] = a
+        return local
+
+
+    def parameter(x: Annotated[int, hashed]) -> int:
+        return x
+
+
+    def call(x: Annotated[int, Hashed(2)]) -> int:
+        return x
+
+
+    def result() -> Annotated[int, (1, hashed)] | None:
+        return None
+
+
+    class C:
+        x: Annotated[int, hashed]
+
+        def __init__(self) -> None:
+            self.x: Annotated[int, hashed] = 1
+
+
+    y: Annotated[int, hashed] = 1
+    print(accepted(1, []), parameter(1), call(1), result(), C().x, y)
+"#};
+
+#[test]
+fn rejects_annotations_whose_metadata_runs_code_to_compare() {
+    insta::assert_snapshot!(support::errors(&support::rejection(
+        ANNOTATED_PARAMETERS,
+        &["--output-format", "concise", "--python-version", "3.11"],
+    )), @"
+    input.py:23:18: error[unsupported-syntax] an annotation whose metadata runs code to compare is not supported
+    input.py:27:13: error[unsupported-syntax] an annotation whose metadata runs code to compare is not supported
+    input.py:31:17: error[unsupported-syntax] an annotation whose metadata runs code to compare is not supported
+    input.py:36:8: error[unsupported-syntax] an annotation whose metadata runs code to compare is not supported
+    input.py:42:4: error[unsupported-syntax] an annotation whose metadata runs code to compare is not supported
+    ");
+}
+
+#[test]
+fn annotations_that_python_does_not_evaluate_hash_nothing() {
+    let postponed = format!("from __future__ import annotations\n{ANNOTATED_PARAMETERS}");
+    differential::compare(postponed.as_str());
+    differential::compare_since("3.14", ANNOTATED_PARAMETERS);
+}
+
+#[test]
+fn annotations_take_metadata_without_a_hash_method() {
+    differential::compare(indoc! {"
+        from typing import Annotated, Generic, TypeVar
+
+
+        class Marker:
+            def __init__(self, n: int) -> None:
+                self.n = n
+
+
+        class Hashed:
+            def __hash__(self) -> int:
+                return 1
+
+
+        T = TypeVar('T')
+        marker = Marker(1)
+
+
+        class Box(Generic[T]):
+            pass
+
+
+        def f(a: Annotated[int, Marker(2)], b: Annotated[str, marker, Hashed, 1, None]) -> str:
+            return f'{a}{b}'
+
+
+        print(f(1, 'b'))
+    "});
+}

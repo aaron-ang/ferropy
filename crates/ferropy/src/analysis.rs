@@ -79,6 +79,17 @@ pub(crate) fn builtin(model: &SemanticModel, expr: &Expr, expected: &str) -> boo
     name.id == expected && unbound(model, name)
 }
 
+/// Report whether Python `version` evaluates the annotations in the module
+/// `suite` when it runs the code around them.
+pub(crate) fn evaluates_annotations(suite: &[Stmt], version: PythonVersion) -> bool {
+    let postponed = suite.iter().any(|stmt| {
+        matches!(stmt, Stmt::ImportFrom(import)
+            if import.module.as_deref() == Some("__future__")
+                && import.names.iter().any(|alias| alias.name.as_str() == "annotations"))
+    });
+    version < PythonVersion::PY314 && !postponed
+}
+
 /// Report whether `expr` names one of the functions that the standard `typing`
 /// or `typing_extensions` module defines under one of `names`. ty resolves the
 /// name, so an import under another name counts too. Any other expression can
