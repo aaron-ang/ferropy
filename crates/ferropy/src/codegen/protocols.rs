@@ -9,9 +9,10 @@
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{Expr, ExprSubscript, StmtAugAssign};
+use ruff_python_ast::{ExprSubscript, StmtAugAssign};
 use ruff_text_size::{Ranged, TextRange};
 
+use super::operands::Operand;
 use super::{
     Emitter,
     expr::{Typed, discard},
@@ -411,10 +412,10 @@ impl Emitter<'_, '_> {
     pub(super) fn object_parts(
         &mut self,
         range: TextRange,
-        real: &Expr,
-        imaginary: &Expr,
+        real: &Operand,
+        imaginary: &Operand,
     ) -> Result<(TokenStream, TokenStream)> {
-        let (a, b) = (self.expr(real)?, self.expr(imaginary)?);
+        let (a, b) = (self.value_operand(real)?, self.value_operand(imaginary)?);
         let mut part = |name: TokenStream, ty: RustType| {
             if matches!(ty, RustType::Object(_)) {
                 Ok(self.object_float(range, (name, ty))?.0)

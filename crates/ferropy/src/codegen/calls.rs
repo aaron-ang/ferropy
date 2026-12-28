@@ -1,3 +1,5 @@
+use std::iter;
+
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -399,32 +401,6 @@ impl Emitter<'_, '_> {
         consumption.project(node, code, inferred, available)
     }
 
-    // Reject a builtin as a function value that receives a value of any type
-    // when a class of the program defines `dunder`, since the runtime does not
-    // call the method. The strict gate checks the argument of a direct call.
-    fn check_unknown_object(
-        &self,
-        node: &impl Ranged,
-        name: &str,
-        arg: &Operand,
-        dunder: Dunder,
-    ) -> Result<()> {
-        let mut classes = 0..self.classes.entries.len();
-        if matches!(arg, Operand::Value((_, RustType::Value), _))
-            && classes.any(|class| self.classes.defined(class, dunder).is_some())
-        {
-            return Err(Unsupported::error(
-                node,
-                "unsupported-operation",
-                format!(
-                    "`{name}` as a function value that can receive an object with a `{dunder}`"
-                ),
-                false,
-            ));
-        }
-        Ok(())
-    }
-
     // Report whether an operand is an object, which a conversion builtin calls
     // a method of.
     fn object_operand(&self, arg: &Operand) -> bool {
@@ -492,6 +468,37 @@ impl Emitter<'_, '_> {
         }))
     }
 
+    // Emit `complex(value)` or `complex(real, imaginary)`.
+    fn complex_call(
+        &mut self,
+        node: &impl Ranged,
+        value: &Operand,
+        imaginary: Option<&Operand>,
+    ) -> Result<TokenStream> {
+        for arg in iter::once(value).chain(imaginary) {
+            self.check_unknown_float(arg)?;
+        }
+        Ok(match (value, imaginary) {
+            (arg, None) if self.object_operand(arg) => {
+                let value = self.value_operand(arg)?;
+                let (value, _) = self.object_float(node.range(), value)?;
+                quote!(#value.complex()?)
+            }
+            (a, Some(b)) if self.object_operand(a) || self.object_operand(b) => {
+                let (a, b) = self.object_parts(node.range(), a, b)?;
+                quote!({ #a #b real.pair(&imaginary)? })
+            }
+            (a, Some(b)) => {
+                let (a, b) = (self.numeric_operand(a)?, self.numeric_operand(b)?);
+                quote!(#a.pair(&#b)?)
+            }
+            (arg, None) => {
+                let value = self.numeric_operand(arg)?;
+                quote!(#value.complex()?)
+            }
+        })
+    }
+
     // Emit a call of a builtin, whose result has the type `inferred` when a
     // method of an object gives it.
     pub(super) fn builtin(
@@ -506,7 +513,7 @@ impl Emitter<'_, '_> {
         }
         let result = match (name, args) {
             ("len", [arg]) => {
-                self.check_unknown_object(node, name, arg, Dunder::Len)?;
+                self.check_unknown_object(arg, Dunder::Len)?;
                 let (value, ty) = self.borrowed_operand(arg)?;
                 let code = match ty {
                     RustType::String => quote!(rt::strings::length(&#value)),
@@ -533,6 +540,10 @@ impl Emitter<'_, '_> {
             ("float", [] | [_]) => (self.float_call(node, args)?, RustType::F64),
             ("bool", []) => (quote!(false), Bool),
             ("bool", [Operand::Expr(arg)]) => (self.truth(arg)?, Bool),
+            ("bool", [arg]) => {
+                let (value, ty) = self.borrowed_operand(arg)?;
+                (self.truth_of(arg.range(), &value, ty)?, Bool)
+            }
             ("repr", [arg]) => {
                 let value = self.tagged_operand(arg)?;
                 (quote!(#value.repr()?), RustType::String)
@@ -543,32 +554,16 @@ impl Emitter<'_, '_> {
                 (quote!(#value.to_str()?), RustType::String)
             }
             ("complex", []) => (quote!(Complex64::default()), Complex),
-            ("complex", [Operand::Expr(arg)]) if self.object_operand(arg) => {
-                let value = self.expr(arg)?;
-                let (value, _) = self.object_float(node.range(), value)?;
-                (quote!(#value.complex()?), Complex)
-            }
-            ("complex", [Operand::Expr(a), Operand::Expr(b)])
-                if self.object_operand(a) || self.object_operand(b) =>
-            {
-                let (a, b) = self.object_parts(node.range(), a, b)?;
-                (quote!({ #a #b real.pair(&imaginary)? }), Complex)
-            }
-            ("complex", [arg]) => {
-                let value = self.numeric_operand(arg)?;
-                (quote!(#value.complex()?), Complex)
-            }
-            ("complex", [a, b]) => {
-                let (a, b) = (self.numeric_operand(a)?, self.numeric_operand(b)?);
-                (quote!(#a.pair(&#b)?), Complex)
+            ("complex", [value, imaginary @ ..]) if imaginary.len() <= 1 => {
+                (self.complex_call(node, value, imaginary.first())?, Complex)
             }
             ("abs", [arg]) => {
-                self.check_unknown_object(node, name, arg, Dunder::Abs)?;
+                self.check_unknown_object(arg, Dunder::Abs)?;
                 let value = self.numeric_operand(arg)?;
                 (quote!(#value.absolute()?), RustType::Number)
             }
             ("round", [arg] | [arg, _]) => {
-                self.check_unknown_object(node, name, arg, Dunder::Round)?;
+                self.check_unknown_object(arg, Dunder::Round)?;
                 let n = self.numeric_operand(arg)?;
                 let digits = if let Some(d) = args.get(1) {
                     let digits = self.integer_operand(d)?;

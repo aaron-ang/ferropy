@@ -383,9 +383,12 @@ impl Emitter<'_, '_> {
         // and no other call takes two integers.
         objects.sort_by_key(|&index| (index == 0, index));
         for index in objects {
-            if let Some(Operand::Held(value, expr)) = &mut slots[index] {
+            if let Some(operand) = &mut slots[index]
+                && let range = operand.range()
+                && let Operand::Held(value, _) | Operand::Value(value, _) = operand
+            {
                 let id = format_ident!("argument{index}");
-                let code = self.object_index(expr.range(), value.clone())?;
+                let code = self.object_index(range, value.clone())?;
                 setup.extend(quote!(let #id = #code;));
                 *value = (quote!(#id), RustType::Int);
             }
