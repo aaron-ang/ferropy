@@ -1,10 +1,12 @@
-//! Parse the text that `int` and `float` accept, as `CPython` does.
+//! Parse the text that `int`, `float` and `complex` accept, as `CPython` does.
 
 use std::str;
 
 use num_bigint::BigInt;
 
-use crate::{Exception, PyBytes, PyInt, Result, format, int::MAX_STR_DIGITS, raise};
+use crate::{
+    Complex64, Exception, PyBytes, PyInt, Result, format, identity, int::MAX_STR_DIGITS, raise,
+};
 
 /// Parse `text` as `int(text, base)` does. A base of 0 reads a prefix.
 ///
@@ -65,11 +67,7 @@ pub fn int_bytes(bytes: &PyBytes, base: &PyInt) -> Result<PyInt> {
 /// # Errors
 /// Raises `ValueError` for text that is not a number.
 pub fn float(text: &str) -> Result<f64> {
-    // Rust reads `inf`, `infinity` and `nan` in any case, with a sign, and it
-    // rounds a decimal to the nearest binary64 as Python does.
-    without_underscores(&canonical(text), 10)
-        .and_then(|digits| digits.parse().ok())
-        .ok_or_else(|| raise!(ValueError, "could not convert string to float"))
+    decimal(&canonical(text)).ok_or_else(|| raise!(ValueError, "could not convert string to float"))
 }
 
 /// Parse `bytes` as `float(bytes)` does.
@@ -78,6 +76,54 @@ pub fn float(text: &str) -> Result<f64> {
 /// Raises `ValueError` for bytes that are not a number.
 pub fn float_bytes(bytes: &PyBytes) -> Result<f64> {
     float(ascii(bytes))
+}
+
+/// Parse `text` as `complex(text)` does. The number is a new object.
+///
+/// # Errors
+/// Raises `ValueError` for text that is not a number, such as one with spaces
+/// around its inner sign.
+pub fn complex(text: &str) -> Result<Complex64> {
+    let text = canonical(text);
+    let inner = text
+        .strip_prefix('(')
+        .and_then(|text| text.strip_suffix(')'))
+        .map_or(text.as_str(), str::trim);
+    components(inner)
+        .map(identity::fresh)
+        .ok_or_else(|| raise!(ValueError, "complex() arg is a malformed string"))
+}
+
+// Read `real`, `imaginary j` or both. `num-complex` also takes `i`, inner
+// spaces and the imaginary part first, which Python rejects.
+fn components(text: &str) -> Option<Complex64> {
+    let Some(parts) = text.strip_suffix(['j', 'J']) else {
+        return Some(Complex64::new(decimal(text)?, 0.0));
+    };
+    // The imaginary part starts at the last sign that is not an exponent's.
+    let start = parts
+        .rfind(['+', '-'])
+        .filter(|&sign| !parts[..sign].ends_with(['e', 'E']))
+        .or_else(|| {
+            let mantissa = parts.rfind(['e', 'E'])?;
+            parts[..mantissa].rfind(['+', '-'])
+        })
+        .unwrap_or(0);
+    let (real, imaginary) = parts.split_at(start);
+    let real = if real.is_empty() { 0.0 } else { decimal(real)? };
+    let imaginary = match imaginary {
+        "" | "+" => 1.0,
+        "-" => -1.0,
+        digits => decimal(digits)?,
+    };
+    Some(Complex64::new(real, imaginary))
+}
+
+// The number that `text` writes in ASCII digits, if it is one. Rust reads
+// `inf`, `infinity` and `nan` in any case, with a sign, and it rounds a decimal
+// to the nearest binary64 as Python does.
+fn decimal(text: &str) -> Option<f64> {
+    without_underscores(text, 10)?.parse().ok()
 }
 
 // The text of `bytes`, or an empty one, which is no number either, if a byte

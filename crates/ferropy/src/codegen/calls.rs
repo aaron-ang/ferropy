@@ -498,6 +498,10 @@ impl Emitter<'_, '_> {
             self.check_unknown_float(arg)?;
         }
         Ok(match (value, imaginary) {
+            (arg, None) if self.operand_type(arg)? == RustType::String => {
+                let (text, _) = self.borrowed_operand(arg)?;
+                quote!(rt::parse::complex(&#text)?)
+            }
             (arg, None) if self.object_operand(arg) => {
                 let value = self.value_operand(arg)?;
                 let (value, _) = self.object_float(node.range(), value)?;
