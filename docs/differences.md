@@ -91,8 +91,9 @@ In CPython 3.11, 3.12 and some early patch releases of later versions, the
 `repr` of an exception group shows its current `args`, and writes
 `ExceptionGroup(...)` for a group that contains itself. Native code follows
 newer releases on every version: it shows the exceptions that the group was
-created with, and raises `RecursionError` for a group that contains itself
-through exceptions alone.
+created with. For a group that contains itself through exceptions alone, it
+raises `RecursionError` if every group in the cycle shows a list. Otherwise it
+writes `(...)` where a tuple of exceptions contains itself.
 
 ## Uncaught exceptions in native code
 

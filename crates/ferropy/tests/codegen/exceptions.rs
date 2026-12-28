@@ -936,6 +936,12 @@ fn groups_hold_exceptions_with_their_own_text_and_equality() {
     differential::compare(include_str!("../fixtures/exception_groups.py"));
 }
 
+// Earlier releases show other arguments, which `docs/differences.md` describes.
+#[test]
+fn the_repr_of_a_group_ends_its_cycles_as_cpython_does() {
+    differential::compare_since("3.13", include_str!("../fixtures/exception_group_repr.py"));
+}
+
 #[test]
 fn an_uncaught_group_prints_the_text_that_its_exceptions_define() {
     for python in RELEASES {

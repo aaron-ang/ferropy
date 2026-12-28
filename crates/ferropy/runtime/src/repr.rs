@@ -20,6 +20,8 @@ enum Frame {
     Tuple(PyTuple, usize),
     Exception(AnyObject, Value, usize),
     // The exceptions of a group, in a list or a tuple as its arguments have.
+    // The list is new each time, but the tuple is the one the group stores, so
+    // it is a container that can hold itself.
     Group {
         object: AnyObject,
         exceptions: PyTuple,
@@ -61,6 +63,11 @@ impl Frame {
         match self {
             Self::List(list, _) => list.id(),
             Self::Tuple(tuple, _) => tuple.id(),
+            Self::Group {
+                exceptions,
+                list: false,
+                ..
+            } => exceptions.id(),
             Self::Exception(object, ..) | Self::Group { object, .. } => object.id(),
             Self::Dict(dict, _) => dict.id(),
             Self::Set(.., id) => *id,
@@ -79,7 +86,7 @@ impl Frame {
     }
 
     fn is_exception(&self) -> bool {
-        matches!(self, Self::Exception(..) | Self::Group { .. })
+        matches!(self, Self::Exception(..) | Self::Group { list: true, .. })
     }
 
     // What stands for a container inside itself, as in CPython.

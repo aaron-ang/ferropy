@@ -54,7 +54,7 @@ impl Group {
     // Whether the arguments keep the exceptions in a list, which `repr` shows
     // with brackets.
     pub(crate) fn shows_list(&self) -> bool {
-        matches!(self.raisable.args().values().get(1), Some(Value::List(_)))
+        matches!(self.raisable.args().values(), [_, Value::List(_)])
     }
 
     // The mark that the last `raise` of the group left.
@@ -265,6 +265,10 @@ impl Exception {
             ExceptionKind::BaseExceptionGroup if all_exceptions => ExceptionKind::ExceptionGroup,
             kind => kind,
         };
+        let exceptions = match &sequence {
+            Value::Tuple(tuple) => tuple.clone(),
+            _ => PyTuple::new(exceptions.into_iter().map(Value::Object).collect()),
+        };
         let raisable = Raisable::default();
         raisable.initialize(kind, vec![message, sequence]);
         let group = Group {
@@ -274,9 +278,7 @@ impl Exception {
             exceptions: Attribute::default(),
             raised: Attribute::default(),
         };
-        group.exceptions.set(PyTuple::new(
-            exceptions.into_iter().map(Value::Object).collect(),
-        ));
+        group.exceptions.set(exceptions);
         group.raised.set(Rc::new(()));
         Ok(Self::from(Object::new(group)))
     }
