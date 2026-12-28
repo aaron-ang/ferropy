@@ -573,6 +573,40 @@ fn generic_classes_that_iterate() {
 }
 
 #[test]
+fn generic_classes_with_operators_and_items() {
+    differential::compare(include_str!("../fixtures/generic_class_operators.py"));
+}
+
+#[test]
+fn rejects_a_reflected_operator_that_returns_a_type_variable_of_a_subclass() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        from typing import Generic, TypeVar
+
+        T = TypeVar("T")
+
+
+        class A:
+            def __add__(self, other: "A") -> int:
+                return 1
+
+
+        class B(A, Generic[T]):
+            def __init__(self, x: T) -> None:
+                self.x = x
+
+            def __radd__(self, other: A) -> T:
+                return self.x
+
+
+        def add(a: A, b: A) -> int:
+            return a + b
+
+
+        print(add(A(), B("s")))
+    "#}), @"input.py:20:12: error[unsupported-syntax] a `+` that can call `B.__radd__` and get a type that the expression does not have is not supported");
+}
+
+#[test]
 fn classes_with_type_parameter_lists() {
     differential::compare_since(
         "3.12",
@@ -1000,4 +1034,48 @@ fn rejects_generic_classes_over_parameter_lists() {
     input.py:16:7: error[unsupported-syntax] `ParamSpec` or `TypeVarTuple` type parameter is not supported
     input.py:20:7: error[unsupported-syntax] `ParamSpec` or `TypeVarTuple` type parameter is not supported
     "#);
+}
+
+#[test]
+fn rejects_operators_whose_first_method_does_not_take_the_operand() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        from typing import Generic, TypeVar
+
+        T = TypeVar("T")
+
+
+        class Box(Generic[T]):
+            def __init__(self, v: T) -> None:
+                self.v = v
+
+            def __add__(self, o: T) -> T:
+                return o
+
+            def __lt__(self, o: T) -> bool:
+                return False
+
+
+        class Ints(Box[int]):
+            def __lt__(self, o: int) -> bool:
+                return True
+
+
+        class C:
+            def __radd__(self, o: Box[int]) -> int:
+                return 7
+
+            def __gt__(self, o: Box[int]) -> bool:
+                return False
+
+
+        def less(b: Box[int]) -> bool:
+            return b < C()
+
+
+        print(Box(1) + C())
+        print(less(Ints(1)))
+    "#}), @"
+    input.py:31:12: error[unsupported-syntax] a `<` that can call `Ints.__lt__` with a type that it does not accept is not supported
+    input.py:34:7: error[unsupported-syntax] a `+` that can call `Box.__add__` and get a type that the expression does not have is not supported
+    ");
 }

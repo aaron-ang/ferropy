@@ -15,7 +15,7 @@ use ruff_text_size::{Ranged, TextRange};
 use super::operands::Operand;
 use super::{
     Emitter,
-    expr::{Typed, discard},
+    expr::{self, Typed, discard},
     functions, stmt,
 };
 use crate::{
@@ -291,6 +291,7 @@ impl Emitter<'_, '_> {
                 else {
                     return scope.undeclared_class(&range, inferred);
                 };
+                let called = expr::specialized(called, RustType::Value, inferred);
                 Ok((scope.converted(called, inferred, range.start())?, inferred))
             },
         )
@@ -526,6 +527,11 @@ impl Emitter<'_, '_> {
         let Some(sig) = self.method_signature(owner, concrete, name, Role::Method) else {
             return Ok(None);
         };
+        let arguments = arguments
+            .into_iter()
+            .zip(&sig.params[1..])
+            .map(|(value, &param)| expr::specialized(value, RustType::Value, param))
+            .collect();
         self.accessor(range.start(), sig, receiver, concrete, arguments)
             .map(Some)
     }

@@ -153,8 +153,9 @@ pub(super) fn checked(code: TokenStream, ty: RustType) -> Result<Typed> {
 }
 
 // Convert an argument to the parameter type `target` of an override, where the
-// overridden method takes `general`. A type variable can stand for another type
-// in each subclass, and an object never has a class whose type does not fit.
+// overridden method takes `general`, or a result to the type of its call. A type
+// variable can stand for another type in each subclass, and an object never has
+// a class whose type does not fit.
 pub(super) fn specialized(value: Typed, general: RustType, target: RustType) -> Typed {
     let (code, ty) = &value;
     let fits = target != Bool && convert(value.clone(), target).is_some();

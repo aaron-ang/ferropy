@@ -92,6 +92,36 @@ impl Operation {
         }
     }
 
+    /// The methods that objects of the classes `left` and `right` have for the
+    /// operation, whatever the earlier ones return: the side, the class of the
+    /// object and the method.
+    pub(crate) fn candidates(
+        self,
+        classes: &Classes<'_, '_>,
+        left: Option<usize>,
+        right: Option<usize>,
+    ) -> impl Iterator<Item = (Side, usize, Dunder)> {
+        let (forward, reflected) = match self {
+            Self::Binary(op) | Self::Augmented(op) => (method(op, false), method(op, true)),
+            Self::Ordering(op) => ordering_methods(op).unzip(),
+        };
+        let in_place = match self {
+            Self::Augmented(op) => op.in_place_dunder().parse().ok(),
+            Self::Binary(_) | Self::Ordering(_) => None,
+        };
+        [
+            (Side::Left, left, in_place),
+            (Side::Left, left, forward),
+            (Side::Right, right, reflected),
+        ]
+        .into_iter()
+        .filter_map(|(side, class, dunder)| {
+            let (class, dunder) = class.zip(dunder)?;
+            classes.defined(class, dunder)?;
+            Some((side, class, dunder))
+        })
+    }
+
     /// The side of the object whose `__index__` counts the repetitions of the
     /// sequence on the other side, or `None` when the operation repeats no
     /// sequence. `CPython` repeats it after every attempt gave up.
